@@ -98,6 +98,59 @@ namespace LibFopSLop.Protocol.Http
         }
 
         /// <summary>
+        /// Fetches a byte range of one asset through ViewerAsset, as LLMeshRepository's header and LOD
+        /// block requests do. Servers that ignore Range answer 200 with the whole asset; callers must
+        /// treat that as a complete download rather than a block.
+        /// </summary>
+        public async Task<ViewerAssetRange> GetViewerAssetRangeAsync(
+            RegionCapabilities grants,
+            ViewerAssetType type,
+            Guid assetId,
+            long offset,
+            int length,
+            CancellationToken token)
+        {
+            ArgumentNullException.ThrowIfNull(grants);
+            if (assetId == Guid.Empty)
+            {
+                throw new ArgumentException("An asset id is required.", nameof(assetId));
+            }
+
+            ArgumentOutOfRangeException.ThrowIfNegative(offset);
+            ArgumentOutOfRangeException.ThrowIfLessThan(length, 1);
+            if (offset > long.MaxValue - length)
+            {
+                throw new ArgumentOutOfRangeException(nameof(offset));
+            }
+
+            var resource = "./?" + ViewerAssetTypeName(type) + "_id=" + assetId.ToString("D");
+            var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Range"] = $"bytes={offset}-{offset + length - 1}",
+            };
+            var response = await SendCapabilityAsync(
+                grants,
+                "ViewerAsset",
+                HttpMethod.Get,
+                token,
+                null,
+                null,
+                resource,
+                headers: headers).ConfigureAwait(false);
+            if (response.Status != 200 && response.Status != 206)
+            {
+                throw new GridException(GridErrorCode.InvalidCapabilityResponse, response.Status);
+            }
+
+            if (response.Body.Length == 0)
+            {
+                throw new GridException(GridErrorCode.InvalidCapabilityResponse, response.Status);
+            }
+
+            return new ViewerAssetRange(response.Body.ToArray(), response.Status == 206);
+        }
+
+        /// <summary>
         /// GETs an absolute asset URL such as an agent-appearance service baked texture. The viewer's texture
         /// fetcher sends <c>Accept: image/x-j2c</c> for these requests (lltexturefetch.cpp:2476-2477).
         /// </summary>
@@ -120,4 +173,7 @@ namespace LibFopSLop.Protocol.Http
             return response.Body;
         }
     }
+
+    /// <summary>One ViewerAsset Range response. Partial is false when the server returned the whole asset.</summary>
+    public sealed record ViewerAssetRange(byte[] Bytes, bool Partial);
 }

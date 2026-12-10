@@ -1,0 +1,393 @@
+using System.IO.Compression;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace LibFopSLop.Client
+{
+    /// <summary>
+    /// Cross-session store of full object updates, keyed by region handle, local id and CRC. A hit lets an
+    /// ObjectUpdateCached probe restore the object locally instead of requesting it from the simulator.
+    /// </summary>
+    public interface IObjectCacheStore
+    {
+        /// <summary>True when this region has at least one usable cached row, so the handshake can advertise it.</summary>
+        bool HasEntries(ulong regionHandle);
+
+        /// <summary>Looks up a row whose CRC matches the probe; a mismatch means the cache is stale.</summary>
+        bool TryGet(ulong regionHandle, uint localId, uint crc, out WorldObjectSnapshot snapshot);
+
+        void Store(ulong regionHandle, uint localId, uint crc, WorldObjectSnapshot snapshot);
+
+        void Remove(ulong regionHandle, uint localId);
+
+        /// <summary>Writes dirty regions to disk. Safe to call from any thread.</summary>
+        void Flush();
+    }
+
+    /// <summary>Where the per-region object cache lives and how large it may grow.</summary>
+    public sealed class ObjectCacheOptions
+    {
+        public bool Enabled { get; init; } = true;
+        public string Directory { get; init; } = string.Empty;
+        public long MaximumBytes { get; init; } = 256L * 1024 * 1024;
+    }
+
+    /// <summary>
+    /// Gzipped JSON object cache, one bounded file per region. Rows are written when full or compressed updates
+    /// arrive and flushed on a timer (and on dispose), so a disconnect during a crash loses at most a few seconds
+    /// of updates. Files whose rows no longer match the simulator's CRCs are simply requested again.
+    /// </summary>
+    public sealed class ObjectDiskCache : IObjectCacheStore, IDisposable
+    {
+        private const int FormatVersion = 1;
+        private const long MaximumFileBytes = 64L * 1024 * 1024;
+        private static readonly TimeSpan s_flushInterval = TimeSpan.FromSeconds(5);
+
+        private static readonly JsonSerializerOptions s_serializerOptions = new()
+        {
+            IncludeFields = true,
+            DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        };
+
+        private readonly Lock _gate = new();
+        private readonly string _directory;
+        private readonly long _maximumBytes;
+        private readonly Dictionary<ulong, RegionCache> _regions = [];
+        private readonly HashSet<ulong> _dirty = [];
+        private readonly Timer _flushTimer;
+        private bool _disposeStarted;
+        private bool _disposed;
+
+        public ObjectDiskCache(ObjectCacheOptions options)
+        {
+            ArgumentNullException.ThrowIfNull(options);
+            if (string.IsNullOrWhiteSpace(options.Directory))
+            {
+                throw new ArgumentException("An object cache directory is required.", nameof(options));
+            }
+
+            _directory = options.Directory;
+            _maximumBytes = Math.Max(16L * 1024 * 1024, options.MaximumBytes);
+            _flushTimer = new Timer(
+                _ => Flush(),
+                state: null,
+                s_flushInterval,
+                s_flushInterval);
+        }
+
+        public bool HasEntries(ulong regionHandle)
+        {
+            lock (_gate)
+            {
+                var region = EnsureLoadedLocked(regionHandle);
+                return region.Rows.Count > 0;
+            }
+        }
+
+        public bool TryGet(ulong regionHandle, uint localId, uint crc, out WorldObjectSnapshot snapshot)
+        {
+            lock (_gate)
+            {
+                var region = EnsureLoadedLocked(regionHandle);
+                if (region.Rows.TryGetValue(localId, out var row) == true && row.Crc == crc)
+                {
+                    snapshot = row.Snapshot;
+                    return true;
+                }
+            }
+
+            snapshot = null!;
+            return false;
+        }
+
+        public void Store(ulong regionHandle, uint localId, uint crc, WorldObjectSnapshot snapshot)
+        {
+            ArgumentNullException.ThrowIfNull(snapshot);
+            if (regionHandle == 0 || localId == 0 || crc == 0 || snapshot.Id == Guid.Empty)
+            {
+                return;
+            }
+
+            lock (_gate)
+            {
+                if (_disposed == true)
+                {
+                    return;
+                }
+
+                var region = EnsureLoadedLocked(regionHandle);
+                region.Rows[localId] = new CacheRowState(crc, snapshot);
+                _dirty.Add(regionHandle);
+            }
+        }
+
+        public void Remove(ulong regionHandle, uint localId)
+        {
+            lock (_gate)
+            {
+                if (_regions.TryGetValue(regionHandle, out var region) == false)
+                {
+                    return;
+                }
+
+                if (region.Rows.Remove(localId) == true)
+                {
+                    _dirty.Add(regionHandle);
+                }
+            }
+        }
+
+        public void Flush()
+        {
+            List<(ulong Handle, CacheFile File)> writes = [];
+            lock (_gate)
+            {
+                if (_disposed == true || _dirty.Count == 0)
+                {
+                    return;
+                }
+
+                foreach (var handle in _dirty)
+                {
+                    if (_regions.TryGetValue(handle, out var region) == false)
+                    {
+                        continue;
+                    }
+
+                    var rows = new List<CacheRowFile>(region.Rows.Count);
+                    foreach (var pair in region.Rows)
+                    {
+                        rows.Add(new CacheRowFile
+                        {
+                            LocalId = pair.Key,
+                            Crc = pair.Value.Crc,
+                            Snapshot = pair.Value.Snapshot,
+                        });
+                    }
+
+                    writes.Add((handle, new CacheFile
+                    {
+                        Version = FormatVersion,
+                        RegionHandle = handle,
+                        Objects = rows,
+                    }));
+                }
+
+                _dirty.Clear();
+            }
+
+            foreach (var (handle, file) in writes)
+            {
+                try
+                {
+                    WriteFile(handle, file);
+                }
+                catch (Exception exception) when (IsStorageFailure(exception) || exception is JsonException)
+                {
+                    lock (_gate)
+                    {
+                        if (_disposed == false)
+                        {
+                            // Keep the region dirty so a later flush retries it.
+                            _dirty.Add(handle);
+                        }
+                    }
+                }
+            }
+
+            Trim();
+        }
+
+        private RegionCache EnsureLoadedLocked(ulong regionHandle)
+        {
+            if (_regions.TryGetValue(regionHandle, out var region) == true)
+            {
+                return region;
+            }
+
+            region = new RegionCache();
+            _regions[regionHandle] = region;
+            var path = PathFor(regionHandle);
+            try
+            {
+                var info = new FileInfo(path);
+                if (info.Exists == false || info.Length <= 0 || info.Length > MaximumFileBytes)
+                {
+                    return region;
+                }
+
+                using var file = new FileStream(
+                    path,
+                    FileMode.Open,
+                    FileAccess.Read,
+                    FileShare.Read | FileShare.Delete,
+                    65536,
+                    FileOptions.SequentialScan);
+                using var gzip = new GZipStream(file, CompressionMode.Decompress);
+                var cached = JsonSerializer.Deserialize<CacheFile>(gzip, s_serializerOptions);
+                if (cached is not { Version: FormatVersion, Objects: { } rows }
+                    || cached.RegionHandle != regionHandle)
+                {
+                    return region;
+                }
+
+                foreach (var row in rows)
+                {
+                    if (row.Snapshot is { } snapshot
+                        && row.LocalId != 0
+                        && row.Crc != 0
+                        && snapshot.Id != Guid.Empty
+                        && snapshot.LocalId == row.LocalId
+                        && snapshot.RegionHandle == regionHandle)
+                    {
+                        region.Rows[row.LocalId] = new CacheRowState(row.Crc, snapshot);
+                    }
+                }
+            }
+            catch (Exception exception) when (IsStorageFailure(exception) || exception is JsonException)
+            {
+                // A corrupt or unreadable file behaves like an empty cache; the next session can replace it.
+                region.Rows.Clear();
+            }
+
+            return region;
+        }
+
+        private void WriteFile(ulong regionHandle, CacheFile file)
+        {
+            Directory.CreateDirectory(_directory);
+            var path = PathFor(regionHandle);
+            var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                using (var stream = new FileStream(
+                    temporary,
+                    FileMode.CreateNew,
+                    FileAccess.Write,
+                    FileShare.None,
+                    65536,
+                    FileOptions.None))
+                using (var gzip = new GZipStream(stream, CompressionLevel.Fastest, leaveOpen: false))
+                {
+                    JsonSerializer.Serialize(gzip, file, s_serializerOptions);
+                }
+
+                File.Move(temporary, path, overwrite: true);
+            }
+            finally
+            {
+                try
+                {
+                    if (File.Exists(temporary) == true)
+                    {
+                        File.Delete(temporary);
+                    }
+                }
+                catch (Exception exception) when (IsStorageFailure(exception))
+                {
+                }
+            }
+        }
+
+        private void Trim()
+        {
+            try
+            {
+                if (Directory.Exists(_directory) == false)
+                {
+                    return;
+                }
+
+                var files = new DirectoryInfo(_directory).EnumerateFiles("*.objects.gz").ToArray();
+                long bytes = 0;
+                foreach (var file in files)
+                {
+                    bytes += file.Length;
+                }
+
+                if (bytes <= _maximumBytes)
+                {
+                    return;
+                }
+
+                foreach (var file in files.OrderBy(candidate => candidate.LastWriteTimeUtc))
+                {
+                    bytes -= file.Length;
+                    try
+                    {
+                        file.Delete();
+                    }
+                    catch (Exception exception) when (IsStorageFailure(exception))
+                    {
+                    }
+
+                    if (bytes <= _maximumBytes)
+                    {
+                        break;
+                    }
+                }
+            }
+            catch (Exception exception) when (IsStorageFailure(exception))
+            {
+            }
+        }
+
+        private string PathFor(ulong regionHandle)
+        {
+            return Path.Combine(_directory, $"{regionHandle:X16}.objects.gz");
+        }
+
+        private static bool IsStorageFailure(Exception exception)
+        {
+            return exception is IOException
+                or UnauthorizedAccessException
+                or InvalidDataException
+                or System.Security.SecurityException
+                or NotSupportedException;
+        }
+
+        public void Dispose()
+        {
+            lock (_gate)
+            {
+                if (_disposeStarted == true)
+                {
+                    return;
+                }
+
+                _disposeStarted = true;
+            }
+
+            _flushTimer.Dispose();
+            // Dispose is the last chance to persist this session's updates.
+            Flush();
+            lock (_gate)
+            {
+                _disposed = true;
+                _regions.Clear();
+                _dirty.Clear();
+            }
+        }
+
+        private sealed class RegionCache
+        {
+            public Dictionary<uint, CacheRowState> Rows { get; } = [];
+        }
+
+        private readonly record struct CacheRowState(uint Crc, WorldObjectSnapshot Snapshot);
+
+        private sealed class CacheFile
+        {
+            public int Version { get; set; }
+            public ulong RegionHandle { get; set; }
+            public List<CacheRowFile> Objects { get; set; } = [];
+        }
+
+        private sealed class CacheRowFile
+        {
+            public uint LocalId { get; set; }
+            public uint Crc { get; set; }
+            public WorldObjectSnapshot? Snapshot { get; set; }
+        }
+    }
+}

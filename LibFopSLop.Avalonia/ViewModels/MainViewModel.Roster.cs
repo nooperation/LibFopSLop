@@ -1443,7 +1443,16 @@ namespace LibFopSLop.Avalonia.ViewModels
             return TouchObjectAsync(radarObject.ObjectId, radarObject.DisplayName);
         }
 
-        public async Task TouchObjectAsync(Guid objectId, string displayName)
+        public async Task TouchObjectAsync(Guid objectId, string displayName, bool announce = true)
+        {
+            await TouchObjectAsync(objectId, displayName, surface: null, announce).ConfigureAwait(true);
+        }
+
+        /// <summary>
+        /// Touches with the caller's pick surface (face and llDetectedTouch* coordinates). The viewport supplies
+        /// the HUD pick; menu commands leave it null and send the viewer's uninitialized pick.
+        /// </summary>
+        public async Task TouchObjectAsync(Guid objectId, string displayName, TouchSurfaceInfo? surface, bool announce = true)
         {
             var client = _session.Client;
             if (client is null)
@@ -1453,11 +1462,30 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             try
             {
-                await client.Objects.RequestTouchAsync(objectId, _sessionLifetime.Token).ConfigureAwait(true);
-                AddSystemMessage($"Touched {displayName}.", ChatMessageKind.System);
+                var touch = surface is { } picked
+                    ? client.Objects.RequestTouchAsync(objectId, picked, _sessionLifetime.Token)
+                    : client.Objects.RequestTouchAsync(objectId, _sessionLifetime.Token);
+                await touch.ConfigureAwait(true);
+                DiagnosticsHub.Record("touch", "Touch request sent.", new
+                {
+                    objectId,
+                    announce,
+                    face = surface?.FaceIndex,
+                });
+                if (announce == true)
+                {
+                    // Viewport HUD clicks stay silent; menu/keyboard touches confirm in the transcript.
+                    AddSystemMessage($"Touched {displayName}.", ChatMessageKind.System);
+                }
             }
             catch (Exception exception)
             {
+                DiagnosticsHub.Record("touch", "Touch request failed.", new
+                {
+                    objectId,
+                    type = exception.GetType().Name,
+                    message = exception.Message,
+                });
                 ReportError(exception);
             }
         }
@@ -1530,6 +1558,15 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             ObjectPropertiesRequested?.Invoke(this, new ObjectPropertiesRequest(objectId, name));
+        }
+
+        /// <summary>The radar name for an object, used by the viewport context menu and object windows.</summary>
+        public string ResolveObjectDisplayName(Guid objectId)
+        {
+            return _objectMap.TryGetValue(objectId, out var radarObject)
+                && string.IsNullOrWhiteSpace(radarObject.Name) == false
+                ? radarObject.Name
+                : string.Empty;
         }
 
         private void SetActiveGroup(Guid groupId)

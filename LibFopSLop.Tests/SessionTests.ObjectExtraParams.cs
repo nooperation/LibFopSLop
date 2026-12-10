@@ -23,6 +23,46 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public void ObjectExtraParamsRowsDecodeForEverySingleParameterType()
+        {
+            var cases = new (SimExtraParamType Type, byte[] Data)[]
+            {
+                (SimExtraParamType.Light, SimMessages.EncodeLight(new SimLightParams(9, 8, 7, 6, 5f, 4f, 3f))),
+                (SimExtraParamType.Flexible, SimMessages.EncodeFlexible(
+                    new SimFlexibleParams(2, 3.5f, 1.5f, -2f, 4f, new Vector3(0.1f, 0.2f, 0.3f)))),
+                (SimExtraParamType.Sculpt, SimMessages.EncodeSculpt(new SimSculptParams(Guid.NewGuid(), 4))),
+                (SimExtraParamType.ExtendedMesh, SimMessages.EncodeExtendedMesh(
+                    new SimExtendedMeshParams(SimExtendedMeshParams.AnimatedMeshEnabled))),
+                (SimExtraParamType.ReflectionProbe, SimMessages.EncodeReflectionProbe(
+                    new SimReflectionProbeParams(12.5f, 64f, SimReflectionProbeParams.BoxVolume | SimReflectionProbeParams.Mirror))),
+            };
+
+            foreach (var (type, data) in cases)
+            {
+                var body = SimMessages.ObjectExtraParams(GridFixture.Agent, GridFixture.Session, 77, type, true, data);
+                Assert.True(SimMessages.TryReadObjectExtraParams(body, out var rows));
+                var row = Assert.Single(rows);
+                Assert.Equal(77u, row.LocalId);
+                Assert.Equal(type, row.Type);
+                Assert.True(row.InUse);
+                Assert.True(SimMessages.TryReadExtraParams(ExtraParamsBlob((ushort)type, data), out var expected));
+                Assert.Equal(expected, row.Params);
+            }
+
+            var clearedBody = SimMessages.ObjectExtraParams(
+                GridFixture.Agent,
+                GridFixture.Session,
+                78,
+                SimExtraParamType.Light,
+                false,
+                SimMessages.EncodeLight(new SimLightParams(1, 2, 3, 4, 1f, 2f, 3f)));
+            Assert.True(SimMessages.TryReadObjectExtraParams(clearedBody, out var cleared));
+            Assert.False(Assert.Single(cleared).InUse);
+
+            Assert.False(SimMessages.TryReadObjectExtraParams(clearedBody[..^1], out _));
+        }
+
+        [Fact]
         public async Task LightExtraParamSendsPackedColorAndConfirmsReadback()
         {
             using var deadline = Watchdog();

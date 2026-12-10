@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.InteropServices;
@@ -15,19 +17,76 @@ namespace LibFopSLop.Avalonia.Controls
     /// <summary>A framebuffer capture in OpenGL's bottom-up RGBA byte order.</summary>
     public sealed record WorldViewportCapture(int Width, int Height, byte[] RgbaPixelsBottomUp);
 
-    internal sealed class WorldGpuTexture(uint handle, long byteCount, long lastAccess)
+    /// <summary>CPU milliseconds spent in each render stage during the last rendered frame.</summary>
+    public readonly record struct WorldRenderStageTimings(
+        double SkyMilliseconds,
+        double MeshUploadMilliseconds,
+        double TextureUploadMilliseconds,
+        double ProbeCaptureMilliseconds,
+        double ShadowMilliseconds,
+        double SpotShadowMilliseconds,
+        double MirrorMilliseconds,
+        double SceneMilliseconds,
+        double ParticleMilliseconds,
+        double PostMilliseconds,
+        double HudMilliseconds);
+
+    /// <summary>
+    /// GPU milliseconds per render stage from EXT_disjoint_timer_query. A stage is null until a query result
+    /// arrives (results lag the frame that issued them) or when the host does not expose the extension.
+    /// </summary>
+    public readonly record struct WorldGpuStageTimings(
+        bool Supported,
+        double? SkyMilliseconds,
+        double? MeshUploadMilliseconds,
+        double? TextureUploadMilliseconds,
+        double? ProbeCaptureMilliseconds,
+        double? ShadowMilliseconds,
+        double? SpotShadowMilliseconds,
+        double? MirrorMilliseconds,
+        double? SceneMilliseconds,
+        double? ParticleMilliseconds,
+        double? PostMilliseconds,
+        double? HudMilliseconds);
+
+    internal sealed class WorldGpuTexture(
+        uint handle,
+        long byteCount,
+        long lastAccess,
+        bool compressed = false,
+        int assetWidth = 0,
+        int assetHeight = 0)
     {
         public uint Handle { get; } = handle;
 
         public long ByteCount { get; } = byteCount;
 
         public long LastAccess { get; set; } = lastAccess;
+
+        public bool Compressed { get; } = compressed;
+
+        /// <summary>Dimensions of the scene asset that produced this upload, to detect demand upgrades.</summary>
+        public int AssetWidth { get; } = assetWidth;
+
+        public int AssetHeight { get; } = assetHeight;
     }
 
     public sealed class WorldViewport : OpenGlControlBase
     {
         private const int MaximumGpuTextureCount = 1024;
         private const long MaximumGpuTextureBytes = 1024L * 1024 * 1024;
+        private const long MinimumGpuTextureBytes = 256L * 1024 * 1024;
+        private const long LowQualityGpuTextureBytes = 512L * 1024 * 1024;
+        // Texture uploads are also bounded by bytes and wall time, not just count: sixteen 1024² RGBA
+        // uploads in one frame can stall a frame for tens of milliseconds on an iGPU.
+        private const long MaximumTextureUploadBytesPerFrame = 32L * 1024 * 1024;
+        private const double MaximumTextureUploadMillisecondsPerFrame = 6;
+        // RenderAvatarMaxNonImpostors: full skinned bodies and garments only for the nearest peers. The
+        // self avatar is always drawn in full.
+        private const int MaximumFullRemoteAvatars = WorldAvatarOverlayBuilder.DefaultMaximumRemoteAvatars;
+        // Static geometry is built beyond the draw distance so small camera moves do not need a rebuild;
+        // draw-time distance culling hides the extra ring. A rebuild re-centres only after this much movement.
+        private const float StaticRebuildMargin = 48f;
         private const double FlexibleRebuildSeconds = 0.2;
         // Continuous terse updates keep bumping the scene revision. Rebuilding the whole static
         // mesh for every revision starves the render thread, so stationary rebuilds are coalesced
@@ -44,6 +103,15 @@ namespace LibFopSLop.Avalonia.Controls
         private const int ShadowMapSize = 1024;
         // Skip batches whose projected bounding sphere is smaller than roughly 1.5 pixels across.
         private const float MinimumBatchPixelRadius = 0.75f;
+        private static readonly (Vector3 Direction, Vector3 Up)[] s_probeFaceDirections =
+        [
+            (Vector3.UnitX, -Vector3.UnitY),
+            (-Vector3.UnitX, -Vector3.UnitY),
+            (Vector3.UnitY, Vector3.UnitZ),
+            (-Vector3.UnitY, -Vector3.UnitZ),
+            (Vector3.UnitZ, -Vector3.UnitY),
+            (-Vector3.UnitZ, -Vector3.UnitY),
+        ];
         private const int SpotShadowMapSize = 512;
         private const int PointShadowFaceSize = SpotShadowMapSize / 2;
         private const int MirrorMapSize = 512;
@@ -55,11 +123,45 @@ namespace LibFopSLop.Avalonia.Controls
             AvaloniaProperty.Register<WorldViewport, WorldCamera?>(nameof(Camera));
 
         public static readonly StyledProperty<int> QualityLevelProperty =
-            AvaloniaProperty.Register<WorldViewport, int>(nameof(QualityLevel), 1, coerce: (_, value) => Math.Clamp(value, 0, 2));
+            AvaloniaProperty.Register<WorldViewport, int>(nameof(QualityLevel), 1, coerce: (_, value) => Math.Clamp(value, 0, 3));
+
+        /// <summary>World draw distance in metres; 0 follows the quality preset. Caps dense regions to a manageable range.</summary>
+        public static readonly StyledProperty<int> DrawDistanceProperty =
+            AvaloniaProperty.Register<WorldViewport, int>(nameof(DrawDistance), 0, coerce: (_, value) => Math.Clamp(value, 0, 1024));
+
+        /// <summary>3D frame-rate cap in frames per second; 0 renders at the compositor's rate.</summary>
+        public static readonly StyledProperty<int> MaximumFrameRateProperty =
+            AvaloniaProperty.Register<WorldViewport, int>(nameof(MaximumFrameRate), 0, coerce: (_, value) => Math.Clamp(value, 0, 360));
+
+        /// <summary>Render resolution scale (0.5–1.0); the scene target renders smaller and the post pass upscales it.</summary>
+        public static readonly StyledProperty<double> RenderResolutionScaleProperty =
+            AvaloniaProperty.Register<WorldViewport, double>(nameof(RenderResolutionScale), 1.0, coerce: (_, value) => Math.Clamp(value, 0.5, 1.0));
+
+        /// <summary>Adjust the render scale automatically to hold the target frame time.</summary>
+        public static readonly StyledProperty<bool> DynamicRenderResolutionProperty =
+            AvaloniaProperty.Register<WorldViewport, bool>(nameof(DynamicRenderResolution));
 
         /// <summary>True while a region is settling after entry; the renderer keeps uploading but skips the world draw.</summary>
         public static readonly StyledProperty<bool> IsSettlingProperty =
             AvaloniaProperty.Register<WorldViewport, bool>(nameof(IsSettling));
+
+        /// <summary>Shows the multi-line per-stage performance overlay above the status bar.</summary>
+        public static readonly StyledProperty<bool> ShowPerformanceDetailsProperty =
+            AvaloniaProperty.Register<WorldViewport, bool>(nameof(ShowPerformanceDetails));
+
+        /// <summary>Chooses the quality preset from the GL_RENDERER string at context initialization.</summary>
+        public static readonly StyledProperty<bool> AutoQualityProperty =
+            AvaloniaProperty.Register<WorldViewport, bool>(nameof(AutoQuality));
+
+        /// <summary>The viewer's RenderVolumeLODFactor: scales volume-detail selection without moving the draw distance.</summary>
+        public static readonly StyledProperty<double> VolumeLodFactorProperty =
+            AvaloniaProperty.Register<WorldViewport, double>(
+                nameof(VolumeLodFactor),
+                1.0,
+                coerce: (_, value) => Math.Clamp(double.IsFinite(value) ? value : 1.0, 0.25, 4.0));
+
+        public static readonly DirectProperty<WorldViewport, string> PerformanceTextProperty =
+            AvaloniaProperty.RegisterDirect<WorldViewport, string>(nameof(PerformanceText), control => control.PerformanceText);
 
         public static readonly DirectProperty<WorldViewport, string?> InitializationErrorProperty =
             AvaloniaProperty.RegisterDirect<WorldViewport, string?>(nameof(InitializationError), control => control.InitializationError);
@@ -86,12 +188,38 @@ namespace LibFopSLop.Avalonia.Controls
         private PreparedMesh? _staticUpload;
         private long _staticUploadVertexOffset;
         private long _staticUploadIndexOffset;
+        private PreparedMesh? _pendingFlexibleMesh;
+        private Task<PreparedMesh>? _flexibleMeshBuild;
+        private WorldMesh? _activeFlexibleMesh;
+        private long _preparedFlexibleRevision = -1;
+        private long _preparedFlexibleGeneration = -1;
+        private Vector3 _preparedFlexibleCameraPosition = new(float.NaN);
+        private long _lastFlexibleMeshRebuildTimestamp;
+        private long _lastFlexibleMeshBuildMilliseconds;
+        private long _flexibleMeshBuilds;
+        private uint _flexibleVertexArray;
+        private uint _flexibleVertexBuffer;
+        private uint _flexibleIndexBuffer;
+        private int _flexibleIndexCount;
+        private int _flexibleTriangleCount;
+        private HashSet<Guid> _activeFlexibleTextureIds = [];
+        private HashSet<Guid> _activeHudTextureIds = [];
         private HashSet<Guid> _activeStaticTextureIds = [];
         private HashSet<Guid> _activeAvatarTextureIds = [];
         private HashSet<Guid> _activeRemoteAvatarTextureIds = [];
         private HashSet<Guid>? _activeTextureIdCache;
+        private long _alphaTextureRevision = -1;
         private const int MaximumGpuTextureDimension = 1024;
+        private const int UltraGpuTextureDimension = 2048;
+        private int _maximumGpuTextureDimension = MaximumGpuTextureDimension;
         private int _gpuTextureDimensionLimit = MaximumGpuTextureDimension;
+        // Adaptive VRAM budget: trimmed when evictions or sustained pressure show the current limit is
+        // too high, raised again after a quiet period below half the budget.
+        private long _gpuTextureByteLimit = MaximumGpuTextureBytes;
+        private long _gpuTextureEvictions;
+        private long _lastBudgetEvictionCount;
+        private long _budgetEvaluationTimestamp;
+        private int _gpuTextureBudgetReductions;
         private OpenGlApi? _api;
         private uint _vertexArray;
         private uint _vertexBuffer;
@@ -104,6 +232,18 @@ namespace LibFopSLop.Avalonia.Controls
         private uint _avatarIndexBuffer;
         private uint _particleVertexArray;
         private uint _particleVertexBuffer;
+        private float[] _particleVertexData = [];
+        private readonly float[] _matrixScratch = new float[16];
+        private uint _hudVertexArray;
+        private uint _hudVertexBuffer;
+        private uint _hudIndexBuffer;
+        private WorldMesh? _activeHudMesh;
+        private long _hudRevision = -1;
+        private long _hudAvatarVersion = -1;
+        private long _hudTextureRevision = -1;
+        private long _hudGeneration = -1;
+        private float _hudAspect;
+        private Guid _hudSelfId;
         private readonly WorldParticleSimulator _particles = new();
         private readonly uint[] _boundMaterialTextureHandles = new uint[16];
         private int _activeMaterialTextureUnit = -1;
@@ -113,6 +253,8 @@ namespace LibFopSLop.Avalonia.Controls
         private long _lastAvatarFlexibleRebuildTimestamp;
         private long _lastMeshBuildCompletedTimestamp;
         private readonly WorldFlexibleSimulator _flexibleSimulator = new();
+        private readonly WorldTerrainGeometryCache _terrainCache = new();
+        private readonly WorldStaticCellCache _staticCellCache = new();
         private readonly long _renderStartTimestamp = Stopwatch.GetTimestamp();
         private uint _program;
         private uint _skyProgram;
@@ -121,7 +263,11 @@ namespace LibFopSLop.Avalonia.Controls
         private uint _probeFramebuffer;
         private uint _probeDepthTexture;
         private readonly uint[] _probeCubeTextures = new uint[2];
-        private readonly string?[] _capturedProbeKeys = new string?[2];
+        private readonly ProbeCaptureKey[] _capturedProbeKeys = new ProbeCaptureKey[2];
+        private readonly ProbeCaptureKey[] _probeCaptureTargetKeys = new ProbeCaptureKey[2];
+        private readonly int[] _probeCaptureFace = new int[2];
+        private readonly bool[] _probeCapturedOnce = new bool[2];
+        private readonly ProbeCaptureKey[] _probeKeysScratch = new ProbeCaptureKey[2];
         private int _capturedProbeCount;
         private readonly int[] _environmentMapLocations = new int[2];
         private int _environmentMapCountLocation;
@@ -149,6 +295,9 @@ namespace LibFopSLop.Avalonia.Controls
         private bool _shadowReady;
         private readonly bool[] _shadowCascadeCaptured = new bool[2];
         private int _shadowFrameCounter;
+        private bool _shadowNeedsCapture = true;
+        private Vector3 _shadowCapturedCenter = new(float.NaN);
+        private long _shadowCapturedRevision = -1;
         private int _shadowNextCascade;
         private int _shadowViewProjectionLocation;
         private readonly SkinLocations _skinLocations = new();
@@ -229,6 +378,24 @@ namespace LibFopSLop.Avalonia.Controls
         private readonly Queue<WorldTextureAsset> _textureUploads = new();
         private readonly HashSet<Guid> _queuedTextureUploads = [];
         private WorldMesh? _activeMesh;
+        private readonly List<GpuStaticCell> _gpuStaticCells = [];
+        private readonly Dictionary<int, GpuStaticCell> _gpuStaticCellsByIndex = [];
+        private readonly Queue<int> _pendingStaticCellOrder = new();
+        private readonly Dictionary<int, PreparedStaticCell> _pendingStaticCellParts = [];
+        private PreparedStaticBuild? _pendingStaticBuild;
+        private long _activeStaticGeneration = -1;
+        private bool _staticMeshUsesCells;
+        // Per-cell occlusion queries: proxy boxes are tested against the finished depth buffer once a
+        // frame and the previous results skip fully hidden cells. Results are one frame old by design.
+        private readonly Dictionary<int, StaticCellOcclusionState> _staticCellOcclusion = [];
+        private uint _occlusionProgram;
+        private uint _occlusionVertexArray;
+        private uint _occlusionVertexBuffer;
+        private int _occlusionViewProjectionLocation;
+        private int _occlusionModelLocation;
+        private bool _occlusionCullingSupported;
+        private int _frameOccludedStaticCells;
+        private long _occludedStaticCells;
         private WorldMesh? _activeAvatarMesh;
         private PreparedMesh? _pendingAvatarMesh;
         private Task? _avatarMeshBuild;
@@ -250,6 +417,7 @@ namespace LibFopSLop.Avalonia.Controls
         private long _preparedRemoteAvatarRevision = -1;
         private long _preparedRemoteAvatarTextureRevision = -1;
         private long _preparedRemoteAvatarGeneration = -1;
+        private readonly WorldAvatarOverlayBuilder.AvatarFragmentCache _remoteAvatarFragments = new();
         private Vector3 _preparedRemoteAvatarCameraPosition = new(float.NaN);
         private Guid _preparedRemoteSelfAvatarId;
         private int _remoteAvatarIndexCount;
@@ -261,6 +429,8 @@ namespace LibFopSLop.Avalonia.Controls
         private long _textureAccessSequence;
         private long _gpuTextureBytes;
         private int _viewProjectionLocation;
+        private int _modelLocation;
+        private int _shadowModelLocation;
         private int _cameraPositionLocation;
         private int _timeLocation;
         private int _fogColorLocation;
@@ -339,16 +509,28 @@ namespace LibFopSLop.Avalonia.Controls
         private int _indexCount;
         private int _triangleCount;
         private int _visibleBatchCount;
+        private readonly List<(WorldDrawBatch Batch, uint VertexArray, SkinPaletteBinding? Skin, float Depth)> _transparentBatches = [];
+        private readonly Dictionary<Guid, Matrix4x4> _modelTransforms = [];
+        private readonly Dictionary<Guid, WorldParticleEmitter> _mergedParticleEmitters = [];
+        private readonly List<WorldParticleEmitter> _mergedParticleEmitterList = [];
         private long _preparedRevision = -1;
         private long _preparedTextureRevision = -1;
         private long _preparedGeneration = -1;
         private Vector3 _preparedCameraPosition = new(float.NaN);
         private CameraDragMode _cameraDragMode;
         private bool _cameraDragUsesModifiers;
+        private WorldObjectContextRequest? _pendingObjectContextRequest;
         private Point _lastPointerPosition;
         private bool _animationFramePending;
         private long _animationFrameGeneration;
         private long _lastFrameTimestamp;
+        private float _lastFrameMilliseconds;
+        private double _dynamicRenderScale = 1.0;
+        private double _dynamicFrameMilliseconds;
+        private long _nextDynamicScaleAdjustmentTimestamp;
+        private long _lastAnimationFrameRequestTimestamp;
+        private long _lastProcessedAnimationTimestamp;
+        private double _animationFrameLatencySeconds = 1.0 / 60.0;
         private bool _isAttached;
         private Matrix4x4? _renderedViewProjection;
         private long _renderedFrames;
@@ -356,6 +538,32 @@ namespace LibFopSLop.Avalonia.Controls
         private long _animationFrameCallbacks;
         private long _meshUploads;
         private readonly WorldFrameTimer _frameTimer = new();
+        private WorldRenderStageTimings _stageTimings;
+        private const int GpuTimingStageCount = 11;
+        private const int GpuStageSky = 0;
+        private const int GpuStageMeshUpload = 1;
+        private const int GpuStageTextureUpload = 2;
+        private const int GpuStageProbeCapture = 3;
+        private const int GpuStageShadow = 4;
+        private const int GpuStageSpotShadow = 5;
+        private const int GpuStageMirror = 6;
+        private const int GpuStageScene = 7;
+        private const int GpuStageParticles = 8;
+        private const int GpuStagePost = 9;
+        private const int GpuStageHud = 10;
+        // Two query objects per stage so a result can be read while the next frame issues the other slot.
+        private readonly uint[] _gpuTimingQueries = new uint[GpuTimingStageCount * 2];
+        private readonly bool[] _gpuTimingPending = new bool[GpuTimingStageCount * 2];
+        private readonly bool[] _gpuTimingActive = new bool[GpuTimingStageCount];
+        private readonly double[] _gpuStageMilliseconds = new double[GpuTimingStageCount];
+        private bool _gpuTimingSupported;
+        private int _gpuTimingFrame;
+        private bool _gpuTimingUsingExt;
+        private string _gpuTimingApiList = string.Empty;
+        private long _gpuTimingBegins;
+        private long _gpuTimingResults;
+        private uint _gpuTimingGenError;
+        private uint _gpuTimingFirstQuery;
         private long _lastReportedFrames;
         private long _lastReportedUploads;
         private DateTimeOffset _lastStatusUpdate = DateTimeOffset.UtcNow;
@@ -387,7 +595,125 @@ namespace LibFopSLop.Avalonia.Controls
                 new(TaskCreationOptions.RunContinuationsAsynchronously);
         }
 
-        private sealed record PreparedMesh(WorldMesh Mesh, float[] VertexData);
+        // A crowded remote-avatar overlay packs to ~30 MB of skinned vertices; pooling those arrays
+        // removes a large-object-heap allocation per overlay rebuild.
+        private const int MaximumPooledMeshBytes = 64 * 1024 * 1024;
+
+        /// <summary>
+        /// Packed mesh data prepared on a build worker. The packed bytes are rented from the shared
+        /// ArrayPool when small enough and returned to it after the GPU upload, which keeps frequent
+        /// avatar/overlay rebuilds from allocating large-object-heap arrays every frame.
+        /// </summary>
+        private sealed record PreparedMesh(WorldMesh Mesh, byte[] VertexData, int VertexDataLength, bool Pooled)
+        {
+            private bool _released;
+
+            public void ReleaseVertexData()
+            {
+                if (Pooled == false || _released == true)
+                {
+                    return;
+                }
+
+                _released = true;
+                ArrayPool<byte>.Shared.Return(VertexData);
+            }
+        }
+
+        /// <summary>One changed static cell packed on the build worker for GPU upload.</summary>
+        private sealed record PreparedStaticCell(
+            WorldStaticCellLayout Layout,
+            WorldDrawBatch[] Batches,
+            byte[] VertexData,
+            int VertexDataLength,
+            bool Pooled,
+            uint[] Indices)
+        {
+            private bool _released;
+
+            public void ReleaseVertexData()
+            {
+                if (Pooled == false || _released == true)
+                {
+                    return;
+                }
+
+                _released = true;
+                ArrayPool<byte>.Shared.Return(VertexData);
+            }
+        }
+
+        /// <summary>
+        /// A completed static build. Cell builds carry only the cells that changed; the merged CPU mesh is
+        /// still used for picking and scene metadata.
+        /// </summary>
+        private sealed record PreparedStaticBuild(
+            WorldMesh Mesh,
+            List<PreparedStaticCell> Cells,
+            PreparedMesh? WholeMesh);
+
+        private sealed class GpuStaticCell(
+            WorldStaticCellLayout layout,
+            WorldDrawBatch[] batches,
+            uint vertexArray,
+            uint vertexBuffer,
+            uint indexBuffer,
+            int indexCount)
+        {
+            public WorldStaticCellLayout Layout { get; } = layout;
+
+            public WorldDrawBatch[] Batches { get; } = batches;
+
+            public uint VertexArray { get; } = vertexArray;
+
+            public uint VertexBuffer { get; } = vertexBuffer;
+
+            public uint IndexBuffer { get; } = indexBuffer;
+
+            public int IndexCount { get; } = indexCount;
+        }
+
+        /// <summary>One cell's occlusion query and the previous frame's result.</summary>
+        private sealed class StaticCellOcclusionState
+        {
+            public uint Query { get; init; }
+
+            /// <summary>A query for this cell is in flight; its result must be read before reissuing.</summary>
+            public bool Pending { get; set; }
+
+            /// <summary>A result has been read at least once.</summary>
+            public bool HasResult { get; set; }
+
+            /// <summary>The cell's proxy passed at least one sample last time it was tested.</summary>
+            public bool Visible { get; set; } = true;
+        }
+
+        /// <summary>
+        /// Quantized probe-capture key. It replaces a formatted string so a static scene's per-frame probe check
+        /// does not allocate interpolated strings.
+        /// </summary>
+        private readonly record struct ProbeCaptureKey(
+            bool HasValue,
+            long X,
+            long Y,
+            long Z,
+            int Ambiance,
+            int ClipDistance,
+            long TimeBucket)
+        {
+            public static ProbeCaptureKey FromProbe(WorldReflectionProbe probe)
+            {
+                var dynamic = (probe.Flags & 0x2) != 0;
+                return new ProbeCaptureKey(
+                    true,
+                    (long)MathF.Round(probe.Position.X * 100f),
+                    (long)MathF.Round(probe.Position.Y * 100f),
+                    (long)MathF.Round(probe.Position.Z * 100f),
+                    (int)MathF.Round(probe.Ambiance * 100f),
+                    (int)MathF.Round(probe.ClipDistance * 10f),
+                    dynamic ? Environment.TickCount64 / 2000 : 0);
+            }
+        }
 
         private enum CameraDragMode
         {
@@ -441,10 +767,138 @@ namespace LibFopSLop.Avalonia.Controls
 
         public event EventHandler? FrameUpdating;
 
+        /// <summary>
+        /// Raised when the user right-clicks the world. The official viewer reserves the right button for the object
+        /// context menu (LLToolPie), so the viewport reports the picked object, or an empty id for a ground pick, and
+        /// the shell shows the menu. <see cref="WorldObjectContextRequest.FocusPosition"/> is the picked point in
+        /// Second Life region coordinates, or null when the click hit the sky.
+        /// </summary>
+        public event EventHandler<WorldObjectContextRequest>? ObjectContextRequested;
+
+        /// <summary>A right-click result: the picked object (empty for ground) and the point to zoom toward.</summary>
+        public sealed record WorldObjectContextRequest(Guid ObjectId, Vector3? FocusPosition, bool IsAvatar = false);
+
+        /// <summary>
+        /// Raised when an unmodified left click lands on a screen-space HUD prim. The official viewer sends the HUD
+        /// a touch (ObjectGrab/ObjectDeGrab) carrying the picked face and texture coordinates so scripts reading
+        /// llDetectedTouchFace/ST act on the click; the shell forwards this to the session. The normal left-click
+        /// selection still runs. The object id is the clicked child prim, not the HUD linkset root.
+        /// </summary>
+        public event EventHandler<WorldObjectTouchRequest>? ObjectTouchRequested;
+
+        /// <summary>The clicked HUD child prim, its face, the surface coordinate (ST) and texture coordinate (UV) under the pointer.</summary>
+        public sealed record WorldObjectTouchRequest(Guid ObjectId, int FaceIndex, Vector2 StCoordinate, Vector2 UvCoordinate);
+
+        /// <summary>
+        /// Points the camera at a Second Life region position, used by the context menu's Zoom In action.
+        /// </summary>
+        public void FocusCameraAt(Vector3 position)
+        {
+            Camera?.FocusAt(position);
+            RequestNextFrameRendering();
+        }
+
         public int QualityLevel
         {
             get => GetValue(QualityLevelProperty);
             set => SetValue(QualityLevelProperty, value);
+        }
+
+        public bool ShowPerformanceDetails
+        {
+            get => GetValue(ShowPerformanceDetailsProperty);
+            set => SetValue(ShowPerformanceDetailsProperty, value);
+        }
+
+        public bool AutoQuality
+        {
+            get => GetValue(AutoQualityProperty);
+            set => SetValue(AutoQualityProperty, value);
+        }
+
+        public double VolumeLodFactor
+        {
+            get => GetValue(VolumeLodFactorProperty);
+            set => SetValue(VolumeLodFactorProperty, value);
+        }
+
+        private string _rendererName = string.Empty;
+
+        /// <summary>The GL_RENDERER string reported by the context, used by the automatic quality preset.</summary>
+        public string RendererName => _rendererName;
+
+        /// <summary>
+        /// Picks a quality tier from GL_RENDERER. Software/WARP renderers and Intel HD/UHD parts get Low,
+        /// other integrated GPUs get Balanced, and discrete NVIDIA/AMD parts get High. Unknown names keep
+        /// the Balanced default.
+        /// </summary>
+        public static int SelectAutoQuality(string? rendererName)
+        {
+            if (string.IsNullOrWhiteSpace(rendererName) == true)
+            {
+                return 1;
+            }
+
+            var name = rendererName.ToUpperInvariant();
+            if (name.Contains("LLVMPIPE", StringComparison.Ordinal)
+                || name.Contains("SOFTWARE", StringComparison.Ordinal)
+                || name.Contains("SWIFTSHADER", StringComparison.Ordinal)
+                || name.Contains("BASIC RENDER", StringComparison.Ordinal)
+                || name.Contains("WARP", StringComparison.Ordinal))
+            {
+                return 0;
+            }
+
+            if (name.Contains("INTEL", StringComparison.Ordinal))
+            {
+                return name.Contains("HD GRAPHICS", StringComparison.Ordinal)
+                    || name.Contains("UHD GRAPHICS", StringComparison.Ordinal)
+                    ? 0
+                    : 1;
+            }
+
+            if (name.Contains("NVIDIA", StringComparison.Ordinal)
+                || name.Contains("GEFORCE", StringComparison.Ordinal)
+                || name.Contains("RTX", StringComparison.Ordinal)
+                || name.Contains("RADEON", StringComparison.Ordinal)
+                || name.Contains("AMD", StringComparison.Ordinal))
+            {
+                return 2;
+            }
+
+            return 1;
+        }
+
+        private string _performanceText = string.Empty;
+
+        public string PerformanceText
+        {
+            get => _performanceText;
+            private set => SetAndRaise(PerformanceTextProperty, ref _performanceText, value);
+        }
+
+        public int DrawDistance
+        {
+            get => GetValue(DrawDistanceProperty);
+            set => SetValue(DrawDistanceProperty, value);
+        }
+
+        public int MaximumFrameRate
+        {
+            get => GetValue(MaximumFrameRateProperty);
+            set => SetValue(MaximumFrameRateProperty, value);
+        }
+
+        public double RenderResolutionScale
+        {
+            get => GetValue(RenderResolutionScaleProperty);
+            set => SetValue(RenderResolutionScaleProperty, value);
+        }
+
+        public bool DynamicRenderResolution
+        {
+            get => GetValue(DynamicRenderResolutionProperty);
+            set => SetValue(DynamicRenderResolutionProperty, value);
         }
 
         public bool IsSettling
@@ -507,36 +961,127 @@ namespace LibFopSLop.Avalonia.Controls
             lastAvatarAllocBytes = Interlocked.Read(ref _lastAvatarBuildAllocationBytes),
             lastVertices = Interlocked.Read(ref _lastMeshVertexCount),
             lastTriangles = Interlocked.Read(ref _lastMeshTriangleCount),
+            lastStaticTerrainMs = WorldMeshBuilder.LastTerrainPhaseMilliseconds,
+            lastStaticObjectMs = WorldMeshBuilder.LastObjectPhaseMilliseconds,
+            lastStaticBatchMs = WorldMeshBuilder.LastBatchPhaseMilliseconds,
             lastStaticReason = _lastMeshBuildReason,
             lastAvatarReason = _lastAvatarBuildReason,
-            activeVertices = _activeMesh?.Vertices.Length ?? 0,
+            terrainCacheHits = _terrainCache.Hits,
+            terrainCacheMisses = _terrainCache.Misses,
+            terrainCachePatches = _terrainCache.PatchCount,
+            staticCellCacheHits = _staticCellCache.Hits,
+            staticCellCacheMisses = _staticCellCache.Misses,
+            staticCellCacheCells = _staticCellCache.CachedCells,
+            primitiveTemplates = WorldVolumeMeshBuilder.PrimitiveTemplateCount,
+            primitiveTemplateHits = WorldVolumeMeshBuilder.PrimitiveTemplateHits,
+            primitiveTemplateMisses = WorldVolumeMeshBuilder.PrimitiveTemplateMisses,
+            activeVertices = _activeMesh?.EffectiveVertexCount ?? 0,
             activeTriangles = _triangleCount,
             activeAvatarVertices = _activeAvatarMesh?.Vertices.Length ?? 0,
             activeAvatarTriangles = _avatarTriangleCount,
             activeRemoteAvatarVertices = _activeRemoteAvatarMesh?.Vertices.Length ?? 0,
             activeRemoteAvatarTriangles = _remoteAvatarTriangleCount,
             remoteAvatarBuilds = Interlocked.Read(ref _remoteAvatarMeshBuilds),
+            flexibleBuilds = Interlocked.Read(ref _flexibleMeshBuilds),
+            lastFlexibleMs = Interlocked.Read(ref _lastFlexibleMeshBuildMilliseconds),
+            activeFlexibleVertices = _activeFlexibleMesh?.Vertices.Length ?? 0,
+            activeFlexibleTriangles = _flexibleTriangleCount,
+            flexibleBatches = _activeFlexibleMesh?.Batches.Count ?? 0,
+            modelBatches = CountModelBatches(_activeMesh) + CountModelBatches(_activeFlexibleMesh),
+            movingPrims = WorldMeshBuilder.LastMovingPrimCount,
+            dormantMovingPrims = WorldMeshBuilder.LastDormantMovingPrimCount,
             lastRemoteAvatarMs = Interlocked.Read(ref _lastRemoteAvatarBuildMilliseconds),
             lastRemoteAvatarAllocBytes = Interlocked.Read(ref _lastRemoteAvatarBuildAllocationBytes),
+            remoteAvatarFragmentsBuilt = _remoteAvatarFragments.FragmentsBuilt,
+            remoteAvatarFragmentsReused = _remoteAvatarFragments.FragmentsReused,
+            remoteAvatarFragmentsCached = _remoteAvatarFragments.CachedFragments,
             animatedObjects = _activeMesh?.HasAnimatedObjects ?? false,
             staticBatches = _activeMesh?.Batches.Count ?? 0,
+            activeStaticCells = _gpuStaticCells.Count,
+            pendingStaticCellUploads = _pendingStaticCellParts.Count,
+            staticCellsReused = _activeMesh?.StaticCells.Count(layout => layout.Reused) ?? 0,
             avatarBatches = _activeAvatarMesh?.Batches.Count ?? 0,
             remoteAvatarBatches = _activeRemoteAvatarMesh?.Batches.Count ?? 0,
+            hudBatches = _activeHudMesh?.Batches.Count ?? 0,
+            hudVertices = _activeHudMesh?.Vertices.Length ?? 0,
             visibleBatches = _visibleBatchCount,
+            occlusionCulling = _occlusionCullingSupported,
+            occludedStaticCells = _frameOccludedStaticCells,
+            occludedStaticCellsTotal = Interlocked.Read(ref _occludedStaticCells),
         };
+
+        private static int CountModelBatches(WorldMesh? mesh)
+        {
+            if (mesh is null)
+            {
+                return 0;
+            }
+
+            var count = 0;
+            foreach (var batch in mesh.Batches)
+            {
+                if (batch.ModelObjectId != Guid.Empty)
+                {
+                    count++;
+                }
+            }
+
+            return count;
+        }
 
         internal object TextureCacheDiagnostics => new
         {
             gpuTextures = _gpuTextures.Count,
             gpuTextureBytes = _gpuTextureBytes,
-            discardDivisor = MaximumGpuTextureDimension / _gpuTextureDimensionLimit,
+            gpuTextureByteLimit = _gpuTextureByteLimit,
+            gpuTextureEvictions = _gpuTextureEvictions,
+            gpuTextureBudgetReductions = _gpuTextureBudgetReductions,
+            compressedTextures = _gpuTextures.Values.Count(texture => texture.Compressed),
+            compressedTextureBytes = _gpuTextures.Values.Where(texture => texture.Compressed).Sum(texture => texture.ByteCount),
+            compressedTexturesSupported = WorldTextureCompressionSupport.BcAvailable,
+            discardDivisor = _maximumGpuTextureDimension / _gpuTextureDimensionLimit,
             queuedUploads = _textureUploads.Count,
             sceneTextures = _activeMesh?.Textures.Count ?? 0,
+            hudTextures = _activeHudTextureIds.Count,
+            hudTexturesResident = _activeHudTextureIds.Count(id => _gpuTextures.ContainsKey(id)),
             particles = _particles.ParticleCount,
             particleEmitters = _particles.EmitterCount,
         };
 
         internal WorldFrameTiming FrameTiming => _frameTimer.Capture();
+
+        internal WorldRenderStageTimings StageTimings => _stageTimings;
+
+        internal WorldGpuStageTimings GpuStageTimings => new(
+            _gpuTimingSupported,
+            GpuStageMilliseconds(GpuStageSky),
+            GpuStageMilliseconds(GpuStageMeshUpload),
+            GpuStageMilliseconds(GpuStageTextureUpload),
+            GpuStageMilliseconds(GpuStageProbeCapture),
+            GpuStageMilliseconds(GpuStageShadow),
+            GpuStageMilliseconds(GpuStageSpotShadow),
+            GpuStageMilliseconds(GpuStageMirror),
+            GpuStageMilliseconds(GpuStageScene),
+            GpuStageMilliseconds(GpuStageParticles),
+            GpuStageMilliseconds(GpuStagePost),
+            GpuStageMilliseconds(GpuStageHud));
+
+        internal object GpuTimingDiagnostics => new
+        {
+            supported = _gpuTimingSupported,
+            usingExt = _gpuTimingUsingExt,
+            apis = _gpuTimingApiList,
+            begins = Interlocked.Read(ref _gpuTimingBegins),
+            results = Interlocked.Read(ref _gpuTimingResults),
+            genError = _gpuTimingGenError,
+            firstQuery = _gpuTimingFirstQuery,
+        };
+
+        private double? GpuStageMilliseconds(int stage)
+        {
+            var milliseconds = _gpuStageMilliseconds[stage];
+            return milliseconds < 0 ? null : Math.Round(milliseconds, 3);
+        }
 
         internal object FrameLoopDiagnostics => new
         {
@@ -544,8 +1089,15 @@ namespace LibFopSLop.Avalonia.Controls
             animationFrameCallbacks = Interlocked.Read(ref _animationFrameCallbacks),
             animationFramePending = _animationFramePending,
             animationFrameGeneration = _animationFrameGeneration,
+            frameRateCap = MaximumFrameRate,
+            renderResolutionScale = DynamicRenderResolution == true ? _dynamicRenderScale : RenderResolutionScale,
+            dynamicRenderResolution = DynamicRenderResolution,
+            animationFrameLatencyMilliseconds = _animationFrameLatencySeconds * 1000.0,
             attached = _isAttached,
             visible = IsEffectivelyVisible,
+            autoQuality = AutoQuality,
+            qualityLevel = QualityLevel,
+            rendererName = _rendererName,
         };
 
         internal void ResetFrameTiming()
@@ -573,6 +1125,14 @@ namespace LibFopSLop.Avalonia.Controls
         public void InjectPointerReleased()
         {
             EnsureUiThread();
+            var pendingContextRequest = _pendingObjectContextRequest;
+            _pendingObjectContextRequest = null;
+            if (pendingContextRequest is not null)
+            {
+                ObjectContextRequested?.Invoke(this, pendingContextRequest);
+                return;
+            }
+
             EndCameraDrag();
         }
 
@@ -663,16 +1223,51 @@ namespace LibFopSLop.Avalonia.Controls
             base.OnPropertyChanged(change);
             if (change.Property == QualityLevelProperty)
             {
+                // The Low tier keeps a smaller resident texture set; AdaptiveGpuTextureBudget trims further
+                // from observed pressure. Ultra may upload 2048 px textures and decode at that size.
+                _maximumGpuTextureDimension = QualityLevel >= 3 ? UltraGpuTextureDimension : MaximumGpuTextureDimension;
+                _gpuTextureDimensionLimit = _maximumGpuTextureDimension;
+                _gpuTextureByteLimit = QualityLevel == 0 ? LowQualityGpuTextureBytes : MaximumGpuTextureBytes;
+                _budgetEvaluationTimestamp = 0;
+                _lastBudgetEvictionCount = _gpuTextureEvictions;
+            }
+            if (change.Property == AutoQualityProperty
+                && AutoQuality == true
+                && _rendererName.Length > 0)
+            {
+                QualityLevel = SelectAutoQuality(_rendererName);
+            }
+            if (change.Property == QualityLevelProperty || change.Property == DrawDistanceProperty || change.Property == VolumeLodFactorProperty)
+            {
+                _staticCellCache.Reset();
                 _preparedRevision = -1;
                 _preparedTextureRevision = -1;
                 _lastMeshBuildCompletedTimestamp = 0;
                 _preparedCameraPosition = new Vector3(float.NaN);
+                _preparedFlexibleRevision = -1;
+                _preparedFlexibleCameraPosition = new Vector3(float.NaN);
             }
-            if (change.Property == SceneProperty || change.Property == CameraProperty || change.Property == QualityLevelProperty)
+            if (change.Property == RenderResolutionScaleProperty)
+            {
+                RequestNextFrameRendering();
+            }
+            if (change.Property == DynamicRenderResolutionProperty)
+            {
+                _dynamicRenderScale = 1.0;
+                _dynamicFrameMilliseconds = 0;
+                _nextDynamicScaleAdjustmentTimestamp = 0;
+                RequestNextFrameRendering();
+            }
+            if (change.Property == SceneProperty
+                || change.Property == CameraProperty
+                || change.Property == QualityLevelProperty
+                || change.Property == DrawDistanceProperty
+                || change.Property == VolumeLodFactorProperty)
             {
                 Dispatcher.UIThread.Post(() =>
                 {
                     QueueMeshBuild();
+                    QueueFlexibleMeshBuild();
                     QueueAvatarMeshBuild();
                     QueueRemoteAvatarMeshBuild();
                     RequestNextFrameRendering();
@@ -741,6 +1336,19 @@ namespace LibFopSLop.Avalonia.Controls
         protected override void OnPointerReleased(PointerReleasedEventArgs e)
         {
             base.OnPointerReleased(e);
+            var pendingContextRequest = _pendingObjectContextRequest;
+            _pendingObjectContextRequest = null;
+            if (pendingContextRequest is not null)
+            {
+                // The official viewer opens the object pie menu when the right button comes up.
+                if (e.InitialPressMouseButton == MouseButton.Right)
+                {
+                    ObjectContextRequested?.Invoke(this, pendingContextRequest);
+                    e.Handled = true;
+                }
+                return;
+            }
+
             if (_cameraDragMode == CameraDragMode.None)
             {
                 return;
@@ -754,6 +1362,7 @@ namespace LibFopSLop.Avalonia.Controls
         protected override void OnPointerCaptureLost(PointerCaptureLostEventArgs e)
         {
             base.OnPointerCaptureLost(e);
+            _pendingObjectContextRequest = null;
             EndCameraDrag();
         }
 
@@ -782,15 +1391,33 @@ namespace LibFopSLop.Avalonia.Controls
             try
             {
                 _api = new OpenGlApi(gl);
+                var extensions = _api.GetExtensions() ?? string.Empty;
+                if (_api.GetString is { } getString
+                    && getString(OpenGlApi.Renderer) is var rendererPointer
+                    && rendererPointer != IntPtr.Zero)
+                {
+                    _rendererName = Marshal.PtrToStringAnsi(rendererPointer) ?? string.Empty;
+                }
+                if (AutoQuality == true)
+                {
+                    QualityLevel = SelectAutoQuality(_rendererName);
+                }
+                WorldTextureCompressionSupport.BcAvailable = _api.CompressedTexImage2D is not null
+                    && (extensions.Contains("GL_EXT_texture_compression_s3tc", StringComparison.Ordinal)
+                        || extensions.Contains("GL_NV_texture_compression_s3tc", StringComparison.Ordinal)
+                        || extensions.Contains("GL_ANGLE_texture_compression_dxt5", StringComparison.Ordinal));
+                InitializeGpuTiming(_api, extensions);
                 InitializeResources(_api, gl);
                 PostRendererReady($"OpenGL {GlVersion}");
                 QueueMeshBuild();
+                QueueFlexibleMeshBuild();
                 QueueAvatarMeshBuild();
                 QueueRemoteAvatarMeshBuild();
                 RequestNextFrameRendering();
             }
             catch (Exception exception)
             {
+                WorldTextureCompressionSupport.BcAvailable = false;
                 PostRendererFailure("3D unavailable", $"OpenGL initialization failed: {exception.Message}");
                 Trace.TraceError($"3D initialization failed: {exception}");
             }
@@ -804,18 +1431,36 @@ namespace LibFopSLop.Avalonia.Controls
                 return;
             }
 
-            var frameTimestamp = Stopwatch.GetTimestamp();
+            _gpuTimingFrame ^= 1;            var frameTimestamp = Stopwatch.GetTimestamp();
             var frameDelta = _lastFrameTimestamp == 0 ? 0 : (float)Stopwatch.GetElapsedTime(_lastFrameTimestamp, frameTimestamp).TotalSeconds;
             _lastFrameTimestamp = frameTimestamp;
+            _lastFrameMilliseconds = frameDelta * 1000f;
+            AdaptDynamicRenderScale(frameDelta, frameTimestamp);
             Camera?.Advance(frameDelta);
             QueueMeshBuild();
+            QueueFlexibleMeshBuild();
             QueueAvatarMeshBuild();
             QueueRemoteAvatarMeshBuild();
             _shaderTimeSeconds = (float)Stopwatch.GetElapsedTime(_renderStartTimestamp).TotalSeconds;
             var renderScaling = global::Avalonia.Controls.TopLevel.GetTopLevel(this)?.RenderScaling ?? 1;
-            var pixelWidth = Math.Max(1, checked((int)Math.Round(Bounds.Width * renderScaling)));
-            var pixelHeight = Math.Max(1, checked((int)Math.Round(Bounds.Height * renderScaling)));
-            var antiAliased = EnsureSceneTarget(api, pixelWidth, pixelHeight);
+            var outputWidth = Math.Max(1, checked((int)Math.Round(Bounds.Width * renderScaling)));
+            var outputHeight = Math.Max(1, checked((int)Math.Round(Bounds.Height * renderScaling)));
+            var resolutionScale = DynamicRenderResolution == true
+                ? _dynamicRenderScale
+                : Math.Clamp(RenderResolutionScale, 0.5, 1.0);
+            var pixelWidth = Math.Max(1, checked((int)Math.Round(outputWidth * resolutionScale)));
+            var pixelHeight = Math.Max(1, checked((int)Math.Round(outputHeight * resolutionScale)));
+            // Low quality renders straight to the backbuffer unless a reduced-resolution target is needed
+            // for upscaling; the scene target exists for FXAA, bloom and resolution scaling.
+            var needsSceneTarget = QualityLevel > 0 || resolutionScale < 0.999;
+            var antiAliased = needsSceneTarget && EnsureSceneTarget(api, pixelWidth, pixelHeight);
+            if (antiAliased == false && resolutionScale < 0.999)
+            {
+                // No scene target available: render at full output size rather than a corner viewport.
+                pixelWidth = outputWidth;
+                pixelHeight = outputHeight;
+            }
+
             var renderFramebuffer = antiAliased == true ? checked((int)_sceneFramebuffer) : framebuffer;
             api.BindFramebuffer(OpenGlApi.Framebuffer, checked((uint)renderFramebuffer));
             api.Viewport(0, 0, pixelWidth, pixelHeight);
@@ -828,19 +1473,35 @@ namespace LibFopSLop.Avalonia.Controls
                 ?? WorldCamera.CalculateViewPose((new Vector3(128, 128, 25), Vector3.UnitX, 0, 0.27f, 15f));
             var renderCameraPosition = SecondLifeCoordinates.ToRenderPosition(cameraPose.Eye);
             var renderCameraFocus = SecondLifeCoordinates.ToRenderPosition(cameraPose.Focus);
+            _stageTimings = default;
+            _modelTransforms.Clear();
+            var stageStart = Stopwatch.GetTimestamp();
+            BeginGpuStage(api, GpuStageSky);
             DrawSky(
                 api,
                 renderCameraPosition,
                 renderCameraFocus,
                 pixelWidth / (float)pixelHeight,
                 MathF.PI / 3f);
+            EndGpuStage(api, GpuStageSky);
+            _stageTimings = _stageTimings with { SkyMilliseconds = ElapsedStageMilliseconds(stageStart) };
 
-            var mesh = _staticUpload is null ? Interlocked.Exchange(ref _pendingMesh, null) : null;
-            if (mesh is not null)
+            stageStart = Stopwatch.GetTimestamp();
+            BeginGpuStage(api, GpuStageMeshUpload);
+            var staticBuild = _staticUpload is null ? Interlocked.Exchange(ref _pendingStaticBuild, null) : null;
+            if (staticBuild is not null)
             {
-                BeginUploadMesh(api, mesh);
+                if (staticBuild.WholeMesh is { } wholeMesh)
+                {
+                    BeginUploadMesh(api, wholeMesh);
+                }
+                else
+                {
+                    ApplyStaticBuild(api, staticBuild);
+                }
             }
             ProcessUploadMesh(api);
+            ProcessStaticCellUploads(api);
             var avatarMesh = Interlocked.Exchange(ref _pendingAvatarMesh, null);
             if (avatarMesh is not null)
             {
@@ -851,13 +1512,45 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 UploadRemoteAvatarMesh(api, remoteAvatarMesh);
             }
-            UploadPendingTextures(api);
+            var flexibleMesh = Interlocked.Exchange(ref _pendingFlexibleMesh, null);
+            if (flexibleMesh is not null
+                && (Scene?.HasFlexibleObjects == true
+                    || Scene?.HasMovingObjects == true
+                    || Scene?.HasAnimatedWornObjects == true))
+            {
+                UploadFlexibleMesh(api, flexibleMesh);
+            }
             AdvanceSkinPalettes(api);
-            if ((_indexCount == 0 || _activeMesh is null) && _avatarIndexCount == 0 && _remoteAvatarIndexCount == 0)
+            RefreshActiveBatchAlphaModes();
+            UpdateHudMesh(api, pixelWidth, pixelHeight);
+            EndGpuStage(api, GpuStageMeshUpload);
+            _stageTimings = _stageTimings with { MeshUploadMilliseconds = ElapsedStageMilliseconds(stageStart) };
+
+            stageStart = Stopwatch.GetTimestamp();
+            BeginGpuStage(api, GpuStageTextureUpload);
+            UploadPendingTextures(api);
+            EndGpuStage(api, GpuStageTextureUpload);
+            _stageTimings = _stageTimings with { TextureUploadMilliseconds = ElapsedStageMilliseconds(stageStart) };
+            if ((_indexCount == 0 || _activeMesh is null)
+                && _avatarIndexCount == 0
+                && _remoteAvatarIndexCount == 0
+                && _flexibleIndexCount == 0)
             {
                 _visibleBatchCount = 0;
                 Interlocked.Increment(ref _renderedFrames);
-                CompleteFrame(api, framebuffer, renderFramebuffer, antiAliased, pixelWidth, pixelHeight);
+                stageStart = Stopwatch.GetTimestamp();
+                BeginGpuStage(api, GpuStagePost);
+                CompleteFrame(api, framebuffer, renderFramebuffer, antiAliased, pixelWidth, pixelHeight, outputWidth, outputHeight);
+                EndGpuStage(api, GpuStagePost);
+                _stageTimings = _stageTimings with { PostMilliseconds = ElapsedStageMilliseconds(stageStart) };
+                stageStart = Stopwatch.GetTimestamp();
+                BeginGpuStage(api, GpuStageHud);
+                DrawHud(api, framebuffer, outputWidth, outputHeight);
+                EndGpuStage(api, GpuStageHud);
+                _stageTimings = _stageTimings with { HudMilliseconds = ElapsedStageMilliseconds(stageStart) };
+                // Capture last: the diagnostics screenshot should show what the window shows,
+                // including HUDs drawn over the resolved scene.
+                CompletePendingCapture(api, framebuffer, outputWidth, outputHeight);
                 RecordFrameTiming(frameDelta, frameTimestamp);
                 return;
             }
@@ -869,47 +1562,84 @@ namespace LibFopSLop.Avalonia.Controls
                 // loading gets the whole CPU and GPU.
                 _visibleBatchCount = 0;
                 Interlocked.Increment(ref _renderedFrames);
-                CompleteFrame(api, framebuffer, renderFramebuffer, antiAliased, pixelWidth, pixelHeight);
+                stageStart = Stopwatch.GetTimestamp();
+                BeginGpuStage(api, GpuStagePost);
+                CompleteFrame(api, framebuffer, renderFramebuffer, antiAliased, pixelWidth, pixelHeight, outputWidth, outputHeight);
+                EndGpuStage(api, GpuStagePost);
+                _stageTimings = _stageTimings with { PostMilliseconds = ElapsedStageMilliseconds(stageStart) };
+                CompletePendingCapture(api, framebuffer, outputWidth, outputHeight);
                 RecordFrameTiming(frameDelta, frameTimestamp);
                 return;
             }
 
             var drawDistance = GetDrawDistance();
+            var effectsEnabled = QualityLevel > 0;
+            // Balanced captures one probe cubemap; High captures the pair. Low disables probes entirely.
+            var maximumProbes = QualityLevel >= 2 ? 2 : 1;
             var viewProjection = CreateViewProjection(cameraPose, pixelWidth / (float)pixelHeight, drawDistance + 64f);
             _renderedViewProjection = viewProjection;
             var frustum = WorldFrustum.FromViewProjection(viewProjection);
-            if (_activeMesh is not null)
+            if (_activeMesh is not null && effectsEnabled)
             {
-                TryCaptureProbes(api, renderFramebuffer, pixelWidth, pixelHeight, drawDistance, _activeMesh.ReflectionProbes);
+                stageStart = Stopwatch.GetTimestamp();
+                BeginGpuStage(api, GpuStageProbeCapture);
+                TryCaptureProbes(api, renderFramebuffer, pixelWidth, pixelHeight, drawDistance, _activeMesh.ReflectionProbes, maximumProbes);
+                EndGpuStage(api, GpuStageProbeCapture);
+                _stageTimings = _stageTimings with { ProbeCaptureMilliseconds = ElapsedStageMilliseconds(stageStart) };
+                stageStart = Stopwatch.GetTimestamp();
+                BeginGpuStage(api, GpuStageShadow);
                 UpdateShadowMap(api, renderFramebuffer, pixelWidth, pixelHeight, drawDistance, renderCameraFocus);
+                EndGpuStage(api, GpuStageShadow);
+                _stageTimings = _stageTimings with { ShadowMilliseconds = ElapsedStageMilliseconds(stageStart) };
+                stageStart = Stopwatch.GetTimestamp();
+                BeginGpuStage(api, GpuStageSpotShadow);
                 UpdateSpotShadowMaps(api, renderFramebuffer, pixelWidth, pixelHeight);
-                UpdateMirrorReflection(
-                    api,
-                    renderFramebuffer,
-                    pixelWidth,
-                    pixelHeight,
-                    renderCameraPosition,
-                    renderCameraFocus,
-                    drawDistance,
-                    _activeMesh.ReflectionProbes);
+                EndGpuStage(api, GpuStageSpotShadow);
+                _stageTimings = _stageTimings with { SpotShadowMilliseconds = ElapsedStageMilliseconds(stageStart) };
+                if (QualityLevel >= 2)
+                {
+                    // Mirror probes re-render the scene into a reflection target; keep them on the High tier only.
+                    stageStart = Stopwatch.GetTimestamp();
+                    BeginGpuStage(api, GpuStageMirror);
+                    UpdateMirrorReflection(
+                        api,
+                        renderFramebuffer,
+                        pixelWidth,
+                        pixelHeight,
+                        renderCameraPosition,
+                        renderCameraFocus,
+                        drawDistance,
+                        _activeMesh.ReflectionProbes);
+                    EndGpuStage(api, GpuStageMirror);
+                    _stageTimings = _stageTimings with { MirrorMilliseconds = ElapsedStageMilliseconds(stageStart) };
+                }
             }
 
+            stageStart = Stopwatch.GetTimestamp();
+            BeginGpuStage(api, GpuStageScene);
             api.UseProgram(_program);
             api.UniformMatrix4fv(_viewProjectionLocation, 1, false, MatrixToOpenGlColumnMajor(viewProjection));
             api.Uniform3f(_cameraPositionLocation, renderCameraPosition.X, renderCameraPosition.Y, renderCameraPosition.Z);
             SetAtmosphereUniforms(api, drawDistance);
             SetLightUniforms(api, _activeMesh?.Lights ?? Array.Empty<WorldPointLight>());
             SetSpotLightUniforms(api, _activeMesh?.SpotLights ?? Array.Empty<WorldSpotLight>());
-            SetProbeUniforms(api, _activeMesh?.ReflectionProbes ?? Array.Empty<WorldReflectionProbe>());
+            SetProbeUniforms(
+                api,
+                effectsEnabled ? _activeMesh?.ReflectionProbes ?? Array.Empty<WorldReflectionProbe>() : Array.Empty<WorldReflectionProbe>(),
+                maximumProbes);
             SetEnvironmentMaps(api);
             SetShadowUniforms(api);
             SetSpotShadowUniforms(api);
             SetMirrorUniforms(api);
-            _visibleBatchCount = DrawSceneBatches(api, renderCameraPosition, renderCameraFocus - renderCameraPosition, frustum);
+            _visibleBatchCount = DrawSceneBatches(api, renderCameraPosition, renderCameraFocus - renderCameraPosition, frustum, mainView: true);
+            EndGpuStage(api, GpuStageScene);
+            _stageTimings = _stageTimings with { SceneMilliseconds = ElapsedStageMilliseconds(stageStart) };
 
             api.DepthMask(true);
             api.Disable(OpenGlApi.Blend);
             api.Enable(OpenGlApi.CullFaceCapability);
+            stageStart = Stopwatch.GetTimestamp();
+            BeginGpuStage(api, GpuStageParticles);
             var now = Stopwatch.GetTimestamp();
             var particleDelta = _lastParticleTimestamp == 0
                 ? 0
@@ -917,14 +1647,233 @@ namespace LibFopSLop.Avalonia.Controls
             _lastParticleTimestamp = now;
             _particles.Update(particleDelta, Scene?.GetWind() ?? WorldWindField.Default);
             DrawParticles(api, renderCameraPosition, renderCameraFocus, drawDistance + 32f);
+            EndGpuStage(api, GpuStageParticles);
+            _stageTimings = _stageTimings with { ParticleMilliseconds = ElapsedStageMilliseconds(stageStart) };
             Interlocked.Increment(ref _renderedFrames);
-            CompleteFrame(api, framebuffer, renderFramebuffer, antiAliased, pixelWidth, pixelHeight);
+            stageStart = Stopwatch.GetTimestamp();
+            BeginGpuStage(api, GpuStagePost);
+            CompleteFrame(api, framebuffer, renderFramebuffer, antiAliased, pixelWidth, pixelHeight, outputWidth, outputHeight);
+            EndGpuStage(api, GpuStagePost);
+            _stageTimings = _stageTimings with { PostMilliseconds = ElapsedStageMilliseconds(stageStart) };
+            stageStart = Stopwatch.GetTimestamp();
+            BeginGpuStage(api, GpuStageHud);
+            DrawHud(api, framebuffer, outputWidth, outputHeight);
+            EndGpuStage(api, GpuStageHud);
+            _stageTimings = _stageTimings with { HudMilliseconds = ElapsedStageMilliseconds(stageStart) };
+            // Capture last so the diagnostics screenshot includes the HUD pass.
+            CompletePendingCapture(api, framebuffer, outputWidth, outputHeight);
             RecordFrameTiming(frameDelta, frameTimestamp);
+        }
+
+        private static double ElapsedStageMilliseconds(long startTimestamp)
+        {
+            return Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
+        }
+
+        /// <summary>
+        /// Rebuild cadence for an animated avatar overlay. Animation close to the camera keeps 20 Hz; flexible
+        /// attachments that are only present farther away rebuild at 10 or 5 Hz. The flexible simulator clamps
+        /// its frame step to 0.2 s, so even the slowest tier keeps the simulation stable.
+        /// </summary>
+        public static double SelectAnimatedOverlayRebuildSeconds(bool hasAnimatedObjects, float nearestAnimatedDistance)
+        {
+            if (hasAnimatedObjects == false || nearestAnimatedDistance <= 8f)
+            {
+                return AvatarFlexibleRebuildSeconds;
+            }
+
+            return nearestAnimatedDistance <= 24f ? 0.1 : 0.2;
+        }
+
+        /// <summary>
+        /// GPU timer queries can serialize some drivers, so they stay off unless explicitly requested by a
+        /// benchmark or profiling run.
+        /// </summary>
+        private static bool GpuTimingEnabled =>
+            string.Equals(Environment.GetEnvironmentVariable("LIBFOPSLOP_GPU_TIMING"), "1", StringComparison.Ordinal);
+
+        private void InitializeGpuTiming(OpenGlApi api, string extensions)
+        {            DeleteGpuTimingQueries(api);
+            Array.Fill(_gpuStageMilliseconds, -1);
+            _gpuTimingSupported = GpuTimingEnabled
+                && api.QueryGen is not null
+                && api.QueryDelete is not null
+                && api.QueryBegin is not null
+                && api.QueryEnd is not null
+                && api.QueryResultRead is not null
+                && extensions.Contains("EXT_disjoint_timer_query", StringComparison.Ordinal);
+            _gpuTimingUsingExt = api.GenQueriesExt is not null
+                && api.BeginQueryExt is not null
+                && api.EndQueryExt is not null
+                && api.GetQueryObjectuivExt is not null;
+            _gpuTimingApiList = $"gen={(api.GenQueries is not null)}/ext{(api.GenQueriesExt is not null)},"
+                + $"begin={(api.BeginQuery is not null)}/ext{(api.BeginQueryExt is not null)},"
+                + $"end={(api.EndQuery is not null)}/ext{(api.EndQueryExt is not null)},"
+                + $"read={(api.GetQueryObjectuiv is not null)}/ext{(api.GetQueryObjectuivExt is not null)}";
+            Interlocked.Exchange(ref _gpuTimingBegins, 0);
+            Interlocked.Exchange(ref _gpuTimingResults, 0);
+            _gpuTimingGenError = 0;
+            _gpuTimingFirstQuery = 0;
+            if (_gpuTimingSupported == false)
+            {
+                return;
+            }
+
+            try
+            {
+                for (var index = 0; index < _gpuTimingQueries.Length; index++)
+                {
+                    api.QueryGen!(1, out var query);
+                    if (index == 0)
+                    {
+                        _gpuTimingFirstQuery = query;
+                    }
+
+                    _gpuTimingQueries[index] = query;
+                }
+
+                if (api.GetError is not null)
+                {
+                    _gpuTimingGenError = api.GetError();
+                }
+            }
+            catch (Exception exception) when (exception is NotSupportedException or EntryPointNotFoundException)
+            {
+                DeleteGpuTimingQueries(api);
+                _gpuTimingSupported = false;
+            }
+        }
+
+        private void DeleteGpuTimingQueries(OpenGlApi api)
+        {
+            _gpuTimingSupported = false;
+            Array.Clear(_gpuTimingPending);
+            Array.Clear(_gpuTimingActive);
+            if (api.QueryDelete is null)
+            {
+                return;
+            }
+
+            for (var index = 0; index < _gpuTimingQueries.Length; index++)
+            {
+                if (_gpuTimingQueries[index] == 0)
+                {
+                    continue;
+                }
+
+                var query = _gpuTimingQueries[index];
+                api.QueryDelete(1, ref query);
+                _gpuTimingQueries[index] = 0;
+            }
+        }
+
+        /// <summary>
+        /// Starts a GPU timer for a stage. Each stage has two query objects; if the previous use of this
+        /// slot has not produced a result yet, the stage is left untimed for this frame rather than stalling.
+        /// </summary>
+        private void BeginGpuStage(OpenGlApi api, int stage)
+        {
+            if (_gpuTimingSupported == false || _gpuTimingActive[stage] == true)
+            {
+                return;
+            }
+
+            var index = (stage * 2) + _gpuTimingFrame;
+            if (_gpuTimingPending[index] == true)
+            {
+                api.QueryResultRead!(_gpuTimingQueries[index], OpenGlApi.QueryResultAvailable, out var available);
+                if (available == 0)
+                {
+                    return;
+                }
+
+                api.QueryResultRead!(_gpuTimingQueries[index], OpenGlApi.QueryResult, out var nanoseconds);
+                _gpuStageMilliseconds[stage] = nanoseconds / 1_000_000.0;
+                _gpuTimingPending[index] = false;
+                Interlocked.Increment(ref _gpuTimingResults);
+            }
+
+            api.QueryBegin!(OpenGlApi.TimeElapsed, _gpuTimingQueries[index]);
+            Interlocked.Increment(ref _gpuTimingBegins);
+            _gpuTimingPending[index] = true;
+            _gpuTimingActive[stage] = true;
+        }
+
+        private void EndGpuStage(OpenGlApi api, int stage)
+        {
+            if (_gpuTimingActive[stage] == false)
+            {
+                return;
+            }
+
+            _gpuTimingActive[stage] = false;
+            api.QueryEnd!(OpenGlApi.TimeElapsed);
         }
 
         private void RecordFrameTiming(float frameDelta, long frameTimestamp)
         {
             _frameTimer.Record(frameDelta * 1000.0, Stopwatch.GetElapsedTime(frameTimestamp).TotalMilliseconds);
+        }
+
+        /// <summary>
+        /// Adjusts the render scale toward the target frame time when dynamic resolution is selected. The scale
+        /// steps once per second with hysteresis, bounded to 0.5–1.0, and is skipped while settling or unfocused.
+        /// </summary>
+        private void AdaptDynamicRenderScale(float frameDelta, long frameTimestamp)
+        {
+            if (DynamicRenderResolution == false)
+            {
+                _dynamicRenderScale = 1.0;
+                _dynamicFrameMilliseconds = 0;
+                return;
+            }
+
+            if (frameDelta <= 0 || IsSettling == true)
+            {
+                return;
+            }
+
+            var topLevel = global::Avalonia.Controls.TopLevel.GetTopLevel(this);
+            if (topLevel is global::Avalonia.Controls.Window window && window.IsActive == false)
+            {
+                return;
+            }
+
+            var milliseconds = frameDelta * 1000.0;
+            _dynamicFrameMilliseconds = _dynamicFrameMilliseconds <= 0
+                ? milliseconds
+                : (_dynamicFrameMilliseconds * 0.9) + (milliseconds * 0.1);
+            if (frameTimestamp < _nextDynamicScaleAdjustmentTimestamp)
+            {
+                return;
+            }
+
+            _nextDynamicScaleAdjustmentTimestamp = frameTimestamp + Stopwatch.Frequency;
+            var targetMilliseconds = MaximumFrameRate > 0 ? 1000.0 / MaximumFrameRate : 1000.0 / 60.0;
+            var stageMilliseconds =
+                _stageTimings.SkyMilliseconds
+                + _stageTimings.MeshUploadMilliseconds
+                + _stageTimings.TextureUploadMilliseconds
+                + _stageTimings.ProbeCaptureMilliseconds
+                + _stageTimings.ShadowMilliseconds
+                + _stageTimings.SpotShadowMilliseconds
+                + _stageTimings.MirrorMilliseconds
+                + _stageTimings.SceneMilliseconds
+                + _stageTimings.ParticleMilliseconds
+                + _stageTimings.PostMilliseconds
+                + _stageTimings.HudMilliseconds;
+            if (_dynamicFrameMilliseconds > targetMilliseconds * 1.5 && _dynamicRenderScale > 0.5)
+            {
+                _dynamicRenderScale = Math.Max(0.5, _dynamicRenderScale - 0.1);
+                RequestNextFrameRendering();
+            }
+            else if (_dynamicFrameMilliseconds < targetMilliseconds * 1.1
+                && stageMilliseconds < targetMilliseconds * 0.75
+                && _dynamicRenderScale < 1.0)
+            {
+                _dynamicRenderScale = Math.Min(1.0, _dynamicRenderScale + 0.05);
+                RequestNextFrameRendering();
+            }
         }
 
         /// <summary>
@@ -938,11 +1887,14 @@ namespace LibFopSLop.Avalonia.Controls
             _lastSkinTimestamp = now;
             var frame = Scene?.CaptureAvatarSkinFrame() ?? WorldAvatarSkinFrame.Empty;
             var presentation = Scene?.CaptureSelfAvatarPresentation() ?? default;
-            foreach (var binding in new[] { _selfSkin, _remoteSkin })
+            Advance(_selfSkin);
+            Advance(_remoteSkin);
+
+            void Advance(SkinPaletteBinding binding)
             {
                 if (binding.State.Layout is not { } layout)
                 {
-                    continue;
+                    return;
                 }
 
                 binding.State.Advance(frame, presentation.AvatarId, presentation.Pose, now, frameSeconds);
@@ -1017,6 +1969,53 @@ namespace LibFopSLop.Avalonia.Controls
                 : batch.SortCenter;
         }
 
+        private Vector3 BatchDrawCenter(WorldDrawBatch batch, SkinPaletteBinding? skin)
+        {
+            var center = BatchCenter(batch, skin);
+            return batch.ModelObjectId == Guid.Empty
+                ? center
+                : Vector3.Transform(center, GetModelTransform(batch.ModelObjectId));
+        }
+
+        private Matrix4x4 GetModelTransform(WorldDrawBatch batch)
+        {
+            return batch.ModelObjectId == Guid.Empty
+                ? Matrix4x4.Identity
+                : GetModelTransform(batch.ModelObjectId);
+        }
+
+        private Matrix4x4 GetModelTransform(Guid objectId)
+        {
+            if (objectId == Guid.Empty)
+            {
+                return Matrix4x4.Identity;
+            }
+
+            if (_modelTransforms.TryGetValue(objectId, out var cached) == true)
+            {
+                return cached;
+            }
+
+            // The dynamic prim mesh carries worn flexible/glTF-animated attachments with the avatar id
+            // as their model object. Use the presented (dead-reckoned and damped) root the skinned
+            // body uses, so the attachment does not lag the avatar between terse simulator updates.
+            Matrix4x4 transform;
+            if (_selfSkin.State.TryGetRootMatrix(objectId, out var presentedRoot) == true
+                || _remoteSkin.State.TryGetRootMatrix(objectId, out presentedRoot) == true)
+            {
+                transform = SecondLifeCoordinates.ToRenderSpaceTransform(presentedRoot);
+            }
+            else
+            {
+                transform = Scene?.TryGetRigidRenderTransform(objectId, out var found) == true
+                    ? SecondLifeCoordinates.ToRenderSpaceTransform(found)
+                    : Matrix4x4.Identity;
+            }
+
+            _modelTransforms[objectId] = transform;
+            return transform;
+        }
+
         /// <summary>Points the active program's skinning uniforms at a batch's palette range, or disables skinning.</summary>
         private void SetSkinUniforms(OpenGlApi api, SkinLocations locations, WorldDrawBatch batch, SkinPaletteBinding? skin)
         {
@@ -1041,22 +2040,21 @@ namespace LibFopSLop.Avalonia.Controls
             int framebuffer,
             int renderFramebuffer,
             bool antiAliased,
-            int pixelWidth,
-            int pixelHeight)
+            int renderWidth,
+            int renderHeight,
+            int outputWidth,
+            int outputHeight)
         {
             if (antiAliased == true)
             {
-                DrawPostProcess(api, framebuffer, pixelWidth, pixelHeight);
-                CompletePendingCapture(api, framebuffer, pixelWidth, pixelHeight);
-                return;
+                DrawPostProcess(api, framebuffer, renderWidth, renderHeight, outputWidth, outputHeight);
             }
-
-            CompletePendingCapture(api, renderFramebuffer, pixelWidth, pixelHeight);
         }
 
         protected override void OnOpenGlDeinit(GlInterface gl)
         {
             CancelMeshBuild();
+            WorldTextureCompressionSupport.BcAvailable = false;
             var api = _api;
             if (api is null)
             {
@@ -1073,6 +2071,7 @@ namespace LibFopSLop.Avalonia.Controls
             _textureUploads.Clear();
             _queuedTextureUploads.Clear();
             _gpuTextureBytes = 0;
+            DeleteAllGpuStaticCells(api);
             if (_checkerTexture != 0)
             {
                 api.DeleteTextures(1, ref _checkerTexture);
@@ -1082,6 +2081,20 @@ namespace LibFopSLop.Avalonia.Controls
             DeleteSpotShadowResources(api);
             DeleteMirrorResources(api);
             DeletePostResources(api);
+            DeleteAllStaticCellOcclusion(api);
+            if (_occlusionProgram != 0)
+            {
+                api.DeleteProgram(_occlusionProgram);
+                _occlusionProgram = 0;
+            }
+            if (_occlusionVertexBuffer != 0)
+            {
+                api.DeleteBuffers(1, ref _occlusionVertexBuffer);
+            }
+            if (_occlusionVertexArray != 0)
+            {
+                api.DeleteVertexArrays(1, ref _occlusionVertexArray);
+            }
             if (_program != 0)
             {
                 api.DeleteProgram(_program);
@@ -1128,6 +2141,18 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 api.DeleteVertexArrays(1, ref _remoteAvatarVertexArray);
             }
+            if (_flexibleIndexBuffer != 0)
+            {
+                api.DeleteBuffers(1, ref _flexibleIndexBuffer);
+            }
+            if (_flexibleVertexBuffer != 0)
+            {
+                api.DeleteBuffers(1, ref _flexibleVertexBuffer);
+            }
+            if (_flexibleVertexArray != 0)
+            {
+                api.DeleteVertexArrays(1, ref _flexibleVertexArray);
+            }
             foreach (var skin in new[] { _selfSkin, _remoteSkin })
             {
                 if (skin.Texture != 0)
@@ -1166,6 +2191,7 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 api.DeleteVertexArrays(1, ref _standbyVertexArray);
             }
+            DeleteGpuTimingQueries(api);
             _particles.Clear();
 
             _api = null;
@@ -1175,6 +2201,7 @@ namespace LibFopSLop.Avalonia.Controls
         protected override void OnOpenGlLost()
         {
             CancelMeshBuild();
+            WorldTextureCompressionSupport.BcAvailable = false;
             _api = null;
             ResetOpenGlHandles();
             PostRendererFailure("3D unavailable", "The Avalonia OpenGL context was lost.");
@@ -1224,6 +2251,7 @@ namespace LibFopSLop.Avalonia.Controls
             // Invalidate before waiting for the animation-frame callback. On-demand compositors do
             // not render unless something is dirty; without this the callback that re-arms the
             // loop may never arrive and the viewport only renders when unrelated updates mark it.
+            _lastAnimationFrameRequestTimestamp = Stopwatch.GetTimestamp();
             RequestNextFrameRendering();
             topLevel.RequestAnimationFrame(_ =>
             {
@@ -1240,10 +2268,66 @@ namespace LibFopSLop.Avalonia.Controls
                     return;
                 }
 
+                var callbackTimestamp = Stopwatch.GetTimestamp();
+                if (_lastAnimationFrameRequestTimestamp != 0)
+                {
+                    // Track the invalidate-to-callback latency so the frame-rate cap can schedule the next
+                    // invalidation just early enough that the following callback lands on the target interval.
+                    var latency = Stopwatch.GetElapsedTime(_lastAnimationFrameRequestTimestamp, callbackTimestamp).TotalSeconds;
+                    _animationFrameLatencySeconds = (_animationFrameLatencySeconds * 0.8) + (latency * 0.2);
+                }
+
+                var maximumFrameRate = MaximumFrameRate;
+                var frameInterval = maximumFrameRate > 0 ? 1.0 / maximumFrameRate : 0.0;
+                if (frameInterval > 0 && _lastProcessedAnimationTimestamp != 0)
+                {
+                    var elapsed = Stopwatch.GetElapsedTime(_lastProcessedAnimationTimestamp, callbackTimestamp).TotalSeconds;
+                    if (elapsed + 0.001 < frameInterval)
+                    {
+                        ScheduleDelayedAnimationFrame(frameInterval - elapsed - _animationFrameLatencySeconds);
+                        return;
+                    }
+                }
+
+                _lastProcessedAnimationTimestamp = callbackTimestamp;
                 FrameUpdating?.Invoke(this, EventArgs.Empty);
                 RequestNextFrameRendering();
+                if (topLevel is global::Avalonia.Controls.Window window && window.IsActive == false)
+                {
+                    // An unfocused viewer does not need display-rate frames. Rendering at 4 FPS while
+                    // backgrounded keeps streaming, animation and uploads progressing without burning
+                    // a core on frames nobody is looking at; focus resumes the animation-frame loop.
+                    DispatcherTimer.RunOnce(ScheduleAnimationFrame, TimeSpan.FromMilliseconds(250), DispatcherPriority.Background);
+                    return;
+                }
+
+                if (frameInterval > 0 && DelayedAnimationFrame(frameInterval - _animationFrameLatencySeconds, ScheduleAnimationFrame) == true)
+                {
+                    return;
+                }
+
                 ScheduleAnimationFrame();
             });
+        }
+
+        /// <summary>Schedules the next animation frame without invalidating before the delay elapses.</summary>
+        private void ScheduleDelayedAnimationFrame(double seconds)
+        {
+            if (DelayedAnimationFrame(seconds, ScheduleAnimationFrame) == false)
+            {
+                ScheduleAnimationFrame();
+            }
+        }
+
+        private static bool DelayedAnimationFrame(double seconds, Action action)
+        {
+            if (seconds <= 0.001)
+            {
+                return false;
+            }
+
+            DispatcherTimer.RunOnce(action, TimeSpan.FromSeconds(seconds), DispatcherPriority.Normal);
+            return true;
         }
 
         private void QueueMeshBuild()
@@ -1278,10 +2362,11 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             var cameraPosition = camera.CapturePose().Eye;
+            var volumeLodFactor = (float)VolumeLodFactor;
             var cameraMoved = float.IsFinite(_preparedCameraPosition.X) == false
                 || Vector2.DistanceSquared(
                     new Vector2(cameraPosition.X, cameraPosition.Y),
-                    new Vector2(_preparedCameraPosition.X, _preparedCameraPosition.Y)) >= 16f;
+                    new Vector2(_preparedCameraPosition.X, _preparedCameraPosition.Y)) >= StaticRebuildMargin * StaticRebuildMargin;
             var now = Stopwatch.GetTimestamp();
             var flexibleDue = _activeMesh?.HasAnimatedObjects == true
                 && Stopwatch.GetElapsedTime(_lastFlexibleRebuildTimestamp, now).TotalSeconds >= FlexibleRebuildSeconds;
@@ -1312,7 +2397,8 @@ namespace LibFopSLop.Avalonia.Controls
                 return;
             }
 
-            var snapshot = scene.Capture();
+            // The static mesh build skips worn objects entirely, so it does not need the attachment-state copies.
+            var snapshot = scene.Capture(includeAttachmentState: false);
             var token = _meshLifetime.Token;
             var drawDistance = GetDrawDistance();
             var flexibleTime = (float)Stopwatch.GetElapsedTime(_renderStartTimestamp, now).TotalSeconds;
@@ -1324,11 +2410,25 @@ namespace LibFopSLop.Avalonia.Controls
                     {
                         var started = Stopwatch.GetTimestamp();
                         var allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
-                        var prepared = PrepareMesh(WorldMeshBuilder.Build(snapshot, cameraPosition, drawDistance, includeAvatars: false, flexibleSimulator, flexibleTime));
+                        var prepared = PrepareStaticBuild(WorldMeshBuilder.Build(
+                            snapshot,
+                            cameraPosition,
+                            drawDistance,
+                            includeAvatars: false,
+                            flexibleSimulator,
+                            flexibleTime,
+                            _terrainCache,
+                            WorldGeometryFilter.Static,
+                            drawDistance + StaticRebuildMargin,
+                            staticCellCache: _staticCellCache,
+                            // Camera-triggered rebuilds now reuse cells whose projected LOD is unchanged;
+                            // quality/draw-distance changes reset the cache instead.
+                            reuseStaticCells: true,
+                            volumeLodFactor: volumeLodFactor));
                         Interlocked.Exchange(ref _lastMeshBuildMilliseconds, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
                         Interlocked.Exchange(ref _lastMeshBuildAllocationBytes, GC.GetAllocatedBytesForCurrentThread() - allocatedBefore);
-                        Interlocked.Exchange(ref _lastMeshVertexCount, prepared.Mesh.Vertices.Length);
-                        Interlocked.Exchange(ref _lastMeshTriangleCount, prepared.Mesh.Indices.Length / 3);
+                        Interlocked.Exchange(ref _lastMeshVertexCount, prepared.Mesh.EffectiveVertexCount);
+                        Interlocked.Exchange(ref _lastMeshTriangleCount, prepared.Mesh.EffectiveIndexCount / 3);
                         Interlocked.Increment(ref _staticMeshBuilds);
                         return prepared;
                     },
@@ -1353,7 +2453,7 @@ namespace LibFopSLop.Avalonia.Controls
 
                     Volatile.Write(ref _meshPreparationError, null);
                     Interlocked.Exchange(ref _meshFailureRevision, -1);
-                    Interlocked.Exchange(ref _pendingMesh, task.Result);
+                    Interlocked.Exchange(ref _pendingStaticBuild, task.Result);
                     _lastMeshBuildCompletedTimestamp = Stopwatch.GetTimestamp();
                     _preparedRevision = snapshot.Revision;
                     _preparedTextureRevision = snapshot.TextureRevision;
@@ -1381,10 +2481,12 @@ namespace LibFopSLop.Avalonia.Controls
                     new Vector2(cameraPosition.X, cameraPosition.Y),
                     new Vector2(_preparedAvatarCameraPosition.X, _preparedAvatarCameraPosition.Y)) >= 16f;
             var now = Stopwatch.GetTimestamp();
+            var animatedSeconds = SelectAnimatedOverlayRebuildSeconds(
+                _activeAvatarMesh?.HasAnimatedObjects == true,
+                _activeAvatarMesh?.NearestAnimatedDistance ?? float.PositiveInfinity);
             var flexibleDue = _activeAvatarMesh?.HasAnimatedObjects == true
-                && Stopwatch.GetElapsedTime(_lastAvatarFlexibleRebuildTimestamp, now).TotalSeconds >= AvatarFlexibleRebuildSeconds;
+                && Stopwatch.GetElapsedTime(_lastAvatarFlexibleRebuildTimestamp, now).TotalSeconds >= animatedSeconds;
             if (geometryVersion == _preparedAvatarGeometryVersion
-                && version.TextureRevision == _preparedAvatarTextureRevision
                 && version.Generation == _preparedAvatarGeneration
                 && selfAvatarId == _preparedSelfAvatarId
                 && cameraMoved == false
@@ -1479,10 +2581,12 @@ namespace LibFopSLop.Avalonia.Controls
                     new Vector2(cameraPosition.X, cameraPosition.Y),
                     new Vector2(_preparedRemoteAvatarCameraPosition.X, _preparedRemoteAvatarCameraPosition.Y)) >= 16f;
             var now = Stopwatch.GetTimestamp();
+            var animatedSeconds = SelectAnimatedOverlayRebuildSeconds(
+                _activeRemoteAvatarMesh?.HasAnimatedObjects == true,
+                _activeRemoteAvatarMesh?.NearestAnimatedDistance ?? float.PositiveInfinity);
             var flexibleDue = _activeRemoteAvatarMesh?.HasAnimatedObjects == true
-                && Stopwatch.GetElapsedTime(_lastRemoteAvatarFlexibleRebuildTimestamp, now).TotalSeconds >= AvatarFlexibleRebuildSeconds;
+                && Stopwatch.GetElapsedTime(_lastRemoteAvatarFlexibleRebuildTimestamp, now).TotalSeconds >= animatedSeconds;
             if (version.AvatarGeometryVersion == _preparedRemoteAvatarGeometryVersion
-                && version.TextureRevision == _preparedRemoteAvatarTextureRevision
                 && version.Generation == _preparedRemoteAvatarGeneration
                 && selfAvatarId == _preparedRemoteSelfAvatarId
                 && cameraMoved == false
@@ -1510,6 +2614,7 @@ namespace LibFopSLop.Avalonia.Controls
 
             var snapshot = scene.Capture();
             var geometries = scene.CaptureAvatarGeometry();
+            var avatarRevisions = scene.CaptureAvatarRevisions();
             var token = _meshLifetime.Token;
             var drawDistance = GetDrawDistance();
             var flexibleTime = (float)Stopwatch.GetElapsedTime(_renderStartTimestamp, now).TotalSeconds;
@@ -1528,7 +2633,10 @@ namespace LibFopSLop.Avalonia.Controls
                         flexibleSimulator,
                         flexibleTime,
                         selfAvatarId,
-                        AvatarOverlayFilter.RemoteOnly));
+                        AvatarOverlayFilter.RemoteOnly,
+                        MaximumFullRemoteAvatars,
+                        avatarRevisions,
+                        _remoteAvatarFragments));
                     Interlocked.Exchange(ref _lastRemoteAvatarBuildMilliseconds, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
                     Interlocked.Exchange(ref _lastRemoteAvatarBuildAllocationBytes, GC.GetAllocatedBytesForCurrentThread() - allocatedBefore);
                     Interlocked.Increment(ref _remoteAvatarMeshBuilds);
@@ -1569,13 +2677,209 @@ namespace LibFopSLop.Avalonia.Controls
                 TaskScheduler.Default);
         }
 
+        /// <summary>
+        /// Rebuilds only the flexible-path prims into their own mesh. These prims simulate on a fixed cadence;
+        /// keeping them out of the static mesh means that cadence no longer re-tessellates and re-uploads the
+        /// whole region.
+        /// </summary>
+        private void QueueFlexibleMeshBuild()
+        {
+            var scene = Scene;
+            var camera = Camera;
+            if (scene is null
+                || camera is null
+                || _flexibleMeshBuild is { IsCompleted: false }
+                || Volatile.Read(ref _pendingFlexibleMesh) is not null)
+            {
+                return;
+            }
+
+            // This mesh also carries low-poly proxy bodies for remote avatars beyond the full-overlay limit,
+            // and the flexible/glTF-animated worn linksets kept out of the bind-pose avatar overlay.
+            var hasAnimatedWorn = scene.HasAnimatedWornObjects;
+            var hasDynamicPrims = scene.HasFlexibleObjects || scene.HasMovingObjects || hasAnimatedWorn;
+            var hasMovingOnlyDynamic = scene.HasMovingObjects && scene.HasFlexibleObjects == false && hasAnimatedWorn == false;
+            var hasProxyAvatars = scene.AvatarCount > MaximumFullRemoteAvatars + 1;
+            if (hasDynamicPrims == false && hasProxyAvatars == false)
+            {
+                _activeFlexibleMesh = null;
+                _flexibleIndexCount = 0;
+                _flexibleTriangleCount = 0;
+                return;
+            }
+
+            var version = scene.CaptureVersion();
+            var cameraPosition = camera.CapturePose().Eye;
+            var volumeLodFactor = (float)VolumeLodFactor;
+            var selfAvatarId = scene.CaptureSelfAvatarPresentation().AvatarId;
+            var cameraMoved = float.IsFinite(_preparedFlexibleCameraPosition.X) == false
+                || Vector2.DistanceSquared(
+                    new Vector2(cameraPosition.X, cameraPosition.Y),
+                    new Vector2(_preparedFlexibleCameraPosition.X, _preparedFlexibleCameraPosition.Y)) >= 16f;
+            var now = Stopwatch.GetTimestamp();
+            var structureChanged = version.Revision != _preparedFlexibleRevision
+                || version.Generation != _preparedFlexibleGeneration;
+            var dynamicRebuildSeconds = hasMovingOnlyDynamic == true && hasProxyAvatars == false
+                ? double.PositiveInfinity
+                : hasAnimatedWorn == true
+                    ? Math.Min(
+                        FlexibleRebuildSeconds,
+                        SelectAnimatedOverlayRebuildSeconds(true, _activeFlexibleMesh?.NearestAvatarAnimatedDistance ?? 0f))
+                    : FlexibleRebuildSeconds;
+            var flexibleDue = _preparedFlexibleRevision >= 0
+                && Stopwatch.GetElapsedTime(_lastFlexibleMeshRebuildTimestamp, now).TotalSeconds >= dynamicRebuildSeconds;
+            if (structureChanged == false && cameraMoved == false && flexibleDue == false)
+            {
+                return;
+            }
+
+            _lastFlexibleMeshRebuildTimestamp = now;
+            // Worn dynamic attachments are placed by their live joint-following transforms, so only
+            // capture the attachment dictionaries when such objects exist; otherwise keep the cheap
+            // shared static snapshot.
+            var snapshot = scene.Capture(includeAttachmentState: hasAnimatedWorn);
+            var token = _meshLifetime.Token;
+            var drawDistance = GetDrawDistance();
+            var flexibleTime = (float)Stopwatch.GetElapsedTime(_renderStartTimestamp, now).TotalSeconds;
+            var flexibleSimulator = _flexibleSimulator;
+            var build = Task.Run(
+                () =>
+                {
+                    var started = Stopwatch.GetTimestamp();
+                    var flexibleMesh = hasDynamicPrims
+                        ? WorldMeshBuilder.Build(
+                            snapshot,
+                            cameraPosition,
+                            drawDistance,
+                            includeAvatars: false,
+                            flexibleSimulator,
+                            flexibleTime,
+                            _terrainCache,
+                            WorldGeometryFilter.Flexible,
+                            publishedStaticRevision: _preparedRevision,
+                            volumeLodFactor: volumeLodFactor)
+                        : null;
+                    var proxyMesh = hasProxyAvatars
+                        ? WorldAvatarProxyBuilder.Build(
+                            snapshot,
+                            cameraPosition,
+                            drawDistance,
+                            selfAvatarId,
+                            MaximumFullRemoteAvatars)
+                        : null;
+                    var prepared = PrepareMesh(MergeDynamicMeshes(
+                        flexibleMesh,
+                        proxyMesh,
+                        snapshot.Generation,
+                        snapshot.Textures));
+                    Interlocked.Exchange(ref _lastFlexibleMeshBuildMilliseconds, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+                    Interlocked.Increment(ref _flexibleMeshBuilds);
+                    return prepared;
+                },
+                token);
+            _flexibleMeshBuild = build;
+            _ = build.ContinueWith(
+                task =>
+                {
+                    if (task.IsCompletedSuccessfully == false || token.IsCancellationRequested == true)
+                    {
+                        return;
+                    }
+
+                    if (scene.IsCurrentGeneration(snapshot.Generation) != true)
+                    {
+                        return;
+                    }
+
+                    Interlocked.Exchange(ref _pendingFlexibleMesh, task.Result);
+                    _preparedFlexibleRevision = snapshot.Revision;
+                    _preparedFlexibleGeneration = snapshot.Generation;
+                    _preparedFlexibleCameraPosition = cameraPosition;
+                    Dispatcher.UIThread.Post(RequestNextFrameRendering);
+                },
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+        }
+
+        /// <summary>Concatenates the flexible-prim mesh and the avatar-proxy mesh into one dynamic draw mesh.</summary>
+        private static WorldMesh MergeDynamicMeshes(
+            WorldMesh? primary,
+            WorldMesh? secondary,
+            long generation,
+            IReadOnlyDictionary<Guid, WorldTextureAsset> textures)
+        {
+            if (primary is null && secondary is null)
+            {
+                return new WorldMesh([], [], [], textures, generation) { HasDynamicPrims = true };
+            }
+
+            if (primary is null)
+            {
+                return secondary!;
+            }
+
+            if (secondary is null)
+            {
+                return primary;
+            }
+
+            var vertices = new WorldVertex[primary.Vertices.Length + secondary.Vertices.Length];
+            Array.Copy(primary.Vertices, vertices, primary.Vertices.Length);
+            Array.Copy(secondary.Vertices, 0, vertices, primary.Vertices.Length, secondary.Vertices.Length);
+
+            var indices = new uint[primary.Indices.Length + secondary.Indices.Length];
+            Array.Copy(primary.Indices, indices, primary.Indices.Length);
+            var vertexOffset = (uint)primary.Vertices.Length;
+            for (var index = 0; index < secondary.Indices.Length; index++)
+            {
+                indices[primary.Indices.Length + index] = secondary.Indices[index] + vertexOffset;
+            }
+
+            var batches = new List<WorldDrawBatch>(primary.Batches.Count + secondary.Batches.Count);
+            batches.AddRange(primary.Batches);
+            foreach (var batch in secondary.Batches)
+            {
+                batches.Add(batch with { StartIndex = batch.StartIndex + primary.Indices.Length });
+            }
+
+            return new WorldMesh(vertices, indices, batches, primary.Textures, generation)
+            {
+                HasDynamicPrims = true,
+            };
+        }
+
         private float GetDrawDistance()
         {
-            return QualityLevel switch
+            if (DrawDistance > 0)
+            {
+                return DrawDistance;
+            }
+
+            return SelectQualityDrawDistance(QualityLevel);
+        }
+
+        /// <summary>Quality-preset draw distance: Low 64 m, Balanced 96 m, High 160 m, Ultra 256 m.</summary>
+        public static float SelectQualityDrawDistance(int qualityLevel)
+        {
+            return qualityLevel switch
             {
                 0 => 64f,
                 2 => 160f,
+                3 => 256f,
                 _ => 96f,
+            };
+        }
+
+        /// <summary>Minimum projected batch radius in pixels; Ultra keeps the smallest details.</summary>
+        public static float SelectQualityMinimumPixelRadius(int qualityLevel)
+        {
+            return qualityLevel switch
+            {
+                0 => 1.5f,
+                2 => 0.5f,
+                3 => 0.25f,
+                _ => MinimumBatchPixelRadius,
             };
         }
 
@@ -1587,14 +2891,19 @@ namespace LibFopSLop.Avalonia.Controls
             _meshBuild = null;
             _avatarMeshBuild = null;
             _remoteAvatarMeshBuild = null;
+            _flexibleMeshBuild = null;
             Interlocked.Exchange(ref _pendingMesh, null);
             Interlocked.Exchange(ref _pendingAvatarMesh, null);
             Interlocked.Exchange(ref _pendingRemoteAvatarMesh, null);
+            Interlocked.Exchange(ref _pendingFlexibleMesh, null);
             _preparedRevision = -1;
             _preparedTextureRevision = -1;
             _preparedGeneration = -1;
             _lastMeshBuildCompletedTimestamp = 0;
             _preparedCameraPosition = new Vector3(float.NaN);
+            _preparedFlexibleRevision = -1;
+            _preparedFlexibleGeneration = -1;
+            _preparedFlexibleCameraPosition = new Vector3(float.NaN);
             _preparedAvatarGeometryVersion = -1;
             _preparedAvatarRevision = -1;
             _preparedAvatarTextureRevision = -1;
@@ -1624,8 +2933,16 @@ namespace LibFopSLop.Avalonia.Controls
             _activeStaticTextureIds.Clear();
             _activeAvatarTextureIds.Clear();
             _activeRemoteAvatarTextureIds.Clear();
+            _activeFlexibleTextureIds.Clear();
+            _activeHudTextureIds.Clear();
             _activeTextureIdCache = null;
-            _gpuTextureDimensionLimit = MaximumGpuTextureDimension;
+            _maximumGpuTextureDimension = QualityLevel >= 3 ? UltraGpuTextureDimension : MaximumGpuTextureDimension;
+            _gpuTextureDimensionLimit = _maximumGpuTextureDimension;
+            _gpuTextureByteLimit = QualityLevel == 0 ? LowQualityGpuTextureBytes : MaximumGpuTextureBytes;
+            _gpuTextureEvictions = 0;
+            _lastBudgetEvictionCount = 0;
+            _budgetEvaluationTimestamp = 0;
+            _gpuTextureBudgetReductions = 0;
             _avatarVertexArray = 0;
             _avatarVertexBuffer = 0;
             _avatarIndexBuffer = 0;
@@ -1652,6 +2969,27 @@ namespace LibFopSLop.Avalonia.Controls
             _preparedRemoteAvatarGeneration = -1;
             _preparedRemoteAvatarCameraPosition = new Vector3(float.NaN);
             _remoteAvatarIndexCount = 0;
+            _flexibleVertexArray = 0;
+            _flexibleVertexBuffer = 0;
+            _flexibleIndexBuffer = 0;
+            _activeFlexibleMesh = null;
+            _pendingFlexibleMesh = null;
+            _flexibleMeshBuild = null;
+            _preparedFlexibleRevision = -1;
+            _preparedFlexibleGeneration = -1;
+            _preparedFlexibleCameraPosition = new Vector3(float.NaN);
+            _flexibleIndexCount = 0;
+            _flexibleTriangleCount = 0;
+            _hudVertexArray = 0;
+            _hudVertexBuffer = 0;
+            _hudIndexBuffer = 0;
+            _activeHudMesh = null;
+            _hudRevision = -1;
+            _hudAvatarVersion = -1;
+            _hudTextureRevision = -1;
+            _hudGeneration = -1;
+            _hudAspect = 0;
+            _hudSelfId = Guid.Empty;
             _remoteAvatarTriangleCount = 0;
             _selfSkin.Reset();
             _remoteSkin.Reset();
@@ -1672,6 +3010,9 @@ namespace LibFopSLop.Avalonia.Controls
             _probeDepthTexture = 0;
             Array.Clear(_probeCubeTextures);
             Array.Clear(_capturedProbeKeys);
+            Array.Clear(_probeCaptureTargetKeys);
+            Array.Clear(_probeCaptureFace);
+            Array.Clear(_probeCapturedOnce);
             _capturedProbeCount = 0;
             _shadowFramebuffer = 0;
             _shadowDepthTexture = 0;
@@ -1680,6 +3021,9 @@ namespace LibFopSLop.Avalonia.Controls
             _shadowReady = false;
             Array.Clear(_shadowCascadeCaptured);
             _shadowFrameCounter = 0;
+            _shadowNeedsCapture = true;
+            _shadowCapturedCenter = new Vector3(float.NaN);
+            _shadowCapturedRevision = -1;
             _shadowNextCascade = 0;
             _shadowSplit = 0;
             _mirrorFramebuffer = 0;
@@ -1696,9 +3040,23 @@ namespace LibFopSLop.Avalonia.Controls
             Array.Clear(_spotShadowCaptured);
             _checkerTexture = 0;
             _activeMesh = null;
+            _gpuStaticCells.Clear();
+            _gpuStaticCellsByIndex.Clear();
+            _pendingStaticCellOrder.Clear();
+            _pendingStaticCellParts.Clear();
+            _pendingStaticBuild = null;
+            _staticMeshUsesCells = false;
+            _activeStaticGeneration = -1;
+            _occlusionProgram = 0;
+            _occlusionVertexArray = 0;
+            _occlusionVertexBuffer = 0;
+            _occlusionCullingSupported = false;
+            _staticCellOcclusion.Clear();
+            _frameOccludedStaticCells = 0;
             _particles.Clear();
             _lastParticleTimestamp = 0;
             _lastFlexibleRebuildTimestamp = 0;
+            _lastFlexibleMeshRebuildTimestamp = 0;
             _lastAvatarFlexibleRebuildTimestamp = 0;
             _flexibleSimulator.Clear();
             _textureUploads.Clear();
@@ -1728,6 +3086,10 @@ namespace LibFopSLop.Avalonia.Controls
             api.BindVertexArray(_remoteAvatarVertexArray);
             api.GenBuffers(1, out _remoteAvatarVertexBuffer);
             api.GenBuffers(1, out _remoteAvatarIndexBuffer);
+            api.GenVertexArrays(1, out _flexibleVertexArray);
+            api.BindVertexArray(_flexibleVertexArray);
+            api.GenBuffers(1, out _flexibleVertexBuffer);
+            api.GenBuffers(1, out _flexibleIndexBuffer);
             api.GenVertexArrays(1, out _particleVertexArray);
             api.BindVertexArray(_particleVertexArray);
             api.GenBuffers(1, out _particleVertexBuffer);
@@ -1751,6 +3113,7 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             _viewProjectionLocation = api.GetUniformLocation(_program, "uViewProjection");
+            _modelLocation = api.GetUniformLocation(_program, "uModel");
             api.UseProgram(_program);
             _skinLocations.Load(api, _program);
             _cameraPositionLocation = api.GetUniformLocation(_program, "uCameraPosition");
@@ -1865,6 +3228,7 @@ namespace LibFopSLop.Avalonia.Controls
             CreateSkyResources(api, gl.ContextInfo.Version.Type);
             CreatePostResources(api, gl.ContextInfo.Version.Type);
             CreateShadowResources(api, gl.ContextInfo.Version.Type);
+            CreateOcclusionResources(api, gl.ContextInfo.Version.Type);
             CreateSpotShadowResources(api);
             CreateMirrorResources(api);
             api.Enable(OpenGlApi.DepthTest);
@@ -1953,6 +3317,7 @@ namespace LibFopSLop.Avalonia.Controls
                 in vec4 aColor;
                 in vec4 aSkinWeight;
                 uniform mat4 uViewProjection;
+                uniform mat4 uModel;
                 SKINNING
                 out vec3 vNormal;
                 out vec3 vPosition;
@@ -1964,9 +3329,10 @@ namespace LibFopSLop.Avalonia.Controls
                 out float vHeight;
                 void main()
                 {
-                    vec4 worldPosition = vec4(skinPosition(aPosition, aNormal), 1.0);
+                    vec4 skinnedPosition = vec4(skinPosition(aPosition, aNormal), 1.0);
+                    vec4 worldPosition = uModel * skinnedPosition;
                     gl_Position = uViewProjection * worldPosition;
-                    vNormal = skinNormalResult;
+                    vNormal = (uModel * vec4(skinNormalResult, 0.0)).xyz;
                     vPosition = worldPosition.xyz;
                     vTextureCoordinate = aTextureCoordinate;
                     vTextureCoordinate1 = aTextureCoordinate1;
@@ -3341,13 +4707,14 @@ namespace LibFopSLop.Avalonia.Controls
                 in vec4 aColor;
                 in vec4 aSkinWeight;
                 uniform mat4 uViewProjection;
+                uniform mat4 uModel;
                 SKINNING
                 uniform int uTextureCoordinateSet;
                 out vec2 vUv;
                 out float vAlpha;
                 void main()
                 {
-                    gl_Position = uViewProjection * vec4(skinPosition(aPosition, vec3(0.0, 1.0, 0.0)), 1.0);
+                    gl_Position = uViewProjection * uModel * vec4(skinPosition(aPosition, vec3(0.0, 1.0, 0.0)), 1.0);
                     vUv = uTextureCoordinateSet == 1 ? aTextureCoordinate1
                         : uTextureCoordinateSet == 2 ? aTextureCoordinate2
                         : uTextureCoordinateSet == 3 ? aTextureCoordinate3 : aTextureCoordinate;
@@ -3404,6 +4771,58 @@ namespace LibFopSLop.Avalonia.Controls
             shaderSources.Add(("GLSL ES 1.00", "#version 100\nprecision highp float;\n" + compatibilityVertex, "#version 100\nprecision mediump float;\n" + compatibilityFragment));
             shaderSources.Add(("GLSL 1.50", "#version 150\n" + modernVertex, "#version 150\n" + modernFragment));
             shaderSources.Add(("GLSL 1.20", "#version 120\n" + compatibilityVertex, "#version 120\n" + compatibilityFragment));
+            return shaderSources;
+        }
+
+        /// <summary>
+        /// Position-only program for the occlusion-query proxy boxes. Colour writes are disabled and the
+        /// fragment output is a constant, so the query only measures depth-test coverage.
+        /// </summary>
+        internal static IReadOnlyList<(string Name, string VertexShader, string FragmentShader)> GetOcclusionShaderSources(GlProfileType profileType)
+        {
+            const string ModernVertex = """
+                in vec3 aPosition;
+                uniform mat4 uViewProjection;
+                uniform mat4 uModel;
+                void main()
+                {
+                    gl_Position = uViewProjection * uModel * vec4(aPosition, 1.0);
+                }
+                """;
+            const string ModernFragment = """
+                out vec4 outputColor;
+                void main()
+                {
+                    outputColor = vec4(0.0);
+                }
+                """;
+            const string CompatibilityVertex = """
+                attribute vec3 aPosition;
+                uniform mat4 uViewProjection;
+                uniform mat4 uModel;
+                void main()
+                {
+                    gl_Position = uViewProjection * uModel * vec4(aPosition, 1.0);
+                }
+                """;
+            const string CompatibilityFragment = """
+                void main()
+                {
+                    gl_FragColor = vec4(0.0);
+                }
+                """;
+            var shaderSources = new List<(string Name, string VertexShader, string FragmentShader)>();
+            if (profileType == GlProfileType.OpenGLES)
+            {
+                shaderSources.Add(("GLSL ES 3.00", "#version 300 es\nprecision highp float;\n" + ModernVertex, "#version 300 es\nprecision mediump float;\n" + ModernFragment));
+                shaderSources.Add(("GLSL ES 1.00", "#version 100\nprecision highp float;\n" + CompatibilityVertex, "#version 100\nprecision mediump float;\n" + CompatibilityFragment));
+                return shaderSources;
+            }
+
+            shaderSources.Add(("GLSL ES 3.00", "#version 300 es\nprecision highp float;\n" + ModernVertex, "#version 300 es\nprecision mediump float;\n" + ModernFragment));
+            shaderSources.Add(("GLSL ES 1.00", "#version 100\nprecision highp float;\n" + CompatibilityVertex, "#version 100\nprecision mediump float;\n" + CompatibilityFragment));
+            shaderSources.Add(("GLSL 1.50", "#version 150\n" + ModernVertex, "#version 150\n" + ModernFragment));
+            shaderSources.Add(("GLSL 1.20", "#version 120\n" + CompatibilityVertex, "#version 120\n" + CompatibilityFragment));
             return shaderSources;
         }
 
@@ -3708,16 +5127,22 @@ namespace LibFopSLop.Avalonia.Controls
             }
         }
 
-        private void DrawPostProcess(OpenGlApi api, int framebuffer, int pixelWidth, int pixelHeight)
+        private void DrawPostProcess(
+            OpenGlApi api,
+            int framebuffer,
+            int renderWidth,
+            int renderHeight,
+            int outputWidth,
+            int outputHeight)
         {
-            var bloom = _bloomEnabled == true && EnsureBloomTarget(api, pixelWidth, pixelHeight);
+            var bloom = QualityLevel > 0 && _bloomEnabled == true && EnsureBloomTarget(api, renderWidth, renderHeight);
             if (bloom == true)
             {
                 DrawBloomPasses(api);
             }
 
             api.BindFramebuffer(OpenGlApi.Framebuffer, checked((uint)framebuffer));
-            api.Viewport(0, 0, pixelWidth, pixelHeight);
+            api.Viewport(0, 0, outputWidth, outputHeight);
             api.UseProgram(_postProgram);
             api.BindVertexArray(_skyVertexArray);
             api.Disable(OpenGlApi.DepthTest);
@@ -3731,7 +5156,8 @@ namespace LibFopSLop.Avalonia.Controls
             api.BindTexture(OpenGlApi.Texture2D, bloom == true ? _bloomTextureA : _sceneColorTexture);
             api.Uniform1i(_postBloomTextureLocation, 1);
             api.Uniform1f(_postBloomStrengthLocation, bloom == true ? 0.3f : 0f);
-            api.Uniform2f(_postTexelSizeLocation, 1f / Math.Max(1, pixelWidth), 1f / Math.Max(1, pixelHeight));
+            // FXAA samples the scene target, so its texel size follows the render resolution, not the output.
+            api.Uniform2f(_postTexelSizeLocation, 1f / Math.Max(1, renderWidth), 1f / Math.Max(1, renderHeight));
             api.DrawArrays(OpenGlApi.Triangles, 0, 3);
             api.ActiveTexture(OpenGlApi.Texture0);
             api.DepthMask(true);
@@ -3783,6 +5209,82 @@ namespace LibFopSLop.Avalonia.Controls
             RequestNextFrameRendering();
         }
 
+        /// <summary>
+        /// Sets up the per-cell occlusion query proxy: a position-only program and a unit cube VBO. The
+        /// query entry points are core GLES 3.0; hosts without them simply keep drawing every cell.
+        /// </summary>
+        private void CreateOcclusionResources(OpenGlApi api, GlProfileType profileType)
+        {
+            // Default off: the density-24 fixture measured the scene stage at ~13.5 ms with per-cell
+            // queries versus ~0.8 ms without them on ANGLE, so this driver serializes occlusion queries
+            // badly. The implementation stays as an opt-in experiment for hosts where queries are cheap.
+            _occlusionCullingSupported = string.Equals(
+                    Environment.GetEnvironmentVariable("LIBFOPSLOP_OCCLUSION"),
+                    "1",
+                    StringComparison.Ordinal) == true
+                && api.QueryGen is not null
+                && api.QueryDelete is not null
+                && api.QueryBegin is not null
+                && api.QueryEnd is not null
+                && api.QueryResultRead is not null;
+            if (_occlusionCullingSupported == false)
+            {
+                return;
+            }
+
+            var shaderErrors = new List<string>();
+            foreach (var shaderSources in GetOcclusionShaderSources(profileType))
+            {
+                try
+                {
+                    _occlusionProgram = CreateLinkedProgram(api, shaderSources.VertexShader, shaderSources.FragmentShader);
+                    break;
+                }
+                catch (NotSupportedException exception)
+                {
+                    shaderErrors.Add($"{shaderSources.Name}: {exception.Message}");
+                }
+            }
+
+            if (_occlusionProgram == 0)
+            {
+                Trace.TraceWarning($"Occlusion-query shader unavailable. {string.Join(" | ", shaderErrors)}");
+                _occlusionCullingSupported = false;
+                return;
+            }
+
+            _occlusionViewProjectionLocation = api.GetUniformLocation(_occlusionProgram, "uViewProjection");
+            _occlusionModelLocation = api.GetUniformLocation(_occlusionProgram, "uModel");
+
+            // Unit cube spanning -0.5..0.5; the draw scales it to the cell's bounding sphere. Winding does
+            // not matter because face culling is disabled for the proxy.
+            float[] vertices =
+            [
+                0.5f, -0.5f, -0.5f, 0.5f, 0.5f, -0.5f, 0.5f, 0.5f, 0.5f,
+                0.5f, -0.5f, -0.5f, 0.5f, 0.5f, 0.5f, 0.5f, -0.5f, 0.5f,
+                -0.5f, -0.5f, 0.5f, -0.5f, 0.5f, 0.5f, -0.5f, 0.5f, -0.5f,
+                -0.5f, -0.5f, 0.5f, -0.5f, 0.5f, -0.5f, -0.5f, -0.5f, -0.5f,
+                -0.5f, 0.5f, -0.5f, -0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f,
+                -0.5f, 0.5f, -0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, -0.5f,
+                -0.5f, -0.5f, 0.5f, -0.5f, -0.5f, -0.5f, 0.5f, -0.5f, -0.5f,
+                -0.5f, -0.5f, 0.5f, 0.5f, -0.5f, -0.5f, 0.5f, -0.5f, 0.5f,
+                -0.5f, -0.5f, 0.5f, 0.5f, -0.5f, 0.5f, 0.5f, 0.5f, 0.5f,
+                -0.5f, -0.5f, 0.5f, 0.5f, 0.5f, 0.5f, -0.5f, 0.5f, 0.5f,
+                0.5f, -0.5f, -0.5f, -0.5f, -0.5f, -0.5f, -0.5f, 0.5f, -0.5f,
+                0.5f, -0.5f, -0.5f, -0.5f, 0.5f, -0.5f, 0.5f, 0.5f, -0.5f,
+            ];
+            api.GenVertexArrays(1, out _occlusionVertexArray);
+            api.GenBuffers(1, out _occlusionVertexBuffer);
+            api.BindVertexArray(_occlusionVertexArray);
+            api.BindBuffer(OpenGlApi.ArrayBuffer, _occlusionVertexBuffer);
+            UploadArray(api, OpenGlApi.ArrayBuffer, vertices);
+            api.EnableVertexAttribArray(0);
+            api.VertexAttribPointer(0, 3, OpenGlApi.Float, false, 3 * sizeof(float), IntPtr.Zero);
+
+            api.UseProgram(_program);
+            api.BindVertexArray(_vertexArray);
+        }
+
         private void CreateShadowResources(OpenGlApi api, GlProfileType profileType)
         {
             if (api.SupportsProbeCapture == false)
@@ -3811,6 +5313,7 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             _shadowViewProjectionLocation = api.GetUniformLocation(_shadowProgram, "uViewProjection");
+            _shadowModelLocation = api.GetUniformLocation(_shadowProgram, "uModel");
             api.UseProgram(_shadowProgram);
             _shadowSkinLocations.Load(api, _shadowProgram);
             _shadowBaseTextureLocation = api.GetUniformLocation(_shadowProgram, "uBaseTexture");
@@ -3891,6 +5394,9 @@ namespace LibFopSLop.Avalonia.Controls
             }
             Array.Clear(_shadowCascadeCaptured);
             _shadowNextCascade = 0;
+            _shadowNeedsCapture = true;
+            _shadowCapturedCenter = new Vector3(float.NaN);
+            _shadowCapturedRevision = -1;
             if (_shadowProgram != 0)
             {
                 api.DeleteProgram(_shadowProgram);
@@ -3915,6 +5421,27 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 return;
             }
+
+            // Shadows only depend on static casters, the fixed sun direction and the shadow centre. While the
+            // player stands still and the static mesh has not rebuilt, recapturing the cascades every few frames
+            // is wasted GPU work; mark them dirty on movement or a scene rebuild.
+            var sceneRevision = _preparedRevision;
+            var centerMoved = float.IsFinite(_shadowCapturedCenter.X) == false
+                || Vector3.DistanceSquared(center, _shadowCapturedCenter) > 0.25f * 0.25f;
+            if (centerMoved == true || sceneRevision != _shadowCapturedRevision)
+            {
+                _shadowNeedsCapture = true;
+            }
+            if (Scene?.HasMovingObjects == true)
+            {
+                // Dynamic-prim motion does not advance the static revision, but its shadows must follow it.
+                _shadowNeedsCapture = true;
+            }
+            if (_shadowNeedsCapture == false)
+            {
+                return;
+            }
+
             var firstCapturePending = _shadowCascadeCaptured[0] == false || _shadowCascadeCaptured[1] == false;
             if (_shadowFrameCounter++ % 3 != 0 && firstCapturePending == false)
             {
@@ -3958,6 +5485,14 @@ namespace LibFopSLop.Avalonia.Controls
             // small radius and used to redraw the entire static scene.
             DrawShadowBatches(api, center, extent * 1.5f);
             _shadowCascadeCaptured[cascade] = true;
+            if (_shadowCascadeCaptured[0] == true && _shadowCascadeCaptured[1] == true)
+            {
+                // Both cascades now match this centre and static revision; skip further captures until
+                // either changes.
+                _shadowNeedsCapture = false;
+                _shadowCapturedCenter = center;
+                _shadowCapturedRevision = sceneRevision;
+            }
 
             api.BindFramebuffer(OpenGlApi.Framebuffer, checked((uint)framebuffer));
             api.Viewport(0, 0, pixelWidth, pixelHeight);
@@ -3973,7 +5508,7 @@ namespace LibFopSLop.Avalonia.Controls
                 api.UniformMatrix4fv(_shadowMatrixLocations[cascade], 1, false, MatrixToOpenGlColumnMajor(_shadowMatrices[cascade]));
             }
 
-            var count = _directionalShadowsEnabled == true
+            var count = _directionalShadowsEnabled == true && QualityLevel > 0
                 ? (_shadowCascadeCaptured[0] == true ? (_shadowCascadeCaptured[1] == true ? 2 : 1) : 0)
                 : 0;
             api.Uniform1i(_shadowCascadeCountLocation, count);
@@ -4142,6 +5677,7 @@ namespace LibFopSLop.Avalonia.Controls
 
             var spotCount = Math.Min(_activeMesh.SpotLights.Count, _spotShadowCaptured.Length);
             WorldPointLight? pointLight = _pointShadowsEnabled == true
+                && QualityLevel >= 2
                 && _activeMesh.Lights.Count > 0
                 && _activeMesh.Lights[0].Radius > 0.05f
                 ? _activeMesh.Lights[0]
@@ -4153,7 +5689,11 @@ namespace LibFopSLop.Avalonia.Controls
                 return;
             }
 
-            if ((_shadowFrameCounter % 3) != 1
+            // Spot/point shadows are secondary lighting; updating them every other frame in a moving
+            // scene halves their capture cost while keeping the lag under ~17 ms at 60 FPS. A static
+            // scene already recaptures only every third frame.
+            var shadowInterval = Scene?.HasMovingObjects == true ? 2 : 3;
+            if ((_shadowFrameCounter % shadowInterval) != 1
                 && (_spotShadowCaptured[0] == true || _pointShadowCaptured == true))
             {
                 return;
@@ -4176,7 +5716,10 @@ namespace LibFopSLop.Avalonia.Controls
                 api.Viewport(slot * SpotShadowMapSize, 0, SpotShadowMapSize, SpotShadowMapSize);
                 var light = _activeMesh.SpotLights[slot];
                 api.UniformMatrix4fv(_shadowViewProjectionLocation, 1, false, MatrixToOpenGlColumnMajor(light.ViewProjectionMatrix));
-                DrawShadowBatches(api);
+                var lightDirection = light.Direction.LengthSquared() > 0.0001f
+                    ? Vector3.Normalize(light.Direction)
+                    : Vector3.UnitZ;
+                DrawShadowBatches(api, light.Position, light.Radius, lightDirection, light.CosineOuter);
                 _spotShadowCaptured[slot] = true;
             }
 
@@ -4227,25 +5770,80 @@ namespace LibFopSLop.Avalonia.Controls
             api.Viewport(0, 0, pixelWidth, pixelHeight);
         }
 
-        private void DrawShadowBatches(OpenGlApi api, Vector3? center = null, float radius = float.MaxValue)
+        private void DrawShadowBatches(
+            OpenGlApi api,
+            Vector3? center = null,
+            float radius = float.MaxValue,
+            Vector3? coneDirection = null,
+            float coneCosine = -2f)
         {
             InvalidateMaterialTextureBindings();
-            foreach (var batch in _activeMesh!.Batches)
+            // A caster smaller than roughly a shadow-map texel adds a sub-pixel smudge; skipping it saves a
+            // draw call and state setup in every cascade and light-face pass.
+            var minimumCasterRadius = center is not null
+                ? MathF.Max(0.02f, radius / 1024f)
+                : 0.02f;
+            if (_staticMeshUsesCells == true)
             {
-                if (batch.Material.AlphaMode == WorldAlphaMode.Blend
-                    || (center is { } shadowCenter
-                        && Vector3.Distance(BatchCenter(batch, null), shadowCenter) > radius + batch.BoundingRadius))
+                foreach (var cell in _gpuStaticCells)
                 {
-                    continue;
-                }
+                    if (center is { } cellCenter
+                        && Vector3.Distance(cell.Layout.Center, cellCenter) > radius + cell.Layout.BoundsRadius)
+                    {
+                        continue;
+                    }
 
-                DrawShadowBatch(api, batch, null);
+                    api.BindVertexArray(cell.VertexArray);
+                    foreach (var batch in cell.Batches)
+                    {
+                        if (batch.Material.AlphaMode == WorldAlphaMode.Blend
+                            || batch.BoundingRadius < minimumCasterRadius
+                            || IsShadowCasterVisible(batch, null, center, radius, coneDirection, coneCosine) == false)
+                        {
+                            continue;
+                        }
+
+                        DrawShadowBatch(api, batch, null);
+                    }
+                }
+            }
+            else if (_activeMesh is not null)
+            {
+                api.BindVertexArray(_vertexArray);
+                foreach (var batch in _activeMesh.Batches)
+                {
+                    if (batch.Material.AlphaMode == WorldAlphaMode.Blend
+                        || batch.BoundingRadius < minimumCasterRadius
+                        || IsShadowCasterVisible(batch, null, center, radius, coneDirection, coneCosine) == false)
+                    {
+                        continue;
+                    }
+
+                    DrawShadowBatch(api, batch, null);
+                }
+            }
+
+            if (_activeFlexibleMesh is not null)
+            {
+                api.BindVertexArray(_flexibleVertexArray);
+                foreach (var batch in _activeFlexibleMesh.Batches)
+                {
+                    if (batch.Material.AlphaMode == WorldAlphaMode.Blend
+                        || batch.BoundingRadius < minimumCasterRadius
+                        || IsShadowCasterVisible(batch, null, center, radius, coneDirection, coneCosine) == false)
+                    {
+                        continue;
+                    }
+
+                    DrawShadowBatch(api, batch, null);
+                }
             }
 
             if (_avatarIndexCount == 0
                 || _activeAvatarMesh is null
                 || _activeAvatarMesh.Generation != _preparedAvatarGeneration)
             {
+                api.BindVertexArray(_vertexArray);
                 return;
             }
 
@@ -4253,8 +5851,7 @@ namespace LibFopSLop.Avalonia.Controls
             foreach (var batch in _activeAvatarMesh.Batches)
             {
                 if (batch.Material.AlphaMode == WorldAlphaMode.Blend
-                    || (center is { } avatarShadowCenter
-                        && Vector3.Distance(BatchCenter(batch, _selfSkin), avatarShadowCenter) > radius + batch.BoundingRadius))
+                    || IsShadowCasterVisible(batch, _selfSkin, center, radius, coneDirection, coneCosine) == false)
                 {
                     continue;
                 }
@@ -4268,8 +5865,7 @@ namespace LibFopSLop.Avalonia.Controls
                 foreach (var batch in _activeRemoteAvatarMesh.Batches)
                 {
                     if (batch.Material.AlphaMode == WorldAlphaMode.Blend
-                        || (center is { } remoteShadowCenter
-                            && Vector3.Distance(BatchCenter(batch, _remoteSkin), remoteShadowCenter) > radius + batch.BoundingRadius))
+                        || IsShadowCasterVisible(batch, _remoteSkin, center, radius, coneDirection, coneCosine) == false)
                     {
                         continue;
                     }
@@ -4281,9 +5877,64 @@ namespace LibFopSLop.Avalonia.Controls
             api.BindVertexArray(_vertexArray);
         }
 
+        /// <summary>
+        /// Conservative caster test for one shadow pass: distance against the light range, then an optional
+        /// spot cone test widened by the batch's bounding radius so no partially visible caster is dropped.
+        /// </summary>
+        public static bool IsShadowCasterVisible(
+            Vector3 drawCenter,
+            float boundingRadius,
+            Vector3? center,
+            float radius,
+            Vector3? coneDirection,
+            float coneCosine)
+        {
+            if (center is not { } shadowCenter)
+            {
+                return true;
+            }
+
+            var offset = drawCenter - shadowCenter;
+            var distance = offset.Length();
+            if (distance > radius + boundingRadius)
+            {
+                return false;
+            }
+
+            if (coneDirection is { } direction && float.IsFinite(coneCosine) && coneCosine > -1f)
+            {
+                var bestProjection = Vector3.Dot(offset, direction) + boundingRadius;
+                var nearestDistance = MathF.Max(0f, distance - boundingRadius);
+                if (bestProjection < coneCosine * nearestDistance)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private bool IsShadowCasterVisible(
+            WorldDrawBatch batch,
+            SkinPaletteBinding? skin,
+            Vector3? center,
+            float radius,
+            Vector3? coneDirection,
+            float coneCosine)
+        {
+            return IsShadowCasterVisible(
+                BatchDrawCenter(batch, skin),
+                batch.BoundingRadius,
+                center,
+                radius,
+                coneDirection,
+                coneCosine);
+        }
+
         private void DrawShadowBatch(OpenGlApi api, WorldDrawBatch batch, SkinPaletteBinding? skin)
         {
             SetSkinUniforms(api, _shadowSkinLocations, batch, skin);
+            api.UniformMatrix4fv(_shadowModelLocation, 1, false, MatrixToOpenGlColumnMajor(GetModelTransform(batch)));
             var material = batch.Material;
             var transform = material.GetShaderTextureTransform(_shaderTimeSeconds);
             var texture = material.AlphaMode == WorldAlphaMode.Mask && BindTexture(api, 0, material.TextureId);
@@ -4311,16 +5962,17 @@ namespace LibFopSLop.Avalonia.Controls
             api.ActiveTexture(OpenGlApi.Texture0 + 11);
             api.BindTexture(OpenGlApi.Texture2D, _spotShadowDepthTexture);
             api.Uniform1i(_spotShadowMapLocations[0], 11);
+            var effectsEnabled = QualityLevel > 0;
             for (var index = 0; index < _spotShadowMatrixLocations.Length; index++)
             {
                 var hasLight = _activeMesh is not null && index < _activeMesh.SpotLights.Count;
-                var enabled = hasLight && _spotShadowCaptured[index] == true && _spotShadowDepthTexture != 0;
+                var enabled = effectsEnabled && hasLight && _spotShadowCaptured[index] == true && _spotShadowDepthTexture != 0;
                 api.Uniform1f(_spotShadowEnabledLocations[index], enabled ? 1 : 0);
                 var matrix = hasLight ? _activeMesh!.SpotLights[index].ViewProjectionMatrix * bias : Matrix4x4.Identity;
                 api.UniformMatrix4fv(_spotShadowMatrixLocations[index], 1, false, MatrixToOpenGlColumnMajor(matrix));
             }
             api.Uniform1f(_spotShadowTexelSizeLocation, 1f / (SpotShadowMapSize * 2));
-            api.Uniform1i(_pointShadowEnabledLocation, _pointShadowCaptured == true ? 1 : 0);
+            api.Uniform1i(_pointShadowEnabledLocation, effectsEnabled && QualityLevel >= 2 && _pointShadowCaptured == true ? 1 : 0);
             api.Uniform3f(
                 _pointShadowLightPositionLocation,
                 _pointShadowLightPosition.X,
@@ -4398,7 +6050,7 @@ namespace LibFopSLop.Avalonia.Controls
                 {
                     api.DeleteTextures(1, ref _probeCubeTextures[slot]);
                 }
-                _capturedProbeKeys[slot] = null;
+                _capturedProbeKeys[slot] = default;
             }
             if (_probeDepthTexture != 0)
             {
@@ -4416,7 +6068,8 @@ namespace LibFopSLop.Avalonia.Controls
             int pixelWidth,
             int pixelHeight,
             float drawDistance,
-            IReadOnlyList<WorldReflectionProbe> probes)
+            IReadOnlyList<WorldReflectionProbe> probes,
+            int maximumProbes = int.MaxValue)
         {
             if (api.SupportsProbeCapture == false
                 || _probeFramebuffer == 0
@@ -4427,49 +6080,44 @@ namespace LibFopSLop.Avalonia.Controls
                 return;
             }
 
-            var probeLimit = Math.Min(probes.Count, _probeCubeTextures.Length);
+            var probeLimit = Math.Min(Math.Min(probes.Count, _probeCubeTextures.Length), maximumProbes);
             if (probeLimit == 0)
             {
                 Array.Clear(_capturedProbeKeys);
+                Array.Clear(_probeCaptureTargetKeys);
+                Array.Clear(_probeCaptureFace);
+                Array.Clear(_probeCapturedOnce);
                 _capturedProbeCount = 0;
                 return;
             }
 
-            var keys = new string[probeLimit];
-            var pending = new List<int>();
+            var keys = _probeKeysScratch;
+            var anyPending = false;
             for (var slot = 0; slot < probeLimit; slot++)
             {
-                var probe = probes[slot];
-                var dynamic = (probe.Flags & 0x2) != 0;
-                var timeBucket = dynamic ? Environment.TickCount64 / 2000 : 0;
-                keys[slot] = $"{probe.Position.X:F2},{probe.Position.Y:F2},{probe.Position.Z:F2}:{probe.Ambiance:F2}:{probe.ClipDistance:F1}:{timeBucket}";
+                keys[slot] = ProbeCaptureKey.FromProbe(probes[slot]);
                 if (keys[slot] != _capturedProbeKeys[slot])
                 {
-                    pending.Add(slot);
+                    anyPending = true;
                 }
             }
 
             for (var slot = probeLimit; slot < _probeCubeTextures.Length; slot++)
             {
-                _capturedProbeKeys[slot] = null;
+                _capturedProbeKeys[slot] = default;
+                _probeCaptureTargetKeys[slot] = default;
+                _probeCaptureFace[slot] = 0;
+                _probeCapturedOnce[slot] = false;
             }
 
-            if (pending.Count == 0)
+            if (anyPending == false)
             {
                 _capturedProbeCount = probeLimit;
                 return;
             }
 
             const int size = 128;
-            var faceDirections = new[]
-            {
-                (Direction: Vector3.UnitX, Up: -Vector3.UnitY),
-                (Direction: -Vector3.UnitX, Up: -Vector3.UnitY),
-                (Direction: Vector3.UnitY, Up: Vector3.UnitZ),
-                (Direction: -Vector3.UnitY, Up: -Vector3.UnitZ),
-                (Direction: Vector3.UnitZ, Up: -Vector3.UnitY),
-                (Direction: -Vector3.UnitZ, Up: -Vector3.UnitY),
-            };
+            var faceDirections = s_probeFaceDirections;
             api.BindFramebuffer(OpenGlApi.Framebuffer, _probeFramebuffer);
             api.Viewport(0, 0, size, size);
             api.UseProgram(_program);
@@ -4488,65 +6136,89 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 api.Uniform1f(_spotShadowEnabledLocations[shadowIndex], 0);
             }
-            var capturedSlots = 0;
+
             for (var slot = 0; slot < probeLimit; slot++)
             {
-                if (pending.Contains(slot) == false && _capturedProbeKeys[slot] == keys[slot])
+                var key = keys[slot];
+                if (_capturedProbeKeys[slot] == key)
                 {
-                    capturedSlots++;
                     continue;
                 }
 
-                var probe = probes[slot];
-                if (CaptureProbeCubemap(api, slot, probe, faceDirections, drawDistance) == true)
+                if (_probeCaptureTargetKeys[slot] != key)
                 {
-                    _capturedProbeKeys[slot] = keys[slot];
-                    capturedSlots++;
+                    // New probe state: restart from face 0 and keep the previous cubemap bound until
+                    // the sixth face completes, so the reflection is stale rather than missing.
+                    _probeCaptureTargetKeys[slot] = key;
+                    _probeCaptureFace[slot] = 0;
+                }
+
+                var face = _probeCaptureFace[slot];
+                if (CaptureProbeFace(api, slot, probes[slot], faceDirections[face], drawDistance, face) == false)
+                {
+                    _probeCaptureTargetKeys[slot] = default;
+                    _probeCaptureFace[slot] = 0;
+                    _probeCapturedOnce[slot] = false;
+                    break;
+                }
+
+                face++;
+                if (face >= faceDirections.Length)
+                {
+                    _capturedProbeKeys[slot] = key;
+                    _probeCaptureTargetKeys[slot] = default;
+                    _probeCaptureFace[slot] = 0;
+                    _probeCapturedOnce[slot] = true;
                 }
                 else
                 {
-                    _capturedProbeKeys[slot] = null;
-                    break;
+                    _probeCaptureFace[slot] = face;
                 }
             }
 
             api.BindFramebuffer(OpenGlApi.Framebuffer, checked((uint)framebuffer));
             api.Viewport(0, 0, pixelWidth, pixelHeight);
+            var capturedSlots = 0;
+            for (var slot = 0; slot < probeLimit; slot++)
+            {
+                if (_probeCapturedOnce[slot] == true)
+                {
+                    capturedSlots++;
+                }
+            }
+
             _capturedProbeCount = capturedSlots;
         }
 
-        private bool CaptureProbeCubemap(
+        private bool CaptureProbeFace(
             OpenGlApi api,
             int slot,
             WorldReflectionProbe probe,
-            (Vector3 Direction, Vector3 Up)[] faceDirections,
-            float drawDistance)
+            (Vector3 Direction, Vector3 Up) faceDirection,
+            float drawDistance,
+            int face)
         {
-            api.Uniform3f(_cameraPositionLocation, probe.Position.X, probe.Position.Y, probe.Position.Z);
-            for (var face = 0; face < faceDirections.Length; face++)
+            api.FramebufferTexture2D!(
+                OpenGlApi.Framebuffer,
+                OpenGlApi.ColorAttachment0,
+                OpenGlApi.CubeMapPositiveX + (uint)face,
+                _probeCubeTextures[slot],
+                0);
+            if (api.CheckFramebufferStatus!(OpenGlApi.Framebuffer) != OpenGlApi.FramebufferComplete)
             {
-                api.FramebufferTexture2D!(
-                    OpenGlApi.Framebuffer,
-                    OpenGlApi.ColorAttachment0,
-                    OpenGlApi.CubeMapPositiveX + (uint)face,
-                    _probeCubeTextures[slot],
-                    0);
-                if (api.CheckFramebufferStatus!(OpenGlApi.Framebuffer) != OpenGlApi.FramebufferComplete)
-                {
-                    Trace.TraceWarning("Reflection-probe cubemap capture failed a framebuffer completeness check.");
-                    return false;
-                }
-
-                api.ClearColor(0.58f, 0.72f, 0.86f, 1);
-                api.DepthMask(true);
-                api.Clear(OpenGlApi.ColorBufferBit | OpenGlApi.DepthBufferBit);
-                var (direction, up) = faceDirections[face];
-                var view = Matrix4x4.CreateLookAt(probe.Position, probe.Position + direction, up);
-                var projection = Matrix4x4.CreatePerspectiveFieldOfView(MathF.PI / 2f, 1, 0.1f, drawDistance + 64f);
-                api.UniformMatrix4fv(_viewProjectionLocation, 1, false, MatrixToOpenGlColumnMajor(view * projection));
-                DrawSceneBatches(api, probe.Position, direction);
+                Trace.TraceWarning("Reflection-probe cubemap capture failed a framebuffer completeness check.");
+                return false;
             }
 
+            api.ClearColor(0.58f, 0.72f, 0.86f, 1);
+            api.DepthMask(true);
+            api.Clear(OpenGlApi.ColorBufferBit | OpenGlApi.DepthBufferBit);
+            var (direction, up) = faceDirection;
+            api.Uniform3f(_cameraPositionLocation, probe.Position.X, probe.Position.Y, probe.Position.Z);
+            var view = Matrix4x4.CreateLookAt(probe.Position, probe.Position + direction, up);
+            var projection = Matrix4x4.CreatePerspectiveFieldOfView(MathF.PI / 2f, 1, 0.1f, drawDistance + 64f);
+            api.UniformMatrix4fv(_viewProjectionLocation, 1, false, MatrixToOpenGlColumnMajor(view * projection));
+            DrawSceneBatches(api, probe.Position, direction);
             return true;
         }
 
@@ -4692,7 +6364,7 @@ namespace LibFopSLop.Avalonia.Controls
 
         private void SetMirrorUniforms(OpenGlApi api)
         {
-            var enabled = _mirrorReady == true && _mirrorCaptured == true && _mirrorProbe is not null;
+            var enabled = QualityLevel >= 2 && _mirrorReady == true && _mirrorCaptured == true && _mirrorProbe is not null;
             api.ActiveTexture(OpenGlApi.Texture0 + 12);
             api.BindTexture(OpenGlApi.Texture2D, enabled ? _mirrorColorTexture : 0);
             api.Uniform1i(_mirrorTextureLocation, 12);
@@ -4878,46 +6550,122 @@ namespace LibFopSLop.Avalonia.Controls
             }
         }
 
+        // Compact GPU vertex layout: position (3 floats), normal (3 normalized signed bytes + pad),
+        // UV0 (2 floats; terrain uses large UVs where half precision is visible), UV1..UV3 (half floats),
+        // color (4 normalized unsigned bytes). Skinned meshes append four float skin influences.
+        private const int VertexStride = 44;
+        private const int SkinnedVertexStride = 60;
+        private const int NormalByteOffset = 12;
+        private const int TextureCoordinateByteOffset = 16;
+        private const int TextureCoordinate1ByteOffset = 24;
+        private const int TextureCoordinate2ByteOffset = 28;
+        private const int TextureCoordinate3ByteOffset = 32;
+        private const int ColorByteOffset = 36;
+        private const int SkinWeightByteOffset = 44;
+
         private static PreparedMesh PrepareMesh(WorldMesh mesh)
         {
             var skins = mesh.Skinning is { } skinning && skinning.Length == mesh.Vertices.Length ? skinning : null;
-            var floatsPerVertex = skins is null ? 18 : 22;
-            // Every element is written below; skip the zero-fill of a multi-megabyte buffer on each
-            // mesh rebuild.
-            var vertexData = GC.AllocateUninitializedArray<float>(mesh.Vertices.Length * floatsPerVertex);
+            var stride = skins is null ? VertexStride : SkinnedVertexStride;
+            var byteCount = checked(mesh.Vertices.Length * stride);
+            var pooled = byteCount > 0 && byteCount <= MaximumPooledMeshBytes;
+            // Every byte is written below; skip the zero-fill of a multi-megabyte buffer on each rebuild.
+            var vertexData = pooled
+                ? ArrayPool<byte>.Shared.Rent(byteCount)
+                : GC.AllocateUninitializedArray<byte>(byteCount);
+            var destination = vertexData.AsSpan();
             for (var index = 0; index < mesh.Vertices.Length; index++)
             {
                 var vertex = mesh.Vertices[index];
-                var offset = index * floatsPerVertex;
-                vertexData[offset] = vertex.Position.X;
-                vertexData[offset + 1] = vertex.Position.Y;
-                vertexData[offset + 2] = vertex.Position.Z;
-                vertexData[offset + 3] = vertex.Normal.X;
-                vertexData[offset + 4] = vertex.Normal.Y;
-                vertexData[offset + 5] = vertex.Normal.Z;
-                vertexData[offset + 6] = vertex.TextureCoordinate.X;
-                vertexData[offset + 7] = vertex.TextureCoordinate.Y;
-                vertexData[offset + 8] = vertex.TextureCoordinate1.X;
-                vertexData[offset + 9] = vertex.TextureCoordinate1.Y;
-                vertexData[offset + 10] = vertex.TextureCoordinate2.X;
-                vertexData[offset + 11] = vertex.TextureCoordinate2.Y;
-                vertexData[offset + 12] = vertex.TextureCoordinate3.X;
-                vertexData[offset + 13] = vertex.TextureCoordinate3.Y;
-                vertexData[offset + 14] = vertex.Color.X;
-                vertexData[offset + 15] = vertex.Color.Y;
-                vertexData[offset + 16] = vertex.Color.Z;
-                vertexData[offset + 17] = vertex.Color.W;
+                var offset = index * stride;
+                WriteStaticVertex(destination, offset, in vertex);
                 if (skins is not null)
                 {
                     var packedSkin = WorldSkinPalette.Pack(skins[index]);
-                    vertexData[offset + 18] = packedSkin.X;
-                    vertexData[offset + 19] = packedSkin.Y;
-                    vertexData[offset + 20] = packedSkin.Z;
-                    vertexData[offset + 21] = packedSkin.W;
+                    BinaryPrimitives.WriteSingleLittleEndian(destination.Slice(offset + SkinWeightByteOffset, sizeof(float)), packedSkin.X);
+                    BinaryPrimitives.WriteSingleLittleEndian(destination.Slice(offset + SkinWeightByteOffset + 4, sizeof(float)), packedSkin.Y);
+                    BinaryPrimitives.WriteSingleLittleEndian(destination.Slice(offset + SkinWeightByteOffset + 8, sizeof(float)), packedSkin.Z);
+                    BinaryPrimitives.WriteSingleLittleEndian(destination.Slice(offset + SkinWeightByteOffset + 12, sizeof(float)), packedSkin.W);
                 }
             }
 
-            return new PreparedMesh(mesh, vertexData);
+            return new PreparedMesh(mesh, vertexData, byteCount, pooled);
+        }
+
+        private static void WriteStaticVertex(Span<byte> destination, int offset, in WorldVertex vertex)
+        {
+            BinaryPrimitives.WriteSingleLittleEndian(destination.Slice(offset, sizeof(float)), vertex.Position.X);
+            BinaryPrimitives.WriteSingleLittleEndian(destination.Slice(offset + 4, sizeof(float)), vertex.Position.Y);
+            BinaryPrimitives.WriteSingleLittleEndian(destination.Slice(offset + 8, sizeof(float)), vertex.Position.Z);
+            destination[offset + NormalByteOffset] = PackNormalComponent(vertex.Normal.X);
+            destination[offset + NormalByteOffset + 1] = PackNormalComponent(vertex.Normal.Y);
+            destination[offset + NormalByteOffset + 2] = PackNormalComponent(vertex.Normal.Z);
+            destination[offset + NormalByteOffset + 3] = 0;
+            BinaryPrimitives.WriteSingleLittleEndian(destination.Slice(offset + TextureCoordinateByteOffset, sizeof(float)), vertex.TextureCoordinate.X);
+            BinaryPrimitives.WriteSingleLittleEndian(destination.Slice(offset + TextureCoordinateByteOffset + 4, sizeof(float)), vertex.TextureCoordinate.Y);
+            WriteHalf(destination, offset + TextureCoordinate1ByteOffset, vertex.TextureCoordinate1.X);
+            WriteHalf(destination, offset + TextureCoordinate1ByteOffset + 2, vertex.TextureCoordinate1.Y);
+            WriteHalf(destination, offset + TextureCoordinate2ByteOffset, vertex.TextureCoordinate2.X);
+            WriteHalf(destination, offset + TextureCoordinate2ByteOffset + 2, vertex.TextureCoordinate2.Y);
+            WriteHalf(destination, offset + TextureCoordinate3ByteOffset, vertex.TextureCoordinate3.X);
+            WriteHalf(destination, offset + TextureCoordinate3ByteOffset + 2, vertex.TextureCoordinate3.Y);
+            destination[offset + ColorByteOffset] = PackColorComponent(vertex.Color.X);
+            destination[offset + ColorByteOffset + 1] = PackColorComponent(vertex.Color.Y);
+            destination[offset + ColorByteOffset + 2] = PackColorComponent(vertex.Color.Z);
+            destination[offset + ColorByteOffset + 3] = PackColorComponent(vertex.Color.W);
+        }
+
+        /// <summary>
+        /// Packs only the cells a static build changed. Unchanged cells keep their GPU buffers, so a
+        /// revision rebuild normally packs and uploads a single cell instead of the whole region mesh.
+        /// </summary>
+        private static PreparedStaticBuild PrepareStaticBuild(WorldMesh mesh)
+        {
+            if (mesh.StaticCells.Count == 0)
+            {
+                return new PreparedStaticBuild(mesh, [], PrepareMesh(mesh));
+            }
+
+            var cells = new List<PreparedStaticCell>(mesh.StaticCells.Count);
+            foreach (var layout in mesh.StaticCells)
+            {
+                if (layout.Reused == true)
+                {
+                    continue;
+                }
+
+                var byteCount = checked(layout.Vertices.Length * VertexStride);
+                var pooled = byteCount > 0 && byteCount <= MaximumPooledMeshBytes;
+                var vertexData = pooled
+                    ? ArrayPool<byte>.Shared.Rent(byteCount)
+                    : GC.AllocateUninitializedArray<byte>(byteCount);
+                var destination = vertexData.AsSpan();
+                for (var index = 0; index < layout.Vertices.Length; index++)
+                {
+                    WriteStaticVertex(destination, index * VertexStride, in layout.Vertices[index]);
+                }
+
+                var batches = layout.LocalBatches as WorldDrawBatch[] ?? layout.LocalBatches.ToArray();
+                cells.Add(new PreparedStaticCell(layout, batches, vertexData, byteCount, pooled, layout.LocalIndices));
+            }
+
+            return new PreparedStaticBuild(mesh, cells, null);
+        }
+
+        private static void WriteHalf(Span<byte> destination, int offset, float value)
+        {
+            BinaryPrimitives.WriteUInt16LittleEndian(destination.Slice(offset, sizeof(ushort)), BitConverter.HalfToUInt16Bits((Half)value));
+        }
+
+        private static byte PackNormalComponent(float value)
+        {
+            var packed = Math.Clamp((int)MathF.Round(value * 127f), -127, 127);
+            return unchecked((byte)(sbyte)packed);
+        }
+
+        private static byte PackColorComponent(float value)
+        {
+            return (byte)Math.Clamp((int)MathF.Round(value * 255f), 0, 255);
         }
 
         /// <summary>
@@ -4936,7 +6684,7 @@ namespace LibFopSLop.Avalonia.Controls
             api.BindBuffer(OpenGlApi.ArrayBuffer, _standbyVertexBuffer);
             api.BufferData(
                 OpenGlApi.ArrayBuffer,
-                new IntPtr(checked((long)prepared.VertexData.Length * sizeof(float))),
+                new IntPtr(checked((long)prepared.VertexDataLength)),
                 IntPtr.Zero,
                 OpenGlApi.StaticDraw);
             api.BindBuffer(OpenGlApi.ElementArrayBuffer, _standbyIndexBuffer);
@@ -4949,6 +6697,8 @@ namespace LibFopSLop.Avalonia.Controls
         }
 
         private const long StaticUploadBytesPerFrame = 8L * 1024 * 1024;
+        private const long MinimumStaticUploadBytesPerFrame = 2L * 1024 * 1024;
+        private const long MaximumStaticUploadBytesPerFrame = 16L * 1024 * 1024;
 
         private void ProcessUploadMesh(OpenGlApi api)
         {
@@ -4957,9 +6707,15 @@ namespace LibFopSLop.Avalonia.Controls
                 return;
             }
 
-            var vertexBytes = (long)prepared.VertexData.Length * sizeof(float);
+            var vertexBytes = (long)prepared.VertexDataLength;
             var indexBytes = (long)prepared.Mesh.Indices.Length * sizeof(uint);
-            var budget = StaticUploadBytesPerFrame;
+            // Adapt the per-frame chunk to the previous frame's cost: a frame already over 25 ms gets a
+            // smaller slice, while a fast (or settling) frame drains the pending upload faster.
+            var budget = _lastFrameMilliseconds > 25f
+                ? MinimumStaticUploadBytesPerFrame
+                : _lastFrameMilliseconds < 12f
+                    ? MaximumStaticUploadBytesPerFrame
+                    : StaticUploadBytesPerFrame;
             while (budget > 0 && (_staticUploadVertexOffset < vertexBytes || _staticUploadIndexOffset < indexBytes))
             {
                 if (_staticUploadVertexOffset < vertexBytes)
@@ -5026,15 +6782,19 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             _staticUpload = null;
+            prepared.ReleaseVertexData();
             (_vertexArray, _standbyVertexArray) = (_standbyVertexArray, _vertexArray);
             (_vertexBuffer, _standbyVertexBuffer) = (_standbyVertexBuffer, _vertexBuffer);
             (_indexBuffer, _standbyIndexBuffer) = (_standbyIndexBuffer, _indexBuffer);
             api.BindVertexArray(_vertexArray);
+            DeleteAllGpuStaticCells(api);
+            _staticMeshUsesCells = false;
             var mesh = prepared.Mesh;
+            _activeStaticGeneration = mesh.Generation;
             _activeMesh = mesh;
             _lastFlexibleRebuildTimestamp = mesh.HasAnimatedObjects ? Stopwatch.GetTimestamp() : 0;
             SyncParticleEmitters(mesh.Generation);
-            if (_selectedObjectId != Guid.Empty && mesh.Vertices.Any(vertex => vertex.ObjectId == _selectedObjectId) == false)
+            if (_selectedObjectId != Guid.Empty && ContainsObject(mesh, _selectedObjectId) == false)
             {
                 SetSelectedObject(null);
             }
@@ -5045,31 +6805,434 @@ namespace LibFopSLop.Avalonia.Controls
             // Queue only textures the active meshes actually reference. The old loop enqueued the
             // entire scene dictionary on every static rebuild, pushing worn-clothing textures to
             // the back of a queue that could be flooded again before they uploaded.
-            EnqueueMissingActiveTextures();
+            EnqueueMissingActiveTextures(api);
 
-            _indexCount = mesh.Indices.Length;
-            _triangleCount = mesh.Indices.Length / 3;
+            _indexCount = mesh.EffectiveIndexCount;
+            _triangleCount = mesh.EffectiveIndexCount / 3;
             Interlocked.Increment(ref _meshUploads);
+        }
+
+        private static bool ContainsObject(WorldMesh mesh, Guid objectId)
+        {
+            if (mesh.StaticCells.Count == 0)
+            {
+                return mesh.Vertices.Any(vertex => vertex.ObjectId == objectId);
+            }
+
+            foreach (var cell in mesh.StaticCells)
+            {
+                if (cell.Vertices.Any(vertex => vertex.ObjectId == objectId) == true)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Applies a completed cell build: the merged CPU mesh becomes active immediately for picking and
+        /// metadata, while changed cells queue for GPU upload and unchanged cells keep their existing VAOs.
+        /// </summary>
+        private void ApplyStaticBuild(OpenGlApi api, PreparedStaticBuild build)
+        {
+            var mesh = build.Mesh;
+            if (_activeStaticGeneration != mesh.Generation)
+            {
+                DeleteAllGpuStaticCells(api);
+                _activeStaticGeneration = mesh.Generation;
+            }
+
+            _activeMesh = mesh;
+            _staticMeshUsesCells = true;
+            _lastFlexibleRebuildTimestamp = mesh.HasAnimatedObjects ? Stopwatch.GetTimestamp() : 0;
+            SyncParticleEmitters(mesh.Generation);
+            if (_selectedObjectId != Guid.Empty && ContainsObject(mesh, _selectedObjectId) == false)
+            {
+                SetSelectedObject(null);
+            }
+
+            _activeStaticTextureIds = CollectTextureIds(mesh);
+            _activeTextureIdCache = null;
+            EnqueueMissingActiveTextures(api);
+            _indexCount = mesh.EffectiveIndexCount;
+            _triangleCount = mesh.EffectiveIndexCount / 3;
+            Interlocked.Increment(ref _meshUploads);
+
+            var liveCells = new HashSet<int>(mesh.StaticCells.Select(layout => layout.CellIndex));
+            ResetStaticCellOcclusion(api, liveCells);
+            for (var index = _gpuStaticCells.Count - 1; index >= 0; index--)
+            {
+                var cell = _gpuStaticCells[index];
+                if (liveCells.Contains(cell.Layout.CellIndex) == false)
+                {
+                    ReleaseGpuStaticCell(api, cell);
+                    _gpuStaticCells.RemoveAt(index);
+                    _gpuStaticCellsByIndex.Remove(cell.Layout.CellIndex);
+                }
+            }
+
+            if (_pendingStaticCellParts.Count > 0)
+            {
+                foreach (var cellIndex in _pendingStaticCellParts.Keys.Where(key => liveCells.Contains(key) == false).ToArray())
+                {
+                    _pendingStaticCellParts.Remove(cellIndex);
+                }
+            }
+
+            // Publish progressively, nearest first: terrain/water (cell -1) leads so the ground appears
+            // immediately, then changed cells in camera-distance order.
+            if (build.Cells.Count > 1)
+            {
+                var cameraRenderPosition = Camera is { } camera
+                    ? SecondLifeCoordinates.ToRenderPosition(camera.CapturePose().Eye)
+                    : Vector3.Zero;
+                build.Cells.Sort((left, right) =>
+                {
+                    var leftBase = left.Layout.CellIndex < 0 ? 0 : 1;
+                    var rightBase = right.Layout.CellIndex < 0 ? 0 : 1;
+                    if (leftBase != rightBase)
+                    {
+                        return leftBase.CompareTo(rightBase);
+                    }
+
+                    return Vector3.DistanceSquared(left.Layout.Center, cameraRenderPosition)
+                        .CompareTo(Vector3.DistanceSquared(right.Layout.Center, cameraRenderPosition));
+                });
+            }
+
+            foreach (var part in build.Cells)
+            {
+                // A newer build supersedes a part that has not uploaded yet; the queue entry stays and
+                // picks up the latest part when it is dequeued.
+                if (_pendingStaticCellParts.ContainsKey(part.Layout.CellIndex) == false)
+                {
+                    _pendingStaticCellOrder.Enqueue(part.Layout.CellIndex);
+                }
+
+                _pendingStaticCellParts[part.Layout.CellIndex] = part;
+            }
+
+            // A warm CPU cell cache can outlive the GL context. If a reused cell has neither an active VAO
+            // nor a pending upload, reset the cache and schedule one full build so it gets uploaded.
+            var missingCell = false;
+            foreach (var layout in mesh.StaticCells)
+            {
+                if (_gpuStaticCellsByIndex.ContainsKey(layout.CellIndex) == false
+                    && _pendingStaticCellParts.ContainsKey(layout.CellIndex) == false)
+                {
+                    missingCell = true;
+                    break;
+                }
+            }
+
+            if (missingCell == true)
+            {
+                _staticCellCache.Reset();
+                _preparedRevision = -1;
+                RequestNextFrameRendering();
+            }
+        }
+
+        private void ProcessStaticCellUploads(OpenGlApi api)
+        {
+            if (_pendingStaticCellOrder.Count == 0)
+            {
+                return;
+            }
+
+            var budget = _lastFrameMilliseconds > 25f
+                ? MinimumStaticUploadBytesPerFrame
+                : _lastFrameMilliseconds < 12f
+                    ? MaximumStaticUploadBytesPerFrame
+                    : StaticUploadBytesPerFrame;
+            while (budget > 0 && _pendingStaticCellOrder.Count > 0)
+            {
+                var cellIndex = _pendingStaticCellOrder.Dequeue();
+                if (_pendingStaticCellParts.Remove(cellIndex, out var part) == false)
+                {
+                    continue;
+                }
+
+                var bytes = (long)part.VertexDataLength + (long)part.Indices.Length * sizeof(uint);
+                var cell = UploadStaticCell(api, part);
+                ReplaceGpuStaticCell(api, cell);
+                budget -= Math.Max(1, bytes);
+            }
+        }
+
+        private static GpuStaticCell UploadStaticCell(OpenGlApi api, PreparedStaticCell part)
+        {
+            api.GenVertexArrays(1, out var vertexArray);
+            api.BindVertexArray(vertexArray);
+            api.GenBuffers(1, out var vertexBuffer);
+            api.BindBuffer(OpenGlApi.ArrayBuffer, vertexBuffer);
+            UploadArray(api, OpenGlApi.ArrayBuffer, part.VertexData, part.VertexDataLength);
+            ConfigureStaticVertexAttributes(api);
+            api.GenBuffers(1, out var indexBuffer);
+            api.BindBuffer(OpenGlApi.ElementArrayBuffer, indexBuffer);
+            UploadArray(api, OpenGlApi.ElementArrayBuffer, part.Indices);
+            part.ReleaseVertexData();
+            return new GpuStaticCell(part.Layout, part.Batches, vertexArray, vertexBuffer, indexBuffer, part.Indices.Length);
+        }
+
+        private void ReplaceGpuStaticCell(OpenGlApi api, GpuStaticCell cell)
+        {
+            if (_gpuStaticCellsByIndex.TryGetValue(cell.Layout.CellIndex, out var previous) == true)
+            {
+                ReleaseGpuStaticCell(api, previous);
+                var index = _gpuStaticCells.IndexOf(previous);
+                if (index >= 0)
+                {
+                    _gpuStaticCells[index] = cell;
+                }
+                else
+                {
+                    _gpuStaticCells.Add(cell);
+                }
+            }
+            else
+            {
+                _gpuStaticCells.Add(cell);
+            }
+
+            _gpuStaticCellsByIndex[cell.Layout.CellIndex] = cell;
+        }
+
+        private void DeleteAllGpuStaticCells(OpenGlApi api)
+        {
+            foreach (var cell in _gpuStaticCells)
+            {
+                ReleaseGpuStaticCell(api, cell);
+            }
+
+            _gpuStaticCells.Clear();
+            _gpuStaticCellsByIndex.Clear();
+            _pendingStaticCellOrder.Clear();
+            _pendingStaticCellParts.Clear();
+            DeleteAllStaticCellOcclusion(api);
+        }
+
+        private void DeleteAllStaticCellOcclusion(OpenGlApi api)
+        {
+            if (api.QueryDelete is { } delete)
+            {
+                foreach (var state in _staticCellOcclusion.Values)
+                {
+                    if (state.Query != 0)
+                    {
+                        var query = state.Query;
+                        delete(1, ref query);
+                    }
+                }
+            }
+
+            _staticCellOcclusion.Clear();
+            _frameOccludedStaticCells = 0;
+        }
+
+        /// <summary>Invalidates previous cell visibility after a static rebuild; removed cells release their queries.</summary>
+        private void ResetStaticCellOcclusion(OpenGlApi api, HashSet<int> liveCells)
+        {
+            if (_staticCellOcclusion.Count == 0)
+            {
+                return;
+            }
+
+            foreach (var cellIndex in _staticCellOcclusion.Keys.ToArray())
+            {
+                if (liveCells.Contains(cellIndex) == false)
+                {
+                    if (api.QueryDelete is { } delete)
+                    {
+                        var query = _staticCellOcclusion[cellIndex].Query;
+                        delete(1, ref query);
+                    }
+
+                    _staticCellOcclusion.Remove(cellIndex);
+                    continue;
+                }
+
+                var state = _staticCellOcclusion[cellIndex];
+                // The cell's geometry and bounds changed; its old result no longer describes it. A query
+                // still in flight is discarded by reissuing the object.
+                state.Pending = false;
+                state.HasResult = false;
+                state.Visible = true;
+            }
+        }
+
+        private StaticCellOcclusionState? GetStaticCellOcclusion(OpenGlApi api, int cellIndex)
+        {
+            if (_staticCellOcclusion.TryGetValue(cellIndex, out var state) == true)
+            {
+                return state;
+            }
+
+            if (api.QueryGen is not { } gen)
+            {
+                return null;
+            }
+
+            gen(1, out var query);
+            state = new StaticCellOcclusionState { Query = query };
+            _staticCellOcclusion[cellIndex] = state;
+            return state;
+        }
+
+        /// <summary>Reads any finished occlusion queries. Unfinished queries stay pending and are not overwritten.</summary>
+        private void PollStaticCellOcclusion(OpenGlApi api)
+        {
+            _frameOccludedStaticCells = 0;
+            if (_occlusionCullingSupported == false || api.QueryResultRead is not { } read)
+            {
+                return;
+            }
+
+            foreach (var state in _staticCellOcclusion.Values)
+            {
+                if (state.Pending == false)
+                {
+                    continue;
+                }
+
+                read(state.Query, OpenGlApi.QueryResultAvailable, out var available);
+                if (available == 0)
+                {
+                    continue;
+                }
+
+                read(state.Query, OpenGlApi.QueryResult, out var samples);
+                state.Pending = false;
+                state.HasResult = true;
+                state.Visible = samples != 0;
+            }
+        }
+
+        /// <summary>
+        /// Issues one occlusion query per visible static cell against the frame's finished depth buffer.
+        /// The results are consumed on the next frame, so culling never needs a synchronous query read.
+        /// </summary>
+        private void IssueStaticCellOcclusionQueries(OpenGlApi api)
+        {
+            if (_occlusionCullingSupported == false
+                || QualityLevel <= 0
+                || _occlusionProgram == 0
+                || _staticMeshUsesCells == false
+                || _gpuStaticCells.Count < 4
+                || api.QueryBegin is not { } begin
+                || api.QueryEnd is not { } end
+                || _renderedViewProjection is not { } viewProjection)
+            {
+                return;
+            }
+
+            api.UseProgram(_occlusionProgram);
+            api.BindVertexArray(_occlusionVertexArray);
+            api.Enable(OpenGlApi.DepthTest);
+            api.DepthMask(false);
+            api.ColorMask(false, false, false, false);
+            api.Disable(OpenGlApi.CullFaceCapability);
+            api.UniformMatrix4fv(
+                _occlusionViewProjectionLocation,
+                1,
+                false,
+                MatrixToOpenGlColumnMajor(viewProjection));
+            foreach (var cell in _gpuStaticCells)
+            {
+                if (cell.Layout.CellIndex < 0 || cell.Layout.BoundsRadius <= 0)
+                {
+                    continue;
+                }
+
+                var state = GetStaticCellOcclusion(api, cell.Layout.CellIndex);
+                if (state is null || state.Pending == true)
+                {
+                    // Never overwrite a query whose result has not been read; it is retried next frame.
+                    continue;
+                }
+
+                var model = Matrix4x4.CreateScale(cell.Layout.BoundsRadius * 2f)
+                    * Matrix4x4.CreateTranslation(cell.Layout.Center);
+                api.UniformMatrix4fv(_occlusionModelLocation, 1, false, MatrixToOpenGlColumnMajor(model));
+                begin(OpenGlApi.AnySamplesPassed, state.Query);
+                api.DrawArrays(OpenGlApi.Triangles, 0, 36);
+                end(OpenGlApi.AnySamplesPassed);
+                state.Pending = true;
+            }
+
+            api.ColorMask(true, true, true, true);
+            api.DepthMask(true);
+            api.Enable(OpenGlApi.CullFaceCapability);
+            api.BindVertexArray(_vertexArray);
+            api.UseProgram(_program);
+        }
+
+        private bool ShouldSkipOccludedCell(GpuStaticCell cell)
+        {
+            return _occlusionCullingSupported
+                && QualityLevel > 0
+                && cell.Layout.CellIndex >= 0
+                && cell.Layout.BoundsRadius > 0
+                && _staticCellOcclusion.TryGetValue(cell.Layout.CellIndex, out var state) == true
+                && state.HasResult == true
+                && state.Visible == false;
+        }
+
+        private static void ReleaseGpuStaticCell(OpenGlApi api, GpuStaticCell cell)
+        {
+            var vertexArray = cell.VertexArray;
+            var vertexBuffer = cell.VertexBuffer;
+            var indexBuffer = cell.IndexBuffer;
+            if (vertexArray != 0)
+            {
+                api.DeleteVertexArrays(1, ref vertexArray);
+            }
+            if (vertexBuffer != 0)
+            {
+                api.DeleteBuffers(1, ref vertexBuffer);
+            }
+            if (indexBuffer != 0)
+            {
+                api.DeleteBuffers(1, ref indexBuffer);
+            }
         }
 
         private static void ConfigureStaticVertexAttributes(OpenGlApi api)
         {
-            const int floatsPerVertex = 18;
-            var stride = floatsPerVertex * sizeof(float);
+            ConfigureVertexAttributes(api, VertexStride);
+        }
+
+        private static void ConfigureVertexAttributes(OpenGlApi api, int stride)
+        {
             api.EnableVertexAttribArray(0);
             api.VertexAttribPointer(0, 3, OpenGlApi.Float, false, stride, IntPtr.Zero);
             api.EnableVertexAttribArray(1);
-            api.VertexAttribPointer(1, 3, OpenGlApi.Float, false, stride, new IntPtr(3 * sizeof(float)));
+            api.VertexAttribPointer(1, 3, OpenGlApi.Byte, true, stride, new IntPtr(NormalByteOffset));
             api.EnableVertexAttribArray(2);
-            api.VertexAttribPointer(2, 2, OpenGlApi.Float, false, stride, new IntPtr(6 * sizeof(float)));
+            api.VertexAttribPointer(2, 2, OpenGlApi.Float, false, stride, new IntPtr(TextureCoordinateByteOffset));
             api.EnableVertexAttribArray(3);
-            api.VertexAttribPointer(3, 4, OpenGlApi.Float, false, stride, new IntPtr(14 * sizeof(float)));
+            api.VertexAttribPointer(3, 4, OpenGlApi.UnsignedByte, true, stride, new IntPtr(ColorByteOffset));
             api.EnableVertexAttribArray(4);
-            api.VertexAttribPointer(4, 2, OpenGlApi.Float, false, stride, new IntPtr(8 * sizeof(float)));
+            api.VertexAttribPointer(4, 2, OpenGlApi.HalfFloat, false, stride, new IntPtr(TextureCoordinate1ByteOffset));
             api.EnableVertexAttribArray(5);
-            api.VertexAttribPointer(5, 2, OpenGlApi.Float, false, stride, new IntPtr(10 * sizeof(float)));
+            api.VertexAttribPointer(5, 2, OpenGlApi.HalfFloat, false, stride, new IntPtr(TextureCoordinate2ByteOffset));
             api.EnableVertexAttribArray(6);
-            api.VertexAttribPointer(6, 2, OpenGlApi.Float, false, stride, new IntPtr(12 * sizeof(float)));
+            api.VertexAttribPointer(6, 2, OpenGlApi.HalfFloat, false, stride, new IntPtr(TextureCoordinate3ByteOffset));
+        }
+
+        private static void ConfigureSkinnedVertexAttributes(OpenGlApi api, bool skinned)
+        {
+            ConfigureVertexAttributes(api, skinned == true ? SkinnedVertexStride : VertexStride);
+            if (skinned == true)
+            {
+                api.EnableVertexAttribArray(SkinWeightAttribute);
+                api.VertexAttribPointer(SkinWeightAttribute, 4, OpenGlApi.Float, false, SkinnedVertexStride, new IntPtr(SkinWeightByteOffset));
+            }
+            else
+            {
+                api.DisableVertexAttribArray(SkinWeightAttribute);
+            }
         }
 
         private static HashSet<Guid> CollectTextureIds(WorldMesh mesh)
@@ -5175,43 +7338,21 @@ namespace LibFopSLop.Avalonia.Controls
                 Height = height,
                 Rgba = target,
                 MipLevels = null,
+                Compressed = null,
             };
         }
 
         private void UploadAvatarMesh(OpenGlApi api, PreparedMesh prepared)
         {
-            var floatsPerVertex = prepared.Mesh.Skinning is null ? 18 : 22;
             var mesh = prepared.Mesh;
             api.BindVertexArray(_avatarVertexArray);
             api.BindBuffer(OpenGlApi.ArrayBuffer, _avatarVertexBuffer);
-            UploadArray(api, OpenGlApi.ArrayBuffer, prepared.VertexData, OpenGlApi.DynamicDraw);
+            UploadArray(api, OpenGlApi.ArrayBuffer, prepared.VertexData, prepared.VertexDataLength, OpenGlApi.DynamicDraw);
+            prepared.ReleaseVertexData();
             api.BindBuffer(OpenGlApi.ElementArrayBuffer, _avatarIndexBuffer);
             UploadArray(api, OpenGlApi.ElementArrayBuffer, mesh.Indices, OpenGlApi.DynamicDraw);
 
-            var stride = floatsPerVertex * sizeof(float);
-            api.EnableVertexAttribArray(0);
-            api.VertexAttribPointer(0, 3, OpenGlApi.Float, false, stride, IntPtr.Zero);
-            api.EnableVertexAttribArray(1);
-            api.VertexAttribPointer(1, 3, OpenGlApi.Float, false, stride, new IntPtr(3 * sizeof(float)));
-            api.EnableVertexAttribArray(2);
-            api.VertexAttribPointer(2, 2, OpenGlApi.Float, false, stride, new IntPtr(6 * sizeof(float)));
-            api.EnableVertexAttribArray(3);
-            api.VertexAttribPointer(3, 4, OpenGlApi.Float, false, stride, new IntPtr(14 * sizeof(float)));
-            api.EnableVertexAttribArray(4);
-            api.VertexAttribPointer(4, 2, OpenGlApi.Float, false, stride, new IntPtr(8 * sizeof(float)));
-            api.EnableVertexAttribArray(5);
-            api.VertexAttribPointer(5, 2, OpenGlApi.Float, false, stride, new IntPtr(10 * sizeof(float)));
-            api.EnableVertexAttribArray(6);
-            api.VertexAttribPointer(6, 2, OpenGlApi.Float, false, stride, new IntPtr(12 * sizeof(float)));
-            if (floatsPerVertex > 18)
-            {
-                api.EnableVertexAttribArray(SkinWeightAttribute);
-                api.VertexAttribPointer(SkinWeightAttribute, 4, OpenGlApi.Float, false, stride, new IntPtr(18 * sizeof(float)));
-            }
-            else
-            {
-                api.DisableVertexAttribArray(SkinWeightAttribute);
-            }
+            ConfigureSkinnedVertexAttributes(api, mesh.Skinning is not null);
 
             _selfSkin.State.Attach(mesh.SkinLayout);
             _activeAvatarMesh = mesh;
@@ -5220,43 +7361,20 @@ namespace LibFopSLop.Avalonia.Controls
             _avatarIndexCount = mesh.Indices.Length;
             _avatarTriangleCount = mesh.Indices.Length / 3;
             SyncParticleEmitters(mesh.Generation);
-            EnqueueMissingActiveTextures();
+            EnqueueMissingActiveTextures(api);
         }
 
         private void UploadRemoteAvatarMesh(OpenGlApi api, PreparedMesh prepared)
         {
-            var floatsPerVertex = prepared.Mesh.Skinning is null ? 18 : 22;
             var mesh = prepared.Mesh;
             api.BindVertexArray(_remoteAvatarVertexArray);
             api.BindBuffer(OpenGlApi.ArrayBuffer, _remoteAvatarVertexBuffer);
-            UploadArray(api, OpenGlApi.ArrayBuffer, prepared.VertexData, OpenGlApi.DynamicDraw);
+            UploadArray(api, OpenGlApi.ArrayBuffer, prepared.VertexData, prepared.VertexDataLength, OpenGlApi.DynamicDraw);
+            prepared.ReleaseVertexData();
             api.BindBuffer(OpenGlApi.ElementArrayBuffer, _remoteAvatarIndexBuffer);
             UploadArray(api, OpenGlApi.ElementArrayBuffer, mesh.Indices, OpenGlApi.DynamicDraw);
 
-            var stride = floatsPerVertex * sizeof(float);
-            api.EnableVertexAttribArray(0);
-            api.VertexAttribPointer(0, 3, OpenGlApi.Float, false, stride, IntPtr.Zero);
-            api.EnableVertexAttribArray(1);
-            api.VertexAttribPointer(1, 3, OpenGlApi.Float, false, stride, new IntPtr(3 * sizeof(float)));
-            api.EnableVertexAttribArray(2);
-            api.VertexAttribPointer(2, 2, OpenGlApi.Float, false, stride, new IntPtr(6 * sizeof(float)));
-            api.EnableVertexAttribArray(3);
-            api.VertexAttribPointer(3, 4, OpenGlApi.Float, false, stride, new IntPtr(14 * sizeof(float)));
-            api.EnableVertexAttribArray(4);
-            api.VertexAttribPointer(4, 2, OpenGlApi.Float, false, stride, new IntPtr(8 * sizeof(float)));
-            api.EnableVertexAttribArray(5);
-            api.VertexAttribPointer(5, 2, OpenGlApi.Float, false, stride, new IntPtr(10 * sizeof(float)));
-            api.EnableVertexAttribArray(6);
-            api.VertexAttribPointer(6, 2, OpenGlApi.Float, false, stride, new IntPtr(12 * sizeof(float)));
-            if (floatsPerVertex > 18)
-            {
-                api.EnableVertexAttribArray(SkinWeightAttribute);
-                api.VertexAttribPointer(SkinWeightAttribute, 4, OpenGlApi.Float, false, stride, new IntPtr(18 * sizeof(float)));
-            }
-            else
-            {
-                api.DisableVertexAttribArray(SkinWeightAttribute);
-            }
+            ConfigureSkinnedVertexAttributes(api, mesh.Skinning is not null);
 
             _remoteSkin.State.Attach(mesh.SkinLayout);
             _activeRemoteAvatarMesh = mesh;
@@ -5265,7 +7383,28 @@ namespace LibFopSLop.Avalonia.Controls
             _remoteAvatarIndexCount = mesh.Indices.Length;
             _remoteAvatarTriangleCount = mesh.Indices.Length / 3;
             SyncParticleEmitters(mesh.Generation);
-            EnqueueMissingActiveTextures();
+            EnqueueMissingActiveTextures(api);
+        }
+
+        /// <summary>Uploads the flexible-prim mesh rebuilt on the flexible simulation cadence.</summary>
+        private void UploadFlexibleMesh(OpenGlApi api, PreparedMesh prepared)
+        {
+            var mesh = prepared.Mesh;
+            api.BindVertexArray(_flexibleVertexArray);
+            api.BindBuffer(OpenGlApi.ArrayBuffer, _flexibleVertexBuffer);
+            UploadArray(api, OpenGlApi.ArrayBuffer, prepared.VertexData, prepared.VertexDataLength, OpenGlApi.DynamicDraw);
+            prepared.ReleaseVertexData();
+            api.BindBuffer(OpenGlApi.ElementArrayBuffer, _flexibleIndexBuffer);
+            UploadArray(api, OpenGlApi.ElementArrayBuffer, mesh.Indices, OpenGlApi.DynamicDraw);
+            ConfigureStaticVertexAttributes(api);
+            api.DisableVertexAttribArray(SkinWeightAttribute);
+
+            _activeFlexibleMesh = mesh;
+            _activeFlexibleTextureIds = CollectTextureIds(mesh);
+            _activeTextureIdCache = null;
+            _flexibleIndexCount = mesh.Indices.Length;
+            _flexibleTriangleCount = mesh.Indices.Length / 3;
+            EnqueueMissingActiveTextures(api);
         }
 
         /// <summary>
@@ -5283,7 +7422,8 @@ namespace LibFopSLop.Avalonia.Controls
                 return;
             }
 
-            var merged = new Dictionary<Guid, WorldParticleEmitter>(staticEmitters.Count + avatarEmitters.Count + remoteEmitters.Count);
+            var merged = _mergedParticleEmitters;
+            merged.Clear();
             foreach (var emitter in staticEmitters)
             {
                 merged[emitter.ObjectId] = emitter;
@@ -5297,7 +7437,175 @@ namespace LibFopSLop.Avalonia.Controls
                 merged[emitter.ObjectId] = emitter;
             }
 
-            _particles.SyncEmitters(merged.Values.ToArray(), generation);
+            _mergedParticleEmitterList.Clear();
+            _mergedParticleEmitterList.AddRange(merged.Values);
+            _particles.SyncEmitters(_mergedParticleEmitterList, generation);
+        }
+
+        /// <summary>
+        /// Re-resolves auto-detected material alpha from newly arrived textures without rebuilding any mesh.
+        /// Textures that turn out to carry alpha flip the batch to the blended pass in place.
+        /// </summary>
+        private void RefreshActiveBatchAlphaModes()
+        {
+            var scene = Scene;
+            if (scene is null)
+            {
+                return;
+            }
+
+            var revision = scene.CaptureVersion().TextureRevision;
+            if (revision == _alphaTextureRevision)
+            {
+                return;
+            }
+
+            _alphaTextureRevision = revision;
+            Refresh(_activeMesh);
+            Refresh(_activeAvatarMesh);
+            Refresh(_activeRemoteAvatarMesh);
+            Refresh(_activeFlexibleMesh);
+            foreach (var cell in _gpuStaticCells)
+            {
+                RefreshBatches(cell.Batches);
+            }
+
+            void Refresh(WorldMesh? mesh)
+            {
+                if (mesh?.Batches is List<WorldDrawBatch> batches)
+                {
+                    RefreshBatches(batches);
+                }
+            }
+
+            void RefreshBatches(IList<WorldDrawBatch> batches)
+            {
+                for (var index = 0; index < batches.Count; index++)
+                {
+                    var material = batches[index].Material;
+                    if (material.AutoDetectAlpha == false || material.AlphaMode != WorldAlphaMode.Opaque)
+                    {
+                        continue;
+                    }
+
+                    if (scene.TryGetTexture(material.TextureId, out var texture) == true && texture is { HasAlpha: true })
+                    {
+                        batches[index] = batches[index] with { Material = material with { AlphaMode = WorldAlphaMode.Blend } };
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// Rebuilds the self avatar's HUD mesh when the scene, attachment poses or viewport aspect change. HUD
+        /// geometry is small, so the build runs synchronously on the render thread.
+        /// </summary>
+        private void UpdateHudMesh(OpenGlApi api, int pixelWidth, int pixelHeight)
+        {
+            var scene = Scene;
+            if (scene is null || pixelHeight <= 0)
+            {
+                return;
+            }
+
+            var aspect = pixelWidth / (float)pixelHeight;
+            var version = scene.CaptureVersion();
+            var selfId = scene.CaptureSelfAvatarPresentation().AvatarId;
+            if (version.Revision == _hudRevision
+                && version.AvatarGeometryVersion == _hudAvatarVersion
+                && version.TextureRevision == _hudTextureRevision
+                && version.Generation == _hudGeneration
+                && selfId == _hudSelfId
+                && MathF.Abs(aspect - _hudAspect) < 0.001f)
+            {
+                return;
+            }
+
+            _hudRevision = version.Revision;
+            _hudAvatarVersion = version.AvatarGeometryVersion;
+            _hudTextureRevision = version.TextureRevision;
+            _hudGeneration = version.Generation;
+            _hudSelfId = selfId;
+            _hudAspect = aspect;
+            var mesh = WorldHudOverlayBuilder.Build(scene.Capture(), selfId, aspect);
+            if (mesh is null)
+            {
+                _activeHudMesh = null;
+                _activeHudTextureIds.Clear();
+                _activeTextureIdCache = null;
+                return;
+            }
+
+            var prepared = PrepareMesh(mesh);
+            if (_hudVertexArray == 0)
+            {
+                api.GenVertexArrays(1, out _hudVertexArray);
+                api.GenBuffers(1, out _hudVertexBuffer);
+                api.GenBuffers(1, out _hudIndexBuffer);
+            }
+
+            api.BindVertexArray(_hudVertexArray);
+            api.BindBuffer(OpenGlApi.ArrayBuffer, _hudVertexBuffer);
+            UploadArray(api, OpenGlApi.ArrayBuffer, prepared.VertexData, prepared.VertexDataLength, OpenGlApi.DynamicDraw);
+            prepared.ReleaseVertexData();
+            api.BindBuffer(OpenGlApi.ElementArrayBuffer, _hudIndexBuffer);
+            UploadArray(api, OpenGlApi.ElementArrayBuffer, mesh.Indices, OpenGlApi.DynamicDraw);
+            ConfigureStaticVertexAttributes(api);
+            _activeHudMesh = mesh;
+            // HUD-only textures are not referenced by any other active mesh; tracking them keeps the
+            // upload queue, the missing-texture refill and the VRAM trim from treating them as unused
+            // and leaving every HUD face on the white fallback texture.
+            _activeHudTextureIds = CollectTextureIds(mesh);
+            _activeTextureIdCache = null;
+            EnqueueMissingActiveTextures(api);
+        }
+
+        /// <summary>
+        /// Draws the HUD mesh with the official orthographic HUD camera after world post-processing. HUDs ignore the
+        /// world camera, lighting, fog and shadows and always draw over the scene.
+        /// </summary>
+        private void DrawHud(OpenGlApi api, int framebuffer, int pixelWidth, int pixelHeight)
+        {
+            if (_activeHudMesh is null || _hudVertexArray == 0 || _activeHudMesh.Batches.Count == 0)
+            {
+                return;
+            }
+
+            InvalidateMaterialTextureBindings();
+            api.BindFramebuffer(OpenGlApi.Framebuffer, checked((uint)framebuffer));
+            api.Viewport(0, 0, pixelWidth, pixelHeight);
+            api.Enable(OpenGlApi.DepthTest);
+            api.DepthFunc(OpenGlApi.LessOrEqual);
+            api.DepthMask(true);
+            api.Enable(OpenGlApi.CullFaceCapability);
+            api.SetCullFace(OpenGlApi.Back);
+            api.Disable(OpenGlApi.Blend);
+            api.Clear(OpenGlApi.DepthBufferBit);
+            api.UseProgram(_program);
+            var aspect = pixelWidth / (float)pixelHeight;
+            var projection = Matrix4x4.CreateOrthographic(aspect, 1f, 0.01f, 100f);
+            api.UniformMatrix4fv(_viewProjectionLocation, 1, false, MatrixToOpenGlColumnMajor(projection));
+            api.Uniform3f(_cameraPositionLocation, 0, 0, 0);
+            api.Uniform1i(_lightCountLocation, 0);
+            api.Uniform1i(_spotCountLocation, 0);
+            for (var index = 0; index < _spotShadowEnabledLocations.Length; index++)
+            {
+                api.Uniform1f(_spotShadowEnabledLocations[index], 0);
+            }
+
+            api.Uniform1i(_pointShadowEnabledLocation, 0);
+            api.Uniform1i(_mirrorEnabledLocation, 0);
+            api.Uniform1i(_shadowCascadeCountLocation, 0);
+            api.Uniform1i(_probeCountLocation, 0);
+            api.Uniform1f(_fogDensityLocation, 0);
+            api.Uniform1f(_skinLocations.Enabled, 0);
+            api.BindVertexArray(_hudVertexArray);
+            foreach (var batch in _activeHudMesh.Batches)
+            {
+                DrawBatch(api, batch);
+            }
+
+            api.BindVertexArray(_vertexArray);
         }
 
         private void UploadPendingTextures(OpenGlApi api)
@@ -5308,22 +7616,38 @@ namespace LibFopSLop.Avalonia.Controls
             var maximumUploads = _textureUploads.Count >= 128 ? 16 : _textureUploads.Count >= 24 ? 8 : 2;
             if (_textureUploads.Count == 0)
             {
-                EnqueueMissingActiveTextures();
+                EnqueueMissingActiveTextures(api);
             }
 
             var deferred = new List<WorldTextureAsset>();
+            var uploadStarted = Stopwatch.GetTimestamp();
+            long uploadedBytes = 0;
             for (var upload = 0; upload < maximumUploads && _textureUploads.Count > 0; upload++)
             {
                 var texture = _textureUploads.Dequeue();
                 _queuedTextureUploads.Remove(texture.Id);
+                // A demand upgrade may have replaced the asset while this copy waited in the queue.
+                if (Scene?.TryGetTexture(texture.Id, out var liveTexture) == true
+                    && liveTexture is not null
+                    && (liveTexture.Width != texture.Width || liveTexture.Height != texture.Height))
+                {
+                    texture = liveTexture;
+                    if (_gpuTextures.ContainsKey(texture.Id) == true)
+                    {
+                        continue;
+                    }
+                }
+
                 var usedByScene = _activeMesh is not null && _activeStaticTextureIds.Contains(texture.Id);
-                var usedByAvatars = _activeAvatarMesh is not null
-                    && _activeAvatarMesh.Generation == _preparedAvatarGeneration
-                    && _activeAvatarMesh.Textures.ContainsKey(texture.Id) == true;
-                var usedByRemoteAvatars = _activeRemoteAvatarMesh is not null
-                    && _activeRemoteAvatarMesh.Generation == _preparedRemoteAvatarGeneration
-                    && _activeRemoteAvatarMesh.Textures.ContainsKey(texture.Id) == true;
-                if (usedByScene == false && usedByAvatars == false && usedByRemoteAvatars == false)
+                var usedByAvatars = _activeAvatarMesh is not null && _activeAvatarTextureIds.Contains(texture.Id);
+                var usedByRemoteAvatars = _activeRemoteAvatarMesh is not null && _activeRemoteAvatarTextureIds.Contains(texture.Id);
+                var usedByFlexible = _activeFlexibleMesh is not null && _activeFlexibleTextureIds.Contains(texture.Id);
+                var usedByHud = _activeHudMesh is not null && _activeHudTextureIds.Contains(texture.Id);
+                if (usedByScene == false
+                    && usedByAvatars == false
+                    && usedByRemoteAvatars == false
+                    && usedByFlexible == false
+                    && usedByHud == false)
                 {
                     continue;
                 }
@@ -5332,13 +7656,36 @@ namespace LibFopSLop.Avalonia.Controls
                     continue;
                 }
 
+                // Compressed payloads are already several times smaller than RGBA, so they bypass the
+                // dimension-limit downscale and keep their full decode resolution.
+                var compressed = WorldTextureCompressionSupport.BcAvailable && api.CompressedTexImage2D is not null
+                    ? texture.Compressed
+                    : null;
+                if (compressed is null
+                    && texture.Rgba.LongLength < (long)texture.Width * texture.Height * 4)
+                {
+                    // The scene released these pixels after an earlier compressed upload, and this context
+                    // cannot use the BC payload now. Leave the previous texture in place.
+                    continue;
+                }
                 // Under VRAM pressure, upload a box-filtered copy instead of the full-resolution
                 // RGBA. The discard bias is raised by TrimGpuTextures when every resident texture
                 // is active and the cache exceeds its budget.
-                var uploadTexture = texture.Width <= _gpuTextureDimensionLimit && texture.Height <= _gpuTextureDimensionLimit
+                var uploadTexture = compressed is not null
+                    || (texture.Width <= _gpuTextureDimensionLimit && texture.Height <= _gpuTextureDimensionLimit)
                     ? texture
                     : DownscaleTexture(texture, _gpuTextureDimensionLimit);
-                if (EnsureGpuCapacity(api, uploadTexture.ByteCount) == false)
+                var gpuBytes = compressed?.ByteCount ?? uploadTexture.ByteCount;
+                if (uploadedBytes > 0
+                    && (uploadedBytes + gpuBytes > MaximumTextureUploadBytesPerFrame
+                        || Stopwatch.GetElapsedTime(uploadStarted).TotalMilliseconds >= MaximumTextureUploadMillisecondsPerFrame))
+                {
+                    // Keep the rest of the backlog for later frames; one huge upload must not starve the frame.
+                    EnqueueTextureUpload(texture);
+                    break;
+                }
+
+                if (EnsureGpuCapacity(api, gpuBytes) == false)
                 {
                     // The cache is full of textures the active meshes still reference. Retry this
                     // texture on a later frame instead of dropping it, which used to leave clothing
@@ -5347,40 +7694,65 @@ namespace LibFopSLop.Avalonia.Controls
                     continue;
                 }
 
-                var pixels = System.Runtime.InteropServices.GCHandle.Alloc(uploadTexture.Rgba, System.Runtime.InteropServices.GCHandleType.Pinned);
-                try
+                if (compressed is not null)
                 {
-                    var explicitMips = uploadTexture.MipLevels is { Count: > 0 }
-                        && IsPowerOfTwo(uploadTexture.Width)
-                        && IsPowerOfTwo(uploadTexture.Height);
-                    var mipmapped = explicitMips
-                        || (api.GenerateMipmap is not null
+                    var handle = UploadCompressedTexture(api, compressed);
+                    _gpuTextures[texture.Id] = new WorldGpuTexture(
+                        handle,
+                        gpuBytes,
+                        ++_textureAccessSequence,
+                        compressed: true,
+                        texture.Width,
+                        texture.Height);
+                    // The BC levels are now on the GPU and remain in the asset for a later re-upload, so the
+                    // full-resolution CPU RGBA and mip chain no longer need to stay in the scene cache.
+                    Scene?.ReleaseTexturePixels(texture.Id);
+                }
+                else
+                {
+                    var pixels = System.Runtime.InteropServices.GCHandle.Alloc(uploadTexture.Rgba, System.Runtime.InteropServices.GCHandleType.Pinned);
+                    try
+                    {
+                        var explicitMips = uploadTexture.MipLevels is { Count: > 0 }
                             && IsPowerOfTwo(uploadTexture.Width)
-                            && IsPowerOfTwo(uploadTexture.Height));
-                    api.GenTextures(1, out var handle);
-                    api.BindTexture(OpenGlApi.Texture2D, handle);
-                    api.TexParameteri(
-                        OpenGlApi.Texture2D,
-                        OpenGlApi.TextureMinFilter,
-                        mipmapped == true ? OpenGlApi.LinearMipmapLinear : OpenGlApi.Linear);
-                    api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMagFilter, OpenGlApi.Linear);
-                    api.TexImage2D(OpenGlApi.Texture2D, 0, OpenGlApi.Rgba, uploadTexture.Width, uploadTexture.Height, 0, OpenGlApi.Rgba, OpenGlApi.UnsignedByte, pixels.AddrOfPinnedObject());
-                    if (explicitMips == true)
-                    {
-                        UploadMipLevels(api, uploadTexture);
-                    }
-                    else if (mipmapped == true)
-                    {
-                        api.GenerateMipmap!(OpenGlApi.Texture2D);
-                    }
+                            && IsPowerOfTwo(uploadTexture.Height);
+                        var mipmapped = explicitMips
+                            || (api.GenerateMipmap is not null
+                                && IsPowerOfTwo(uploadTexture.Width)
+                                && IsPowerOfTwo(uploadTexture.Height));
+                        api.GenTextures(1, out var handle);
+                        api.BindTexture(OpenGlApi.Texture2D, handle);
+                        api.TexParameteri(
+                            OpenGlApi.Texture2D,
+                            OpenGlApi.TextureMinFilter,
+                            mipmapped == true ? OpenGlApi.LinearMipmapLinear : OpenGlApi.Linear);
+                        api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMagFilter, OpenGlApi.Linear);
+                        api.TexImage2D(OpenGlApi.Texture2D, 0, OpenGlApi.Rgba, uploadTexture.Width, uploadTexture.Height, 0, OpenGlApi.Rgba, OpenGlApi.UnsignedByte, pixels.AddrOfPinnedObject());
+                        if (explicitMips == true)
+                        {
+                            UploadMipLevels(api, uploadTexture);
+                        }
+                        else if (mipmapped == true)
+                        {
+                            api.GenerateMipmap!(OpenGlApi.Texture2D);
+                        }
 
-                    _gpuTextures[texture.Id] = new WorldGpuTexture(handle, uploadTexture.ByteCount, ++_textureAccessSequence);
-                    _gpuTextureBytes += uploadTexture.ByteCount;
+                        _gpuTextures[texture.Id] = new WorldGpuTexture(
+                            handle,
+                            gpuBytes,
+                            ++_textureAccessSequence,
+                            assetWidth: texture.Width,
+                            assetHeight: texture.Height);
+                    }
+                    finally
+                    {
+                        pixels.Free();
+                    }
                 }
-                finally
-                {
-                    pixels.Free();
-                }
+
+                _gpuTextureBytes += gpuBytes;
+                uploadedBytes += gpuBytes;
+                Scene?.NoteTextureUpload();
             }
 
             foreach (var texture in deferred)
@@ -5409,45 +7781,31 @@ namespace LibFopSLop.Avalonia.Controls
         /// evicted after they were first uploaded. Only referenced textures are considered so the
         /// whole scene texture dictionary cannot force endless cache churn.
         /// </summary>
-        private void EnqueueMissingActiveTextures()
+        private void EnqueueMissingActiveTextures(OpenGlApi api)
         {
             const int MaximumRefill = 32;
             var added = 0;
             foreach (var textureId in ActiveTextureIds())
             {
-                if (_gpuTextures.ContainsKey(textureId) == true)
-                {
-                    continue;
-                }
-
-                WorldTextureAsset? texture = null;
-                if (_activeMesh is not null && _activeStaticTextureIds.Contains(textureId))
-                {
-                    if (_activeMesh.Textures.TryGetValue(textureId, out var sceneTexture) == true)
-                    {
-                        texture = sceneTexture;
-                    }
-                    else if (Scene?.TryGetTexture(textureId, out var liveTexture) == true)
-                    {
-                        texture = liveTexture;
-                    }
-                }
-                else if (_activeAvatarMesh is not null
-                    && _activeAvatarMesh.Generation == _preparedAvatarGeneration
-                    && _activeAvatarMesh.Textures.TryGetValue(textureId, out var avatarTexture) == true)
-                {
-                    texture = avatarTexture;
-                }
-                else if (_activeRemoteAvatarMesh is not null
-                    && _activeRemoteAvatarMesh.Generation == _preparedRemoteAvatarGeneration
-                    && _activeRemoteAvatarMesh.Textures.TryGetValue(textureId, out var remoteTexture) == true)
-                {
-                    texture = remoteTexture;
-                }
-
+                var texture = ResolveActiveTexture(textureId);
                 if (texture is null)
                 {
                     continue;
+                }
+
+                if (_gpuTextures.TryGetValue(textureId, out var resident) == true)
+                {
+                    if (resident.AssetWidth == texture.Width && resident.AssetHeight == texture.Height)
+                    {
+                        continue;
+                    }
+
+                    // A demand upgrade re-decoded this texture at a higher resolution. Delete the stale
+                    // upload; the replacement is enqueued below and uploaded in a later frame.
+                    var handle = resident.Handle;
+                    api.DeleteTextures(1, ref handle);
+                    _gpuTextureBytes -= resident.ByteCount;
+                    _gpuTextures.Remove(textureId);
                 }
 
                 var before = _textureUploads.Count;
@@ -5457,6 +7815,62 @@ namespace LibFopSLop.Avalonia.Controls
                     break;
                 }
             }
+        }
+
+        /// <summary>Resolves the scene asset currently referenced by one active mesh.</summary>
+        private WorldTextureAsset? ResolveActiveTexture(Guid textureId)
+        {
+            if (_activeMesh is not null && _activeStaticTextureIds.Contains(textureId))
+            {
+                if (_activeMesh.Textures.TryGetValue(textureId, out var sceneTexture) == true)
+                {
+                    return sceneTexture;
+                }
+
+                return Scene?.TryGetTexture(textureId, out var liveTexture) == true ? liveTexture : null;
+            }
+
+            if (_activeAvatarMesh is not null && _activeAvatarTextureIds.Contains(textureId))
+            {
+                if (_activeAvatarMesh.Textures.TryGetValue(textureId, out var avatarTexture) == true)
+                {
+                    return avatarTexture;
+                }
+
+                return Scene?.TryGetTexture(textureId, out var liveTexture) == true ? liveTexture : null;
+            }
+
+            if (_activeRemoteAvatarMesh is not null && _activeRemoteAvatarTextureIds.Contains(textureId))
+            {
+                if (_activeRemoteAvatarMesh.Textures.TryGetValue(textureId, out var remoteTexture) == true)
+                {
+                    return remoteTexture;
+                }
+
+                return Scene?.TryGetTexture(textureId, out var liveTexture) == true ? liveTexture : null;
+            }
+
+            if (_activeFlexibleMesh is not null && _activeFlexibleTextureIds.Contains(textureId))
+            {
+                if (_activeFlexibleMesh.Textures.TryGetValue(textureId, out var flexibleTexture) == true)
+                {
+                    return flexibleTexture;
+                }
+
+                return Scene?.TryGetTexture(textureId, out var liveTexture) == true ? liveTexture : null;
+            }
+
+            if (_activeHudMesh is not null && _activeHudTextureIds.Contains(textureId))
+            {
+                if (_activeHudMesh.Textures.TryGetValue(textureId, out var hudTexture) == true)
+                {
+                    return hudTexture;
+                }
+
+                return Scene?.TryGetTexture(textureId, out var liveTexture) == true ? liveTexture : null;
+            }
+
+            return null;
         }
 
         private void SetTerrainPbrUniforms(OpenGlApi api, WorldTerrainPbrLayers? terrain)
@@ -5510,8 +7924,58 @@ namespace LibFopSLop.Avalonia.Controls
             }
         }
 
-        private int DrawSceneBatches(OpenGlApi api, Vector3 eye, Vector3 forward, WorldFrustum? frustum = null, WorldReflectionProbe? excludedMirror = null)
+        /// <summary>
+        /// Uploads a BC1/BC3 chain. Every level, including the base, arrives pre-compressed from the decode
+        /// worker, so the render thread only issues the texture calls.
+        /// </summary>
+        private static uint UploadCompressedTexture(OpenGlApi api, WorldCompressedTexture compressed)
         {
+            var compressedUpload = api.CompressedTexImage2D
+                ?? throw new NotSupportedException("The OpenGL context does not provide glCompressedTexImage2D.");
+            var internalFormat = compressed.Format == WorldTextureCompression.Bc3
+                ? OpenGlApi.Dxt5Rgba
+                : OpenGlApi.Dxt1Rgb;
+            api.GenTextures(1, out var handle);
+            api.BindTexture(OpenGlApi.Texture2D, handle);
+            api.TexParameteri(
+                OpenGlApi.Texture2D,
+                OpenGlApi.TextureMinFilter,
+                compressed.LevelCount > 1 ? OpenGlApi.LinearMipmapLinear : OpenGlApi.Linear);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMagFilter, OpenGlApi.Linear);
+            for (var level = 0; level < compressed.Levels.Count; level++)
+            {
+                var width = Math.Max(1, compressed.Width >> level);
+                var height = Math.Max(1, compressed.Height >> level);
+                var data = compressed.Levels[level];
+                var levelPixels = System.Runtime.InteropServices.GCHandle.Alloc(data, System.Runtime.InteropServices.GCHandleType.Pinned);
+                try
+                {
+                    compressedUpload(
+                        OpenGlApi.Texture2D,
+                        level,
+                        internalFormat,
+                        width,
+                        height,
+                        0,
+                        data.Length,
+                        levelPixels.AddrOfPinnedObject());
+                }
+                finally
+                {
+                    levelPixels.Free();
+                }
+            }
+
+            return handle;
+        }
+
+        private int DrawSceneBatches(OpenGlApi api, Vector3 eye, Vector3 forward, WorldFrustum? frustum = null, WorldReflectionProbe? excludedMirror = null, bool mainView = false)
+        {
+            if (mainView == true)
+            {
+                PollStaticCellOcclusion(api);
+            }
+
             InvalidateMaterialTextureBindings();
             api.Uniform1i(_textureLocation, 0);
             api.Uniform1i(_normalTextureLocation, 1);
@@ -5519,17 +7983,46 @@ namespace LibFopSLop.Avalonia.Controls
             api.Uniform1i(_emissiveTextureLocation, 3);
             api.Uniform1i(_occlusionTextureLocation, 4);
             var focalPixels = MathF.Max(1f, (float)Bounds.Height) / (2f * MathF.Tan(MathF.PI / 6f));
-            var transparent = new List<(WorldDrawBatch Batch, uint VertexArray, SkinPaletteBinding? Skin, float Depth)>();
+            // The static mesh is built with a margin beyond the draw distance so camera movement does not
+            // trigger rebuilds; the extra ring is culled here, per batch, at draw time.
+            var drawDistance = GetDrawDistance();
+            // The weak-GPU tier culls more aggressively; the high tiers let small details through.
+            var minimumPixelRadius = SelectQualityMinimumPixelRadius(QualityLevel);
+            var transparent = _transparentBatches;
+            transparent.Clear();
             var count = 0;
-            DrawOpaque(_activeMesh, _vertexArray, null);
+            if (_staticMeshUsesCells == true)
+            {
+                foreach (var cell in _gpuStaticCells)
+                {
+                    if (frustum is not null && frustum.IntersectsSphere(cell.Layout.Center, cell.Layout.BoundsRadius) == false)
+                    {
+                        continue;
+                    }
+
+                    if (ShouldSkipOccludedCell(cell) == true)
+                    {
+                        _frameOccludedStaticCells++;
+                        Interlocked.Increment(ref _occludedStaticCells);
+                        continue;
+                    }
+
+                    DrawOpaque(cell.Batches, cell.VertexArray, null);
+                }
+            }
+            else
+            {
+                DrawOpaque(_activeMesh?.Batches, _vertexArray, null);
+            }
             if (_activeMesh is null || _activeAvatarMesh?.Generation == _activeMesh.Generation)
             {
-                DrawOpaque(_activeAvatarMesh, _avatarVertexArray, _selfSkin);
+                DrawOpaque(_activeAvatarMesh?.Batches, _avatarVertexArray, _selfSkin);
             }
             if (_activeMesh is null || _activeRemoteAvatarMesh?.Generation == _activeMesh.Generation)
             {
-                DrawOpaque(_activeRemoteAvatarMesh, _remoteAvatarVertexArray, _remoteSkin);
+                DrawOpaque(_activeRemoteAvatarMesh?.Batches, _remoteAvatarVertexArray, _remoteSkin);
             }
+            DrawOpaque(_activeFlexibleMesh?.Batches, _flexibleVertexArray, null);
 
             transparent.Sort((left, right) => right.Depth.CompareTo(left.Depth));
             foreach (var entry in transparent)
@@ -5538,20 +8031,27 @@ namespace LibFopSLop.Avalonia.Controls
                 DrawBatch(api, entry.Batch, entry.Skin);
             }
 
+            if (mainView == true)
+            {
+                // Test the cell proxies against the finished depth buffer; the next frame's cell loop
+                // consumes the results without a synchronous query read.
+                IssueStaticCellOcclusionQueries(api);
+            }
+
             api.Uniform1f(_skinLocations.Enabled, 0);
             return count;
 
-            void DrawOpaque(WorldMesh? mesh, uint vertexArray, SkinPaletteBinding? skin)
+            void DrawOpaque(IReadOnlyList<WorldDrawBatch>? batches, uint vertexArray, SkinPaletteBinding? skin)
             {
-                if (mesh is null)
+                if (batches is null)
                 {
                     return;
                 }
 
                 api.BindVertexArray(vertexArray);
-                foreach (var batch in mesh.Batches)
+                foreach (var batch in batches)
                 {
-                    var sortCenter = BatchCenter(batch, skin);
+                    var sortCenter = BatchDrawCenter(batch, skin);
                     if ((frustum is not null && frustum.IntersectsSphere(sortCenter, batch.BoundingRadius) == false)
                         || (batch.Material.IsWater && _waterEnabled == false)
                         || (excludedMirror is { } mirror && IsInsideMirrorVolume(sortCenter, mirror)))
@@ -5563,7 +8063,12 @@ namespace LibFopSLop.Avalonia.Controls
                     // setup while contributing almost nothing; dense regions otherwise submit
                     // thousands of them every frame.
                     var distance = Vector3.Distance(sortCenter, eye);
-                    if (batch.BoundingRadius * focalPixels / MathF.Max(distance, 0.001f) < MinimumBatchPixelRadius)
+                    if (distance - batch.BoundingRadius > drawDistance)
+                    {
+                        continue;
+                    }
+
+                    if (batch.BoundingRadius * focalPixels / MathF.Max(distance, 0.001f) < minimumPixelRadius)
                     {
                         continue;
                     }
@@ -5584,6 +8089,7 @@ namespace LibFopSLop.Avalonia.Controls
         private void DrawBatch(OpenGlApi api, WorldDrawBatch batch, SkinPaletteBinding? skin = null)
         {
             SetSkinUniforms(api, _skinLocations, batch, skin);
+            api.UniformMatrix4fv(_modelLocation, 1, false, MatrixToOpenGlColumnMajor(GetModelTransform(batch)));
             var material = batch.Material;
             var baseTexture = BindTexture(api, 0, material.TextureId);
             var normalTexture = BindTexture(api, 1, material.NormalTextureId);
@@ -5751,9 +8257,9 @@ namespace LibFopSLop.Avalonia.Controls
             }
         }
 
-        private void SetProbeUniforms(OpenGlApi api, IReadOnlyList<WorldReflectionProbe> probes)
+        private void SetProbeUniforms(OpenGlApi api, IReadOnlyList<WorldReflectionProbe> probes, int maximumProbes = int.MaxValue)
         {
-            var count = Math.Min(probes.Count, _probePositionLocations.Length);
+            var count = Math.Min(Math.Min(probes.Count, maximumProbes), _probePositionLocations.Length);
             api.Uniform1i(_probeCountLocation, count);
             for (var index = 0; index < _probePositionLocations.Length; index++)
             {
@@ -5797,16 +8303,22 @@ namespace LibFopSLop.Avalonia.Controls
             var totalVertices = 0;
             foreach (var batch in batches)
             {
-                totalVertices += batch.Vertices.Length;
+                totalVertices += batch.VertexCount;
             }
 
-            var vertexData = new float[totalVertices * floatsPerVertex];
+            var requiredFloats = totalVertices * floatsPerVertex;
+            if (_particleVertexData.Length < requiredFloats)
+            {
+                _particleVertexData = new float[Math.Max(requiredFloats, _particleVertexData.Length * 2)];
+            }
+
+            var vertexData = _particleVertexData;
             var cameraDirection = cameraPositionRender - cameraFocusRender;
             var particleNormal = cameraDirection.LengthSquared() > 0.000001f ? Vector3.Normalize(cameraDirection) : Vector3.UnitY;
             var vertexOffset = 0;
             foreach (var batch in batches)
             {
-                foreach (var vertex in batch.Vertices)
+                foreach (var vertex in batch.Vertices.AsSpan(0, batch.VertexCount))
                 {
                     var offset = vertexOffset * floatsPerVertex;
                     vertexData[offset] = vertex.Position.X;
@@ -5827,7 +8339,19 @@ namespace LibFopSLop.Avalonia.Controls
 
             api.BindVertexArray(_particleVertexArray);
             api.BindBuffer(OpenGlApi.ArrayBuffer, _particleVertexBuffer);
-            UploadArray(api, OpenGlApi.ArrayBuffer, vertexData, OpenGlApi.DynamicDraw);
+            var vertexHandle = System.Runtime.InteropServices.GCHandle.Alloc(vertexData, System.Runtime.InteropServices.GCHandleType.Pinned);
+            try
+            {
+                api.BufferData(
+                    OpenGlApi.ArrayBuffer,
+                    new IntPtr(requiredFloats * sizeof(float)),
+                    vertexHandle.AddrOfPinnedObject(),
+                    OpenGlApi.DynamicDraw);
+            }
+            finally
+            {
+                vertexHandle.Free();
+            }
             var stride = floatsPerVertex * sizeof(float);
             api.EnableVertexAttribArray(0);
             api.VertexAttribPointer(0, 3, OpenGlApi.Float, false, stride, IntPtr.Zero);
@@ -5849,8 +8373,8 @@ namespace LibFopSLop.Avalonia.Controls
                 api.Uniform1i(_textureLocation, 0);
                 api.Uniform4f(_materialFlagsLocation, 1, 0, 0, batch.Fullbright ? 1 : 0);
                 api.BlendFunc(ToOpenGlBlend(batch.BlendSource, destination: false), ToOpenGlBlend(batch.BlendDest, destination: true));
-                api.DrawArrays(OpenGlApi.Triangles, firstVertex, batch.Vertices.Length);
-                firstVertex += batch.Vertices.Length;
+                api.DrawArrays(OpenGlApi.Triangles, firstVertex, batch.VertexCount);
+                firstVertex += batch.VertexCount;
             }
 
             api.DepthMask(true);
@@ -6151,7 +8675,7 @@ namespace LibFopSLop.Avalonia.Controls
         {
             var activeTextures = ActiveTextureIds();
             while (_gpuTextures.Count >= MaximumGpuTextureCount
-                || _gpuTextureBytes + requiredBytes > MaximumGpuTextureBytes)
+                || _gpuTextureBytes + requiredBytes > _gpuTextureByteLimit)
             {
                 if (EvictOldestInactiveTexture(api, activeTextures) == false)
                 {
@@ -6169,20 +8693,20 @@ namespace LibFopSLop.Avalonia.Controls
         private void TrimGpuTextures(OpenGlApi api)
         {
             var activeTextures = ActiveTextureIds();
-            if (_gpuTextures.Count > MaximumGpuTextureCount || _gpuTextureBytes > MaximumGpuTextureBytes)
+            if (_gpuTextures.Count > MaximumGpuTextureCount || _gpuTextureBytes > _gpuTextureByteLimit)
             {
-                while ((_gpuTextures.Count > MaximumGpuTextureCount || _gpuTextureBytes > MaximumGpuTextureBytes)
+                while ((_gpuTextures.Count > MaximumGpuTextureCount || _gpuTextureBytes > _gpuTextureByteLimit)
                        && EvictOldestInactiveTexture(api, activeTextures))
                 {
                 }
 
-                if (_gpuTextures.Count > MaximumGpuTextureCount || _gpuTextureBytes > MaximumGpuTextureBytes)
+                if (_gpuTextures.Count > MaximumGpuTextureCount || _gpuTextureBytes > _gpuTextureByteLimit)
                 {
                     // The whole resident set is referenced by active meshes. Halve the upload
                     // dimension limit once and trim with headroom, so re-uploads at the smaller
                     // size fit instead of the cache sitting pinned at the budget.
                     _gpuTextureDimensionLimit = Math.Max(128, _gpuTextureDimensionLimit / 2);
-                    var targetBytes = MaximumGpuTextureBytes * 3 / 4;
+                    var targetBytes = _gpuTextureByteLimit * 3 / 4;
                     var targetCount = MaximumGpuTextureCount * 3 / 4;
                     while ((_gpuTextures.Count > targetCount || _gpuTextureBytes > targetBytes)
                            && EvictOldestTexture(api, activeTextures, includeActive: true))
@@ -6191,10 +8715,49 @@ namespace LibFopSLop.Avalonia.Controls
                 }
             }
 
-            if (_gpuTextureDimensionLimit < MaximumGpuTextureDimension
-                && _gpuTextureBytes < MaximumGpuTextureBytes / 2)
+            if (_gpuTextureDimensionLimit < _maximumGpuTextureDimension
+                && _gpuTextureBytes < _gpuTextureByteLimit / 2)
             {
-                _gpuTextureDimensionLimit = Math.Min(MaximumGpuTextureDimension, _gpuTextureDimensionLimit * 2);
+                _gpuTextureDimensionLimit = Math.Min(_maximumGpuTextureDimension, _gpuTextureDimensionLimit * 2);
+            }
+
+            AdaptGpuTextureBudget();
+        }
+
+        /// <summary>
+        /// Discard-bias feedback loop: sustained evictions or a near-full cache lower the byte budget by
+        /// 12.5% (down to a 256 MB floor); a quiet period under half the budget raises it again. This keeps
+        /// the resident set within what the GPU can actually hold instead of pinning a fixed 1 GiB ceiling.
+        /// </summary>
+        private void AdaptGpuTextureBudget()
+        {
+            var now = Stopwatch.GetTimestamp();
+            if (_budgetEvaluationTimestamp == 0)
+            {
+                _budgetEvaluationTimestamp = now;
+                _lastBudgetEvictionCount = _gpuTextureEvictions;
+                return;
+            }
+
+            if (Stopwatch.GetElapsedTime(_budgetEvaluationTimestamp, now).TotalSeconds < 8)
+            {
+                return;
+            }
+
+            var evictions = _gpuTextureEvictions - _lastBudgetEvictionCount;
+            _lastBudgetEvictionCount = _gpuTextureEvictions;
+            _budgetEvaluationTimestamp = now;
+            if ((evictions >= 8 || _gpuTextureBytes >= _gpuTextureByteLimit * 95 / 100)
+                && _gpuTextureByteLimit > MinimumGpuTextureBytes)
+            {
+                _gpuTextureByteLimit = Math.Max(MinimumGpuTextureBytes, _gpuTextureByteLimit * 7 / 8);
+                _gpuTextureBudgetReductions++;
+            }
+            else if (evictions == 0
+                && _gpuTextureBytes < _gpuTextureByteLimit / 2
+                && _gpuTextureByteLimit < MaximumGpuTextureBytes)
+            {
+                _gpuTextureByteLimit = Math.Min(MaximumGpuTextureBytes, _gpuTextureByteLimit * 9 / 8);
             }
         }
 
@@ -6208,6 +8771,8 @@ namespace LibFopSLop.Avalonia.Controls
             var textures = new HashSet<Guid>(_activeStaticTextureIds);
             textures.UnionWith(_activeAvatarTextureIds);
             textures.UnionWith(_activeRemoteAvatarTextureIds);
+            textures.UnionWith(_activeFlexibleTextureIds);
+            textures.UnionWith(_activeHudTextureIds);
             textures.Remove(Guid.Empty);
             _activeTextureIdCache = textures;
             Scene?.SetActiveTextureIds(textures);
@@ -6256,6 +8821,7 @@ namespace LibFopSLop.Avalonia.Controls
             api.DeleteTextures(1, ref handle);
             _gpuTextures.Remove(oldest.Key);
             _gpuTextureBytes -= oldest.Value.ByteCount;
+            _gpuTextureEvictions++;
             return true;
         }
 
@@ -6394,6 +8960,33 @@ namespace LibFopSLop.Avalonia.Controls
             _lastReportedUploads = uploads;
             _lastStatusUpdate = now;
             StatusText = $"{_backendName} · {framesPerSecond:0} FPS · {meshStatus}{batchStatus} · {uploadDelta:N0} uploads/s";
+            if (ShowPerformanceDetails == true)
+            {
+                var timing = FrameTiming;
+                var cpu = _stageTimings;
+                var gpu = GpuStageTimings;
+                var cpuShadows = cpu.ShadowMilliseconds + cpu.SpotShadowMilliseconds;
+                var gpuShadows = SumGpu(gpu.ShadowMilliseconds, gpu.SpotShadowMilliseconds);
+                var textureMegabytes = _gpuTextureBytes / (1024.0 * 1024.0);
+                PerformanceText =
+                    $"{framesPerSecond:0} FPS · p50 {timing.P50IntervalMs:0.00} ms · p95 {timing.P95IntervalMs:0.00} ms · render {timing.AverageRenderMs:0.00} ms\n"
+                    + $"CPU scene {cpu.SceneMilliseconds:0.00} · shadows {cpuShadows:0.00} · particles {cpu.ParticleMilliseconds:0.00} · upload {cpu.MeshUploadMilliseconds + cpu.TextureUploadMilliseconds:0.00} · post {cpu.PostMilliseconds:0.00}\n"
+                    + (gpu.Supported == true
+                        ? $"GPU scene {FormatGpu(gpu.SceneMilliseconds)} · shadows {FormatGpu(gpuShadows)} · particles {FormatGpu(gpu.ParticleMilliseconds)} · post {FormatGpu(gpu.PostMilliseconds)}\n"
+                        : string.Empty)
+                    + $"draw {_visibleBatchCount}/{totalBatchCount} · tris {_triangleCount + _avatarTriangleCount:N0} · textures {_gpuTextures.Count} ({textureMegabytes:0.0} MB)\n"
+                    + $"GC {GC.CollectionCount(0)}/{GC.CollectionCount(1)}/{GC.CollectionCount(2)}";
+            }
+        }
+
+        private static string FormatGpu(double? milliseconds)
+        {
+            return milliseconds is { } value ? value.ToString("0.00") : "-";
+        }
+
+        private static double? SumGpu(double? first, double? second)
+        {
+            return first is null && second is null ? null : (first ?? 0) + (second ?? 0);
         }
 
         private static void UploadArray<T>(OpenGlApi api, uint target, T[] data, uint usage = OpenGlApi.StaticDraw) where T : struct
@@ -6410,18 +9003,111 @@ namespace LibFopSLop.Avalonia.Controls
             }
         }
 
+        /// <summary>Uploads the used prefix of a pooled buffer whose rented length may exceed the packed size.</summary>
+        private static void UploadArray(OpenGlApi api, uint target, byte[] data, int byteCount, uint usage = OpenGlApi.StaticDraw)
+        {
+            var handle = System.Runtime.InteropServices.GCHandle.Alloc(data, System.Runtime.InteropServices.GCHandleType.Pinned);
+            try
+            {
+                api.BufferData(target, new IntPtr(byteCount), handle.AddrOfPinnedObject(), usage);
+            }
+            finally
+            {
+                handle.Free();
+            }
+        }
+
+        /// <summary>What an unmodified left press does with the object under the pointer.</summary>
+        public enum WorldLeftPressAction
+        {
+            /// <summary>Select only; empty space, terrain and ordinary world objects.</summary>
+            Select,
+
+            /// <summary>Select the HUD prim and send it a touch; HUD prims are screen-space and never drag the camera.</summary>
+            SelectAndTouch,
+
+            /// <summary>Select and begin mouse steering, the official camera tool's gesture on the agent avatar.</summary>
+            OrbitAvatar,
+        }
+
+        /// <summary>
+        /// Decides the unmodified left press gesture. A HUD pick wins over the avatar/attachment test: a HUD is
+        /// technically worn by the agent, but it is a screen-space button that must be touched instead of starting a
+        /// camera drag. Avatar and body-attachment picks orbit the camera; everything else is a plain selection.
+        /// </summary>
+        public static WorldLeftPressAction ResolveLeftPressAction(bool picked, bool isHudPick, bool isSelfAvatarOrAttachment)
+        {
+            if (picked == false)
+            {
+                return WorldLeftPressAction.Select;
+            }
+
+            if (isHudPick)
+            {
+                return WorldLeftPressAction.SelectAndTouch;
+            }
+
+            return isSelfAvatarOrAttachment
+                ? WorldLeftPressAction.OrbitAvatar
+                : WorldLeftPressAction.Select;
+        }
+
         private void BeginPointerInteraction(Point position, string button, KeyModifiers modifiers)
         {
+            _pendingObjectContextRequest = null;
             var modified = (modifiers & (KeyModifiers.Alt | KeyModifiers.Control)) != 0;
             if (string.Equals(button, "left", StringComparison.OrdinalIgnoreCase))
             {
                 if (modified == false)
                 {
+                    // A plain left press selects. HUD prims are screen-space buttons: a click on one also sends the
+                    // picked child prim a touch instead of starting a camera drag. The official camera tool treats
+                    // a plain left drag that starts on the agent avatar (or its body attachments) as mouse
+                    // steering: the view orbits the avatar.
+                    var picked = TryPickAt(position, includeTerrain: false, out var pickedId, out _, out var isHudPick);
+                    var action = ResolveLeftPressAction(
+                        picked,
+                        isHudPick,
+                        picked && isHudPick == false && IsSelfAvatarOrAttachment(pickedId));
+                    if (action == WorldLeftPressAction.OrbitAvatar)
+                    {
+                        _cameraDragMode = CameraDragMode.Orbit;
+                        _cameraDragUsesModifiers = false;
+                        _lastPointerPosition = position;
+                    }
+
                     SelectObjectAt(position);
+                    if (action == WorldLeftPressAction.SelectAndTouch)
+                    {
+                        // Re-pick for the face and texture coordinate the touch carries; SelectObjectAt has
+                        // already selected the same child prim.
+                        var hudViewportSize = new Vector2((float)Bounds.Width, (float)Bounds.Height);
+                        if (hudViewportSize.X > 0
+                            && hudViewportSize.Y > 0
+                            && TryPickHud(position, hudViewportSize, out var hudPick) == true
+                            && hudPick.ObjectId == pickedId)
+                        {
+                            DiagnosticsHub.Record("hud-touch", "HUD click touch requested.", new
+                            {
+                                objectId = hudPick.ObjectId,
+                                face = hudPick.FaceIndex,
+                                stU = hudPick.StCoordinate.X,
+                                stV = hudPick.StCoordinate.Y,
+                                uvU = hudPick.UvCoordinate.X,
+                                uvV = hudPick.UvCoordinate.Y,
+                            });
+                            ObjectTouchRequested?.Invoke(this, new WorldObjectTouchRequest(
+                                hudPick.ObjectId,
+                                hudPick.FaceIndex,
+                                hudPick.StCoordinate,
+                                hudPick.UvCoordinate));
+                        }
+                    }
+
                     return;
                 }
 
-                if (TryPickAt(position, includeTerrain: true, out _, out var hit) == false)
+                if (TryPickAt(position, includeTerrain: true, out _, out var hit, out _) == false)
                 {
                     return;
                 }
@@ -6432,11 +9118,34 @@ namespace LibFopSLop.Avalonia.Controls
             }
             else if (string.Equals(button, "right", StringComparison.OrdinalIgnoreCase))
             {
-                _cameraDragMode = (modifiers & KeyModifiers.Shift) != 0 ? CameraDragMode.Pan : CameraDragMode.Orbit;
-                _cameraDragUsesModifiers = false;
+                // The official viewer uses the right button for the object context action (LLToolPie), never for a
+                // camera drag. Select what was clicked and let the shell show the context menu.
+                if (TryPickAt(position, includeTerrain: true, out var pickedId, out var hit, out _))
+                {
+                    WorldSceneObject? worldObject = null;
+                    if (pickedId != Guid.Empty)
+                    {
+                        Scene?.TryGetObject(pickedId, out worldObject);
+                    }
+
+                    SetSelectedObject(worldObject);
+                    var focus = new Vector3(hit.X, -hit.Z, hit.Y);
+                    _pendingObjectContextRequest = new WorldObjectContextRequest(
+                        pickedId,
+                        focus,
+                        worldObject?.Shape == WorldPrimitiveShape.Avatar);
+                }
+                else
+                {
+                    SetSelectedObject(null);
+                    _pendingObjectContextRequest = new WorldObjectContextRequest(Guid.Empty, null);
+                }
+
+                return;
             }
             else if (string.Equals(button, "middle", StringComparison.OrdinalIgnoreCase))
             {
+                // Middle-drag pan is a non-official convenience; it does not overlap any official gesture.
                 _cameraDragMode = CameraDragMode.Pan;
                 _cameraDragUsesModifiers = false;
             }
@@ -6542,7 +9251,7 @@ namespace LibFopSLop.Avalonia.Controls
 
         private void SelectObjectAt(Point pointerPosition)
         {
-            if (TryPickAt(pointerPosition, includeTerrain: false, out var objectId, out _) == false)
+            if (TryPickAt(pointerPosition, includeTerrain: false, out var objectId, out _, out _) == false)
             {
                 SetSelectedObject(null);
                 return;
@@ -6553,11 +9262,24 @@ namespace LibFopSLop.Avalonia.Controls
             SetSelectedObject(worldObject);
         }
 
-        private bool TryPickAt(Point pointerPosition, bool includeTerrain, out Guid objectId, out Vector3 hit)
+        private bool TryPickAt(Point pointerPosition, bool includeTerrain, out Guid objectId, out Vector3 hit, out bool isHud)
         {
             objectId = Guid.Empty;
             hit = default;
+            isHud = false;
             var viewportSize = new Vector2((float)Bounds.Width, (float)Bounds.Height);
+            // HUDs sit on top of the world; a click on one selects the HUD object instead of whatever is behind it.
+            if (includeTerrain == false
+                && viewportSize.X > 0
+                && viewportSize.Y > 0
+                && TryPickHud(pointerPosition, viewportSize, out var hudPick) == true)
+            {
+                isHud = true;
+                objectId = hudPick.ObjectId;
+                hit = Vector3.Zero;
+                return true;
+            }
+
             if (_renderedViewProjection is not { } viewProjection || viewportSize.X <= 0 || viewportSize.Y <= 0)
             {
                 return false;
@@ -6572,7 +9294,7 @@ namespace LibFopSLop.Avalonia.Controls
             var nearestDistance = float.PositiveInfinity;
             var picked = false;
             if (_activeMesh is not null
-                && WorldMeshPicker.TryPick(_activeMesh, ray, out var staticObjectId, out var staticDistance, includeTerrain) == true
+                && WorldMeshPicker.TryPick(_activeMesh, ray, out var staticObjectId, out var staticDistance, includeTerrain, GetModelTransform) == true
                 && staticDistance < nearestDistance)
             {
                 nearestDistance = staticDistance;
@@ -6598,11 +9320,231 @@ namespace LibFopSLop.Avalonia.Controls
                 picked = true;
             }
 
+            if (_activeFlexibleMesh is not null
+                && WorldMeshPicker.TryPick(_activeFlexibleMesh, ray, out var flexibleObjectId, out var flexibleDistance, includeTerrain, GetModelTransform) == true
+                && flexibleDistance < nearestDistance)
+            {
+                nearestDistance = flexibleDistance;
+                objectId = flexibleObjectId;
+                picked = true;
+            }
+
             if (picked)
             {
                 hit = ray.Origin + ray.Direction * nearestDistance;
             }
             return picked;
+        }
+
+        /// <summary>Picks the HUD mesh with the same orthographic projection used by the HUD pass.</summary>
+        private bool TryPickHud(Point pointerPosition, Vector2 viewportSize, out WorldHudPick pick)
+        {
+            pick = default;
+            if (_activeHudMesh is null || _hudVertexArray == 0 || _activeHudMesh.Indices.Length == 0)
+            {
+                return false;
+            }
+
+            var aspect = viewportSize.X / viewportSize.Y;
+            var projection = Matrix4x4.CreateOrthographic(aspect, 1f, 0.01f, 100f);
+            var pointer = new Vector2((float)pointerPosition.X, (float)pointerPosition.Y);
+            return WorldMeshPicker.TryCreateRay(pointer, viewportSize, projection, out var ray) == true
+                && WorldMeshPicker.TryPickHud(_activeHudMesh, ray, out pick, cullBackFaces: true) == true;
+        }
+
+        /// <summary>Diagnostics: the built HUD mesh grouped by object and material slot, in HUD render space.</summary>
+        internal object DescribeHudMesh()
+        {
+            if (_activeHudMesh is null || _activeHudMesh.Indices.Length < 3)
+            {
+                return new { available = false, groups = Array.Empty<object>(), batches = Array.Empty<object>() };
+            }
+
+            var mesh = _activeHudMesh;
+            var groups = new Dictionary<(Guid ObjectId, int Slot), (int Triangles, Vector3 Min, Vector3 Max, double Area)>();
+            for (var index = 0; index + 2 < mesh.Indices.Length; index += 3)
+            {
+                var firstIndex = mesh.Indices[index];
+                var secondIndex = mesh.Indices[index + 1];
+                var thirdIndex = mesh.Indices[index + 2];
+                if (firstIndex >= mesh.Vertices.Length
+                    || secondIndex >= mesh.Vertices.Length
+                    || thirdIndex >= mesh.Vertices.Length)
+                {
+                    continue;
+                }
+
+                var first = mesh.Vertices[firstIndex];
+                var second = mesh.Vertices[secondIndex];
+                var third = mesh.Vertices[thirdIndex];
+                var key = (first.ObjectId, first.MaterialSlot);
+                groups.TryGetValue(key, out var group);
+                group.Triangles++;
+                group.Min = group.Triangles == 1 ? Vector3.Min(first.Position, Vector3.Min(second.Position, third.Position)) : Vector3.Min(group.Min, Vector3.Min(first.Position, Vector3.Min(second.Position, third.Position)));
+                group.Max = group.Triangles == 1 ? Vector3.Max(first.Position, Vector3.Max(second.Position, third.Position)) : Vector3.Max(group.Max, Vector3.Max(first.Position, Vector3.Max(second.Position, third.Position)));
+                group.Area += Vector3.Cross(second.Position - first.Position, third.Position - first.Position).Length() * 0.5;
+                groups[key] = group;
+            }
+
+            return new
+            {
+                available = true,
+                groups = groups
+                    .OrderBy(pair => pair.Key.ObjectId)
+                    .ThenBy(pair => pair.Key.Slot)
+                    .Select(pair => new
+                    {
+                        objectId = pair.Key.ObjectId,
+                        slot = pair.Key.Slot,
+                        triangles = pair.Value.Triangles,
+                        area = pair.Value.Area,
+                        min = new[] { pair.Value.Min.X, pair.Value.Min.Y, pair.Value.Min.Z },
+                        max = new[] { pair.Value.Max.X, pair.Value.Max.Y, pair.Value.Max.Z },
+                    })
+                    .ToArray(),
+                batches = mesh.Batches.Select(batch => new
+                {
+                    batch.StartIndex,
+                    batch.IndexCount,
+                    textureId = batch.Material.TextureId,
+                    alpha = batch.Material.AlphaMode.ToString(),
+                    doubleSided = batch.Material.DoubleSided,
+                }).ToArray(),
+            };
+        }
+
+        /// <summary>Diagnostics: every HUD triangle hit under a viewport point, nearest first.</summary>
+        internal object DescribeHudPick(double x, double y)
+        {
+            if (_activeHudMesh is null || _hudVertexArray == 0 || _activeHudMesh.Indices.Length == 0)
+            {
+                return new { available = false, hits = Array.Empty<object>() };
+            }
+
+            var viewportSize = new Vector2((float)Bounds.Width, (float)Bounds.Height);
+            if (viewportSize.X <= 0 || viewportSize.Y <= 0)
+            {
+                return new { available = false, hits = Array.Empty<object>() };
+            }
+
+            var aspect = viewportSize.X / viewportSize.Y;
+            var projection = Matrix4x4.CreateOrthographic(aspect, 1f, 0.01f, 100f);
+            if (WorldMeshPicker.TryCreateRay(
+                    new Vector2((float)x, (float)y),
+                    viewportSize,
+                    projection,
+                    out var ray) == false)
+            {
+                return new { available = true, hits = Array.Empty<object>() };
+            }
+
+            var hits = WorldMeshPicker.DescribeHudHits(_activeHudMesh, ray)
+                .Take(24)
+                .Select(hit => new
+                {
+                    objectId = hit.ObjectId,
+                    distance = hit.Distance,
+                    face = hit.FaceIndex,
+                    stU = hit.StCoordinate.X,
+                    stV = hit.StCoordinate.Y,
+                    uvU = hit.UvCoordinate.X,
+                    uvV = hit.UvCoordinate.Y,
+                    alpha = hit.AlphaMode.ToString(),
+                    area = hit.Area,
+                    frontFacing = hit.FrontFacing,
+                })
+                .ToArray();
+            return new
+            {
+                available = true,
+                viewportWidth = viewportSize.X,
+                viewportHeight = viewportSize.Y,
+                hits,
+            };
+        }
+
+        /// <summary>
+        /// Diagnostics: the HUD surface a click at a viewport point would send with the surface convention the
+        /// real click path uses. <paramref name="faceIndex"/> restricts the pick to one face so the touch
+        /// convention can be exercised without moving the pointer.
+        /// </summary>
+        internal WorldHudPick? PickHudForDiagnostics(double x, double y, int? faceIndex, bool cullBackFaces = true)
+        {
+            if (_activeHudMesh is null || _hudVertexArray == 0 || _activeHudMesh.Indices.Length == 0)
+            {
+                return null;
+            }
+
+            var viewportSize = new Vector2((float)Bounds.Width, (float)Bounds.Height);
+            if (viewportSize.X <= 0 || viewportSize.Y <= 0)
+            {
+                return null;
+            }
+
+            var aspect = viewportSize.X / viewportSize.Y;
+            var projection = Matrix4x4.CreateOrthographic(aspect, 1f, 0.01f, 100f);
+            if (WorldMeshPicker.TryCreateRay(
+                    new Vector2((float)x, (float)y),
+                    viewportSize,
+                    projection,
+                    out var ray) == false)
+            {
+                return null;
+            }
+
+            return WorldMeshPicker.TryPickHud(
+                    _activeHudMesh,
+                    ray,
+                    out var pick,
+                    faceIndex: faceIndex,
+                    cullBackFaces: cullBackFaces)
+                ? pick
+                : null;
+        }
+
+        /// <summary>True for the local avatar or any object worn by it, which the official camera tool uses for mouse steering.</summary>
+        private bool IsSelfAvatarOrAttachment(Guid objectId)
+        {
+            var scene = Scene;
+            if (scene is null)
+            {
+                return false;
+            }
+
+            var selfId = scene.CaptureSelfAvatarPresentation().AvatarId;
+            if (selfId == Guid.Empty || objectId == Guid.Empty)
+            {
+                return false;
+            }
+
+            if (objectId == selfId)
+            {
+                return true;
+            }
+
+            if (scene.TryGetObject(objectId, out var current) == false || current is null)
+            {
+                return false;
+            }
+
+            for (var depth = 0; depth < 64; depth++)
+            {
+                if (current.ParentLocalId == 0
+                    || scene.TryGetObjectByLocalId(current.ParentLocalId, out var parent) == false
+                    || parent is null)
+                {
+                    return false;
+                }
+
+                if (parent.Id == selfId)
+                {
+                    return true;
+                }
+
+                current = parent;
+            }
+
+            return false;
         }
 
         private void SetSelectedObject(WorldSceneObject? worldObject)
@@ -6677,15 +9619,35 @@ namespace LibFopSLop.Avalonia.Controls
             }
         }
 
-        private static float[] MatrixToOpenGlColumnMajor(Matrix4x4 rowVectorMatrix)
+        private float[] MatrixToOpenGlColumnMajor(Matrix4x4 rowVectorMatrix)
         {
-            return
-            [
-                rowVectorMatrix.M11, rowVectorMatrix.M12, rowVectorMatrix.M13, rowVectorMatrix.M14,
-                rowVectorMatrix.M21, rowVectorMatrix.M22, rowVectorMatrix.M23, rowVectorMatrix.M24,
-                rowVectorMatrix.M31, rowVectorMatrix.M32, rowVectorMatrix.M33, rowVectorMatrix.M34,
-                rowVectorMatrix.M41, rowVectorMatrix.M42, rowVectorMatrix.M43, rowVectorMatrix.M44,
-            ];
+            FillMatrixToOpenGlColumnMajor(rowVectorMatrix, _matrixScratch);
+            return _matrixScratch;
+        }
+
+        /// <summary>
+        /// Writes the upload order for a row-vector System.Numerics matrix. Uploads are immediate, so one scratch
+        /// buffer per viewport replaces a fresh 64-byte array on every uniform call (shadow cascades, spot/point
+        /// cubes, probes, mirror and HUD all use this path).
+        /// </summary>
+        private static void FillMatrixToOpenGlColumnMajor(Matrix4x4 rowVectorMatrix, float[] destination)
+        {
+            destination[0] = rowVectorMatrix.M11;
+            destination[1] = rowVectorMatrix.M12;
+            destination[2] = rowVectorMatrix.M13;
+            destination[3] = rowVectorMatrix.M14;
+            destination[4] = rowVectorMatrix.M21;
+            destination[5] = rowVectorMatrix.M22;
+            destination[6] = rowVectorMatrix.M23;
+            destination[7] = rowVectorMatrix.M24;
+            destination[8] = rowVectorMatrix.M31;
+            destination[9] = rowVectorMatrix.M32;
+            destination[10] = rowVectorMatrix.M33;
+            destination[11] = rowVectorMatrix.M34;
+            destination[12] = rowVectorMatrix.M41;
+            destination[13] = rowVectorMatrix.M42;
+            destination[14] = rowVectorMatrix.M43;
+            destination[15] = rowVectorMatrix.M44;
         }
     }
 }

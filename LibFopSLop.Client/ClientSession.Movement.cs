@@ -84,7 +84,7 @@ namespace LibFopSLop.Client
 
             public void InitializeAvatar(LoginData login, Movement movement)
             {
-                session._circuit.Send(MessageId.AgentThrottle, SimMessages.Throttle(login.CircuitCode, login.Agent, login.Session), true, true, session.Now);
+                session._circuit.Send(MessageId.AgentThrottle, SimMessages.Throttle(login.CircuitCode, login.Agent, login.Session, session._throttleBandwidthKbps), true, true, session.Now);
                 session._circuit.Send(MessageId.AgentHeightWidth, SimMessages.Viewport(login.CircuitCode, login.Agent, login.Session), true, false, session.Now);
 
                 var look = movement.LookAt;

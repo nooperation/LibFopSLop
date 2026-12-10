@@ -733,9 +733,13 @@ namespace LibFopSLop.Tests
             public System.Net.HttpStatusCode? ConferenceFailureStatus { get; set; }
             public string ConferenceReplyBody { get; set; } = "";
 
+            /// <summary>The RegionHandshakeReply body the client sent during the last connect.</summary>
+            public Packet? LastHandshakeReply { get; private set; }
+
             public SecondLifeClient CreateClient(bool enableDisplayNames = true, bool receiveSimulatorEvents = false, LoginData? login = null,
                 bool autoAcceptConferenceInvitations = false, bool autoFetchConferenceHistory = false,
-                IAgentPreferencesStore? agentPreferencesStore = null, int maximumNeighborRegions = 8)
+                IAgentPreferencesStore? agentPreferencesStore = null, int maximumNeighborRegions = 8,
+                IObjectCacheStore? objectCache = null)
             {
                 return new(new SessionServices(
                     (_, _, _, _) => Task.FromResult(
@@ -755,7 +759,8 @@ namespace LibFopSLop.Tests
                     AutoAcceptConferenceInvitations: autoAcceptConferenceInvitations,
                     AutoFetchConferenceHistory: autoFetchConferenceHistory,
                     AgentPreferencesStore: agentPreferencesStore,
-                    MaximumNeighborRegions: maximumNeighborRegions
+                    MaximumNeighborRegions: maximumNeighborRegions,
+                    ObjectCache: objectCache
                 ));
             }
 
@@ -785,6 +790,7 @@ namespace LibFopSLop.Tests
                 GridFixture.RegionId.TryWriteBytes(handshakeBody.AsSpan(207), bigEndian: true, out _);
                 Simulator.Send(MessageId.RegionHandshake, 101, handshakeBody);
                 var handshake = await Simulator.ExpectAsync(MessageId.RegionHandshakeReply, token);
+                LastHandshakeReply = handshake;
                 Simulator.Send(MessageId.AgentMovementComplete, 102, MovementBody(Agent));
                 Simulator.Ack(103, handshake.Sequence);
                 await connecting.WaitAsync(token);

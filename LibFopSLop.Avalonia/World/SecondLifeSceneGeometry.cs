@@ -1,7 +1,15 @@
+using System.Diagnostics;
 using System.Numerics;
 
 namespace LibFopSLop.Avalonia.World
 {
+    /// <summary>Which object geometry a build should emit. Flexible prims are rebuilt on their own cadence.</summary>
+    public enum WorldGeometryFilter
+    {
+        All,
+        Static,
+        Flexible,
+    }
     public readonly record struct WorldVertex(Vector3 Position, Vector3 Normal, Vector2 TextureCoordinate, Vector4 Color)
     {
         public int MaterialSlot { get; init; }
@@ -13,6 +21,12 @@ namespace LibFopSLop.Avalonia.World
         public Vector2 TextureCoordinate3 { get; init; }
 
         public Guid ObjectId { get; init; }
+
+        /// <summary>
+        /// When set, the vertex is in prim-local space and the batch is transformed by the object's current
+        /// render transform at draw time (moving prims) instead of being baked into the dynamic mesh.
+        /// </summary>
+        public Guid ModelObjectId { get; init; }
     }
 
     public sealed record WorldMesh(
@@ -29,6 +43,22 @@ namespace LibFopSLop.Avalonia.World
         /// <summary>True when the mesh contains flexible prims that need periodic rebuilds for animation.</summary>
         public bool HasAnimatedObjects { get; init; }
 
+        /// <summary>
+        /// Distance from the build camera to the nearest animated object, used to slow overlay rebuilds for
+        /// flexible work that is only visible far away. Positive infinity when nothing is animated.
+        /// </summary>
+        public float NearestAnimatedDistance { get; init; } = float.PositiveInfinity;
+
+        /// <summary>
+        /// Distance to the nearest worn flexible/glTF-animated attachment, measured from its avatar root.
+        /// The dynamic prim mesh uses it to run the avatar animation cadence only when such an attachment
+        /// is present, without speeding up loose flexible scenery.
+        /// </summary>
+        public float NearestAvatarAnimatedDistance { get; init; } = float.PositiveInfinity;
+
+        /// <summary>True when the scene contains flexible-path prims, which render from the dynamic prim mesh.</summary>
+        public bool HasDynamicPrims { get; init; }
+
         public IReadOnlyList<WorldReflectionProbe> ReflectionProbes { get; init; } = Array.Empty<WorldReflectionProbe>();
 
         public IReadOnlyList<WorldSpotLight> SpotLights { get; init; } = Array.Empty<WorldSpotLight>();
@@ -38,6 +68,44 @@ namespace LibFopSLop.Avalonia.World
 
         /// <summary>The palette layout that <see cref="Skinning"/> indexes.</summary>
         public WorldSkinLayout? SkinLayout { get; init; }
+
+        /// <summary>
+        /// Static geometry partitioned by 32 m region cell (base terrain/water is cell -1). Each cell owns
+        /// its vertices, batched local indices and local batch runs, so neither rebuilding nor GPU upload
+        /// needs a merged array. Empty for non-static builds.
+        /// </summary>
+        public IReadOnlyList<WorldStaticCellLayout> StaticCells { get; init; } = Array.Empty<WorldStaticCellLayout>();
+
+        /// <summary>Vertices across <see cref="StaticCells"/>, or <see cref="Vertices"/> for a flat mesh.</summary>
+        public int EffectiveVertexCount => StaticCells.Count == 0
+            ? Vertices.Length
+            : StaticCells.Sum(cell => cell.Vertices.Length);
+
+        /// <summary>Indices across <see cref="StaticCells"/>, or <see cref="Indices"/> for a flat mesh.</summary>
+        public int EffectiveIndexCount => StaticCells.Count == 0
+            ? Indices.Length
+            : StaticCells.Sum(cell => cell.LocalIndices.Length);
+    }
+
+    /// <summary>
+    /// One drawable static cell with its own vertex array, already-batched local indices and batch runs.
+    /// <see cref="Reused"/> marks a cell whose geometry was replayed from the cell cache, so its GPU buffers
+    /// can be kept.
+    /// </summary>
+    public sealed record WorldStaticCellLayout(
+        int CellIndex,
+        int CellX,
+        int CellY,
+        WorldVertex[] Vertices,
+        uint[] LocalIndices,
+        IReadOnlyList<WorldDrawBatch> LocalBatches,
+        Vector3 Center,
+        float BoundsRadius,
+        bool Reused)
+    {
+        public int IndexCount => LocalIndices.Length;
+
+        public int BatchCount => LocalBatches.Count;
     }
 
     /// <summary>A Second Life region-space position and rotation without scale.</summary>
@@ -51,9 +119,21 @@ namespace LibFopSLop.Avalonia.World
             0, 1, 0, 0,
             0, 0, 0, 1);
 
+        // s_toRender is a rotation, so its inverse is its transpose.
+        private static readonly Matrix4x4 s_toSecondLife = Matrix4x4.Transpose(s_toRender);
+
         public static Vector3 ToRenderPosition(Vector3 position)
         {
             return Vector3.Transform(position, s_toRender);
+        }
+
+        /// <summary>
+        /// Converts a Second Life space transform into the equivalent render-space transform, for replaying
+        /// geometry that was baked in the render frame (render = SL * C, so the render transform is C⁻¹ * T * C).
+        /// </summary>
+        public static Matrix4x4 ToRenderSpaceTransform(Matrix4x4 secondLifeTransform)
+        {
+            return s_toSecondLife * secondLifeTransform * s_toRender;
         }
 
         /// <summary>
@@ -119,6 +199,25 @@ namespace LibFopSLop.Avalonia.World
         private const float TerrainCellSize = 1f;
         // The viewer's default RenderTerrainScale is 12 metres per detail-texture repeat.
         private const float TerrainDetailScale = 1f / 12f;
+        // Mesh assets keep their current LOD until the projected size clears the next boundary by 10%, so a
+        // camera hovering at a threshold does not re-request and re-decode meshes every frame.
+        private const float MeshLodHysteresis = 0.1f;
+        // A moving prim that has not changed transform for this long is baked into a merged world-space
+        // batch instead of keeping a per-object model draw call. Scripted regions otherwise latch hundreds
+        // of prims into the dynamic path after a single terse update.
+        private const double MovingPrimsStayDynamicSeconds = 20;
+        private static long s_lastMovingPrimCount;
+        private static long s_lastDormantMovingPrimCount;
+        [ThreadStatic]
+        private static long t_movingPrimCount;
+        [ThreadStatic]
+        private static long t_dormantMovingPrimCount;
+
+        /// <summary>Moving prims in the last dynamic build.</summary>
+        public static long LastMovingPrimCount => Interlocked.Read(ref s_lastMovingPrimCount);
+
+        /// <summary>Of those, how many were transform-quiet and baked into world-space batches.</summary>
+        public static long LastDormantMovingPrimCount => Interlocked.Read(ref s_lastDormantMovingPrimCount);
 
         public static int SelectMeshLod(WorldSceneObject worldObject, Vector3 cameraPosition)
         {
@@ -127,6 +226,29 @@ namespace LibFopSLop.Avalonia.World
             var radius = Math.Max(worldObject.Scale.Length() * 0.5f, 0.1f);
             var distance = Math.Max(Vector3.Distance(cameraPosition, worldObject.Position), radius);
             var projectedSize = radius / (distance * MathF.Tan(MathF.PI / 6f));
+            var standard = SelectLod(projectedSize);
+            if (worldObject.GeometryAssetId == Guid.Empty
+                || worldObject.GeometryLod is < 0 or > 3
+                || worldObject.GeometryLod == standard)
+            {
+                return standard;
+            }
+
+            var current = worldObject.GeometryLod;
+            if (standard > current)
+            {
+                return projectedSize >= MeshLodThreshold(standard) * (1f + MeshLodHysteresis)
+                    ? standard
+                    : current;
+            }
+
+            return projectedSize < MeshLodThreshold(current) * (1f - MeshLodHysteresis)
+                ? standard
+                : current;
+        }
+
+        private static int SelectLod(float projectedSize)
+        {
             if (projectedSize >= 0.35f)
             {
                 return 3;
@@ -145,6 +267,16 @@ namespace LibFopSLop.Avalonia.World
             return 0;
         }
 
+        private static float MeshLodThreshold(int lod)
+        {
+            return lod switch
+            {
+                3 => 0.35f,
+                2 => 0.12f,
+                _ => 0.04f,
+            };
+        }
+
         /// <summary>
         /// Picks the sculpt map grid density the same way the viewer keys sculpt LOD off the
         /// projected size of the instance. Regions can contain thousands of small sculpted
@@ -153,14 +285,58 @@ namespace LibFopSLop.Avalonia.World
         /// </summary>
         public static float SelectSculptDetail(WorldSceneObject worldObject, Vector3 cameraPosition)
         {
+            return SelectSculptDetail(worldObject, cameraPosition, 1f);
+        }
+
+        /// <summary>Selects sculpt detail with the user's volume-LOD bias applied to the projected size.</summary>
+        public static float SelectSculptDetail(WorldSceneObject worldObject, Vector3 cameraPosition, float volumeLodFactor)
+        {
             ArgumentNullException.ThrowIfNull(worldObject);
-            return SelectMeshLod(worldObject, cameraPosition) switch
+            return SelectVolumeLod(worldObject, cameraPosition, volumeLodFactor) switch
             {
                 3 => 4f,
                 2 => 3f,
                 1 => 2f,
                 _ => 1f,
             };
+        }
+
+        /// <summary>
+        /// Volume tessellation detail by projected size, using the viewer's scales 1, 1.5, 2.5 and 4
+        /// (LLVolumeLODGroup::mDetailScales). Detail 4 keeps the authored ring; distant prims use the
+        /// viewer's 6-sided profile. The static cell cache's camera tolerance (4 m or 15%) keeps a prim
+        /// from flipping detail back and forth while the camera moves within one build distance.
+        /// </summary>
+        public static float SelectPrimDetail(WorldSceneObject worldObject, Vector3 cameraPosition)
+        {
+            return SelectPrimDetail(worldObject, cameraPosition, 1f);
+        }
+
+        /// <summary>Selects prim detail with the user's volume-LOD bias applied to the projected size.</summary>
+        public static float SelectPrimDetail(WorldSceneObject worldObject, Vector3 cameraPosition, float volumeLodFactor)
+        {
+            ArgumentNullException.ThrowIfNull(worldObject);
+            return SelectVolumeLod(worldObject, cameraPosition, volumeLodFactor) switch
+            {
+                3 => 4f,
+                2 => 2.5f,
+                1 => 1.5f,
+                _ => 1f,
+            };
+        }
+
+        /// <summary>
+        /// The viewer's RenderVolumeLODFactor: scales the projected size before picking a volume detail
+        /// tier, so a user can trade tessellation for frame rate without changing the draw distance.
+        /// </summary>
+        public static int SelectVolumeLod(WorldSceneObject worldObject, Vector3 cameraPosition, float volumeLodFactor)
+        {
+            ArgumentNullException.ThrowIfNull(worldObject);
+            var factor = float.IsFinite(volumeLodFactor) ? Math.Clamp(volumeLodFactor, 0.25f, 4f) : 1f;
+            var radius = Math.Max(worldObject.Scale.Length() * 0.5f, 0.1f);
+            var distance = Math.Max(Vector3.Distance(cameraPosition, worldObject.Position), radius);
+            var projectedSize = radius / (distance * MathF.Tan(MathF.PI / 6f)) * factor;
+            return SelectLod(projectedSize);
         }
 
         /// <summary>
@@ -318,26 +494,167 @@ namespace LibFopSLop.Avalonia.World
             return adjusted ?? materials;
         }
 
+        private const int PooledVertexListLimit = 2;
+        private const int PooledVertexCapacityLimit = 2_500_000;
+        private const int PooledIndexListLimit = 2;
+        private const int PooledIndexCapacityLimit = 10_000_000;
+        private static readonly Lock s_buildPoolGate = new();
+        private static readonly Stack<List<WorldVertex>> s_vertexListPool = new();
+        private static readonly Stack<List<uint>> s_indexListPool = new();
+
+        private static List<WorldVertex> RentVertexList()
+        {
+            lock (s_buildPoolGate)
+            {
+                if (s_vertexListPool.Count > 0)
+                {
+                    var list = s_vertexListPool.Pop();
+                    list.Clear();
+                    return list;
+                }
+            }
+
+            return new List<WorldVertex>(4096);
+        }
+
+        private static void ReturnVertexList(List<WorldVertex> list)
+        {
+            list.Clear();
+            if (list.Capacity > PooledVertexCapacityLimit)
+            {
+                return;
+            }
+
+            lock (s_buildPoolGate)
+            {
+                if (s_vertexListPool.Count < PooledVertexListLimit)
+                {
+                    s_vertexListPool.Push(list);
+                }
+            }
+        }
+
+        private static List<uint> RentIndexList()
+        {
+            lock (s_buildPoolGate)
+            {
+                if (s_indexListPool.Count > 0)
+                {
+                    var list = s_indexListPool.Pop();
+                    list.Clear();
+                    return list;
+                }
+            }
+
+            return new List<uint>(16384);
+        }
+
+        private static void ReturnIndexList(List<uint> list)
+        {
+            list.Clear();
+            if (list.Capacity > PooledIndexCapacityLimit)
+            {
+                return;
+            }
+
+            lock (s_buildPoolGate)
+            {
+                if (s_indexListPool.Count < PooledIndexListLimit)
+                {
+                    s_indexListPool.Push(list);
+                }
+            }
+        }
+
+        private static long s_lastTerrainPhaseMilliseconds;
+        private static long s_lastObjectPhaseMilliseconds;
+        private static long s_lastBatchPhaseMilliseconds;
+
+        /// <summary>Wall time spent building terrain and water in the most recent static build.</summary>
+        public static long LastTerrainPhaseMilliseconds => Interlocked.Read(ref s_lastTerrainPhaseMilliseconds);
+
+        /// <summary>Wall time spent walking objects (transforms, planar UVs, metadata) in the most recent static build.</summary>
+        public static long LastObjectPhaseMilliseconds => Interlocked.Read(ref s_lastObjectPhaseMilliseconds);
+
+        /// <summary>Wall time spent grouping vertices into material batches in the most recent static build.</summary>
+        public static long LastBatchPhaseMilliseconds => Interlocked.Read(ref s_lastBatchPhaseMilliseconds);
+
         public static WorldMesh Build(
             WorldSceneSnapshot scene,
             Vector3 cameraPosition,
             float drawDistance,
             bool includeAvatars = true,
             WorldFlexibleSimulator? flexibleSimulator = null,
-            float timeSeconds = 0)
+            float timeSeconds = 0,
+            WorldTerrainGeometryCache? terrainCache = null,
+            WorldGeometryFilter geometryFilter = WorldGeometryFilter.All,
+            float cullingDistance = 0,
+            long publishedStaticRevision = -1,
+            WorldStaticCellCache? staticCellCache = null,
+            bool reuseStaticCells = true,
+            float volumeLodFactor = 1f)
         {
             ArgumentNullException.ThrowIfNull(scene);
+            var vertices = RentVertexList();
+            var indices = RentIndexList();
+            try
+            {
+                return BuildCore(
+                    scene,
+                    cameraPosition,
+                    drawDistance,
+                    includeAvatars,
+                    flexibleSimulator,
+                    timeSeconds,
+                    terrainCache,
+                    geometryFilter,
+                    cullingDistance,
+                    publishedStaticRevision,
+                    staticCellCache,
+                    reuseStaticCells,
+                    volumeLodFactor,
+                    vertices,
+                    indices);
+            }
+            finally
+            {
+                ReturnVertexList(vertices);
+                ReturnIndexList(indices);
+            }
+        }
 
-            var vertices = new List<WorldVertex>();
-            var indices = new List<uint>();
+        private static WorldMesh BuildCore(
+            WorldSceneSnapshot scene,
+            Vector3 cameraPosition,
+            float drawDistance,
+            bool includeAvatars,
+            WorldFlexibleSimulator? flexibleSimulator,
+            float timeSeconds,
+            WorldTerrainGeometryCache? terrainCache,
+            WorldGeometryFilter geometryFilter,
+            float cullingDistance,
+            long publishedStaticRevision,
+            WorldStaticCellCache? staticCellCache,
+            bool reuseStaticCells,
+            float volumeLodFactor,
+            List<WorldVertex> vertices,
+            List<uint> indices)
+        {
+            var buildStarted = Stopwatch.GetTimestamp();
             var slots = new List<MaterialSlot>();
             var hasAnimatedObjects = false;
+            var hasDynamicPrims = false;
+            var nearestAnimatedDistance = float.PositiveInfinity;
+            var nearestAvatarAnimatedDistance = float.PositiveInfinity;
             var flexibleFrame = flexibleSimulator is null
                 ? null
                 : new WorldFlexibleFrame(flexibleSimulator, cameraPosition, scene.Wind, timeSeconds);
-            var maximumDistanceSquared = drawDistance * drawDistance;
-            var objectsByLocalId = scene.Objects.ToDictionary(worldObject => worldObject.LocalId);
-            var objectsById = scene.Objects.ToDictionary(worldObject => worldObject.Id);
+            var effectiveCullingDistance = cullingDistance > 0 ? cullingDistance : drawDistance;
+            var maximumDistanceSquared = effectiveCullingDistance * effectiveCullingDistance;
+            var objectsByLocalId = WorldSnapshotIndex.ObjectsByLocalId(scene);
+            // Only particle sources that follow a target need the by-id index; most regions have none,
+            // so build it lazily instead of allocating a second full-object dictionary per build.
+            Dictionary<Guid, WorldSceneObject>? objectsById = null;
             // Pre-size the build buffers from the static geometry we are about to tessellate.
             // Repeated List growth for hundreds of thousands of vertices was a large share of the
             // ~230 MB allocated by every region rebuild.
@@ -351,80 +668,177 @@ namespace LibFopSLop.Avalonia.World
 
                 estimatedVertices += worldObject.Geometry is { Positions.Length: > 0 } geometry
                     ? geometry.Positions.Length
-                    : 128;
+                    : 384;
             }
 
             var vertexCapacity = (int)Math.Clamp(estimatedVertices, 4096, 2_000_000);
-            vertices.Capacity = vertexCapacity;
-            indices.Capacity = Math.Min(vertexCapacity * 4, 8_000_000);
+            if (vertices.Capacity < vertexCapacity)
+            {
+                vertices.Capacity = vertexCapacity;
+            }
+            var indexCapacity = Math.Min(vertexCapacity * 4, 8_000_000);
+            if (indices.Capacity < indexCapacity)
+            {
+                indices.Capacity = indexCapacity;
+            }
             var emitters = new List<WorldParticleEmitter>();
             var lights = new List<WorldPointLightCandidate>();
             var spotLights = new List<WorldSpotLightCandidate>();
             var reflectionProbes = new List<WorldReflectionProbeCandidate>();
-            var terrainByCoordinate = scene.Terrain.ToDictionary(patch => (patch.PatchX, patch.PatchY));
-            var terrainStep = TerrainDetailStep(drawDistance);
-            var terrainSlot = slots.Count;
-            var legacyTerrainTextureIds = scene.TerrainMaterial.LegacyTextureIds.Take(4).ToArray();
-
-            // LLTerrainMaterials::getMaterialType: any ready detail texture selects legacy texture terrain;
-            // otherwise the swatches render as GLTF materials once at least one has resolved.
-            var terrainTextures = scene.Textures;
-            WorldTerrainPbrLayers? terrainPbr = null;
-            if (legacyTerrainTextureIds.Any(id => id != Guid.Empty && scene.Textures.ContainsKey(id)) == false)
+            var terrainSlot = 0;
+            IReadOnlyDictionary<Guid, WorldTextureAsset> terrainTextures = scene.Textures;
+            var useStaticCells = geometryFilter == WorldGeometryFilter.Static
+                && staticCellCache is not null
+                && scene.StaticCellSerials.Count == WorldScene.StaticCellCount;
+            var baseCacheKey = useStaticCells == true
+                ? WorldStaticBaseKey.Create(
+                    scene.Generation,
+                    scene.TerrainRevision,
+                    scene.TextureRevision,
+                    drawDistance,
+                    cameraPosition)
+                : default;
+            StaticCellEntry? cachedBaseEntry = null;
+            if (geometryFilter != WorldGeometryFilter.Flexible)
             {
-                terrainPbr = WorldTerrainPbrAtlas.Build(scene.TerrainMaterial.PbrMaterials, scene.Textures, out var atlases);
-                if (terrainPbr is not null)
+                terrainSlot = slots.Count;
+                var legacyTerrainTextureIds = scene.TerrainMaterial.LegacyTextureIds.Take(4).ToArray();
+
+                // LLTerrainMaterials::getMaterialType: any ready detail texture selects legacy texture terrain;
+                // otherwise the swatches render as GLTF materials once at least one has resolved.
+                WorldTerrainPbrLayers? terrainPbr = null;
+                if (legacyTerrainTextureIds.Any(id => id != Guid.Empty && scene.Textures.ContainsKey(id)) == false)
                 {
-                    terrainTextures = new WorldTextureOverlay(scene.Textures, atlases);
-                }
-            }
-
-            slots.Add(new MaterialSlot(
-                new WorldSurfaceMaterial { Color = Vector4.One },
-                true,
-                terrainPbr is null
-                    ? legacyTerrainTextureIds
-                    : [terrainPbr.BaseColorAtlasId, terrainPbr.NormalAtlasId, terrainPbr.MetallicRoughnessAtlasId, terrainPbr.EmissiveAtlasId],
-                scene.TerrainMaterial.HeightStarts,
-                scene.TerrainMaterial.HeightRanges)
-            {
-                TerrainPbr = terrainPbr,
-            });
-
-            foreach (var patch in scene.Terrain)
-            {
-                var patchCenter = new Vector3(
-                    patch.PatchX * patch.Size + patch.Size / 2f,
-                    patch.PatchY * patch.Size + patch.Size / 2f,
-                    0);
-                if (HorizontalDistanceSquared(cameraPosition, patchCenter) <= maximumDistanceSquared)
-                {
-                    AddTerrain(vertices, indices, patch, terrainByCoordinate, terrainStep, terrainSlot);
-                }
-            }
-
-            if (scene.WaterHeight is { } waterHeight)
-            {
-                var waterSlot = slots.Count;
-                slots.Add(new MaterialSlot(
-                    new WorldSurfaceMaterial
+                    terrainPbr = WorldTerrainPbrAtlas.Build(scene.TerrainMaterial.PbrMaterials, scene.Textures, out var atlases);
+                    if (terrainPbr is not null)
                     {
-                        Color = new Vector4(0.16f, 0.34f, 0.44f, 0.66f),
-                        AlphaMode = WorldAlphaMode.Blend,
-                        DoubleSided = true,
-                        Roughness = 0.25f,
-                        IsWater = true,
-                    },
-                    false,
-                    Array.Empty<Guid>(),
-                    Array.Empty<float>(),
-                    Array.Empty<float>()));
-                AddWaterPlane(vertices, indices, cameraPosition, drawDistance, waterHeight, waterSlot);
+                        terrainTextures = new WorldTextureOverlay(scene.Textures, atlases);
+                    }
+                }
+
+                if (useStaticCells == true
+                    && reuseStaticCells == true
+                    && staticCellCache!.TryGetBase(baseCacheKey, out var cachedBase) == true)
+                {
+                    // The terrain/water geometry and batching are unchanged for this key; replay the base
+                    // entry and keep its GPU buffer. The PBR overlay above is still current.
+                    cachedBaseEntry = new StaticCellEntry(
+                        cachedBase.Vertices,
+                        new BatchSet(cachedBase.LocalIndices, cachedBase.LocalBatches),
+                        true,
+                        cachedBase.Center,
+                        cachedBase.BoundsRadius);
+                }
+                else
+                {
+                    var terrainByCoordinate = WorldSnapshotIndex.TerrainByCoordinate(scene);
+                    var terrainStep = TerrainDetailStep(drawDistance);
+                    slots.Add(new MaterialSlot(
+                        new WorldSurfaceMaterial { Color = Vector4.One },
+                        true,
+                        terrainPbr is null
+                            ? legacyTerrainTextureIds
+                            : [terrainPbr.BaseColorAtlasId, terrainPbr.NormalAtlasId, terrainPbr.MetallicRoughnessAtlasId, terrainPbr.EmissiveAtlasId],
+                        scene.TerrainMaterial.HeightStarts,
+                        scene.TerrainMaterial.HeightRanges)
+                    {
+                        TerrainPbr = terrainPbr,
+                    });
+
+                    foreach (var patch in scene.Terrain)
+                    {
+                        var patchCenter = new Vector3(
+                            patch.PatchX * patch.Size + patch.Size / 2f,
+                            patch.PatchY * patch.Size + patch.Size / 2f,
+                            0);
+                        if (HorizontalDistanceSquared(cameraPosition, patchCenter) <= maximumDistanceSquared)
+                        {
+                            if (terrainCache is null)
+                            {
+                                AddTerrain(vertices, indices, patch, terrainByCoordinate, terrainStep, terrainSlot);
+                            }
+                            else
+                            {
+                                terrainCache.Append(vertices, indices, patch, terrainByCoordinate, terrainStep, terrainSlot);
+                            }
+                        }
+                    }
+
+                    if (scene.WaterHeight is { } waterHeight)
+                    {
+                        var waterSlot = slots.Count;
+                        slots.Add(new MaterialSlot(
+                            new WorldSurfaceMaterial
+                            {
+                                Color = new Vector4(0.16f, 0.34f, 0.44f, 0.66f),
+                                AlphaMode = WorldAlphaMode.Blend,
+                                DoubleSided = true,
+                                Roughness = 0.25f,
+                                IsWater = true,
+                            },
+                            false,
+                            Array.Empty<Guid>(),
+                            Array.Empty<float>(),
+                            Array.Empty<float>()));
+                        AddWaterPlane(vertices, indices, cameraPosition, drawDistance, waterHeight, waterSlot);
+                    }
+                }
             }
 
+            if (geometryFilter != WorldGeometryFilter.Flexible)
+            {
+                Interlocked.Exchange(ref s_lastTerrainPhaseMilliseconds, (long)Stopwatch.GetElapsedTime(buildStarted).TotalMilliseconds);
+            }
+
+            var objectPhaseStarted = Stopwatch.GetTimestamp();
+            var motionSampleTimestamp = Stopwatch.GetTimestamp();
             var duplicateCounts = CountDuplicatePrimitives(scene);
             HashSet<DuplicatePrimKey>? builtDuplicates = duplicateCounts.Count > 0 ? [] : null;
+            StaticCellBatchResult? staticCellBatches = null;
+            if (useStaticCells == true)
+            {
+                staticCellBatches = BuildStaticCellObjects(
+                    scene,
+                    cameraPosition,
+                    timeSeconds,
+                    includeAvatars,
+                    maximumDistanceSquared,
+                    objectsByLocalId,
+                    duplicateCounts,
+                    slots,
+                    vertices,
+                    indices,
+                    staticCellCache!,
+                    reuseStaticCells,
+                    volumeLodFactor,
+                    cachedBaseEntry,
+                    emitters,
+                    lights,
+                    spotLights,
+                    reflectionProbes,
+                    out hasAnimatedObjects,
+                    out hasDynamicPrims);
 
+                if (cachedBaseEntry is null)
+                {
+                    // Freeze the just-built base for the next rebuild with the same key.
+                    var baseEntry = staticCellBatches.BaseCell;
+                    staticCellCache!.StoreBase(
+                        baseCacheKey,
+                        new WorldStaticCellGeometry(
+                            baseEntry.Vertices,
+                            baseEntry.Batches.Indices as uint[] ?? baseEntry.Batches.Indices.ToArray(),
+                            Array.Empty<WorldSurfaceMaterial>(),
+                            baseEntry.Batches.Batches as WorldDrawBatch[] ?? baseEntry.Batches.Batches.ToArray(),
+                            baseEntry.Center,
+                            baseEntry.BoundsRadius,
+                            SecondLifeCoordinates.ToRenderPosition(cameraPosition)));
+                }
+            }
+            else
+            {
+            t_movingPrimCount = 0;
+            t_dormantMovingPrimCount = 0;
             foreach (var worldObject in scene.Objects)
             {
                 if (includeAvatars == false && worldObject.Shape == WorldPrimitiveShape.Avatar)
@@ -438,10 +852,44 @@ namespace LibFopSLop.Avalonia.World
                     continue;
                 }
 
+                var isFlexibleObject = WorldVolumeMeshBuilder.IsFlexible(worldObject);
+                var isMovingObject = worldObject.IsMoving == true;
+                // A moving prim only leaves the static mesh once a static build at or after its
+                // transition has been published; until then the dynamic mesh keeps drawing the
+                // static copy to avoid a duplicated, flickering prim.
+                var movingInDynamicBuild = isMovingObject
+                    && geometryFilter == WorldGeometryFilter.Flexible
+                    && (publishedStaticRevision < 0 || worldObject.MovingSinceRevision <= publishedStaticRevision);
+                if (isFlexibleObject == true || isMovingObject == true)
+                {
+                    hasDynamicPrims = true;
+                }
+                if (geometryFilter == WorldGeometryFilter.Flexible
+                    && isFlexibleObject == false
+                    && movingInDynamicBuild == false)
+                {
+                    continue;
+                }
+                if (isFlexibleObject == true && geometryFilter != WorldGeometryFilter.Static)
+                {
+                    // A dynamic-prim build contains no other animated geometry; the static build
+                    // leaves flexible geometry out and reports it through HasDynamicPrims. Worn
+                    // flexible linksets measure from their avatar root in the attachment branch
+                    // below; their raw object position can double-apply the parent transform.
+                    hasAnimatedObjects = true;
+                    if (WorldAttachmentHierarchy.IsWorn(worldObject, objectsByLocalId) == false)
+                    {
+                        nearestAnimatedDistance = MathF.Min(nearestAnimatedDistance, Vector3.Distance(cameraPosition, worldPosition));
+                    }
+                }
+
                 var faceMaterials = worldObject.FaceMaterials.Count == 0
                     ? [new WorldSurfaceMaterial { Color = worldObject.Color }]
                     : worldObject.FaceMaterials;
-                if (builtDuplicates is not null
+                if (geometryFilter != WorldGeometryFilter.Flexible
+                    && isFlexibleObject == false
+                    && isMovingObject == false
+                    && builtDuplicates is not null
                     && CanDeduplicate(worldObject)
                     && CreateDuplicateKey(worldObject) is { } duplicateKey
                     && duplicateCounts.TryGetValue(duplicateKey, out var duplicateCount))
@@ -453,6 +901,28 @@ namespace LibFopSLop.Avalonia.World
 
                     faceMaterials = CompensateDuplicateAlpha(faceMaterials, duplicateCount);
                 }
+
+                // Moving prims draw from object-local geometry with a per-frame model matrix; their geometry
+                // then need not be rebuilt when the simulator sends a terse transform update. Once a prim has
+                // been transform-quiet for a while, bake its world transform and let it merge into a
+                // world-space batch by material instead of holding one draw call per object forever.
+                var dormantMoving = movingInDynamicBuild == true
+                    && IsMovingChainActive(worldObject, objectsByLocalId, motionSampleTimestamp) == false;
+                if (movingInDynamicBuild == true)
+                {
+                    t_movingPrimCount++;
+                    if (dormantMoving == true)
+                    {
+                        t_dormantMovingPrimCount++;
+                    }
+                }
+
+                var modelSpace = movingInDynamicBuild == true
+                    && dormantMoving == false
+                    && isFlexibleObject == false
+                    && worldObject.Geometry is null
+                    && worldObject.Shape is not (WorldPrimitiveShape.Avatar or WorldPrimitiveShape.Tree or WorldPrimitiveShape.Grass)
+                    && faceMaterials.All(material => material.PlanarMapping == false);
                 var firstMaterialSlot = slots.Count;
                 foreach (var material in faceMaterials)
                 {
@@ -461,12 +931,18 @@ namespace LibFopSLop.Avalonia.World
 
                 var firstVertex = vertices.Count;
                 var transform = SecondLifeCoordinates.ResolveObjectTransform(worldObject, objectsByLocalId);
+                var geometryTransform = modelSpace
+                    ? Matrix4x4.CreateScale(worldObject.Scale)
+                    : transform;
                 if (worldObject.Particles is { Particle.MaxAge: > 0, BurstPartCount: > 0 } particles)
                 {
                     var rotation = Matrix4x4.Decompose(transform, out _, out var decomposedRotation, out _) == true
                         ? decomposedRotation
                         : Quaternion.Identity;
-                    var targetPosition = TryResolveObjectPosition(particles.TargetId, objectsById, objectsByLocalId) ?? worldPosition;
+                    var targetPosition = TryResolveObjectPosition(
+                        particles.TargetId,
+                        objectsById ??= scene.Objects.ToDictionary(worldObject => worldObject.Id),
+                        objectsByLocalId) ?? worldPosition;
                     emitters.Add(new WorldParticleEmitter(worldObject.Id, worldPosition, rotation, particles, targetPosition));
                 }
                 if (worldObject.Light is { } light)
@@ -541,9 +1017,95 @@ namespace LibFopSLop.Avalonia.World
 
                 if (WorldAttachmentHierarchy.IsWorn(worldObject, objectsByLocalId))
                 {
-                    // Worn objects and their child prims are rebuilt into the animated avatar overlay,
-                    // where the attachment point follows the posed skeleton joint. Their lights, probes
-                    // and particles were already collected above.
+                    // Flexible and glTF-animated worn linksets animate independently of the avatar
+                    // skeleton. Draw them from this dynamic mesh, with vertices in avatar-local space
+                    // and the avatar root as the per-frame model transform, instead of rebuilding the
+                    // whole bind-pose overlay at their animation cadence. Their lights, probes and
+                    // particles were already collected above.
+                    if (geometryFilter == WorldGeometryFilter.Flexible
+                        && WorldAttachmentHierarchy.IsDynamicAttachment(worldObject) == true
+                        && WorldAttachmentHierarchy.IsHudAttachment(worldObject, objectsByLocalId) == false
+                        && WorldAttachmentHierarchy.TryFindAvatarAncestor(worldObject, objectsByLocalId, out var ownerAvatar) == true)
+                    {
+                        var avatarRoot = WorldAvatarRoot.FromObject(ownerAvatar, objectsByLocalId);
+                        var rootMatrix = avatarRoot.ToMatrix();
+                        if (Matrix4x4.Invert(rootMatrix, out var inverseRoot) == true)
+                        {
+                            var rigidLocal = WorldAttachmentHierarchy.ResolveAvatarLocalTransform(
+                                scene,
+                                worldObject,
+                                objectsByLocalId,
+                                rootMatrix);
+                            var attachmentTransform = Matrix4x4.CreateScale(worldObject.Scale) * rigidLocal * rootMatrix;
+                            if (worldObject.Geometry is { SculptMap: { } wornSculptMap })
+                            {
+                                WorldVolumeMeshBuilder.AddSculpt(
+                                    vertices,
+                                    indices,
+                                    worldObject,
+                                    wornSculptMap,
+                                    attachmentTransform,
+                                    firstMaterialSlot,
+                                    faceMaterials.Count,
+                                    SelectSculptDetail(worldObject, cameraPosition, volumeLodFactor));
+                            }
+                            else if (worldObject.Geometry is not null)
+                            {
+                                AddObjectMesh(
+                                    vertices,
+                                    indices,
+                                    worldObject,
+                                    attachmentTransform,
+                                    firstMaterialSlot,
+                                    faceMaterials.Count,
+                                    gltfAnimationTime: timeSeconds);
+                            }
+                            else
+                            {
+                                WorldVolumeMeshBuilder.Add(
+                                    vertices,
+                                    indices,
+                                    worldObject,
+                                    attachmentTransform,
+                                    firstMaterialSlot,
+                                    faceMaterials.Count,
+                                    flexibleFrame,
+                                    SelectPrimDetail(worldObject, cameraPosition, volumeLodFactor));
+                            }
+
+                            ApplyPlanarMapping(vertices, firstVertex, worldObject, attachmentTransform, faceMaterials, firstMaterialSlot);
+                            for (var vertexIndex = firstVertex; vertexIndex < vertices.Count; vertexIndex++)
+                            {
+                                var vertex = vertices[vertexIndex];
+                                var local = Vector3.Transform(WorldSkinPalette.ToSecondLife(vertex.Position), inverseRoot);
+                                var localNormal = Vector3.TransformNormal(WorldSkinPalette.ToSecondLife(vertex.Normal), inverseRoot);
+                                vertices[vertexIndex] = vertex with
+                                {
+                                    Position = SecondLifeCoordinates.ToRenderPosition(local),
+                                    Normal = localNormal.LengthSquared() > 0.000001f
+                                        ? Vector3.Normalize(SecondLifeCoordinates.ToRenderDirection(localNormal))
+                                        : vertex.Normal,
+                                    ObjectId = worldObject.Id,
+                                    ModelObjectId = ownerAvatar.Id,
+                                };
+                            }
+
+                            hasAnimatedObjects = true;
+                            var avatarDistance = Vector3.Distance(cameraPosition, avatarRoot.Position);
+                            nearestAnimatedDistance = MathF.Min(nearestAnimatedDistance, avatarDistance);
+                            nearestAvatarAnimatedDistance = MathF.Min(nearestAvatarAnimatedDistance, avatarDistance);
+                        }
+                    }
+
+                    // Worn objects and their child prims are rebuilt into the dynamic prim mesh or the
+                    // bind-pose avatar overlay, never the static region mesh.
+                    continue;
+                }
+
+                if (geometryFilter == WorldGeometryFilter.Static && (isFlexibleObject == true || isMovingObject == true))
+                {
+                    // Flexible and moving prims render from the dynamic mesh, rebuilt on its own cadence,
+                    // so a static rebuild no longer has to include them.
                     continue;
                 }
 
@@ -557,11 +1119,16 @@ namespace LibFopSLop.Avalonia.World
                         transform,
                         firstMaterialSlot,
                         faceMaterials.Count,
-                        SelectSculptDetail(worldObject, cameraPosition));
+                        SelectSculptDetail(worldObject, cameraPosition, volumeLodFactor));
                 }
                 else if (worldObject.Geometry is not null)
                 {
-                    hasAnimatedObjects |= worldObject.Geometry.GltfAnimation is not null;
+                    if (worldObject.Geometry.GltfAnimation is not null)
+                    {
+                        hasAnimatedObjects = true;
+                        nearestAnimatedDistance = MathF.Min(nearestAnimatedDistance, Vector3.Distance(cameraPosition, worldPosition));
+                    }
+
                     AddObjectMesh(vertices, indices, worldObject, transform, firstMaterialSlot, faceMaterials.Count, gltfAnimationTime: timeSeconds);
                 }
                 else if (worldObject.Shape == WorldPrimitiveShape.Avatar)
@@ -575,21 +1142,65 @@ namespace LibFopSLop.Avalonia.World
                 }
                 else
                 {
-                    hasAnimatedObjects |= WorldVolumeMeshBuilder.IsFlexible(worldObject);
-                    WorldVolumeMeshBuilder.Add(vertices, indices, worldObject, transform, firstMaterialSlot, faceMaterials.Count, flexibleFrame);
+                    WorldVolumeMeshBuilder.Add(
+                        vertices,
+                        indices,
+                        worldObject,
+                        geometryTransform,
+                        firstMaterialSlot,
+                        faceMaterials.Count,
+                        flexibleFrame,
+                        SelectPrimDetail(worldObject, cameraPosition, volumeLodFactor));
                 }
 
-                ApplyPlanarMapping(vertices, firstVertex, worldObject, transform, faceMaterials, firstMaterialSlot);
+                if (modelSpace == false)
+                {
+                    ApplyPlanarMapping(vertices, firstVertex, worldObject, transform, faceMaterials, firstMaterialSlot);
+                }
                 SetObjectId(vertices, firstVertex, worldObject.Id);
+                if (modelSpace == true)
+                {
+                    for (var vertexIndex = firstVertex; vertexIndex < vertices.Count; vertexIndex++)
+                    {
+                        vertices[vertexIndex] = vertices[vertexIndex] with { ModelObjectId = worldObject.Id };
+                    }
+                }
+            }
             }
 
-            if (vertices.Count == 0)
+            if (geometryFilter == WorldGeometryFilter.Flexible)
+            {
+                Interlocked.Exchange(ref s_lastMovingPrimCount, t_movingPrimCount);
+                Interlocked.Exchange(ref s_lastDormantMovingPrimCount, t_dormantMovingPrimCount);
+            }
+            if (geometryFilter != WorldGeometryFilter.Flexible)
+            {
+                Interlocked.Exchange(ref s_lastObjectPhaseMilliseconds, (long)Stopwatch.GetElapsedTime(objectPhaseStarted).TotalMilliseconds);
+            }
+
+            var batchPhaseStarted = Stopwatch.GetTimestamp();
+            if (useStaticCells == false
+                && vertices.Count == 0
+                && geometryFilter != WorldGeometryFilter.Flexible
+                && hasDynamicPrims == false)
             {
                 AddCheckerboard(vertices, indices, cameraPosition);
                 slots[terrainSlot] = new MaterialSlot(new WorldSurfaceMaterial(), false, Array.Empty<Guid>(), Array.Empty<float>(), Array.Empty<float>());
             }
 
-            var mesh = BuildBatches(vertices, indices, slots, terrainTextures, scene.Generation, cameraPosition);
+            var mesh = useStaticCells == true
+                ? BuildStaticCellMesh(scene, staticCellBatches!, terrainTextures)
+                : BuildBatches(
+                    vertices,
+                    indices,
+                    slots,
+                    terrainTextures,
+                    scene.Generation,
+                    cameraPosition);
+            if (geometryFilter != WorldGeometryFilter.Flexible)
+            {
+                Interlocked.Exchange(ref s_lastBatchPhaseMilliseconds, (long)Stopwatch.GetElapsedTime(batchPhaseStarted).TotalMilliseconds);
+            }
             return mesh with
             {
                 ParticleEmitters = emitters,
@@ -599,6 +1210,9 @@ namespace LibFopSLop.Avalonia.World
                     .Select(candidate => candidate.Light)
                     .ToArray(),
                 HasAnimatedObjects = hasAnimatedObjects,
+                NearestAnimatedDistance = nearestAnimatedDistance,
+                NearestAvatarAnimatedDistance = nearestAvatarAnimatedDistance,
+                HasDynamicPrims = hasDynamicPrims,
                 ReflectionProbes = reflectionProbes
                     .OrderBy(candidate => candidate.DistanceSquared)
                     .Take(4)
@@ -610,6 +1224,397 @@ namespace LibFopSLop.Avalonia.World
                     .Select(candidate => candidate.Light)
                     .ToArray(),
             };
+        }
+
+        /// <summary>
+        /// Static build path with per-cell geometry reuse. Objects are partitioned into the 32 m region
+        /// cells by their resolved world position. Cells whose scene serial is unchanged replay their
+        /// previously tessellated vertices and indices; the rest tessellate into a scratch list first so
+        /// the cell-local material slot numbering can be cached alongside the geometry.
+        /// </summary>
+        private static StaticCellBatchResult BuildStaticCellObjects(
+            WorldSceneSnapshot scene,
+            Vector3 cameraPosition,
+            float timeSeconds,
+            bool includeAvatars,
+            float maximumDistanceSquared,
+            Dictionary<uint, WorldSceneObject> objectsByLocalId,
+            Dictionary<DuplicatePrimKey, int> duplicateCounts,
+            List<MaterialSlot> slots,
+            List<WorldVertex> vertices,
+            List<uint> indices,
+            WorldStaticCellCache cache,
+            bool reuseCells,
+            float volumeLodFactor,
+            StaticCellEntry? cachedBase,
+            List<WorldParticleEmitter> emitters,
+            List<WorldPointLightCandidate> lights,
+            List<WorldSpotLightCandidate> spotLights,
+            List<WorldReflectionProbeCandidate> reflectionProbes,
+            out bool hasAnimatedObjects,
+            out bool hasDynamicPrims)
+        {
+            hasAnimatedObjects = false;
+            hasDynamicPrims = false;
+            var renderCameraPosition = SecondLifeCoordinates.ToRenderPosition(cameraPosition);
+            // Everything appended before the cell loop (terrain and water) is the base cell. Batch it and
+            // keep its own vertex array unless the base cache already supplied it.
+            var baseVertices = cachedBase?.Vertices ?? vertices.ToArray();
+            var baseBatches = cachedBase?.Batches ?? BuildBatchSet(vertices, indices, slots, cameraPosition);
+            indices.Clear();
+            var cellEntries = new StaticCellEntry?[WorldScene.StaticCellCount];
+            var cellObjects = new List<WorldSceneObject>?[WorldScene.StaticCellCount];
+            var cellUncacheable = new bool[WorldScene.StaticCellCount];
+            Dictionary<Guid, WorldSceneObject>? objectsById = null;
+
+            // First pass collects scene metadata (which cached cells still need) and partitions the
+            // geometry-buildable objects by cell.
+            foreach (var worldObject in scene.Objects)
+            {
+                if (includeAvatars == false && worldObject.Shape == WorldPrimitiveShape.Avatar)
+                {
+                    continue;
+                }
+
+                var worldPosition = ResolveWorldPosition(worldObject, objectsByLocalId);
+                if (HorizontalDistanceSquared(cameraPosition, worldPosition) > maximumDistanceSquared)
+                {
+                    continue;
+                }
+
+                var isFlexibleObject = WorldVolumeMeshBuilder.IsFlexible(worldObject);
+                var isMovingObject = worldObject.IsMoving == true;
+                if (isFlexibleObject == true || isMovingObject == true)
+                {
+                    hasDynamicPrims = true;
+                }
+
+                var transform = SecondLifeCoordinates.ResolveObjectTransform(worldObject, objectsByLocalId);
+                if (worldObject.Particles is { Particle.MaxAge: > 0, BurstPartCount: > 0 } particles)
+                {
+                    var rotation = Matrix4x4.Decompose(transform, out _, out var decomposedRotation, out _) == true
+                        ? decomposedRotation
+                        : Quaternion.Identity;
+                    var targetPosition = TryResolveObjectPosition(
+                        particles.TargetId,
+                        objectsById ??= scene.Objects.ToDictionary(worldObject => worldObject.Id),
+                        objectsByLocalId) ?? worldPosition;
+                    emitters.Add(new WorldParticleEmitter(worldObject.Id, worldPosition, rotation, particles, targetPosition));
+                }
+                if (worldObject.Light is { } light)
+                {
+                    var lightDistanceSquared = HorizontalDistanceSquared(cameraPosition, worldPosition);
+                    if (worldObject.LightImage is { } lightImage)
+                    {
+                        var decomposed = Matrix4x4.Decompose(transform, out var scale, out var decomposedRotation, out _);
+                        var rotation = decomposed == true ? decomposedRotation : Quaternion.Identity;
+                        var renderPosition = SecondLifeCoordinates.ToRenderPosition(worldPosition);
+                        var direction = Vector3.Normalize(SecondLifeCoordinates.ToRenderDirection(Vector3.Transform(-Vector3.UnitZ, rotation)));
+                        var up = Vector3.Normalize(SecondLifeCoordinates.ToRenderDirection(Vector3.Transform(Vector3.UnitY, rotation)));
+                        var fov = Math.Clamp(lightImage.Parameters.X, 0.1f, MathF.PI - 0.1f);
+                        var aspect = MathF.Max(MathF.Abs(scale.X), 0.01f) / MathF.Max(MathF.Abs(scale.Y), 0.01f);
+                        var near = 0.1f;
+                        var far = MathF.Max(light.Radius * 1.5f, 1f);
+                        var origin = renderPosition - direction * MathF.Max(MathF.Abs(scale.Z), 0.1f) * 0.5f;
+                        var view = Matrix4x4.CreateLookAt(origin, origin + direction, up);
+                        var projection = Matrix4x4.CreatePerspectiveFieldOfView(fov, aspect, near, far);
+                        var bias = Matrix4x4.CreateScale(0.5f, -0.5f, 0.5f) * Matrix4x4.CreateTranslation(0.5f, 0.5f, 0.5f);
+                        var viewProjection = view * projection;
+                        spotLights.Add(new WorldSpotLightCandidate(
+                            new WorldSpotLight(
+                                renderPosition,
+                                light.Color,
+                                direction,
+                                lightImage.TextureId,
+                                viewProjection * bias,
+                                viewProjection,
+                                light.Radius,
+                                light.Cutoff,
+                                light.Falloff,
+                                Math.Clamp(MathF.Cos(fov * 0.5f), 0.01f, 0.9f),
+                                lightImage.Parameters.Y,
+                                lightImage.Parameters.Z),
+                            lightDistanceSquared));
+                    }
+                    else
+                    {
+                        lights.Add(new WorldPointLightCandidate(
+                            new WorldPointLight(
+                                SecondLifeCoordinates.ToRenderPosition(worldPosition),
+                                light.Color,
+                                light.Radius,
+                                light.Cutoff,
+                                light.Falloff),
+                            lightDistanceSquared));
+                    }
+                }
+                if (worldObject.ReflectionProbe is { } probe)
+                {
+                    var decomposed = Matrix4x4.Decompose(transform, out var probeScale, out var probeRotation, out _);
+                    var rotation = decomposed == true ? probeRotation : Quaternion.Identity;
+                    var axisX = Vector3.Normalize(SecondLifeCoordinates.ToRenderDirection(Vector3.Transform(Vector3.UnitX, rotation)));
+                    var axisY = Vector3.Normalize(SecondLifeCoordinates.ToRenderDirection(Vector3.Transform(Vector3.UnitY, rotation)));
+                    var axisZ = Vector3.Normalize(SecondLifeCoordinates.ToRenderDirection(Vector3.Transform(Vector3.UnitZ, rotation)));
+                    reflectionProbes.Add(new WorldReflectionProbeCandidate(
+                        new WorldReflectionProbe(
+                            SecondLifeCoordinates.ToRenderPosition(worldPosition),
+                            probe.Ambiance,
+                            probe.ClipDistance,
+                            probe.Flags,
+                            axisX,
+                            axisY,
+                            axisZ,
+                            new Vector3(
+                                MathF.Max(MathF.Abs(probeScale.X), 0.05f) * 0.5f,
+                                MathF.Max(MathF.Abs(probeScale.Y), 0.05f) * 0.5f,
+                                MathF.Max(MathF.Abs(probeScale.Z), 0.05f) * 0.5f)),
+                        HorizontalDistanceSquared(cameraPosition, worldPosition)));
+                }
+
+                if (isFlexibleObject == true || isMovingObject == true)
+                {
+                    continue;
+                }
+                if (WorldAttachmentHierarchy.IsWorn(worldObject, objectsByLocalId))
+                {
+                    continue;
+                }
+
+                if (worldObject.Geometry?.GltfAnimation is not null)
+                {
+                    hasAnimatedObjects = true;
+                }
+
+                var cell = StaticCellOf(worldPosition);
+                (cellObjects[cell] ??= []).Add(worldObject);
+                if (duplicateCounts.Count > 0
+                    && CanDeduplicate(worldObject)
+                    && CreateDuplicateKey(worldObject) is { } duplicateKey
+                    && duplicateCounts.TryGetValue(duplicateKey, out var duplicateCount)
+                    && duplicateCount > 1)
+                {
+                    // Duplicate merging picks a representative by traversal order; keep those cells
+                    // out of the cache so a representative can never be replayed as a skipped copy.
+                    cellUncacheable[cell] = true;
+                }
+                if (worldObject.Geometry?.GltfAnimation is not null)
+                {
+                    // Animated mesh assets are re-baked into the static mesh on the animation cadence.
+                    cellUncacheable[cell] = true;
+                }
+            }
+
+            cache.BeginBuild(scene.StaticCellEpoch, scene.Generation);
+            for (var cell = 0; cell < WorldScene.StaticCellCount; cell++)
+            {
+                var cellSerial = scene.StaticCellSerials[cell];
+                var cacheable = cellUncacheable[cell] == false;
+                if (cacheable == true
+                    && reuseCells == true
+                    && cache.TryGet(cell, cellSerial, renderCameraPosition, out var cached))
+                {
+                    // The cached local indices already carry the cell's batch order. Re-resolve
+                    // auto-detected alpha from the current textures without regrouping anything.
+                    BatchSet batches;
+                    if (cached.LocalBatches.All(batch => batch.Material.AutoDetectAlpha == false) == true)
+                    {
+                        batches = new BatchSet(cached.LocalIndices, cached.LocalBatches);
+                    }
+                    else
+                    {
+                        var resolved = new WorldDrawBatch[cached.LocalBatches.Count];
+                        for (var index = 0; index < resolved.Length; index++)
+                        {
+                            var batch = cached.LocalBatches[index];
+                            resolved[index] = batch.Material.AutoDetectAlpha == true
+                                ? batch with { Material = batch.Material.ResolveTextureAlpha(scene.Textures) }
+                                : batch;
+                        }
+
+                        batches = new BatchSet(cached.LocalIndices, resolved);
+                    }
+
+                    cellEntries[cell] = new StaticCellEntry(
+                        cached.Vertices,
+                        batches,
+                        true,
+                        cached.Center,
+                        cached.BoundsRadius);
+                    continue;
+                }
+
+                var cellVertices = new List<WorldVertex>();
+                var cellIndices = new List<uint>();
+                var cellMaterials = new List<WorldSurfaceMaterial>();
+                HashSet<DuplicatePrimKey>? builtDuplicates = cellUncacheable[cell] == true && duplicateCounts.Count > 0 ? [] : null;
+                var cellObjectsForCell = cellObjects[cell];
+                if (cellObjectsForCell is not null)
+                {
+                    foreach (var worldObject in cellObjectsForCell)
+                    {
+                        var faceMaterials = worldObject.FaceMaterials.Count == 0
+                            ? [new WorldSurfaceMaterial { Color = worldObject.Color }]
+                            : worldObject.FaceMaterials;
+                        if (builtDuplicates is not null
+                            && CanDeduplicate(worldObject)
+                            && CreateDuplicateKey(worldObject) is { } duplicateKey
+                            && duplicateCounts.TryGetValue(duplicateKey, out var duplicateCount))
+                        {
+                            if (builtDuplicates.Add(duplicateKey) == false)
+                            {
+                                continue;
+                            }
+
+                            faceMaterials = CompensateDuplicateAlpha(faceMaterials, duplicateCount);
+                        }
+
+                        var firstMaterialSlot = cellMaterials.Count;
+                        foreach (var material in faceMaterials)
+                        {
+                            cellMaterials.Add(material);
+                        }
+
+                        var firstVertex = cellVertices.Count;
+                        var transform = SecondLifeCoordinates.ResolveObjectTransform(worldObject, objectsByLocalId);
+                        if (worldObject.Geometry is { SculptMap: { } sculptMap })
+                        {
+                            WorldVolumeMeshBuilder.AddSculpt(
+                                cellVertices,
+                                cellIndices,
+                                worldObject,
+                                sculptMap,
+                                transform,
+                                firstMaterialSlot,
+                                faceMaterials.Count,
+                                SelectSculptDetail(worldObject, cameraPosition, volumeLodFactor));
+                        }
+                        else if (worldObject.Geometry is not null)
+                        {
+                            AddObjectMesh(cellVertices, cellIndices, worldObject, transform, firstMaterialSlot, faceMaterials.Count, gltfAnimationTime: timeSeconds);
+                        }
+                        else if (worldObject.Shape == WorldPrimitiveShape.Avatar)
+                        {
+                            WorldAvatarMeshBuilder.Add(cellVertices, cellIndices, worldObject, transform, firstMaterialSlot, faceMaterials.Count);
+                        }
+                        else if (worldObject.Shape is WorldPrimitiveShape.Tree or WorldPrimitiveShape.Grass)
+                        {
+                            WorldFoliageMeshBuilder.Add(cellVertices, cellIndices, worldObject, transform);
+                            SetMaterialSlot(cellVertices, firstVertex, firstMaterialSlot);
+                        }
+                        else
+                        {
+                            WorldVolumeMeshBuilder.Add(
+                                cellVertices,
+                                cellIndices,
+                                worldObject,
+                                transform,
+                                firstMaterialSlot,
+                                faceMaterials.Count,
+                                flexibleFrame: null,
+                                SelectPrimDetail(worldObject, cameraPosition, volumeLodFactor));
+                        }
+
+                        ApplyPlanarMapping(cellVertices, firstVertex, worldObject, transform, faceMaterials, firstMaterialSlot);
+                        SetObjectId(cellVertices, firstVertex, worldObject.Id);
+                    }
+                }
+
+                var cellSlots = new List<MaterialSlot>(cellMaterials.Count);
+                foreach (var material in cellMaterials)
+                {
+                    cellSlots.Add(new MaterialSlot(material.ResolveTextureAlpha(scene.Textures), false, Array.Empty<Guid>(), Array.Empty<float>(), Array.Empty<float>()));
+                }
+
+                // Batch the cell in isolation; the cell keeps its own vertices, local indices and batches,
+                // so no merged arrays are built and cached cells replay without any copying.
+                var cellBatchSet = BuildBatchSet(cellVertices, cellIndices, cellSlots, cameraPosition);
+
+                var (cellCenter, cellRadius) = ComputeBounds(cellVertices, 0, cellVertices.Count);
+                if (cacheable == true)
+                {
+                    var storedVertices = cellVertices.ToArray();
+                    var storedIndices = cellBatchSet.Indices.ToArray();
+                    var storedBatches = cellBatchSet.Batches.ToArray();
+                    cache.Store(
+                        cell,
+                        cellSerial,
+                        new WorldStaticCellGeometry(
+                            storedVertices,
+                            storedIndices,
+                            cellMaterials.ToArray(),
+                            storedBatches,
+                            cellCenter,
+                            cellRadius,
+                            renderCameraPosition));
+                    cellEntries[cell] = new StaticCellEntry(
+                        storedVertices,
+                        new BatchSet(storedIndices, storedBatches),
+                        false,
+                        cellCenter,
+                        cellRadius);
+                }
+                else
+                {
+                    cellEntries[cell] = new StaticCellEntry(
+                        cellVertices.ToArray(),
+                        new BatchSet(cellBatchSet.Indices.ToArray(), cellBatchSet.Batches.ToArray()),
+                        false,
+                        cellCenter,
+                        cellRadius);
+                }
+            }
+
+            if (cachedBase is null && vertices.Count == 0 && hasDynamicPrims == false)
+            {
+                // Preserve the old empty-scene fallback quad as the base batch.
+                AddCheckerboard(vertices, indices, cameraPosition);
+                if (slots.Count > 0)
+                {
+                    slots[0] = new MaterialSlot(new WorldSurfaceMaterial(), false, Array.Empty<Guid>(), Array.Empty<float>(), Array.Empty<float>());
+                }
+
+                baseVertices = vertices.ToArray();
+                baseBatches = BuildBatchSet(vertices, indices, slots, cameraPosition);
+                indices.Clear();
+            }
+
+            var baseCell = cachedBase;
+            if (baseCell is null)
+            {
+                var (baseCenter, baseRadius) = ComputeBounds(baseVertices, 0, baseVertices.Length);
+                baseCell = new StaticCellEntry(baseVertices, baseBatches, false, baseCenter, baseRadius);
+            }
+
+            return new StaticCellBatchResult(baseCell, cellEntries);
+        }
+
+        private static (Vector3 Center, float Radius) ComputeBounds(
+            IReadOnlyList<WorldVertex> vertices,
+            int start,
+            int count)
+        {
+            if (count <= 0)
+            {
+                return (Vector3.Zero, 0);
+            }
+
+            var minimum = new Vector3(float.PositiveInfinity);
+            var maximum = new Vector3(float.NegativeInfinity);
+            for (var index = start; index < start + count; index++)
+            {
+                var position = vertices[index].Position;
+                minimum = Vector3.Min(minimum, position);
+                maximum = Vector3.Max(maximum, position);
+            }
+
+            return ((minimum + maximum) * 0.5f, (maximum - minimum).Length() * 0.5f);
+        }
+
+        private static int StaticCellOf(Vector3 regionPosition)
+        {
+            var x = Math.Clamp((int)MathF.Floor(regionPosition.X / WorldScene.StaticCellSize), 0, WorldScene.StaticCellGrid - 1);
+            var y = Math.Clamp((int)MathF.Floor(regionPosition.Y / WorldScene.StaticCellSize), 0, WorldScene.StaticCellGrid - 1);
+            return y * WorldScene.StaticCellGrid + x;
         }
 
         private static Vector3? TryResolveObjectPosition(
@@ -785,9 +1790,63 @@ namespace LibFopSLop.Avalonia.World
             return Vector3.Transform(Vector3.Zero, transform);
         }
 
+        /// <summary>
+        /// True while any moving object on this prim's ancestor chain changed transform recently. Children
+        /// do not receive their own transform updates, so their motion follows the moving linkset root;
+        /// baking a child of an active root would leave it lagging behind at the dynamic rebuild cadence.
+        /// </summary>
+        private static bool IsMovingChainActive(
+            WorldSceneObject worldObject,
+            IReadOnlyDictionary<uint, WorldSceneObject> objectsByLocalId,
+            long nowTimestamp)
+        {
+            var current = worldObject;
+            for (var depth = 0; depth < 64; depth++)
+            {
+                if (current.MotionTimestamp != 0
+                    && Stopwatch.GetElapsedTime(current.MotionTimestamp, nowTimestamp).TotalSeconds < MovingPrimsStayDynamicSeconds)
+                {
+                    return true;
+                }
+
+                if (current.ParentLocalId == 0
+                    || objectsByLocalId.TryGetValue(current.ParentLocalId, out var parent) == false
+                    || parent.IsMoving == false)
+                {
+                    return false;
+                }
+
+                current = parent;
+            }
+
+            return false;
+        }
+
         private static void AddTerrain(
             List<WorldVertex> vertices,
             List<uint> indices,
+            WorldTerrainPatch patch,
+            IReadOnlyDictionary<(int X, int Y), WorldTerrainPatch> terrain,
+            int detailStep,
+            int materialSlot)
+        {
+            AppendTerrainGeometry(vertices, indices, BuildTerrainPatch(patch, terrain, detailStep, materialSlot));
+        }
+
+        internal static void AppendTerrainGeometry(
+            List<WorldVertex> vertices,
+            List<uint> indices,
+            TerrainPatchGeometry geometry)
+        {
+            var firstVertex = checked((uint)vertices.Count);
+            vertices.AddRange(geometry.Vertices);
+            foreach (var index in geometry.Indices)
+            {
+                indices.Add(firstVertex + index);
+            }
+        }
+
+        internal static TerrainPatchGeometry BuildTerrainPatch(
             WorldTerrainPatch patch,
             IReadOnlyDictionary<(int X, int Y), WorldTerrainPatch> terrain,
             int detailStep,
@@ -800,7 +1859,8 @@ namespace LibFopSLop.Avalonia.World
             var localXCoordinates = BuildTerrainCoordinates(maximumLocalX, detailStep);
             var localYCoordinates = BuildTerrainCoordinates(maximumLocalY, detailStep);
             var rowWidth = localXCoordinates.Count;
-            var firstVertex = checked((uint)vertices.Count);
+            var patchVertices = new List<WorldVertex>(rowWidth * localYCoordinates.Count);
+            var patchIndices = new List<uint>();
             // Terrain detail comes entirely from the four height-blended textures; the viewer does not
             // tint the surface with a vertex colour.
             var color = Vector4.One;
@@ -822,7 +1882,7 @@ namespace LibFopSLop.Avalonia.World
                         globalX * TerrainCellSize,
                         globalY * TerrainCellSize,
                         SampleTerrainHeight(terrain, patch, globalX, globalY));
-                    vertices.Add(new WorldVertex(
+                    patchVertices.Add(new WorldVertex(
                         SecondLifeCoordinates.ToRenderPosition(position),
                         Vector3.Normalize(SecondLifeCoordinates.ToRenderDirection(normal)),
                         new Vector2(globalX * TerrainDetailScale, globalY * TerrainDetailScale),
@@ -837,17 +1897,188 @@ namespace LibFopSLop.Avalonia.World
             {
                 for (var x = 0; x < localXCoordinates.Count - 1; x++)
                 {
-                    var lowerLeft = firstVertex + checked((uint)(y * rowWidth + x));
+                    var lowerLeft = checked((uint)(y * rowWidth + x));
                     var lowerRight = lowerLeft + 1;
                     var upperLeft = lowerLeft + checked((uint)rowWidth);
                     var upperRight = upperLeft + 1;
-                    indices.Add(lowerLeft);
-                    indices.Add(lowerRight);
-                    indices.Add(upperRight);
-                    indices.Add(lowerLeft);
-                    indices.Add(upperRight);
-                    indices.Add(upperLeft);
+                    patchIndices.Add(lowerLeft);
+                    patchIndices.Add(lowerRight);
+                    patchIndices.Add(upperRight);
+                    patchIndices.Add(lowerLeft);
+                    patchIndices.Add(upperRight);
+                    patchIndices.Add(upperLeft);
                 }
+            }
+
+            return new TerrainPatchGeometry(patchVertices.ToArray(), patchIndices.ToArray());
+        }
+
+        private readonly record struct BatchGroupKey(int Cell, int CanonicalSlot, Guid ModelObjectId);
+
+        /// <summary>Batched indices and batch runs for one cell (or the base), local to that geometry.</summary>
+        private sealed record BatchSet(IReadOnlyList<uint> Indices, IReadOnlyList<WorldDrawBatch> Batches);
+
+        /// <summary>One cell's segmented CPU geometry and whether replay produced it.</summary>
+        private sealed record StaticCellEntry(
+            WorldVertex[] Vertices,
+            BatchSet Batches,
+            bool Reused,
+            Vector3 Center,
+            float BoundsRadius);
+
+        private sealed record StaticCellBatchResult(StaticCellEntry BaseCell, StaticCellEntry?[] Cells);
+
+        /// <summary>
+        /// Groups one geometry set (the base terrain/water or a single cell) into its final batch order.
+        /// The output indices are local to <paramref name="vertices"/> and each batch's
+        /// <see cref="WorldDrawBatch.StartIndex"/> is local to the returned index list.
+        /// </summary>
+        private static BatchSet BuildBatchSet(
+            List<WorldVertex> vertices,
+            List<uint> indices,
+            IReadOnlyList<MaterialSlot> slots,
+            Vector3 cameraPosition)
+        {
+            if (indices.Count < 3 || slots.Count == 0)
+            {
+                return new BatchSet(Array.Empty<uint>(), Array.Empty<WorldDrawBatch>());
+            }
+
+            var canonicalSlots = new int[slots.Count];
+            var canonicalLookup = new Dictionary<BatchKey, int>(slots.Count);
+            for (var slotIndex = 0; slotIndex < slots.Count; slotIndex++)
+            {
+                var slot = slots[slotIndex];
+                if (slot.Material.AlphaMode == WorldAlphaMode.Blend)
+                {
+                    canonicalSlots[slotIndex] = slotIndex;
+                    continue;
+                }
+
+                var key = new BatchKey(
+                    slot.Material,
+                    slot.IsTerrain,
+                    string.Join(";", slot.TerrainTextureIds),
+                    -1,
+                    Guid.Empty);
+                if (canonicalLookup.TryGetValue(key, out var canonical) == false)
+                {
+                    canonical = slotIndex;
+                    canonicalLookup[key] = canonical;
+                }
+
+                canonicalSlots[slotIndex] = canonical;
+            }
+
+            var groups = new List<BatchAccumulator>(slots.Count);
+            Dictionary<(int CanonicalSlot, Guid ModelObjectId), BatchAccumulator>? groupLookup = null;
+            for (var index = 0; index + 2 < indices.Count; index += 3)
+            {
+                var firstVertex = vertices[checked((int)indices[index])];
+                var slotIndex = Math.Clamp(firstVertex.MaterialSlot, 0, slots.Count - 1);
+                var key = (canonicalSlots[slotIndex], firstVertex.ModelObjectId);
+                groupLookup ??= [];
+                if (groupLookup.TryGetValue(key, out var group) == false)
+                {
+                    group = new BatchAccumulator(slots[canonicalSlots[slotIndex]], firstVertex.ModelObjectId);
+                    groupLookup[key] = group;
+                    groups.Add(group);
+                }
+
+                for (var offset = 0; offset < 3; offset++)
+                {
+                    var vertexIndex = indices[index + offset];
+                    group.Indices.Add(vertexIndex);
+                    group.Include(vertices[checked((int)vertexIndex)].Position);
+                }
+            }
+
+            var cameraRenderPosition = SecondLifeCoordinates.ToRenderPosition(cameraPosition);
+            var ordered = new List<BatchAccumulator>(groups.Count);
+            foreach (var group in groups)
+            {
+                if (group.PositionCount > 0)
+                {
+                    ordered.Add(group);
+                }
+            }
+
+            ordered.Sort((left, right) => CompareBatches(left, right, cameraRenderPosition));
+            var sortedIndices = new List<uint>(indices.Count);
+            var batches = new List<WorldDrawBatch>(ordered.Count);
+            foreach (var group in ordered)
+            {
+                var start = sortedIndices.Count;
+                sortedIndices.AddRange(group.Indices);
+                batches.Add(new WorldDrawBatch(
+                    start,
+                    group.Indices.Count,
+                    group.Slot.Material,
+                    group.Center,
+                    group.Slot.IsTerrain,
+                    group.Slot.TerrainTextureIds,
+                    group.Slot.TerrainHeightStarts,
+                    group.Slot.TerrainHeightRanges)
+                {
+                    BoundingRadius = group.BoundingRadius,
+                    TerrainPbr = group.Slot.TerrainPbr,
+                    ModelObjectId = group.ModelObjectId,
+                });
+            }
+
+            return new BatchSet(sortedIndices, batches);
+        }
+
+        /// <summary>
+        /// Concatenates the pre-batched base and cell sets into the merged static mesh. Each cell's indices
+        /// and batches stay contiguous, which is what the viewport's per-cell GPU buffers rely on.
+        /// </summary>
+        private static WorldMesh BuildStaticCellMesh(
+            WorldSceneSnapshot scene,
+            StaticCellBatchResult result,
+            IReadOnlyDictionary<Guid, WorldTextureAsset> textures)
+        {
+            var batches = new List<WorldDrawBatch>();
+            var layouts = new List<WorldStaticCellLayout>();
+            var indexBase = 0;
+            Append(-1, result.BaseCell);
+            for (var cell = 0; cell < WorldScene.StaticCellCount; cell++)
+            {
+                Append(cell, result.Cells[cell]);
+            }
+
+            return new WorldMesh(Array.Empty<WorldVertex>(), Array.Empty<uint>(), batches, textures, scene.Generation)
+            {
+                StaticCells = layouts.ToArray(),
+            };
+
+            void Append(int cell, StaticCellEntry? entry)
+            {
+                if (entry is null || entry.Vertices.Length == 0 || entry.Batches.Indices.Count == 0)
+                {
+                    return;
+                }
+
+                var localIndices = entry.Batches.Indices as uint[] ?? entry.Batches.Indices.ToArray();
+                var localBatches = entry.Batches.Batches as WorldDrawBatch[] ?? entry.Batches.Batches.ToArray();
+                foreach (var batch in localBatches)
+                {
+                    batches.Add(batch with { StartIndex = batch.StartIndex + indexBase });
+                }
+
+                var cellX = cell < 0 ? -1 : cell % WorldScene.StaticCellGrid;
+                var cellY = cell < 0 ? -1 : cell / WorldScene.StaticCellGrid;
+                layouts.Add(new WorldStaticCellLayout(
+                    cell,
+                    cellX,
+                    cellY,
+                    entry.Vertices,
+                    localIndices,
+                    localBatches,
+                    entry.Center,
+                    entry.BoundsRadius,
+                    entry.Reused));
+                indexBase += localIndices.Length;
             }
         }
 
@@ -859,66 +2090,146 @@ namespace LibFopSLop.Avalonia.World
             long generation,
             Vector3 cameraPosition)
         {
-            var groups = new Dictionary<BatchKey, BatchAccumulator>();
+            // A shared transparent slot must not merge across cells or with another slot's geometry; opaque
+            // slots merge when their material/terrain identity matches. Resolving that once per slot keeps
+            // the per-triangle work to an array read plus a small integer/GUID key.
+            var canonicalSlots = new int[slots.Count];
+            var canonicalLookup = new Dictionary<BatchKey, int>(slots.Count);
+            for (var slotIndex = 0; slotIndex < slots.Count; slotIndex++)
+            {
+                var slot = slots[slotIndex];
+                if (slot.Material.AlphaMode == WorldAlphaMode.Blend)
+                {
+                    canonicalSlots[slotIndex] = slotIndex;
+                    continue;
+                }
+
+                var key = new BatchKey(
+                    slot.Material,
+                    slot.IsTerrain,
+                    string.Join(";", slot.TerrainTextureIds),
+                    -1,
+                    Guid.Empty);
+                if (canonicalLookup.TryGetValue(key, out var canonical) == false)
+                {
+                    canonical = slotIndex;
+                    canonicalLookup[key] = canonical;
+                }
+
+                canonicalSlots[slotIndex] = canonical;
+            }
+
+            var groups = new List<BatchAccumulator>(slots.Count);
+            Dictionary<BatchGroupKey, BatchAccumulator>? groupLookup = null;
             for (var index = 0; index + 2 < indices.Count; index += 3)
             {
                 var firstVertex = vertices[checked((int)indices[index])];
                 var slotIndex = Math.Clamp(firstVertex.MaterialSlot, 0, slots.Count - 1);
-                var slot = slots[slotIndex];
-                var transparentIdentity = slot.Material.AlphaMode == WorldAlphaMode.Blend ? slotIndex : -1;
-                var key = new BatchKey(slot.Material, slot.IsTerrain, string.Join(";", slot.TerrainTextureIds), transparentIdentity);
-                if (groups.TryGetValue(key, out var group) == false)
+                var key = new BatchGroupKey(-1, canonicalSlots[slotIndex], firstVertex.ModelObjectId);
+                groupLookup ??= [];
+                if (groupLookup.TryGetValue(key, out var group) == false)
                 {
-                    group = new BatchAccumulator(slot);
-                    groups[key] = group;
+                    group = new BatchAccumulator(slots[canonicalSlots[slotIndex]], firstVertex.ModelObjectId);
+                    groupLookup[key] = group;
+                    groups.Add(group);
                 }
 
                 for (var offset = 0; offset < 3; offset++)
                 {
                     var vertexIndex = indices[index + offset];
                     group.Indices.Add(vertexIndex);
-                    group.PositionSum += vertices[checked((int)vertexIndex)].Position;
-                    group.PositionCount++;
+                    group.Include(vertices[checked((int)vertexIndex)].Position);
                 }
             }
 
             var cameraRenderPosition = SecondLifeCoordinates.ToRenderPosition(cameraPosition);
-            var ordered = groups.Values
-                .OrderBy(group => group.Slot.Material.AlphaMode == WorldAlphaMode.Blend ? 1 : 0)
-                .ThenByDescending(group => group.Slot.Material.AlphaMode == WorldAlphaMode.Blend
-                    ? Vector3.DistanceSquared(group.Center, cameraRenderPosition)
-                    : 0)
-                .ToArray();
+            var ordered = new List<BatchAccumulator>(groups.Count);
+            foreach (var group in groups)
+            {
+                if (group.PositionCount > 0)
+                {
+                    ordered.Add(group);
+                }
+            }
+
+            // Non-cell builds keep opaque batches in texture-binding order and transparent batches back to
+            // front; the scene pass re-sorts transparent batches globally before drawing.
+            ordered.Sort((left, right) => CompareBatches(left, right, cameraRenderPosition));
             var sortedIndices = new List<uint>(indices.Count);
-            var batches = new List<WorldDrawBatch>(ordered.Length);
+            var batches = new List<WorldDrawBatch>(ordered.Count);
             foreach (var group in ordered)
             {
                 var start = sortedIndices.Count;
                 sortedIndices.AddRange(group.Indices);
-                var center = group.Center;
-                var maximumDistanceSquared = 0f;
-                foreach (var vertexIndex in group.Indices)
-                {
-                    var offset = vertices[checked((int)vertexIndex)].Position - center;
-                    maximumDistanceSquared = MathF.Max(maximumDistanceSquared, offset.LengthSquared());
-                }
-
                 batches.Add(new WorldDrawBatch(
                     start,
                     group.Indices.Count,
                     group.Slot.Material,
-                    center,
+                    group.Center,
                     group.Slot.IsTerrain,
                     group.Slot.TerrainTextureIds,
                     group.Slot.TerrainHeightStarts,
                     group.Slot.TerrainHeightRanges)
                 {
-                    BoundingRadius = MathF.Sqrt(maximumDistanceSquared),
+                    BoundingRadius = group.BoundingRadius,
                     TerrainPbr = group.Slot.TerrainPbr,
+                    ModelObjectId = group.ModelObjectId,
                 });
             }
 
             return new WorldMesh(vertices.ToArray(), sortedIndices.ToArray(), batches, textures, generation);
+        }
+
+        private static int CompareBatches(BatchAccumulator left, BatchAccumulator right, Vector3 cameraRenderPosition)
+        {
+            var result = left.Cell.CompareTo(right.Cell);
+            if (result != 0)
+            {
+                return result;
+            }
+
+            var leftBlend = left.Slot.Material.AlphaMode == WorldAlphaMode.Blend;
+            var rightBlend = right.Slot.Material.AlphaMode == WorldAlphaMode.Blend;
+            if (leftBlend != rightBlend)
+            {
+                return leftBlend ? 1 : -1;
+            }
+
+            return leftBlend
+                ? Vector3.DistanceSquared(right.Center, cameraRenderPosition)
+                    .CompareTo(Vector3.DistanceSquared(left.Center, cameraRenderPosition))
+                : CompareOpaqueBatches(left, right);
+        }
+
+        private static int CompareOpaqueBatches(BatchAccumulator left, BatchAccumulator right)
+        {
+            var result = left.Slot.Material.TextureId.CompareTo(right.Slot.Material.TextureId);
+            if (result == 0)
+            {
+                result = left.Slot.Material.NormalTextureId.CompareTo(right.Slot.Material.NormalTextureId);
+            }
+            if (result == 0)
+            {
+                result = left.Slot.Material.SpecularTextureId.CompareTo(right.Slot.Material.SpecularTextureId);
+            }
+            if (result == 0)
+            {
+                result = left.Slot.Material.PbrMetallicRoughnessTextureId.CompareTo(right.Slot.Material.PbrMetallicRoughnessTextureId);
+            }
+            if (result == 0)
+            {
+                result = left.Slot.Material.PbrEmissiveTextureId.CompareTo(right.Slot.Material.PbrEmissiveTextureId);
+            }
+            if (result == 0)
+            {
+                result = left.Slot.Material.OcclusionTextureId.CompareTo(right.Slot.Material.OcclusionTextureId);
+            }
+            if (result == 0)
+            {
+                result = left.Slot.Material.DoubleSided.CompareTo(right.Slot.Material.DoubleSided);
+            }
+
+            return result;
         }
 
         internal static void ApplyPlanarMapping(List<WorldVertex> vertices, int firstVertex, WorldSceneObject worldObject, Matrix4x4 transform, IReadOnlyList<WorldSurfaceMaterial> materials, int firstMaterialSlot)
@@ -1277,11 +2588,17 @@ namespace LibFopSLop.Avalonia.World
             WorldSurfaceMaterial Material,
             bool IsTerrain,
             string TerrainTextureKey,
-            int TransparentIdentity);
+            int TransparentIdentity,
+            Guid ModelObjectId);
 
-        private sealed class BatchAccumulator(MaterialSlot slot)
+        private sealed class BatchAccumulator(MaterialSlot slot, Guid modelObjectId)
         {
             public MaterialSlot Slot { get; } = slot;
+
+            public Guid ModelObjectId { get; } = modelObjectId;
+
+            /// <summary>Static cell this group belongs to (-1 for terrain/water/non-cell builds).</summary>
+            public int Cell { get; init; } = -1;
 
             public List<uint> Indices { get; } = [];
 
@@ -1289,7 +2606,40 @@ namespace LibFopSLop.Avalonia.World
 
             public int PositionCount { get; set; }
 
+            public Vector3 Minimum { get; private set; } = new(float.PositiveInfinity);
+
+            public Vector3 Maximum { get; private set; } = new(float.NegativeInfinity);
+
             public Vector3 Center => PositionCount == 0 ? Vector3.Zero : PositionSum / PositionCount;
+
+            /// <summary>
+            /// Accumulates the vertex while indices are grouped, so the batch bounds no longer need a
+            /// second pass over every index. The AABB half-diagonal is a conservative sphere radius.
+            /// </summary>
+            public void Include(Vector3 position)
+            {
+                PositionSum += position;
+                PositionCount++;
+                Minimum = Vector3.Min(Minimum, position);
+                Maximum = Vector3.Max(Maximum, position);
+            }
+
+            public float BoundingRadius
+            {
+                get
+                {
+                    if (PositionCount == 0)
+                    {
+                        return 0;
+                    }
+
+                    var center = Center;
+                    var x = MathF.Max(MathF.Abs(Minimum.X - center.X), MathF.Abs(Maximum.X - center.X));
+                    var y = MathF.Max(MathF.Abs(Minimum.Y - center.Y), MathF.Abs(Maximum.Y - center.Y));
+                    var z = MathF.Max(MathF.Abs(Minimum.Z - center.Z), MathF.Abs(Maximum.Z - center.Z));
+                    return MathF.Sqrt(x * x + y * y + z * z);
+                }
+            }
         }
 
         private static float HorizontalDistanceSquared(Vector3 left, Vector3 right)

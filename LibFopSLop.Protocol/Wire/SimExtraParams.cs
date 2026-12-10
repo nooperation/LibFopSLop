@@ -44,6 +44,13 @@ namespace LibFopSLop.Protocol.Wire
         public const byte Mirror = 0x04;
     }
 
+    /// <summary>
+    /// One ObjectExtraParams row: a single parameter type for one object, with <paramref name="InUse"/> false
+    /// meaning the simulator cleared it. <paramref name="Params"/> holds only the decoded value for
+    /// <paramref name="Type"/>; an unknown or undecodable payload leaves it empty.
+    /// </summary>
+    public sealed record SimObjectExtraParamUpdate(uint LocalId, SimExtraParamType Type, bool InUse, SimExtraParams Params);
+
     /// <summary>The extra parameters a full object update reported as in use. Absent entries are not in use.</summary>
     public sealed record SimExtraParams
     {
@@ -163,6 +170,59 @@ namespace LibFopSLop.Protocol.Wire
             }
 
             return unchecked((byte)(value * 10.01f));
+        }
+
+        /// <summary>
+        /// Reads the standalone ObjectExtraParams message: AgentData, a block count, then rows of
+        /// (local id, param type, in-use flag, byte size, Variable-1 payload). Each payload is packed exactly like
+        /// one entry of the full-update ExtraParams blob, so the same decoder handles it.
+        /// </summary>
+        internal static bool TryReadObjectExtraParams(ReadOnlySpan<byte> body, out SimObjectExtraParamUpdate[] updates)
+        {
+            updates = Array.Empty<SimObjectExtraParamUpdate>();
+            if (body.Length < AgentDataSize + BlockCountSize)
+            {
+                return false;
+            }
+
+            var reader = new FieldReader(body[AgentDataSize..]);
+            if (reader.TryBlockCount(out var count) == false)
+            {
+                return false;
+            }
+
+            var rows = new SimObjectExtraParamUpdate[count];
+            for (var index = 0; index < count; index++)
+            {
+                if (reader.TryUInt32(out var localId) == false
+                    || reader.TryUInt16(out var typeValue) == false
+                    || reader.TryBool(out var inUse) == false
+                    || reader.TryUInt32(out var size) == false
+                    || reader.TryBinary8(out var data) == false
+                    || size != (uint)data.Length)
+                {
+                    return false;
+                }
+
+                var type = (SimExtraParamType)typeValue;
+                var parameters = TryReadExtraParams(SingleParamBlob(type, data), out var decoded) == true
+                    ? decoded
+                    : new SimExtraParams();
+                rows[index] = new SimObjectExtraParamUpdate(localId, type, inUse, parameters);
+            }
+
+            updates = rows;
+            return true;
+        }
+
+        private static byte[] SingleParamBlob(SimExtraParamType type, ReadOnlySpan<byte> data)
+        {
+            var blob = new byte[1 + ExtraParamRowHeaderSize + data.Length];
+            blob[0] = 1;
+            BinaryPrimitives.WriteUInt16LittleEndian(blob.AsSpan(1), (ushort)type);
+            BinaryPrimitives.WriteInt32LittleEndian(blob.AsSpan(3), data.Length);
+            data.CopyTo(blob.AsSpan(1 + ExtraParamRowHeaderSize));
+            return blob;
         }
 
         internal static bool TryReadExtraParams(ReadOnlySpan<byte> data, out SimExtraParams extraParams)

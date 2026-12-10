@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Net;
 using System.Net.Http.Headers;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
@@ -82,7 +83,17 @@ namespace LibFopSLop.Avalonia.Services
 
         private static HttpClient CreateHttpClient()
         {
-            var client = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+            var client = new HttpClient(new SocketsHttpHandler
+            {
+                MaxConnectionsPerServer = 6,
+                EnableMultipleHttp2Connections = true,
+                PooledConnectionLifetime = TimeSpan.FromMinutes(10),
+            })
+            {
+                Timeout = TimeSpan.FromSeconds(20),
+                DefaultRequestVersion = HttpVersion.Version20,
+                DefaultVersionPolicy = HttpVersionPolicy.RequestVersionOrLower,
+            };
             client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("FopSLopViewer", "1.0"));
             client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("image/jpeg"));
             return client;

@@ -4,6 +4,24 @@ namespace LibFopSLop.Avalonia.World
 {
     public readonly record struct WorldRay(Vector3 Origin, Vector3 Direction);
 
+    /// <summary>
+    /// The picked HUD surface: the prim, its face, the interpolated surface coordinate (the mesh UV, which is
+    /// llDetectedTouchST with the bottom-left origin) and the texture-space coordinate (llDetectedTouchUV after
+    /// the face's texture transform).
+    /// </summary>
+    public readonly record struct WorldHudPick(Guid ObjectId, int FaceIndex, Vector2 StCoordinate, Vector2 UvCoordinate);
+
+    /// <summary>One triangle hit along a HUD pick ray, with the material state needed to explain the pick.</summary>
+    public readonly record struct WorldHudHit(
+        Guid ObjectId,
+        float Distance,
+        int FaceIndex,
+        Vector2 StCoordinate,
+        Vector2 UvCoordinate,
+        WorldAlphaMode AlphaMode,
+        float Area,
+        bool FrontFacing);
+
     public static class WorldMeshPicker
     {
         public static bool TryCreateRay(
@@ -53,14 +71,26 @@ namespace LibFopSLop.Avalonia.World
         }
 
         /// <summary>
-        /// Picks the nearest object and reports the ray distance so callers can compare hits from separate
-        /// meshes, such as the static scene and the animated avatar overlay.
+        /// Picks a screen-space HUD triangle, preferring the smallest coincident surface. HUD buttons and
+        /// their background panel are often flush-mounted: the panel's large triangles and the button's
+        /// small triangles sit at the same depth, and a strict nearest-distance rule always returns the
+        /// panel, so clicks could never reach the button prims. Among hits within
+        /// <paramref name="coplanarTolerance"/> the smallest triangle wins; a clearly nearer hit always wins.
+        /// <paramref name="faceIndex"/> restricts the pick to one prim face, which diagnostics use to
+        /// exercise a specific face of a multi-face HUD mesh. <paramref name="cullBackFaces"/> ignores
+        /// triangles the HUD pass culls, so a pick returns the surface the user actually sees; a HUD
+        /// panel's inner/back faces sit nearer the camera and would otherwise win every ray.
         /// </summary>
-        public static bool TryPick(WorldMesh mesh, WorldRay ray, out Guid objectId, out float distance, bool includeTerrain = false)
+        public static bool TryPickHud(
+            WorldMesh mesh,
+            WorldRay ray,
+            out WorldHudPick pick,
+            float coplanarTolerance = 0.002f,
+            int? faceIndex = null,
+            bool cullBackFaces = false)
         {
             ArgumentNullException.ThrowIfNull(mesh);
-            objectId = Guid.Empty;
-            distance = float.PositiveInfinity;
+            pick = default;
             if (IsFinite(ray.Origin) == false
                 || IsFinite(ray.Direction) == false
                 || ray.Direction.LengthSquared() < 0.000001f)
@@ -68,7 +98,8 @@ namespace LibFopSLop.Avalonia.World
                 return false;
             }
 
-            var nearestDistance = float.PositiveInfinity;
+            var bestDistance = float.PositiveInfinity;
+            var bestArea = float.PositiveInfinity;
             var found = false;
             for (var index = 0; index + 2 < mesh.Indices.Length; index += 3)
             {
@@ -83,22 +114,222 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 var first = mesh.Vertices[firstIndex];
-                if ((first.ObjectId == Guid.Empty && includeTerrain == false)
+                if (first.ObjectId == Guid.Empty
                     || first.ObjectId != mesh.Vertices[secondIndex].ObjectId
                     || first.ObjectId != mesh.Vertices[thirdIndex].ObjectId)
                 {
                     continue;
                 }
 
-                if (TryIntersectTriangle(ray, first.Position, mesh.Vertices[secondIndex].Position, mesh.Vertices[thirdIndex].Position, out var hitDistance) == false
-                    || hitDistance >= nearestDistance)
+                if (faceIndex is { } requiredFace && first.MaterialSlot != requiredFace)
                 {
                     continue;
                 }
 
-                nearestDistance = hitDistance;
-                objectId = first.ObjectId;
-                found = true;
+                var second = mesh.Vertices[secondIndex];
+                var third = mesh.Vertices[thirdIndex];
+                if (TryIntersectTriangle(
+                        ray,
+                        first.Position,
+                        second.Position,
+                        third.Position,
+                        out var hitDistance,
+                        out var barycentricU,
+                        out var barycentricV,
+                        out var frontFacing) == false)
+                {
+                    continue;
+                }
+
+                if (cullBackFaces == true && frontFacing == false)
+                {
+                    continue;
+                }
+
+                if (hitDistance > bestDistance + coplanarTolerance)
+                {
+                    continue;
+                }
+
+                var area = Vector3.Cross(second.Position - first.Position, third.Position - first.Position).Length() * 0.5f;
+                if (hitDistance < bestDistance - coplanarTolerance || area < bestArea)
+                {
+                    bestDistance = MathF.Min(bestDistance, hitDistance);
+                    bestArea = area;
+                    var st = first.TextureCoordinate * (1 - barycentricU - barycentricV)
+                        + second.TextureCoordinate * barycentricU
+                        + third.TextureCoordinate * barycentricV;
+                    var uv = FindBatchMaterial(mesh, index)?.SurfaceToTexture(st) ?? st;
+                    pick = new WorldHudPick(first.ObjectId, first.MaterialSlot, st, uv);
+                    found = true;
+                }
+            }
+
+            return found;
+        }
+
+        /// <summary>The draw batch that owns a triangle in <see cref="WorldMesh.Indices"/>, when batches cover it.</summary>
+        private static WorldSurfaceMaterial? FindBatchMaterial(WorldMesh mesh, int triangleIndex)
+        {
+            foreach (var batch in mesh.Batches)
+            {
+                if (triangleIndex >= batch.StartIndex && triangleIndex < batch.StartIndex + batch.IndexCount)
+                {
+                    return batch.Material;
+                }
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// Picks the nearest object and reports the ray distance so callers can compare hits from separate
+        /// meshes, such as the static scene and the animated avatar overlay. Batches flagged with a
+        /// <see cref="WorldDrawBatch.ModelObjectId"/> are in object-local space and are transformed by
+        /// <paramref name="modelTransform"/> before the intersection test.
+        /// </summary>
+        /// <summary>Lists every HUD triangle hit along a ray, nearest first, for diagnostics.</summary>
+        public static List<WorldHudHit> DescribeHudHits(WorldMesh mesh, WorldRay ray)
+        {
+            ArgumentNullException.ThrowIfNull(mesh);
+            var hits = new List<WorldHudHit>();
+            foreach (var batch in mesh.Batches)
+            {
+                var start = Math.Max(0, batch.StartIndex);
+                var end = Math.Min(mesh.Indices.Length, batch.StartIndex + batch.IndexCount);
+                for (var index = start; index + 2 < end; index += 3)
+                {
+                    var firstIndex = mesh.Indices[index];
+                    var secondIndex = mesh.Indices[index + 1];
+                    var thirdIndex = mesh.Indices[index + 2];
+                    if (firstIndex >= mesh.Vertices.Length
+                        || secondIndex >= mesh.Vertices.Length
+                        || thirdIndex >= mesh.Vertices.Length)
+                    {
+                        continue;
+                    }
+
+                    var first = mesh.Vertices[firstIndex];
+                    if (first.ObjectId == Guid.Empty
+                        || first.ObjectId != mesh.Vertices[secondIndex].ObjectId
+                        || first.ObjectId != mesh.Vertices[thirdIndex].ObjectId)
+                    {
+                        continue;
+                    }
+
+                    var second = mesh.Vertices[secondIndex];
+                    var third = mesh.Vertices[thirdIndex];
+                    if (TryIntersectTriangle(
+                            ray,
+                            first.Position,
+                            second.Position,
+                            third.Position,
+                            out var hitDistance,
+                            out var barycentricU,
+                            out var barycentricV,
+                            out var frontFacing) == false)
+                    {
+                        continue;
+                    }
+
+                    var st = first.TextureCoordinate * (1 - barycentricU - barycentricV)
+                        + second.TextureCoordinate * barycentricU
+                        + third.TextureCoordinate * barycentricV;
+                    var uv = batch.Material.SurfaceToTexture(st);
+                    var area = Vector3.Cross(second.Position - first.Position, third.Position - first.Position).Length() * 0.5f;
+                    hits.Add(new WorldHudHit(
+                        first.ObjectId,
+                        hitDistance,
+                        first.MaterialSlot,
+                        st,
+                        uv,
+                        batch.Material.AlphaMode,
+                        area,
+                        frontFacing));
+                }
+            }
+
+            hits.Sort((left, right) => left.Distance.CompareTo(right.Distance));
+            return hits;
+        }
+
+        public static bool TryPick(
+            WorldMesh mesh,
+            WorldRay ray,
+            out Guid objectId,
+            out float distance,
+            bool includeTerrain = false,
+            Func<Guid, Matrix4x4>? modelTransform = null)
+        {
+            ArgumentNullException.ThrowIfNull(mesh);
+            objectId = Guid.Empty;
+            distance = float.PositiveInfinity;
+            if (IsFinite(ray.Origin) == false
+                || IsFinite(ray.Direction) == false
+                || ray.Direction.LengthSquared() < 0.000001f)
+            {
+                return false;
+            }
+
+            var nearestDistance = float.PositiveInfinity;
+            var found = false;
+            var pickedObjectId = Guid.Empty;
+
+            // Cell builds keep their geometry segmented, so pick from each cell's own arrays.
+            if (mesh.StaticCells.Count > 0)
+            {
+                foreach (var cell in mesh.StaticCells)
+                {
+                    foreach (var batch in cell.LocalBatches)
+                    {
+                        var start = Math.Max(0, batch.StartIndex);
+                        var end = Math.Min(cell.LocalIndices.Length, batch.StartIndex + batch.IndexCount);
+                        for (var index = start; index + 2 < end; index += 3)
+                        {
+                            ConsiderCellTriangle(cell, index);
+                        }
+                    }
+                }
+
+                if (found == false)
+                {
+                    return false;
+                }
+
+                objectId = pickedObjectId;
+                distance = nearestDistance;
+                return true;
+            }
+
+            var hasModelBatches = false;
+            foreach (var batch in mesh.Batches)
+            {
+                if (batch.ModelObjectId != Guid.Empty)
+                {
+                    hasModelBatches = true;
+                    break;
+                }
+            }
+
+            if (hasModelBatches == true && modelTransform is not null)
+            {
+                foreach (var batch in mesh.Batches)
+                {
+                    var model = batch.ModelObjectId == Guid.Empty ? Matrix4x4.Identity : modelTransform(batch.ModelObjectId);
+                    var start = Math.Max(0, batch.StartIndex);
+                    var end = Math.Min(mesh.Indices.Length, batch.StartIndex + batch.IndexCount);
+                    for (var index = start; index + 2 < end; index += 3)
+                    {
+                        ConsiderTriangle(index, batch.ModelObjectId == Guid.Empty ? Matrix4x4.Identity : model);
+                    }
+                }
+            }
+            else
+            {
+                for (var index = 0; index + 2 < mesh.Indices.Length; index += 3)
+                {
+                    ConsiderTriangle(index, Matrix4x4.Identity);
+                }
             }
 
             if (found == false)
@@ -106,13 +337,111 @@ namespace LibFopSLop.Avalonia.World
                 return false;
             }
 
+            objectId = pickedObjectId;
             distance = nearestDistance;
             return true;
+
+            void ConsiderTriangle(int index, Matrix4x4 model)
+            {
+                var firstIndex = mesh.Indices[index];
+                var secondIndex = mesh.Indices[index + 1];
+                var thirdIndex = mesh.Indices[index + 2];
+                if (firstIndex >= mesh.Vertices.Length
+                    || secondIndex >= mesh.Vertices.Length
+                    || thirdIndex >= mesh.Vertices.Length)
+                {
+                    return;
+                }
+
+                var first = mesh.Vertices[firstIndex];
+                if ((first.ObjectId == Guid.Empty && includeTerrain == false)
+                    || first.ObjectId != mesh.Vertices[secondIndex].ObjectId
+                    || first.ObjectId != mesh.Vertices[thirdIndex].ObjectId)
+                {
+                    return;
+                }
+
+                var second = mesh.Vertices[secondIndex];
+                var third = mesh.Vertices[thirdIndex];
+                var firstPosition = model == Matrix4x4.Identity ? first.Position : Vector3.Transform(first.Position, model);
+                var secondPosition = model == Matrix4x4.Identity ? second.Position : Vector3.Transform(second.Position, model);
+                var thirdPosition = model == Matrix4x4.Identity ? third.Position : Vector3.Transform(third.Position, model);
+                if (TryIntersectTriangle(ray, firstPosition, secondPosition, thirdPosition, out var hitDistance) == false
+                    || hitDistance >= nearestDistance)
+                {
+                    return;
+                }
+
+                nearestDistance = hitDistance;
+                pickedObjectId = first.ObjectId;
+                found = true;
+            }
+
+            void ConsiderCellTriangle(WorldStaticCellLayout cell, int index)
+            {
+                var firstIndex = cell.LocalIndices[index];
+                var secondIndex = cell.LocalIndices[index + 1];
+                var thirdIndex = cell.LocalIndices[index + 2];
+                if (firstIndex >= cell.Vertices.Length
+                    || secondIndex >= cell.Vertices.Length
+                    || thirdIndex >= cell.Vertices.Length)
+                {
+                    return;
+                }
+
+                var first = cell.Vertices[firstIndex];
+                if ((first.ObjectId == Guid.Empty && includeTerrain == false)
+                    || first.ObjectId != cell.Vertices[secondIndex].ObjectId
+                    || first.ObjectId != cell.Vertices[thirdIndex].ObjectId)
+                {
+                    return;
+                }
+
+                var second = cell.Vertices[secondIndex];
+                var third = cell.Vertices[thirdIndex];
+                if (TryIntersectTriangle(ray, first.Position, second.Position, third.Position, out var hitDistance) == false
+                    || hitDistance >= nearestDistance)
+                {
+                    return;
+                }
+
+                nearestDistance = hitDistance;
+                pickedObjectId = first.ObjectId;
+                found = true;
+            }
         }
 
         private static bool TryIntersectTriangle(WorldRay ray, Vector3 first, Vector3 second, Vector3 third, out float distance)
         {
+            return TryIntersectTriangle(ray, first, second, third, out distance, out _, out _, out _);
+        }
+
+        private static bool TryIntersectTriangle(
+            WorldRay ray,
+            Vector3 first,
+            Vector3 second,
+            Vector3 third,
+            out float distance,
+            out float barycentricU,
+            out float barycentricV)
+        {
+            return TryIntersectTriangle(ray, first, second, third, out distance, out barycentricU, out barycentricV, out _);
+        }
+
+        private static bool TryIntersectTriangle(
+            WorldRay ray,
+            Vector3 first,
+            Vector3 second,
+            Vector3 third,
+            out float distance,
+            out float barycentricU,
+            out float barycentricV,
+            out bool frontFacing)
+        {
             distance = 0;
+            barycentricU = 0;
+            barycentricV = 0;
+            frontFacing = false;
             if (IsFinite(first) == false || IsFinite(second) == false || IsFinite(third) == false)
             {
                 return false;
@@ -127,16 +456,19 @@ namespace LibFopSLop.Avalonia.World
                 return false;
             }
 
+            // The outward normal is edge1 x edge2, so determinant > 0 means the triangle faces the
+            // ray origin. That is the winding OpenGL keeps with its default counter-clockwise front face.
+            frontFacing = determinant > 0;
             var inverseDeterminant = 1f / determinant;
             var fromFirst = ray.Origin - first;
-            var barycentricU = Vector3.Dot(fromFirst, cross) * inverseDeterminant;
+            barycentricU = Vector3.Dot(fromFirst, cross) * inverseDeterminant;
             if (barycentricU < 0 || barycentricU > 1)
             {
                 return false;
             }
 
             var crossFromFirst = Vector3.Cross(fromFirst, edge1);
-            var barycentricV = Vector3.Dot(ray.Direction, crossFromFirst) * inverseDeterminant;
+            barycentricV = Vector3.Dot(ray.Direction, crossFromFirst) * inverseDeterminant;
             if (barycentricV < 0 || barycentricU + barycentricV > 1)
             {
                 return false;

@@ -13,6 +13,47 @@ namespace LibFopSLop.Avalonia.World
         // simulation the authored shape is a straight line (LLVolume selects LLDynamicPath at 0x80).
         private const byte PathFlexible = 0x80;
         private const float CutQuantum = 0.00002f;
+        private const int MaximumTemplates = 1024;
+
+        // Shared, bounded template cache. A template is the swept volume in prim-local render space with raw
+        // face-slot indices; instances only transform positions/normals and remap material slots.
+        private static readonly Lock s_templateGate = new();
+        private static readonly Dictionary<PrimitiveTemplateKey, PrimitiveTemplate> s_templates = [];
+        private static long s_templateHits;
+        private static long s_templateMisses;
+
+        internal static long PrimitiveTemplateHits
+        {
+            get
+            {
+                lock (s_templateGate)
+                {
+                    return s_templateHits;
+                }
+            }
+        }
+
+        internal static long PrimitiveTemplateMisses
+        {
+            get
+            {
+                lock (s_templateGate)
+                {
+                    return s_templateMisses;
+                }
+            }
+        }
+
+        internal static int PrimitiveTemplateCount
+        {
+            get
+            {
+                lock (s_templateGate)
+                {
+                    return s_templates.Count;
+                }
+            }
+        }
 
         public static void Add(
             List<WorldVertex> vertices,
@@ -21,13 +62,45 @@ namespace LibFopSLop.Avalonia.World
             Matrix4x4 objectTransform,
             int firstMaterialSlot,
             int materialCount,
-            WorldFlexibleFrame? flexibleFrame = null)
+            WorldFlexibleFrame? flexibleFrame = null,
+            float detail = 4f)
         {
             var parameters = EffectiveParameters(worldObject);
-            var profile = BuildProfile(parameters);
-            var path = IsFlexiblePath(parameters) && flexibleFrame is not null
-                ? BuildFlexiblePath(worldObject, parameters, objectTransform, flexibleFrame) ?? BuildPath(parameters)
-                : BuildPath(parameters);
+            if (IsFlexiblePath(parameters) == false || flexibleFrame is null)
+            {
+                // The swept volume depends only on the effective parameters and detail. Share one local-space
+                // template per shape (as LLVolumeMgr shares volumes) and transform it for each instance.
+                AppendCachedTemplate(
+                    vertices,
+                    indices,
+                    worldObject,
+                    parameters,
+                    objectTransform,
+                    firstMaterialSlot,
+                    materialCount,
+                    detail);
+                return;
+            }
+
+            AddUncached(vertices, indices, worldObject, parameters, objectTransform, firstMaterialSlot, materialCount, flexibleFrame, detail);
+        }
+
+        private static void AddUncached(
+            List<WorldVertex> vertices,
+            List<uint> indices,
+            WorldSceneObject worldObject,
+            WorldPrimitiveParameters parameters,
+            Matrix4x4 objectTransform,
+            int firstMaterialSlot,
+            int materialCount,
+            WorldFlexibleFrame? flexibleFrame,
+            float detail)
+        {
+            var profile = BuildProfile(parameters, ProfileDetailCount(parameters, detail));
+            var flexible = IsFlexiblePath(parameters);
+            var path = flexible && flexibleFrame is not null
+                ? BuildFlexiblePath(worldObject, parameters, objectTransform, flexibleFrame) ?? BuildPath(parameters, PathDetailCount(parameters, detail))
+                : BuildPath(parameters, PathDetailCount(parameters, detail));
             if (profile.Count < 2 || path.Count < 2)
             {
                 return;
@@ -172,6 +245,99 @@ namespace LibFopSLop.Avalonia.World
                 AddProfileCut(vertices, indices, outer, inner, path, profileIndex: profile.Count - 1, objectTransform, Vector4.One, lastCutSlot);
             }
         }
+
+        private static void AppendCachedTemplate(
+            List<WorldVertex> vertices,
+            List<uint> indices,
+            WorldSceneObject worldObject,
+            WorldPrimitiveParameters parameters,
+            Matrix4x4 objectTransform,
+            int firstMaterialSlot,
+            int materialCount,
+            float detail)
+        {
+            var key = new PrimitiveTemplateKey(parameters, detail);
+            PrimitiveTemplate? template = null;
+            lock (s_templateGate)
+            {
+                if (s_templates.TryGetValue(key, out template) == true)
+                {
+                    s_templateHits++;
+                }
+            }
+
+            if (template is null)
+            {
+                var built = BuildTemplate(worldObject, parameters, detail);
+                lock (s_templateGate)
+                {
+                    if (s_templates.TryGetValue(key, out var existing) == true)
+                    {
+                        template = existing;
+                    }
+                    else
+                    {
+                        if (s_templates.Count >= MaximumTemplates)
+                        {
+                            s_templates.Clear();
+                        }
+
+                        s_templates[key] = built;
+                        template = built;
+                    }
+
+                    s_templateMisses++;
+                }
+            }
+
+            var renderTransform = SecondLifeCoordinates.ToRenderSpaceTransform(objectTransform);
+            var normalTransform = Matrix4x4.Invert(renderTransform, out var inverseRender) == true
+                ? Matrix4x4.Transpose(inverseRender)
+                : Matrix4x4.Identity;
+            var maximumSlot = Math.Max(0, materialCount - 1);
+            var firstVertex = checked((uint)vertices.Count);
+            foreach (var vertex in template.Vertices)
+            {
+                var normal = Vector3.TransformNormal(vertex.Normal, normalTransform);
+                vertices.Add(vertex with
+                {
+                    Position = Vector3.Transform(vertex.Position, renderTransform),
+                    Normal = normal.LengthSquared() > 0.000001f ? Vector3.Normalize(normal) : vertex.Normal,
+                    MaterialSlot = firstMaterialSlot + Math.Clamp(vertex.MaterialSlot, 0, maximumSlot),
+                });
+            }
+
+            foreach (var index in template.Indices)
+            {
+                indices.Add(firstVertex + index);
+            }
+        }
+
+        private static PrimitiveTemplate BuildTemplate(
+            WorldSceneObject worldObject,
+            WorldPrimitiveParameters parameters,
+            float detail)
+        {
+            var templateVertices = new List<WorldVertex>();
+            var templateIndices = new List<uint>();
+            // Identity keeps the template in prim-local render space; int.MaxValue keeps the raw face index
+            // in MaterialSlot so each instance can remap it into its own material range.
+            AddUncached(
+                templateVertices,
+                templateIndices,
+                worldObject,
+                parameters,
+                Matrix4x4.Identity,
+                firstMaterialSlot: 0,
+                materialCount: int.MaxValue,
+                flexibleFrame: null,
+                detail);
+            return new PrimitiveTemplate(templateVertices.ToArray(), templateIndices.ToArray());
+        }
+
+        private readonly record struct PrimitiveTemplateKey(WorldPrimitiveParameters Parameters, float Detail);
+
+        private sealed record PrimitiveTemplate(WorldVertex[] Vertices, uint[] Indices);
 
         public static void AddSculpt(
             List<WorldVertex> vertices,
@@ -506,6 +672,55 @@ namespace LibFopSLop.Avalonia.World
             }
 
             return points;
+        }
+
+        /// <summary>
+        /// Requested profile point count for a reduced-detail build. The viewer's detail scales are 1, 1.5,
+        /// 2.5 and 4 (LLVolumeLODGroup::mDetailScales) over MIN_DETAIL_FACES = 6 sides, so a circle uses
+        /// 6-24 sides; detail 4 keeps the authored 16-side ring. Squares and triangles are already minimal,
+        /// and cut arcs scale their count with the visible fraction.
+        /// </summary>
+        private static int? ProfileDetailCount(WorldPrimitiveParameters parameters, float detail)
+        {
+            if (detail >= 3.999f
+                || parameters.ProfileBegin != 0
+                || parameters.ProfileEnd != 0)
+            {
+                return null;
+            }
+
+            var profileType = (byte)(parameters.ProfileCurve & ProfileMask);
+            if (profileType is not (0x00 or 0x05))
+            {
+                return null;
+            }
+
+            // A half circle has half the sides of a full circle in the viewer.
+            var sides = (int)MathF.Round((profileType == 0x05 ? 3f : 6f) * detail);
+            return Math.Max(3, sides) + 1;
+        }
+
+        /// <summary>Requested path point count for a reduced-detail build; null keeps the authored resolution.</summary>
+        private static int? PathDetailCount(WorldPrimitiveParameters parameters, float detail)
+        {
+            if (detail >= 3.999f
+                || parameters.PathBegin != 0
+                || parameters.PathEnd != 0)
+            {
+                return null;
+            }
+
+            var pathType = (byte)(parameters.PathCurve & PathMask);
+            if (pathType is PathLine or PathFlexible)
+            {
+                return null;
+            }
+
+            // LLPath::generate: (MIN_DETAIL_FACES * detail + twist * 3.5 * (detail - 0.5)) * revolutions.
+            var revolutions = 1 + parameters.PathRevolutions * 0.015f;
+            var twist = MathF.Abs(parameters.PathTwist - parameters.PathTwistBegin) * 0.005f;
+            var sides = (int)MathF.Floor((6f * detail + twist * 3.5f * (detail - 0.5f)) * revolutions);
+            return Math.Max(3, sides) + 1;
         }
 
         private static Vector2 HollowProfilePoint(

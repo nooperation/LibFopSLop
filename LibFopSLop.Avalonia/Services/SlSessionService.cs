@@ -2,6 +2,7 @@ using System.Diagnostics;
 using Avalonia.Threading;
 using LibFopSLop.Client;
 using LibFopSLop.Protocol.Http;
+using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Avalonia.Services
 {
@@ -14,18 +15,47 @@ namespace LibFopSLop.Avalonia.Services
         private readonly Lock _gate = new();
         private readonly List<IDisposable> _subscriptions = [];
         private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, AvatarChangedEvent> _pendingAvatarChanges = new();
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, ObjectChangedEvent> _pendingObjectChanges = new();
+
+        // Worn linksets feed this queue as their updates arrive, so the flush can apply them first
+        // without scanning the (much larger) static pending dictionary twice every tick.
+        private readonly System.Collections.Concurrent.ConcurrentQueue<Guid> _pendingWornObjectIds = new();
         private readonly DispatcherTimer _avatarDispatchTimer;
+        private readonly DispatcherTimer _objectDispatchTimer;
+        private long _coalescedObjectUpdates;
+        private long _objectFlushBudgetHits;
+        private long _deferredObjectUpdates;
         private SecondLifeClient? _client;
         private CancellationTokenSource? _pumpCancellation;
 
         public SlSessionService()
         {
             // Avatar movement arrives tens of times per second; coalesce it so chat events stay responsive.
-            // Movement updates arrive at tens per second; coalesce them at a priority that keeps
-            // running while the world view is compositing (the DispatcherTimer default is Background).
             _avatarDispatchTimer = new DispatcherTimer(DispatcherPriority.Normal) { Interval = TimeSpan.FromMilliseconds(300) };
             _avatarDispatchTimer.Tick += (_, _) => FlushAvatarChanges();
+
+            // Object updates are the bulk of a region load. Coalescing them per object before the
+            // dispatcher collapses bursts into at most one render update per object per 40 ms while
+            // keeping application on the UI thread.
+            _objectDispatchTimer = new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(40) };
+            _objectDispatchTimer.Tick += (_, _) => FlushObjectChanges();
         }
+
+        /// <summary>Object updates waiting for the next coalesced flush.</summary>
+        public int PendingObjectChanges => _pendingObjectChanges.Count;
+
+        /// <summary>Update events superseded in the pending object queue by a newer event for the same object.</summary>
+        public long CoalescedObjectUpdates => Interlocked.Read(ref _coalescedObjectUpdates);
+
+        /// <summary>Flushes that stopped at the time budget with updates still queued for the next tick.</summary>
+        public long ObjectFlushBudgetHits => Interlocked.Read(ref _objectFlushBudgetHits);
+
+        /// <summary>Updates deferred to a later flush because the budget ran out.</summary>
+        public long DeferredObjectUpdates => Interlocked.Read(ref _deferredObjectUpdates);
+
+        // A login flood can queue thousands of object updates. Applying them all in one tick would block input
+        // for the duration; a soft 8 ms budget spreads the remaining ones over subsequent 40 ms ticks.
+        private static readonly TimeSpan s_objectFlushBudget = TimeSpan.FromMilliseconds(8);
 
         private void FlushAvatarChanges()
         {
@@ -33,8 +63,90 @@ namespace LibFopSLop.Avalonia.Services
             {
                 if (_pendingAvatarChanges.TryRemove(key, out var change))
                 {
-                    ClientEventReceived?.Invoke(this, change);
+                    try
+                    {
+                        ClientEventReceived?.Invoke(this, change);
+                    }
+                    catch (Exception exception)
+                    {
+                        // Keep the avatar timer alive when one malformed change fails to apply.
+                        DiagnosticsHub.Record("avatar-flush", "An avatar update handler failed.", new
+                        {
+                            avatarId = change.Entity.Id,
+                            type = exception.GetType().Name,
+                            message = exception.Message,
+                        });
+                    }
                 }
+            }
+        }
+
+        private void FlushObjectChanges()
+        {
+            var started = Stopwatch.GetTimestamp();
+
+            // An avatar's body, head and clothing are separate worn objects. During a busy region's
+            // object flood the static stream can defer them for a minute or more, leaving the avatar
+            // headless or undressed while the scenery fills in. Apply worn linksets first, then the
+            // region's static updates. Checking the budget while draining each queue keeps both work
+            // proportional to what is actually applied instead of rescanning the whole pending set.
+            while (_pendingWornObjectIds.TryDequeue(out var wornId))
+            {
+                if (DeferRemainingObjectChanges(started) == true)
+                {
+                    return;
+                }
+
+                if (_pendingObjectChanges.TryRemove(wornId, out var worn))
+                {
+                    DispatchObjectChange(worn);
+                }
+            }
+
+            foreach (var key in _pendingObjectChanges.Keys)
+            {
+                if (DeferRemainingObjectChanges(started) == true)
+                {
+                    return;
+                }
+
+                if (_pendingObjectChanges.TryRemove(key, out var change))
+                {
+                    DispatchObjectChange(change);
+                }
+            }
+        }
+
+        private bool DeferRemainingObjectChanges(long started)
+        {
+            if (Stopwatch.GetElapsedTime(started) < s_objectFlushBudget)
+            {
+                return false;
+            }
+
+            // The snapshot's remaining updates stay queued; the next tick picks them up. Newest
+            // updates are not starved because coalescing keeps one entry per object.
+            Interlocked.Increment(ref _objectFlushBudgetHits);
+            Interlocked.Add(ref _deferredObjectUpdates, _pendingObjectChanges.Count);
+            return true;
+        }
+
+        private void DispatchObjectChange(ObjectChangedEvent change)
+        {
+            try
+            {
+                ClientEventReceived?.Invoke(this, change);
+            }
+            catch (Exception exception)
+            {
+                // One malformed update must not stop the flush timer and leave the whole region's
+                // object stream unapplied.
+                DiagnosticsHub.Record("object-flush", "An object update handler failed.", new
+                {
+                    objectId = change.Object.Id,
+                    type = exception.GetType().Name,
+                    message = exception.Message,
+                });
             }
         }
 
@@ -71,18 +183,37 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
-        public async Task ConnectAsync(string accountName, LoginCredential credential, string startLocation, int maximumNeighborRegions, CancellationToken cancellationToken)
+        public async Task ConnectAsync(string accountName, LoginCredential credential, string startLocation, int maximumNeighborRegions, CancellationToken cancellationToken, int throttleBandwidthKbps = SimMessages.DefaultThrottleKbps)
         {
             await TeardownAsync().ConfigureAwait(false);
+
+            // Benchmarks can point the object and asset caches at disposable directories to measure a
+            // genuinely cold revisit without deleting the user's caches.
+            var objectCacheDirectory = Environment.GetEnvironmentVariable("LIBFOPSLOP_OBJECT_CACHE_DIR");
+            if (string.IsNullOrWhiteSpace(objectCacheDirectory) == true)
+            {
+                objectCacheDirectory = Path.Combine(ViewerPaths.RootDirectory, "object-cache", "v1");
+            }
+
+            var assetCacheOptions = new AssetCacheOptions { MaximumBytes = 5L * 1024 * 1024 * 1024 };
+            if (Environment.GetEnvironmentVariable("LIBFOPSLOP_ASSET_CACHE_DIR") is { Length: > 0 } assetCacheDirectory)
+            {
+                assetCacheOptions = assetCacheOptions with { DirectoryPath = assetCacheDirectory };
+            }
 
             var client = new SecondLifeClient(
                 receiveNearbyChat: true,
                 enableDisplayNames: true,
-                assetCacheOptions: new AssetCacheOptions { MaximumBytes = 5L * 1024 * 1024 * 1024 })
+                assetCacheOptions: assetCacheOptions,
+                objectCacheOptions: new ObjectCacheOptions
+                {
+                    Directory = objectCacheDirectory,
+                })
             {
                 AutoAcceptConferenceInvitations = false,
                 AutoFetchConferenceHistory = true,
                 MaximumNeighborRegions = maximumNeighborRegions,
+                ThrottleBandwidthKbps = throttleBandwidthKbps,
             };
 
             var pumpCancellation = new CancellationTokenSource();
@@ -98,10 +229,12 @@ namespace LibFopSLop.Avalonia.Services
             if (Dispatcher.UIThread.CheckAccess())
             {
                 _avatarDispatchTimer.Start();
+                _objectDispatchTimer.Start();
             }
             else
             {
                 Dispatcher.UIThread.Post(_avatarDispatchTimer.Start);
+                Dispatcher.UIThread.Post(_objectDispatchTimer.Start);
             }
 
             try
@@ -153,13 +286,17 @@ namespace LibFopSLop.Avalonia.Services
             }
 
             _pendingAvatarChanges.Clear();
+            _pendingObjectChanges.Clear();
+            _pendingWornObjectIds.Clear();
             if (Dispatcher.UIThread.CheckAccess())
             {
                 _avatarDispatchTimer.Stop();
+                _objectDispatchTimer.Stop();
             }
             else
             {
                 Dispatcher.UIThread.Post(_avatarDispatchTimer.Stop);
+                Dispatcher.UIThread.Post(_objectDispatchTimer.Stop);
             }
 
             pumps?.Cancel();
@@ -331,9 +468,29 @@ namespace LibFopSLop.Avalonia.Services
                         continue;
                     }
 
-                    if (clientEvent is SceneClearedEvent)
+                    if (clientEvent is ObjectChangedEvent objectChanged)
+                    {
+                        // Last-wins per object: intermediate terse states are not needed for rendering.
+                        if (_pendingObjectChanges.ContainsKey(objectChanged.Object.Id) == true)
+                        {
+                            Interlocked.Increment(ref _coalescedObjectUpdates);
+                        }
+
+                        _pendingObjectChanges[objectChanged.Object.Id] = objectChanged;
+                        if (objectChanged.Object.AttachmentState is { } attachmentState
+                            && AttachmentStateCodec.IsAttachment(attachmentState))
+                        {
+                            _pendingWornObjectIds.Enqueue(objectChanged.Object.Id);
+                        }
+
+                        continue;
+                    }
+
+                    if (clientEvent is SceneClearedEvent or RegionEnteredEvent)
                     {
                         _pendingAvatarChanges.Clear();
+                        _pendingObjectChanges.Clear();
+                        _pendingWornObjectIds.Clear();
                     }
 
                     Dispatcher.UIThread.Post(

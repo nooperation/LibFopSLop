@@ -15,7 +15,8 @@ namespace LibFopSLop.Client
         Func<Guid, CancellationToken, Task<ObjectPhysicsSnapshot?>>? readPhysics = null,
         Func<Guid>? trash = null,
         Func<Guid, ulong>? groupPowers = null,
-        Action<Guid>? objectRemoved = null)
+        Action<Guid>? objectRemoved = null,
+        IObjectCacheStore? objectCache = null)
     {
         /// <summary>lltoolplacer.cpp:255-291 sets a 90-degree Y rotation for sphere, torus, tube and ring presets.</summary>
         private static Quaternion DefaultCreationRotation(PrimitiveKind kind)
@@ -75,6 +76,36 @@ namespace LibFopSLop.Client
         private Vector3 _creationRayEnd;
         private ulong _creationRegion;
         private bool _creationRequireSelected = true;
+        private long _objectCacheHits;
+        private long _objectCacheMisses;
+        private long _cachedRowsReceived;
+        private long _objectMaterialReceived;
+        private long _objectShapeReceived;
+
+        internal long ObjectCacheHits => Interlocked.Read(ref _objectCacheHits);
+
+        internal long ObjectCacheMisses => Interlocked.Read(ref _objectCacheMisses);
+
+        /// <summary>ObjectUpdateCached rows the simulator probed, including rows for objects already in memory.</summary>
+        internal long CachedRowsReceived => Interlocked.Read(ref _cachedRowsReceived);
+
+        /// <summary>Object-property messages the simulator sent that this client does not apply yet.</summary>
+        internal UnhandledObjectMessages UnhandledMessages => new(
+            Interlocked.Read(ref _objectMaterialReceived),
+            Interlocked.Read(ref _objectShapeReceived));
+
+        internal void CountUnhandled(MessageId message)
+        {
+            switch (message)
+            {
+                case MessageId.ObjectMaterial:
+                    Interlocked.Increment(ref _objectMaterialReceived);
+                    break;
+                case MessageId.ObjectShape:
+                    Interlocked.Increment(ref _objectShapeReceived);
+                    break;
+            }
+        }
 
         internal void Reset()
         {
@@ -2957,6 +2988,7 @@ namespace LibFopSLop.Client
                             MediaUrl = _mediaUrls.TryGetValue(row.Id, out var mediaUrl) ? mediaUrl : null,
                         };
                         _objects[row.Id] = current;
+                        objectCache?.Store(region, row.LocalId, row.Crc, current);
                         publish(new ObjectChangedEvent(added ? SceneChange.Added : SceneChange.Updated, current));
                         if (_states.TryGetValue(row.Id, out var stateRead) == true)
                         {
@@ -3068,6 +3100,7 @@ namespace LibFopSLop.Client
                     var requested = new List<(uint LocalId, byte CacheMissType)>();
                     foreach (var row in cached)
                     {
+                        Interlocked.Increment(ref _cachedRowsReceived);
                         if (_cachedRequests.Count >= MaximumCachedRequests)
                         {
                             break;
@@ -3088,6 +3121,41 @@ namespace LibFopSLop.Client
                             continue;
                         }
 
+                        if (objectCache is not null
+                            && objectCache.TryGet(region, row.LocalId, row.Crc, out var cachedSnapshot) == true
+                            && _objects.ContainsKey(cachedSnapshot.Id) == false)
+                        {
+                            // A persistent cache hit restores the full object without a request. The probe's
+                            // update flags replace the stored ones, exactly as the viewer applies them.
+                            var restored = cachedSnapshot with
+                            {
+                                RegionHandle = region,
+                                LocalId = row.LocalId,
+                                Flags = (ObjectFlags)row.UpdateFlags,
+                            };
+                            _localIds[key] = restored.Id;
+                            _crcs[key] = row.Crc;
+                            _cachedRequests.Remove(key);
+                            _objects[restored.Id] = restored;
+                            if (restored.TextureEntry is { Length: > 0 } textureEntry)
+                            {
+                                _textureEntries[restored.Id] = textureEntry;
+                            }
+                            if (string.IsNullOrEmpty(restored.MediaUrl) == false)
+                            {
+                                _mediaUrls[restored.Id] = restored.MediaUrl;
+                            }
+                            else
+                            {
+                                _mediaUrls.Remove(restored.Id);
+                            }
+
+                            Interlocked.Increment(ref _objectCacheHits);
+                            publish(new ObjectChangedEvent(SceneChange.Added, restored));
+                            continue;
+                        }
+
+                        Interlocked.Increment(ref _objectCacheMisses);
                         var missType = _crcs.ContainsKey(key) == true ? (byte)1 : (byte)0;
                         if (_cachedRequests.TryAdd(key, missType) == true)
                         {
@@ -3100,12 +3168,27 @@ namespace LibFopSLop.Client
                         _ = RequestCachedObjectsAsync(region, requested.ToArray());
                     }
                 }
+                else if (packet.Message == MessageId.ObjectImage && SimMessages.TryReadObjectImage(packet.Body, out var images) == true)
+                {
+                    foreach (var image in images)
+                    {
+                        ApplyObjectImage(region, image);
+                    }
+                }
+                else if (packet.Message == MessageId.ObjectExtraParams && SimMessages.TryReadObjectExtraParams(packet.Body, out var extraParamUpdates) == true)
+                {
+                    foreach (var update in extraParamUpdates)
+                    {
+                        ApplyObjectExtraParams(region, update);
+                    }
+                }
                 else if (packet.Message == MessageId.KillObject && SimMessages.TryReadKilledObjectIds(packet.Body, out var ids) == true)
                 {
                     foreach (var localId in ids)
                     {
                         var key = (region, localId);
                         _cachedRequests.Remove(key);
+                        objectCache?.Remove(region, localId);
                         if (_localIds.TryGetValue(key, out var id) == true)
                         {
                             // The viewer applies every KillObject; a newer update never resurrects a killed row.
@@ -3114,6 +3197,157 @@ namespace LibFopSLop.Client
                     }
                 }
             }
+        }
+
+        /// <summary>
+        /// Applies one ObjectImage row the way LLViewerObject::processImmediateObjectImage does: the packed
+        /// texture entry is a full single-face entry (face index byte plus that face's fields), so only that
+        /// face changes and the object's other faces keep their cached values. The object snapshot and an
+        /// ObjectChangedEvent are updated exactly like a full update carrying a new texture entry, which is
+        /// what the viewer's HUD and face-material refresh paths consume.
+        /// </summary>
+        private void ApplyObjectImage(ulong region, SimObjectImage image)
+        {
+            if (_localIds.TryGetValue((region, image.LocalId), out var id) == false
+                || _objects.TryGetValue(id, out var previous) == false
+                || image.TextureEntry.Length == 0)
+            {
+                return;
+            }
+
+            var propertyFaceCount = previous.Properties?.TextureIds.Count ?? 0;
+            var faceCount = propertyFaceCount is > 0 and <= ObjectSurfaceCodec.MaximumFaceCount
+                ? propertyFaceCount
+                : ObjectSurfaceCodec.MaximumFaceCount;
+            SimTextureFace[] faces;
+            if (SimTextureEntries.TryDecodeSingleFace(image.TextureEntry, out var face, out var faceValue) == true)
+            {
+                if (face >= faceCount)
+                {
+                    // LLViewerObject::setTE ignores a face index beyond the object's face count.
+                    return;
+                }
+
+                var existing = _textureEntries.TryGetValue(id, out var cached) == true ? cached : previous.TextureEntry;
+                try
+                {
+                    faces = existing is { Length: > 0 }
+                        ? SimTextureEntries.Decode(existing, ObjectSurfaceCodec.MaximumFaceCount)
+                        : CreateDefaultFaces(ObjectSurfaceCodec.MaximumFaceCount);
+                }
+                catch (SimTextureEntryException)
+                {
+                    // The cached entry cannot be merged without losing the other faces.
+                    return;
+                }
+
+                faces[face] = faceValue;
+            }
+            else
+            {
+                // Some simulators send the object's full packed entry instead of a single-face entry.
+                try
+                {
+                    faces = SimTextureEntries.Decode(image.TextureEntry, ObjectSurfaceCodec.MaximumFaceCount);
+                }
+                catch (SimTextureEntryException)
+                {
+                    return;
+                }
+            }
+
+            byte[] merged;
+            try
+            {
+                merged = SimTextureEntries.Encode(faces);
+            }
+            catch (SimTextureEntryException)
+            {
+                return;
+            }
+
+            _textureEntries[id] = merged;
+            if (string.IsNullOrEmpty(image.MediaUrl) == false)
+            {
+                // ObjectImage carries the sender's current media URL; an empty value is not treated as a
+                // clear because the simulator may omit it on a script-driven face change.
+                _mediaUrls[id] = image.MediaUrl;
+            }
+
+            var current = previous with
+            {
+                TextureEntry = merged,
+                MediaUrl = _mediaUrls.TryGetValue(id, out var mediaUrl) == true ? mediaUrl : previous.MediaUrl,
+            };
+            _objects[id] = current;
+            publish(new ObjectChangedEvent(SceneChange.Updated, current));
+        }
+
+        /// <summary>
+        /// Applies one standalone ObjectExtraParams row the way LLViewerObjectList::processObjectExtraParams does:
+        /// an in-use row replaces that parameter and publishes an object change, so the scene refreshes flexible
+        /// animation, lights, light images, sculpt maps, extended-mesh animation and reflection probes; a row with
+        /// ParamInUse false clears it. Rows for unknown local ids are ignored, and a row whose payload could not be
+        /// decoded leaves the stored parameter untouched.
+        /// </summary>
+        private void ApplyObjectExtraParams(ulong region, SimObjectExtraParamUpdate update)
+        {
+            if (_localIds.TryGetValue((region, update.LocalId), out var id) == false
+                || _objects.TryGetValue(id, out var previous) == false)
+            {
+                return;
+            }
+
+            var merged = MergeExtraParams(previous.ExtraParams, update);
+            if (merged == previous.ExtraParams)
+            {
+                return;
+            }
+
+            var current = previous with { ExtraParams = merged };
+            _objects[id] = current;
+            publish(new ObjectChangedEvent(SceneChange.Updated, current));
+        }
+
+        private static SimExtraParams? MergeExtraParams(SimExtraParams? existing, SimObjectExtraParamUpdate update)
+        {
+            if (update.InUse && HasDecodedValue(update.Params) == false)
+            {
+                // Unknown or malformed payloads are skipped, like LLNetworkData::unpack failures.
+                return existing;
+            }
+
+            var parameters = existing ?? new SimExtraParams();
+            parameters = update.Type switch
+            {
+                SimExtraParamType.Light => parameters with { Light = update.InUse ? update.Params.Light : null },
+                SimExtraParamType.Flexible => parameters with { Flexible = update.InUse ? update.Params.Flexible : null },
+                SimExtraParamType.Sculpt or SimExtraParamType.Mesh => parameters with { Sculpt = update.InUse ? update.Params.Sculpt : null },
+                SimExtraParamType.LightImage => parameters with { LightImage = update.InUse ? update.Params.LightImage : null },
+                SimExtraParamType.ExtendedMesh => parameters with { ExtendedMesh = update.InUse ? update.Params.ExtendedMesh : null },
+                SimExtraParamType.ReflectionProbe => parameters with { ReflectionProbe = update.InUse ? update.Params.ReflectionProbe : null },
+                SimExtraParamType.RenderMaterial => parameters with { RenderMaterial = update.InUse ? update.Params.RenderMaterial : null },
+                _ => parameters,
+            };
+            return parameters.IsEmpty ? null : parameters;
+        }
+
+        private static bool HasDecodedValue(SimExtraParams parameters)
+        {
+            return parameters.Light is not null
+                || parameters.Flexible is not null
+                || parameters.Sculpt is not null
+                || parameters.LightImage is not null
+                || parameters.ExtendedMesh is not null
+                || parameters.ReflectionProbe is not null
+                || parameters.RenderMaterial is not null;
+        }
+
+        private static SimTextureFace[] CreateDefaultFaces(int faceCount)
+        {
+            var faces = new SimTextureFace[faceCount];
+            Array.Fill(faces, new SimTextureFace(Guid.Empty, 255, 255, 255, 255, 1, 1, 0, 0, 0, 0, 0, 0, Guid.Empty));
+            return faces;
         }
 
         private async Task RequestCachedObjectsAsync(ulong region, (uint LocalId, byte CacheMissType)[] rows)

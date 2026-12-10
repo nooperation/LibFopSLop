@@ -618,6 +618,43 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>
+        /// Fetches one byte range through ViewerAsset. A server that ignores Range answers with the whole
+        /// asset (<see cref="Protocol.Http.ViewerAssetRange.Partial"/> is false).
+        /// </summary>
+        public Task<Protocol.Http.ViewerAssetRange> GetAssetRangeAsync(
+            Guid assetId,
+            Protocol.Http.ViewerAssetType type,
+            long offset,
+            int length,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(assetId, Guid.Empty);
+            return GetConnectedSession().GetViewerAssetRangeAsync(type, assetId, offset, length, cancellationToken);
+        }
+
+        /// <summary>Reads the full-asset disk cache without downloading; null when the asset is not cached.</summary>
+        public Task<byte[]?> TryGetCachedAssetAsync(
+            Protocol.Http.ViewerAssetType type,
+            Guid assetId,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(assetId, Guid.Empty);
+            return GetConnectedSession().TryGetCachedViewerAssetAsync(type, assetId, cancellationToken);
+        }
+
+        /// <summary>Stores a full asset returned by a Range request that the server answered with 200.</summary>
+        public Task StoreCachedAssetAsync(
+            Protocol.Http.ViewerAssetType type,
+            Guid assetId,
+            byte[] bytes,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(assetId, Guid.Empty);
+            ArgumentNullException.ThrowIfNull(bytes);
+            return GetConnectedSession().StoreViewerAssetAsync(type, assetId, bytes, cancellationToken);
+        }
+
+        /// <summary>
         /// Downloads a server-baked avatar texture from the login's agent-appearance service. Part names are the
         /// viewer's baked texture slots: head, upper, lower, eyes, skirt, hair.
         /// </summary>
@@ -698,11 +735,19 @@ namespace LibFopSLop.Client
 
         private static HttpClient CreateTextureCdnClient()
         {
-            var handler = new HttpClientHandler
+            var handler = new SocketsHttpHandler
             {
                 AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli,
+                MaxConnectionsPerServer = 16,
+                EnableMultipleHttp2Connections = true,
+                PooledConnectionLifetime = TimeSpan.FromMinutes(10),
             };
-            var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(45) };
+            var client = new HttpClient(handler)
+            {
+                Timeout = TimeSpan.FromSeconds(45),
+                DefaultRequestVersion = HttpVersion.Version20,
+                DefaultVersionPolicy = HttpVersionPolicy.RequestVersionOrLower,
+            };
             client.DefaultRequestHeaders.UserAgent.ParseAdd("LibFopSLop/1.0");
             return client;
         }

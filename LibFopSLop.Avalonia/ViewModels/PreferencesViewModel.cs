@@ -37,9 +37,14 @@ namespace LibFopSLop.Avalonia.ViewModels
         private string _chatLogDirectory;
         private bool _speakSentMessages;
         private int _neighborRegionIndex;
+        private int _networkBandwidthIndex;
+        private bool _qualityAuto;
+        private int _volumeLodIndex;
 
         private static readonly double[] ScaleValues = [1.0, 1.25, 1.5, 1.75, 2.0];
         private static readonly int[] NeighborRegionValues = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+        private static readonly int[] NetworkBandwidthValues = [500, 1000, 1500, 2000, 3000, 5000, 7500, 10000];
+        private static readonly double[] VolumeLodValues = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 
         public PreferencesViewModel(MainViewModel owner)
         {
@@ -67,6 +72,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             _chatLogDirectory = settings.ResolvedChatLogDirectory;
             _speakSentMessages = settings.SpeakSentMessages;
             _neighborRegionIndex = Math.Clamp(settings.NeighborRegionLimit, 0, NeighborRegionValues.Length - 1);
+            _networkBandwidthIndex = NearestBandwidthIndex(settings.NetworkBandwidthKbps);
+            _qualityAuto = settings.WorldQualityAuto;
+            _volumeLodIndex = NearestVolumeLodIndex(settings.WorldVolumeLodBias);
 
             var voices = new List<string> { "(System default voice)" };
             voices.AddRange(AnnouncementService.GetInstalledVoices());
@@ -87,6 +95,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             NameFormatOptions = ["Legacy name (First Last)", "Display name (firstname.lastname)", "Display name only"];
             ScaleOptions = ["100%", "125%", "150%", "175%", "200%"];
             NeighborRegionOptions = ["None (current region only)", "1 region", "2 regions", "3 regions", "4 regions", "5 regions", "6 regions", "7 regions", "8 regions"];
+            NetworkBandwidthOptions = ["500 Kbps", "1000 Kbps", "1500 Kbps", "2000 Kbps", "3000 Kbps (default)", "5000 Kbps", "7500 Kbps", "10000 Kbps"];
+            VolumeLodOptions = ["0.5× (lowest detail)", "0.75× (reduced)", "1× (default)", "1.25× (higher)", "1.5× (high)", "2× (highest)"];
             TestAnnouncementCommand = new RelayCommand(TestAnnouncement);
             ResetColorPaletteCommand = new RelayCommand(ResetColorPalette);
             LoadColorRows();
@@ -97,6 +107,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         public IReadOnlyList<string> NameFormatOptions { get; }
         public IReadOnlyList<string> ScaleOptions { get; }
         public IReadOnlyList<string> NeighborRegionOptions { get; }
+        public IReadOnlyList<string> NetworkBandwidthOptions { get; }
+        public IReadOnlyList<string> VolumeLodOptions { get; }
         public IReadOnlyList<string> Voices { get; }
         public RelayCommand TestAnnouncementCommand { get; }
         public RelayCommand ResetColorPaletteCommand { get; }
@@ -178,6 +190,24 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             get => _neighborRegionIndex;
             set => SetProperty(ref _neighborRegionIndex, Math.Clamp(value, 0, NeighborRegionValues.Length - 1));
+        }
+
+        public int NetworkBandwidthIndex
+        {
+            get => _networkBandwidthIndex;
+            set => SetProperty(ref _networkBandwidthIndex, Math.Clamp(value, 0, NetworkBandwidthValues.Length - 1));
+        }
+
+        public bool QualityAuto
+        {
+            get => _qualityAuto;
+            set => SetProperty(ref _qualityAuto, value);
+        }
+
+        public int VolumeLodIndex
+        {
+            get => _volumeLodIndex;
+            set => SetProperty(ref _volumeLodIndex, Math.Clamp(value, 0, VolumeLodValues.Length - 1));
         }
 
         public bool AnnounceChat
@@ -310,6 +340,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             settings.NameFormat = (ViewerNameFormat)Math.Clamp(NameFormatIndex, 0, 2);
             settings.UiScale = ScaleValues[Math.Clamp(ScaleIndex, 0, ScaleValues.Length - 1)];
             settings.NeighborRegionLimit = NeighborRegionValues[NeighborRegionIndex];
+            settings.NetworkBandwidthKbps = NetworkBandwidthValues[NetworkBandwidthIndex];
+            settings.WorldQualityAuto = QualityAuto;
+            settings.WorldVolumeLodBias = VolumeLodValues[VolumeLodIndex];
             settings.AnnounceChat = AnnounceChat;
             settings.AnnounceInstantMessages = AnnounceInstantMessages;
             settings.AnnounceSystemMessages = AnnounceSystemMessages;
@@ -334,6 +367,34 @@ namespace LibFopSLop.Avalonia.ViewModels
                 : ChatLogDirectory;
             _owner.ApplyPreferences();
             return true;
+        }
+
+        private static int NearestBandwidthIndex(int bandwidthKbps)
+        {
+            var best = 4;
+            for (var index = 1; index < NetworkBandwidthValues.Length; index++)
+            {
+                if (Math.Abs(NetworkBandwidthValues[index] - bandwidthKbps) < Math.Abs(NetworkBandwidthValues[best] - bandwidthKbps))
+                {
+                    best = index;
+                }
+            }
+
+            return best;
+        }
+
+        private static int NearestVolumeLodIndex(double bias)
+        {
+            var best = 2;
+            for (var index = 1; index < VolumeLodValues.Length; index++)
+            {
+                if (Math.Abs(VolumeLodValues[index] - bias) < Math.Abs(VolumeLodValues[best] - bias))
+                {
+                    best = index;
+                }
+            }
+
+            return best;
         }
 
         private static int InitialColorThemeIndex(ViewerSettings settings)

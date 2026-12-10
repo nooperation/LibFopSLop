@@ -25,6 +25,47 @@ namespace LibFopSLop.Client
             return await (_services.AssetCache?.GetOrDownloadAsync(type, assetId, download, request.Token) ?? download(request.Token)).ConfigureAwait(false);
         }
 
+        /// <summary>
+        /// Fetches one byte range of an asset through ViewerAsset, waiting for a region context the same
+        /// way the full download does. Bypasses the full-asset disk cache.
+        /// </summary>
+        public async Task<ViewerAssetRange> GetViewerAssetRangeAsync(
+            ViewerAssetType type,
+            Guid assetId,
+            long offset,
+            int length,
+            CancellationToken token)
+        {
+            using var timeout = new CancellationTokenSource(s_viewerAssetWait, _services.Time);
+            using var request = CancellationTokenSource.CreateLinkedTokenSource(token, _stopToken);
+            while (true)
+            {
+                var changed = Volatile.Read(ref _regionContextChanged);
+                if (_regionContext is { } context && context.Token.IsCancellationRequested == false)
+                {
+                    return await _services.CapabilitiesHttp!
+                        .GetViewerAssetRangeAsync(context.Grants, type, assetId, offset, length, request.Token)
+                        .ConfigureAwait(false);
+                }
+
+                await WaitForRegionContextAsync(changed, timeout, token).ConfigureAwait(false);
+            }
+        }
+
+        /// <summary>Reads the full-asset disk cache without a network request, for the Range fast path.</summary>
+        public Task<byte[]?> TryGetCachedViewerAssetAsync(ViewerAssetType type, Guid assetId, CancellationToken token)
+        {
+            var cache = _services.AssetCache;
+            return cache is null ? Task.FromResult<byte[]?>(null) : cache.TryReadAsync(type, assetId, token);
+        }
+
+        /// <summary>Stores a full asset fetched through the Range path when the server ignored Range.</summary>
+        public Task StoreViewerAssetAsync(ViewerAssetType type, Guid assetId, byte[] bytes, CancellationToken token)
+        {
+            var cache = _services.AssetCache;
+            return cache is null ? Task.CompletedTask : cache.StoreAsync(type, assetId, bytes, token);
+        }
+
         internal async Task<byte[]> DownloadViewerAssetAsync(ViewerAssetType type, Guid assetId, CancellationToken token)
         {
             using var timeout = new CancellationTokenSource(s_viewerAssetWait, _services.Time);

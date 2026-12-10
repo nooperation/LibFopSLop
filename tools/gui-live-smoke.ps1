@@ -33,6 +33,7 @@ param(
     [switch]$OnlyRequestDialogs,
     [switch]$OnlyProfileLeave,
     [switch]$OnlyDisconnect,
+    [switch]$OnlyStatus,
     [switch]$OnlyGroupModeration,
     [switch]$OnlyProfileImage,
     [switch]$OnlyGroupNotice,
@@ -40,7 +41,13 @@ param(
     [switch]$OnlyPresence,
     [switch]$OnlyPictureInfo,
     [int]$AccountIndex = 0,
-    [int]$TimeoutSeconds = 120
+    [int]$TimeoutSeconds = 120,
+    [int]$DiagnosticsPort = 0,
+    [string]$StatusPath,
+    [int]$StatusDelaySeconds = 8,
+    [switch]$SelectWorldForStatus,
+    [string]$StartLocation,
+    [string]$ViewportScreenshotPath
 )
 
 $ErrorActionPreference = 'Stop'
@@ -513,12 +520,19 @@ try {
     $env:LIBFOPSLOP_VIEWER_TEST_USER = $profile.Username
     $env:LIBFOPSLOP_VIEWER_TEST_DIGEST = $profile.DigestBase64
     $env:LIBFOPSLOP_VIEWER_TEST_START = $profile.Location
+    if (-not [string]::IsNullOrWhiteSpace($StartLocation)) {
+        # Benchmarks can log in directly at a named region (e.g. a sparse sandbox) without changing the profile.
+        $env:LIBFOPSLOP_VIEWER_TEST_START = $StartLocation
+    }
     if ($OnlyDisconnect) {
         $env:LIBFOPSLOP_VIEWER_TEST_DISCONNECT = '1'
     }
     if ($OnlyNeighbors) {
         # Opt the GUI session into neighbouring simulator circuits without changing saved preferences.
         $env:LIBFOPSLOP_VIEWER_TEST_NEIGHBOR_REGIONS = '8'
+    }
+    if ($DiagnosticsPort -gt 0) {
+        $env:LIBFOPSLOP_DIAGNOSTICS_PORT = [string]$DiagnosticsPort
     }
     $themeSettingsPath = $null
     if ($OnlyThemeColors) {
@@ -535,7 +549,7 @@ try {
             -RedirectStandardOutput $viewerLog -RedirectStandardError $viewerErr
     }
     finally {
-        Remove-Item Env:LIBFOPSLOP_VIEWER_TEST_USER, Env:LIBFOPSLOP_VIEWER_TEST_DIGEST, Env:LIBFOPSLOP_VIEWER_TEST_START, Env:LIBFOPSLOP_VIEWER_TEST_DISCONNECT, Env:LIBFOPSLOP_VIEWER_TEST_NEIGHBOR_REGIONS, Env:LIBFOPSLOP_VIEWER_TEST_SETTINGS, Env:LIBFOPSLOP_VIEWER_TEST_THEME -ErrorAction SilentlyContinue
+        Remove-Item Env:LIBFOPSLOP_VIEWER_TEST_USER, Env:LIBFOPSLOP_VIEWER_TEST_DIGEST, Env:LIBFOPSLOP_VIEWER_TEST_START, Env:LIBFOPSLOP_VIEWER_TEST_DISCONNECT, Env:LIBFOPSLOP_VIEWER_TEST_NEIGHBOR_REGIONS, Env:LIBFOPSLOP_VIEWER_TEST_SETTINGS, Env:LIBFOPSLOP_VIEWER_TEST_THEME, Env:LIBFOPSLOP_DIAGNOSTICS_PORT -ErrorAction SilentlyContinue
     }
 
     if (-not (Wait-ProcessWindow $viewer 20)) { throw "The viewer window did not appear." }
@@ -554,6 +568,43 @@ try {
     }
 
     Write-Output 'GUI_LOGIN_OK'
+
+    if ($StatusPath -and $DiagnosticsPort -gt 0) {
+        if ($SelectWorldForStatus) {
+            try {
+                Invoke-RestMethod "http://127.0.0.1:$DiagnosticsPort/input" -Method Post -ContentType 'application/json' `
+                    -Body '{"action":"selectWorld"}' -TimeoutSec 15 | Out-Null
+            }
+            catch {
+                Write-Output ('STATUS_SELECT_WORLD_FAILED ' + $_.Exception.Message)
+            }
+        }
+        Start-Sleep -Seconds $StatusDelaySeconds
+        try {
+            Invoke-RestMethod "http://127.0.0.1:$DiagnosticsPort/status" -TimeoutSec 15 |
+                ConvertTo-Json -Depth 12 |
+                Set-Content -LiteralPath $StatusPath -Encoding utf8
+            Write-Output 'STATUS_CAPTURED'
+        }
+        catch {
+            Write-Output ('STATUS_CAPTURE_FAILED ' + $_.Exception.Message)
+        }
+
+        if ($ViewportScreenshotPath) {
+            try {
+                Invoke-WebRequest "http://127.0.0.1:$DiagnosticsPort/screenshot" -OutFile $ViewportScreenshotPath -TimeoutSec 30 | Out-Null
+                Write-Output 'VIEWPORT_SCREENSHOT_OK'
+            }
+            catch {
+                Write-Output ('VIEWPORT_SCREENSHOT_FAILED ' + $_.Exception.Message)
+            }
+        }
+    }
+
+    if ($OnlyStatus) {
+        Write-Output 'GUI_LIVE_SMOKE_PASSED'
+        exit 0
+    }
 
     if ($OnlyNeighbors) {
         Start-Sleep -Seconds 2

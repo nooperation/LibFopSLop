@@ -426,7 +426,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             var previous = RegionName;
             RegionName = entered.Name;
-            RenderScene.Clear();
+            RenderScene.ClearPreservingSelfAvatar(_selfId);
+            BeginRenderLoadTimeline();
             if (_nextRegionEntryIsTeleport == true)
             {
                 _nextRegionEntryIsTeleport = false;

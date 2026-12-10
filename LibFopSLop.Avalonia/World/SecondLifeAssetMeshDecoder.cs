@@ -7,6 +7,18 @@ using SkiaSharp;
 
 namespace LibFopSLop.Avalonia.World
 {
+    /// <summary>One compressed mesh asset block and its offset inside the payload (the header is excluded).</summary>
+    public readonly record struct SecondLifeMeshBlock(string Name, int Offset, int Size);
+
+    /// <summary>The mesh asset's binary LLSD header and the block ranges it describes.</summary>
+    public sealed record SecondLifeMeshLayout(
+        int HeaderSize,
+        int TotalSize,
+        IReadOnlyDictionary<string, SecondLifeMeshBlock> Blocks);
+
+    /// <summary>A mesh asset header plus the compressed blocks fetched for it, as stored in the block cache.</summary>
+    public sealed record SecondLifeMeshBlockSet(byte[] Header, IReadOnlyDictionary<string, byte[]> Blocks);
+
     public static class SecondLifeAssetMeshDecoder
     {
         private const int MaximumDecodedBytes = 32 * 1024 * 1024;
@@ -14,6 +26,134 @@ namespace LibFopSLop.Avalonia.World
         private static readonly string[] s_lodNames = ["lowest_lod", "low_lod", "medium_lod", "high_lod"];
         // llmeshrepository.cpp searches down to lower LODs before trying higher ones.
         private static readonly int[][] s_lodFallbackOrder = [[0, 1, 2, 3], [1, 0, 2, 3], [2, 1, 0, 3], [3, 2, 1, 0]];
+        private static readonly string[][] s_lodCandidateNames = s_lodFallbackOrder
+            .Select(order => order.Select(index => s_lodNames[index]).ToArray())
+            .ToArray();
+
+        /// <summary>Block names tried for a requested LOD, in the viewer's lower-before-higher order.</summary>
+        public static IReadOnlyList<string> GetLodBlockNames(int requestedLod)
+        {
+            if (requestedLod < 0 || requestedLod >= s_lodNames.Length)
+            {
+                throw new ArgumentOutOfRangeException(nameof(requestedLod));
+            }
+
+            return s_lodCandidateNames[requestedLod];
+        }
+
+        /// <summary>
+        /// Parses only the binary LLSD header (the first 4096 bytes are enough for SL mesh assets) and
+        /// reports every block's payload offset and size, so a mesh can be fetched with HTTP Range.
+        /// </summary>
+        public static bool TryReadLayout(ReadOnlySpan<byte> headerBytes, out SecondLifeMeshLayout? layout)
+        {
+            layout = null;
+            try
+            {
+                var header = RequireMap(LlsdBinary.ReadPrefix(headerBytes, out var headerSize));
+                var blocks = new Dictionary<string, SecondLifeMeshBlock>(StringComparer.Ordinal);
+                var payloadEnd = 0;
+                foreach (var entry in header.Entries)
+                {
+                    if (entry.Value is not LlsdXml.Map block
+                        || block.Entries.ContainsKey("offset") == false
+                        || block.Entries.ContainsKey("size") == false)
+                    {
+                        continue;
+                    }
+
+                    var offset = ReadInteger(block, "offset");
+                    var size = ReadInteger(block, "size");
+                    if (offset < 0 || size <= 0)
+                    {
+                        continue;
+                    }
+
+                    blocks[entry.Key] = new SecondLifeMeshBlock(entry.Key, offset, size);
+                    payloadEnd = Math.Max(payloadEnd, offset + size);
+                }
+
+                if (headerSize <= 0 || blocks.Count == 0 || payloadEnd <= 0)
+                {
+                    return false;
+                }
+
+                layout = new SecondLifeMeshLayout(headerSize, checked(headerSize + payloadEnd), blocks);
+                return true;
+            }
+            catch (Exception exception) when (exception is FormatException or ArgumentException
+                or InvalidDataException or OverflowException)
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Decodes a mesh from its header plus the fetched block bytes. Missing skin data falls back to
+        /// the full-asset path rather than silently decoding an unskinned rigged mesh.
+        /// </summary>
+        public static WorldObjectMesh DecodeMesh(
+            SecondLifeMeshLayout layout,
+            ReadOnlySpan<byte> headerBytes,
+            IReadOnlyDictionary<string, byte[]> blocks,
+            int requestedLod)
+        {
+            ArgumentNullException.ThrowIfNull(layout);
+            ArgumentNullException.ThrowIfNull(blocks);
+            if (requestedLod < 0 || requestedLod >= s_lodNames.Length)
+            {
+                throw new ArgumentOutOfRangeException(nameof(requestedLod));
+            }
+
+            string? lodName = null;
+            var lodBlock = default(SecondLifeMeshBlock);
+            foreach (var name in s_lodCandidateNames[requestedLod])
+            {
+                if (layout.Blocks.TryGetValue(name, out var block) == true && blocks.ContainsKey(name) == true)
+                {
+                    lodName = name;
+                    lodBlock = block;
+                    break;
+                }
+            }
+
+            if (lodName is null)
+            {
+                throw new FormatException("MeshLodMissingOrInvalid");
+            }
+
+            var hasSkin = layout.Blocks.TryGetValue("skin", out var skinBlock);
+            if (hasSkin == true && blocks.ContainsKey("skin") == false)
+            {
+                throw new FormatException("MeshSkinMissing");
+            }
+
+            var payloadEnd = lodBlock.Offset + lodBlock.Size;
+            if (hasSkin == true)
+            {
+                payloadEnd = Math.Max(payloadEnd, skinBlock.Offset + skinBlock.Size);
+            }
+
+            var buffer = new byte[checked(layout.HeaderSize + payloadEnd)];
+            headerBytes[..layout.HeaderSize].CopyTo(buffer);
+            CopyBlock(buffer, layout.HeaderSize, lodBlock, blocks[lodName]);
+            if (hasSkin == true)
+            {
+                CopyBlock(buffer, layout.HeaderSize, skinBlock, blocks["skin"]);
+            }
+
+            return DecodeMesh(buffer, requestedLod);
+        }
+
+        private static void CopyBlock(byte[] buffer, int headerSize, SecondLifeMeshBlock block, byte[] data)
+        {
+            if (data.Length < block.Size)
+            {
+                throw new FormatException("MeshBlockTruncated");
+            }
+
+            data.AsSpan(0, block.Size).CopyTo(buffer.AsSpan(headerSize + block.Offset, block.Size));
+        }
 
         public static WorldObjectMesh DecodeMesh(ReadOnlySpan<byte> asset)
         {

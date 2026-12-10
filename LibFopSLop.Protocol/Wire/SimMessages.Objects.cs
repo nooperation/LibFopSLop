@@ -26,6 +26,9 @@ namespace LibFopSLop.Protocol.Wire
         public ushort ProfileHollow { get; init; }
     }
 
+    /// <summary>One ObjectImage row: a local id, the object's media URL and a packed texture entry.</summary>
+    internal sealed record SimObjectImage(uint LocalId, string MediaUrl, byte[] TextureEntry);
+
     internal sealed record SimObjectProperties(
         Guid Id,
         Guid CreatorId,
@@ -581,6 +584,42 @@ namespace LibFopSLop.Protocol.Wire
             writer.String8(mediaUrl);
             writer.Binary16(textureEntry);
             return body;
+        }
+
+        /// <summary>
+        /// Reads an ObjectImage body: AgentData (agent and session ids), the ObjectData row count, then one
+        /// local id, String8 media URL and Binary16 texture entry per row. The texture entry is left packed;
+        /// callers decode it per face.
+        /// </summary>
+        internal static bool TryReadObjectImage(ReadOnlySpan<byte> body, out SimObjectImage[] images)
+        {
+            images = [];
+            var reader = new FieldReader(body);
+            if (reader.TrySkip(AgentDataSize) == false || reader.TryBlockCount(out var count) == false)
+            {
+                return false;
+            }
+
+            var rows = new List<SimObjectImage>(count);
+            for (var index = 0; index < count; index++)
+            {
+                if (reader.TryUInt32(out var localId) == false
+                    || reader.TryString8(out var mediaUrl) == false
+                    || reader.TryBytes16(out var textureEntry) == false)
+                {
+                    return false;
+                }
+
+                rows.Add(new SimObjectImage(localId, mediaUrl, textureEntry));
+            }
+
+            if (reader.AtEnd == false)
+            {
+                return false;
+            }
+
+            images = rows.ToArray();
+            return true;
         }
 
         internal static bool TryReadObjectProperties(ReadOnlySpan<byte> body, out SimObjectProperties[] properties)

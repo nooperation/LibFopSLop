@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Numerics;
 
 namespace LibFopSLop.Avalonia.World
@@ -152,6 +153,15 @@ namespace LibFopSLop.Avalonia.World
 
         /// <summary>The <see cref="System.Diagnostics.Stopwatch"/> timestamp of the update that carried the motion above.</summary>
         public long MotionTimestamp { get; init; }
+
+        /// <summary>
+        /// True once the object has received a transform-only update. Moving prims render from the dynamic mesh,
+        /// which rebakes their transforms on its own cadence, so their motion no longer rebuilds the whole region.
+        /// </summary>
+        public bool IsMoving { get; init; }
+
+        /// <summary>The scene revision at which the prim became dynamic; the static mesh drops it from this revision on.</summary>
+        public long MovingSinceRevision { get; init; }
     }
 
     public sealed record WorldTerrainPatch(int PatchX, int PatchY, int Size, float[] Heights)
@@ -190,7 +200,34 @@ namespace LibFopSLop.Avalonia.World
 
         /// <summary>Advances when textures arrive without changing object geometry, so the viewport can coalesce them.</summary>
         public long TextureRevision { get; init; }
+
+        /// <summary>
+        /// Per-cell change serials for spatial static geometry caching, row-major over the 32 m cells of the
+        /// 256 m region. A cell serial changes only when geometry assigned to that cell changes, so a rebuild
+        /// can reuse every unchanged cell's vertices and indices.
+        /// </summary>
+        public IReadOnlyList<long> StaticCellSerials { get; init; } = Array.Empty<long>();
+
+        /// <summary>Increments whenever every cell must be treated as changed (clear or bulk replace).</summary>
+        public long StaticCellEpoch { get; init; }
+
+        /// <summary>Advances when terrain patches, the terrain material or the water height change.</summary>
+        public long TerrainRevision { get; init; }
+
+        /// <summary>Shared empty attachment state for snapshots that do not need it (the static mesh build).</summary>
+        internal static readonly IReadOnlyDictionary<Guid, Matrix4x4> EmptyTransforms = new Dictionary<Guid, Matrix4x4>();
+
+        internal static readonly IReadOnlyDictionary<Guid, Matrix4x4[]> EmptySkins = new Dictionary<Guid, Matrix4x4[]>();
     }
+
+    /// <summary>
+    /// Per-avatar overlay revisions for incremental avatar builds. <paramref name="Epoch"/> changes on bulk
+    /// scene operations and invalidates every cached fragment; each avatar's revision changes only when that
+    /// avatar's own appearance, garment geometry or materials change.
+    /// </summary>
+    public sealed record WorldAvatarRevisionSet(
+        long Epoch,
+        IReadOnlyDictionary<Guid, long> Revisions);
 
     /// <summary>Change classification for the static scene, used to see what keeps bumping the revision.</summary>
     public sealed record WorldSceneUpdateDiagnostics(
@@ -227,18 +264,46 @@ namespace LibFopSLop.Avalonia.World
         // viewport to re-upload them. Keep enough headroom for a busy region.
         private const long MaximumTextureBytes = 1024L * 1024 * 1024;
 
+        /// <summary>Region-space edge of one static geometry cell. A 256 m region is an 8×8 grid.</summary>
+        public const float StaticCellSize = 32f;
+
+        public const int StaticCellGrid = 8;
+
+        public const int StaticCellCount = StaticCellGrid * StaticCellGrid;
+
         private readonly Lock _gate = new();
+        private readonly long[] _staticCellSerials = new long[StaticCellCount];
+        private long _staticCellSerial;
+        private long _staticCellEpoch;
+        private long _terrainRevision;
         private readonly Dictionary<Guid, WorldSceneObject> _objects = [];
         private readonly Dictionary<uint, Guid> _objectIdsByLocalId = [];
+        // Parent local id -> child object ids, maintained incrementally so the animation tick can walk
+        // avatar subtrees instead of copying every region object at 30 Hz.
+        private readonly Dictionary<uint, List<Guid>> _childIdsByParentLocalId = [];
+        private readonly HashSet<Guid> _avatarForestVisited = [];
+        private readonly Stack<uint> _avatarForestStack = [];
+        private int _flexibleObjectCount;
+        private int _animatedWornObjectCount;
+        private int _avatarCount;
+        private readonly HashSet<Guid> _avatarIds = [];
+        private int _movingObjectCount;
         private readonly Dictionary<(int X, int Y), WorldTerrainPatch> _terrain = [];
         private readonly Dictionary<Guid, WorldTextureAsset> _textures = [];
-        private readonly Dictionary<Guid, long> _textureAccess = [];
+        // O(1) usage order for texture eviction: touches move a node to the tail, eviction walks from the head.
+        private readonly LinkedList<Guid> _textureLru = [];
+        private readonly Dictionary<Guid, LinkedListNode<Guid>> _textureLruNodes = [];
         private IReadOnlySet<Guid>? _activeTextureIds;
         private readonly Dictionary<Guid, WorldAvatarGeometry> _avatarGeometry = [];
         private readonly Dictionary<Guid, Matrix4x4> _avatarAttachmentTransforms = [];
         private readonly Dictionary<Guid, Matrix4x4> _avatarAttachmentLocalTransforms = [];
         private readonly Dictionary<Guid, Matrix4x4[]> _avatarAttachmentSkins = [];
         private long _avatarGeometryVersion;
+        // Per-avatar change sequence for incremental overlay builds: a fragment is rebuilt only when its
+        // own avatar (or one of its worn attachments) changed, instead of rebuilding the whole crowd.
+        private readonly Dictionary<Guid, long> _avatarRevisions = [];
+        private long _avatarRevisionSequence;
+        private long _avatarRevisionEpoch;
         private WorldAvatarSkinFrame _avatarSkinFrame = WorldAvatarSkinFrame.Empty;
         private Guid _selfAvatarId;
         private WorldRigidPose? _selfAvatarPose;
@@ -246,10 +311,31 @@ namespace LibFopSLop.Avalonia.World
         private float? _waterHeight;
         private WorldWindField _wind = WorldWindField.Default;
         private long _textureBytes;
-        private long _textureAccessSequence;
         private long _revision;
         private long _generation;
         private long _textureRevision;
+        // Capture-cache invalidators for state that has no public revision of its own.
+        private long _attachmentStateVersion;
+        private long _objectTransformVersion;
+        private long _snapshotContentVersion;
+        private WorldSceneSnapshot? _cachedStaticSnapshot;
+        private WorldSceneSnapshot? _cachedFullSnapshot;
+        private SnapshotBaseKey _cachedStaticKey;
+        private (SnapshotBaseKey Base, long Attachment) _cachedFullKey;
+        private bool _hasCachedStatic;
+        private bool _hasCachedFull;
+        private readonly record struct SnapshotBaseKey(
+            long Revision,
+            long Generation,
+            long TextureRevision,
+            long TerrainRevision,
+            long StaticCellEpoch,
+            long AvatarGeometryVersion,
+            long ObjectTransformVersion,
+            long ContentVersion,
+            float? WaterHeight,
+            WorldWindField Wind,
+            WorldTerrainMaterial TerrainMaterial);
         private long _updates;
         private long _adds;
         private long _removes;
@@ -286,11 +372,11 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
-        public (long Revision, long Generation, long AvatarGeometryVersion, long TextureRevision) CaptureVersion()
+        public (long Revision, long Generation, long AvatarGeometryVersion, long TextureRevision, long ObjectTransformVersion) CaptureVersion()
         {
             lock (_gate)
             {
-                return (_revision, _generation, _avatarGeometryVersion, _textureRevision);
+                return (_revision, _generation, _avatarGeometryVersion, _textureRevision, _objectTransformVersion);
             }
         }
 
@@ -306,12 +392,272 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
+        /// <summary>The number of terrain patches currently in the scene.</summary>
+        public int TerrainPatchCount
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _terrain.Count;
+                }
+            }
+        }
+
+        /// <summary>The number of decoded textures currently held by the scene.</summary>
+        public int TextureCount
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _textures.Count;
+                }
+            }
+        }
+
+        private long _textureUploads;
+
+        /// <summary>Textures uploaded to the GPU since the process started; drives the load timeline.</summary>
+        public long TextureUploadCount => Interlocked.Read(ref _textureUploads);
+
+        /// <summary>Called by the renderer after a texture upload completes.</summary>
+        public void NoteTextureUpload()
+        {
+            Interlocked.Increment(ref _textureUploads);
+        }
+
+        private long _releasedTexturePixels;
+
+        /// <summary>Textures whose RGBA/mip pixels were released after a compressed GPU upload.</summary>
+        public long ReleasedTexturePixels => Interlocked.Read(ref _releasedTexturePixels);
+
+        /// <summary>CPU bytes the decoded scene textures currently hold (RGBA plus mip levels).</summary>
+        public long TextureBytes
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _textureBytes;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Drops the CPU RGBA and mip chain once the renderer has uploaded the compressed payload. The BC levels
+        /// stay resident for a later GPU re-upload after eviction, and the asset service's decoded cache still
+        /// holds the original pixels if a CPU consumer needs them. Terrain PBR swatches are excluded because the
+        /// atlas builder resamples their RGBA during later static mesh builds.
+        /// </summary>
+        public bool ReleaseTexturePixels(Guid textureId)
+        {
+            lock (_gate)
+            {
+                if (_textures.TryGetValue(textureId, out var texture) == false
+                    || texture.Compressed is null
+                    || texture.Rgba.Length == 0
+                    || IsTerrainPbrTextureLocked(textureId))
+                {
+                    return false;
+                }
+
+                _textureBytes -= texture.ByteCount;
+                _textures[textureId] = texture with
+                {
+                    Rgba = [],
+                    MipLevels = null,
+                };
+                _snapshotContentVersion++;
+                Interlocked.Increment(ref _releasedTexturePixels);
+                return true;
+            }
+        }
+
+        private bool IsTerrainPbrTextureLocked(Guid textureId)
+        {
+            foreach (var material in _terrainMaterial.PbrMaterials)
+            {
+                if (material is not null
+                    && (material.TextureId == textureId
+                        || material.NormalTextureId == textureId
+                        || material.PbrMetallicRoughnessTextureId == textureId
+                        || material.PbrEmissiveTextureId == textureId
+                        || material.OcclusionTextureId == textureId))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>True while the scene contains prims whose geometry depends on the flexible-path simulation.</summary>
+        public bool HasFlexibleObjects
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _flexibleObjectCount > 0;
+                }
+            }
+        }
+
+        /// <summary>
+        /// True while a worn linkset animates outside the avatar skeleton (flexible or glTF-animated).
+        /// Those objects render from the dynamic prim mesh, so the viewport must keep it alive even
+        /// when the region has no loose flexible or moving prims.
+        /// </summary>
+        public bool HasAnimatedWornObjects
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _animatedWornObjectCount > 0;
+                }
+            }
+        }
+
+        /// <summary>The number of avatar objects in the scene, including the self avatar.</summary>
+        public int AvatarCount
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _avatarCount;
+                }
+            }
+        }
+
+        /// <summary>True while any prim has received a transform-only update and renders from the dynamic mesh.</summary>
+        public bool HasMovingObjects
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _movingObjectCount > 0;
+                }
+            }
+        }
+
         public bool TryGetObject(Guid id, out WorldSceneObject? worldObject)
         {
             lock (_gate)
             {
                 return _objects.TryGetValue(id, out worldObject);
             }
+        }
+
+        /// <summary>
+        /// Current world render transform for an object, resolved from the live scene. Moving prims draw with this
+        /// matrix each frame instead of a transform baked into the dynamic mesh.
+        /// </summary>
+        public bool TryGetRenderTransform(Guid objectId, out Matrix4x4 transform)
+        {
+            lock (_gate)
+            {
+                if (_objects.TryGetValue(objectId, out var worldObject) == false)
+                {
+                    transform = Matrix4x4.Identity;
+                    return false;
+                }
+
+                var local = Matrix4x4.CreateFromQuaternion(worldObject.Rotation)
+                    * Matrix4x4.CreateTranslation(worldObject.Position);
+                var parentLocalId = worldObject.ParentLocalId;
+                for (var depth = 0; parentLocalId != 0 && depth < 64; depth++)
+                {
+                    if (_objectIdsByLocalId.TryGetValue(parentLocalId, out var parentId) == false
+                        || _objects.TryGetValue(parentId, out var parent) == false)
+                    {
+                        break;
+                    }
+
+                    local *= Matrix4x4.CreateFromQuaternion(parent.Rotation)
+                        * Matrix4x4.CreateTranslation(parent.Position);
+                    parentLocalId = parent.ParentLocalId;
+                }
+
+                transform = Matrix4x4.CreateScale(worldObject.Scale) * local;
+                return true;
+            }
+        }
+
+        /// <summary>
+        /// Rigid part (rotation/translation chain, no scale) of the current render transform. Moving-prim geometry
+        /// already carries the object's scale, so the per-frame model matrix is only this rigid part.
+        /// </summary>
+        public bool TryGetRigidRenderTransform(Guid objectId, out Matrix4x4 transform)
+        {
+            lock (_gate)
+            {
+                if (_objects.TryGetValue(objectId, out var worldObject) == false)
+                {
+                    transform = Matrix4x4.Identity;
+                    return false;
+                }
+
+                var local = Matrix4x4.CreateFromQuaternion(worldObject.Rotation)
+                    * Matrix4x4.CreateTranslation(worldObject.Position);
+                var parentLocalId = worldObject.ParentLocalId;
+                for (var depth = 0; parentLocalId != 0 && depth < 64; depth++)
+                {
+                    if (_objectIdsByLocalId.TryGetValue(parentLocalId, out var parentId) == false
+                        || _objects.TryGetValue(parentId, out var parent) == false)
+                    {
+                        break;
+                    }
+
+                    local *= Matrix4x4.CreateFromQuaternion(parent.Rotation)
+                        * Matrix4x4.CreateTranslation(parent.Position);
+                    parentLocalId = parent.ParentLocalId;
+                }
+
+                transform = local;
+                return true;
+            }
+        }
+
+        /// <summary>
+        /// True when the object itself or one of its linkset ancestors is <paramref name="avatarId"/>.
+        /// Asset priority checks run for every streamed object update, so this walks the parent chain
+        /// under the scene lock instead of capturing the scene and building a local-id dictionary.
+        /// </summary>
+        public bool HasAvatarAncestor(Guid objectId, Guid avatarId)
+        {
+            if (objectId == Guid.Empty || avatarId == Guid.Empty)
+            {
+                return false;
+            }
+
+            lock (_gate)
+            {
+                if (_objects.TryGetValue(objectId, out var current) == false)
+                {
+                    return false;
+                }
+
+                for (var depth = 0; depth < 64; depth++)
+                {
+                    if (current.Id == avatarId)
+                    {
+                        return true;
+                    }
+
+                    if (current.ParentLocalId == 0
+                        || _objectIdsByLocalId.TryGetValue(current.ParentLocalId, out var parentId) == false
+                        || _objects.TryGetValue(parentId, out current) == false)
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            return false;
         }
 
         public bool TryGetObjectByLocalId(uint localId, out WorldSceneObject? worldObject)
@@ -350,11 +696,21 @@ namespace LibFopSLop.Avalonia.World
                     && worldObject.GeometryType == existing.GeometryType
                     && (preserveGeometry || worldObject.GeometryLod == existing.GeometryLod))
                 {
+                    var materials = ComposeMeshMaterials(geometry.Materials, worldObject.FaceMaterials);
+                    if (ReferenceEquals(materials, existing.FaceMaterials) == false
+                        && existing.FaceMaterials.Count == materials.Count
+                        && existing.FaceMaterials.SequenceEqual(materials))
+                    {
+                        // The composed value did not change; keep the stored array so an identical
+                        // update stays a no-op instead of registering a material-list change.
+                        materials = existing.FaceMaterials;
+                    }
+
                     worldObject = worldObject with
                     {
                         Geometry = geometry,
                         GeometryLod = existing.GeometryLod,
-                        FaceMaterials = geometry.Materials.Count > 0 ? geometry.Materials : worldObject.FaceMaterials,
+                        FaceMaterials = materials,
                     };
                 }
 
@@ -372,21 +728,81 @@ namespace LibFopSLop.Avalonia.World
                     RecordUpdate(existing, worldObject);
                 }
 
+                // Prims that receive a transform-only update join the dynamic mesh. Their later motion is then
+                // baked by the small dynamic rebuild instead of invalidating the whole static region mesh.
+                // MotionTimestamp records when the transform last changed, so a prim that has been still for
+                // a while can be baked back into a merged world-space batch instead of holding a per-object
+                // draw call forever (many scripted regions move a prim once and leave IsMoving latched).
+                if (existing?.IsMoving == true)
+                {
+                    var transformChanged = existing.Position != worldObject.Position
+                        || existing.Rotation != worldObject.Rotation
+                        || existing.Scale != worldObject.Scale;
+                    worldObject = worldObject with
+                    {
+                        IsMoving = true,
+                        MovingSinceRevision = existing.MovingSinceRevision,
+                        MotionTimestamp = transformChanged ? Stopwatch.GetTimestamp() : existing.MotionTimestamp,
+                    };
+                }
+                else if (existing is null && IsParentChainMovingLocked(worldObject))
+                {
+                    // A prim rezzed under an already-moving linkset must move with it.
+                    worldObject = worldObject with
+                    {
+                        IsMoving = true,
+                        MovingSinceRevision = _revision + 1,
+                        MotionTimestamp = Stopwatch.GetTimestamp(),
+                    };
+                    _movingObjectCount++;
+                }
+
+                var movingOnlyUpdate = existing is not null
+                    && IsAvatarOrAttachmentLocked(existing) == false
+                    && IsMotionOnlyUpdate(existing, worldObject);
+                var becameMoving = false;
+                if (movingOnlyUpdate == true && existing!.IsMoving == false)
+                {
+                    worldObject = worldObject with
+                    {
+                        IsMoving = true,
+                        MovingSinceRevision = _revision + 1,
+                        MotionTimestamp = Stopwatch.GetTimestamp(),
+                    };
+                    becameMoving = true;
+                    _movingObjectCount++;
+                    MarkDescendantsMovingLocked(worldObject, worldObject.MovingSinceRevision);
+                }
+
                 // Worn attachments and avatars are rebuilt into the avatar overlay, not the static
                 // region mesh. Their updates must not advance the static revision or every animation
                 // tick would rebuild the entire region mesh for geometry that it does not contain.
                 // Motion alone does not rebuild the overlay either: the renderer places avatars and
                 // their attachments from the per-tick skin frame and the per-frame presented roots.
                 var avatarOnlyUpdate = existing is not null && IsAvatarOverlayUpdate(existing, worldObject);
+                UpdateFlexibleObjectCountLocked(existing, worldObject);
+                UpdateAvatarCountLocked(existing, worldObject);
+                TrackParentLocked(existing, worldObject);
                 _objects[worldObject.Id] = worldObject;
                 _objectIdsByLocalId[worldObject.LocalId] = worldObject.Id;
                 if (avatarOnlyUpdate)
                 {
                     if (IsMotionOnlyUpdate(existing!, worldObject) == false)
                     {
-                        _avatarGeometryVersion++;
-                        _avatarVersionChanges++;
+                        BumpAvatarGeometryLocked(ResolveAvatarOwnerLocked(worldObject));
                     }
+                    else
+                    {
+                        // The renderer places avatars from per-frame roots, so this update does not
+                        // bump the static/avatar revisions, but snapshots still contain the new transform.
+                        _objectTransformVersion++;
+                    }
+                }
+                else if (movingOnlyUpdate == true && becameMoving == false)
+                {
+                    // Transform-only updates to a dynamic prim are consumed by the dynamic mesh build;
+                    // they do not change the static geometry, but snapshots carry the new transform.
+                    _objectTransformVersion++;
                 }
                 else
                 {
@@ -398,8 +814,12 @@ namespace LibFopSLop.Avalonia.World
                     }
                     else if (IsAvatarOrAttachmentLocked(worldObject) == true)
                     {
-                        _avatarGeometryVersion++;
-                        _avatarVersionChanges++;
+                        BumpAvatarGeometryLocked(ResolveAvatarOwnerLocked(worldObject));
+                    }
+
+                    if (IsAvatarOrAttachmentLocked(worldObject) == false)
+                    {
+                        MarkObjectStaticCellsLocked(existing?.Position, worldObject);
                     }
                 }
             }
@@ -537,24 +957,225 @@ namespace LibFopSLop.Avalonia.World
         }
 
         /// <summary>
+        /// True when the update would only change the object's transform or simulator motion, as seen
+        /// against the currently stored scene object. Stream update handling uses this to skip queueing
+        /// geometry and texture work for terse movement updates.
+        /// </summary>
+        public bool IsMotionOnlyUpdate(Guid objectId, WorldSceneObject updated)
+        {
+            ArgumentNullException.ThrowIfNull(updated);
+            lock (_gate)
+            {
+                if (_objects.TryGetValue(objectId, out var existing) == false)
+                {
+                    return false;
+                }
+
+                if (existing.IsMoving == true)
+                {
+                    // Updates from the simulator do not carry the scene's dynamic-path bookkeeping.
+                    updated = updated with
+                    {
+                        IsMoving = true,
+                        MovingSinceRevision = existing.MovingSinceRevision,
+                    };
+                }
+
+                return IsMotionOnlyUpdate(existing, updated);
+            }
+        }
+
+        /// <summary>
         /// True when only the transform or simulator motion changed. Rigid attachments are composed from their position and
         /// rotation every animation tick, and avatar roots every frame, so these never need a new overlay.
         /// </summary>
         private static bool IsMotionOnlyUpdate(WorldSceneObject existing, WorldSceneObject updated)
         {
-            return existing with
+            // The simulator path re-decodes face materials on every update, so two equal lists have
+            // different array references. Compare the lists by value instead of letting record equality
+            // treat them as a material change and keep the prim out of the moving path.
+            var materials = existing.FaceMaterials;
+            var existingComparable = existing with
             {
                 Position = updated.Position,
                 Rotation = updated.Rotation,
                 Velocity = updated.Velocity,
                 Acceleration = updated.Acceleration,
                 MotionTimestamp = updated.MotionTimestamp,
-            } == updated;
+                IsMoving = updated.IsMoving,
+                FaceMaterials = materials,
+            };
+            return existingComparable == (updated with { FaceMaterials = materials })
+                && materials.SequenceEqual(updated.FaceMaterials);
+        }
+
+        /// <summary>
+        /// Maintains the dynamic-prim counts used to schedule the dedicated flexible mesh. Caller holds the lock.
+        /// Worn flexible and glTF-animated objects are tracked separately because they keep the dynamic
+        /// mesh alive in regions with no loose dynamic prims.
+        /// </summary>
+        private void UpdateFlexibleObjectCountLocked(WorldSceneObject? existing, WorldSceneObject? updated)
+        {
+            var wasFlexible = existing is not null && WorldVolumeMeshBuilder.IsFlexible(existing);
+            var isFlexible = updated is not null && WorldVolumeMeshBuilder.IsFlexible(updated);
+            if (wasFlexible != isFlexible)
+            {
+                _flexibleObjectCount += isFlexible ? 1 : -1;
+            }
+
+            var wasAnimatedWorn = IsAnimatedWorn(existing);
+            var isAnimatedWorn = IsAnimatedWorn(updated);
+            if (wasAnimatedWorn != isAnimatedWorn)
+            {
+                _animatedWornObjectCount += isAnimatedWorn ? 1 : -1;
+            }
+
+            static bool IsAnimatedWorn(WorldSceneObject? worldObject)
+            {
+                return worldObject is not null
+                    && worldObject.AttachmentPoint != 0
+                    && (WorldVolumeMeshBuilder.IsFlexible(worldObject) || worldObject.Geometry?.GltfAnimation is not null);
+            }
+        }
+
+        /// <summary>Maintains the avatar count used for crowd complexity limits. Caller holds the lock.</summary>
+        private void UpdateAvatarCountLocked(WorldSceneObject? existing, WorldSceneObject? updated)
+        {
+            var wasAvatar = existing?.Shape == WorldPrimitiveShape.Avatar;
+            var isAvatar = updated?.Shape == WorldPrimitiveShape.Avatar;
+            if (wasAvatar != isAvatar)
+            {
+                _avatarCount += isAvatar ? 1 : -1;
+                if (isAvatar == true)
+                {
+                    _avatarIds.Add(updated!.Id);
+                }
+                else
+                {
+                    _avatarIds.Remove(existing!.Id);
+                }
+            }
+        }
+
+        /// <summary>True when any ancestor prim already renders from the dynamic mesh. Caller holds the lock.</summary>
+        private bool IsParentChainMovingLocked(WorldSceneObject worldObject)
+        {
+            var parentLocalId = worldObject.ParentLocalId;
+            for (var depth = 0; parentLocalId != 0 && depth < 64; depth++)
+            {
+                if (_objectIdsByLocalId.TryGetValue(parentLocalId, out var parentId) == false
+                    || _objects.TryGetValue(parentId, out var parent) == false)
+                {
+                    return false;
+                }
+
+                if (parent.IsMoving == true)
+                {
+                    return true;
+                }
+
+                parentLocalId = parent.ParentLocalId;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Marks every child prim of a moving linkset dynamic, so children that do not receive their own terse
+        /// updates still follow the simulated root. Caller holds the lock.
+        /// </summary>
+        private void MarkDescendantsMovingLocked(WorldSceneObject movingRoot, long movingSinceRevision)
+        {
+            List<Guid>? descendants = null;
+            foreach (var pair in _objects)
+            {
+                var candidate = pair.Value;
+                if (candidate.IsMoving == true || candidate.Id == movingRoot.Id)
+                {
+                    continue;
+                }
+
+                var parentLocalId = candidate.ParentLocalId;
+                for (var depth = 0; parentLocalId != 0 && depth < 64; depth++)
+                {
+                    if (parentLocalId == movingRoot.LocalId)
+                    {
+                        (descendants ??= []).Add(pair.Key);
+                        break;
+                    }
+
+                    if (_objectIdsByLocalId.TryGetValue(parentLocalId, out var parentId) == false
+                        || _objects.TryGetValue(parentId, out var parent) == false)
+                    {
+                        break;
+                    }
+
+                    parentLocalId = parent.ParentLocalId;
+                }
+            }
+
+            if (descendants is null)
+            {
+                return;
+            }
+
+            foreach (var descendantId in descendants)
+            {
+                var descendant = _objects[descendantId];
+                _objects[descendantId] = descendant with
+                {
+                    IsMoving = true,
+                    MovingSinceRevision = movingSinceRevision,
+                };
+                _movingObjectCount++;
+            }
+        }
+
+        /// <summary>
+        /// Marks the cell containing a region-space position as changed. Caller holds the lock.
+        /// </summary>
+        private void MarkStaticCellLocked(Vector3 position)
+        {
+            if (float.IsFinite(position.X) == false || float.IsFinite(position.Y) == false)
+            {
+                MarkAllStaticCellsLocked();
+                return;
+            }
+
+            var x = Math.Clamp((int)MathF.Floor(position.X / StaticCellSize), 0, StaticCellGrid - 1);
+            var y = Math.Clamp((int)MathF.Floor(position.Y / StaticCellSize), 0, StaticCellGrid - 1);
+            _staticCellSerials[y * StaticCellGrid + x] = ++_staticCellSerial;
+        }
+
+        /// <summary>Invalidates every cached static cell. Caller holds the lock.</summary>
+        private void MarkAllStaticCellsLocked()
+        {
+            _staticCellEpoch++;
+            Array.Fill(_staticCellSerials, 0);
+        }
+
+        /// <summary>
+        /// Marks the static cells affected by an object add, update or removal. Linked children store
+        /// linkset-local positions, so their world cell is not known here; those rare changes invalidate
+        /// every cell rather than risking a stale cached copy. Caller holds the lock.
+        /// </summary>
+        private void MarkObjectStaticCellsLocked(Vector3? oldPosition, WorldSceneObject updated)
+        {
+            if (updated.ParentLocalId != 0)
+            {
+                MarkAllStaticCellsLocked();
+                return;
+            }
+
+            if (oldPosition is { } oldValue)
+            {
+                MarkStaticCellLocked(oldValue);
+            }
+            MarkStaticCellLocked(updated.Position);
         }
 
         private bool IsAvatarOrAttachmentLocked(WorldSceneObject worldObject)
-        {
-            if (worldObject.Shape == WorldPrimitiveShape.Avatar || worldObject.AttachmentPoint != 0)
+        {            if (worldObject.Shape == WorldPrimitiveShape.Avatar || worldObject.AttachmentPoint != 0)
             {
                 return true;
             }
@@ -669,11 +1290,40 @@ namespace LibFopSLop.Avalonia.World
                     _objectIdsByLocalId.Remove(removed.LocalId);
                 }
 
+                RemoveChildLocked(removed.ParentLocalId, id);
+                // Children keyed by this object's local id stay in the object table but are no longer
+                // reachable from an avatar; a later parent update reattaches them.
+                _childIdsByParentLocalId.Remove(removed.LocalId);
+
+                if (WorldVolumeMeshBuilder.IsFlexible(removed))
+                {
+                    _flexibleObjectCount = Math.Max(0, _flexibleObjectCount - 1);
+                }
+                if (removed.AttachmentPoint != 0
+                    && (WorldVolumeMeshBuilder.IsFlexible(removed) || removed.Geometry?.GltfAnimation is not null))
+                {
+                    _animatedWornObjectCount = Math.Max(0, _animatedWornObjectCount - 1);
+                }
+                if (removed.Shape == WorldPrimitiveShape.Avatar)
+                {
+                    _avatarCount = Math.Max(0, _avatarCount - 1);
+                    _avatarIds.Remove(id);
+                }
+                if (removed.IsMoving == true)
+                {
+                    _movingObjectCount = Math.Max(0, _movingObjectCount - 1);
+                }
+
+                if (IsAvatarOrAttachmentLocked(removed) == false)
+                {
+                    MarkObjectStaticCellsLocked(removed.Position, removed);
+                }
+
                 _removes++;
                 _avatarGeometry.Remove(id);
                 _avatarAttachmentTransforms.Remove(id);
                 _avatarAttachmentSkins.Remove(id);
-                _avatarGeometryVersion++;
+                BumpAvatarGeometryLocked(ResolveAvatarOwnerLocked(removed));
                 _revision++;
                 _revisionFromRemovals++;
                 return true;
@@ -700,8 +1350,7 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 _avatarGeometry[avatarId] = geometry;
-                _avatarGeometryVersion++;
-                _avatarVersionChanges++;
+                BumpAvatarGeometryLocked(avatarId);
             }
         }
 
@@ -726,6 +1375,7 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 _objects[avatarId] = current with { Position = position, Rotation = rotation };
+                _objectTransformVersion++;
                 // The renderer places avatars from per-frame roots, so moving one never rebuilds the overlay.
             }
         }
@@ -815,6 +1465,69 @@ namespace LibFopSLop.Avalonia.World
         }
 
         /// <summary>
+        /// Per-avatar overlay revisions plus an epoch that changes on bulk operations (clear, replace,
+        /// generation change). The remote avatar builder reuses a cached fragment whose revision matches,
+        /// so one avatar's appearance change rebuilds only that avatar's bind-pose geometry.
+        /// </summary>
+        public WorldAvatarRevisionSet CaptureAvatarRevisions()
+        {
+            lock (_gate)
+            {
+                return new WorldAvatarRevisionSet(
+                    _avatarRevisionEpoch,
+                    new Dictionary<Guid, long>(_avatarRevisions));
+            }
+        }
+
+        private void BumpAvatarGeometryLocked(Guid avatarId)
+        {
+            _avatarGeometryVersion++;
+            _avatarVersionChanges++;
+            if (avatarId == Guid.Empty)
+            {
+                _avatarRevisionEpoch++;
+                return;
+            }
+
+            _avatarRevisions[avatarId] = ++_avatarRevisionSequence;
+        }
+
+        private void BumpAllAvatarGeometryLocked()
+        {
+            _avatarRevisions.Clear();
+            _avatarRevisionEpoch++;
+            _avatarGeometryVersion++;
+            _avatarVersionChanges++;
+        }
+
+        /// <summary>The avatar whose overlay contains this object: itself for an avatar, else its linkset owner.</summary>
+        private Guid ResolveAvatarOwnerLocked(WorldSceneObject worldObject)
+        {
+            if (worldObject.Shape == WorldPrimitiveShape.Avatar)
+            {
+                return worldObject.Id;
+            }
+
+            var current = worldObject;
+            for (var depth = 0; depth < 64; depth++)
+            {
+                if (current.ParentLocalId == 0
+                    || _objectIdsByLocalId.TryGetValue(current.ParentLocalId, out var parentId) == false
+                    || _objects.TryGetValue(parentId, out current) == false)
+                {
+                    return Guid.Empty;
+                }
+
+                if (current.Shape == WorldPrimitiveShape.Avatar)
+                {
+                    return current.Id;
+                }
+            }
+
+            return Guid.Empty;
+        }
+
+        /// <summary>
         /// Replaces the bone-following transforms for worn attachments. Like avatar geometry, this advances the
         /// avatar version instead of the scene revision so animation frames do not rebuild the static mesh.
         /// </summary>
@@ -848,8 +1561,7 @@ namespace LibFopSLop.Avalonia.World
 
                 if (localChanged == true)
                 {
-                    _avatarAttachmentLocalTransforms.Clear();
-                    foreach (var pair in localTransforms!)
+                    _avatarAttachmentLocalTransforms.Clear();                    foreach (var pair in localTransforms!)
                     {
                         _avatarAttachmentLocalTransforms[pair.Key] = pair.Value;
                     }
@@ -857,6 +1569,7 @@ namespace LibFopSLop.Avalonia.World
 
                 // World transforms change with every step and local transforms with every animation tick; the renderer
                 // reads both from the skin frame, so neither needs a new overlay.
+                _attachmentStateVersion++;
             }
         }
 
@@ -897,6 +1610,8 @@ namespace LibFopSLop.Avalonia.World
                 {
                     _avatarAttachmentSkins[pair.Key] = pair.Value;
                 }
+
+                _attachmentStateVersion++;
             }
         }
 
@@ -937,7 +1652,13 @@ namespace LibFopSLop.Avalonia.World
                     return false;
                 }
 
-                var materials = geometry.Materials.Count > 0 ? geometry.Materials : current.FaceMaterials;
+                var materials = ComposeMeshMaterials(geometry.Materials, current.FaceMaterials);
+                if (ReferenceEquals(materials, current.FaceMaterials) == false
+                    && current.FaceMaterials.Count == materials.Count
+                    && current.FaceMaterials.SequenceEqual(materials))
+                {
+                    materials = current.FaceMaterials;
+                }
                 if (ReferenceEquals(current.Geometry, geometry) && ReferenceEquals(current.FaceMaterials, materials))
                 {
                     return false;
@@ -946,12 +1667,314 @@ namespace LibFopSLop.Avalonia.World
                 _revision++;
                 if (IsAvatarOrAttachmentLocked(current) == true)
                 {
-                    _avatarGeometryVersion++;
-                    _avatarVersionChanges++;
+                    BumpAvatarGeometryLocked(ResolveAvatarOwnerLocked(current));
+                }
+                else
+                {
+                    MarkObjectStaticCellsLocked(current.Position, current);
                 }
 
                 return true;
             }
+        }
+
+        /// <summary>
+        /// The viewer's default white texture id. A prim face that was never textured still carries this
+        /// id in its TextureEntry, so it is not a diffuse texture override for a mesh face.
+        /// </summary>
+        private static readonly Guid s_defaultTextureId = new("89556747-24cb-43ed-920b-47caed15465f");
+
+        /// <summary>
+        /// Composes a prim's TextureEntry face materials over a mesh asset's material definitions instead
+        /// of replacing one list with the other. The mesh asset supplies the material definition (normal,
+        /// specular, PBR, emissive and occlusion maps plus the glTF texture conventions); a TextureEntry
+        /// face overlays only the diffuse state it explicitly carries: a real texture, colour/alpha,
+        /// fullbright, glow, shiny, bump, planar mapping or legacy material. Face counts may differ: the
+        /// result has one material per mesh material, overlapping indices are composed, remaining mesh
+        /// materials are kept, and TextureEntry faces beyond the mesh's material slots have no geometry
+        /// to apply to. When the TextureEntry carries no meaningful face data (all defaults/empty), the
+        /// mesh materials are returned unchanged.
+        /// </summary>
+        public static IReadOnlyList<WorldSurfaceMaterial> ComposeMeshMaterials(
+            IReadOnlyList<WorldSurfaceMaterial> meshMaterials,
+            IReadOnlyList<WorldSurfaceMaterial> textureEntryMaterials)
+        {
+            ArgumentNullException.ThrowIfNull(meshMaterials);
+            ArgumentNullException.ThrowIfNull(textureEntryMaterials);
+
+            if (meshMaterials.Count == 0)
+            {
+                return textureEntryMaterials;
+            }
+            if (textureEntryMaterials.Count == 0)
+            {
+                return meshMaterials;
+            }
+
+            var overlap = Math.Min(meshMaterials.Count, textureEntryMaterials.Count);
+            var anyOverrides = false;
+            for (var index = 0; index < overlap; index++)
+            {
+                if (HasTextureEntryOverrides(textureEntryMaterials[index]) == true)
+                {
+                    anyOverrides = true;
+                    break;
+                }
+            }
+            if (anyOverrides == false)
+            {
+                return meshMaterials;
+            }
+
+            var composed = new WorldSurfaceMaterial[meshMaterials.Count];
+            for (var index = 0; index < meshMaterials.Count; index++)
+            {
+                composed[index] = index < overlap && HasTextureEntryOverrides(textureEntryMaterials[index]) == true
+                    ? ComposeMeshMaterial(meshMaterials[index], textureEntryMaterials[index])
+                    : meshMaterials[index];
+            }
+
+            return Array.AsReadOnly(composed);
+        }
+
+        /// <summary>
+        /// True when a TextureEntry-decoded face carries state that should override a mesh face. Default
+        /// values (white colour, opaque alpha, no texture or the default texture, no flags) are ignored so
+        /// an unmodified face leaves the mesh material untouched.
+        /// </summary>
+        private static bool HasTextureEntryOverrides(WorldSurfaceMaterial material)
+        {
+            return HasTextureEntryTexture(material.TextureId)
+                || material.Color != Vector4.One
+                || material.Fullbright
+                || material.Glow != 0
+                || material.Shiny != 0
+                || material.Bump != 0
+                || material.LegacyMaterialId != Guid.Empty
+                || material.PlanarMapping
+                || material.AlphaMode != WorldAlphaMode.Opaque
+                || IsMaterialDefinition(material)
+                || material.NormalTextureId != Guid.Empty
+                || material.SpecularTextureId != Guid.Empty
+                || material.SpecularStrength != 0
+                || material.SpecularColor != Vector3.One
+                || material.PbrMetallicRoughnessTextureId != Guid.Empty
+                || material.PbrEmissiveTextureId != Guid.Empty
+                || material.OcclusionTextureId != Guid.Empty
+                || material.EmissiveColor != Vector3.Zero
+                || material.DoubleSided
+                || material.IsUnlit;
+        }
+
+        private static bool HasTextureEntryTexture(Guid textureId)
+        {
+            return textureId != Guid.Empty && textureId != s_defaultTextureId;
+        }
+
+        /// <summary>
+        /// A material definition (an applied glTF/PBR render material rather than a legacy face entry)
+        /// carries its own texture conventions and factors, so those are safe to take while composing.
+        /// </summary>
+        private static bool IsMaterialDefinition(WorldSurfaceMaterial material)
+        {
+            return material.PbrMaterialId != Guid.Empty || material.ColorFactorsAreLinear;
+        }
+
+        private static WorldSurfaceMaterial ComposeMeshMaterial(
+            WorldSurfaceMaterial mesh,
+            WorldSurfaceMaterial textureEntry)
+        {
+            var result = mesh;
+            var materialDefinition = IsMaterialDefinition(textureEntry);
+
+            if (HasTextureEntryTexture(textureEntry.TextureId) == true)
+            {
+                result = result with
+                {
+                    TextureId = textureEntry.TextureId,
+                    TextureScale = textureEntry.TextureScale,
+                    TextureOffset = textureEntry.TextureOffset,
+                    TextureRotation = textureEntry.TextureRotation,
+                    TextureAnimation = textureEntry.TextureAnimation ?? result.TextureAnimation,
+                };
+
+                if (materialDefinition == true)
+                {
+                    // The override carries its own glTF texture conventions.
+                    result = result with
+                    {
+                        TextureCoordinateSet = textureEntry.TextureCoordinateSet,
+                        UsesCenteredTextureTransform = textureEntry.UsesCenteredTextureTransform,
+                        FlipTextureV = textureEntry.FlipTextureV,
+                        FlipTextureInputV = textureEntry.FlipTextureInputV,
+                        AutoDetectAlpha = textureEntry.AutoDetectAlpha,
+                    };
+                }
+                else
+                {
+                    // A legacy face texture uses the centred TextureEntry transform over the mesh's own
+                    // UV map. The mesh UV origin (and therefore the V-flip flags) does not change.
+                    result = result with
+                    {
+                        TextureCoordinateSet = 0,
+                        UsesCenteredTextureTransform = true,
+                        AutoDetectAlpha = true,
+                    };
+                }
+            }
+
+            var rgbOverride = textureEntry.Color.X != 1f
+                || textureEntry.Color.Y != 1f
+                || textureEntry.Color.Z != 1f;
+            var alphaOverride = textureEntry.Color.W != 1f;
+            if (rgbOverride == true || alphaOverride == true)
+            {
+                var color = mesh.Color;
+                if (rgbOverride == true)
+                {
+                    color = new Vector4(textureEntry.Color.X, textureEntry.Color.Y, textureEntry.Color.Z, color.W);
+                    // TextureEntry colours are legacy (non-linear) factors, unlike glTF factors.
+                    result = result with { ColorFactorsAreLinear = textureEntry.ColorFactorsAreLinear };
+                }
+                if (alphaOverride == true)
+                {
+                    color = new Vector4(color.X, color.Y, color.Z, textureEntry.Color.W);
+                }
+
+                result = result with { Color = color };
+            }
+            if (alphaOverride == true)
+            {
+                result = result with
+                {
+                    AlphaMode = textureEntry.AlphaMode == WorldAlphaMode.Opaque
+                        ? WorldAlphaMode.Blend
+                        : textureEntry.AlphaMode,
+                    AlphaCutoff = textureEntry.AlphaMode == WorldAlphaMode.Opaque
+                        ? result.AlphaCutoff
+                        : textureEntry.AlphaCutoff,
+                };
+            }
+            else if (materialDefinition == true && textureEntry.AlphaMode != WorldAlphaMode.Opaque)
+            {
+                result = result with
+                {
+                    AlphaMode = textureEntry.AlphaMode,
+                    AlphaCutoff = textureEntry.AlphaCutoff,
+                };
+            }
+
+            if (textureEntry.Fullbright == true)
+            {
+                result = result with { Fullbright = true };
+            }
+            if (textureEntry.Glow != 0)
+            {
+                result = result with { Glow = textureEntry.Glow };
+            }
+            if (textureEntry.Shiny != 0)
+            {
+                result = result with { Shiny = textureEntry.Shiny };
+            }
+            if (textureEntry.Bump != 0)
+            {
+                result = result with { Bump = textureEntry.Bump };
+            }
+            if (textureEntry.LegacyMaterialId != Guid.Empty)
+            {
+                result = result with { LegacyMaterialId = textureEntry.LegacyMaterialId };
+            }
+            if (textureEntry.PlanarMapping == true)
+            {
+                result = result with { PlanarMapping = true };
+            }
+
+            // Explicit override maps and factors replace the matching mesh definition fields; fields the
+            // TextureEntry does not carry keep the mesh's normal/specular/PBR/emissive/occlusion data.
+            if (textureEntry.NormalTextureId != Guid.Empty)
+            {
+                result = result with
+                {
+                    NormalTextureId = textureEntry.NormalTextureId,
+                    NormalTextureTransform = textureEntry.NormalTextureTransform,
+                    NormalTextureCoordinateSet = textureEntry.NormalTextureCoordinateSet,
+                    NormalScale = textureEntry.NormalScale,
+                };
+            }
+            if (textureEntry.SpecularTextureId != Guid.Empty)
+            {
+                result = result with { SpecularTextureId = textureEntry.SpecularTextureId };
+            }
+            if (textureEntry.SpecularColor != Vector3.One)
+            {
+                result = result with { SpecularColor = textureEntry.SpecularColor };
+            }
+            if (textureEntry.SpecularStrength != 0)
+            {
+                result = result with { SpecularStrength = textureEntry.SpecularStrength };
+            }
+            if (textureEntry.PbrMetallicRoughnessTextureId != Guid.Empty)
+            {
+                result = result with
+                {
+                    PbrMetallicRoughnessTextureId = textureEntry.PbrMetallicRoughnessTextureId,
+                    PbrMetallicRoughnessTextureTransform = textureEntry.PbrMetallicRoughnessTextureTransform,
+                    PbrMetallicRoughnessTextureCoordinateSet = textureEntry.PbrMetallicRoughnessTextureCoordinateSet,
+                };
+            }
+            if (materialDefinition == true || textureEntry.PbrMetallicRoughnessTextureId != Guid.Empty)
+            {
+                result = result with
+                {
+                    Metallic = textureEntry.Metallic,
+                    Roughness = textureEntry.Roughness,
+                };
+            }
+            if (textureEntry.PbrEmissiveTextureId != Guid.Empty)
+            {
+                result = result with
+                {
+                    PbrEmissiveTextureId = textureEntry.PbrEmissiveTextureId,
+                    PbrEmissiveTextureTransform = textureEntry.PbrEmissiveTextureTransform,
+                    PbrEmissiveTextureCoordinateSet = textureEntry.PbrEmissiveTextureCoordinateSet,
+                };
+            }
+            if (textureEntry.EmissiveColor != Vector3.Zero || materialDefinition == true)
+            {
+                result = result with { EmissiveColor = textureEntry.EmissiveColor };
+            }
+            if (textureEntry.OcclusionTextureId != Guid.Empty)
+            {
+                result = result with
+                {
+                    OcclusionTextureId = textureEntry.OcclusionTextureId,
+                    OcclusionTextureTransform = textureEntry.OcclusionTextureTransform,
+                    OcclusionTextureCoordinateSet = textureEntry.OcclusionTextureCoordinateSet,
+                    OcclusionStrength = textureEntry.OcclusionStrength,
+                };
+            }
+            if (textureEntry.PbrMaterialId != Guid.Empty)
+            {
+                result = result with { PbrMaterialId = textureEntry.PbrMaterialId };
+            }
+            if (textureEntry.DoubleSided == true)
+            {
+                result = result with { DoubleSided = true };
+            }
+            else if (materialDefinition == true)
+            {
+                result = result with { DoubleSided = textureEntry.DoubleSided };
+            }
+            if (textureEntry.IsUnlit == true)
+            {
+                result = result with { IsUnlit = true };
+            }
+            else if (materialDefinition == true)
+            {
+                result = result with { IsUnlit = textureEntry.IsUnlit };
+            }
+
+            return result;
         }
 
         public void AddOrUpdate(WorldTerrainPatch patch)
@@ -965,6 +1988,7 @@ namespace LibFopSLop.Avalonia.World
             lock (_gate)
             {
                 _terrain[(patch.PatchX, patch.PatchY)] = patch;
+                _terrainRevision++;
                 _revision++;
                 _revisionFromTerrain++;
             }
@@ -982,6 +2006,7 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 _terrainMaterial = material;
+                _terrainRevision++;
                 _revision++;
                 _revisionFromTerrain++;
             }
@@ -1022,6 +2047,7 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 _waterHeight = waterHeight;
+                _terrainRevision++;
                 _revision++;
                 _revisionFromWater++;
             }
@@ -1043,7 +2069,7 @@ namespace LibFopSLop.Avalonia.World
             {
                 if (_textures.TryGetValue(textureId, out texture) == true)
                 {
-                    _textureAccess[textureId] = ++_textureAccessSequence;
+                    TouchTextureLocked(textureId);
                     return true;
                 }
             }
@@ -1089,7 +2115,7 @@ namespace LibFopSLop.Avalonia.World
                 {
                     if (ReferenceEquals(previous, texture))
                     {
-                        _textureAccess[texture.Id] = ++_textureAccessSequence;
+                        TouchTextureLocked(texture.Id);
                         return false;
                     }
                     if (previous.Retain && !texture.Retain)
@@ -1100,40 +2126,43 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 _textures[texture.Id] = texture;
-                _textureAccess[texture.Id] = ++_textureAccessSequence;
+                TouchTextureLocked(texture.Id);
                 _textureBytes += texture.ByteCount;
                 while (_textures.Count > MaximumTextureCount || _textureBytes > MaximumTextureBytes)
                 {
                     // Prefer textures no active mesh references; an active texture dropped here is
                     // immediately re-requested and re-decoded by the renderer's missing-texture
-                    // sweep, which used to make the cache oscillate during streaming.
+                    // sweep, which used to make the cache oscillate during streaming. The LRU list
+                    // is ordered by last use, so the first suitable node is the oldest candidate.
                     var candidate = Guid.Empty;
-                    var candidateAccess = long.MaxValue;
                     var fallback = Guid.Empty;
-                    var fallbackAccess = long.MaxValue;
-                    foreach (var pair in _textureAccess)
+                    var node = _textureLru.First;
+                    while (node is not null)
                     {
-                        if (_textures.TryGetValue(pair.Key, out var resident) == false || resident.Retain == true)
+                        var next = node.Next;
+                        var textureId = node.Value;
+                        if (_textures.TryGetValue(textureId, out var resident) == false)
                         {
+                            _textureLru.Remove(node);
+                            _textureLruNodes.Remove(textureId);
+                            node = next;
                             continue;
                         }
 
-                        if (pair.Value < fallbackAccess)
+                        if (resident.Retain == false)
                         {
-                            fallback = pair.Key;
-                            fallbackAccess = pair.Value;
+                            if (fallback == Guid.Empty)
+                            {
+                                fallback = textureId;
+                            }
+                            if (_activeTextureIds?.Contains(textureId) != true)
+                            {
+                                candidate = textureId;
+                                break;
+                            }
                         }
 
-                        if (_activeTextureIds?.Contains(pair.Key) == true)
-                        {
-                            continue;
-                        }
-
-                        if (pair.Value < candidateAccess)
-                        {
-                            candidate = pair.Key;
-                            candidateAccess = pair.Value;
-                        }
+                        node = next;
                     }
 
                     var victim = candidate != Guid.Empty
@@ -1146,7 +2175,7 @@ namespace LibFopSLop.Avalonia.World
                         break;
                     }
 
-                    _textureAccess.Remove(victim);
+                    RemoveTextureLocked(victim);
                     if (_textures.Remove(victim, out var removed) == true)
                     {
                         _textureBytes -= removed.ByteCount;
@@ -1157,6 +2186,28 @@ namespace LibFopSLop.Avalonia.World
                 _textureRevision++;
                 _textureRevisionChanges++;
                 return true;
+            }
+        }
+
+        /// <summary>Marks a texture as most recently used. Caller holds <see cref="_gate"/>.</summary>
+        private void TouchTextureLocked(Guid textureId)
+        {
+            if (_textureLruNodes.TryGetValue(textureId, out var node) == true)
+            {
+                _textureLru.Remove(node);
+                _textureLru.AddLast(node);
+                return;
+            }
+
+            _textureLruNodes[textureId] = _textureLru.AddLast(textureId);
+        }
+
+        /// <summary>Removes a texture from the usage list. Caller holds <see cref="_gate"/>.</summary>
+        private void RemoveTextureLocked(Guid textureId)
+        {
+            if (_textureLruNodes.Remove(textureId, out var node) == true)
+            {
+                _textureLru.Remove(node);
             }
         }
 
@@ -1220,13 +2271,13 @@ namespace LibFopSLop.Avalonia.World
                 _objects[objectId] = current with { FaceMaterials = Array.AsReadOnly(materials) };
                 if (IsAvatarOrAttachmentLocked(current))
                 {
-                    _avatarGeometryVersion++;
-                    _avatarVersionChanges++;
+                    BumpAvatarGeometryLocked(ResolveAvatarOwnerLocked(current));
                 }
                 else
                 {
                     _revision++;
                     _revisionFromFaceMaterials++;
+                    MarkObjectStaticCellsLocked(current.Position, current);
                 }
                 return true;
             }
@@ -1251,13 +2302,13 @@ namespace LibFopSLop.Avalonia.World
                 _objects[objectId] = current with { FaceMaterials = materials };
                 if (IsAvatarOrAttachmentLocked(current))
                 {
-                    _avatarGeometryVersion++;
-                    _avatarVersionChanges++;
+                    BumpAvatarGeometryLocked(ResolveAvatarOwnerLocked(current));
                 }
                 else
                 {
                     _revision++;
                     _revisionFromFaceMaterials++;
+                    MarkObjectStaticCellsLocked(current.Position, current);
                 }
                 return true;
             }
@@ -1271,12 +2322,39 @@ namespace LibFopSLop.Avalonia.World
             {
                 _objects.Clear();
                 _objectIdsByLocalId.Clear();
+                _childIdsByParentLocalId.Clear();
+                _flexibleObjectCount = 0;
+                _avatarCount = 0;
+                _avatarIds.Clear();
+                _movingObjectCount = 0;
                 foreach (var worldObject in objects)
                 {
-                    _objects[worldObject.Id] = worldObject;
-                    _objectIdsByLocalId[worldObject.LocalId] = worldObject.Id;
+                    // MovingSinceRevision is expressed in the source scene's revision timeline. Objects replaced from
+                    // a captured scene (the offline fixture) can carry a revision this scene has never reached, which
+                    // would keep them out of the dynamic build forever. Replacing a scene makes every moving object
+                    // "moving since before" any revision this scene will publish.
+                    var stored = worldObject.IsMoving == true
+                        ? worldObject with { MovingSinceRevision = 0 }
+                        : worldObject;
+                    _objects[stored.Id] = stored;
+                    _objectIdsByLocalId[stored.LocalId] = stored.Id;
+                    AddChildLocked(stored.ParentLocalId, stored.Id);
+                    if (WorldVolumeMeshBuilder.IsFlexible(stored))
+                    {
+                        _flexibleObjectCount++;
+                    }
+                    if (stored.Shape == WorldPrimitiveShape.Avatar)
+                    {
+                        _avatarCount++;
+                        _avatarIds.Add(stored.Id);
+                    }
+                    if (stored.IsMoving == true)
+                    {
+                        _movingObjectCount++;
+                    }
                 }
 
+                MarkAllStaticCellsLocked();
                 _revision++;
                 _revisionFromReplace++;
             }
@@ -1286,22 +2364,30 @@ namespace LibFopSLop.Avalonia.World
         {
             lock (_gate)
             {
+                MarkAllStaticCellsLocked();
                 _objects.Clear();
                 _objectIdsByLocalId.Clear();
+                _childIdsByParentLocalId.Clear();
+                _flexibleObjectCount = 0;
+                _avatarCount = 0;
+                _avatarIds.Clear();
+                _movingObjectCount = 0;
                 _terrain.Clear();
                 _textures.Clear();
-                _textureAccess.Clear();
+                _textureLru.Clear();
+                _textureLruNodes.Clear();
                 _avatarGeometry.Clear();
                 _avatarAttachmentTransforms.Clear();
                 _avatarAttachmentLocalTransforms.Clear();
                 _avatarAttachmentSkins.Clear();
                 Volatile.Write(ref _avatarSkinFrame, WorldAvatarSkinFrame.Empty);
-                _avatarGeometryVersion++;
+                BumpAllAvatarGeometryLocked();
                 _textureBytes = 0;
                 _terrainMaterial = WorldTerrainMaterial.Default;
                 _waterHeight = null;
                 _wind = WorldWindField.Default;
                 _generation++;
+                _terrainRevision++;
                 _revision++;
                 _revisionFromClear++;
                 _textureRevision++;
@@ -1309,37 +2395,388 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
-        public WorldSceneSnapshot Capture()
+        /// <summary>
+        /// Clears the scene for a region transition but keeps the local avatar and its worn linksets until the new
+        /// region resends them. A crossing arrives as a blank region, and without this the avatar renders without its
+        /// clothing from the moment the old region's objects are dropped until InitializeOutfit rezzes the COF
+        /// attachments in the new region. The preserved objects are moved into a local-id range the new region cannot
+        /// allocate, so its own local-id mappings never collide with them; the first update that carries the same
+        /// object id replaces the preserved copy.
+        /// </summary>
+        public void ClearPreservingSelfAvatar(Guid selfAvatarId)
         {
             lock (_gate)
             {
-                return new WorldSceneSnapshot(
-                    _revision,
-                    _generation,
-                    _objects.Values.ToArray(),
-                    _terrain.Values.ToArray(),
-                    new Dictionary<Guid, WorldTextureAsset>(_textures),
-                    _terrainMaterial)
+                var preservedObjects = new List<WorldSceneObject>();
+                WorldAvatarGeometry? preservedAvatarGeometry = null;
+                if (selfAvatarId != Guid.Empty && _objects.Count > 0)
                 {
-                    WaterHeight = _waterHeight,
-                    Wind = _wind,
-                    AvatarAttachmentTransforms = new Dictionary<Guid, Matrix4x4>(_avatarAttachmentTransforms),
-                    AvatarAttachmentLocalTransforms = new Dictionary<Guid, Matrix4x4>(_avatarAttachmentLocalTransforms),
-                    AvatarAttachmentSkins = _avatarAttachmentSkins.ToDictionary(pair => pair.Key, pair => pair.Value),
-                    TextureRevision = _textureRevision,
-                };
+                    var objectsByLocalId = new Dictionary<uint, WorldSceneObject>(_objects.Count);
+                    foreach (var worldObject in _objects.Values)
+                    {
+                        objectsByLocalId[worldObject.LocalId] = worldObject;
+                    }
+
+                    foreach (var worldObject in _objects.Values)
+                    {
+                        if (worldObject.Id == selfAvatarId
+                            || (WorldAttachmentHierarchy.TryFindAvatarAncestor(worldObject, objectsByLocalId, out var avatar)
+                                && avatar.Id == selfAvatarId))
+                        {
+                            preservedObjects.Add(worldObject);
+                        }
+                    }
+
+                    _avatarGeometry.TryGetValue(selfAvatarId, out preservedAvatarGeometry);
+                }
+
+                var preservedAttachmentTransforms = new Dictionary<Guid, Matrix4x4>();
+                var preservedAttachmentLocalTransforms = new Dictionary<Guid, Matrix4x4>();
+                var preservedAttachmentSkins = new Dictionary<Guid, Matrix4x4[]>();
+                var preservedTextureIds = new HashSet<Guid>();
+                foreach (var worldObject in preservedObjects)
+                {
+                    if (_avatarAttachmentTransforms.TryGetValue(worldObject.Id, out var attachmentTransform))
+                    {
+                        preservedAttachmentTransforms[worldObject.Id] = attachmentTransform;
+                    }
+                    if (_avatarAttachmentLocalTransforms.TryGetValue(worldObject.Id, out var attachmentLocalTransform))
+                    {
+                        preservedAttachmentLocalTransforms[worldObject.Id] = attachmentLocalTransform;
+                    }
+                    if (_avatarAttachmentSkins.TryGetValue(worldObject.Id, out var attachmentSkins))
+                    {
+                        preservedAttachmentSkins[worldObject.Id] = attachmentSkins;
+                    }
+
+                    CollectTextureIds(worldObject.FaceMaterials, preservedTextureIds);
+                    if (worldObject.Geometry is { } geometry)
+                    {
+                        CollectTextureIds(geometry.Materials, preservedTextureIds);
+                    }
+                    if (worldObject.LightImage is { } lightImage)
+                    {
+                        AddTextureId(lightImage.TextureId, preservedTextureIds);
+                    }
+                    if (worldObject.Particles is { } particles)
+                    {
+                        AddTextureId(particles.TextureId, preservedTextureIds);
+                    }
+                }
+
+                var preservedTextures = new List<WorldTextureAsset>(preservedTextureIds.Count);
+                foreach (var textureId in preservedTextureIds)
+                {
+                    if (_textures.TryGetValue(textureId, out var texture))
+                    {
+                        preservedTextures.Add(texture);
+                    }
+                }
+
+                Clear();
+
+                if (preservedObjects.Count > 0)
+                {
+                    // Move the preserved subtree above the range region local ids use (they arrive as 32-bit
+                    // simulator indices) so new-region objects cannot steal their mappings.
+                    var remappedLocalIds = new Dictionary<uint, uint>(preservedObjects.Count);
+                    var nextLocalId = uint.MaxValue;
+                    foreach (var worldObject in preservedObjects)
+                    {
+                        remappedLocalIds[worldObject.LocalId] = nextLocalId--;
+                    }
+
+                    foreach (var worldObject in preservedObjects)
+                    {
+                        var preserved = worldObject with
+                        {
+                            LocalId = remappedLocalIds[worldObject.LocalId],
+                            ParentLocalId = worldObject.ParentLocalId != 0
+                                && remappedLocalIds.TryGetValue(worldObject.ParentLocalId, out var parentLocalId)
+                                ? parentLocalId
+                                : worldObject.ParentLocalId,
+                        };
+                        _objects[preserved.Id] = preserved;
+                        _objectIdsByLocalId[preserved.LocalId] = preserved.Id;
+                        AddChildLocked(preserved.ParentLocalId, preserved.Id);
+                        if (WorldVolumeMeshBuilder.IsFlexible(preserved))
+                        {
+                            _flexibleObjectCount++;
+                        }
+                        if (preserved.Shape == WorldPrimitiveShape.Avatar)
+                        {
+                            _avatarCount++;
+                            _avatarIds.Add(preserved.Id);
+                        }
+                        if (preserved.IsMoving == true)
+                        {
+                            _movingObjectCount++;
+                        }
+                    }
+
+                    if (preservedAvatarGeometry is not null)
+                    {
+                        _avatarGeometry[selfAvatarId] = preservedAvatarGeometry;
+                    }
+
+                    foreach (var pair in preservedAttachmentTransforms)
+                    {
+                        _avatarAttachmentTransforms[pair.Key] = pair.Value;
+                    }
+                    foreach (var pair in preservedAttachmentLocalTransforms)
+                    {
+                        _avatarAttachmentLocalTransforms[pair.Key] = pair.Value;
+                    }
+                    foreach (var pair in preservedAttachmentSkins)
+                    {
+                        _avatarAttachmentSkins[pair.Key] = pair.Value;
+                    }
+
+                    foreach (var texture in preservedTextures)
+                    {
+                        _textures[texture.Id] = texture;
+                        TouchTextureLocked(texture.Id);
+                        _textureBytes += texture.ByteCount;
+                    }
+
+                    MarkAllStaticCellsLocked();
+                    BumpAllAvatarGeometryLocked();
+                    _revision++;
+                }
+            }
+        }
+
+        private static void CollectTextureIds(
+            IReadOnlyList<WorldSurfaceMaterial> materials,
+            HashSet<Guid> textureIds)
+        {
+            foreach (var material in materials)
+            {
+                AddTextureId(material.TextureId, textureIds);
+                AddTextureId(material.NormalTextureId, textureIds);
+                AddTextureId(material.SpecularTextureId, textureIds);
+                AddTextureId(material.PbrMetallicRoughnessTextureId, textureIds);
+                AddTextureId(material.PbrEmissiveTextureId, textureIds);
+                AddTextureId(material.OcclusionTextureId, textureIds);
+            }
+        }
+
+        private static void AddTextureId(Guid textureId, HashSet<Guid> textureIds)
+        {
+            if (textureId != Guid.Empty)
+            {
+                textureIds.Add(textureId);
+            }
+        }
+
+        public WorldSceneSnapshot Capture(bool includeAttachmentState = true)
+        {
+            lock (_gate)
+            {
+                var key = CaptureKeyLocked();
+                if (includeAttachmentState == true)
+                {
+                    var fullKey = (key, _attachmentStateVersion);
+                    if (_hasCachedFull == true && _cachedFullKey.Equals(fullKey) == true)
+                    {
+                        return _cachedFullSnapshot!;
+                    }
+
+                    if (_hasCachedStatic == false || _cachedStaticKey.Equals(key) == false)
+                    {
+                        _cachedStaticSnapshot = CreateSnapshotLocked(includeAttachmentState: false);
+                        _cachedStaticKey = key;
+                        _hasCachedStatic = true;
+                    }
+
+                    // Attachment transforms change every animation tick while objects, terrain and textures
+                    // usually do not; a full capture can share the expensive base collections and copy only
+                    // the attachment dictionaries.
+                    var full = BuildFullSnapshotLocked(_cachedStaticSnapshot!);
+                    _cachedFullSnapshot = full;
+                    _cachedFullKey = fullKey;
+                    _hasCachedFull = true;
+                    return full;
+                }
+
+                if (_hasCachedStatic == true && _cachedStaticKey.Equals(key) == true)
+                {
+                    return _cachedStaticSnapshot!;
+                }
+
+                var snapshot = CreateSnapshotLocked(includeAttachmentState: false);
+                _cachedStaticSnapshot = snapshot;
+                _cachedStaticKey = key;
+                _hasCachedStatic = true;
+                return snapshot;
+            }
+        }
+
+        private SnapshotBaseKey CaptureKeyLocked()
+        {
+            return new SnapshotBaseKey(
+                _revision,
+                _generation,
+                _textureRevision,
+                _terrainRevision,
+                _staticCellEpoch,
+                _avatarGeometryVersion,
+                _objectTransformVersion,
+                _snapshotContentVersion,
+                _waterHeight,
+                _wind,
+                _terrainMaterial);
+        }
+
+        private WorldSceneSnapshot CreateSnapshotLocked(bool includeAttachmentState)
+        {
+            return new WorldSceneSnapshot(
+                _revision,
+                _generation,
+                _objects.Values.ToArray(),
+                _terrain.Values.ToArray(),
+                new Dictionary<Guid, WorldTextureAsset>(_textures),
+                _terrainMaterial)
+            {
+                WaterHeight = _waterHeight,
+                Wind = _wind,
+                AvatarAttachmentTransforms = includeAttachmentState
+                    ? new Dictionary<Guid, Matrix4x4>(_avatarAttachmentTransforms)
+                    : WorldSceneSnapshot.EmptyTransforms,
+                AvatarAttachmentLocalTransforms = includeAttachmentState
+                    ? new Dictionary<Guid, Matrix4x4>(_avatarAttachmentLocalTransforms)
+                    : WorldSceneSnapshot.EmptyTransforms,
+                AvatarAttachmentSkins = includeAttachmentState
+                    ? _avatarAttachmentSkins.ToDictionary(pair => pair.Key, pair => pair.Value)
+                    : WorldSceneSnapshot.EmptySkins,
+                TextureRevision = _textureRevision,
+                StaticCellSerials = (long[])_staticCellSerials.Clone(),
+                StaticCellEpoch = _staticCellEpoch,
+                TerrainRevision = _terrainRevision,
+            };
+        }
+
+        private WorldSceneSnapshot BuildFullSnapshotLocked(WorldSceneSnapshot basis)
+        {
+            return new WorldSceneSnapshot(
+                basis.Revision,
+                basis.Generation,
+                basis.Objects,
+                basis.Terrain,
+                basis.Textures,
+                basis.TerrainMaterial)
+            {
+                WaterHeight = basis.WaterHeight,
+                Wind = basis.Wind,
+                AvatarAttachmentTransforms = new Dictionary<Guid, Matrix4x4>(_avatarAttachmentTransforms),
+                AvatarAttachmentLocalTransforms = new Dictionary<Guid, Matrix4x4>(_avatarAttachmentLocalTransforms),
+                AvatarAttachmentSkins = _avatarAttachmentSkins.ToDictionary(pair => pair.Key, pair => pair.Value),
+                TextureRevision = basis.TextureRevision,
+                StaticCellSerials = basis.StaticCellSerials,
+                StaticCellEpoch = basis.StaticCellEpoch,
+                TerrainRevision = basis.TerrainRevision,
+            };
+        }
+
+        private void TrackParentLocked(WorldSceneObject? existing, WorldSceneObject worldObject)
+        {
+            if (existing is not null && existing.ParentLocalId != worldObject.ParentLocalId)
+            {
+                RemoveChildLocked(existing.ParentLocalId, worldObject.Id);
+            }
+
+            if (worldObject.ParentLocalId != 0
+                && (existing is null || existing.ParentLocalId != worldObject.ParentLocalId))
+            {
+                AddChildLocked(worldObject.ParentLocalId, worldObject.Id);
+            }
+
+            if (existing is not null
+                && existing.LocalId != worldObject.LocalId
+                && _childIdsByParentLocalId.Remove(existing.LocalId, out var children) == true)
+            {
+                _childIdsByParentLocalId[worldObject.LocalId] = children;
+            }
+        }
+
+        private void AddChildLocked(uint parentLocalId, Guid childId)
+        {
+            if (parentLocalId == 0)
+            {
+                return;
+            }
+
+            if (_childIdsByParentLocalId.TryGetValue(parentLocalId, out var children) == false)
+            {
+                children = [];
+                _childIdsByParentLocalId[parentLocalId] = children;
+            }
+
+            children.Add(childId);
+        }
+
+        private void RemoveChildLocked(uint parentLocalId, Guid childId)
+        {
+            if (parentLocalId == 0
+                || _childIdsByParentLocalId.TryGetValue(parentLocalId, out var children) == false)
+            {
+                return;
+            }
+
+            children.Remove(childId);
+            if (children.Count == 0)
+            {
+                _childIdsByParentLocalId.Remove(parentLocalId);
             }
         }
 
         /// <summary>
-        /// Shallow snapshot of the object list and generation for avatar animation. The animation
-        /// tick does not need the textures, terrain, water or wind that <see cref="Capture"/> copies.
+        /// Shallow snapshot of avatar roots and every object parented below them. The animation tick only needs
+        /// avatars, their worn linksets and nested attachment children, so walking the incrementally maintained
+        /// parent index avoids copying every region object at 30 Hz in crowded regions. The destination and the
+        /// scratch set/stack are reused by the caller.
         /// </summary>
-        public (WorldSceneObject[] Objects, long Generation) CaptureObjectList()
+        public long CaptureAvatarForest(List<WorldSceneObject> destination)
         {
+            ArgumentNullException.ThrowIfNull(destination);
             lock (_gate)
             {
-                return (_objects.Values.ToArray(), _generation);
+                destination.Clear();
+                _avatarForestVisited.Clear();
+                _avatarForestStack.Clear();
+                foreach (var avatarId in _avatarIds)
+                {
+                    if (_objects.TryGetValue(avatarId, out var worldObject) == false
+                        || _avatarForestVisited.Add(worldObject.Id) == false)
+                    {
+                        continue;
+                    }
+
+                    destination.Add(worldObject);
+                    _avatarForestStack.Push(worldObject.LocalId);
+                    while (_avatarForestStack.Count > 0)
+                    {
+                        var parentLocalId = _avatarForestStack.Pop();
+                        if (_childIdsByParentLocalId.TryGetValue(parentLocalId, out var childIds) == false)
+                        {
+                            continue;
+                        }
+
+                        foreach (var childId in childIds)
+                        {
+                            if (_avatarForestVisited.Add(childId) == false
+                                || _objects.TryGetValue(childId, out var child) == false)
+                            {
+                                continue;
+                            }
+
+                            destination.Add(child);
+                            _avatarForestStack.Push(child.LocalId);
+                        }
+                    }
+                }
+
+                return _generation;
             }
         }
 

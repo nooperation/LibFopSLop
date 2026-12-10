@@ -4,6 +4,7 @@ using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using CoreJ2K;
 using LibFopSLop.Client;
+using LibFopSLop.Protocol;
 using LibFopSLop.Protocol.Http;
 using SkiaSharp;
 
@@ -80,15 +81,19 @@ namespace LibFopSLop.Avalonia.Services
             return data?.ToArray();
         }
 
-        public static DecodedTexture? DecodeTextureToRgba(byte[] texture)
+        /// <summary>
+        /// Decodes a world texture to RGBA. When <paramref name="maximumDimension"/> is positive the
+        /// JPEG2000 decoder discards resolution levels up front, so a 1024/512 cap does not pay for a full
+        /// 2048/4096 decode. The caller still downsamples for non-power-of-two ratios.
+        /// </summary>
+        public static DecodedTexture? DecodeTextureToRgba(byte[] texture, int maximumDimension = 0)
         {
             if (texture.Length == 0)
             {
                 return null;
             }
 
-            using var input = new MemoryStream(texture, writable: false);
-            using var source = J2kImage.DecodeToImage<SKBitmap>(input);
+            using var source = DecodeJpeg2000(texture, SelectReductionLevel(texture, maximumDimension));
             if (source is null || source.Width <= 0 || source.Height <= 0)
             {
                 return null;
@@ -113,6 +118,61 @@ namespace LibFopSLop.Avalonia.Services
             }
 
             return new DecodedTexture(converted.Width, converted.Height, pixels, hasAlpha);
+        }
+
+        /// <summary>
+        /// Converts the dimension cap into CoreJ2K's decoder resolution level. That level counts the
+        /// codestream's decomposition levels, so the full-resolution level is the COD value; each step
+        /// down halves the decoded image. A 700 px source capped at 600 stays at full resolution and is
+        /// downsampled afterwards, while 2048 capped at 1024 decodes at half.
+        /// </summary>
+        private static int SelectReductionLevel(byte[] texture, int maximumDimension)
+        {
+            if (Jpeg2000Image.TryReadCodestreamInfo(texture, out var width, out var height, out var levels) == false)
+            {
+                // Unknown header: a high level lets the decoder clamp to full resolution.
+                return 31;
+            }
+
+            levels = Math.Max(0, levels);
+            if (maximumDimension <= 0)
+            {
+                return levels;
+            }
+
+            var longest = Math.Max(width, height);
+            var reduction = 0;
+            while (reduction < levels && (longest >> (reduction + 1)) >= maximumDimension)
+            {
+                reduction++;
+            }
+
+            return Math.Max(0, levels - reduction);
+        }
+
+        private static SKBitmap? DecodeJpeg2000(byte[] texture, int reductionLevel)
+        {
+            using var input = new MemoryStream(texture, writable: false);
+            if (reductionLevel <= 0)
+            {
+                return J2kImage.DecodeToImage<SKBitmap>(input);
+            }
+
+            try
+            {
+                var configuration = new CoreJ2K.Configuration.J2KDecoderConfiguration
+                {
+                    ResolutionLevel = reductionLevel,
+                };
+                using var image = J2kImage.FromBytes(texture, configuration);
+                return image.As<SKBitmap>();
+            }
+            catch (Exception exception)
+            {
+                Debug.WriteLine($"Reduced-resolution JPEG2000 decode failed ({exception.Message}); decoding full size.");
+                input.Position = 0;
+                return J2kImage.DecodeToImage<SKBitmap>(input);
+            }
         }
 
         public sealed record DecodedTexture(int Width, int Height, byte[] Rgba, bool HasAlpha);

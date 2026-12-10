@@ -31,6 +31,41 @@ namespace LibFopSLop.Protocol.Wire
         private const int MaximumFaces = 45;
         private const int MaximumIndexFlagGroups = 9;
         private const int GuidSize = 16;
+        // Face index byte plus UUID, color, scale S/T, offset S/T, rotation, bump, media, glow and material UUID.
+        private const int SingleFaceEntrySize = 1 + GuidSize + 4 + (2 * 4) + (3 * 2) + 3 + GuidSize;
+
+        /// <summary>
+        /// Decodes the fixed single-face texture entry ObjectImage carries (LLTextureEntry::pack with a face
+        /// header): the face index, then that face's full texture-entry fields.
+        /// </summary>
+        internal static bool TryDecodeSingleFace(ReadOnlySpan<byte> source, out int face, out SimTextureFace value)
+        {
+            face = 0;
+            value = default;
+            if (source.Length != SingleFaceEntrySize || source[0] >= MaximumFaces)
+            {
+                return false;
+            }
+
+            var fields = source[1..];
+            value = new SimTextureFace(
+                ReadGuid(fields),
+                fields[16],
+                fields[17],
+                fields[18],
+                fields[19],
+                ReadSingle(fields[20..]),
+                ReadSingle(fields[24..]),
+                ReadInt16(fields[28..]),
+                ReadInt16(fields[30..]),
+                ReadInt16(fields[32..]),
+                fields[34],
+                fields[35],
+                fields[36],
+                ReadGuid(fields[37..]));
+            face = source[0];
+            return true;
+        }
 
         internal static SimTextureFace[] Decode(ReadOnlySpan<byte> source, int faceCount)
         {

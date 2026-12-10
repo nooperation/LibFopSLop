@@ -248,12 +248,22 @@ before starting the viewer:
 
 The server binds only to `127.0.0.1`. Endpoints are `/status`, `/world`, `/events` (or `/logs`,
 optionally `?after=<sequence>`), `/screenshot` (PNG), `/texture?id=<uuid>` (PNG for a loaded scene
-texture), `/config`, `/health`, and `POST /input`. Synthetic input actions are `selectWorld`,
+texture), `/hudpick?x=<pixels>&y=<pixels>` (every HUD triangle under a viewport point with its face,
+surface coordinate ST, texture coordinate UV, and front/back facing), `/hudmesh` (the built HUD
+mesh grouped by object and material slot, with HUD-space bounds and batches), `/config`, `/health`,
+and `POST /input`. Synthetic input actions are `selectWorld`,
 `selectChat`, `press`, `move`, `release`, `wheel`, `orbit`, `zoom`, `resetCamera`, `teleport`, `turn`,
 `walk`, `stopWalking`, `stand`, `pickAvatar`, `pointShadows`, `directionalShadows`, `terrainDebug`,
-`bloom`, `attachmentBones`, `physicsTest`, and `water`; the toggle actions take
-`{"enabled":false}` for A/B captures. `/world` also reports each avatar's driven physics morph
+`bloom`, `attachmentBones`, `physicsTest`, `touchHud`, `objectFlags`, and `water`; the toggle actions
+take `{"enabled":false}` for A/B captures. `/world` also reports each avatar's driven physics morph
 weights.
+`touchHud` touches the front-facing HUD surface under `x`/`y` with the same face and
+llDetectedTouchST/UV values a real click sends. Diagnostics callers can vary the convention with
+`stFlipU`, `stFlipV`, `uvFlipU`, `uvFlipV`, explicit `stU`/`stV`/`uvU`/`uvV`, a `face` filter,
+`surfaceFace` to send a face other than the picked one, `includeBackFaces` to pick a culled surface,
+or `menuTouch` to send the viewer's uninitialized pick instead of a surface. `objectFlags` reports
+the observed ObjectUpdate flags (including `HandlesTouch`), click action, attachment item id and
+name-value pairs for an object id.
 `press` and `move` accept a `modifiers` string, for example `"Alt, Control"`, to exercise picked-point
 camera controls. Camera status includes the rendered `eye`, `focus`, `focusDistance`, and
 `followingAvatar` state; `distance` retains the avatar-follow zoom setting.
@@ -278,7 +288,9 @@ counts received and filtered avatar-animation broadcasts. When a token is config
 
 ## Asset caching
 
-Asset downloads persist across restarts in `%LOCALAPPDATA%\LibFopSLop\assets\v1` on Windows, with a default 2 GiB least-recently-used budget. Textures (including avatar bakes), meshes, GLTF materials, animations and sounds use the library cache before downloading. Decoded CPU/GPU data still uses the existing in-memory budgets. Corrupt entries are fetched again and disk-cache failures appear in diagnostics under `asset-cache`.
+Asset downloads persist across restarts in `%LOCALAPPDATA%\LibFopSLop\assets\v1` on Windows, with a default 2 GiB least-recently-used budget. Textures (including avatar bakes), meshes, GLTF materials, animations and sounds use the library cache before downloading. A second-tier `decoded-textures-v1` cache stores decoded RGBA, the mip chain and the BC1/BC3 payload, keyed by texture id and decode dimension, so warm starts skip the JPEG2000 decode, mip generation and recompression; it trims to 512 MiB least-recently-used and still reads version-1 RGBA-only entries. After a compressed GPU upload the scene drops its own RGBA and mip copy, keeping the BC levels for re-upload after eviction (terrain PBR swatches and non-S3TC hosts keep their pixels). Full and compressed object updates also persist per region in `viewer/object-cache/v1` as gzipped JSON keyed by local id and CRC; RegionHandshakeReply advertises the cache only when rows exist, and matching `ObjectUpdateCached` probes restore objects without a simulator request. In-memory and GPU budgets bound live use. Corrupt entries are fetched again and disk-cache failures appear in diagnostics under `asset-cache`; `/status.objectCache` reports hits, misses and probed rows.
+
+Grid HTTP uses a bounded connection pool (32 per server, HTTP/2 preferred with an HTTP/1.1 fallback) and 10-minute pooled connections; the texture-CDN fallback and map tiles use smaller pools. Texture and mesh downloads start at 12 and 16 requests and adapt between 4–16 and 4–24 with a latency/failure-driven window. Preferences > World sets the total simulator bandwidth (500–10000 Kbps, default 3000), which scales the viewer's default Resend/Land/Wind/Cloud/Task/Texture/Asset shares at login.
 
 ## Deliberate limits
 
@@ -411,8 +423,28 @@ Asset downloads persist across restarts in `%LOCALAPPDATA%\LibFopSLop\assets\v1`
   that presented position, and the self body and its attachments are moved on the GPU each frame by a
   rigid model transform, so they track the camera without re-skinning.
   `/status` reports `renderer.frameTiming` (frame-interval p50/p95/p99/max and hitches over the last 600
-  frames). Setting `LIBFOPSLOP_WORLD_FIXTURE_DENSITY=N` with the fixture fills all 256 terrain patches and
-  adds an N×N grid of textured linked prim pairs for frame-pacing measurements.
+  frames) plus `renderer.stages` CPU milliseconds per render stage. Set `LIBFOPSLOP_GPU_TIMING=1` (or pass
+  `-GpuTiming` to `tools/benchmark-world-fixture.ps1`) to add `renderer.gpuStages` from
+  `EXT_disjoint_timer_query`, with `renderer.gpuTiming` reporting extension/API availability and query counts.
+  Timer queries are opt-in because some drivers serialize them. The World tab's **Perf** toggle opens an overlay
+  with frame p50/p95, CPU and GPU stage costs, draw counts, resident textures and GC counts (`renderer.performanceText`
+  in `/status`; the `performanceOverlay` input action toggles it). Preferences > World can pick Low/Balanced/High
+  automatically from the reported `GL_RENDERER` (opt-in; software and Intel HD/UHD parts get Low, other integrated
+  GPUs Balanced, NVIDIA/AMD discrete parts High), and exposes a 0.5×–2× volume-detail bias (the viewer's
+  `RenderVolumeLODFactor`) that changes prim tessellation without moving the draw distance. `renderer.loadTimeline`
+  records region-entry milestones (first terrain, objects, 90% of the settled object count, texture decode, texture
+  upload) and live pending/decoded/uploaded counts. World textures decode at the JPEG2000 discard level matching the 1024 px (512 px on Low) cap,
+  are BC1/BC3-compressed on the decode workers, and upload with `glCompressedTexImage2D` when the context
+  exposes S3TC; otherwise the renderer uses RGBA.
+  `renderer.textureCache.compressedTexturesSupported` reports the capability and
+  `compressedTextures`/`compressedTextureBytes` the resident compressed set; the resident byte budget adapts to
+  eviction pressure (`gpuTextureByteLimit`/`gpuTextureEvictions`/`gpuTextureBudgetReductions`). Static geometry is split into
+  32 m region cells with per-cell VAO/VBO/IBO buffers; a static object edit re-tessellates and re-uploads only
+  its cell while the rest keep drawing (`renderer.meshBuilds.activeStaticCells`/`staticCellsReused`).
+  Setting `LIBFOPSLOP_WORLD_FIXTURE_DENSITY=N` with the fixture fills all 256 terrain patches and
+  adds an N×N grid of textured linked prim pairs for frame-pacing measurements. `tools/benchmark-live.ps1`
+  runs the same metrics against a live login through the smoke auto-login; pass `-ColdObjectCache` for a
+  disposable empty object cache or `-GpuTiming` for GPU stage timers.
   Unsupported OpenGL hosts show a **3D unavailable** message; Android, iOS, and WebAssembly hosts are not
   validated. Profile pictures, group insignias, pick snapshots, and map tiles are decoded and shown. Sound
   assets can be previewed
@@ -420,9 +452,14 @@ Asset downloads persist across restarts in `%LOCALAPPDATA%\LibFopSLop\assets\v1`
   ViewerAsset, so textures fall back to the public Second Life asset CDN by UUID, and personal/Library
   assets fall back to the authorized inventory transfer path where the grid allows it.
 - For an offline visual check, start the viewer with `LIBFOPSLOP_WORLD_FIXTURE=1` and open the
-  World tab. The fixture draws terrain, water, the sky gradient, linked prims, a local light and a
-  radial particle burst without signing in; `renderer-todo.md` records the interactive validation
-  results.
+  World tab. The fixture draws terrain, water, the sky gradient, linked prims, a local light, a
+  radial particle burst and a screen-space HUD panel with a child prim (both using a HUD-only
+  checker texture) plus red/green face-coloured indicator spheres without signing in;
+  `renderer-todo.md` records the interactive validation
+  results. `LIBFOPSLOP_WORLD_FIXTURE_MOVING=1` adds a transform-updated green prim for the per-object
+  `uModel` path, and `LIBFOPSLOP_WORLD_FIXTURE_EDIT=1` retints a static prim every five seconds so
+  stationary-camera rebuilds exercise the per-cell static geometry cache (see
+  `renderer.meshBuilds.staticCellCacheHits/Misses/Cells` in `/status`).
 - No voice. Some region assets and visual effects remain unsupported as listed above.
 - No MFA or terms-acceptance flow. Those logins are reported with an explanation.
 - Uploads accept caller-encoded assets only: JPEG2000 for textures and snapshots, Ogg Vorbis for

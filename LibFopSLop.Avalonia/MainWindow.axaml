@@ -447,12 +447,18 @@
                                       Scene="{Binding RenderScene}"
                                       Camera="{Binding RenderCamera}"
                                       QualityLevel="{Binding WorldQualityLevel, Mode=TwoWay}"
+                                      AutoQuality="{Binding WorldQualityAuto}"
+                                      VolumeLodFactor="{Binding WorldVolumeLodBias}"
+                                      DrawDistance="{Binding WorldDrawDistance}"
+                                      MaximumFrameRate="{Binding WorldMaximumFrameRate}"
+                                      RenderResolutionScale="{Binding WorldRenderScale}"
+                                      DynamicRenderResolution="{Binding WorldDynamicRenderResolution}"
                                       IsSettling="{Binding IsWorldSettling}"
                                       HorizontalAlignment="Stretch"
                                       VerticalAlignment="Stretch"
-                                      ToolTip.Tip="W/S moves, A/D turns, and E jumps. Alt-drag focuses and zooms; Ctrl+Alt-drag orbits the clicked point; Ctrl+Alt+Shift-drag pans. Ctrl-drag also orbits. Right-drag orbits, middle-drag pans, the wheel zooms, and Escape follows your avatar."
+                                      ToolTip.Tip="W/S moves, A/D turns, and E jumps. Alt-drag focuses and zooms; Ctrl+Alt-drag orbits the clicked point; Ctrl+Alt+Shift-drag pans. Ctrl-drag also orbits. Right-click opens the object/ground menu, middle-drag pans, the wheel zooms, and Escape follows your avatar."
                                       AutomationProperties.Name="Current region 3D view"
-                                      AutomationProperties.HelpText="W/S moves, A/D turns, E jumps, and left-click selects a prim. Alt-drag focuses and zooms; Ctrl+Alt-drag or Ctrl-drag orbits the clicked point; Ctrl+Alt+Shift-drag pans. Right-drag orbits, middle-drag pans, the wheel zooms, and Escape returns to avatar follow." />
+                                      AutomationProperties.HelpText="W/S moves, A/D turns, E jumps, and left-click selects a prim. Alt-drag focuses and zooms; Ctrl+Alt-drag or Ctrl-drag orbits the clicked point; Ctrl+Alt+Shift-drag pans. Right-click opens the object or ground menu, middle-drag pans, the wheel zooms, and Escape returns to avatar follow." />
               <Border IsVisible="{Binding HasInitializationError, ElementName=WorldViewport}"
                       Background="#E61F2933"
                       CornerRadius="8"
@@ -477,11 +483,62 @@
                         HorizontalAlignment="Right"
                         VerticalAlignment="Top"
                         AutomationProperties.Name="3D quality preset"
-                        ToolTip.Tip="Controls world draw distance and terrain detail.">
+                        ToolTip.Tip="Controls world draw distance, texture detail and effects. Low skips FXAA, bloom and shadows; Ultra raises the draw distance to 256 m and textures to 2048 px.">
                 <ComboBoxItem Content="Low" />
                 <ComboBoxItem Content="Balanced" />
                 <ComboBoxItem Content="High" />
+                <ComboBoxItem Content="Ultra" />
               </ComboBox>
+              <ComboBox SelectedIndex="{Binding WorldDrawDistanceIndex, Mode=TwoWay}"
+                        Margin="8,44,8,8"
+                        HorizontalAlignment="Right"
+                        VerticalAlignment="Top"
+                        AutomationProperties.Name="World draw distance"
+                        ToolTip.Tip="Caps how far the 3D view builds and draws. Lower values keep very dense regions responsive.">
+                <ComboBoxItem Content="Quality preset" />
+                <ComboBoxItem Content="32 m" />
+                <ComboBoxItem Content="64 m" />
+                <ComboBoxItem Content="96 m" />
+                <ComboBoxItem Content="128 m" />
+                <ComboBoxItem Content="192 m" />
+                <ComboBoxItem Content="256 m" />
+                <ComboBoxItem Content="512 m" />
+                <ComboBoxItem Content="1024 m (Unlimited)" />
+              </ComboBox>
+              <ComboBox SelectedIndex="{Binding WorldMaximumFrameRateIndex, Mode=TwoWay}"
+                        Margin="8,80,8,8"
+                        HorizontalAlignment="Right"
+                        VerticalAlignment="Top"
+                        AutomationProperties.Name="3D frame rate cap"
+                        ToolTip.Tip="Caps the 3D view's frame rate. Lower values save power; Unlimited follows the display.">
+                <ComboBoxItem Content="Unlimited" />
+                <ComboBoxItem Content="30 FPS" />
+                <ComboBoxItem Content="60 FPS" />
+                <ComboBoxItem Content="90 FPS" />
+                <ComboBoxItem Content="120 FPS" />
+                <ComboBoxItem Content="144 FPS" />
+              </ComboBox>
+              <ComboBox SelectedIndex="{Binding WorldRenderScaleIndex, Mode=TwoWay}"
+                        Margin="8,116,8,8"
+                        HorizontalAlignment="Right"
+                        VerticalAlignment="Top"
+                        AutomationProperties.Name="3D render resolution"
+                        ToolTip.Tip="Renders the 3D view at a fraction of the window resolution and upscales it. Auto adjusts the fraction to hold the frame rate; lower fixed values are faster on weak GPUs.">
+                <ComboBoxItem Content="Auto" />
+                <ComboBoxItem Content="100%" />
+                <ComboBoxItem Content="90%" />
+                <ComboBoxItem Content="80%" />
+                <ComboBoxItem Content="75%" />
+                <ComboBoxItem Content="66%" />
+                <ComboBoxItem Content="50%" />
+              </ComboBox>
+              <ToggleButton Content="Perf"
+                            Margin="8,152,8,8"
+                            HorizontalAlignment="Right"
+                            VerticalAlignment="Top"
+                            IsChecked="{Binding ShowPerformanceDetails, ElementName=WorldViewport, Mode=TwoWay}"
+                            AutomationProperties.Name="Performance overlay"
+                            ToolTip.Tip="Shows per-stage CPU and GPU frame timings above the renderer status bar." />
               <Border IsVisible="{Binding HasSelectedObject, ElementName=WorldViewport}"
                       Background="#CC131A22"
                       CornerRadius="5"
@@ -494,6 +551,21 @@
                            Foreground="White"
                            FontSize="12"
                            AutomationProperties.Name="Selected world object" />
+              </Border>
+              <Border IsVisible="{Binding ShowPerformanceDetails, ElementName=WorldViewport}"
+                      Background="#CC131A22"
+                      CornerRadius="5"
+                      Padding="8,5"
+                      MaxWidth="640"
+                      Margin="8,8,8,42"
+                      HorizontalAlignment="Left"
+                      VerticalAlignment="Bottom"
+                      AutomationProperties.LiveSetting="Polite">
+                <TextBlock Text="{Binding PerformanceText, ElementName=WorldViewport}"
+                           Foreground="#DDE7F0"
+                           FontSize="11"
+                           TextWrapping="Wrap"
+                           AutomationProperties.Name="Renderer performance details" />
               </Border>
               <Border IsVisible="{Binding !HasInitializationError, ElementName=WorldViewport}"
                       Background="#99131A22"

@@ -463,6 +463,15 @@ namespace LibFopSLop.Client
         public string? Detail { get; init; }
     }
 
+    /// <summary>
+    /// Object-property messages the simulator streamed but this client does not apply yet, so missing-feature causes
+    /// are visible from /status without a packet trace. Classic <c>ObjectMaterial</c> is the legacy
+    /// wood/metal/glass material override (PBR overrides arrive as GenericStreamingMessage and are applied);
+    /// <c>ObjectShape</c> would change prim shape parameters in place. Standalone <c>ObjectExtraParams</c> rows are
+    /// applied and are not counted here.
+    /// </summary>
+    public sealed record UnhandledObjectMessages(long ObjectMaterial, long ObjectShape);
+
     public sealed class ObjectsClient
     {
         private readonly SecondLifeClient _client;
@@ -476,6 +485,18 @@ namespace LibFopSLop.Client
         {
             return _client.GetConnectedSession().Objects.GetObserved();
         }
+
+        /// <summary>ObjectUpdateCached probes restored from the persistent object cache.</summary>
+        public long ObjectCacheHits => _client.GetConnectedSession().ObjectCacheHits;
+
+        /// <summary>ObjectUpdateCached probes that required a simulator request.</summary>
+        public long ObjectCacheMisses => _client.GetConnectedSession().ObjectCacheMisses;
+
+        /// <summary>ObjectUpdateCached rows probed by the simulator this session.</summary>
+        public long CachedRowsReceived => _client.GetConnectedSession().CachedRowsReceived;
+
+        /// <summary>Inbound object-property messages the client does not apply yet.</summary>
+        public UnhandledObjectMessages UnhandledMessages => _client.GetConnectedSession().UnhandledMessages;
 
         /// <summary>
         /// Returns the glTF material override the simulator last streamed for an observed object, or null when every face

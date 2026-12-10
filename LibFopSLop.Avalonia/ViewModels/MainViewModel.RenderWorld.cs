@@ -14,13 +14,53 @@ namespace LibFopSLop.Avalonia.ViewModels
 {
     public sealed partial class MainViewModel
     {
-        private readonly WorldGeometryAssetService _worldGeometryAssets = new();
-        private readonly WorldTextureAssetService _worldTextureAssets = new();
+        private readonly WorldGeometryAssetService _worldGeometryAssets = new(new MeshBlockDiskCache());
+        private readonly Dictionary<Guid, WornGeometryRetryState> _wornGeometryRetries = [];
+        private long _lastWornGeometrySweepTimestamp;
+        private long _wornGeometryRetriesIssued;
+        private readonly record struct WornGeometryRetryState(int Attempts, long NextTimestamp);
+        // Last inputs of the projected-LOD / texture-demand scan; identical inputs skip the scan.
+        private bool _hasRenderObjectLodScan;
+        private long _renderObjectLodRevision;
+        private long _renderObjectLodGeneration;
+        private long _renderObjectLodAvatarVersion;
+        private long _renderObjectLodTextureRevision;
+        private long _renderObjectLodTransformVersion;
+        private bool _renderObjectLodHasCameraForward;
+        private Vector3 _renderObjectLodCameraPosition;
+        private Vector3 _renderObjectLodCameraForward;
+        // The scan is sliced across a 100 ms timer so it never blocks the world tick for its full
+        // 30–45 ms; this is the in-flight pass state.
+        private bool _renderObjectLodScanRequested;
+        private bool _renderObjectLodScanActive;
+        private WorldSceneSnapshot? _renderObjectLodScanScene;
+        private readonly Dictionary<uint, WorldSceneObject> _renderObjectLodScanObjects = [];
+        private int _renderObjectLodScanCursor;
+        // Resolved world positions for texture demand, keyed by object id and reused while the same
+        // scene object instance remains. Linked prims resolve their parent chain every pass otherwise.
+        private readonly Dictionary<Guid, TextureDemandPosition> _textureDemandPositions = [];
+        private long _textureDemandPositionsGeneration = -1;
+        private readonly record struct TextureDemandPosition(WorldSceneObject WorldObject, Vector3 Position, float Radius);
+        private Vector3 _renderObjectLodScanCameraPosition;
+        private Vector3 _renderObjectLodScanCameraForward;
+        private bool _renderObjectLodScanHasCameraForward;
+        private long _renderObjectLodScanMeshTicks;
+        private long _renderObjectLodScanDemandTicks;
+        private readonly WorldTextureAssetService _worldTextureAssets = new(new DecodedTextureDiskCache(ResolveDecodedTextureCacheDirectory()));
+
+        /// <summary>Allows cold-cache benchmarks to isolate decoded texture data without deleting the user's cache.</summary>
+        private static string ResolveDecodedTextureCacheDirectory()
+        {
+            return Environment.GetEnvironmentVariable("LIBFOPSLOP_DECODED_TEXTURE_CACHE_DIR") is { Length: > 0 } directory
+                ? directory
+                : ViewerPaths.RootDirectory;
+        }
         private readonly WorldMaterialAssetService _worldMaterialAssets = new();
         private readonly WorldPbrMaterialAssetService _worldPbrMaterialAssets = new();
         private readonly WorldAnimationAssetService _worldAnimations = new();
         private readonly SecondLifeSelfWearableService _selfWearables = new(new WorldTextureAssetService());
         private readonly Dictionary<Guid, IReadOnlyList<WorldSurfaceMaterial>> _avatarAppearanceMaterials = new();
+        private readonly Dictionary<Guid, int> _textureDemand = [];
         private readonly Dictionary<Guid, IReadOnlyDictionary<int, WorldSurfaceMaterial>> _avatarCompositionMaterials = new();
         private readonly Dictionary<Guid, int> _avatarAppearanceCompositionVersions = [];
         private int? _selfCofVersion;
@@ -35,6 +75,22 @@ namespace LibFopSLop.Avalonia.ViewModels
         };
         private readonly Dictionary<Guid, WorldAvatarProportions> _avatarAppearanceProportions = new();
         private readonly Dictionary<Guid, byte[]> _avatarAppearanceParameters = new();
+
+        // The object controller replaces these byte arrays only when an update carries new values and
+        // otherwise reuses the previous instance, so reference equality is a safe "unchanged" test.
+        // Terse movement updates dominate a region flood; re-decoding their unchanged TextureEntry was
+        // a large share of the per-update UI-thread cost.
+        private readonly Dictionary<Guid, RenderMaterialCacheEntry> _renderMaterialCache = [];
+        private long _materialDecodes;
+        private long _materialCacheHits;
+
+        private sealed record RenderMaterialCacheEntry(
+            byte[]? TextureEntry,
+            byte[]? TextureAnimation,
+            int PropertyFaceCount,
+            ObjectMaterialOverrideEvent? Override,
+            Vector4 FallbackColor,
+            IReadOnlyList<WorldSurfaceMaterial> Materials);
 
         /// <summary>
         /// Self-avatar parameters from the locally worn items (LLWearable::writeToAvatar). The appearance
@@ -57,12 +113,35 @@ namespace LibFopSLop.Avalonia.ViewModels
         private readonly Dictionary<Guid, long> _avatarGeometryRequestTimestamps = [];
         private readonly Dictionary<Guid, (Vector3 Position, long Timestamp)> _avatarMotionSamples = new();
         private readonly Dictionary<Guid, AvatarAttachmentFrame> _avatarAttachmentFrames = [];
+        // Reused by the 30 Hz animation tick so a crowded region does not allocate two lookup
+        // structures plus one list per avatar on every tick.
+        private readonly Dictionary<uint, WorldSceneObject> _animationObjectsByLocalId = [];
+        private readonly Dictionary<Guid, List<WorldSceneObject>> _animationWornObjectsByAvatar = [];
+        private readonly List<WorldSceneObject> _animationObjectBuffer = [];
+        private readonly List<(Guid AvatarId, float DistanceSquared)> _animationRemoteAvatars = [];
+        private readonly HashSet<Guid> _animationFullRemoteAvatars = [];
+        // These are cleared at the start of each tick. Local transform/skin dictionaries and avatar
+        // roots stay per-tick because the published WorldAvatarSkinFrame retains them.
+        private readonly Dictionary<Guid, Matrix4x4> _animationAttachmentTransforms = [];
+        private readonly HashSet<Guid> _animationActiveAvatars = [];
+        private readonly List<(SecondLifeAnimationSample Sample, int[] Priorities, float Weight)> _animationSamples = [];
         private readonly Dictionary<Guid, long> _textureRetryTimestamps = [];
-        private long _lastMissingTextureRefresh;
+        private int _missingTextureScanCursor;
+        private long _missingTextureScanGeneration = -1;
         private long _avatarAnimationTickCounter;
         private long _animationPrepMilliseconds;
         private long _animationAvatarMilliseconds;
         private long _animationPublishMilliseconds;
+        // Region-entry load milestones; -1 means the milestone has not been observed for the current region.
+        private long _loadTimelineStartedTimestamp;
+        private double _loadFirstTerrainMilliseconds = -1;
+        private double _loadFirstObjectMilliseconds = -1;
+        private double _loadHundredObjectsMilliseconds = -1;
+        private double _loadFirstTextureMilliseconds = -1;
+        private double _loadFirstTextureDecodeMilliseconds = -1;
+        private double _loadFirstTextureUploadMilliseconds = -1;
+        private int _loadPeakObjects;
+        private readonly LoadMilestoneTracker _loadMilestones = new();
         private readonly WorldSelfAvatarMotion _selfAvatarMotion = new();
         private long _selfAvatarMotionTimestamp;
         private readonly HashSet<Guid> _avatarAnimationInFlight = [];
@@ -136,8 +215,135 @@ namespace LibFopSLop.Avalonia.ViewModels
         private sealed record AvatarAnimationPlayback(
             IReadOnlyList<AvatarAnimationEntry> Animations);
 
-        public sealed record AvatarMorphParameterDiagnostic(
-            int Id,
+        internal object AvatarPlaybackDiagnostics => new
+        {
+            selfLocomotion = _selfId == Guid.Empty ? "None" : _avatarLocomotion.GetValueOrDefault(_selfId).ToString(),
+            selfAnimations = _selfId != Guid.Empty && _avatarAnimationPlaybacks.TryGetValue(_selfId, out var playback) == true
+                ? playback.Animations.Select(entry => entry.Id).ToArray()
+                : Array.Empty<Guid>(),
+            playbacks = _avatarAnimationPlaybacks.Count,
+            inFlight = _avatarAnimationInFlight.Count,
+        };
+
+        internal object RenderLoadDiagnostics => new
+        {
+            elapsedMs = _loadTimelineStartedTimestamp == 0
+                ? (double?)null
+                : Math.Round(Stopwatch.GetElapsedTime(_loadTimelineStartedTimestamp).TotalMilliseconds, 1),
+            firstTerrainMs = NullableMilliseconds(_loadFirstTerrainMilliseconds),
+            firstObjectMs = NullableMilliseconds(_loadFirstObjectMilliseconds),
+            hundredObjectsMs = NullableMilliseconds(_loadHundredObjectsMilliseconds),
+            firstTextureMs = NullableMilliseconds(_loadFirstTextureMilliseconds),
+            firstTextureDecodeMs = NullableMilliseconds(_loadFirstTextureDecodeMilliseconds),
+            firstTextureUploadMs = NullableMilliseconds(_loadFirstTextureUploadMilliseconds),
+            ninetyPercentObjectsMs = NullableMilliseconds(_loadMilestones.NinetyPercentMs),
+            peakObjects = _loadPeakObjects,
+            texturesPending = _worldTextureAssets.QueuedDownloads,
+            texturesDecoded = _worldTextureAssets.CompletedDownloads,
+            texturesUploaded = RenderScene.TextureUploadCount,
+            textureDemand = _textureDemand.Count,
+            textureDemandUpgrades = _worldTextureAssets.DemandUpgrades,
+            textureDemandDowngrades = _worldTextureAssets.DemandDowngrades,
+            textureUpgrades = _worldTextureAssets.TextureUpgrades,
+            meshRangeFetches = _worldGeometryAssets.MeshRangeFetches,
+            meshBlockCacheHits = _worldGeometryAssets.MeshBlockCacheHits,
+            meshWholeDownloads = _worldGeometryAssets.MeshWholeDownloads,
+            meshRangeFallbacks = _worldGeometryAssets.MeshRangeFallbacks,
+            wornGeometryRetries = Interlocked.Read(ref _wornGeometryRetriesIssued),
+            pendingObjectUpdates = _session.PendingObjectChanges,
+            coalescedObjectUpdates = _session.CoalescedObjectUpdates,
+            objectFlushBudgetHits = _session.ObjectFlushBudgetHits,
+            deferredObjectUpdates = _session.DeferredObjectUpdates,
+            materialDecodes = Interlocked.Read(ref _materialDecodes),
+            materialCacheHits = Interlocked.Read(ref _materialCacheHits),
+        };
+
+        private static double? NullableMilliseconds(double value)
+        {
+            return value < 0 ? null : Math.Round(value, 1);
+        }
+
+        internal void BeginRenderLoadTimeline()
+        {
+            _loadTimelineStartedTimestamp = Stopwatch.GetTimestamp();
+            _loadFirstTerrainMilliseconds = -1;
+            _loadFirstObjectMilliseconds = -1;
+            _loadHundredObjectsMilliseconds = -1;
+            _loadFirstTextureMilliseconds = -1;
+            _loadFirstTextureDecodeMilliseconds = -1;
+            _loadFirstTextureUploadMilliseconds = -1;
+            _loadPeakObjects = 0;
+            _loadMilestones.Reset();
+            _renderMaterialCache.Clear();
+            _materialDecodes = 0;
+            _materialCacheHits = 0;
+            _wornGeometryRetries.Clear();
+            _lastWornGeometrySweepTimestamp = 0;
+            _wornGeometryRetriesIssued = 0;
+            _hasRenderObjectLodScan = false;
+            _renderObjectLodScanRequested = false;
+            _renderObjectLodScanActive = false;
+            _renderObjectLodScanScene = null;
+            _renderObjectLodScanCursor = 0;
+            _renderObjectLodScanObjects.Clear();
+            _textureDemandPositions.Clear();
+            _textureDemandPositionsGeneration = -1;
+            _missingTextureScanCursor = 0;
+            _missingTextureScanGeneration = -1;
+        }
+
+        private void UpdateRenderLoadTimeline(int objectCount)
+        {
+            if (_loadTimelineStartedTimestamp == 0)
+            {
+                return;
+            }
+
+            if (objectCount > _loadPeakObjects)
+            {
+                _loadPeakObjects = objectCount;
+            }
+
+            var elapsedMs = Stopwatch.GetElapsedTime(_loadTimelineStartedTimestamp).TotalMilliseconds;
+            _loadMilestones.Observe(objectCount, elapsedMs);
+            if (_loadFirstTerrainMilliseconds >= 0
+                && _loadFirstObjectMilliseconds >= 0
+                && _loadHundredObjectsMilliseconds >= 0
+                && _loadFirstTextureMilliseconds >= 0
+                && _loadFirstTextureDecodeMilliseconds >= 0
+                && _loadFirstTextureUploadMilliseconds >= 0
+                && _loadMilestones.NinetyPercentMs >= 0)
+            {
+                return;
+            }
+
+            if (_loadFirstObjectMilliseconds < 0 && objectCount > 0)
+            {
+                _loadFirstObjectMilliseconds = elapsedMs;
+            }
+            if (_loadHundredObjectsMilliseconds < 0 && objectCount >= 100)
+            {
+                _loadHundredObjectsMilliseconds = elapsedMs;
+            }
+            if (_loadFirstTerrainMilliseconds < 0 && RenderScene.TerrainPatchCount > 0)
+            {
+                _loadFirstTerrainMilliseconds = elapsedMs;
+            }
+            if (_loadFirstTextureMilliseconds < 0 && RenderScene.TextureCount > 0)
+            {
+                _loadFirstTextureMilliseconds = elapsedMs;
+            }
+            if (_loadFirstTextureDecodeMilliseconds < 0 && _worldTextureAssets.CompletedDownloads > 0)
+            {
+                _loadFirstTextureDecodeMilliseconds = elapsedMs;
+            }
+            if (_loadFirstTextureUploadMilliseconds < 0 && RenderScene.TextureUploadCount > 0)
+            {
+                _loadFirstTextureUploadMilliseconds = elapsedMs;
+            }
+        }
+
+        public sealed record AvatarMorphParameterDiagnostic(            int Id,
             string Name,
             float Weight,
             float Min,
@@ -164,7 +370,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             get => _settings.WorldQualityLevel;
             set
             {
-                var quality = Math.Clamp(value, 0, 2);
+                var quality = Math.Clamp(value, 0, 3);
                 if (_settings.WorldQualityLevel == quality)
                 {
                     return;
@@ -172,7 +378,215 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 _settings.WorldQualityLevel = quality;
                 _settings.Save();
+                ApplyTextureDecodeBudget();
                 OnPropertyChanged();
+            }
+        }
+
+        /// <summary>Lets the viewport choose the quality preset from the detected GPU.</summary>
+        public bool WorldQualityAuto
+        {
+            get => _settings.WorldQualityAuto;
+            set
+            {
+                if (_settings.WorldQualityAuto == value)
+                {
+                    return;
+                }
+
+                _settings.WorldQualityAuto = value;
+                _settings.Save();
+                OnPropertyChanged();
+            }
+        }
+
+        /// <summary>Biases volume tessellation without changing the draw distance (0.5×–2×).</summary>
+        public double WorldVolumeLodBias
+        {
+            get => _settings.WorldVolumeLodBias;
+            set
+            {
+                var bias = Math.Clamp(value, 0.5, 2.0);
+                if (Math.Abs(_settings.WorldVolumeLodBias - bias) < 0.001)
+                {
+                    return;
+                }
+
+                _settings.WorldVolumeLodBias = bias;
+                _settings.Save();
+                OnPropertyChanged();
+            }
+        }
+
+        /// <summary>Matches the decoded texture cap to the GPU budget the tier can actually use.</summary>
+        private void ApplyTextureDecodeBudget()
+        {
+            _worldTextureAssets.MaximumDecodedDimension = WorldTextureAssetService.SelectDecodeDimension(_settings.WorldQualityLevel);
+        }
+
+        private static readonly int[] s_worldDrawDistances = [0, 32, 64, 96, 128, 192, 256, 512, 1024];
+        private static readonly int[] s_worldFrameRates = [0, 30, 60, 90, 120, 144];
+
+        /// <summary>3D frame-rate cap in frames per second; 0 renders uncapped.</summary>
+        public int WorldMaximumFrameRate
+        {
+            get => _settings.WorldMaximumFrameRate;
+            set
+            {
+                var rate = value == 0 ? 0 : Math.Clamp(value, 10, 360);
+                if (_settings.WorldMaximumFrameRate == rate)
+                {
+                    return;
+                }
+
+                _settings.WorldMaximumFrameRate = rate;
+                _settings.Save();
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(WorldMaximumFrameRateIndex));
+            }
+        }
+
+        public int WorldMaximumFrameRateIndex
+        {
+            get
+            {
+                var rate = WorldMaximumFrameRate;
+                var best = 0;
+                for (var index = 1; index < s_worldFrameRates.Length; index++)
+                {
+                    if (Math.Abs(s_worldFrameRates[index] - rate) < Math.Abs(s_worldFrameRates[best] - rate))
+                    {
+                        best = index;
+                    }
+                }
+
+                return best;
+            }
+            set
+            {
+                if (value >= 0 && value < s_worldFrameRates.Length)
+                {
+                    WorldMaximumFrameRate = s_worldFrameRates[value];
+                }
+            }
+        }
+
+        // Index 0 is automatic scaling; the rest are fixed fractions.
+        private static readonly double[] s_worldRenderScaleOptions = [0.0, 1.0, 0.9, 0.8, 0.75, 0.66, 0.5];
+
+        /// <summary>3D render resolution scale; the scene renders at this fraction and upscales to the window.</summary>
+        public double WorldRenderScale
+        {
+            get => _settings.WorldRenderScale;
+            set
+            {
+                var scale = Math.Clamp(value, 0.5, 1.0);
+                if (Math.Abs(_settings.WorldRenderScale - scale) < 0.0001)
+                {
+                    return;
+                }
+
+                _settings.WorldRenderScale = scale;
+                _settings.Save();
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(WorldRenderScaleIndex));
+            }
+        }
+
+        /// <summary>Adapt the render scale to the observed frame time instead of a fixed fraction.</summary>
+        public bool WorldDynamicRenderResolution
+        {
+            get => _settings.WorldDynamicRenderResolution;
+            set
+            {
+                if (_settings.WorldDynamicRenderResolution == value)
+                {
+                    return;
+                }
+
+                _settings.WorldDynamicRenderResolution = value;
+                _settings.Save();
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(WorldRenderScaleIndex));
+            }
+        }
+
+        public int WorldRenderScaleIndex
+        {
+            get
+            {
+                if (WorldDynamicRenderResolution == true)
+                {
+                    return 0;
+                }
+
+                var scale = WorldRenderScale;
+                var best = 1;
+                for (var index = 2; index < s_worldRenderScaleOptions.Length; index++)
+                {
+                    if (Math.Abs(s_worldRenderScaleOptions[index] - scale) < Math.Abs(s_worldRenderScaleOptions[best] - scale))
+                    {
+                        best = index;
+                    }
+                }
+
+                return best;
+            }
+            set
+            {
+                if (value <= 0)
+                {
+                    WorldDynamicRenderResolution = true;
+                }
+                else if (value < s_worldRenderScaleOptions.Length)
+                {
+                    WorldDynamicRenderResolution = false;
+                    WorldRenderScale = s_worldRenderScaleOptions[value];
+                }
+            }
+        }
+
+        /// <summary>World draw distance in metres; 0 means follow the quality preset.</summary>
+        public int WorldDrawDistance
+        {
+            get => _settings.WorldDrawDistance;
+            set
+            {
+                var distance = value == 0 ? 0 : Math.Clamp(value, 32, 1024);
+                if (_settings.WorldDrawDistance == distance)
+                {
+                    return;
+                }
+
+                _settings.WorldDrawDistance = distance;
+                _settings.Save();
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(WorldDrawDistanceIndex));
+            }
+        }
+
+        public int WorldDrawDistanceIndex
+        {
+            get
+            {
+                var distance = WorldDrawDistance;
+                var best = 0;
+                for (var index = 1; index < s_worldDrawDistances.Length; index++)
+                {
+                    if (Math.Abs(s_worldDrawDistances[index] - distance) < Math.Abs(s_worldDrawDistances[best] - distance))
+                    {
+                        best = index;
+                    }
+                }
+
+                return best;
+            }
+            set
+            {
+                if (value >= 0 && value < s_worldDrawDistances.Length)
+                {
+                    WorldDrawDistance = s_worldDrawDistances[value];
+                }
             }
         }
 
@@ -196,8 +610,34 @@ namespace LibFopSLop.Avalonia.ViewModels
                 RenderScene.ApplyTexture(generation, texture);
             }
             RenderScene.SetWaterHeight(fixture.WaterHeight);
+            RenderScene.SetSelfAvatarPresentation(WorldSceneFixture.SelfAvatarId, null);
             RenderCamera.Update(new Vector3(128, 128, 24), Vector3.UnitX);
             KeepChatOpenAfterDisconnect = true;
+
+            if (string.Equals(Environment.GetEnvironmentVariable("LIBFOPSLOP_WORLD_FIXTURE_EDIT"), "1", StringComparison.Ordinal) == true)
+            {
+                // Periodically retint one static prim so static rebuilds run while the camera is stationary,
+                // exercising the per-cell geometry cache.
+                var target = fixture.Objects.FirstOrDefault(worldObject =>
+                    worldObject.IsMoving == false
+                    && worldObject.AttachmentPoint == 0
+                    && worldObject.Shape == WorldPrimitiveShape.Box);
+                if (target is not null)
+                {
+                    _fixtureEditTimer = new DispatcherTimer(DispatcherPriority.Default) { Interval = TimeSpan.FromSeconds(5) };
+                    _fixtureEditTimer.Tick += (_, _) =>
+                    {
+                        if (RenderScene.TryGetObject(target.Id, out var current) && current is not null)
+                        {
+                            var tint = current.Color.X > 0.5f
+                                ? new Vector4(0.3f, current.Color.Y, current.Color.Z, current.Color.W)
+                                : new Vector4(0.9f, current.Color.Y, current.Color.Z, current.Color.W);
+                            RenderScene.AddOrUpdate(current with { Color = tint });
+                        }
+                    };
+                    _fixtureEditTimer.Start();
+                }
+            }
         }
 
         internal void RefreshRenderCamera()
@@ -786,6 +1226,51 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         /// <summary>
+        /// Drives the local avatar's walk/run animation from the simulator's motion velocity. The roster path only
+        /// tracks other residents, so without this the local avatar kept its stand pose while walking.
+        /// </summary>
+        private void TrackSelfLocomotion(SecondLifeClient client)
+        {
+            if (_selfId == Guid.Empty)
+            {
+                return;
+            }
+
+            var motion = client.Avatar.Motion;
+            var velocity = motion?.Velocity ?? Vector3.Zero;
+            var speed = new Vector2(velocity.X, velocity.Y).Length();
+            var mode = motion is null || speed < 0.35f
+                ? AvatarLocomotion.Idle
+                : speed >= 4.2f
+                    ? AvatarLocomotion.Run
+                    : AvatarLocomotion.Walk;
+            if (mode == AvatarLocomotion.Idle)
+            {
+                // The simulator does not always echo a moving agent's velocity back promptly (agent
+                // movement is client-driven), which left the self avatar sliding in its stand pose.
+                // The locally held controls are authoritative while they are pressed.
+                var held = client.Movement.Diagnostics.HeldControls;
+                var moving = (held & (MovementControls.Forward
+                    | MovementControls.Backward
+                    | MovementControls.StrafeLeft
+                    | MovementControls.StrafeRight
+                    | MovementControls.Up
+                    | MovementControls.Down)) != 0;
+                if (moving == true)
+                {
+                    mode = IsRunning ? AvatarLocomotion.Run : AvatarLocomotion.Walk;
+                    speed = MathF.Max(speed, IsRunning ? 5f : 1.5f);
+                }
+            }
+
+            SetAvatarLocomotion(_selfId, mode, speed);
+            if (mode != AvatarLocomotion.Idle)
+            {
+                _avatarMotionSamples[_selfId] = (client.Avatar.Location?.Position ?? default, Stopwatch.GetTimestamp());
+            }
+        }
+
+        /// <summary>
         /// Observes region-local position updates to choose the viewer's locally simulated walk or run
         /// animation. The simulator does not broadcast locomotion animations for other avatars; each
         /// viewer derives them from movement speed.
@@ -1000,23 +1485,49 @@ namespace LibFopSLop.Avalonia.ViewModels
             if (_session.Client is { } selfClient && selfClient.Avatar.Location is { } selfLocation)
             {
                 SyncSelfAvatarRenderTransform(selfClient, selfLocation);
+                TrackSelfLocomotion(selfClient);
             }
 
             var stageStarted = Stopwatch.GetTimestamp();
-            var (objects, generation) = RenderScene.CaptureObjectList();
-            if (objects.Length == 0)
-            {
-                return;
-            }
+            var objects = _animationObjectBuffer;
+            // Walking the scene's parent index avoids copying every region prim at 30 Hz; only avatar
+            // roots and their worn linksets need posing.
+            var generation = RenderScene.CaptureAvatarForest(objects);
+            UpdateRenderLoadTimeline(RenderScene.ObjectCount);
+            // Even with no avatars the rest of the tick publishes empty attachment frames, clearing a
+            // departing avatar's last pose instead of leaving ghosted attachments in the scene.
 
             var now = Stopwatch.GetTimestamp();
             var skeleton = SecondLifeAvatarGeometryBuilder.Skeleton;
-            var cameraPosition = RenderCamera.CapturePose().Eye;
+            var cameraPose = RenderCamera.CapturePose();
+            var cameraPosition = cameraPose.Eye;
+            var cameraForward = cameraPose.Focus - cameraPose.Eye;
+            var cameraForwardLength = cameraForward.Length();
+            var hasCameraForward = cameraForwardLength > 0.001f;
+            if (hasCameraForward == true)
+            {
+                cameraForward /= cameraForwardLength;
+            }
             var animationTick = ++_avatarAnimationTickCounter;
-            var objectsByLocalId = objects.ToDictionary(worldObject => worldObject.LocalId);
+            var objectsByLocalId = _animationObjectsByLocalId;
+            objectsByLocalId.Clear();
+            foreach (var worldObject in objects)
+            {
+                objectsByLocalId[worldObject.LocalId] = worldObject;
+            }
+
             // Group worn objects by owner once per tick. The collectors used to scan every scene
             // object for each avatar, which is O(avatars x objects) at 30 Hz in crowded regions.
-            var wornObjectsByAvatar = new Dictionary<Guid, List<WorldSceneObject>>();
+            var wornObjectsByAvatar = _animationWornObjectsByAvatar;
+            if (wornObjectsByAvatar.Count > 512)
+            {
+                // Drop empty avatar entries accumulated over a long session before reusing the lists.
+                wornObjectsByAvatar.Clear();
+            }
+            foreach (var wornList in wornObjectsByAvatar.Values)
+            {
+                wornList.Clear();
+            }
             foreach (var worldObject in objects)
             {
                 if (worldObject.ParentLocalId == 0)
@@ -1037,7 +1548,8 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 wornList.Add(worldObject);
             }
-            var attachmentTransforms = new Dictionary<Guid, Matrix4x4>();
+            var attachmentTransforms = _animationAttachmentTransforms;
+            attachmentTransforms.Clear();
             var attachmentLocalTransforms = new Dictionary<Guid, Matrix4x4>();
             var attachmentSkins = new Dictionary<Guid, Matrix4x4[]>();
             var avatarRoots = new Dictionary<Guid, WorldAvatarRoot>();
@@ -1045,6 +1557,33 @@ namespace LibFopSLop.Avalonia.ViewModels
             var remoteGeometryRequests = new List<AvatarGeometryRequest>();
             Interlocked.Exchange(ref _animationPrepMilliseconds, (long)Stopwatch.GetElapsedTime(stageStarted).TotalMilliseconds);
             stageStarted = Stopwatch.GetTimestamp();
+
+            // Only the nearest peers render as full avatars; skip rebuilding poses for the proxy stand-ins.
+            var fullRemoteAvatars = _animationFullRemoteAvatars;
+            fullRemoteAvatars.Clear();
+            _animationRemoteAvatars.Clear();
+            foreach (var worldObject in objects)
+            {
+                if (worldObject.Shape != WorldPrimitiveShape.Avatar || worldObject.Id == _selfId)
+                {
+                    continue;
+                }
+
+                var deltaX = worldObject.Position.X - cameraPosition.X;
+                var deltaY = worldObject.Position.Y - cameraPosition.Y;
+                _animationRemoteAvatars.Add((worldObject.Id, (deltaX * deltaX) + (deltaY * deltaY)));
+            }
+
+            var hasRemoteAvatarLimit = _animationRemoteAvatars.Count > WorldAvatarOverlayBuilder.DefaultMaximumRemoteAvatars;
+            if (hasRemoteAvatarLimit == true)
+            {
+                _animationRemoteAvatars.Sort((left, right) => left.DistanceSquared.CompareTo(right.DistanceSquared));
+                for (var index = 0; index < WorldAvatarOverlayBuilder.DefaultMaximumRemoteAvatars; index++)
+                {
+                    fullRemoteAvatars.Add(_animationRemoteAvatars[index].AvatarId);
+                }
+            }
+
             foreach (var avatar in objects)
             {
                 if (avatar.Shape != WorldPrimitiveShape.Avatar)
@@ -1069,6 +1608,13 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var distanceSquared = isSelfForStride ? 0f : Vector3.DistanceSquared(avatar.Position, cameraPosition);
                 if (isSelfForStride == false)
                 {
+                    if (hasRemoteAvatarLimit == true && fullRemoteAvatars.Contains(avatar.Id) == false)
+                    {
+                        // Proxy stand-ins reuse the last published frame; they do not need a live pose.
+                        MergeAvatarAttachmentFrame(avatar.Id, attachmentTransforms, attachmentLocalTransforms, attachmentSkins);
+                        continue;
+                    }
+
                     var stride = distanceSquared > 48f * 48f
                         ? 8
                         : distanceSquared > 24f * 24f
@@ -1080,6 +1626,18 @@ namespace LibFopSLop.Avalonia.ViewModels
                     {
                         MergeAvatarAttachmentFrame(avatar.Id, attachmentTransforms, attachmentLocalTransforms, attachmentSkins);
                         continue;
+                    }
+
+                    // Peers well outside the view frustum do not need new poses either. The roots still move
+                    // every rendered frame, and their last pose is reused until they re-enter the view cone.
+                    if (hasCameraForward == true && distanceSquared > 12f * 12f)
+                    {
+                        var toAvatar = avatar.Position - cameraPosition;
+                        if (Vector3.Dot(toAvatar, cameraForward) < 0.5f * MathF.Sqrt(toAvatar.LengthSquared() + 0.0001f))
+                        {
+                            MergeAvatarAttachmentFrame(avatar.Id, attachmentTransforms, attachmentLocalTransforms, attachmentSkins);
+                            continue;
+                        }
                     }
                 }
 
@@ -1102,7 +1660,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
                 else
                 {
-                    var samples = new List<(SecondLifeAnimationSample Sample, int[] Priorities, float Weight)>(playback.Animations.Count);
+                    var samples = _animationSamples;
+                    samples.Clear();
                     foreach (var entry in playback.Animations)
                     {
                         var elapsed = (float)Stopwatch.GetElapsedTime(entry.StartedTimestamp, now).TotalSeconds;
@@ -1271,7 +1830,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
             }
 
-            var activeAvatars = new HashSet<Guid>();
+            var activeAvatars = _animationActiveAvatars;
+            activeAvatars.Clear();
             foreach (var worldObject in objects)
             {
                 if (worldObject.Shape == WorldPrimitiveShape.Avatar)
@@ -1663,8 +2223,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
+            // Terse movement updates arrive tens of times per second per object. Geometry and textures do
+            // not change with a transform, so skip the asset queues entirely for those updates.
+            var motionOnly = RenderScene.IsMotionOnlyUpdate(renderObject.Id, renderObject);
             RenderScene.AddOrUpdate(renderObject, preserveGeometry: true);
-            if (_session.Client is { } client)
+            if (motionOnly == false && _session.Client is { } client)
             {
                 QueueRenderAssets(client, renderObject);
             }
@@ -1706,11 +2269,18 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
             else
             {
-                var scene = RenderScene.Capture();
-                var objectsByLocalId = scene.Objects.ToDictionary(item => item.LocalId);
+                // This runs for every streamed object update. Comparing local IDs against the scene's
+                // parent chain avoids capturing the whole scene and building a local-id dictionary per
+                // object, which made login-time streaming O(n²).
                 var prioritize = worldObject.ParentLocalId == client.Avatar.LocalId
-                    || (WorldAttachmentHierarchy.TryFindAvatarAncestor(worldObject, objectsByLocalId, out var owner)
-                        && owner.Id == _session.SelfId);
+                    || (worldObject.ParentLocalId != 0 && RenderScene.HasAvatarAncestor(worldObject.Id, _session.SelfId));
+                if (prioritize == false)
+                {
+                    // Nearby surfaces are the ones the player is looking at while a region streams in; give
+                    // their texture downloads the fast lane instead of waiting behind the whole region.
+                    var eye = RenderCamera.CapturePose().Eye;
+                    prioritize = Vector3.DistanceSquared(eye, worldObject.Position) <= 24f * 24f;
+                }
                 QueueRenderTextures(client, worldObject.FaceMaterials, prioritize);
             }
             if (worldObject.Particles is { TextureId: var particleTextureId } && particleTextureId != Guid.Empty)
@@ -1866,7 +2436,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             var generation = RenderScene.CaptureVersion().Generation;
-            _ = LoadRenderGeometryAsync(client, worldObject, generation, _sessionLifetime.Token);
+            // Avatar roots and worn linksets are what makes an avatar look complete; keep their mesh
+            // downloads out of the static region's queue.
+            var prioritize = worldObject.Shape == WorldPrimitiveShape.Avatar || worldObject.AttachmentPoint != 0;
+            _ = LoadRenderGeometryAsync(client, worldObject, generation, prioritize, _sessionLifetime.Token);
         }
 
         private void RefreshRenderObjectLods()
@@ -1877,16 +2450,282 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            var cameraPosition = RenderCamera.CapturePose().Eye;
-            var scene = RenderScene.Capture();
-            var objectsByLocalId = scene.Objects.ToDictionary(item => item.LocalId);
-            foreach (var worldObject in scene.Objects)
+            var cameraPose = RenderCamera.CapturePose();
+            var cameraPosition = cameraPose.Eye;
+            var cameraForward = cameraPose.Focus - cameraPose.Eye;
+            var hasCameraForward = cameraForward.LengthSquared() > 0.000001f;
+            if (hasCameraForward == true)
             {
-                if ((worldObject.GeometryType & 0x3F) == 5
-                    && SelectRenderMeshLod(worldObject, cameraPosition, scene, objectsByLocalId) != worldObject.GeometryLod)
+                cameraForward = Vector3.Normalize(cameraForward);
+            }
+
+            // Projected-size LODs and texture demand only change with a scene revision, an object
+            // transform, a texture arrival or the camera. A busy region's attachment-only animation
+            // snapshots used to force this full scan once per second; with the camera and scene
+            // otherwise idle, skipping it removes a measured ~17 ms world tick at Moose Beach.
+            var version = RenderScene.CaptureVersion();
+            if (_hasRenderObjectLodScan == true
+                && version.Revision == _renderObjectLodRevision
+                && version.Generation == _renderObjectLodGeneration
+                && version.AvatarGeometryVersion == _renderObjectLodAvatarVersion
+                && version.TextureRevision == _renderObjectLodTextureRevision
+                && version.ObjectTransformVersion == _renderObjectLodTransformVersion
+                && hasCameraForward == _renderObjectLodHasCameraForward
+                && Vector3.DistanceSquared(cameraPosition, _renderObjectLodCameraPosition) < 0.0001f
+                && (hasCameraForward == false
+                    || Vector3.Dot(cameraForward, _renderObjectLodCameraForward) > 0.9995f))
+            {
+                return;
+            }
+
+            _renderObjectLodScanRequested = true;
+        }
+
+        private void StartRenderObjectLodScan()
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                _renderObjectLodScanRequested = false;
+                return;
+            }
+
+            var cameraPose = RenderCamera.CapturePose();
+            var cameraPosition = cameraPose.Eye;
+            var cameraForward = cameraPose.Focus - cameraPose.Eye;
+            var hasCameraForward = cameraForward.LengthSquared() > 0.000001f;
+            if (hasCameraForward == true)
+            {
+                cameraForward = Vector3.Normalize(cameraForward);
+            }
+
+            var version = RenderScene.CaptureVersion();
+            var scene = RenderScene.Capture();
+            if (_textureDemandPositionsGeneration != scene.Generation)
+            {
+                _textureDemandPositionsGeneration = scene.Generation;
+                _textureDemandPositions.Clear();
+            }
+
+            var objects = scene.Objects;
+            var objectsByLocalId = _renderObjectLodScanObjects;
+            objectsByLocalId.EnsureCapacity(objects.Count);
+            objectsByLocalId.Clear();
+            foreach (var worldObject in objects)
+            {
+                objectsByLocalId[worldObject.LocalId] = worldObject;
+            }
+
+            _renderObjectLodScanScene = scene;
+            _renderObjectLodScanCursor = 0;
+            _renderObjectLodScanCameraPosition = cameraPosition;
+            _renderObjectLodScanCameraForward = cameraForward;
+            _renderObjectLodScanHasCameraForward = hasCameraForward;
+            _renderObjectLodScanMeshTicks = 0;
+            _renderObjectLodScanDemandTicks = 0;
+            _textureDemand.Clear();
+            _renderObjectLodScanRequested = false;
+            _renderObjectLodScanActive = true;
+
+            // Record the inputs this pass is based on; the 1 Hz scheduler starts another pass if the
+            // region or camera changed while these slices were running.
+            _hasRenderObjectLodScan = true;
+            _renderObjectLodRevision = version.Revision;
+            _renderObjectLodGeneration = version.Generation;
+            _renderObjectLodAvatarVersion = version.AvatarGeometryVersion;
+            _renderObjectLodTextureRevision = version.TextureRevision;
+            _renderObjectLodTransformVersion = version.ObjectTransformVersion;
+            _renderObjectLodHasCameraForward = hasCameraForward;
+            _renderObjectLodCameraPosition = cameraPosition;
+            _renderObjectLodCameraForward = hasCameraForward ? cameraForward : Vector3.Zero;
+        }
+
+        /// <summary>
+        /// Processes a time-budgeted slice of the current LOD/demand pass. A busy region's full scan
+        /// measured 30–45 ms once per second on the UI thread; the 100 ms cadence keeps each slice at
+        /// about 4 ms while a complete pass still finishes roughly once a second.
+        /// </summary>
+        private void AdvanceRenderObjectLodScan()
+        {
+            if (_renderObjectLodScanActive == false)
+            {
+                if (_renderObjectLodScanRequested == true)
                 {
-                    QueueRenderGeometry(client, worldObject);
+                    StartRenderObjectLodScan();
                 }
+
+                if (_renderObjectLodScanActive == false)
+                {
+                    return;
+                }
+            }
+
+            var client = _session.Client;
+            var scene = _renderObjectLodScanScene;
+            if (client is null || scene is null)
+            {
+                _renderObjectLodScanActive = false;
+                _renderObjectLodScanScene = null;
+                return;
+            }
+
+            var objects = scene.Objects;
+            var objectsByLocalId = _renderObjectLodScanObjects;
+            var cameraPosition = _renderObjectLodScanCameraPosition;
+            var cameraForward = _renderObjectLodScanCameraForward;
+            var hasCameraForward = _renderObjectLodScanHasCameraForward;
+            var budgetTicks = Stopwatch.Frequency / 250; // 4 ms
+            var sliceStarted = Stopwatch.GetTimestamp();
+            // The mesh-LOD phase runs before the demand phase, like the original scan; counting both
+            // object lists with one cursor lets one slice budget cover the whole pass.
+            var totalSteps = objects.Count * 2;
+            while (_renderObjectLodScanCursor < totalSteps)
+            {
+                var stepStarted = Stopwatch.GetTimestamp();
+                if (_renderObjectLodScanCursor < objects.Count)
+                {
+                    var worldObject = objects[_renderObjectLodScanCursor];
+                    if ((worldObject.GeometryType & 0x3F) == 5
+                        && SelectRenderMeshLod(worldObject, cameraPosition, scene, objectsByLocalId) != worldObject.GeometryLod)
+                    {
+                        QueueRenderGeometry(client, worldObject);
+                    }
+
+                    _renderObjectLodScanMeshTicks += Stopwatch.GetTimestamp() - stepStarted;
+                }
+                else
+                {
+                    AddObjectTextureDemand(
+                        scene,
+                        objects[_renderObjectLodScanCursor - objects.Count],
+                        cameraPosition,
+                        cameraForward,
+                        hasCameraForward,
+                        objectsByLocalId);
+                    _renderObjectLodScanDemandTicks += Stopwatch.GetTimestamp() - stepStarted;
+                }
+
+                _renderObjectLodScanCursor++;
+                if (Stopwatch.GetTimestamp() - sliceStarted >= budgetTicks)
+                {
+                    break;
+                }
+            }
+
+            if (_renderObjectLodScanCursor < totalSteps)
+            {
+                return;
+            }
+
+            foreach (var terrainTextureId in scene.TerrainMaterial.LegacyTextureIds)
+            {
+                AddTextureDemand(_textureDemand, terrainTextureId, 0);
+            }
+
+            _worldTextureAssets.UpdateDemand(_textureDemand);
+            Interlocked.Exchange(ref _worldMeshLodMilliseconds, TicksToMilliseconds(_renderObjectLodScanMeshTicks));
+            Interlocked.Exchange(ref _worldTextureDemandMilliseconds, TicksToMilliseconds(_renderObjectLodScanDemandTicks));
+            Interlocked.Exchange(
+                ref _worldLodMilliseconds,
+                TicksToMilliseconds(_renderObjectLodScanMeshTicks + _renderObjectLodScanDemandTicks));
+            _renderObjectLodScanActive = false;
+            _renderObjectLodScanScene = null;
+
+            static long TicksToMilliseconds(long ticks)
+            {
+                return (long)(ticks * 1000.0 / Stopwatch.Frequency);
+            }
+        }
+
+        /// <summary>
+        /// Adds one object's face, particle and light textures to the current demand pass. Textures on
+        /// large or close surfaces jump ahead of distant/tiny ones, and surfaces outside the view cone
+        /// fall behind visible work until they come back into view.
+        /// </summary>
+        private void AddObjectTextureDemand(
+            WorldSceneSnapshot scene,
+            WorldSceneObject worldObject,
+            Vector3 cameraPosition,
+            Vector3 cameraForward,
+            bool hasCameraForward,
+            IReadOnlyDictionary<uint, WorldSceneObject> objectsByLocalId)
+        {
+            var demand = _textureDemand;
+            Vector3 position;
+            float radius;
+            if (scene.AvatarAttachmentTransforms.TryGetValue(worldObject.Id, out var posedTransform))
+            {
+                position = Vector3.Transform(Vector3.Zero, posedTransform);
+                radius = MathF.Max(0.1f, worldObject.Scale.Length() * 0.5f);
+            }
+            else if (_textureDemandPositions.TryGetValue(worldObject.Id, out var cached)
+                && ReferenceEquals(cached.WorldObject, worldObject))
+            {
+                // The same scene object instance resolves to the same world position; skip the parent
+                // chain walk. Any update replaces the instance and misses this cache.
+                position = cached.Position;
+                radius = cached.Radius;
+            }
+            else
+            {
+                position = Vector3.Transform(Vector3.Zero, SecondLifeCoordinates.ResolveObjectTransform(worldObject, objectsByLocalId));
+                radius = MathF.Max(0.1f, worldObject.Scale.Length() * 0.5f);
+                _textureDemandPositions[worldObject.Id] = new TextureDemandPosition(worldObject, position, radius);
+            }
+
+            var distance = MathF.Max(0.1f, Vector3.Distance(cameraPosition, position));
+            var projected = radius / distance;
+            var offScreen = false;
+            if (hasCameraForward == true)
+            {
+                var toObject = position - cameraPosition;
+                // Same 60-degree half-angle cone the animation stride uses, widened by the object's
+                // radius so a large object whose centre is off-axis stays prioritized while any part
+                // of it can still be on screen.
+                offScreen = Vector3.Dot(toObject, cameraForward)
+                    < 0.5f * MathF.Sqrt(toObject.LengthSquared() + 0.0001f) - radius;
+            }
+
+            var priority = WorldTextureAssetService.DemandPriority(projected, offScreen);
+            if (WorldAttachmentHierarchy.IsHudAttachment(worldObject, objectsByLocalId) == true)
+            {
+                // BOOST_HUD: HUD attachments are tiny in world space but cover the screen, so their
+                // textures must never be demand-descended to a thumbnail decode.
+                priority = 0;
+            }
+
+            var materials = worldObject.FaceMaterials;
+            for (var face = 0; face < materials.Count; face++)
+            {
+                var material = materials[face];
+                AddTextureDemand(demand, material.TextureId, priority);
+                AddTextureDemand(demand, material.NormalTextureId, priority);
+                AddTextureDemand(demand, material.SpecularTextureId, priority);
+                AddTextureDemand(demand, material.PbrMetallicRoughnessTextureId, priority);
+                AddTextureDemand(demand, material.PbrEmissiveTextureId, priority);
+                AddTextureDemand(demand, material.OcclusionTextureId, priority);
+            }
+
+            if (worldObject.Particles is { TextureId: var particleTextureId })
+            {
+                AddTextureDemand(demand, particleTextureId, priority);
+            }
+            if (worldObject.LightImage is { TextureId: var lightTextureId })
+            {
+                AddTextureDemand(demand, lightTextureId, priority);
+            }
+        }
+
+        private static void AddTextureDemand(Dictionary<Guid, int> demand, Guid textureId, int priority)
+        {
+            if (textureId == Guid.Empty)
+            {
+                return;
+            }
+
+            if (demand.TryGetValue(textureId, out var current) == false || priority < current)
+            {
+                demand[textureId] = priority;
             }
         }
 
@@ -2017,6 +2856,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             SecondLifeClient client,
             WorldSceneObject worldObject,
             long generation,
+            bool prioritize,
             CancellationToken cancellationToken)
         {
             try
@@ -2026,7 +2866,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     worldObject.GeometryAssetId,
                     worldObject.GeometryType,
                     cancellationToken,
-                    worldObject.GeometryLod).ConfigureAwait(false);
+                    worldObject.GeometryLod,
+                    prioritize).ConfigureAwait(false);
                 if (geometry is not null
                     && cancellationToken.IsCancellationRequested == false
                     && RenderScene.ApplyGeometry(
@@ -2058,6 +2899,17 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             _ = LoadRenderTextureAsync(client, textureId, _sessionLifetime.Token, prioritize);
+        }
+
+        /// <summary>Publishes a demand upgrade's higher-resolution decode so the next texture sweep uploads it.</summary>
+        private void OnTextureUpgraded(WorldTextureAsset texture)
+        {
+            if (_disposed == true)
+            {
+                return;
+            }
+
+            RenderScene.ApplyTexture(texture);
         }
 
         private async Task LoadRenderTextureAsync(
@@ -2244,6 +3096,52 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         /// <summary>
+        /// Re-requests mesh geometry for worn objects whose asset failed or never arrived. Without this,
+        /// one transient HTTP/decode failure left clothing or attachments missing until the object's next
+        /// update; the retry is bounded to three attempts per object so a permanently missing asset does
+        /// not generate requests forever.
+        /// </summary>
+        private void RetryMissingWornGeometry(SecondLifeClient client)
+        {
+            var now = Stopwatch.GetTimestamp();
+            if (_lastWornGeometrySweepTimestamp != 0
+                && Stopwatch.GetElapsedTime(_lastWornGeometrySweepTimestamp, now).TotalSeconds < 5)
+            {
+                return;
+            }
+
+            _lastWornGeometrySweepTimestamp = now;
+            var scene = RenderScene.Capture(includeAttachmentState: false);
+            foreach (var worldObject in scene.Objects)
+            {
+                if (worldObject.AttachmentPoint == 0
+                    || worldObject.GeometryAssetId == Guid.Empty
+                    || worldObject.Geometry is not null)
+                {
+                    continue;
+                }
+
+                var attempts = 0;
+                if (_wornGeometryRetries.TryGetValue(worldObject.Id, out var state) == true)
+                {
+                    if (state.Attempts >= 3 || now < state.NextTimestamp)
+                    {
+                        continue;
+                    }
+
+                    attempts = state.Attempts;
+                }
+
+                attempts++;
+                _wornGeometryRetries[worldObject.Id] = new WornGeometryRetryState(
+                    attempts,
+                    now + (long)(Stopwatch.Frequency * (10 * attempts)));
+                QueueRenderGeometry(client, worldObject);
+                Interlocked.Increment(ref _wornGeometryRetriesIssued);
+            }
+        }
+
+        /// <summary>
         /// Re-requests material textures that the bounded scene cache evicted (or that failed and
         /// were dropped). Without this, a texture that lost the cache stayed as the checker until
         /// some unrelated object update happened to queue it again.
@@ -2251,16 +3149,34 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void RefreshMissingTextures(SecondLifeClient client)
         {
             var now = Stopwatch.GetTimestamp();
-            if (_lastMissingTextureRefresh != 0
-                && Stopwatch.GetElapsedTime(_lastMissingTextureRefresh, now).TotalSeconds < 5)
+            var scene = RenderScene.Capture();
+            var objects = scene.Objects;
+            if (scene.Generation != _missingTextureScanGeneration)
             {
+                _missingTextureScanGeneration = scene.Generation;
+                _missingTextureScanCursor = 0;
+            }
+            if (objects.Count == 0)
+            {
+                _missingTextureScanCursor = 0;
                 return;
             }
-            _lastMissingTextureRefresh = now;
 
-            var scene = RenderScene.Capture();
-            foreach (var worldObject in scene.Objects)
+            // Sweep a time-bounded slice every second instead of scanning every object once per
+            // five seconds. A crowded region's full miss scan measured ~66 ms during load, which
+            // produced a visible periodic hitch; the safety net still completes within a few
+            // seconds because the 60 s per-texture retry stamp makes repeat work cheap.
+            var budgetTicks = Stopwatch.Frequency / 250; // 4 ms
+            var scanned = 0;
+            while (scanned < objects.Count)
             {
+                if (_missingTextureScanCursor >= objects.Count)
+                {
+                    _missingTextureScanCursor = 0;
+                }
+
+                var worldObject = objects[_missingTextureScanCursor++];
+                scanned++;
                 var materials = worldObject.FaceMaterials;
                 for (var index = 0; index < materials.Count; index++)
                 {
@@ -2271,6 +3187,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                     QueueMissing(material.PbrMetallicRoughnessTextureId);
                     QueueMissing(material.PbrEmissiveTextureId);
                     QueueMissing(material.OcclusionTextureId);
+                }
+
+                if (Stopwatch.GetTimestamp() - now >= budgetTicks)
+                {
+                    break;
                 }
             }
 
@@ -2458,8 +3379,30 @@ namespace LibFopSLop.Avalonia.ViewModels
             Vector4 fallbackColor,
             ObjectMaterialOverrideEvent? materialOverride)
         {
-            IReadOnlyList<WorldSurfaceMaterial> materials;
             var textureEntry = worldObject.TextureEntry;
+            var textureAnimation = worldObject.TextureAnimation;
+            var propertyFaceCount = worldObject.Properties is null
+                ? 0
+                : worldObject.Properties.TextureIds.Count;
+            var renderMaterial = worldObject.ExtraParams?.RenderMaterial;
+
+            // Every input that shapes the decoded materials is held by reference. Terse updates keep
+            // the previous texture-entry/animation instances, so they reuse the decoded array; a real
+            // material change replaces one of them and forces a decode. PBR render materials consult
+            // the material-asset cache while decoding, so those always decode.
+            if (renderMaterial is null
+                && _renderMaterialCache.TryGetValue(worldObject.Id, out var cached) == true
+                && ReferenceEquals(cached.TextureEntry, textureEntry) == true
+                && ReferenceEquals(cached.TextureAnimation, textureAnimation) == true
+                && cached.PropertyFaceCount == propertyFaceCount
+                && ReferenceEquals(cached.Override, materialOverride) == true
+                && cached.FallbackColor == fallbackColor)
+            {
+                Interlocked.Increment(ref _materialCacheHits);
+                return cached.Materials;
+            }
+
+            IReadOnlyList<WorldSurfaceMaterial> materials;
             if (textureEntry is null || textureEntry.Length == 0)
             {
                 materials = [new WorldSurfaceMaterial { Color = fallbackColor }];
@@ -2468,9 +3411,6 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 try
                 {
-                    var propertyFaceCount = worldObject.Properties is null
-                        ? 0
-                        : worldObject.Properties.TextureIds.Count;
                     var faceCount = ObjectSurfaceCodec.MaximumFaceCount;
                     if (propertyFaceCount > 0 && propertyFaceCount <= ObjectSurfaceCodec.MaximumFaceCount)
                     {
@@ -2488,7 +3428,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
             }
 
-            if (worldObject.ExtraParams?.RenderMaterial is { } renderMaterial)
+            if (renderMaterial is not null)
             {
                 var assigned = materials.ToArray();
                 foreach (var entry in renderMaterial.Entries)
@@ -2520,7 +3460,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 materials = merged;
             }
 
-            if (worldObject.TextureAnimation is { Length: 16 } animationBytes
+            if (textureAnimation is { Length: 16 } animationBytes
                 && ObjectSurfaceCodec.DecodeTextureAnimation(animationBytes) is { } decodedAnimation)
             {
                 var animation = new WorldTextureAnimation(
@@ -2538,6 +3478,24 @@ namespace LibFopSLop.Avalonia.ViewModels
                     .ToArray();
             }
 
+            if (renderMaterial is null)
+            {
+                _renderMaterialCache[worldObject.Id] = new RenderMaterialCacheEntry(
+                    textureEntry,
+                    textureAnimation,
+                    propertyFaceCount,
+                    materialOverride,
+                    fallbackColor,
+                    materials);
+            }
+            else
+            {
+                // PBR render materials re-read the material-asset cache while decoding, so a cached
+                // array could go stale when an asset arrives; never keep one for those objects.
+                _renderMaterialCache.Remove(worldObject.Id);
+            }
+
+            Interlocked.Increment(ref _materialDecodes);
             return materials;
         }
 

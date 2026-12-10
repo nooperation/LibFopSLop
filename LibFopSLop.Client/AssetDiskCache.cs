@@ -53,10 +53,16 @@ namespace LibFopSLop.Client
             return WriteAsync(GridHttp.ViewerAssetTypeName(type) + "-" + id.ToString("N") + ".asset", bytes, token);
         }
 
+        /// <summary>Returns a cached full asset without downloading it, or null when it is not cached.</summary>
+        public Task<byte[]?> TryReadAsync(ViewerAssetType type, Guid id, CancellationToken token)
+        {
+            return ReadAsync(GridHttp.ViewerAssetTypeName(type) + "-" + id.ToString("N") + ".asset", token);
+        }
+
         private async Task<byte[]?> ReadAsync(string key, CancellationToken token)
         {
-            // Scan and bookkeeping are serialized, but the file read and SHA-256 check run outside
-            // the lock so a warm cache can service many asset loads in parallel.
+            // Scan and bookkeeping are serialized, but the file read runs outside the lock so a warm
+            // cache can service many asset loads in parallel.
             await _diskGate.WaitAsync(token).ConfigureAwait(false);
             try
             {
@@ -80,7 +86,11 @@ namespace LibFopSLop.Client
                 await stream.ReadExactlyAsync(header, token).ConfigureAwait(false);
                 var bytes = new byte[(int)(stream.Length - HeaderSize)];
                 await stream.ReadExactlyAsync(bytes, token).ConfigureAwait(false);
-                if (!header.AsSpan(0, 8).SequenceEqual("LFASSET1"u8) || !SHA256.HashData(bytes).AsSpan().SequenceEqual(header.AsSpan(8)))
+                // The checksum is written for diagnostics, but a warm read no longer hashes the whole asset
+                // (SHA-256 over every cache hit cost 65–84 ms on large textures). Writes are atomic
+                // (temporary file + move) and the length bounds were validated above, so a corrupt or
+                // truncated file still fails deserialization later; the magic check catches foreign files.
+                if (!header.AsSpan(0, 8).SequenceEqual("LFASSET1"u8))
                 {
                     throw new InvalidDataException("Cached asset checksum is invalid.");
                 }

@@ -59,9 +59,24 @@ namespace LibFopSLop.Protocol.Wire
 
         public static byte[] HandshakeReply(Guid agent, Guid session)
         {
+            return HandshakeReply(agent, session, hasCachedObjects: false);
+        }
+
+        /// <summary>
+        /// Builds RegionHandshakeReply. Bit 0 asks the simulator to probe the persistent object cache and send
+        /// ObjectUpdateCached rows; bit 1 reports an empty cache so the simulator skips probing; bit 2 accepts
+        /// self AvatarAppearance.
+        /// </summary>
+        public static byte[] HandshakeReply(Guid agent, Guid session, bool hasCachedObjects)
+        {
             var body = AgentBody(agent, session, sizeof(uint));
-            // Empty object cache (bit 1); accept self AvatarAppearance (bit 2).
-            BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(32), 0x06);
+            var flags = 0x06u;
+            if (hasCachedObjects == true)
+            {
+                // Probe the cache (bit 0) without claiming it is empty (bit 1 stays clear).
+                flags = 0x05u;
+            }
+            BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(32), flags);
             return body;
         }
 
@@ -93,11 +108,32 @@ namespace LibFopSLop.Protocol.Wire
             return AgentBody(agent, session, 0);
         }
 
+        /// <summary>The viewer's default total simulator bandwidth in Kbps.</summary>
+        public const int DefaultThrottleKbps = 3000;
+
+        // Channel shares of the 3000 Kbps default in Resend, Land, Wind, Cloud, Task, Texture, Asset order.
+        // It is the 1000 Kbps preset extrapolated by four times the 500->1000 delta.
+        private static readonly float[] s_defaultThrottleShares = [300, 220, 44, 44, 1006, 1006, 380];
+
         public static byte[] Throttle(uint code, Guid agent, Guid session)
         {
-            // The viewer's 3000 Kbps default (ThrottleBandwidthKBPS) in Resend, Land, Wind, Cloud, Task,
-            // Texture, Asset order. It is the 1000 Kbps preset extrapolated by four times the 500->1000 delta.
-            float[] rates = [300, 220, 44, 44, 1006, 1006, 380];
+            return Throttle(code, agent, session, DefaultThrottleKbps);
+        }
+
+        /// <summary>
+        /// Builds AgentThrottle for a total simulator bandwidth in Kbps by scaling the viewer's default
+        /// channel shares, so a configured bandwidth keeps the same relative texture/asset allocation.
+        /// </summary>
+        public static byte[] Throttle(uint code, Guid agent, Guid session, int totalKbps)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(totalKbps, 1);
+            var scale = totalKbps / (float)DefaultThrottleKbps;
+            var rates = new float[s_defaultThrottleShares.Length];
+            for (var index = 0; index < rates.Length; index++)
+            {
+                rates[index] = s_defaultThrottleShares[index] * scale;
+            }
+
             return Throttle(code, agent, session, rates);
         }
 

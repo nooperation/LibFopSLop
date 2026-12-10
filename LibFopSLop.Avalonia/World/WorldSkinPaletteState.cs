@@ -68,6 +68,29 @@ namespace LibFopSLop.Avalonia.World
         }
 
         /// <summary>
+        /// The presented root matrix for one avatar, in Second Life region space. The dynamic prim mesh
+        /// uses it to place worn flexible/glTF-animated attachments with the same dead-reckoned and
+        /// damped root the skinned body uses, instead of the last raw simulator transform.
+        /// </summary>
+        public bool TryGetRootMatrix(Guid avatarId, out Matrix4x4 matrix)
+        {
+            if (avatarId != Guid.Empty && Layout is { } layout)
+            {
+                for (var index = 0; index < layout.Roots.Count; index++)
+                {
+                    if (layout.Roots[index] == avatarId)
+                    {
+                        matrix = WorldSkinPalette.Read(_data, index);
+                        return true;
+                    }
+                }
+            }
+
+            matrix = Matrix4x4.Identity;
+            return false;
+        }
+
+        /// <summary>
         /// Advances one rendered frame. <paramref name="selfPose"/> is the local avatar's presented pose, which already
         /// includes its own prediction; the other roots are predicted here.
         /// </summary>

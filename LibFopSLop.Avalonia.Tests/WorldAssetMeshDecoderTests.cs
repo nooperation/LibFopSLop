@@ -569,6 +569,51 @@ public sealed class WorldAssetMeshDecoderTests
         BinaryPrimitives.WriteInt32LittleEndian(target.AsSpan(offset, 4), BitConverter.SingleToInt32Bits(value));
     }
 
+    [Fact]
+    public void MeshHeaderLayoutExposesBlockRangesForRangeFetches()
+    {
+        var asset = CreateMeshAsset(includeSkin: true);
+
+        Assert.True(SecondLifeAssetMeshDecoder.TryReadLayout(asset, out var layout));
+        Assert.NotNull(layout);
+        Assert.True(layout.HeaderSize > 0);
+        Assert.Equal(asset.Length, layout.TotalSize);
+        var medium = layout.Blocks["medium_lod"];
+        var high = layout.Blocks["high_lod"];
+        var skin = layout.Blocks["skin"];
+        Assert.Equal(0, medium.Offset);
+        Assert.Equal(medium.Size, high.Offset);
+        Assert.Equal(medium.Size + high.Size, skin.Offset);
+        Assert.Equal("high_lod", SecondLifeAssetMeshDecoder.GetLodBlockNames(3)[0]);
+    }
+
+    [Fact]
+    public void MeshDecodesFromHeaderAndSelectedRangeBlocks()
+    {
+        var asset = CreateMeshAsset(includeSkin: true);
+        Assert.True(SecondLifeAssetMeshDecoder.TryReadLayout(asset, out var layout));
+        Assert.NotNull(layout);
+        var payload = asset.AsSpan(layout.HeaderSize);
+        var header = asset.AsSpan(0, layout.HeaderSize).ToArray();
+        var blocks = new Dictionary<string, byte[]>();
+        foreach (var name in SecondLifeAssetMeshDecoder.GetLodBlockNames(3))
+        {
+            if (layout.Blocks.TryGetValue(name, out var block) == true)
+            {
+                blocks[name] = payload.Slice(block.Offset, block.Size).ToArray();
+                break;
+            }
+        }
+
+        var skin = layout.Blocks["skin"];
+        blocks["skin"] = payload.Slice(skin.Offset, skin.Size).ToArray();
+
+        var mesh = SecondLifeAssetMeshDecoder.DecodeMesh(layout, header, blocks, 3);
+
+        Assert.Equal(2, mesh.Positions[0].X);
+        Assert.Equal(new[] { "mPelvis", "mTorso" }, Assert.IsType<WorldMeshSkin>(mesh.Skin).JointNames);
+    }
+
     private static byte[] CreateMeshAsset(bool includeHeader = false, bool includeSkin = false)
     {
         var medium = CreateMeshLodBlock(-0.5, 0.5, includeSkin ? CreateMeshWeights() : null);

@@ -1,5 +1,6 @@
 using System.Collections.Specialized;
 using System.ComponentModel;
+using System.Numerics;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Documents;
@@ -17,6 +18,7 @@ using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
 using LibFopSLop.Avalonia.Views;
 using LibFopSLop.Client;
+using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Avalonia;
 
@@ -65,6 +67,8 @@ public partial class MainWindow : Window
         CenterTabs.SelectionChanged += OnCenterTabsSelectionChanged;
         WorldViewport.LostFocus += OnWorldViewportLostFocus;
         WorldViewport.FrameUpdating += (_, _) => _viewModel?.RefreshRenderCamera();
+        WorldViewport.ObjectContextRequested += OnWorldObjectContextRequested;
+        WorldViewport.ObjectTouchRequested += OnWorldObjectTouchRequested;
     }
 
     /// <summary>The World tab viewport, exposed for the optional diagnostics endpoint.</summary>
@@ -1415,6 +1419,95 @@ public partial class MainWindow : Window
         _objectPropertiesWindows[request.ObjectId] = window;
         window.Closed += (_, _) => _objectPropertiesWindows.Remove(request.ObjectId);
         window.Show(this);
+    }
+
+    /// <summary>
+    /// Shows the object/ground context menu for a right click in the world. The official viewer opens its pie menu
+    /// (LLToolPie) on the same button; the actions here mirror the core entries it offers.
+    /// </summary>
+    private void OnWorldObjectContextRequested(object? sender, WorldViewport.WorldObjectContextRequest request)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        var menu = new ContextMenu();
+        if (request.ObjectId != Guid.Empty)
+        {
+            if (request.IsAvatar)
+            {
+                var avatarName = _viewModel.DisplayNameFor(request.ObjectId, "Resident");
+                var profile = new MenuItem { Header = "Profile" };
+                profile.Click += (_, _) => _viewModel.RequestResidentProfile(request.ObjectId, avatarName);
+                menu.Items.Add(profile);
+            }
+            else
+            {
+                var objectName = _viewModel.ResolveObjectDisplayName(request.ObjectId);
+                var touch = new MenuItem { Header = "Touch" };
+                touch.Click += async (_, _) => await _viewModel.TouchObjectAsync(request.ObjectId, objectName).ConfigureAwait(true);
+                menu.Items.Add(touch);
+                var sit = new MenuItem { Header = "Sit On" };
+                sit.Click += async (_, _) => await _viewModel.SitOnObjectAsync(request.ObjectId, objectName).ConfigureAwait(true);
+                menu.Items.Add(sit);
+                var properties = new MenuItem { Header = "Properties…" };
+                properties.Click += (_, _) => _viewModel.RequestObjectProperties(request.ObjectId, objectName);
+                menu.Items.Add(properties);
+            }
+
+            menu.Items.Add(new Separator());
+        }
+
+        var zoom = new MenuItem
+        {
+            Header = "Zoom In",
+            IsEnabled = request.FocusPosition is not null,
+        };
+        zoom.Click += (_, _) =>
+        {
+            if (request.FocusPosition is { } focus)
+            {
+                WorldViewport.FocusCameraAt(focus);
+            }
+        };
+        menu.Items.Add(zoom);
+
+        menu.Open(WorldViewport);
+    }
+
+    /// <summary>
+    /// Touches a HUD prim clicked with the left button. HUD scripts drive their buttons from the grab/release
+    /// pair, so a plain click forwards the picked child prim's id to the session; the viewport has already
+    /// selected the prim through the normal selection path.
+    /// </summary>
+    private void OnWorldObjectTouchRequested(object? sender, WorldViewport.WorldObjectTouchRequest request)
+    {
+        if (_viewModel is null || request.ObjectId == Guid.Empty)
+        {
+            return;
+        }
+
+        var name = _viewModel.ResolveObjectDisplayName(request.ObjectId);
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            name = "HUD object";
+        }
+
+        // Scripts use llDetectedTouchFace/ST to identify the button on the touched prim. ST is the
+        // face's surface coordinate with the origin at the bottom-left (the interpolated mesh UV, the
+        // same value the viewer's pick produces); UV is the texture-space coordinate after the face's
+        // texture transform, which is what llDetectedTouchUV reports.
+        var uv = new Vector3(request.UvCoordinate.X, request.UvCoordinate.Y, 0);
+        var st = new Vector3(request.StCoordinate.X, request.StCoordinate.Y, 0);
+        var surface = new TouchSurfaceInfo(
+            uv,
+            st,
+            request.FaceIndex,
+            Vector3.Zero,
+            Vector3.UnitZ,
+            Vector3.UnitX);
+        RunInBackground(() => _viewModel.TouchObjectAsync(request.ObjectId, name, surface, announce: false));
     }
 
     private void OnInventoryRequested(object? sender, EventArgs e)

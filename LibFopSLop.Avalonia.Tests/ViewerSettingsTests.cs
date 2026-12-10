@@ -44,6 +44,7 @@ public sealed class ViewerSettingsTests
         Assert.True(settings.ShowTimestamps);
         Assert.True(settings.AutoScrollTranscript);
         Assert.False(settings.AnnounceOnlyWhenUnfocused);
+        Assert.Equal(3000, settings.NetworkBandwidthKbps);
     }
 
     [Fact]

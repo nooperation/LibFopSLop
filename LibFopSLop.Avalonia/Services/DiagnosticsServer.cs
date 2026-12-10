@@ -9,6 +9,7 @@ using LibFopSLop.Avalonia.Controls;
 using LibFopSLop.Avalonia.ViewModels;
 using LibFopSLop.Avalonia.World;
 using LibFopSLop.Client;
+using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Avalonia.Services
 {
@@ -212,6 +213,8 @@ namespace LibFopSLop.Avalonia.Services
                     ("GET", "/events") or ("GET", "/logs") => JsonResponse(200, BuildEventSnapshot(request.Query)),
                     ("GET", "/screenshot") or ("GET", "/screenshot.png") => await CaptureScreenshotAsync(token).ConfigureAwait(false),
                     ("GET", "/texture") => TextureResponse(request.Query),
+                    ("GET", "/hudpick") => await HudPickResponse(request.Query).ConfigureAwait(false),
+                    ("GET", "/hudmesh") => await HudMeshResponse().ConfigureAwait(false),
                     ("POST", "/input") => await HandleInputAsync(request, token).ConfigureAwait(false),
                     ("GET", "/config") => JsonResponse(200, new
                     {
@@ -259,6 +262,11 @@ namespace LibFopSLop.Avalonia.Services
                     meshBuilds = viewport?.MeshBuildDiagnostics,
                     textureCache = viewport?.TextureCacheDiagnostics,
                     frameTiming = viewport?.FrameTiming,
+                    stages = viewport?.StageTimings,
+                    gpuStages = viewport?.GpuStageTimings,
+                    gpuTiming = viewport?.GpuTimingDiagnostics,
+                    showPerformanceDetails = viewport?.ShowPerformanceDetails,
+                    performanceText = viewport?.PerformanceText,
                     frameLoop = viewport?.FrameLoopDiagnostics,
                     bounds = viewport is null
                         ? null
@@ -268,12 +276,20 @@ namespace LibFopSLop.Avalonia.Services
 
             MovementDiagnostics? movementDiagnostics = null;
             AvatarAnimationDiagnostics? animationDiagnostics = null;
+            UnhandledObjectMessages? unhandledObjectMessages = null;
+            long objectCacheHits = 0;
+            long objectCacheMisses = 0;
+            long cachedRowsReceived = 0;
             if (_viewModel.IsConnected && _viewModel.Client is { } connectedClient)
             {
                 try
                 {
                     movementDiagnostics = connectedClient.Movement.Diagnostics;
                     animationDiagnostics = connectedClient.Animations.Diagnostics;
+                    unhandledObjectMessages = connectedClient.Objects.UnhandledMessages;
+                    objectCacheHits = connectedClient.Objects.ObjectCacheHits;
+                    objectCacheMisses = connectedClient.Objects.ObjectCacheMisses;
+                    cachedRowsReceived = connectedClient.Objects.CachedRowsReceived;
                 }
                 catch (InvalidOperationException)
                 {
@@ -293,9 +309,23 @@ namespace LibFopSLop.Avalonia.Services
                     attachments = _viewModel.Client?.Appearance.Self?.Attachments
                         .Select(attachment => new { objectId = attachment.ObjectId, point = attachment.AttachmentPoint })
                         .ToArray() ?? Array.Empty<object>(),
+                    hudAttachments = _viewModel.Client?.Appearance.Self?.Attachments
+                        .Where(attachment => attachment.AttachmentPoint is >= 31 and <= 38)
+                        .Select(attachment => new { objectId = attachment.ObjectId, point = attachment.AttachmentPoint })
+                        .ToArray() ?? Array.Empty<object>(),
                 },
                 camera = CaptureCameraStatus(_viewModel.RenderCamera),
                 timers = _viewModel.TimerDiagnostics,
+                loadTimeline = _viewModel.RenderLoadDiagnostics,
+                objectCache = new
+                {
+                    hits = objectCacheHits,
+                    misses = objectCacheMisses,
+                    cachedRows = cachedRowsReceived,
+                },
+                // Inbound object-property messages this client does not apply yet; a nonzero count explains
+                // runtime prim shape/material changes the scene never sees.
+                unhandledObjectMessages,
                 runtime = new
                 {
                     allocatedBytes = GC.GetTotalAllocatedBytes(),
@@ -317,6 +347,8 @@ namespace LibFopSLop.Avalonia.Services
                     avatars = scene.Objects.Count(worldObject => worldObject.Shape == WorldPrimitiveShape.Avatar),
                     terrainPatches = scene.Terrain.Count,
                     textures = scene.Textures.Count,
+                    textureBytes = _viewModel.RenderScene.TextureBytes,
+                    texturesReleased = _viewModel.RenderScene.ReleasedTexturePixels,
                     waterHeight = scene.WaterHeight,
                     wornObjects = scene.Objects.Count(worldObject => worldObject.AttachmentPoint != 0),
                     wornWithoutGeometry = scene.Objects.Count(worldObject =>
@@ -325,6 +357,22 @@ namespace LibFopSLop.Avalonia.Services
                         && worldObject.Geometry is null),
                     meshObjectsWithoutGeometry = scene.Objects.Count(worldObject =>
                         worldObject.GeometryAssetId != Guid.Empty && worldObject.Geometry is null),
+                    missingGeometry = scene.Objects
+                        .Where(worldObject => worldObject.GeometryAssetId != Guid.Empty && worldObject.Geometry is null)
+                        .Take(8)
+                        .Select(worldObject => new
+                        {
+                            worldObject.Id,
+                            worldObject.LocalId,
+                            worldObject.ParentLocalId,
+                            worldObject.AttachmentPoint,
+                            worldObject.GeometryAssetId,
+                            worldObject.GeometryType,
+                            worldObject.GeometryLod,
+                            shape = worldObject.Shape.ToString(),
+                            position = new[] { worldObject.Position.X, worldObject.Position.Y, worldObject.Position.Z },
+                        })
+                        .ToArray(),
                     attachmentTransforms = scene.AvatarAttachmentTransforms.Count,
                     attachmentSkinPalettes = scene.AvatarAttachmentSkins.Count,
                     selfGeometryUpdates = _viewModel.SelfAvatarGeometryUpdateCount,
@@ -341,6 +389,7 @@ namespace LibFopSLop.Avalonia.Services
                     protocol = movementDiagnostics,
                 },
                 animations = animationDiagnostics,
+                animationPlayback = _viewModel.AvatarPlaybackDiagnostics,
                 avatar = _viewModel.Client is { Avatar.Location: { } avatarLocation } && _viewModel.IsConnected
                     ? new
                     {
@@ -441,6 +490,7 @@ namespace LibFopSLop.Avalonia.Services
                         hasParticles = worldObject.Particles is not null,
                         hasLight = worldObject.Light is not null,
                         hasFlexible = worldObject.Flexible is not null,
+                        isMoving = worldObject.IsMoving,
                         sculptType = worldObject.SculptType,
                         prim = new
                         {
@@ -762,6 +812,44 @@ namespace LibFopSLop.Avalonia.Services
             return new HttpResponse(200, "image/png", png);
         }
 
+        /// <summary>Diagnostics: lists every HUD triangle under a viewport point, nearest first.</summary>
+        private async Task<HttpResponse> HudPickResponse(IReadOnlyDictionary<string, string> query)
+        {
+            var x = query.TryGetValue("x", out var xText)
+                && double.TryParse(xText, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var parsedX)
+                ? parsedX
+                : double.NaN;
+            var y = query.TryGetValue("y", out var yText)
+                && double.TryParse(yText, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var parsedY)
+                ? parsedY
+                : double.NaN;
+            if (double.IsFinite(x) == false || double.IsFinite(y) == false)
+            {
+                return JsonResponse(400, new { error = "Pass the viewport point as ?x=<pixels>&y=<pixels>." });
+            }
+
+            var result = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var viewport = _viewportAccessor();
+                return viewport is null
+                    ? (object)new { available = false, hits = Array.Empty<object>() }
+                    : viewport.DescribeHudPick(x, y);
+            });
+            return JsonResponse(200, result);
+        }
+
+        private async Task<HttpResponse> HudMeshResponse()
+        {
+            var result = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var viewport = _viewportAccessor();
+                return viewport is null
+                    ? (object)new { available = false, groups = Array.Empty<object>(), batches = Array.Empty<object>() }
+                    : viewport.DescribeHudMesh();
+            });
+            return JsonResponse(200, result);
+        }
+
         private HttpResponse TextureResponse(IReadOnlyDictionary<string, string> query)
         {
             if (query.TryGetValue("id", out var idText) == false
@@ -779,6 +867,15 @@ namespace LibFopSLop.Avalonia.Services
 
             try
             {
+                if (texture.Rgba.LongLength < (long)texture.Width * texture.Height * 4)
+                {
+                    return JsonResponse(409, new
+                    {
+                        error = "The scene released this texture's CPU pixels after its compressed GPU upload.",
+                        textureId,
+                    });
+                }
+
                 var png = PngEncoder.EncodeRgbaTopDown(texture.Width, texture.Height, texture.Rgba);
                 return new HttpResponse(200, "image/png", png);
             }
@@ -831,6 +928,13 @@ namespace LibFopSLop.Avalonia.Services
                 return JsonResponse(200, new { ok = true, action = "stand" });
             }
 
+            if (string.Equals(action, "quality", StringComparison.Ordinal) == true)
+            {
+                var level = (int)Math.Clamp(ReadNumber(root, "level"), 0, 3);
+                await Dispatcher.UIThread.InvokeAsync(() => _viewModel.WorldQualityLevel = level);
+                return JsonResponse(200, new { ok = true, action = "quality", level });
+            }
+
             if (string.Equals(action, "login", StringComparison.Ordinal) == true)
             {
                 var started = await Dispatcher.UIThread.InvokeAsync(() =>
@@ -858,6 +962,29 @@ namespace LibFopSLop.Avalonia.Services
                     ok = true,
                     action = "physicsTest",
                     enabled = physicsTestEnabled,
+                });
+            }
+
+            if (string.Equals(action, "touchHud", StringComparison.Ordinal) == true)
+            {
+                return await HandleTouchHudAsync(root, token).ConfigureAwait(false);
+            }
+
+            if (string.Equals(action, "objectFlags", StringComparison.Ordinal) == true)
+            {
+                var objectId = Guid.Parse(ReadString(root, "objectId"));
+                var client = _viewModel.Client ?? throw new HttpRequestException(503, "The viewer is not connected.");
+                var snapshot = client.Objects.GetObserved().FirstOrDefault(item => item.Id == objectId);
+                return JsonResponse(200, new
+                {
+                    ok = snapshot is not null,
+                    objectId,
+                    snapshot?.LocalId,
+                    flags = snapshot?.Flags.ToString(),
+                    touchable = snapshot?.Flags.HasFlag(ObjectFlags.HandlesTouch),
+                    clickAction = snapshot?.ClickAction?.ToString(),
+                    attachmentItemId = snapshot?.AttachmentItemId,
+                    nameValues = snapshot?.NameValues,
                 });
             }
 
@@ -933,6 +1060,11 @@ namespace LibFopSLop.Avalonia.Services
                             && terrainDebugProperty.ValueKind == JsonValueKind.True;
                         RequireViewport().SetTerrainDebugEnabled(terrainDebugEnabled);
                         break;
+                    case "performanceOverlay":
+                        var performanceOverlayEnabled = root.TryGetProperty("enabled", out var performanceProperty) == true
+                            && performanceProperty.ValueKind == JsonValueKind.True;
+                        RequireViewport().ShowPerformanceDetails = performanceOverlayEnabled;
+                        break;
                     case "bloom":
                         var bloomEnabled = root.TryGetProperty("enabled", out var bloomProperty) == true
                             && bloomProperty.ValueKind == JsonValueKind.True;
@@ -971,6 +1103,140 @@ namespace LibFopSLop.Avalonia.Services
                 request.Body.Length,
             });
             return JsonResponse(200, result);
+        }
+
+        /// <summary>
+        /// Diagnostics: touches the HUD surface under a viewport point with a caller-adjustable SurfaceInfo.
+        /// The pick supplies the face and the ST/UV the real click path would send; optional flip flags and
+        /// explicit stU/stV/uvU/uvV values let a caller exercise the llDetectedTouchFace/ST/UV conventions
+        /// without rebuilding or moving the pointer.
+        /// </summary>
+        private async Task<HttpResponse> HandleTouchHudAsync(JsonElement root, CancellationToken token)
+        {
+            var x = ReadNumber(root, "x");
+            var y = ReadNumber(root, "y");
+            int? face = TryReadNumber(root, "face", out var faceValue)
+                ? (int)faceValue
+                : null;
+            var cullBackFaces = ReadFlag(root, "includeBackFaces") == false;
+            var pick = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var viewport = _viewportAccessor()
+                    ?? throw new HttpRequestException(503, "The 3D viewport is not available.");
+                return viewport.PickHudForDiagnostics(x, y, face, cullBackFaces);
+            });
+            if (pick is not { } hit)
+            {
+                return JsonResponse(404, new { error = "No HUD surface under the point.", x, y, face });
+            }
+
+            var localId = _viewModel.RenderScene.Capture().Objects
+                .FirstOrDefault(worldObject => worldObject.Id == hit.ObjectId)?.LocalId ?? 0;
+            var st = hit.StCoordinate;
+            var uv = hit.UvCoordinate;
+            if (ReadFlag(root, "stFlipU") == true)
+            {
+                st.X = 1 - st.X;
+            }
+
+            if (ReadFlag(root, "stFlipV") == true)
+            {
+                st.Y = 1 - st.Y;
+            }
+
+            if (ReadFlag(root, "uvFlipU") == true)
+            {
+                uv.X = 1 - uv.X;
+            }
+
+            if (ReadFlag(root, "uvFlipV") == true)
+            {
+                uv.Y = 1 - uv.Y;
+            }
+
+            if (TryReadNumber(root, "stU", out var stU) == true)
+            {
+                st.X = (float)stU;
+            }
+
+            if (TryReadNumber(root, "stV", out var stV) == true)
+            {
+                st.Y = (float)stV;
+            }
+
+            if (TryReadNumber(root, "uvU", out var uvU) == true)
+            {
+                uv.X = (float)uvU;
+            }
+
+            if (TryReadNumber(root, "uvV", out var uvV) == true)
+            {
+                uv.Y = (float)uvV;
+            }
+
+            var surfaceFace = TryReadNumber(root, "surfaceFace", out var surfaceFaceValue)
+                ? (int)surfaceFaceValue
+                : hit.FaceIndex;
+            if (ReadFlag(root, "menuTouch") == true)
+            {
+                // The viewer's menu touch sends the uninitialized pick; use it to separate a surface
+                // convention problem from touches never reaching the script at all.
+                await _viewModel.TouchObjectAsync(hit.ObjectId, "HUD object", announce: false).ConfigureAwait(false);
+                DiagnosticsHub.Record("touch-hud", "Diagnostics HUD menu touch sent.", new
+                {
+                    objectId = hit.ObjectId,
+                });
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "touchHud",
+                    objectId = hit.ObjectId,
+                    localId,
+                    menuTouch = true,
+                });
+            }
+
+            var position = new Vector3(
+                TryReadNumber(root, "posX", out var posX) ? (float)posX : 0,
+                TryReadNumber(root, "posY", out var posY) ? (float)posY : 0,
+                TryReadNumber(root, "posZ", out var posZ) ? (float)posZ : 0);
+            var normal = new Vector3(
+                TryReadNumber(root, "normalX", out var normalX) ? (float)normalX : 0,
+                TryReadNumber(root, "normalY", out var normalY) ? (float)normalY : 0,
+                TryReadNumber(root, "normalZ", out var normalZ) ? (float)normalZ : 1);
+            var binormal = new Vector3(
+                TryReadNumber(root, "binormalX", out var binormalX) ? (float)binormalX : 1,
+                TryReadNumber(root, "binormalY", out var binormalY) ? (float)binormalY : 0,
+                TryReadNumber(root, "binormalZ", out var binormalZ) ? (float)binormalZ : 0);
+            var surface = new TouchSurfaceInfo(
+                new Vector3(uv.X, uv.Y, 0),
+                new Vector3(st.X, st.Y, 0),
+                surfaceFace,
+                position,
+                normal,
+                binormal);
+            await _viewModel.TouchObjectAsync(hit.ObjectId, "HUD object", surface, announce: false).ConfigureAwait(false);
+            DiagnosticsHub.Record("touch-hud", "Diagnostics HUD touch sent.", new
+            {
+                objectId = hit.ObjectId,
+                face = surfaceFace,
+                stU = st.X,
+                stV = st.Y,
+                uvU = uv.X,
+                uvV = uv.Y,
+            });
+            return JsonResponse(200, new
+            {
+                ok = true,
+                action = "touchHud",
+                objectId = hit.ObjectId,
+                localId,
+                face = surfaceFace,
+                st = new[] { st.X, st.Y },
+                uv = new[] { uv.X, uv.Y },
+                pickedSt = new[] { hit.StCoordinate.X, hit.StCoordinate.Y },
+                pickedUv = new[] { hit.UvCoordinate.X, hit.UvCoordinate.Y },
+            });
         }
 
         private async Task<HttpResponse> HandleTeleportAsync(JsonElement root, CancellationToken token)
@@ -1100,6 +1366,12 @@ namespace LibFopSLop.Avalonia.Services
             }
 
             return defaultValue ?? throw new InvalidDataException($"The input body must include a string '{name}'.");
+        }
+
+        private static bool ReadFlag(JsonElement element, string name)
+        {
+            return element.TryGetProperty(name, out var property) == true
+                && property.ValueKind == JsonValueKind.True;
         }
 
         private static double ReadNumber(JsonElement element, string name)

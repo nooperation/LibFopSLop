@@ -225,6 +225,18 @@
       <TabItem Header="World" AutomationProperties.Name="World preferences">
         <ScrollViewer>
           <StackPanel Margin="8" Spacing="10">
+            <CheckBox Content="Choose 3D quality automatically from the graphics card"
+                      IsChecked="{Binding QualityAuto}"
+                      AutomationProperties.Name="Automatic 3D quality"
+                      AutomationProperties.HelpText="Picks Low, Balanced or High from the GPU name when the 3D view starts. Ultra is manual only. Turn off to keep a manual preset." />
+            <TextBlock Text="Volume detail" FontWeight="SemiBold" />
+            <TextBlock Text="Biases how much tessellation prims receive at a given distance. Lower values cut triangles without changing the draw distance."
+                       Classes="muted"
+                       TextWrapping="Wrap" />
+            <ComboBox ItemsSource="{Binding VolumeLodOptions}"
+                      SelectedIndex="{Binding VolumeLodIndex}"
+                      AutomationProperties.Name="Prim volume detail"
+                      AutomationProperties.HelpText="Scales the projected-size thresholds used to choose prim tessellation." />
             <TextBlock Text="Nearby regions" FontWeight="SemiBold" />
             <TextBlock Text="Second Life simulators announce the regions around you. Keeping those circuits open lets the viewer track residents and objects across the border, so Nearby and both maps include live named people from connected regions. More regions use more bandwidth."
                        Classes="muted"
@@ -237,6 +249,15 @@
                        Classes="muted"
                        TextWrapping="Wrap"
                        FontSize="12" />
+            <Separator Margin="0,6" />
+            <TextBlock Text="Simulator bandwidth" FontWeight="SemiBold" />
+            <TextBlock Text="Total Kbps requested from the simulator. Texture and asset traffic keep most of the allocation; the rest covers movement, chat and land updates. Applies at the next login."
+                       Classes="muted"
+                       TextWrapping="Wrap" />
+            <ComboBox ItemsSource="{Binding NetworkBandwidthOptions}"
+                      SelectedIndex="{Binding NetworkBandwidthIndex}"
+                      AutomationProperties.Name="Simulator bandwidth"
+                      AutomationProperties.HelpText="Choose the total bandwidth requested from the simulator. Higher values download textures and objects faster on a fast connection." />
           </StackPanel>
         </ScrollViewer>
       </TabItem>

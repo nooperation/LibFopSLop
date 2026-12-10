@@ -22,10 +22,11 @@ public sealed class WorldParticleTests
         Assert.Equal(system.TextureId, batch.TextureId);
         Assert.Equal(7, batch.BlendSource);
         Assert.Equal(9, batch.BlendDest);
-        Assert.Equal(30, batch.Vertices.Length);
-        Assert.Contains(batch.Vertices, vertex => vertex.TextureCoordinate == Vector2.Zero);
-        Assert.Contains(batch.Vertices, vertex => vertex.TextureCoordinate == Vector2.One);
-        Assert.All(batch.Vertices, vertex => Assert.True(float.IsFinite(vertex.Position.X)));
+        Assert.Equal(30, batch.VertexCount);
+        var vertices = batch.Vertices.AsSpan(0, batch.VertexCount).ToArray();
+        Assert.Contains(vertices, vertex => vertex.TextureCoordinate == Vector2.Zero);
+        Assert.Contains(vertices, vertex => vertex.TextureCoordinate == Vector2.One);
+        Assert.All(vertices, vertex => Assert.True(float.IsFinite(vertex.Position.X)));
 
         for (var update = 0; update < 8; update++)
         {
@@ -159,7 +160,8 @@ public sealed class WorldParticleTests
         simulator.SyncEmitters([emitter], generation: 1);
         simulator.Update(0.01f, Vector3.Zero);
 
-        var vertices = Assert.Single(simulator.CaptureBatches(new Vector3(0, 0, 10), 64)).Vertices;
+        var batch = Assert.Single(simulator.CaptureBatches(new Vector3(0, 0, 10), 64));
+        var vertices = batch.Vertices.AsSpan(0, batch.VertexCount).ToArray();
 
         var xExtent = vertices.Max(vertex => vertex.Position.X) - vertices.Min(vertex => vertex.Position.X);
         var yExtent = vertices.Max(vertex => vertex.Position.Y) - vertices.Min(vertex => vertex.Position.Y);
@@ -189,7 +191,8 @@ public sealed class WorldParticleTests
         simulator.SyncEmitters([emitter], generation: 1);
         simulator.Update(0.01f, Vector3.Zero);
 
-        var vertices = Assert.Single(simulator.CaptureBatches(new Vector3(0, 0, 10), 64)).Vertices;
+        var batch = Assert.Single(simulator.CaptureBatches(new Vector3(0, 0, 10), 64));
+        var vertices = batch.Vertices.AsSpan(0, batch.VertexCount).ToArray();
 
         var xExtent = vertices.Max(vertex => vertex.Position.X) - vertices.Min(vertex => vertex.Position.X);
         var yExtent = vertices.Max(vertex => vertex.Position.Y) - vertices.Min(vertex => vertex.Position.Y);
@@ -248,7 +251,9 @@ public sealed class WorldParticleTests
         {
             simulator.Update(0.05f, Vector3.Zero);
             var batches = simulator.CaptureBatches(Vector3.Zero, 1000);
-            positions.AddRange(batches.SelectMany(batch => batch.Vertices).Select(vertex => vertex.Position));
+            positions.AddRange(batches
+                .SelectMany(batch => batch.Vertices.Take(batch.VertexCount))
+                .Select(vertex => vertex.Position));
         }
 
         return positions;

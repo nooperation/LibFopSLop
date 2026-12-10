@@ -73,6 +73,31 @@ namespace LibFopSLop.Avalonia.Services
         public int NeighborRegionLimit { get; set; }
         public int WorldQualityLevel { get; set; } = 1;
 
+        /// <summary>Pick the quality preset from the GL_RENDERER string when the 3D context initializes.</summary>
+        public bool WorldQualityAuto { get; set; }
+
+        /// <summary>The viewer's RenderVolumeLODFactor: biases prim tessellation without changing draw distance.</summary>
+        public double WorldVolumeLodBias { get; set; } = 1.0;
+
+        /// <summary>World draw distance in metres; 0 uses the quality preset. Capping this is the main guard against very dense regions.</summary>
+        public int WorldDrawDistance { get; set; } = 96;
+
+        /// <summary>Frame-rate cap for the 3D view in frames per second; 0 renders uncapped.</summary>
+        public int WorldMaximumFrameRate { get; set; }
+
+        /// <summary>3D render resolution scale (0.5–1.0), upscaled to the window by the post pass.</summary>
+        public double WorldRenderScale { get; set; } = 1.0;
+
+        /// <summary>Adapt the render scale to the observed frame time instead of using <see cref="WorldRenderScale"/>.</summary>
+        public bool WorldDynamicRenderResolution { get; set; }
+
+        // Network
+        /// <summary>
+        /// Total simulator bandwidth requested with AgentThrottle, in Kbps. The default channel shares are
+        /// scaled proportionally, so texture and asset traffic keeps most of the allocation.
+        /// </summary>
+        public int NetworkBandwidthKbps { get; set; } = 3000;
+
         // Chat
         public bool SendTypingIndicators { get; set; } = true;
         public bool LogChat { get; set; }
@@ -187,7 +212,18 @@ namespace LibFopSLop.Avalonia.Services
             settings.SelfVoicingRate = Math.Clamp(settings.SelfVoicingRate, -10, 10);
             settings.SelfVoicingVolume = Math.Clamp(settings.SelfVoicingVolume, 0, 100);
             settings.NeighborRegionLimit = Math.Clamp(settings.NeighborRegionLimit, 0, 8);
-            settings.WorldQualityLevel = Math.Clamp(settings.WorldQualityLevel, 0, 2);
+            settings.WorldQualityLevel = Math.Clamp(settings.WorldQualityLevel, 0, 3);
+            if (settings.WorldDrawDistance != 0)
+            {
+                settings.WorldDrawDistance = Math.Clamp(settings.WorldDrawDistance, 32, 1024);
+            }
+            if (settings.WorldMaximumFrameRate != 0)
+            {
+                settings.WorldMaximumFrameRate = Math.Clamp(settings.WorldMaximumFrameRate, 10, 360);
+            }
+            settings.WorldRenderScale = Math.Clamp(settings.WorldRenderScale, 0.5, 1.0);
+            settings.WorldVolumeLodBias = Math.Clamp(settings.WorldVolumeLodBias, 0.5, 2.0);
+            settings.NetworkBandwidthKbps = Math.Clamp(settings.NetworkBandwidthKbps, 50, 10000);
             settings.WindowWidth = Math.Clamp(settings.WindowWidth, 800, 10000);
             settings.WindowHeight = Math.Clamp(settings.WindowHeight, 600, 10000);
             settings.StartLocation = string.IsNullOrWhiteSpace(settings.StartLocation) ? "last" : settings.StartLocation.Trim();

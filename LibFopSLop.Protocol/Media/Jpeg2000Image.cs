@@ -63,5 +63,53 @@ namespace LibFopSLop.Protocol
 
             return false;
         }
+
+        /// <summary>
+        /// Reads dimensions plus the codestream's decomposition-level count. CoreJ2K's decoder takes that
+        /// count as its full-resolution level, so subtracting from it selects a reduced-resolution decode.
+        /// </summary>
+        public static bool TryReadCodestreamInfo(
+            ReadOnlySpan<byte> data,
+            out int width,
+            out int height,
+            out int decompositionLevels)
+        {
+            decompositionLevels = 0;
+            if (TryReadDimensions(data, out width, out height) == false)
+            {
+                return false;
+            }
+
+            var scanLimit = Math.Min(data.Length, MaximumScanLength);
+            for (var index = 0; index + 10 <= scanLimit; index++)
+            {
+                if (data[index] != 0xFF)
+                {
+                    continue;
+                }
+
+                // Tile-part data starts at SOT; no COD in this codestream header after it.
+                if (data[index + 1] == 0x90)
+                {
+                    break;
+                }
+
+                if (data[index + 1] != 0x52)
+                {
+                    continue;
+                }
+
+                // COD: marker, Lcod, Scod, progression, layers (2), MCT, decomposition levels.
+                decompositionLevels = data[index + 9];
+                if (decompositionLevels <= 32)
+                {
+                    return true;
+                }
+
+                decompositionLevels = 0;
+            }
+
+            return true;
+        }
     }
 }

@@ -23,6 +23,59 @@ namespace LibFopSLop.Avalonia.Tests
         }
 
         [Fact]
+        public void AvatarProxyBuilderRendersOnlyAvatarsBeyondTheFullOverlayLimit()
+        {
+            var scene = new WorldScene();
+            var nearId = new Guid("56565656-5656-5656-5656-565656565656");
+            var farId = new Guid("78787878-7878-7878-7878-787878787878");
+            scene.AddOrUpdate(CreateAvatar(nearId));
+            scene.AddOrUpdate(CreateAvatar(farId) with
+            {
+                LocalId = 43,
+                Position = new Vector3(40, 10, 20),
+            });
+
+            var proxies = WorldAvatarProxyBuilder.Build(
+                scene.Capture(),
+                Vector3.Zero,
+                64,
+                selfAvatarId: Guid.Empty,
+                maximumFullRemoteAvatars: 1);
+
+            Assert.NotNull(proxies);
+            Assert.NotEmpty(proxies.Vertices);
+            Assert.Contains(proxies.Vertices, vertex => vertex.ObjectId == farId);
+            Assert.DoesNotContain(proxies.Vertices, vertex => vertex.ObjectId == nearId);
+        }
+
+        [Fact]
+        public void OverlayLimitsFullRemoteAvatarsToTheNearestOnes()
+        {
+            var scene = new WorldScene();
+            var nearId = new Guid("12121212-1212-1212-1212-121212121212");
+            var farId = new Guid("34343434-3434-3434-3434-343434343434");
+            scene.AddOrUpdate(CreateAvatar(nearId));
+            scene.AddOrUpdate(CreateAvatar(farId) with
+            {
+                LocalId = 43,
+                Position = new Vector3(40, 10, 20),
+            });
+            scene.SetAvatarGeometry(nearId, CreateGeometry());
+            scene.SetAvatarGeometry(farId, CreateGeometry());
+
+            var overlay = WorldAvatarOverlayBuilder.Build(
+                scene.Capture(),
+                scene.CaptureAvatarGeometry(),
+                Vector3.Zero,
+                64,
+                maximumRemoteAvatars: 1);
+
+            Assert.NotEmpty(overlay.Vertices);
+            Assert.Contains(overlay.Vertices, vertex => vertex.ObjectId == nearId);
+            Assert.DoesNotContain(overlay.Vertices, vertex => vertex.ObjectId == farId);
+        }
+
+        [Fact]
         public void StaticMeshCanExcludeAvatarsWhileTheOverlayRendersThem()
         {
             var scene = new WorldScene();
@@ -209,6 +262,161 @@ namespace LibFopSLop.Avalonia.Tests
 
             Assert.DoesNotContain(overlay.Vertices, vertex => vertex.ObjectId == avatarId);
             Assert.Contains(overlay.Vertices, vertex => vertex.ObjectId == attachmentId);
+        }
+
+        [Fact]
+        public void MeshBodyPieceStillLoadingKeepsTheClassicAvatarVisible()
+        {
+            var scene = new WorldScene();
+            var avatarId = Guid.NewGuid();
+            var loadedId = Guid.NewGuid();
+            var pendingId = Guid.NewGuid();
+            scene.AddOrUpdate(CreateAvatar(avatarId));
+            scene.AddOrUpdate(CreateAttachment(loadedId, 40) with
+            {
+                Geometry = CreateSkinnedGeometry(),
+                GeometryAssetId = Guid.NewGuid(),
+                GeometryType = 5,
+            });
+            var pending = CreateAttachment(pendingId, 40) with
+            {
+                LocalId = 44,
+                GeometryAssetId = Guid.NewGuid(),
+                GeometryType = 5,
+            };
+            scene.AddOrUpdate(pending);
+            scene.SetAvatarGeometry(avatarId, CreateGeometry());
+            scene.SetAvatarAttachmentTransforms(new Dictionary<Guid, Matrix4x4>
+            {
+                [loadedId] = Matrix4x4.CreateTranslation(10, 10, 20),
+                [pendingId] = Matrix4x4.CreateTranslation(10, 10, 20),
+            });
+
+            var loading = WorldAvatarOverlayBuilder.Build(
+                scene.Capture(),
+                scene.CaptureAvatarGeometry(),
+                new Vector3(10, 10, 20),
+                64);
+
+            // One mesh-body piece arrived while another is still downloading. Hiding the classic
+            // body now would leave the avatar without a head or hands until the rest arrives.
+            Assert.Contains(loading.Vertices, vertex => vertex.ObjectId == avatarId);
+            Assert.Contains(loading.Vertices, vertex => vertex.ObjectId == loadedId);
+
+            scene.AddOrUpdate(pending with { Geometry = CreateSkinnedGeometry() });
+            var complete = WorldAvatarOverlayBuilder.Build(
+                scene.Capture(),
+                scene.CaptureAvatarGeometry(),
+                new Vector3(10, 10, 20),
+                64);
+
+            Assert.DoesNotContain(complete.Vertices, vertex => vertex.ObjectId == avatarId);
+            Assert.Contains(complete.Vertices, vertex => vertex.ObjectId == loadedId);
+            Assert.Contains(complete.Vertices, vertex => vertex.ObjectId == pendingId);
+        }
+
+        [Fact]
+        public void UnloadedSculptAtAvatarCenterDoesNotHoldTheClassicBodyOpen()
+        {
+            var scene = new WorldScene();
+            var avatarId = Guid.NewGuid();
+            var meshBodyId = Guid.NewGuid();
+            var sculptId = Guid.NewGuid();
+            scene.AddOrUpdate(CreateAvatar(avatarId));
+            scene.AddOrUpdate(CreateAttachment(meshBodyId, 40) with
+            {
+                Geometry = CreateSkinnedGeometry(),
+                GeometryAssetId = Guid.NewGuid(),
+                GeometryType = 5,
+            });
+            scene.AddOrUpdate(CreateAttachment(sculptId, 40) with
+            {
+                LocalId = 44,
+                GeometryAssetId = Guid.NewGuid(),
+                // A legacy sculpt (type 1) never carries skin, so it cannot be a mesh-body piece.
+                GeometryType = 1,
+            });
+            scene.SetAvatarGeometry(avatarId, CreateGeometry());
+            scene.SetAvatarAttachmentTransforms(new Dictionary<Guid, Matrix4x4>
+            {
+                [meshBodyId] = Matrix4x4.CreateTranslation(10, 10, 20),
+                [sculptId] = Matrix4x4.CreateTranslation(10, 10, 20),
+            });
+
+            var overlay = WorldAvatarOverlayBuilder.Build(
+                scene.Capture(),
+                scene.CaptureAvatarGeometry(),
+                new Vector3(10, 10, 20),
+                64);
+
+            // The failed sculpt must not keep the classic body alive beside a loaded mesh body.
+            Assert.DoesNotContain(overlay.Vertices, vertex => vertex.ObjectId == avatarId);
+            Assert.Contains(overlay.Vertices, vertex => vertex.ObjectId == meshBodyId);
+        }
+
+        [Fact]
+        public void RemoteAvatarFragmentsAreReusedUntilTheirOwnRevisionChanges()
+        {
+            var scene = new WorldScene();
+            var firstId = new Guid("7a7a7a7a-7a7a-7a7a-7a7a-7a7a7a7a7a7a");
+            var secondId = new Guid("8b8b8b8b-8b8b-8b8b-8b8b-8b8b8b8b8b8b");
+            scene.AddOrUpdate(CreateAvatar(firstId));
+            scene.AddOrUpdate(CreateAvatar(secondId) with { LocalId = 43 });
+            scene.SetAvatarGeometry(firstId, CreateGeometry());
+            scene.SetAvatarGeometry(secondId, CreateGeometry());
+            var cache = new WorldAvatarOverlayBuilder.AvatarFragmentCache();
+
+            WorldMesh Build()
+            {
+                return WorldAvatarOverlayBuilder.Build(
+                    scene.Capture(),
+                    scene.CaptureAvatarGeometry(),
+                    Vector3.Zero,
+                    64,
+                    filter: AvatarOverlayFilter.RemoteOnly,
+                    avatarRevisions: scene.CaptureAvatarRevisions(),
+                    fragmentCache: cache);
+            }
+
+            var snapshot = scene.Capture();
+            Assert.Equal(2, snapshot.Objects.Count);
+            Assert.Equal(2, scene.CaptureAvatarGeometry().Count);
+            Assert.Equal(2, scene.CaptureAvatarRevisions().Revisions.Count);
+            var direct = WorldAvatarOverlayBuilder.Build(
+                snapshot,
+                scene.CaptureAvatarGeometry(),
+                Vector3.Zero,
+                64,
+                filter: AvatarOverlayFilter.RemoteOnly);
+            Assert.NotEmpty(direct.Vertices);
+
+            Assert.Equal(0, cache.CachedFragments);
+            var firstBuild = Build();
+            Assert.NotEmpty(firstBuild.Vertices);
+            Assert.Equal(2, cache.FragmentsBuilt);
+            Assert.Equal(0, cache.FragmentsReused);
+
+            // Nothing changed: both avatars reuse their bind-pose fragments.
+            var secondBuild = Build();
+            Assert.Equal(2, cache.FragmentsBuilt);
+            Assert.Equal(2, cache.FragmentsReused);
+            Assert.Equal(
+                ResolveOverlay(firstBuild).Vertices.Select(vertex => vertex.Position).OrderBy(value => value.X).ThenBy(value => value.Y).ThenBy(value => value.Z),
+                ResolveOverlay(secondBuild).Vertices.Select(vertex => vertex.Position).OrderBy(value => value.X).ThenBy(value => value.Y).ThenBy(value => value.Z));
+
+            // Root movement is applied at draw time; it must not invalidate either fragment.
+            scene.SetAvatarTransform(firstId, new Vector3(12, 10, 20), Quaternion.Identity);
+            var movedBuild = Build();
+            Assert.Equal(2, cache.FragmentsBuilt);
+            Assert.Equal(4, cache.FragmentsReused);
+            var movedPositions = ResolveOverlay(movedBuild).Vertices.Select(vertex => vertex.Position).ToArray();
+            Assert.Contains(movedPositions, position => MathF.Abs(position.X - 12f) < 0.5f);
+
+            // One avatar's geometry changes: only that fragment is rebuilt.
+            scene.SetAvatarGeometry(firstId, CreateGeometry());
+            Build();
+            Assert.Equal(3, cache.FragmentsBuilt);
+            Assert.Equal(5, cache.FragmentsReused);
         }
 
         [Fact]
@@ -422,6 +630,78 @@ namespace LibFopSLop.Avalonia.Tests
             {
                 AttachmentPoint = attachmentPoint,
             };
+        }
+
+        [Fact]
+        public void AnimatedAttachmentDistanceUsesTheAvatarRootPosition()
+        {
+            var scene = new WorldScene();
+            var avatarId = Guid.NewGuid();
+            var attachmentId = Guid.NewGuid();
+            var rigidId = Guid.NewGuid();
+            scene.AddOrUpdate(CreateAvatar(avatarId));
+            scene.AddOrUpdate(new WorldSceneObject(
+                attachmentId,
+                43,
+                42,
+                new Vector3(10, 10, 20),
+                Quaternion.Identity,
+                Vector3.One,
+                WorldPrimitiveShape.Box,
+                Vector4.One)
+            {
+                AttachmentPoint = 1,
+                Parameters = new WorldPrimitiveParameters
+                {
+                    PathCurve = 0x80,
+                    ProfileCurve = 0,
+                    PathScaleX = 100,
+                    PathScaleY = 100,
+                },
+            });
+            scene.AddOrUpdate(CreateAttachment(rigidId, 2) with { LocalId = 44 });
+            scene.SetAvatarGeometry(avatarId, CreateGeometry());
+            scene.SetAvatarAttachmentTransforms(
+                new Dictionary<Guid, Matrix4x4>
+                {
+                    [attachmentId] = Matrix4x4.CreateTranslation(10, 10, 21),
+                    [rigidId] = Matrix4x4.CreateTranslation(10, 10, 22),
+                },
+                new Dictionary<Guid, Matrix4x4>
+                {
+                    [attachmentId] = Matrix4x4.CreateTranslation(0, 0, 1),
+                    [rigidId] = Matrix4x4.CreateTranslation(0, 0, 2),
+                });
+            var camera = new Vector3(10, 10, 40);
+
+            Assert.True(scene.HasAnimatedWornObjects);
+            var dynamicMesh = WorldMeshBuilder.Build(
+                scene.Capture(),
+                camera,
+                64,
+                includeAvatars: false,
+                geometryFilter: WorldGeometryFilter.Flexible);
+
+            // The flexible attachment animates in the dynamic mesh, in avatar-local space, with the
+            // avatar root as its per-frame model transform. Its distance is measured from that root.
+            Assert.True(dynamicMesh.HasAnimatedObjects);
+            Assert.Equal(20f, dynamicMesh.NearestAnimatedDistance, 3);
+            Assert.Contains(dynamicMesh.Vertices, vertex =>
+                vertex.ObjectId == attachmentId && vertex.ModelObjectId == avatarId);
+            Assert.All(dynamicMesh.Batches, batch => Assert.Equal(avatarId, batch.ModelObjectId));
+            Assert.DoesNotContain(dynamicMesh.Vertices, vertex => vertex.ObjectId == rigidId);
+
+            // The bind-pose overlay no longer carries the animated attachment (so animation cannot
+            // rebuild every body and garment), but it still carries the rigid attachment and the body.
+            var overlay = WorldAvatarOverlayBuilder.Build(
+                scene.Capture(),
+                scene.CaptureAvatarGeometry(),
+                camera,
+                64);
+
+            Assert.DoesNotContain(overlay.Vertices, vertex => vertex.ObjectId == attachmentId);
+            Assert.Contains(overlay.Vertices, vertex => vertex.ObjectId == rigidId);
+            Assert.Contains(overlay.Vertices, vertex => vertex.ObjectId == avatarId);
         }
 
         private static WorldSceneObject CreateAvatar(Guid avatarId)

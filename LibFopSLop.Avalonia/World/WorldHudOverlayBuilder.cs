@@ -1,0 +1,222 @@
+using System.Numerics;
+
+namespace LibFopSLop.Avalonia.World
+{
+    /// <summary>
+    /// Builds the self avatar's HUD attachments into a screen-space mesh. HUD objects live on attachment points 31–38,
+    /// which the official viewer parents to the virtual <c>mScreen</c> joint and draws with an orthographic camera after
+    /// the world pass (LLViewerDisplay::render_hud_attachments). The mesh produced here is in render HUD space: x is
+    /// horizontal (already scaled by the viewport aspect), y is vertical, and z is depth.
+    /// </summary>
+    public static class WorldHudOverlayBuilder
+    {
+        public static WorldMesh? Build(
+            WorldSceneSnapshot scene,
+            Guid selfAvatarId,
+            float aspect)
+        {
+            ArgumentNullException.ThrowIfNull(scene);
+            if (selfAvatarId == Guid.Empty || aspect <= 0)
+            {
+                return null;
+            }
+
+            var objectsByLocalId = WorldSnapshotIndex.ObjectsByLocalId(scene);
+            if (objectsByLocalId.Values.FirstOrDefault(item => item.Id == selfAvatarId) is not { Shape: WorldPrimitiveShape.Avatar } selfAvatar)
+            {
+                return null;
+            }
+
+            var avatarTransform = SecondLifeCoordinates.ResolveObjectTransform(selfAvatar, objectsByLocalId);
+            if (Matrix4x4.Invert(avatarTransform, out var inverseAvatar) == false)
+            {
+                return null;
+            }
+
+            var hudToBuilder = new Matrix4x4(
+                0, -1, 0, 0,
+                -aspect, 0, 0, 0,
+                0, 0, 1, 0,
+                0, 0, 0, 1);
+            var vertices = new List<WorldVertex>();
+            var indices = new List<uint>();
+            var groups = new Dictionary<WorldSurfaceMaterial, List<uint>>();
+            foreach (var worldObject in scene.Objects)
+            {
+                if (WorldAttachmentHierarchy.IsHudAttachment(worldObject, objectsByLocalId) == false
+                    || WorldAttachmentHierarchy.TryFindAvatarAncestor(worldObject, objectsByLocalId, out var owner) == false
+                    || owner.Id != selfAvatarId
+                    || WorldAttachmentHierarchy.TryFindAttachmentRoot(worldObject, objectsByLocalId, out var root) == false
+                    || WorldHudLayout.IsHudPoint(root.AttachmentPoint) == false)
+                {
+                    continue;
+                }
+
+                var worldTransform = SecondLifeCoordinates.ResolveObjectTransform(worldObject, objectsByLocalId);
+                var local = worldTransform * inverseAvatar;
+                if (Matrix4x4.Decompose(local, out var scale, out var rotation, out var translation) == false)
+                {
+                    continue;
+                }
+
+                var hudPosition = WorldHudLayout.GetPointPosition(root.AttachmentPoint) + translation;
+                var transform = Matrix4x4.CreateScale(scale)
+                    * Matrix4x4.CreateFromQuaternion(Quaternion.Normalize(rotation))
+                    * Matrix4x4.CreateTranslation(hudPosition)
+                    * hudToBuilder;
+                var faceMaterials = worldObject.FaceMaterials.Count == 0
+                    ? [new WorldSurfaceMaterial { Color = worldObject.Color }]
+                    : worldObject.FaceMaterials;
+                var startVertex = vertices.Count;
+                var firstIndex = indices.Count;
+                AddGeometry(vertices, indices, worldObject, transform, faceMaterials.Count, scene.AvatarAttachmentSkins);
+                if (vertices.Count == startVertex || indices.Count == firstIndex)
+                {
+                    vertices.RemoveRange(startVertex, vertices.Count - startVertex);
+                    indices.RemoveRange(firstIndex, indices.Count - firstIndex);
+                    continue;
+                }
+
+                for (var index = startVertex; index < vertices.Count; index++)
+                {
+                    vertices[index] = vertices[index] with { ObjectId = worldObject.Id };
+                }
+
+                var firstMaterialSlot = 0;
+                for (var index = firstIndex; index + 2 < indices.Count; index += 3)
+                {
+                    var first = indices[index];
+                    if (first >= vertices.Count)
+                    {
+                        continue;
+                    }
+
+                    var face = Math.Clamp(vertices[checked((int)first)].MaterialSlot - firstMaterialSlot, 0, faceMaterials.Count - 1);
+                    var material = faceMaterials[face].ResolveTextureAlpha(scene.Textures);
+                    if (groups.TryGetValue(material, out var groupIndices) == false)
+                    {
+                        groupIndices = [];
+                        groups[material] = groupIndices;
+                    }
+
+                    for (var corner = 0; corner < 3; corner++)
+                    {
+                        var vertex = indices[index + corner];
+                        if (vertex < vertices.Count)
+                        {
+                            groupIndices.Add(vertex);
+                        }
+                    }
+                }
+            }
+
+            if (vertices.Count == 0 || groups.Count == 0)
+            {
+                return null;
+            }
+
+            // The official HUD camera (llviewerdisplay.cpp:get_hud_matrices) centres the HUD
+            // bounding box in a depth range of 1.1x its extent, so the smallest HUD-local depth —
+            // the button children floating in front of a panel — sits nearest the camera. The
+            // builder's HUD x has become render z here, so mirror it and push the whole mesh in
+            // front of the near plane. The mirror leaves each triangle's facing relative to the
+            // fixed pick ray unchanged, so the HUD pass keeps drawing the same surfaces.
+            var minimumDepth = float.MaxValue;
+            foreach (var vertex in vertices)
+            {
+                minimumDepth = MathF.Min(minimumDepth, vertex.Position.Z);
+            }
+
+            const float NearPlane = 0.02f;
+            for (var index = 0; index < vertices.Count; index++)
+            {
+                var vertex = vertices[index];
+                vertices[index] = vertex with
+                {
+                    Position = new Vector3(vertex.Position.X, vertex.Position.Y, -NearPlane - (vertex.Position.Z - minimumDepth)),
+                };
+            }
+
+            var ordered = groups
+                .OrderBy(pair => pair.Key.AlphaMode == WorldAlphaMode.Blend ? 1 : 0)
+                .ThenByDescending(pair => pair.Key.AlphaMode == WorldAlphaMode.Blend ? GroupCenter(pair.Value, vertices).Z : 0)
+                .ToArray();
+            var sortedIndices = new List<uint>(indices.Count);
+            var batches = new List<WorldDrawBatch>(ordered.Length);
+            foreach (var pair in ordered)
+            {
+                var start = sortedIndices.Count;
+                sortedIndices.AddRange(pair.Value);
+                var center = GroupCenter(pair.Value, vertices);
+                var radius = 0f;
+                foreach (var vertexIndex in pair.Value)
+                {
+                    radius = MathF.Max(radius, Vector3.DistanceSquared(vertices[checked((int)vertexIndex)].Position, center));
+                }
+
+                batches.Add(new WorldDrawBatch(
+                    start,
+                    pair.Value.Count,
+                    pair.Key,
+                    center,
+                    false,
+                    Array.Empty<Guid>(),
+                    Array.Empty<float>(),
+                    Array.Empty<float>())
+                {
+                    BoundingRadius = MathF.Max(0.01f, MathF.Sqrt(radius)),
+                });
+            }
+
+            return new WorldMesh(vertices.ToArray(), sortedIndices.ToArray(), batches, scene.Textures, scene.Generation);
+        }
+
+        private static void AddGeometry(
+            List<WorldVertex> vertices,
+            List<uint> indices,
+            WorldSceneObject worldObject,
+            Matrix4x4 transform,
+            int materialCount,
+            IReadOnlyDictionary<Guid, Matrix4x4[]> attachmentSkins)
+        {
+            if (worldObject.Geometry is { SculptMap: { } sculptMap })
+            {
+                WorldVolumeMeshBuilder.AddSculpt(vertices, indices, worldObject, sculptMap, transform, 0, materialCount);
+            }
+            else if (worldObject.Geometry is not null)
+            {
+                // Rigged HUD parts use the avatar's attachment palette on the CPU; HUDs never enter the
+                // animated overlay path, so this is the only place their bind pose is posed.
+                IReadOnlyList<Matrix4x4>? palette = worldObject.Geometry.Skin is not null
+                    && attachmentSkins.TryGetValue(worldObject.Id, out var attachmentPalette) == true
+                    ? attachmentPalette
+                    : null;
+                WorldMeshBuilder.AddObjectMesh(vertices, indices, worldObject, transform, 0, materialCount, palette, null);
+            }
+            else if (worldObject.Shape is WorldPrimitiveShape.Tree or WorldPrimitiveShape.Grass)
+            {
+                WorldFoliageMeshBuilder.Add(vertices, indices, worldObject, transform);
+            }
+            else
+            {
+                WorldVolumeMeshBuilder.Add(vertices, indices, worldObject, transform, 0, materialCount, null);
+            }
+        }
+
+        private static Vector3 GroupCenter(List<uint> indices, List<WorldVertex> vertices)
+        {
+            var center = Vector3.Zero;
+            var count = 0;
+            foreach (var index in indices)
+            {
+                if (index < vertices.Count)
+                {
+                    center += vertices[checked((int)index)].Position;
+                    count++;
+                }
+            }
+
+            return count == 0 ? Vector3.Zero : center / count;
+        }
+    }
+}

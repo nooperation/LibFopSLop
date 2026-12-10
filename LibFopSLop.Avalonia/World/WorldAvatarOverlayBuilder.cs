@@ -19,6 +19,9 @@ namespace LibFopSLop.Avalonia.World
     /// </summary>
     public static class WorldAvatarOverlayBuilder
     {
+        /// <summary>RenderAvatarMaxNonImpostors: full bodies/garments for this many nearest peers; the rest get proxies.</summary>
+        public const int DefaultMaximumRemoteAvatars = 12;
+
         /// <summary>ATTACH_AVATAR_CENTER; a rigged mesh here is a mesh body or full-body outfit.</summary>
         private const byte AvatarCenterAttachmentPoint = 40;
 
@@ -28,6 +31,10 @@ namespace LibFopSLop.Avalonia.World
         /// <summary>Room for limbs and held items to swing beyond their bind-pose extent when culling against the root.</summary>
         private const float AnimationMargin = 0.75f;
 
+        /// <summary>Per-thread scratch build; each build returns before the next one on that thread can start.</summary>
+        [ThreadStatic]
+        private static OverlayBuild? t_overlayBuild;
+
         public static WorldMesh Build(
             WorldSceneSnapshot scene,
             IReadOnlyDictionary<Guid, WorldAvatarGeometry> geometries,
@@ -36,17 +43,34 @@ namespace LibFopSLop.Avalonia.World
             WorldFlexibleSimulator? flexibleSimulator = null,
             float timeSeconds = 0,
             Guid selfAvatarId = default,
-            AvatarOverlayFilter filter = AvatarOverlayFilter.All)
+            AvatarOverlayFilter filter = AvatarOverlayFilter.All,
+            int maximumRemoteAvatars = int.MaxValue,
+            WorldAvatarRevisionSet? avatarRevisions = null,
+            AvatarFragmentCache? fragmentCache = null)
         {
             ArgumentNullException.ThrowIfNull(scene);
             ArgumentNullException.ThrowIfNull(geometries);
 
-            var objectsByLocalId = scene.Objects.ToDictionary(worldObject => worldObject.LocalId);
-            var build = new OverlayBuild(scene, objectsByLocalId, flexibleSimulator is null ? null : new WorldFlexibleFrame(flexibleSimulator, cameraPosition, scene.Wind, timeSeconds), timeSeconds);
+            if (fragmentCache is not null)
+            {
+                fragmentCache.Prepare(avatarRevisions?.Epoch ?? 0);
+            }
+
+            var objectsByLocalId = WorldSnapshotIndex.ObjectsByLocalId(scene);
+            // Reuse the large vertex/skin/index lists across builds on the same worker thread; growing
+            // them from zero allocated several megabytes per crowded overlay build.
+            var build = t_overlayBuild ??= new OverlayBuild();
+            build.Reset(
+                scene,
+                objectsByLocalId,
+                flexibleSimulator is null ? null : new WorldFlexibleFrame(flexibleSimulator, cameraPosition, scene.Wind, timeSeconds),
+                timeSeconds,
+                cameraPosition);
 
             // A rigged mesh attached at Avatar Center is a mesh body or outfit. The official viewer hides the default avatar
             // beneath it with an alpha layer; without that layer the two bodies z-fight and classic skin shows through.
             var meshBodyAvatars = new HashSet<Guid>();
+            var pendingMeshBodyGeometry = new HashSet<Guid>();
             var wornByAvatar = new Dictionary<Guid, List<WorldSceneObject>>();
             var ownerless = new List<WorldSceneObject>();
             foreach (var worldObject in scene.Objects)
@@ -63,6 +87,14 @@ namespace LibFopSLop.Avalonia.World
                     continue;
                 }
 
+                if (WorldAttachmentHierarchy.IsDynamicAttachment(worldObject) == true)
+                {
+                    // Flexible and glTF-animated worn linksets are drawn by the dynamic prim mesh,
+                    // placed by the avatar root at draw time. Baking them here forced a full overlay
+                    // rebuild — every body and garment — on each animation cadence tick.
+                    continue;
+                }
+
                 if (wornByAvatar.TryGetValue(owner.Id, out var worn) == false)
                 {
                     worn = [];
@@ -70,10 +102,32 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 worn.Add(worldObject);
-                if (worldObject.AttachmentPoint == AvatarCenterAttachmentPoint && worldObject.Geometry?.Skin is not null)
+                if (worldObject.AttachmentPoint == AvatarCenterAttachmentPoint)
                 {
-                    meshBodyAvatars.Add(owner.Id);
+                    if (worldObject.Geometry?.Skin is not null)
+                    {
+                        meshBodyAvatars.Add(owner.Id);
+                    }
+                    else if (worldObject.GeometryAssetId != Guid.Empty
+                        && (worldObject.GeometryType & 0x3F) is 5 or 6)
+                    {
+                        // The piece is a mesh whose asset is still downloading. Hiding the classic body
+                        // as soon as one piece arrives left mesh-body avatars without a head or hands
+                        // until the rest of the linkset loaded, which could take a minute in a busy
+                        // region, so wait for every known mesh piece. Sculpt prims never carry a skin
+                        // and cannot be part of a mesh body; counting a permanently broken sculpt at
+                        // Avatar Center kept the classic body visible forever.
+                        pendingMeshBodyGeometry.Add(owner.Id);
+                    }
                 }
+            }
+
+            // A mesh body replaces the classic body only once its whole known linkset has arrived. While
+            // any piece is still downloading the classic body keeps the avatar complete instead of
+            // leaving it headless or undressed.
+            bool HidesClassicBody(Guid avatarId)
+            {
+                return meshBodyAvatars.Contains(avatarId) && pendingMeshBodyGeometry.Contains(avatarId) == false;
             }
 
             // Pre-size the output buffers from the geometry we already know about. Growing large
@@ -93,7 +147,7 @@ namespace LibFopSLop.Avalonia.World
                     continue;
                 }
 
-                if (meshBodyAvatars.Contains(avatar.Id) == false
+                if (HidesClassicBody(avatar.Id) == false
                     && geometries.TryGetValue(avatar.Id, out var estimatedBody) == true)
                 {
                     estimatedVertices += estimatedBody.VertexCount;
@@ -117,11 +171,53 @@ namespace LibFopSLop.Avalonia.World
             }
 
             var vertexCapacity = (int)Math.Clamp(estimatedVertices, 4096, 2_500_000);
-            build.Vertices.Capacity = vertexCapacity;
-            build.Skins.Capacity = vertexCapacity;
-            build.Indices.Capacity = Math.Min(vertexCapacity * 4, 16_000_000);
+            if (build.Vertices.Capacity < vertexCapacity)
+            {
+                build.Vertices.Capacity = vertexCapacity;
+            }
+            if (build.Skins.Capacity < vertexCapacity)
+            {
+                build.Skins.Capacity = vertexCapacity;
+            }
+            var indexCapacity = Math.Min(vertexCapacity * 4, 16_000_000);
+            if (build.Indices.Capacity < indexCapacity)
+            {
+                build.Indices.Capacity = indexCapacity;
+            }
 
             var maximumDistanceSquared = (drawDistance + DrawDistanceMargin) * (drawDistance + DrawDistanceMargin);
+            // RenderAvatarMaxNonImpostors: beyond the nearest N peers, drawing every body and garment costs far
+            // more than it adds. The self avatar is never limited.
+            HashSet<Guid>? visibleRemoteAvatars = null;
+            if (filter != AvatarOverlayFilter.SelfOnly && maximumRemoteAvatars < int.MaxValue)
+            {
+                var remoteAvatars = new List<(Guid Id, float DistanceSquared)>();
+                foreach (var avatar in scene.Objects)
+                {
+                    if (avatar.Shape != WorldPrimitiveShape.Avatar || avatar.Id == selfAvatarId)
+                    {
+                        continue;
+                    }
+
+                    var distanceSquared = HorizontalDistanceSquared(
+                        cameraPosition,
+                        WorldAvatarRoot.FromObject(avatar, objectsByLocalId).Position);
+                    if (distanceSquared > 0.0001f && distanceSquared <= maximumDistanceSquared)
+                    {
+                        remoteAvatars.Add((avatar.Id, distanceSquared));
+                    }
+                }
+
+                if (remoteAvatars.Count > maximumRemoteAvatars)
+                {
+                    visibleRemoteAvatars = remoteAvatars
+                        .OrderBy(pair => pair.DistanceSquared)
+                        .Take(maximumRemoteAvatars)
+                        .Select(pair => pair.Id)
+                        .ToHashSet();
+                }
+            }
+
             foreach (var avatar in scene.Objects)
             {
                 if (avatar.Shape != WorldPrimitiveShape.Avatar)
@@ -135,6 +231,13 @@ namespace LibFopSLop.Avalonia.World
                     continue;
                 }
 
+                if (isSelfAvatar == false
+                    && visibleRemoteAvatars is not null
+                    && visibleRemoteAvatars.Contains(avatar.Id) == false)
+                {
+                    continue;
+                }
+
                 var root = WorldAvatarRoot.FromObject(avatar, objectsByLocalId);
                 if (HorizontalDistanceSquared(cameraPosition, root.Position) > maximumDistanceSquared)
                 {
@@ -142,7 +245,30 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 var context = build.BeginAvatar(avatar, root);
-                if (meshBodyAvatars.Contains(avatar.Id) == false
+                var revision = 0L;
+                if (avatarRevisions is not null)
+                {
+                    avatarRevisions.Revisions.TryGetValue(avatar.Id, out revision);
+                }
+
+                if (fragmentCache is not null && fragmentCache.TryGet(avatar.Id, revision) is { } cached)
+                {
+                    // This avatar's bind-pose geometry is unchanged; only its root moved, and the draw
+                    // path applies roots per frame. Reuse the fragment and skip re-tessellating the crowd.
+                    AppendFragment(build, context, cached);
+                    fragmentCache.MarkReused();
+                    continue;
+                }
+
+                var fragmentVertexStart = build.Vertices.Count;
+                var fragmentSkinStart = build.Skins.Count;
+                var fragmentSlotStart = build.Slots.Count;
+                var fragmentGroupStart = build.Groups.Count;
+                var fragmentEmitterStart = build.Emitters.Count;
+                var animatedBefore = build.HasAnimatedObjects;
+                var nearestAnimatedBefore = build.NearestAnimatedDistance;
+
+                if (HidesClassicBody(avatar.Id) == false
                     && geometries.TryGetValue(avatar.Id, out var geometry) == true
                     && geometry.VertexCount > 0
                     && geometry.Indices.Length > 0)
@@ -156,6 +282,23 @@ namespace LibFopSLop.Avalonia.World
                     {
                         AddAttachment(build, context, attachment);
                     }
+                }
+
+                // Particle sources and flexible/animated content bake frame- or root-dependent state,
+                // so those avatars stay uncached and rebuild every pass.
+                if (fragmentCache is not null
+                    && build.Emitters.Count == fragmentEmitterStart
+                    && build.HasAnimatedObjects == animatedBefore
+                    && build.NearestAnimatedDistance == nearestAnimatedBefore)
+                {
+                    fragmentCache.Store(
+                        avatar.Id,
+                        revision,
+                        build.CaptureFragment(
+                            fragmentVertexStart,
+                            fragmentSkinStart,
+                            fragmentSlotStart,
+                            fragmentGroupStart));
                 }
             }
 
@@ -261,26 +404,13 @@ namespace LibFopSLop.Avalonia.World
             var rootMatrix = context.Root.ToMatrix();
             Matrix4x4.Invert(rootMatrix, out var inverseRoot);
             var ownerAvatar = context.Avatar;
-            var localTransform = Matrix4x4.Identity;
-            var hasLocalTransform = ownerAvatar is not null && scene.AvatarAttachmentLocalTransforms.TryGetValue(attachment.Id, out localTransform);
-            var hasPosedTransform = scene.AvatarAttachmentTransforms.TryGetValue(attachment.Id, out var posedTransform);
 
             // The rigid avatar-local placement this build starts from; every tick replaces it with the posed joint.
-            Matrix4x4 rigidLocal;
-            if (hasLocalTransform == true)
-            {
-                rigidLocal = localTransform;
-            }
-            else if (hasPosedTransform == true)
-            {
-                rigidLocal = posedTransform * inverseRoot;
-            }
-            else
-            {
-                var resolved = SecondLifeCoordinates.ResolveObjectTransform(attachment, build.ObjectsByLocalId);
-                rigidLocal = Matrix4x4.CreateScale(SafeReciprocal(attachment.Scale)) * resolved * inverseRoot;
-            }
-
+            var rigidLocal = WorldAttachmentHierarchy.ResolveAvatarLocalTransform(
+                scene,
+                attachment,
+                build.ObjectsByLocalId,
+                rootMatrix);
             var rigidWorld = rigidLocal * rootMatrix;
             if (attachment.Particles is { Particle.MaxAge: > 0, BurstPartCount: > 0 } particles)
             {
@@ -296,14 +426,16 @@ namespace LibFopSLop.Avalonia.World
 
             var faceMaterials = ResolveFaceMaterials(attachment, ownerAvatar);
             var geometry = attachment.Geometry;
-            var isRigged = ownerAvatar is not null
-                && geometry?.Skin is { } skin
-                && geometry.SkinWeights is { } skinWeights
-                && skinWeights.JointIndices.Length == geometry.Positions.Length * 4
-                && skinWeights.Weights.Length == geometry.Positions.Length
-                && skin.JointNames.Length > 0;
+            var isRigged = ownerAvatar is not null && WorldAttachmentHierarchy.IsRiggedMesh(attachment);
             var isAnimated = WorldVolumeMeshBuilder.IsFlexible(attachment) || geometry?.GltfAnimation is not null;
-            build.HasAnimatedObjects |= isAnimated;
+            if (isAnimated == true)
+            {
+                build.HasAnimatedObjects = true;
+                var anchor = context.Avatar is not null ? context.Root.Position : attachment.Position;
+                build.NearestAnimatedDistance = MathF.Min(
+                    build.NearestAnimatedDistance,
+                    Vector3.Distance(build.CameraPosition, anchor));
+            }
 
             var startVertex = build.Vertices.Count;
             var startIndex = build.Indices.Count;
@@ -480,14 +612,6 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
-        private static Vector3 SafeReciprocal(Vector3 scale)
-        {
-            return new Vector3(
-                MathF.Abs(scale.X) > 0.000001f ? 1f / scale.X : 1f,
-                MathF.Abs(scale.Y) > 0.000001f ? 1f / scale.Y : 1f,
-                MathF.Abs(scale.Z) > 0.000001f ? 1f / scale.Z : 1f);
-        }
-
         /// <summary>
         /// Replaces Bakes-on-Mesh sentinel textures with the owning avatar's baked or client-composed
         /// face, matching LLViewerObject::getBakedTextureForMagicId for worn attachments.
@@ -559,6 +683,96 @@ namespace LibFopSLop.Avalonia.World
             return merged;
         }
 
+        /// <summary>
+        /// Caches one bind-pose fragment per avatar so a single appearance change does not rebuild the
+        /// rest of the crowd. Fragments hold avatar-local vertices, palette-relative skin weights and
+        /// materials; roots, poses and camera culling are applied at build or draw time, so ordinary
+        /// movement and animation never invalidate them. A fragment is rebuilt when its avatar's scene
+        /// revision changes, and the epoch clears everything on region clear/replace.
+        /// </summary>
+        public sealed class AvatarFragmentCache
+        {
+            private readonly Dictionary<Guid, AvatarFragment> _fragments = [];
+            private long _epoch;
+            private bool _hasEpoch;
+            private long _fragmentsBuilt;
+            private long _fragmentsReused;
+
+            /// <summary>Fragments tessellated from scratch (a new avatar or a changed one).</summary>
+            public long FragmentsBuilt => Interlocked.Read(ref _fragmentsBuilt);
+
+            /// <summary>Fragments reused from the previous build.</summary>
+            public long FragmentsReused => Interlocked.Read(ref _fragmentsReused);
+
+            /// <summary>Fragments currently cached for avatars seen at least once.</summary>
+            public int CachedFragments => _fragments.Count;
+
+            internal void Prepare(long epoch)
+            {
+                if (_hasEpoch == false || _epoch != epoch)
+                {
+                    _fragments.Clear();
+                    _epoch = epoch;
+                    _hasEpoch = true;
+                }
+            }
+
+            internal AvatarFragment? TryGet(Guid avatarId, long revision)
+            {
+                return _fragments.TryGetValue(avatarId, out var fragment) && fragment.Revision == revision
+                    ? fragment
+                    : null;
+            }
+
+            internal void Store(Guid avatarId, long revision, AvatarFragment? fragment)
+            {
+                if (fragment is null)
+                {
+                    return;
+                }
+
+                _fragments[avatarId] = fragment with { Revision = revision };
+                Interlocked.Increment(ref _fragmentsBuilt);
+            }
+
+            internal void MarkReused()
+            {
+                Interlocked.Increment(ref _fragmentsReused);
+            }
+        }
+
+        private static void AppendFragment(OverlayBuild build, AvatarContext context, AvatarFragment fragment)
+        {
+            var vertexBase = (uint)build.Vertices.Count;
+            build.Vertices.AddRange(fragment.Vertices);
+            build.Skins.AddRange(fragment.Skins);
+            build.Slots.AddRange(fragment.Slots);
+            foreach (var group in fragment.Groups)
+            {
+                var indexes = new List<uint>(group.Indexes.Length);
+                foreach (var index in group.Indexes)
+                {
+                    indexes.Add(vertexBase + index);
+                }
+
+                build.AddGroup(context, group.Material, indexes, group.BoundingRadius, group.ObjectId);
+            }
+        }
+
+        /// <summary>One avatar's cached bind-pose contribution; indices in groups are fragment-relative.</summary>
+        public sealed record AvatarFragment(
+            long Revision,
+            WorldVertex[] Vertices,
+            WorldVertexSkin[] Skins,
+            WorldSkinSlot[] Slots,
+            AvatarFragmentGroup[] Groups);
+
+        public readonly record struct AvatarFragmentGroup(
+            WorldSurfaceMaterial Material,
+            uint[] Indexes,
+            float BoundingRadius,
+            Guid ObjectId);
+
         private static float HorizontalDistanceSquared(Vector3 left, Vector3 right)
         {
             var x = left.X - right.X;
@@ -578,19 +792,17 @@ namespace LibFopSLop.Avalonia.World
         /// <summary>The root and palette range one avatar's body and attachments are built against.</summary>
         private sealed record AvatarContext(WorldSceneObject? Avatar, Guid AvatarId, WorldAvatarRoot Root, int RootIndex, int SlotBase);
 
-        private sealed class OverlayBuild(
-            WorldSceneSnapshot scene,
-            IReadOnlyDictionary<uint, WorldSceneObject> objectsByLocalId,
-            WorldFlexibleFrame? flexibleFrame,
-            float timeSeconds)
+        private sealed class OverlayBuild
         {
-            public WorldSceneSnapshot Scene { get; } = scene;
+            public WorldSceneSnapshot Scene { get; private set; } = null!;
 
-            public IReadOnlyDictionary<uint, WorldSceneObject> ObjectsByLocalId { get; } = objectsByLocalId;
+            public IReadOnlyDictionary<uint, WorldSceneObject> ObjectsByLocalId { get; private set; } = null!;
 
-            public WorldFlexibleFrame? FlexibleFrame { get; } = flexibleFrame;
+            public WorldFlexibleFrame? FlexibleFrame { get; private set; }
 
-            public float TimeSeconds { get; } = timeSeconds;
+            public float TimeSeconds { get; private set; }
+
+            public Vector3 CameraPosition { get; private set; }
 
             public List<WorldVertex> Vertices { get; } = [];
 
@@ -611,6 +823,35 @@ namespace LibFopSLop.Avalonia.World
             public Dictionary<Guid, int> EmitterRoots { get; } = [];
 
             public bool HasAnimatedObjects { get; set; }
+
+            public float NearestAnimatedDistance { get; set; } = float.PositiveInfinity;
+
+            public void Reset(
+                WorldSceneSnapshot scene,
+                IReadOnlyDictionary<uint, WorldSceneObject> objectsByLocalId,
+                WorldFlexibleFrame? flexibleFrame,
+                float timeSeconds,
+                Vector3 cameraPosition)
+            {
+                Scene = scene;
+                ObjectsByLocalId = objectsByLocalId;
+                FlexibleFrame = flexibleFrame;
+                TimeSeconds = timeSeconds;
+                CameraPosition = cameraPosition;
+                Vertices.Clear();
+                Indices.Clear();
+                Skins.Clear();
+                Slots.Clear();
+                Roots.Clear();
+                Roots.Add(Guid.Empty);
+                RootFallbacks.Clear();
+                RootFallbacks.Add(WorldAvatarRoot.Identity);
+                Groups.Clear();
+                Emitters.Clear();
+                EmitterRoots.Clear();
+                HasAnimatedObjects = false;
+                NearestAnimatedDistance = float.PositiveInfinity;
+            }
 
             public AvatarContext BeginAvatar(WorldSceneObject avatar, WorldAvatarRoot root)
             {
@@ -637,6 +878,51 @@ namespace LibFopSLop.Avalonia.World
                     context.SlotBase));
             }
 
+            /// <summary>
+            /// Captures the slice of this build that belongs to one avatar, with group indices rebased to
+            /// the fragment's first vertex so it can be appended at any later position in the output.
+            /// </summary>
+            public AvatarFragment? CaptureFragment(
+                int vertexStart,
+                int skinStart,
+                int slotStart,
+                int groupStart)
+            {
+                // Body geometry lives in groups, not in the scratch Indices list; the groups carry
+                // every final index, so a body-only avatar still produces a complete fragment.
+                if (Vertices.Count == vertexStart || Groups.Count == groupStart)
+                {
+                    return null;
+                }
+
+                var groups = new AvatarFragmentGroup[Groups.Count - groupStart];
+                for (var groupIndex = 0; groupIndex < groups.Length; groupIndex++)
+                {
+                    var group = Groups[groupStart + groupIndex];
+                    var indexes = new uint[group.Indexes.Count];
+                    for (var index = 0; index < indexes.Length; index++)
+                    {
+                        indexes[index] = group.Indexes[index] - (uint)vertexStart;
+                    }
+
+                    groups[groupIndex] = new AvatarFragmentGroup(
+                        group.Material,
+                        indexes,
+                        group.BoundingRadius,
+                        group.ObjectId);
+                }
+
+                // Copy straight into right-sized arrays; List.GetRange allocates an intermediate
+                // list, which doubled the fragment copy for every rebuilt avatar in a crowd.
+                var vertices = new WorldVertex[Vertices.Count - vertexStart];
+                Vertices.CopyTo(vertexStart, vertices, 0, vertices.Length);
+                var skins = new WorldVertexSkin[Skins.Count - skinStart];
+                Skins.CopyTo(skinStart, skins, 0, skins.Length);
+                var slots = new WorldSkinSlot[Slots.Count - slotStart];
+                Slots.CopyTo(slotStart, slots, 0, slots.Length);
+                return new AvatarFragment(0, vertices, skins, slots, groups);
+            }
+
             public WorldMesh ToMesh(Vector3 cameraPosition)
             {
                 var cameraRenderPosition = SecondLifeCoordinates.ToRenderPosition(cameraPosition);
@@ -661,9 +947,16 @@ namespace LibFopSLop.Avalonia.World
                 return new WorldMesh(Vertices.ToArray(), indexes.ToArray(), batches, Scene.Textures, Scene.Generation)
                 {
                     HasAnimatedObjects = HasAnimatedObjects,
-                    ParticleEmitters = Emitters,
+                    NearestAnimatedDistance = NearestAnimatedDistance,
+                    // Copy: the build lists/dictionaries are reused by the next build on this thread.
+                    ParticleEmitters = Emitters.Count == 0 ? Array.Empty<WorldParticleEmitter>() : Emitters.ToArray(),
                     Skinning = Skins.ToArray(),
-                    SkinLayout = new WorldSkinLayout(Roots.ToArray(), RootFallbacks.ToArray(), Slots.ToArray()) { EmitterRoots = EmitterRoots },
+                    SkinLayout = new WorldSkinLayout(Roots.ToArray(), RootFallbacks.ToArray(), Slots.ToArray())
+                    {
+                        EmitterRoots = EmitterRoots.Count == 0
+                            ? new Dictionary<Guid, int>()
+                            : new Dictionary<Guid, int>(EmitterRoots),
+                    },
                 };
             }
         }

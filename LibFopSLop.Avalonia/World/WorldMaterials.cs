@@ -12,6 +12,17 @@ namespace LibFopSLop.Avalonia.World
     public readonly record struct WorldTextureTransform(Vector2 Scale, Vector2 Offset, float Rotation)
     {
         public static WorldTextureTransform Identity { get; } = new(Vector2.One, Vector2.Zero, 0);
+
+        /// <summary>The shader's origin-pivoted transform: uv' = (rotation * uv) * scale + offset.</summary>
+        public Vector2 Apply(Vector2 coordinates)
+        {
+            var cosine = MathF.Cos(Rotation);
+            var sine = MathF.Sin(Rotation);
+            var rotated = new Vector2(
+                coordinates.X * cosine - coordinates.Y * sine,
+                coordinates.X * sine + coordinates.Y * cosine);
+            return rotated * Scale + Offset;
+        }
     }
 
     /// <summary>
@@ -257,6 +268,26 @@ namespace LibFopSLop.Avalonia.World
                 : new WorldTextureTransform(TextureScale, TextureOffset, TextureRotation);
         }
 
+        /// <summary>
+        /// The viewer's LLFace::surfaceToTexture: maps a face's surface coordinate (the interpolated
+        /// mesh UV, origin bottom-left, which is also llDetectedTouchST) to the texture-space coordinate
+        /// llDetectedTouchUV reports, applying this face's texture transform.
+        /// </summary>
+        public Vector2 SurfaceToTexture(Vector2 surfaceCoordinate)
+        {
+            var transform = GetShaderTextureTransform();
+            if (FlipTextureInputV == false)
+            {
+                return transform.Apply(surfaceCoordinate);
+            }
+
+            // glTF/KHR transforms are authored in the asset's top-left UV space. The shader flips the
+            // SL surface coordinate into that space before applying the transform; convert the result
+            // back to the bottom-left texture space that llDetectedTouchUV uses.
+            var gltf = transform.Apply(new Vector2(surfaceCoordinate.X, 1 - surfaceCoordinate.Y));
+            return new Vector2(gltf.X, 1 - gltf.Y);
+        }
+
         /// <summary>Like <see cref="GetShaderTextureTransform()"/> with the prim's texture animation applied.</summary>
         public WorldTextureTransform GetShaderTextureTransform(float animationTime)
         {
@@ -293,6 +324,14 @@ namespace LibFopSLop.Avalonia.World
         public WorldSurfaceMaterial ResolveTextureAlpha(IReadOnlyDictionary<Guid, WorldTextureAsset> textures)
         {
             return AutoDetectAlpha && AlphaMode == WorldAlphaMode.Opaque && textures.TryGetValue(TextureId, out var texture) && texture.HasAlpha
+                ? this with { AlphaMode = WorldAlphaMode.Blend }
+                : this;
+        }
+
+        /// <summary>Resolves auto-detected alpha from one live texture, without copying the scene texture dictionary.</summary>
+        public WorldSurfaceMaterial ResolveTextureAlpha(WorldTextureAsset? texture)
+        {
+            return AutoDetectAlpha && AlphaMode == WorldAlphaMode.Opaque && texture is { HasAlpha: true }
                 ? this with { AlphaMode = WorldAlphaMode.Blend }
                 : this;
         }
@@ -355,6 +394,18 @@ namespace LibFopSLop.Avalonia.World
         public long ByteCount => Rgba.LongLength + (MipLevels?.Sum(level => (long)level.Length) ?? 0);
 
         /// <summary>
+        /// Optional BC1/BC3 payload built on the decode worker. When present the renderer uploads these levels
+        /// with <c>glCompressedTexImage2D</c> instead of the RGBA arrays, cutting VRAM and upload bandwidth.
+        /// </summary>
+        public WorldCompressedTexture? Compressed { get; init; }
+
+        /// <summary>Bytes the GPU will hold for this texture, compressed when available.</summary>
+        public long GpuByteCount => Compressed?.ByteCount ?? ByteCount;
+
+        /// <summary>CPU bytes retained by the asset service (RGBA, mips and any compressed payload).</summary>
+        public long RetainedByteCount => ByteCount + (Compressed?.ByteCount ?? 0);
+
+        /// <summary>
         /// Optional precomputed mip levels 1..n, each half the size of the previous level down to 1x1. When present
         /// the renderer uploads them instead of generating mips, which keeps atlas cells from bleeding into each other.
         /// </summary>
@@ -408,6 +459,12 @@ namespace LibFopSLop.Avalonia.World
 
         /// <summary>Set when the terrain batch renders PBR swatches; TerrainTextureIds then hold the channel atlases.</summary>
         public WorldTerrainPbrLayers? TerrainPbr { get; init; }
+
+        /// <summary>
+        /// When set, this batch's vertices are in the object's local space and the renderer applies the object's
+        /// current render transform at draw time (moving prims), instead of a transform baked at build time.
+        /// </summary>
+        public Guid ModelObjectId { get; init; }
     }
 
     /// <summary>Per-swatch GLTF factors for PBR terrain, matching the uniforms LLDrawPoolTerrain::renderFullShaderPBR sets.</summary>

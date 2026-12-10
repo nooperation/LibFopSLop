@@ -147,6 +147,22 @@ public sealed class WorldViewportShaderTests
     }
 
     [Fact]
+    public void OcclusionProxyShadersProvideDepthOnlyVariants()
+    {
+        var shaders = GetOcclusionShaderSources(GlProfileType.OpenGL);
+
+        Assert.Equal(4, shaders.Count);
+        Assert.StartsWith("#version 300 es", shaders[0].VertexShader, StringComparison.Ordinal);
+        Assert.Contains("uViewProjection", shaders[0].VertexShader, StringComparison.Ordinal);
+        Assert.Contains("uModel", shaders[0].VertexShader, StringComparison.Ordinal);
+        Assert.Contains("aPosition", shaders[0].VertexShader, StringComparison.Ordinal);
+        Assert.Contains("outputColor", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("attribute vec3 aPosition", shaders[3].VertexShader, StringComparison.Ordinal);
+        Assert.Contains("gl_FragColor", shaders[3].FragmentShader, StringComparison.Ordinal);
+        Assert.Equal(2, GetOcclusionShaderSources(GlProfileType.OpenGLES).Count);
+    }
+
+    [Fact]
     public void OpenGlColumnMajorDataTransposesRowVectorTransform()
     {
         var matrix = new Matrix4x4(
@@ -154,10 +170,11 @@ public sealed class WorldViewportShaderTests
             5, 6, 7, 8,
             9, 10, 11, 12,
             13, 14, 15, 16);
-        var method = typeof(WorldViewport).GetMethod("MatrixToOpenGlColumnMajor", BindingFlags.NonPublic | BindingFlags.Static);
+        var method = typeof(WorldViewport).GetMethod("FillMatrixToOpenGlColumnMajor", BindingFlags.NonPublic | BindingFlags.Static);
         Assert.NotNull(method);
 
-        var data = Assert.IsType<float[]>(method.Invoke(null, [matrix]));
+        var data = new float[16];
+        method.Invoke(null, [matrix, data]);
 
         Assert.Equal(
             new[] { 1f, 2f, 3f, 4f, 5f, 6f, 7f, 8f, 9f, 10f, 11f, 12f, 13f, 14f, 15f, 16f },
@@ -175,6 +192,14 @@ public sealed class WorldViewportShaderTests
     private static IReadOnlyList<(string Name, string VertexShader, string FragmentShader)> GetPostShaderSources(GlProfileType profileType)
     {
         var method = typeof(WorldViewport).GetMethod("GetPostShaderSources", BindingFlags.NonPublic | BindingFlags.Static);
+        Assert.NotNull(method);
+        return Assert.IsAssignableFrom<IReadOnlyList<(string Name, string VertexShader, string FragmentShader)>>(
+            method.Invoke(null, [profileType]));
+    }
+
+    private static IReadOnlyList<(string Name, string VertexShader, string FragmentShader)> GetOcclusionShaderSources(GlProfileType profileType)
+    {
+        var method = typeof(WorldViewport).GetMethod("GetOcclusionShaderSources", BindingFlags.NonPublic | BindingFlags.Static);
         Assert.NotNull(method);
         return Assert.IsAssignableFrom<IReadOnlyList<(string Name, string VertexShader, string FragmentShader)>>(
             method.Invoke(null, [profileType]));

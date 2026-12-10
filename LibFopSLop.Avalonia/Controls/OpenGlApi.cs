@@ -31,6 +31,8 @@ namespace LibFopSLop.Avalonia.Controls
         public const uint DepthComponent16 = 0x81A5;
         public const uint DepthComponent = 0x1902;
         public const uint UnsignedShort = 0x1403;
+        public const uint Byte = 0x1400;
+        public const uint HalfFloat = 0x140B;
         public const uint FramebufferComplete = 0x8CD5;
         public const uint ClampToEdge = 0x812F;
         public const uint TextureWrapS = 0x2802;
@@ -55,6 +57,17 @@ namespace LibFopSLop.Avalonia.Controls
         public const uint DestinationColor = 0x0306;
         public const uint OneMinusDestinationColor = 0x0307;
         public const uint PackAlignment = 0x0D05;
+        public const uint Extensions = 0x1F03;
+        public const uint Renderer = 0x1F01;
+        // S3TC internal formats exposed through GL_EXT_texture_compression_s3tc (ANGLE/D3D).
+        public const int Dxt1Rgb = 0x83F0;
+        public const int Dxt5Rgba = 0x83F3;
+        // EXT_disjoint_timer_query tokens (GPU stage timing).
+        public const uint TimeElapsed = 0x88BF;
+        public const uint QueryResult = 0x8866;
+        public const uint QueryResultAvailable = 0x8867;
+        // Occlusion query target: any fragment passes the depth test.
+        public const uint AnySamplesPassed = 0x8C2F;
 
         public OpenGlApi(GlInterface gl)
         {
@@ -98,6 +111,7 @@ namespace LibFopSLop.Avalonia.Controls
             Disable = Load<GlDisable>(gl, "glDisable");
             BlendFunc = Load<GlBlendFunc>(gl, "glBlendFunc");
             DepthMask = Load<GlDepthMask>(gl, "glDepthMask");
+            ColorMask = Load<GlColorMask>(gl, "glColorMask");
             DepthFunc = Load<GlDepthFunc>(gl, "glDepthFunc");
             SetCullFace = Load<GlCullFace>(gl, "glCullFace");
             DrawElements = Load<GlDrawElements>(gl, "glDrawElements");
@@ -117,6 +131,21 @@ namespace LibFopSLop.Avalonia.Controls
             DeleteTextures = Load<GlDeleteTextures>(gl, "glDeleteTextures");
             ReadPixels = TryLoad<GlReadPixels>(gl, "glReadPixels");
             PixelStorei = TryLoad<GlPixelStorei>(gl, "glPixelStorei");
+            GetString = TryLoad<GlGetString>(gl, "glGetString");
+            CompressedTexImage2D = TryLoad<GlCompressedTexImage2D>(gl, "glCompressedTexImage2D");
+            GenQueries = TryLoad<GlGenQueries>(gl, "glGenQueries");
+            DeleteQueries = TryLoad<GlDeleteQueries>(gl, "glDeleteQueries");
+            BeginQuery = TryLoad<GlBeginQuery>(gl, "glBeginQuery");
+            EndQuery = TryLoad<GlEndQuery>(gl, "glEndQuery");
+            GetQueryObjectuiv = TryLoad<GlGetQueryObjectuiv>(gl, "glGetQueryObjectuiv");
+            // GLES exposes timer queries through the EXT-suffixed entry points; desktop GL has the core
+            // functions. Prefer EXT when present so GL_TIME_ELAPSED_EXT is legal on ANGLE.
+            GenQueriesExt = TryLoad<GlGenQueries>(gl, "glGenQueriesEXT");
+            DeleteQueriesExt = TryLoad<GlDeleteQueries>(gl, "glDeleteQueriesEXT");
+            BeginQueryExt = TryLoad<GlBeginQuery>(gl, "glBeginQueryEXT");
+            EndQueryExt = TryLoad<GlEndQuery>(gl, "glEndQueryEXT");
+            GetQueryObjectuivExt = TryLoad<GlGetQueryObjectuiv>(gl, "glGetQueryObjectuivEXT");
+            GetError = TryLoad<GlGetError>(gl, "glGetError");
         }
 
         public GlGenVertexArrays GenVertexArrays { get; }
@@ -159,6 +188,7 @@ namespace LibFopSLop.Avalonia.Controls
         public GlDisable Disable { get; }
         public GlBlendFunc BlendFunc { get; }
         public GlDepthMask DepthMask { get; }
+        public GlColorMask ColorMask { get; }
         public GlDepthFunc DepthFunc { get; }
         public GlCullFace SetCullFace { get; }
         public GlDrawElements DrawElements { get; }
@@ -180,6 +210,38 @@ namespace LibFopSLop.Avalonia.Controls
         public GlDeleteTextures DeleteTextures { get; }
         public GlReadPixels? ReadPixels { get; }
         public GlPixelStorei? PixelStorei { get; }
+        public GlGetString? GetString { get; }
+        public GlCompressedTexImage2D? CompressedTexImage2D { get; }
+        public GlGenQueries? GenQueries { get; }
+        public GlDeleteQueries? DeleteQueries { get; }
+        public GlBeginQuery? BeginQuery { get; }
+        public GlEndQuery? EndQuery { get; }
+        public GlGetQueryObjectuiv? GetQueryObjectuiv { get; }
+        public GlGenQueries? GenQueriesExt { get; }
+        public GlDeleteQueries? DeleteQueriesExt { get; }
+        public GlBeginQuery? BeginQueryExt { get; }
+        public GlEndQuery? EndQueryExt { get; }
+        public GlGetQueryObjectuiv? GetQueryObjectuivExt { get; }
+        public GlGetError? GetError { get; }
+
+        /// <summary>Timer-query entry points, preferring the EXT variants used by GLES/ANGLE.</summary>
+        public GlGenQueries? QueryGen => GenQueriesExt ?? GenQueries;
+        public GlDeleteQueries? QueryDelete => DeleteQueriesExt ?? DeleteQueries;
+        public GlBeginQuery? QueryBegin => BeginQueryExt ?? BeginQuery;
+        public GlEndQuery? QueryEnd => EndQueryExt ?? EndQuery;
+        public GlGetQueryObjectuiv? QueryResultRead => GetQueryObjectuivExt ?? GetQueryObjectuiv;
+
+        /// <summary>The GL_EXTENSIONS string, or null when the context does not expose glGetString.</summary>
+        public string? GetExtensions()
+        {
+            if (GetString is null)
+            {
+                return null;
+            }
+
+            var pointer = GetString(Extensions);
+            return pointer == IntPtr.Zero ? null : Marshal.PtrToStringAnsi(pointer);
+        }
 
         private static T Load<T>(GlInterface gl, string name) where T : Delegate
         {
@@ -237,6 +299,7 @@ namespace LibFopSLop.Avalonia.Controls
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlDisable(uint capability);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlBlendFunc(uint source, uint destination);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlDepthMask(bool enabled);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlColorMask(bool red, bool green, bool blue, bool alpha);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlDepthFunc(uint function);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlCullFace(uint mode);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlDrawElements(uint mode, int count, uint type, IntPtr indices);
@@ -256,5 +319,13 @@ namespace LibFopSLop.Avalonia.Controls
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlDeleteTextures(int count, ref uint textures);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlReadPixels(int x, int y, int width, int height, uint format, uint type, IntPtr pixels);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlPixelStorei(uint parameter, int value);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate IntPtr GlGetString(uint name);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlCompressedTexImage2D(uint target, int level, int internalFormat, int width, int height, int border, int imageSize, IntPtr data);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlGenQueries(int count, out uint queries);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlDeleteQueries(int count, ref uint queries);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlBeginQuery(uint target, uint query);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlEndQuery(uint target);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlGetQueryObjectuiv(uint query, uint parameter, out uint value);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate uint GlGetError();
     }
 }

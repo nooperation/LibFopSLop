@@ -6,6 +6,9 @@ namespace LibFopSLop.Avalonia.World
     {
         public const string DensityEnvironmentVariable = "LIBFOPSLOP_WORLD_FIXTURE_DENSITY";
 
+        /// <summary>The fixture's local avatar; the HUD panel is worn by it and drawn in the screen-space pass.</summary>
+        public static readonly Guid SelfAvatarId = new("10101010-2020-3030-4040-505050505050");
+
         public static WorldScene Create()
         {
             var scene = new WorldScene();
@@ -170,9 +173,111 @@ namespace LibFopSLop.Avalonia.World
                     },
                 ],
             });
+            if (string.Equals(Environment.GetEnvironmentVariable("LIBFOPSLOP_WORLD_FIXTURE_MOVING"), "1", StringComparison.Ordinal) == true)
+            {
+                // A transform-updated prim exercises the object-local moving-batch path (model matrix). It sits
+                // off the fixture camera's centerline so the motion is visible beside the glass panel.
+                var movingId = new Guid("edededed-eded-eded-eded-edededededed");
+                var moving = new WorldSceneObject(
+                    movingId,
+                    900,
+                    0,
+                    new Vector3(140, 120, 22),
+                    Quaternion.CreateFromAxisAngle(Vector3.UnitZ, 0.2f),
+                    new Vector3(3, 3, 6),
+                    WorldPrimitiveShape.Box,
+                    new Vector4(0.2f, 0.8f, 0.4f, 1))
+                {
+                    FaceMaterials =
+                    [
+                        new WorldSurfaceMaterial { Color = new Vector4(0.2f, 0.8f, 0.4f, 1) },
+                    ],
+                };
+                scene.AddOrUpdate(moving);
+                scene.AddOrUpdate(moving with { Position = new Vector3(142, 120, 22) });
+            }
+
+            // The local avatar wears a HUD panel and a child prim, both using a HUD-only texture. The
+            // screen-space HUD pass is the only mesh that references it, so the fixture catches the
+            // upload path dropping HUD-only textures (HUDs otherwise render as white rectangles).
+            var hudRootId = new Guid("20202020-3030-4040-5050-606060606060");
+            var hudChildId = new Guid("30303030-4040-5050-6060-707070707070");
+            scene.AddOrUpdate(new WorldSceneObject(
+                SelfAvatarId,
+                200,
+                0,
+                new Vector3(128, 128, 22),
+                Quaternion.Identity,
+                Vector3.One,
+                WorldPrimitiveShape.Avatar,
+                Vector4.One));
+            scene.AddOrUpdate(new WorldSceneObject(
+                hudRootId,
+                201,
+                200,
+                // HUD space x is depth: the panel sits in front of the orthographic HUD camera,
+                // thin in depth and wide horizontally/vertically.
+                new Vector3(-0.5f, 0, 0),
+                Quaternion.Identity,
+                new Vector3(0.02f, 0.5f, 0.5f),
+                WorldPrimitiveShape.Box,
+                Vector4.One)
+            {
+                AttachmentPoint = 35, // HUD Center (fixture-checkable anywhere on screen)
+                FaceMaterials = [new WorldSurfaceMaterial { TextureId = s_hudTexture }],
+            });
+            scene.AddOrUpdate(new WorldSceneObject(
+                hudChildId,
+                202,
+                201,
+                new Vector3(0.01f, 0.1f, 0.1f),
+                Quaternion.Identity,
+                new Vector3(0.01f, 0.2f, 0.2f),
+                WorldPrimitiveShape.Box,
+                Vector4.One)
+            {
+                FaceMaterials = [new WorldSurfaceMaterial { TextureId = s_hudTexture }],
+            });
+
+            // Two face-coloured indicator prims (red = off, green = on) exercise the HUD
+            // material-colour path without any texture, like the toggle spheres on scripted HUDs.
+            var hudIndicatorOffId = new Guid("40404040-5050-6060-7070-808080808080");
+            var hudIndicatorOnId = new Guid("50505050-6060-7070-8080-909090909090");
+            scene.AddOrUpdate(new WorldSceneObject(
+                hudIndicatorOffId,
+                203,
+                201,
+                new Vector3(0.02f, -0.12f, -0.15f),
+                Quaternion.Identity,
+                new Vector3(0.01f, 0.05f, 0.05f),
+                WorldPrimitiveShape.Sphere,
+                new Vector4(0.9f, 0.1f, 0.1f, 1))
+            {
+                FaceMaterials =
+                [
+                    new WorldSurfaceMaterial { Color = new Vector4(0.9f, 0.1f, 0.1f, 1), Fullbright = true },
+                ],
+            });
+            scene.AddOrUpdate(new WorldSceneObject(
+                hudIndicatorOnId,
+                204,
+                201,
+                new Vector3(0.02f, 0.12f, -0.15f),
+                Quaternion.Identity,
+                new Vector3(0.01f, 0.05f, 0.05f),
+                WorldPrimitiveShape.Sphere,
+                new Vector4(0.1f, 0.9f, 0.2f, 1))
+            {
+                FaceMaterials =
+                [
+                    new WorldSurfaceMaterial { Color = new Vector4(0.1f, 0.9f, 0.2f, 1), Fullbright = true },
+                ],
+            });
+
             scene.SetWaterHeight(20);
             var generation = scene.Capture().Generation;
             scene.ApplyTexture(generation, CreateParticleTexture());
+            scene.ApplyTexture(generation, CreateHudTexture());
             foreach (var texture in CreatePbrTextures())
             {
                 scene.ApplyTexture(generation, texture);
@@ -182,6 +287,7 @@ namespace LibFopSLop.Avalonia.World
         }
 
         private static readonly Guid s_particleTexture = new("88888888-8888-8888-8888-888888888888");
+        private static readonly Guid s_hudTexture = new("4a4a4a4a-4a4a-4a4a-4a4a-4a4a4a4a4a4a");
         private static readonly Guid s_pbrBaseTexture = new("cccccccc-cccc-cccc-cccc-cccccccccccc");
         private static readonly Guid s_pbrNormalTexture = new("dddddddd-dddd-dddd-dddd-dddddddddddd");
         private static readonly Guid s_pbrMetallicRoughnessTexture = new("eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee");
@@ -294,11 +400,41 @@ namespace LibFopSLop.Avalonia.World
                 }
             }
 
-            yield return new WorldTextureAsset(s_pbrBaseTexture, size, size, basePixels, HasAlpha: false);
-            yield return new WorldTextureAsset(s_pbrNormalTexture, size, size, normalPixels, HasAlpha: false);
-            yield return new WorldTextureAsset(s_pbrMetallicRoughnessTexture, size, size, metallicRoughnessPixels, HasAlpha: false);
-            yield return new WorldTextureAsset(s_pbrEmissiveTexture, size, size, emissivePixels, HasAlpha: false);
-            yield return new WorldTextureAsset(s_pbrOcclusionTexture, size, size, occlusionPixels, HasAlpha: false);
+            // Attach BC payloads directly so the offline fixture also exercises the compressed upload path
+            // (world textures from the asset service are compressed on the decode workers).
+            yield return CreateFixtureTexture(s_pbrBaseTexture, size, basePixels, HasAlpha: false);
+            yield return CreateFixtureTexture(s_pbrNormalTexture, size, normalPixels, HasAlpha: false);
+            yield return CreateFixtureTexture(s_pbrMetallicRoughnessTexture, size, metallicRoughnessPixels, HasAlpha: false);
+            yield return CreateFixtureTexture(s_pbrEmissiveTexture, size, emissivePixels, HasAlpha: false);
+            yield return CreateFixtureTexture(s_pbrOcclusionTexture, size, occlusionPixels, HasAlpha: false);
+        }
+
+        private static WorldTextureAsset CreateFixtureTexture(Guid id, int size, byte[] pixels, bool HasAlpha)
+        {
+            return new WorldTextureAsset(id, size, size, pixels, HasAlpha)
+            {
+                Compressed = WorldTextureCompressor.Compress(size, size, pixels, HasAlpha, mipLevels: null),
+            };
+        }
+
+        private static WorldTextureAsset CreateHudTexture()
+        {
+            const int size = 64;
+            var pixels = new byte[size * size * 4];
+            for (var y = 0; y < size; y++)
+            {
+                for (var x = 0; x < size; x++)
+                {
+                    var offset = (y * size + x) * 4;
+                    var checker = ((x / 8 + y / 8) & 1) == 0;
+                    pixels[offset] = checker ? (byte)235 : (byte)30;
+                    pixels[offset + 1] = checker ? (byte)40 : (byte)200;
+                    pixels[offset + 2] = checker ? (byte)220 : (byte)60;
+                    pixels[offset + 3] = byte.MaxValue;
+                }
+            }
+
+            return CreateFixtureTexture(s_hudTexture, size, pixels, HasAlpha: false);
         }
 
         private static WorldTextureAsset CreateParticleTexture()
@@ -320,7 +456,7 @@ namespace LibFopSLop.Avalonia.World
                 }
             }
 
-            return new WorldTextureAsset(s_particleTexture, size, size, pixels, HasAlpha: true);
+            return CreateFixtureTexture(s_particleTexture, size, pixels, HasAlpha: true);
         }
 
         private static float[] CreateHeights(int patchX, int patchY)

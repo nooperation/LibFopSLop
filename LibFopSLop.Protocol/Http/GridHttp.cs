@@ -1,3 +1,4 @@
+using System.Net;
 using System.Xml;
 using System.Xml.Linq;
 
@@ -11,6 +12,10 @@ namespace LibFopSLop.Protocol.Http
         private const int MaxResponseBytes = 64 * 1024 * 1024;
         /// <summary>Default per-request deadline; AIS requests pass the viewer's 180 s explicitly.</summary>
         private static readonly TimeSpan s_defaultRequestTimeout = TimeSpan.FromSeconds(40);
+
+        // Texture (12) and mesh (16) windows plus capability traffic share the same CDN authority. The cap
+        // keeps HTTP/1.1 fallback from opening an unbounded number of sockets; HTTP/2 multiplexes instead.
+        private const int MaxConnectionsPerServer = 32;
 
         private readonly HttpClient _client;
 
@@ -26,6 +31,9 @@ namespace LibFopSLop.Protocol.Http
             UseProxy = false,
             UseCookies = false,
             ActivityHeadersPropagator = null,
+            MaxConnectionsPerServer = MaxConnectionsPerServer,
+            EnableMultipleHttp2Connections = true,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(10),
         })
         {
         }
@@ -40,6 +48,9 @@ namespace LibFopSLop.Protocol.Http
                 MaxResponseContentBufferSize = MaxResponseBytes,
                 // Per-request deadlines are applied in SendAsync so AIS can use the viewer's 180 s.
                 Timeout = Timeout.InfiniteTimeSpan,
+                // The CDN and several capabilities offer HTTP/2; ALPN falls back to 1.1 automatically.
+                DefaultRequestVersion = HttpVersion.Version20,
+                DefaultVersionPolicy = HttpVersionPolicy.RequestVersionOrLower,
             };
         }
 

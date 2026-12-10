@@ -120,6 +120,12 @@ namespace LibFopSLop.Avalonia.World
         WorldParticleVertex[] Vertices)
     {
         public bool Fullbright { get; init; }
+
+        /// <summary>
+        /// Number of valid entries in <see cref="Vertices"/>. The simulator reuses capacity buffers across frames,
+        /// so the array may be longer than the vertices written this frame.
+        /// </summary>
+        public int VertexCount { get; init; } = Vertices.Length;
     }
 
     /// <summary>
@@ -137,8 +143,29 @@ namespace LibFopSLop.Avalonia.World
 
         private readonly Dictionary<Guid, EmitterState> _emitters = [];
         private readonly List<Particle> _particles = [];
+        // Per-frame capture scratch. Reused across frames so a 60 FPS crowd does not allocate a fresh
+        // grouping dictionary, sort array and vertex buffer for every particle frame.
+        private readonly Dictionary<ParticleBatchKey, List<ParticleDraw>> _batchGroups = [];
+        private readonly Dictionary<ParticleBatchKey, float> _batchMaxDistances = [];
+        private readonly Dictionary<ParticleBatchKey, WorldParticleVertex[]> _batchVertexPools = [];
+        private readonly List<KeyValuePair<ParticleBatchKey, List<ParticleDraw>>> _orderedGroups = [];
+        private readonly List<WorldParticleBatch> _batches = [];
+        private readonly Comparison<KeyValuePair<ParticleBatchKey, List<ParticleDraw>>> _compareGroupDistance;
         private long _generation = -1;
         private long _sequence;
+
+        public WorldParticleSimulator()
+        {
+            // Cached once so particle capture does not allocate a closure delegate every frame.
+            _compareGroupDistance = CompareGroupDistance;
+        }
+
+        private int CompareGroupDistance(
+            KeyValuePair<ParticleBatchKey, List<ParticleDraw>> left,
+            KeyValuePair<ParticleBatchKey, List<ParticleDraw>> right)
+        {
+            return _batchMaxDistances[right.Key].CompareTo(_batchMaxDistances[left.Key]);
+        }
 
         public int ParticleCount => _particles.Count;
 
@@ -284,7 +311,11 @@ namespace LibFopSLop.Avalonia.World
             }
 
             var maximumDistanceSquared = maximumDistance * maximumDistance;
-            var groups = new Dictionary<ParticleBatchKey, List<ParticleDraw>>();
+            foreach (var group in _batchGroups.Values)
+            {
+                group.Clear();
+            }
+            _batchMaxDistances.Clear();
             foreach (var particle in _particles)
             {
                 var position = SecondLifeCoordinates.ToRenderPosition(particle.Position);
@@ -295,10 +326,10 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 var key = new ParticleBatchKey(particle.TextureId, particle.BlendSource, particle.BlendDest, (particle.Flags & 0x100) != 0);
-                if (groups.TryGetValue(key, out var group) == false)
+                if (_batchGroups.TryGetValue(key, out var group) == false)
                 {
                     group = [];
-                    groups[key] = group;
+                    _batchGroups[key] = group;
                 }
 
                 group.Add(new ParticleDraw(
@@ -323,30 +354,52 @@ namespace LibFopSLop.Avalonia.World
                     particle.RibbonParent?.Scale.X ?? particle.StartScale.X,
                     particle.RibbonParent?.Color ?? particle.StartColor,
                     particle.RibbonParent?.Glow ?? particle.StartGlow));
+                _batchMaxDistances[key] = _batchMaxDistances.TryGetValue(key, out var maximum)
+                    ? MathF.Max(maximum, distanceSquared)
+                    : distanceSquared;
             }
 
-            if (groups.Count == 0)
+            _orderedGroups.Clear();
+            foreach (var pair in _batchGroups)
+            {
+                if (pair.Value.Count > 0)
+                {
+                    _orderedGroups.Add(pair);
+                }
+            }
+
+            if (_orderedGroups.Count == 0)
             {
                 return Array.Empty<WorldParticleBatch>();
             }
 
-            var ordered = groups
-                .OrderByDescending(pair => pair.Value.Count == 0 ? 0 : pair.Value.Max(item => item.DistanceSquared))
-                .ToArray();
-            var batches = new List<WorldParticleBatch>(ordered.Length);
-            foreach (var (key, draws) in ordered)
+            _orderedGroups.Sort(_compareGroupDistance);
+            _batches.Clear();
+            foreach (var (key, draws) in _orderedGroups)
             {
                 draws.Sort((left, right) => right.DistanceSquared.CompareTo(left.DistanceSquared));
-                var vertices = new WorldParticleVertex[draws.Count * 6];
-                for (var index = 0; index < draws.Count; index++)
+                var requiredVertices = draws.Count * 6;
+                if (_batchVertexPools.TryGetValue(key, out var vertices) == false
+                    || vertices.Length < requiredVertices)
                 {
-                    AddBillboard(vertices.AsSpan(index * 6, 6), draws[index], cameraPositionRender);
+                    vertices = new WorldParticleVertex[Math.Max(requiredVertices, (vertices?.Length ?? 0) * 2)];
+                    _batchVertexPools[key] = vertices;
                 }
 
-                batches.Add(new WorldParticleBatch(key.TextureId, key.BlendSource, key.BlendDest, vertices) { Fullbright = key.Fullbright });
+                var vertexSpan = vertices.AsSpan(0, requiredVertices);
+                for (var index = 0; index < draws.Count; index++)
+                {
+                    AddBillboard(vertexSpan.Slice(index * 6, 6), draws[index], cameraPositionRender);
+                }
+
+                _batches.Add(new WorldParticleBatch(key.TextureId, key.BlendSource, key.BlendDest, vertices)
+                {
+                    Fullbright = key.Fullbright,
+                    VertexCount = requiredVertices,
+                });
             }
 
-            return batches;
+            return _batches;
         }
 
         private static void AddBillboard(Span<WorldParticleVertex> vertices, ParticleDraw draw, Vector3 cameraPosition)

@@ -48,6 +48,141 @@ public sealed class WorldMeshPickerTests
     }
 
     [Fact]
+    public void TryPickHudReportsSurfaceAndTextureTransformedCoordinates()
+    {
+        var objectId = new Guid("77777777-7777-7777-7777-777777777777");
+        var st0 = new Vector2(0, 0);
+        var st1 = new Vector2(1, 0);
+        var st2 = new Vector2(0, 1);
+        var mesh = new WorldMesh(
+            [
+                new WorldVertex(new Vector3(0, 0, 2), Vector3.UnitZ, st0, Vector4.One) { ObjectId = objectId, MaterialSlot = 3 },
+                new WorldVertex(new Vector3(2, 0, 2), Vector3.UnitZ, st1, Vector4.One) { ObjectId = objectId, MaterialSlot = 3 },
+                new WorldVertex(new Vector3(0, 2, 2), Vector3.UnitZ, st2, Vector4.One) { ObjectId = objectId, MaterialSlot = 3 },
+            ],
+            [0, 1, 2],
+            [
+                new WorldDrawBatch(
+                    0,
+                    3,
+                    new WorldSurfaceMaterial
+                    {
+                        TextureScale = new Vector2(2, 2),
+                        TextureOffset = new Vector2(0.1f, 0.2f),
+                    },
+                    Vector3.Zero,
+                    false,
+                    Array.Empty<Guid>(),
+                    Array.Empty<float>(),
+                    Array.Empty<float>()),
+            ],
+            new Dictionary<Guid, WorldTextureAsset>(),
+            0);
+
+        // The ray hits the triangle at (0.5, 0.5), a quarter of both edge directions.
+        var picked = WorldMeshPicker.TryPickHud(mesh, new WorldRay(new Vector3(0.5f, 0.5f, 0), Vector3.UnitZ), out var pick);
+
+        Assert.True(picked);
+        Assert.Equal(3, pick.FaceIndex);
+        // ST is the interpolated surface coordinate, origin bottom-left, without any flip.
+        Assert.True(Vector2.Distance(new Vector2(0.25f, 0.25f), pick.StCoordinate) < 0.001f, $"st was {pick.StCoordinate}");
+        // UV applies the face's centred legacy texture transform.
+        Assert.True(Vector2.Distance(new Vector2(0.1f, 0.2f), pick.UvCoordinate) < 0.001f, $"uv was {pick.UvCoordinate}");
+    }
+
+    [Fact]
+    public void TryPickHudCanRestrictThePickToAFace()
+    {
+        var firstId = new Guid("88888888-8888-8888-8888-888888888888");
+        var secondId = new Guid("99999999-9999-9999-9999-999999999999");
+        var mesh = new WorldMesh(
+            [
+                new WorldVertex(new Vector3(0, 0, 2), Vector3.UnitZ, Vector2.Zero, Vector4.One) { ObjectId = firstId, MaterialSlot = 2 },
+                new WorldVertex(new Vector3(2, 0, 2), Vector3.UnitZ, Vector2.UnitX, Vector4.One) { ObjectId = firstId, MaterialSlot = 2 },
+                new WorldVertex(new Vector3(0, 2, 2), Vector3.UnitZ, Vector2.UnitY, Vector4.One) { ObjectId = firstId, MaterialSlot = 2 },
+                new WorldVertex(new Vector3(0, 0, 3), Vector3.UnitZ, Vector2.Zero, Vector4.One) { ObjectId = secondId, MaterialSlot = 4 },
+                new WorldVertex(new Vector3(2, 0, 3), Vector3.UnitZ, Vector2.UnitX, Vector4.One) { ObjectId = secondId, MaterialSlot = 4 },
+                new WorldVertex(new Vector3(0, 2, 3), Vector3.UnitZ, Vector2.UnitY, Vector4.One) { ObjectId = secondId, MaterialSlot = 4 },
+            ],
+            [0, 1, 2, 3, 4, 5],
+            Array.Empty<WorldDrawBatch>(),
+            new Dictionary<Guid, WorldTextureAsset>(),
+            0);
+        var ray = new WorldRay(new Vector3(0.5f, 0.5f, 0), Vector3.UnitZ);
+
+        Assert.True(WorldMeshPicker.TryPickHud(mesh, ray, out var nearest));
+        Assert.Equal(2, nearest.FaceIndex);
+        Assert.True(WorldMeshPicker.TryPickHud(mesh, ray, out var forced, faceIndex: 4));
+        Assert.Equal(4, forced.FaceIndex);
+        Assert.Equal(secondId, forced.ObjectId);
+        Assert.False(WorldMeshPicker.TryPickHud(mesh, ray, out _, faceIndex: 7));
+    }
+
+    [Fact]
+    public void TryPickHudCanIgnoreBackFacesLikeTheHudPass()
+    {
+        var backId = new Guid("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+        var frontId = new Guid("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb");
+        var mesh = new WorldMesh(
+            [
+                // Nearer triangle wound so its normal points away from the ray origin (back face).
+                new WorldVertex(new Vector3(0, 0, 2), -Vector3.UnitZ, Vector2.Zero, Vector4.One) { ObjectId = backId, MaterialSlot = 2 },
+                new WorldVertex(new Vector3(2, 0, 2), -Vector3.UnitZ, Vector2.UnitX, Vector4.One) { ObjectId = backId, MaterialSlot = 2 },
+                new WorldVertex(new Vector3(0, 2, 2), -Vector3.UnitZ, Vector2.UnitY, Vector4.One) { ObjectId = backId, MaterialSlot = 2 },
+                // Farther triangle with the reverse winding, which faces the camera.
+                new WorldVertex(new Vector3(0, 0, 4), Vector3.UnitZ, Vector2.Zero, Vector4.One) { ObjectId = frontId, MaterialSlot = 4 },
+                new WorldVertex(new Vector3(0, 2, 4), Vector3.UnitZ, Vector2.UnitX, Vector4.One) { ObjectId = frontId, MaterialSlot = 4 },
+                new WorldVertex(new Vector3(2, 0, 4), Vector3.UnitZ, Vector2.UnitY, Vector4.One) { ObjectId = frontId, MaterialSlot = 4 },
+            ],
+            [0, 1, 2, 3, 4, 5],
+            Array.Empty<WorldDrawBatch>(),
+            new Dictionary<Guid, WorldTextureAsset>(),
+            0);
+        var ray = new WorldRay(new Vector3(0.5f, 0.5f, 0), Vector3.UnitZ);
+
+        Assert.True(WorldMeshPicker.TryPickHud(mesh, ray, out var unculled));
+        Assert.Equal(backId, unculled.ObjectId);
+        Assert.True(WorldMeshPicker.TryPickHud(mesh, ray, out var culled, cullBackFaces: true));
+        Assert.Equal(frontId, culled.ObjectId);
+        Assert.Equal(4, culled.FaceIndex);
+    }
+
+    [Fact]
+    public void TryPickHudPrefersTheSmallerCoincidentSurface()
+    {
+        var panelId = new Guid("55555555-5555-5555-5555-555555555555");
+        var buttonId = new Guid("66666666-6666-6666-6666-666666666666");
+        var mesh = new WorldMesh(
+            [
+                CreateVertex(-10, -10, 2, panelId),
+                CreateVertex(10, -10, 2, panelId),
+                CreateVertex(10, 10, 2, panelId),
+                CreateVertex(-10, -10, 2, panelId),
+                CreateVertex(10, 10, 2, panelId),
+                CreateVertex(-10, 10, 2, panelId),
+                CreateVertex(-1, -1, 2, buttonId),
+                CreateVertex(1, -1, 2, buttonId),
+                CreateVertex(1, 1, 2, buttonId),
+                CreateVertex(-1, -1, 2, buttonId),
+                CreateVertex(1, 1, 2, buttonId),
+                CreateVertex(-1, 1, 2, buttonId),
+            ],
+            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+            Array.Empty<WorldDrawBatch>(),
+            new Dictionary<Guid, WorldTextureAsset>(),
+            0);
+        var ray = new WorldRay(Vector3.Zero, Vector3.UnitZ);
+
+        // Flush-mounted HUD buttons share the panel's depth; the normal picker returns the panel
+        // because it keeps the first equal-distance hit, while the HUD picker takes the button.
+        Assert.True(WorldMeshPicker.TryPick(mesh, ray, out var backgroundPicked));
+        Assert.Equal(panelId, backgroundPicked);
+        Assert.True(WorldMeshPicker.TryPickHud(mesh, ray, out var buttonPicked));
+        Assert.Equal(buttonId, buttonPicked.ObjectId);
+        Assert.True(buttonPicked.FaceIndex >= 0);
+    }
+
+    [Fact]
     public void TryPickReportsTheNearestHitDistance()
     {
         var staticId = new Guid("33333333-3333-3333-3333-333333333333");

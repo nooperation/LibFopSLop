@@ -7,20 +7,61 @@ namespace LibFopSLop.Avalonia.Services
 {
     public sealed class WorldGeometryAssetService
     {
+        private readonly MeshBlockDiskCache? _meshBlocks;
+        private long _meshRangeFetches;
+        private long _meshBlockCacheHits;
+        private long _meshWholeDownloads;
+        private long _meshRangeFallbacks;
+
+        public WorldGeometryAssetService(MeshBlockDiskCache? meshBlocks = null)
+        {
+            _meshBlocks = meshBlocks;
+        }
+
+        /// <summary>LOD and skin blocks fetched through HTTP Range instead of the whole mesh asset.</summary>
+        public long MeshRangeFetches => Interlocked.Read(ref _meshRangeFetches);
+
+        /// <summary>Mesh loads served entirely from the block cache.</summary>
+        public long MeshBlockCacheHits => Interlocked.Read(ref _meshBlockCacheHits);
+
+        /// <summary>Range requests the server answered with the whole asset.</summary>
+        public long MeshWholeDownloads => Interlocked.Read(ref _meshWholeDownloads);
+
+        /// <summary>Range mesh loads that failed and fell back to a normal full download.</summary>
+        public long MeshRangeFallbacks => Interlocked.Read(ref _meshRangeFallbacks);
+
         private const int MaximumCacheEntries = 256;
+        // A failed geometry load is retried after this window when something asks for it again.
+        private static readonly TimeSpan s_failedRetryDelay = TimeSpan.FromSeconds(15);
+        private const int InitialDownloadConcurrency = 16;
+        private const int MinimumDownloadConcurrency = 4;
+        private const int MaximumDownloadConcurrency = 24;
+
+        /// <summary>
+        /// Avatar bodies, heads and worn mesh linksets download through their own lane. During a busy
+        /// region entry the static stream fills the adaptive gate for tens of seconds; clothes and mesh
+        /// bodies must not queue behind it or the avatar stays headless/undressed while the scene fills.
+        /// </summary>
+        private const int PriorityDownloadConcurrency = 8;
         private static readonly int s_parallelDecodes = Math.Clamp(Environment.ProcessorCount, 4, 8);
         private readonly Lock _gate = new();
         private readonly Dictionary<AssetKey, CacheEntry> _cache = [];
         private readonly SemaphoreSlim _decoderSlots = new(s_parallelDecodes, s_parallelDecodes);
-        private readonly SemaphoreSlim _downloadSlots = new(16, 16);
+        private readonly SemaphoreSlim _priorityDownloads = new(PriorityDownloadConcurrency, PriorityDownloadConcurrency);
+        private readonly AdaptiveDownloadGate _downloadGate =
+            new(new AdaptiveDownloadConcurrency(InitialDownloadConcurrency, MinimumDownloadConcurrency, MaximumDownloadConcurrency));
         private long _accessSequence;
+
+        /// <summary>Current adaptive mesh/download window, between 4 and 24 requests.</summary>
+        public int DownloadConcurrency => _downloadGate.Limit;
 
         public async Task<WorldObjectMesh?> GetAsync(
             SecondLifeClient client,
             Guid assetId,
             byte sculptType,
             CancellationToken cancellationToken,
-            int meshLod = 2)
+            int meshLod = 2,
+            bool prioritize = false)
         {
             ArgumentNullException.ThrowIfNull(client);
             if (assetId == Guid.Empty)
@@ -35,15 +76,21 @@ namespace LibFopSLop.Avalonia.Services
                 // map once per nearby prim LOD. Only mesh/glTF assets need separate LOD entries.
                 var kind = sculptType & 0x3F;
                 var key = new AssetKey(assetId, sculptType, kind is 5 or 6 ? meshLod : 0);
-                if (_cache.TryGetValue(key, out var existing) == true)
+                var retryDue = _cache.TryGetValue(key, out var existing) == true
+                    && existing.FailedTimestamp != 0
+                    && Stopwatch.GetElapsedTime(existing.FailedTimestamp) >= s_failedRetryDelay;
+                if (_cache.TryGetValue(key, out existing) == true && retryDue == false)
                 {
                     existing.LastAccess = ++_accessSequence;
                     task = existing.Task;
                 }
                 else
                 {
-                    task = DownloadAndDecodeAsync(client, key);
-                    _cache[key] = new CacheEntry(task, ++_accessSequence);
+                    // A failed load stays cached for a short window, then a later request retries it.
+                    // Without this, one transient HTTP/decode failure left worn meshes missing for
+                    // the entire session because objects only request geometry when they update.
+                    task = DownloadAndDecodeAsync(client, key, prioritize);
+                    _cache[key] = TrackFailure(task, ++_accessSequence);
                     TrimCompletedEntries();
                 }
             }
@@ -51,7 +98,34 @@ namespace LibFopSLop.Avalonia.Services
             return await task.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        private async Task<WorldObjectMesh?> DownloadAndDecodeAsync(SecondLifeClient client, AssetKey key)
+        private CacheEntry TrackFailure(Task<WorldObjectMesh?> task, long sequence)
+        {
+            var entry = new CacheEntry(task, sequence);
+            if (task.IsCompleted == false)
+            {
+                _ = task.ContinueWith(
+                    completed =>
+                    {
+                        if (completed.Status == TaskStatus.RanToCompletion && completed.Result is not null)
+                        {
+                            return;
+                        }
+
+                        entry.FailedTimestamp = Stopwatch.GetTimestamp();
+                    },
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
+            }
+            else if (task.Status != TaskStatus.RanToCompletion || task.Result is null)
+            {
+                entry.FailedTimestamp = Stopwatch.GetTimestamp();
+            }
+
+            return entry;
+        }
+
+        private async Task<WorldObjectMesh?> DownloadAndDecodeAsync(SecondLifeClient client, AssetKey key, bool prioritize)
         {
             try
             {
@@ -59,20 +133,17 @@ namespace LibFopSLop.Avalonia.Services
                 var sculptKind = key.SculptType & 0x3F;
                 if (sculptKind == 5)
                 {
-                    var meshAsset = await DownloadAsync(() =>
-                        client.Inventory.GetAssetAsync(key.AssetId, ViewerAssetType.Mesh, timeout.Token)).ConfigureAwait(false);
-                    return await DecodeAsync(() =>
-                        SecondLifeAssetMeshDecoder.DecodeMesh(meshAsset, key.MeshLod)).ConfigureAwait(false);
+                    return await LoadMeshAsync(client, key, prioritize, timeout.Token).ConfigureAwait(false);
                 }
 
                 if (sculptKind == 6)
                 {
                     var gltfAsset = await DownloadAsync(() =>
-                        client.Inventory.GetAssetAsync(key.AssetId, ViewerAssetType.Gltf, timeout.Token)).ConfigureAwait(false);
+                        client.Inventory.GetAssetAsync(key.AssetId, ViewerAssetType.Gltf, timeout.Token), prioritize).ConfigureAwait(false);
                     var bufferIds = SecondLifeGltfMeshDecoder.ReadBufferAssetIds(gltfAsset);
                     var bufferTasks = bufferIds
                         .Select(bufferId => DownloadAsync(() =>
-                            client.Inventory.GetAssetAsync(bufferId, ViewerAssetType.GltfBinary, timeout.Token)))
+                            client.Inventory.GetAssetAsync(bufferId, ViewerAssetType.GltfBinary, timeout.Token), prioritize))
                         .ToArray();
                     var buffers = await Task.WhenAll(bufferTasks).ConfigureAwait(false);
                     return await DecodeAsync(() =>
@@ -80,7 +151,7 @@ namespace LibFopSLop.Avalonia.Services
                 }
 
                 var sculptTexture = await DownloadAsync(() =>
-                    client.Inventory.GetTextureAsync(key.AssetId, timeout.Token)).ConfigureAwait(false);
+                    client.Inventory.GetTextureAsync(key.AssetId, timeout.Token), prioritize).ConfigureAwait(false);
                 var decoded = await DecodeAsync(() =>
                     SecondLifeAssetMeshDecoder.DecodeSculptMap(sculptTexture, key.SculptType)).ConfigureAwait(false);
                 DiagnosticsHub.Record("geometry", "Decoded sculpt map.", new
@@ -106,17 +177,254 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
-        /// <summary>Downloads are I/O-bound and can run well ahead of the CPU decoders.</summary>
-        private async Task<T> DownloadAsync<T>(Func<Task<T>> download)
+        /// <summary>
+        /// Loads one mesh asset, preferring the full-asset disk cache and then an HTTP Range fetch of only
+        /// the requested LOD block and skin. A server that ignores Range, or any malformed header, falls
+        /// back to the normal whole-asset download so behavior never depends on Range support.
+        /// </summary>
+        private async Task<WorldObjectMesh?> LoadMeshAsync(
+            SecondLifeClient client,
+            AssetKey key,
+            bool prioritize,
+            CancellationToken token)
         {
-            await _downloadSlots.WaitAsync().ConfigureAwait(false);
+            var cached = await client.Inventory
+                .TryGetCachedAssetAsync(ViewerAssetType.Mesh, key.AssetId, token)
+                .ConfigureAwait(false);
+            if (cached is not null)
+            {
+                return await DecodeAsync(() =>
+                    SecondLifeAssetMeshDecoder.DecodeMesh(cached, key.MeshLod)).ConfigureAwait(false);
+            }
+
+            if (_meshBlocks is not null)
+            {
+                var blockSet = await _meshBlocks.TryReadAsync(key.AssetId, token).ConfigureAwait(false);
+                if (blockSet is not null
+                    && SecondLifeAssetMeshDecoder.TryReadLayout(blockSet.Header, out var cachedLayout) == true
+                    && cachedLayout is not null
+                    && HasRequiredMeshBlocks(cachedLayout, key.MeshLod, blockSet.Blocks) == true)
+                {
+                    Interlocked.Increment(ref _meshBlockCacheHits);
+                    return await DecodeAsync(() => SecondLifeAssetMeshDecoder.DecodeMesh(
+                        cachedLayout,
+                        blockSet.Header,
+                        blockSet.Blocks,
+                        key.MeshLod)).ConfigureAwait(false);
+                }
+            }
+
             try
             {
-                return await download().ConfigureAwait(false);
+                return await LoadMeshRangeAsync(client, key, prioritize, token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                Interlocked.Increment(ref _meshRangeFallbacks);
+                DiagnosticsHub.Record("geometry", "Mesh range load fell back to the full asset.", new
+                {
+                    assetId = key.AssetId,
+                    type = exception.GetType().Name,
+                    message = exception.Message,
+                });
+                var meshAsset = await DownloadAsync(() =>
+                    client.Inventory.GetAssetAsync(key.AssetId, ViewerAssetType.Mesh, token), prioritize).ConfigureAwait(false);
+                return await DecodeAsync(() =>
+                    SecondLifeAssetMeshDecoder.DecodeMesh(meshAsset, key.MeshLod)).ConfigureAwait(false);
+            }
+        }
+
+        private async Task<WorldObjectMesh?> LoadMeshRangeAsync(
+            SecondLifeClient client,
+            AssetKey key,
+            bool prioritize,
+            CancellationToken token)
+        {
+            const int HeaderRequestBytes = 4096;
+            var headerResponse = await DownloadAsync(
+                () => client.Inventory.GetAssetRangeAsync(
+                    key.AssetId,
+                    ViewerAssetType.Mesh,
+                    0,
+                    HeaderRequestBytes,
+                    token),
+                prioritize).ConfigureAwait(false);
+            if (headerResponse.Partial == false)
+            {
+                // The server ignored Range and sent the whole asset; keep it for warm visits.
+                Interlocked.Increment(ref _meshWholeDownloads);
+                await client.Inventory
+                    .StoreCachedAssetAsync(ViewerAssetType.Mesh, key.AssetId, headerResponse.Bytes, token)
+                    .ConfigureAwait(false);
+                return await DecodeAsync(() =>
+                    SecondLifeAssetMeshDecoder.DecodeMesh(headerResponse.Bytes, key.MeshLod)).ConfigureAwait(false);
+            }
+
+            var headerBytes = headerResponse.Bytes;
+            if (SecondLifeAssetMeshDecoder.TryReadLayout(headerBytes, out var layout) == false || layout is null)
+            {
+                throw new FormatException("MeshHeaderUnreadable");
+            }
+
+            var blocks = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+            if (_meshBlocks is not null
+                && await _meshBlocks.TryReadAsync(key.AssetId, token).ConfigureAwait(false) is { } existing)
+            {
+                foreach (var pair in existing.Blocks)
+                {
+                    blocks[pair.Key] = pair.Value;
+                }
+            }
+
+            var required = GetRequiredMeshBlocks(layout, key.MeshLod);
+            var missing = required.Where(name => blocks.ContainsKey(name) == false).ToArray();
+            if (missing.Length > 0)
+            {
+                var fetches = missing
+                    .Select(name => FetchMeshBlockAsync(client, key.AssetId, layout, name, prioritize, token))
+                    .ToArray();
+                var fetched = await Task.WhenAll(fetches).ConfigureAwait(false);
+                for (var index = 0; index < missing.Length; index++)
+                {
+                    blocks[missing[index]] = fetched[index];
+                }
+            }
+
+            if (_meshBlocks is not null)
+            {
+                var blockSet = new SecondLifeMeshBlockSet(headerBytes, blocks);
+                _ = WriteMeshBlocksAsync(key.AssetId, blockSet);
+            }
+
+            return await DecodeAsync(() =>
+                SecondLifeAssetMeshDecoder.DecodeMesh(layout, headerBytes, blocks, key.MeshLod)).ConfigureAwait(false);
+        }
+
+        private async Task<byte[]> FetchMeshBlockAsync(
+            SecondLifeClient client,
+            Guid assetId,
+            SecondLifeMeshLayout layout,
+            string name,
+            bool prioritize,
+            CancellationToken token)
+        {
+            var block = layout.Blocks[name];
+            var response = await DownloadAsync(
+                () => client.Inventory.GetAssetRangeAsync(
+                    assetId,
+                    ViewerAssetType.Mesh,
+                    layout.HeaderSize + block.Offset,
+                    block.Size,
+                    token),
+                prioritize).ConfigureAwait(false);
+            if (response.Partial == false)
+            {
+                throw new FormatException("MeshRangeUnsupported");
+            }
+
+            Interlocked.Increment(ref _meshRangeFetches);
+            if (response.Bytes.Length < block.Size)
+            {
+                throw new FormatException("MeshBlockTruncated");
+            }
+
+            return response.Bytes;
+        }
+
+        private static bool HasRequiredMeshBlocks(
+            SecondLifeMeshLayout layout,
+            int requestedLod,
+            IReadOnlyDictionary<string, byte[]> blocks)
+        {
+            string? lodName = null;
+            foreach (var name in SecondLifeAssetMeshDecoder.GetLodBlockNames(requestedLod))
+            {
+                if (layout.Blocks.ContainsKey(name) == true)
+                {
+                    lodName = name;
+                    break;
+                }
+            }
+
+            return lodName is not null
+                && blocks.ContainsKey(lodName) == true
+                && (layout.Blocks.ContainsKey("skin") == false || blocks.ContainsKey("skin") == true);
+        }
+
+        private static IReadOnlyList<string> GetRequiredMeshBlocks(SecondLifeMeshLayout layout, int requestedLod)
+        {
+            var required = new List<string>(2);
+            foreach (var name in SecondLifeAssetMeshDecoder.GetLodBlockNames(requestedLod))
+            {
+                if (layout.Blocks.ContainsKey(name) == true)
+                {
+                    required.Add(name);
+                    break;
+                }
+            }
+
+            if (required.Count == 0)
+            {
+                throw new FormatException("MeshLodMissingOrInvalid");
+            }
+
+            if (layout.Blocks.ContainsKey("skin") == true)
+            {
+                required.Add("skin");
+            }
+
+            return required;
+        }
+
+        private async Task WriteMeshBlocksAsync(Guid assetId, SecondLifeMeshBlockSet blockSet)
+        {
+            try
+            {
+                await _meshBlocks!.WriteAsync(assetId, blockSet, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                DiagnosticsHub.Record("mesh-blocks", "Mesh block cache write failed.", new
+                {
+                    assetId,
+                    type = exception.GetType().Name,
+                    message = exception.Message,
+                });
+            }
+        }
+
+        /// <summary>Downloads are I/O-bound and can run well ahead of the CPU decoders.</summary>
+        private async Task<T> DownloadAsync<T>(Func<Task<T>> download, bool prioritize)
+        {
+            if (prioritize == true)
+            {
+                await _priorityDownloads.WaitAsync().ConfigureAwait(false);
+                try
+                {
+                    return await download().ConfigureAwait(false);
+                }
+                finally
+                {
+                    _priorityDownloads.Release();
+                }
+            }
+
+            await _downloadGate.AcquireAsync().ConfigureAwait(false);
+            var started = Stopwatch.GetTimestamp();
+            var succeeded = false;
+            try
+            {
+                var result = await download().ConfigureAwait(false);
+                succeeded = true;
+                return result;
             }
             finally
             {
-                _downloadSlots.Release();
+                _downloadGate.Release(Stopwatch.GetElapsedTime(started), succeeded);
             }
         }
 
@@ -157,6 +465,9 @@ namespace LibFopSLop.Avalonia.Services
             public Task<WorldObjectMesh?> Task { get; } = task;
 
             public long LastAccess { get; set; } = lastAccess;
+
+            /// <summary>When the load failed (completed with null), for the retry window; 0 otherwise.</summary>
+            public long FailedTimestamp { get; set; }
         }
     }
 }

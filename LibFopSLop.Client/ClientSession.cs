@@ -44,9 +44,22 @@ namespace LibFopSLop.Client
 
         private IDatagramTransport? _transport;
         private LoginData? _login;
+        private readonly int _throttleBandwidthKbps;
 
         /// <summary>The accepted login, including the inventory root and standard folders; null before login.</summary>
         internal LoginData? CurrentLogin => _login;
+
+        /// <summary>ObjectUpdateCached probes restored from the persistent object cache.</summary>
+        internal long ObjectCacheHits => Objects.ObjectCacheHits;
+
+        /// <summary>ObjectUpdateCached probes that required a simulator request.</summary>
+        internal long ObjectCacheMisses => Objects.ObjectCacheMisses;
+
+        /// <summary>ObjectUpdateCached rows probed by the simulator this session.</summary>
+        internal long CachedRowsReceived => Objects.CachedRowsReceived;
+
+        /// <summary>Inbound object-property messages the client does not apply yet.</summary>
+        internal UnhandledObjectMessages UnhandledMessages => Objects.UnhandledMessages;
         private ConnectionStage _stage = ConnectionStage.Authenticating;
         private uint? _useCircuit;
         private uint? _handshake;
@@ -106,6 +119,7 @@ namespace LibFopSLop.Client
         {
             _services = services;
             _maximumNeighborRegions = Math.Clamp(services.MaximumNeighborRegions, 0, 32);
+            _throttleBandwidthKbps = Math.Clamp(services.ThrottleBandwidthKbps, 50, 10000);
             _scene = new SceneTracker(() => _login?.Agent ?? Guid.Empty, update => events.TryWrite(update));
             _names = new DisplayNameController(this);
             Objects = new ObjectController(() => _login!, () => _activeGroup?.GroupId ?? Guid.Empty, _stop.Token, services.Time, QueueObjectPacketAsync,
@@ -114,7 +128,8 @@ namespace LibFopSLop.Client
                 async (id, ct) => (ObjectPhysicsSnapshot?)await ReadObjectPhysicsAsync(id, ct).ConfigureAwait(false),
                 GetTrashId,
                 group => _groupMemberships.TryGetValue(group, out var membership) ? membership.GroupPowers : 0,
-                id => _objectAnimations.TryRemove(id, out _));
+                id => _objectAnimations.TryRemove(id, out _),
+                services.ObjectCache);
             GroupAdministration = new GroupAdministration(() => _login!, () => GetRegionContext().Token, QueueGroupCommandAsync, QueueGroupPacketAsync,
                 update => events.TryWrite(update), GetKnownGroupMemberIds);
             _events = events;
@@ -713,7 +728,13 @@ namespace LibFopSLop.Client
                     _regionBillableFactor = handshake.BillableFactor;
                     _regionId = handshake.RegionId;
                     Publish(ConnectionStage.RegionHandshakeReceived);
-                    _handshake = _circuit.Send(MessageId.RegionHandshakeReply, SimMessages.HandshakeReply(login.Agent, login.Session), true, true, Now);
+                    var hasObjectCache = _services.ObjectCache?.HasEntries(login.RegionHandle) == true;
+                    _handshake = _circuit.Send(
+                        MessageId.RegionHandshakeReply,
+                        SimMessages.HandshakeReply(login.Agent, login.Session, hasObjectCache),
+                        true,
+                        true,
+                        Now);
                     break;
                 case MessageId.AgentMovementComplete when _movementRequest is not null && _movement is null:
                     if (!SimMessages.TryReadMovement(packet.Body, out var movement))
@@ -773,6 +794,21 @@ namespace LibFopSLop.Client
                 case MessageId.ObjectUpdateCached when _circuitConfirmed == true:
                     Objects.Observe(packet, login.RegionHandle);
                     ApplyPostponedAttachedSounds();
+                    break;
+                case MessageId.ObjectImage when _circuitConfirmed == true:
+                    // Script-driven llSetTexture/llSetLinkTexture face changes are broadcast back as
+                    // ObjectImage rows; apply them like a full update that carries a new texture entry.
+                    Objects.Observe(packet, login.RegionHandle);
+                    break;
+                case MessageId.ObjectExtraParams when _circuitConfirmed == true:
+                    // Script-driven extra-parameter changes (flexible, light, light image, sculpt, extended mesh,
+                    // reflection probe, render material) arrive standalone; apply them like the viewer does.
+                    Objects.Observe(packet, login.RegionHandle);
+                    break;
+                case MessageId.ObjectMaterial or MessageId.ObjectShape when _circuitConfirmed == true:
+                    // Not applied yet; count them so /status can show why a prim's runtime shape/material never
+                    // changes instead of requiring a packet trace.
+                    Objects.CountUnhandled(packet.Message);
                     break;
                 case MessageId.NameValuePair or MessageId.RemoveNameValuePair when _circuitConfirmed == true:
                     ObserveNameValueMessage(packet);

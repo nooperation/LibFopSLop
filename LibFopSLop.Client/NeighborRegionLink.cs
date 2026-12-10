@@ -44,6 +44,7 @@ namespace LibFopSLop.Client
         private readonly Action<Packet> _forward;
         private readonly Action<ulong, string> _closed;
         private readonly uint _useCircuit;
+        private readonly Func<ulong, bool>? _hasObjectCache;
         private Task? _receive;
         private Task? _send;
         private Task? _ticker;
@@ -57,7 +58,7 @@ namespace LibFopSLop.Client
 
         private NeighborRegionLink(IDatagramTransport transport, IPEndPoint endPoint, ulong regionHandle, uint circuitCode,
             Guid agent, Guid session, TimeProvider time, long started, CancellationToken token, Action<ClientEvent> publish,
-            Action<Packet> forward, Action<ulong, string> closed)
+            Action<Packet> forward, Action<ulong, string> closed, Func<ulong, bool>? hasObjectCache)
         {
             _transport = transport;
             EndPoint = endPoint;
@@ -69,6 +70,7 @@ namespace LibFopSLop.Client
             _publish = publish;
             _forward = forward;
             _closed = closed;
+            _hasObjectCache = hasObjectCache;
             _stop = CancellationTokenSource.CreateLinkedTokenSource(token);
             _useCircuit = _circuit.Send(MessageId.UseCircuitCode, SimMessages.UseCircuit(circuitCode, agent, session), true, false, Now);
         }
@@ -169,9 +171,10 @@ namespace LibFopSLop.Client
 
         internal static NeighborRegionLink Start(IDatagramTransport transport, IPEndPoint endPoint, ulong regionHandle,
             uint circuitCode, Guid agent, Guid session, TimeProvider time, long started, CancellationToken token,
-            Action<ClientEvent> publish, Action<Packet> forward, Action<ulong, string> closed)
+            Action<ClientEvent> publish, Action<Packet> forward, Action<ulong, string> closed,
+            Func<ulong, bool>? hasObjectCache = null)
         {
-            var link = new NeighborRegionLink(transport, endPoint, regionHandle, circuitCode, agent, session, time, started, token, publish, forward, closed);
+            var link = new NeighborRegionLink(transport, endPoint, regionHandle, circuitCode, agent, session, time, started, token, publish, forward, closed, hasObjectCache);
             link.Drain();
             link._receive = Task.Run(link.ReceiveAsync);
             link._send = Task.Run(link.SendAsync);
@@ -232,7 +235,7 @@ namespace LibFopSLop.Client
                     SimAccess = handshake.SimAccess;
                     SimOwner = handshake.SimOwner;
                     IsEstateManager = handshake.IsEstateManager;
-                    Enqueue(MessageId.RegionHandshakeReply, SimMessages.HandshakeReply(_agent, _session), true, true);
+                    Enqueue(MessageId.RegionHandshakeReply, SimMessages.HandshakeReply(_agent, _session, _hasObjectCache?.Invoke(RegionHandle) == true), true, true);
                     _publish(new NeighborRegionReadyEvent(RegionHandle, RegionName, RegionFlags));
                     if (Environment.GetEnvironmentVariable("LIBFOPSLOP_TRACE_PACKETS") == "1")
                     {

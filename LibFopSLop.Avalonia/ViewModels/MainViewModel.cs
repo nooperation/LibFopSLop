@@ -23,13 +23,22 @@ namespace LibFopSLop.Avalonia.ViewModels
         private readonly ViewerSettings _settings;
         private readonly SlSessionService _session = new();
         private readonly DispatcherTimer _worldTimer;
+        private readonly DispatcherTimer _lodScanTimer;
         private readonly DispatcherTimer _avatarAnimationTimer;
+        private DispatcherTimer? _fixtureEditTimer;
         private readonly ConversationViewModel _nearbyConversation;
 
         private CancellationTokenSource? _connectCancellation;
         private CancellationTokenSource _sessionLifetime = new();
         private SessionState _state = SessionState.Disconnected;
         private long _lastWorldTickMilliseconds;
+        private long _worldUpdateMilliseconds;
+        private long _worldLodMilliseconds;
+        private long _worldMeshLodMilliseconds;
+        private long _worldTextureDemandMilliseconds;
+        private long _worldTerrainTextureMilliseconds;
+        private long _worldMissingTextureMilliseconds;
+        private long _worldWornRetryMilliseconds;
         private long _lastAnimationTickMilliseconds;
         private long _worldTickCount;
         private long _animationTickCount;
@@ -115,6 +124,9 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             _session.ClientEventReceived += OnClientEvent;
             _session.SubscriptionFaulted += OnSubscriptionFaulted;
+            // Demand upgrades re-decode a distant texture at a higher resolution; publish the replacement
+            // so the viewport's next texture sweep uploads it.
+            _worldTextureAssets.TextureUpgraded += OnTextureUpgraded;
 
             // Avalonia 12's DispatcherTimer defaults to Background, below Input and Render. A
             // streaming region posts thousands of events, so these timers must outrank that work
@@ -125,13 +137,24 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
+                    var stepStarted = System.Diagnostics.Stopwatch.GetTimestamp();
                     UpdateWorldState();
                     UpdateWorldSettling();
+                    Interlocked.Exchange(ref _worldUpdateMilliseconds, (long)System.Diagnostics.Stopwatch.GetElapsedTime(stepStarted).TotalMilliseconds);
+                    // Only schedules the sliced scan; the scan itself records worldLodMs when a
+                    // complete pass finishes on the 100 ms timer.
                     RefreshRenderObjectLods();
                     if (_session.Client is { } worldClient)
                     {
+                        stepStarted = System.Diagnostics.Stopwatch.GetTimestamp();
                         RefreshTerrainTextures(worldClient);
+                        Interlocked.Exchange(ref _worldTerrainTextureMilliseconds, (long)System.Diagnostics.Stopwatch.GetElapsedTime(stepStarted).TotalMilliseconds);
+                        stepStarted = System.Diagnostics.Stopwatch.GetTimestamp();
                         RefreshMissingTextures(worldClient);
+                        Interlocked.Exchange(ref _worldMissingTextureMilliseconds, (long)System.Diagnostics.Stopwatch.GetElapsedTime(stepStarted).TotalMilliseconds);
+                        stepStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+                        RetryMissingWornGeometry(worldClient);
+                        Interlocked.Exchange(ref _worldWornRetryMilliseconds, (long)System.Diagnostics.Stopwatch.GetElapsedTime(stepStarted).TotalMilliseconds);
                     }
                 }
                 finally
@@ -140,6 +163,12 @@ namespace LibFopSLop.Avalonia.ViewModels
                     Interlocked.Increment(ref _worldTickCount);
                 }
             };
+
+            // The projected-LOD/texture-demand scan is sliced across this timer; each 100 ms tick
+            // spends at most ~4 ms so a busy region's 30–45 ms pass never lands as one world-tick
+            // hitch while a complete pass still finishes about once a second.
+            _lodScanTimer = new DispatcherTimer(DispatcherPriority.Default) { Interval = TimeSpan.FromMilliseconds(100) };
+            _lodScanTimer.Tick += (_, _) => AdvanceRenderObjectLodScan();
 
             // Body posing runs independently; camera tracking is sampled on presentation frames.
             // Animation runs below render and normal posts but above the Input-priority event
@@ -166,6 +195,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             InitializeMovementCommands();
             InitializeLocalMap();
             InitializeRenderFixtureIfRequested();
+            ApplyTextureDecodeBudget();
         }
 
         public AnnouncementService Announcer { get; }
@@ -184,6 +214,13 @@ namespace LibFopSLop.Avalonia.ViewModels
         internal object TimerDiagnostics => new
         {
             worldTickMs = Interlocked.Read(ref _lastWorldTickMilliseconds),
+            worldUpdateMs = Interlocked.Read(ref _worldUpdateMilliseconds),
+            worldLodMs = Interlocked.Read(ref _worldLodMilliseconds),
+            worldMeshLodMs = Interlocked.Read(ref _worldMeshLodMilliseconds),
+            worldTextureDemandMs = Interlocked.Read(ref _worldTextureDemandMilliseconds),
+            worldTerrainTextureMs = Interlocked.Read(ref _worldTerrainTextureMilliseconds),
+            worldMissingTextureMs = Interlocked.Read(ref _worldMissingTextureMilliseconds),
+            worldWornRetryMs = Interlocked.Read(ref _worldWornRetryMilliseconds),
             animationTickMs = Interlocked.Read(ref _lastAnimationTickMilliseconds),
             animationPrepMs = Interlocked.Read(ref _animationPrepMilliseconds),
             animationAvatarMs = Interlocked.Read(ref _animationAvatarMilliseconds),
@@ -686,7 +723,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     credential,
                     startLocation,
                     _settings.NeighborRegionLimit,
-                    _connectCancellation.Token).ConfigureAwait(true);
+                    _connectCancellation.Token,
+                    _settings.NetworkBandwidthKbps).ConfigureAwait(true);
 
                 _selfId = _session.SelfId;
                 SelfUsername = accountName;
@@ -702,6 +740,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 AddSystemMessage(SelfWelcomeText(), ChatMessageKind.System);
                 _worldTimer.Start();
+                _lodScanTimer.Start();
                 _avatarAnimationTimer.Start();
                 _radarTimer.Start();
                 if (IsWorldSettling == false)
@@ -794,9 +833,22 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void EndSessionState(string detail, bool preserveChat = false)
         {
             _worldTimer.Stop();
+            _lodScanTimer.Stop();
             _avatarAnimationTimer.Stop();
             _radarTimer.Stop();
             RenderScene.Clear();
+            _renderMaterialCache.Clear();
+            _wornGeometryRetries.Clear();
+            _hasRenderObjectLodScan = false;
+            _renderObjectLodScanRequested = false;
+            _renderObjectLodScanActive = false;
+            _renderObjectLodScanScene = null;
+            _renderObjectLodScanCursor = 0;
+            _renderObjectLodScanObjects.Clear();
+            _textureDemandPositions.Clear();
+            _textureDemandPositionsGeneration = -1;
+            _missingTextureScanCursor = 0;
+            _missingTextureScanGeneration = -1;
             _avatarAppearanceMaterials.Clear();
             _avatarAppearanceProportions.Clear();
             _avatarAppearanceParameters.Clear();
@@ -1296,6 +1348,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             _settings.Save();
             Announcer.ApplySettings(_settings);
             OnPropertyChanged(nameof(UiFontSize));
+            OnPropertyChanged(nameof(WorldQualityAuto));
+            OnPropertyChanged(nameof(WorldVolumeLodBias));
             RefreshNameFormatting();
             if (_session.Client is { } client)
             {
@@ -1344,7 +1398,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             _disposed = true;
+            _worldTextureAssets.TextureUpgraded -= OnTextureUpgraded;
+            _fixtureEditTimer?.Stop();
             _worldTimer.Stop();
+            _lodScanTimer.Stop();
             _avatarAnimationTimer.Stop();
             _radarTimer.Stop();
             _groupRosterSyncTimer.Stop();

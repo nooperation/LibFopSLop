@@ -1,6 +1,7 @@
 using System.Net;
 using LibFopSLop.Protocol.Http;
 using LibFopSLop.Protocol.Udp;
+using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Client
 {
@@ -14,6 +15,7 @@ namespace LibFopSLop.Client
         private readonly bool _receiveNearbyChat;
         private bool? _autoAcceptConferenceInvitations;
         private bool? _autoFetchConferenceHistory;
+        private int _throttleBandwidthKbps = SimMessages.DefaultThrottleKbps;
         private ClientSession? _session;
         private Task? _disposal;
 
@@ -103,6 +105,16 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>
+        /// Total simulator bandwidth requested with AgentThrottle, in Kbps. The default channel shares
+        /// (Resend, Land, Wind, Cloud, Task, Texture, Asset) scale proportionally. Applies at the next connect.
+        /// </summary>
+        public int ThrottleBandwidthKbps
+        {
+            get => _throttleBandwidthKbps;
+            set => _throttleBandwidthKbps = Math.Clamp(value, 50, 10000);
+        }
+
+        /// <summary>
         /// When enabled, a text-conference invitation from a non-muted sender is accepted automatically, matching
         /// LLViewerChatterBoxInvitation's accept POST (llimview.cpp:4358-4440). Off by default so callers can keep
         /// using the explicit <see cref="ChatClient.AcceptConferenceAsync"/> flow.
@@ -128,8 +140,9 @@ namespace LibFopSLop.Client
         }
 
         public SecondLifeClient(bool receiveNearbyChat, bool enableDisplayNames, bool receiveSimulatorEvents = false,
-            IEnumerable<string>? additionalCapabilities = null, IAgentPreferencesStore? agentPreferencesStore = null, AssetCacheOptions? assetCacheOptions = null) : this(
-                CreateServices(enableDisplayNames, receiveSimulatorEvents, additionalCapabilities, agentPreferencesStore, assetCacheOptions),
+            IEnumerable<string>? additionalCapabilities = null, IAgentPreferencesStore? agentPreferencesStore = null, AssetCacheOptions? assetCacheOptions = null,
+            ObjectCacheOptions? objectCacheOptions = null) : this(
+                CreateServices(enableDisplayNames, receiveSimulatorEvents, additionalCapabilities, agentPreferencesStore, assetCacheOptions, objectCacheOptions),
                 receiveNearbyChat, ownsHttp: true)
         {
         }
@@ -199,7 +212,7 @@ namespace LibFopSLop.Client
             Marketplace = new MarketplaceClient(this);
         }
 
-        private static SessionServices CreateServices(bool enableDisplayNames, bool receiveSimulatorEvents, IEnumerable<string>? additionalCapabilities, IAgentPreferencesStore? agentPreferencesStore, AssetCacheOptions? assetCacheOptions)
+        private static SessionServices CreateServices(bool enableDisplayNames, bool receiveSimulatorEvents, IEnumerable<string>? additionalCapabilities, IAgentPreferencesStore? agentPreferencesStore, AssetCacheOptions? assetCacheOptions, ObjectCacheOptions? objectCacheOptions)
         {
             var cacheOptions = assetCacheOptions ?? new AssetCacheOptions();
             if (cacheOptions.Enabled)
@@ -212,6 +225,9 @@ namespace LibFopSLop.Client
             var hub = new DatagramHub();
             // The viewer announces the UDP listen port on every capability request so uploads bind to the agent.
             http.UdpListenPort = hub.LocalEndPoint.Port;
+            var objectCache = objectCacheOptions is { Enabled: true } && string.IsNullOrWhiteSpace(objectCacheOptions.Directory) == false
+                ? new ObjectDiskCache(objectCacheOptions)
+                : null;
             return new SessionServices(
                 http.LoginAsync,
                 http.GrantSeedAsync,
@@ -225,7 +241,8 @@ namespace LibFopSLop.Client
                 Path.Combine(System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData), "LibFopSLop", "mute"),
                 AutoFetchConferenceHistory: true,
                 AgentPreferencesStore: agentPreferencesStore,
-                AssetCacheOptions: cacheOptions);
+                AssetCacheOptions: cacheOptions,
+                ObjectCache: objectCache);
         }
 
         /// <summary>Completes only after the simulator confirms initial region entry.</summary>
@@ -258,6 +275,7 @@ namespace LibFopSLop.Client
                         AutoAcceptConferenceInvitations = _autoAcceptConferenceInvitations ?? _services.AutoAcceptConferenceInvitations,
                         AutoFetchConferenceHistory = _autoFetchConferenceHistory ?? _services.AutoFetchConferenceHistory,
                         MaximumNeighborRegions = _maximumNeighborRegions,
+                        ThrottleBandwidthKbps = _throttleBandwidthKbps,
                     },
                     _events, _receiveNearbyChat, username, credential, start, Chat.ContainsMuted, cancellationToken);
                 return _session.Connected;
@@ -323,6 +341,10 @@ namespace LibFopSLop.Client
             }
 
             _http?.Dispose();
+            if (_http is not null && _services.ObjectCache is IDisposable objectCache)
+            {
+                objectCache.Dispose();
+            }
             _services.Hub?.Dispose();
             _events.TryComplete();
         }
@@ -343,7 +365,9 @@ namespace LibFopSLop.Client
         bool AutoAcceptConferenceInvitations = false,
         bool AutoFetchConferenceHistory = false,
         int MaximumNeighborRegions = 8,
+        int ThrottleBandwidthKbps = SimMessages.DefaultThrottleKbps,
         IAgentPreferencesStore? AgentPreferencesStore = null,
         AssetCacheOptions? AssetCacheOptions = null,
-        AssetDiskCache? AssetCache = null);
+        AssetDiskCache? AssetCache = null,
+        IObjectCacheStore? ObjectCache = null);
 }
