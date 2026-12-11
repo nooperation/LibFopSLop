@@ -153,7 +153,7 @@ namespace LibFopSLop.Protocol.Wire
                         ref body,
                         out var nameValues,
                         out var ownerId,
-                        out var sculpted,
+                        out _,
                         out var textureEntry,
                         out var textureAnimation,
                         out var mediaUrl,
@@ -195,7 +195,10 @@ namespace LibFopSLop.Protocol.Wire
                     Material = material,
                     ClickAction = clickAction,
                     Pcode = pcode,
-                    Shape = sculpted == true ? null : shape,
+                    // The volume parameters are needed for sculpted prims too: the viewer unpacks the
+                    // shape block before applying the sculpt extra parameter (llvovolume.cpp:424), and
+                    // the path/profile curves drive the sculpted surface's UV layout and face slots.
+                    Shape = shape,
                     TextureEntry = textureEntry.IsEmpty == true ? ReadOnlyMemory<byte>.Empty : textureEntry.ToArray(),
                     TextureAnimation = textureAnimation.IsEmpty == true ? ReadOnlyMemory<byte>.Empty : textureAnimation.ToArray(),
                     HasTextureAnimation = true,
@@ -538,7 +541,6 @@ namespace LibFopSLop.Protocol.Wire
                 parsedExtra = new SimExtraParams();
             }
 
-            var sculpted = parsedExtra.Sculpt is not null || HasSculptParameters(extraField);
             extraParams = parsedExtra;
 
             if ((flags & 0x10) != 0)
@@ -569,15 +571,16 @@ namespace LibFopSLop.Protocol.Wire
                 readOnlyNameValues = compressedReadOnly;
             }
 
-            // The derived volume handler unpacks the packed volume parameters and then the texture entry.
+            // The derived volume handler always unpacks the packed volume parameters and then the
+            // texture entry, including for sculpted objects (llvovolume.cpp: LLVolumeMessage::
+            // unpackVolumeParams followed by unpackTEMessage). A sculpted prim's path/profile curves
+            // still drive the surface's UV parameterization and face layout even though the sculpt
+            // map supplies the positions, so dropping them leaves every sculpt sampled with default
+            // line/square curves and misplaces its texture-entry crops.
             const int PrimitiveShapeSize = 23;
             if (tail.Length >= PrimitiveShapeSize)
             {
-                if (sculpted == false)
-                {
-                    TryReadPrimitiveShape(tail[..PrimitiveShapeSize], packed: true, out shape);
-                }
-
+                TryReadPrimitiveShape(tail[..PrimitiveShapeSize], packed: true, out shape);
                 tail = tail[PrimitiveShapeSize..];
                 if (tail.Length >= sizeof(uint)
                     && BinaryPrimitives.ReadInt32LittleEndian(tail) is var textureLength
@@ -753,34 +756,6 @@ namespace LibFopSLop.Protocol.Wire
             mediaUrl = Encoding.UTF8.GetString(mediaField).TrimEnd('\0');
             body = body[66..];
             return true;
-        }
-
-        private static bool HasSculptParameters(ReadOnlySpan<byte> parameters)
-        {
-            if (parameters.IsEmpty == true)
-            {
-                return false;
-            }
-
-            var reader = new FieldReader(parameters);
-            if (reader.TryBlockCount(out var count) == false)
-            {
-                return true;
-            }
-
-            for (var index = 0; index < count; index++)
-            {
-                if (reader.TryUInt16(out var type) == false
-                    || reader.TryUInt32(out var size) == false
-                    || size > int.MaxValue
-                    || reader.TrySkip((int)size) == false
-                    || type is (ushort)SimExtraParamType.Sculpt or (ushort)SimExtraParamType.Mesh)
-                {
-                    return true;
-                }
-            }
-
-            return reader.Remaining != 0;
         }
 
         /// <summary>

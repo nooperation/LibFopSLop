@@ -511,6 +511,12 @@ namespace LibFopSLop.Avalonia.World
                     var world = Vector3.Transform(positions[pathIndex, profileIndex], objectTransform);
                     var index = pathIndex * profileCount + profileIndex;
                     transformed[index] = world;
+                    // Same surface coordinate order as the viewer (LLVolumeFace::createSide:
+                    // tc.set(ss, tt)): S runs along the profile and T along the path. The texture
+                    // entry's scaleS/scaleT and offsetS/offsetT are authored in this order, so
+                    // swapping the two axes makes every worn sculpt sample a crop transposed from
+                    // the one the creator authored (the fox face's white band wraps around the
+                    // head instead of crossing the muzzle).
                     vertices.Add(new WorldVertex(
                         SecondLifeCoordinates.ToRenderPosition(world),
                         Vector3.UnitZ,
@@ -530,9 +536,14 @@ namespace LibFopSLop.Avalonia.World
                     var b = (pathIndex + 1) * profileCount + profileIndex;
                     var c = (pathIndex + 1) * profileCount + profileIndex + 1;
                     var d = pathIndex * profileCount + profileIndex + 1;
-                    // Viewer order: (BL,TR,TL) = (a,c,b) and (BL,BR,TR) = (a,d,c).
-                    var firstNormal = AddSculptTriangle(indices, accumulated, transformed, a, c, b, firstVertex);
-                    var secondNormal = AddSculptTriangle(indices, accumulated, transformed, a, d, c, firstVertex);
+                    // The sculpt map supplies positions per (path row, profile column) cell, which is
+                    // transposed relative to the swept-prim grid AddSideQuad was corrected for. With the
+                    // viewer's (BL,TR,TL)/(BL,BR,TR) order the sculpt surface points inward and back-face
+                    // culling removes it (inside-out worn sculpt heads, ears and muzzles), so the same
+                    // triangles are emitted with the opposite winding here; the normals follow the
+                    // emitted winding through AddSculptTriangle.
+                    var firstNormal = AddSculptTriangle(indices, accumulated, transformed, a, b, c, firstVertex);
+                    var secondNormal = AddSculptTriangle(indices, accumulated, transformed, a, c, d, firstVertex);
                     // createSide adds one triangle normal twice to the shared top-right corner of
                     // each quad so the split diagonal does not bias the vertex normal.
                     accumulated[c] += firstNormal + secondNormal;

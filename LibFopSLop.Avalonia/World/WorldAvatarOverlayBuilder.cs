@@ -25,6 +25,113 @@ namespace LibFopSLop.Avalonia.World
         /// <summary>ATTACH_AVATAR_CENTER; a rigged mesh here is a mesh body or full-body outfit.</summary>
         private const byte AvatarCenterAttachmentPoint = 40;
 
+        /// <summary>Diagnostics only: skip the classic avatar bodies when building avatars.</summary>
+        public static bool DebugHideClassicBody { get; set; }
+
+        /// <summary>Diagnostics only: skip all worn attachments when building avatars.</summary>
+        public static bool DebugHideWornAttachments { get; set; }
+
+        /// <summary>Diagnostics only: skip worn attachments rooted at this attachment point; -1 disables.</summary>
+        public static int DebugHideAttachmentPoint { get; set; } = -1;
+
+        /// <summary>Diagnostics only: skip a worn object (and its descendants) with this local id; -1 disables.</summary>
+        public static long DebugHideLocalId { get; set; } = -1;
+
+        /// <summary>Diagnostics only: build only the worn object with this local id; -1 disables. Complements
+        /// the hide filters when a defect sits in one of many overlapping face or fur pieces.</summary>
+        public static long DebugSoloLocalId { get; set; } = -1;
+
+        /// <summary>Diagnostics only: drop .anm position curves so a pose can be compared with and without
+        /// its joint translations. Bent bento shapes often ship as position tracks; without them the part
+        /// falls back to the skeleton's rest positions.</summary>
+        public static bool DebugIgnoreAnimationPositions { get; set; }
+
+        /// <summary>
+        /// Diagnostics only: skip worn objects whose faces use this texture id; empty disables. Texture ids are
+        /// stable across logins while attachment local ids are not, so this is the reusable layer-hiding switch.
+        /// </summary>
+        public static Guid DebugHideTextureId { get; set; } = Guid.Empty;
+
+        /// <summary>Diagnostics only: invert the legacy texture V flag on worn attachments.</summary>
+        public static bool DebugFlipWornTextureV { get; set; }
+
+        /// <summary>Diagnostics only: skip worn prims whose faces paint the opaque white sentinel card.</summary>
+        public static bool DebugHideOpaqueWhiteCards { get; set; }
+
+        /// <summary>Diagnostics only: when >= 0, draw only worn attachments at this attachment point.</summary>
+        public static int DebugShowOnlyAttachmentPoint { get; set; } = -1;
+
+        /// <summary>Diagnostics only: replace the texture-entry transform on worn attachments with identity.</summary>
+        public static bool DebugResetWornTextureTransform { get; set; }
+
+        /// <summary>Diagnostics only: sculpt detail for worn sculpts; 0 keeps the maximum.</summary>
+        public static float DebugSculptDetail { get; set; }
+
+        /// <summary>Diagnostics only: draw worn attachment faces double-sided; 0 off, 1 mirror, 2 invert, 3 both, 4 neither, 5 all.</summary>
+        public static int DebugDoubleSidedWornMode { get; set; }
+
+        /// <summary>
+        /// Bumped whenever a diagnostic avatar filter changes. The per-avatar fragment cache keys on an
+        /// avatar's own revision, which debug flags do not touch, so without this an A/B capture could
+        /// silently reuse a fragment built with the previous filter and show no change.
+        /// </summary>
+        public static long DebugFilterRevision { get; private set; }
+
+        /// <summary>Invalidates every cached avatar fragment so debug filters take effect on the next build.</summary>
+        public static void BumpDebugFilters()
+        {
+            DebugFilterRevision++;
+        }
+
+        private static readonly Guid WhiteTextureId = new("5748decc-f629-461c-9a36-a35a221fe21f");
+
+        /// <summary>Representative worn-prim radius for the camera-distance band that refreshes cached fragments.</summary>
+        private const float FragmentLodRadius = 0.25f;
+
+        /// <summary>
+        /// The viewer's sculpt LOD detail for one object (LLVOVolume::calcLOD): a near ramp of
+        /// sLODFactor * 2, then a PI/3 factor, then LLVolumeLODGroup::getDetailFromTan compares
+        /// radius/distance against 0.03, 0.06, 0.24 and 3.0. The returned values are
+        /// LLVolumeLODGroup::mDetailScales {1, 1.5, 2.5, 4}, which sculpt_calc_mesh_resolution turns
+        /// into 6/8/16/32 sides. A small facial prim at a normal viewing distance is therefore built at
+        /// LOD 1-2, not at the maximum: our always-maximum surface bulged past the skinned head and
+        /// exposed shell geometry the official viewer keeps inside it.
+        /// </summary>
+        public static float ComputeSculptDetail(Vector3 cameraPosition, Vector3 objectPosition, Vector3 scale)
+        {
+            return SculptDetailFromLod(SculptLodIndex(cameraPosition, objectPosition, scale.Length()));
+        }
+
+        private static int SculptLodIndex(Vector3 cameraPosition, Vector3 objectPosition, float radius)
+        {
+            var distance = Vector3.Distance(cameraPosition, objectPosition);
+            if (float.IsFinite(distance) == false || float.IsFinite(radius) == false || distance <= 0.0001f || radius <= 0.0001f)
+            {
+                return 3;
+            }
+
+            const float RampDistance = 2f; // LLVOVolume::sLODFactor (1) * 2.
+            if (distance < RampDistance)
+            {
+                distance = distance * distance / RampDistance;
+            }
+
+            distance *= MathF.PI / 3f;
+            var tangent = radius / distance;
+            return tangent <= 0.03f ? 0 : tangent <= 0.06f ? 1 : tangent <= 0.24f ? 2 : 3;
+        }
+
+        private static float SculptDetailFromLod(int lod)
+        {
+            return lod switch
+            {
+                0 => 1f,
+                1 => 1.5f,
+                2 => 2.5f,
+                _ => 4f,
+            };
+        }
+
         /// <summary>Avatars walk between rebuilds, so the build keeps everyone a little beyond the draw distance.</summary>
         private const float DrawDistanceMargin = 32f;
 
@@ -53,10 +160,36 @@ namespace LibFopSLop.Avalonia.World
 
             if (fragmentCache is not null)
             {
-                fragmentCache.Prepare(avatarRevisions?.Epoch ?? 0);
+                fragmentCache.Prepare(avatarRevisions?.Epoch ?? 0, DebugFilterRevision);
             }
 
             var objectsByLocalId = WorldSnapshotIndex.ObjectsByLocalId(scene);
+            bool IsDebugHiddenByLocalId(WorldSceneObject worldObject)
+            {
+                if (DebugHideLocalId <= 0)
+                {
+                    return false;
+                }
+
+                var current = worldObject;
+                for (var depth = 0; depth < 64; depth++)
+                {
+                    if (current.LocalId == DebugHideLocalId)
+                    {
+                        return true;
+                    }
+
+                    if (current.ParentLocalId == 0
+                        || objectsByLocalId.TryGetValue(current.ParentLocalId, out var parent) == false)
+                    {
+                        return false;
+                    }
+
+                    current = parent;
+                }
+
+                return false;
+            }
             // Reuse the large vertex/skin/index lists across builds on the same worker thread; growing
             // them from zero allocated several megabytes per crowded overlay build.
             var build = t_overlayBuild ??= new OverlayBuild();
@@ -95,6 +228,17 @@ namespace LibFopSLop.Avalonia.World
                     continue;
                 }
 
+                if (DebugHideWornAttachments == true
+                    || (DebugHideAttachmentPoint >= 0 && worldObject.AttachmentPoint == DebugHideAttachmentPoint)
+                    || (DebugShowOnlyAttachmentPoint >= 0 && worldObject.AttachmentPoint != DebugShowOnlyAttachmentPoint)
+                    || IsDebugHiddenByLocalId(worldObject)
+                    || (DebugSoloLocalId >= 0 && worldObject.LocalId != DebugSoloLocalId)
+                    || UsesTexture(worldObject, DebugHideTextureId)
+                    || (DebugHideOpaqueWhiteCards && HasOpaqueWhiteCard(worldObject)))
+                {
+                    continue;
+                }
+
                 if (wornByAvatar.TryGetValue(owner.Id, out var worn) == false)
                 {
                     worn = [];
@@ -108,15 +252,19 @@ namespace LibFopSLop.Avalonia.World
                     {
                         meshBodyAvatars.Add(owner.Id);
                     }
-                    else if (worldObject.GeometryAssetId != Guid.Empty
+                    else if (worldObject.Geometry is null
+                        && worldObject.GeometryAssetId != Guid.Empty
                         && (worldObject.GeometryType & 0x3F) is 5 or 6)
                     {
                         // The piece is a mesh whose asset is still downloading. Hiding the classic body
                         // as soon as one piece arrives left mesh-body avatars without a head or hands
                         // until the rest of the linkset loaded, which could take a minute in a busy
-                        // region, so wait for every known mesh piece. Sculpt prims never carry a skin
-                        // and cannot be part of a mesh body; counting a permanently broken sculpt at
-                        // Avatar Center kept the classic body visible forever.
+                        // region, so wait for every known mesh piece. A mesh that has already decoded is
+                        // not still loading even when it carries no skin: Avatar Center linksets commonly
+                        // mix skinned body pieces with rigid accessories, and counting those as pending
+                        // kept the classic body visible forever under the mesh body and prim head, where
+                        // it z-fights the attachments (white shard artifacts on the face). Sculpt prims
+                        // never carry a skin and cannot be part of a mesh body either.
                         pendingMeshBodyGeometry.Add(owner.Id);
                     }
                 }
@@ -127,7 +275,8 @@ namespace LibFopSLop.Avalonia.World
             // leaving it headless or undressed.
             bool HidesClassicBody(Guid avatarId)
             {
-                return meshBodyAvatars.Contains(avatarId) && pendingMeshBodyGeometry.Contains(avatarId) == false;
+                return DebugHideClassicBody
+                    || (meshBodyAvatars.Contains(avatarId) && pendingMeshBodyGeometry.Contains(avatarId) == false);
             }
 
             // Pre-size the output buffers from the geometry we already know about. Growing large
@@ -251,7 +400,11 @@ namespace LibFopSLop.Avalonia.World
                     avatarRevisions.Revisions.TryGetValue(avatar.Id, out revision);
                 }
 
-                if (fragmentCache is not null && fragmentCache.TryGet(avatar.Id, revision) is { } cached)
+                // Sculpt LOD is baked into the fragment from the camera distance, so fold the coarse
+                // LOD band into the cache key: crossing a band boundary refreshes the fragment instead
+                // of freezing geometry at whatever distance the fragment was first built.
+                var fragmentRevision = HashCode.Combine(revision, SculptLodIndex(cameraPosition, root.Position, FragmentLodRadius));
+                if (fragmentCache is not null && fragmentCache.TryGet(avatar.Id, fragmentRevision) is { } cached)
                 {
                     // This avatar's bind-pose geometry is unchanged; only its root moved, and the draw
                     // path applies roots per frame. Reuse the fragment and skip re-tessellating the crowd.
@@ -293,7 +446,7 @@ namespace LibFopSLop.Avalonia.World
                 {
                     fragmentCache.Store(
                         avatar.Id,
-                        revision,
+                        fragmentRevision,
                         build.CaptureFragment(
                             fragmentVertexStart,
                             fragmentSkinStart,
@@ -425,6 +578,56 @@ namespace LibFopSLop.Avalonia.World
             }
 
             var faceMaterials = ResolveFaceMaterials(attachment, ownerAvatar);
+            if (DebugResetWornTextureTransform)
+            {
+                var reset = new WorldSurfaceMaterial[faceMaterials.Count];
+                for (var index = 0; index < faceMaterials.Count; index++)
+                {
+                    reset[index] = faceMaterials[index] with
+                    {
+                        TextureScale = Vector2.One,
+                        TextureOffset = Vector2.Zero,
+                        TextureRotation = 0,
+                    };
+                }
+
+                faceMaterials = reset;
+            }
+            if (DebugFlipWornTextureV)
+            {
+                var flipped = new WorldSurfaceMaterial[faceMaterials.Count];
+                for (var index = 0; index < faceMaterials.Count; index++)
+                {
+                    flipped[index] = faceMaterials[index] with { FlipTextureV = !faceMaterials[index].FlipTextureV };
+                }
+
+                faceMaterials = flipped;
+            }
+
+            var doubleSidedMode = DebugDoubleSidedWornMode;
+            if (doubleSidedMode != 0)
+            {
+                var mirror = (attachment.SculptType & 0x80) != 0;
+                var invert = (attachment.SculptType & 0x40) != 0;
+                var applies = doubleSidedMode switch
+                {
+                    1 => mirror,
+                    2 => invert,
+                    3 => mirror && invert,
+                    4 => mirror == false && invert == false,
+                    _ => true,
+                };
+                if (applies)
+                {
+                    var doubleSided = new WorldSurfaceMaterial[faceMaterials.Count];
+                    for (var index = 0; index < faceMaterials.Count; index++)
+                    {
+                        doubleSided[index] = faceMaterials[index] with { DoubleSided = true };
+                    }
+
+                    faceMaterials = doubleSided;
+                }
+            }
             var geometry = attachment.Geometry;
             var isRigged = ownerAvatar is not null && WorldAttachmentHierarchy.IsRiggedMesh(attachment);
             var isAnimated = WorldVolumeMeshBuilder.IsFlexible(attachment) || geometry?.GltfAnimation is not null;
@@ -452,7 +655,7 @@ namespace LibFopSLop.Avalonia.World
             {
                 // Flexible and animated GLTF prims are simulated in region space when the overlay is built; carry them
                 // into avatar space so the presented root keeps them on the avatar until the next rebuild.
-                AddPrimitive(build, attachment, Matrix4x4.CreateScale(attachment.Scale) * rigidWorld, faceMaterials, startVertex);
+                AddPrimitive(build, attachment, Matrix4x4.CreateScale(attachment.Scale) * rigidWorld, faceMaterials, startVertex, context.Root.Position);
                 for (var index = startVertex; index < build.Vertices.Count; index++)
                 {
                     var vertex = build.Vertices[index];
@@ -476,7 +679,7 @@ namespace LibFopSLop.Avalonia.World
             {
                 // Rigid prims keep their own scale in the vertices; the slot carries the rigid joint placement, which SL
                 // does not scale by the linkset root.
-                AddPrimitive(build, attachment, Matrix4x4.CreateScale(attachment.Scale), faceMaterials, startVertex);
+                AddPrimitive(build, attachment, Matrix4x4.CreateScale(attachment.Scale), faceMaterials, startVertex, context.Root.Position);
                 var slot = build.Slots.Count;
                 build.Slots.Add(new WorldSkinSlot(WorldSkinSlotKind.Rigid, context.AvatarId, attachment.Id, 0, rigidLocal));
                 for (var index = startVertex; index < build.Vertices.Count; index++)
@@ -585,13 +788,24 @@ namespace LibFopSLop.Avalonia.World
             WorldSceneObject worldObject,
             Matrix4x4 transform,
             IReadOnlyList<WorldSurfaceMaterial> faceMaterials,
-            int firstVertex)
+            int firstVertex,
+            Vector3 worldPosition)
         {
             var vertices = build.Vertices;
             var indices = build.Indices;
             if (worldObject.Geometry is { SculptMap: { } sculptMap })
             {
-                WorldVolumeMeshBuilder.AddSculpt(vertices, indices, worldObject, sculptMap, transform, 0, faceMaterials.Count);
+                WorldVolumeMeshBuilder.AddSculpt(
+                    vertices,
+                    indices,
+                    worldObject,
+                    sculptMap,
+                    transform,
+                    0,
+                    faceMaterials.Count,
+                    DebugSculptDetail > 0
+                        ? Math.Clamp(DebugSculptDetail, 1f, 4f)
+                        : ComputeSculptDetail(build.CameraPosition, worldPosition, worldObject.Scale));
             }
             else if (worldObject.Geometry is not null)
             {
@@ -694,6 +908,7 @@ namespace LibFopSLop.Avalonia.World
         {
             private readonly Dictionary<Guid, AvatarFragment> _fragments = [];
             private long _epoch;
+            private long _debugRevision;
             private bool _hasEpoch;
             private long _fragmentsBuilt;
             private long _fragmentsReused;
@@ -707,12 +922,13 @@ namespace LibFopSLop.Avalonia.World
             /// <summary>Fragments currently cached for avatars seen at least once.</summary>
             public int CachedFragments => _fragments.Count;
 
-            internal void Prepare(long epoch)
+            internal void Prepare(long epoch, long debugRevision)
             {
-                if (_hasEpoch == false || _epoch != epoch)
+                if (_hasEpoch == false || _epoch != epoch || _debugRevision != debugRevision)
                 {
                     _fragments.Clear();
                     _epoch = epoch;
+                    _debugRevision = debugRevision;
                     _hasEpoch = true;
                 }
             }
@@ -772,6 +988,45 @@ namespace LibFopSLop.Avalonia.World
             uint[] Indexes,
             float BoundingRadius,
             Guid ObjectId);
+
+        /// <summary>True when any of the object's resolved faces paints the given texture.</summary>
+        public static bool UsesTexture(WorldSceneObject worldObject, Guid textureId)
+        {
+            if (textureId == Guid.Empty)
+            {
+                return false;
+            }
+
+            foreach (var material in worldObject.FaceMaterials)
+            {
+                if (material.TextureId == textureId)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static bool HasOpaqueWhiteCard(WorldSceneObject worldObject)
+        {
+            if (worldObject.AttachmentPoint != 17 || worldObject.GeometryAssetId != Guid.Empty)
+            {
+                return false;
+            }
+
+            foreach (var material in worldObject.FaceMaterials)
+            {
+                if (material.TextureId == WhiteTextureId
+                    && material.AlphaMode == WorldAlphaMode.Opaque
+                    && material.Color.W == 1f)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
 
         private static float HorizontalDistanceSquared(Vector3 left, Vector3 right)
         {

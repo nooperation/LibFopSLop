@@ -201,6 +201,113 @@ public sealed class WorldMeshPickerTests
         Assert.True(avatarDistance < staticDistance);
     }
 
+    [Fact]
+    public void TryPickSurfaceReportsFaceAndTextureCoordinates()
+    {
+        var objectId = new Guid("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+        var mesh = new WorldMesh(
+            [
+                new WorldVertex(new Vector3(0, 0, 2), Vector3.UnitZ, Vector2.Zero, Vector4.One) { ObjectId = objectId, MaterialSlot = 3 },
+                new WorldVertex(new Vector3(2, 0, 2), Vector3.UnitZ, Vector2.UnitX, Vector4.One) { ObjectId = objectId, MaterialSlot = 3 },
+                new WorldVertex(new Vector3(0, 2, 2), Vector3.UnitZ, Vector2.UnitY, Vector4.One) { ObjectId = objectId, MaterialSlot = 3 },
+            ],
+            [0u, 1u, 2u],
+            [
+                new WorldDrawBatch(
+                    0,
+                    3,
+                    new WorldSurfaceMaterial
+                    {
+                        TextureScale = new Vector2(2, 2),
+                        TextureOffset = new Vector2(0.1f, 0.2f),
+                    },
+                    Vector3.Zero,
+                    false,
+                    Array.Empty<Guid>(),
+                    Array.Empty<float>(),
+                    Array.Empty<float>()),
+            ],
+            new Dictionary<Guid, WorldTextureAsset>(),
+            0);
+        var ray = new WorldRay(new Vector3(0.5f, 0.5f, 0), Vector3.UnitZ);
+
+        Assert.True(WorldMeshPicker.TryPickSurface(mesh, ray, out var pick));
+
+        Assert.Equal(objectId, pick.ObjectId);
+        Assert.Equal(3, pick.FaceIndex);
+        Assert.Equal(2f, pick.Distance, 0.001f);
+        Assert.True(Vector2.Distance(new Vector2(0.25f, 0.25f), pick.StCoordinate) < 0.001f, $"st was {pick.StCoordinate}");
+        Assert.True(Vector2.Distance(new Vector2(0.1f, 0.2f), pick.UvCoordinate) < 0.001f, $"uv was {pick.UvCoordinate}");
+    }
+
+    [Fact]
+    public void TryPickSurfaceReadsStaticCellsAndTheirLocalBatches()
+    {
+        var objectId = new Guid("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb");
+        var cell = new WorldStaticCellLayout(
+            0,
+            0,
+            0,
+            [
+                new WorldVertex(new Vector3(0, 0, 2), Vector3.UnitZ, Vector2.Zero, Vector4.One) { ObjectId = objectId, MaterialSlot = 5 },
+                new WorldVertex(new Vector3(2, 0, 2), Vector3.UnitZ, Vector2.UnitX, Vector4.One) { ObjectId = objectId, MaterialSlot = 5 },
+                new WorldVertex(new Vector3(0, 2, 2), Vector3.UnitZ, Vector2.UnitY, Vector4.One) { ObjectId = objectId, MaterialSlot = 5 },
+            ],
+            [0u, 1u, 2u],
+            [
+                new WorldDrawBatch(
+                    0,
+                    3,
+                    new WorldSurfaceMaterial
+                    {
+                        TextureScale = new Vector2(2, 2),
+                        TextureOffset = new Vector2(0.2f, 0.4f),
+                    },
+                    Vector3.Zero,
+                    false,
+                    Array.Empty<Guid>(),
+                    Array.Empty<float>(),
+                    Array.Empty<float>()),
+            ],
+            new Vector3(1, 1, 2),
+            2,
+            Reused: false);
+        var mesh = new WorldMesh([], [], [], new Dictionary<Guid, WorldTextureAsset>(), 0)
+        {
+            StaticCells = [cell],
+        };
+
+        Assert.True(WorldMeshPicker.TryPickSurface(
+            mesh,
+            new WorldRay(new Vector3(0.5f, 0.5f, 0), Vector3.UnitZ),
+            out var pick));
+
+        Assert.Equal(objectId, pick.ObjectId);
+        Assert.Equal(5, pick.FaceIndex);
+        Assert.True(Vector2.Distance(new Vector2(0.25f, 0.25f), pick.StCoordinate) < 0.001f, $"st was {pick.StCoordinate}");
+        Assert.True(Vector2.Distance(new Vector2(0.2f, 0.4f), pick.UvCoordinate) < 0.001f, $"uv was {pick.UvCoordinate}");
+    }
+
+    [Fact]
+    public void TryPickSurfaceOnlyIncludesTerrainWhenRequested()
+    {
+        var mesh = new WorldMesh(
+            [
+                new WorldVertex(new Vector3(0, 0, 2), Vector3.UnitZ, Vector2.Zero, Vector4.One),
+                new WorldVertex(new Vector3(2, 0, 2), Vector3.UnitZ, Vector2.UnitX, Vector4.One),
+                new WorldVertex(new Vector3(0, 2, 2), Vector3.UnitZ, Vector2.UnitY, Vector4.One),
+            ],
+            [0u, 1u, 2u],
+            Array.Empty<WorldDrawBatch>(),
+            new Dictionary<Guid, WorldTextureAsset>(),
+            0);
+        var ray = new WorldRay(new Vector3(0.5f, 0.5f, 0), Vector3.UnitZ);
+
+        Assert.False(WorldMeshPicker.TryPickSurface(mesh, ray, out _));
+        Assert.True(WorldMeshPicker.TryPickSurface(mesh, ray, out var terrainPick, includeTerrain: true));
+        Assert.Equal(Guid.Empty, terrainPick.ObjectId);
+    }
+
     private static WorldMesh CreateTriangleMesh(float z, Guid objectId)
     {
         return new WorldMesh(

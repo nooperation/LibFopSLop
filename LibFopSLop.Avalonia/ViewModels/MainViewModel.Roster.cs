@@ -3,6 +3,7 @@ using System.Numerics;
 using Avalonia.Threading;
 using LibFopSLop.Avalonia.Models;
 using LibFopSLop.Avalonia.Services;
+using LibFopSLop.Avalonia.World;
 using LibFopSLop.Client;
 using LibFopSLop.Protocol.Http;
 using LibFopSLop.Protocol.Wire;
@@ -27,6 +28,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         private bool _rosterLoaded;
         private bool _groupRosterSynced;
         private string _nearbyFilter = string.Empty;
+        private WorldAvatarNameTagDirectory _nameTagDirectory = WorldAvatarNameTagDirectory.Empty;
+        private DateTimeOffset _lastNameTagDisplayNameFetch = DateTimeOffset.MinValue;
 
         private void InitializeGroupRosterSync()
         {
@@ -78,6 +81,60 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         public bool HasNearbyFilter => string.IsNullOrWhiteSpace(NearbyFilter) == false;
+
+        /// <summary>
+        /// Id-to-name snapshot the 3D viewport queries for floating name tags. It is swapped only
+        /// when a resident's resolved tag text changes, so the viewport keeps its cached textures.
+        /// </summary>
+        public WorldAvatarNameTagDirectory NameTagDirectory => _nameTagDirectory;
+
+        private void RefreshNameTagDirectory()
+        {
+            var entries = new List<WorldAvatarNameTagEntry>(_avatarMap.Count);
+            foreach (var avatar in _avatarMap.Values)
+            {
+                entries.Add(new WorldAvatarNameTagEntry(
+                    avatar.AgentId,
+                    avatar.RawDisplayName,
+                    avatar.Username,
+                    avatar.LegacyName));
+            }
+
+            var next = WorldAvatarNameTagDirectory.Create(_nameTagDirectory, entries);
+            if (ReferenceEquals(next, _nameTagDirectory))
+            {
+                return;
+            }
+
+            _nameTagDirectory = next;
+            OnPropertyChanged(nameof(NameTagDirectory));
+        }
+
+        /// <summary>
+        /// Asks the display-name service for residents whose tags are still showing the legacy name.
+        /// Throttled so a busy region cannot flood the capability; failures leave the legacy line.
+        /// </summary>
+        private void RequestNameTagDisplayNames(SecondLifeClient client)
+        {
+            var now = DateTimeOffset.UtcNow;
+            if (now - _lastNameTagDisplayNameFetch < TimeSpan.FromSeconds(10))
+            {
+                return;
+            }
+
+            var missing = _avatarMap.Values
+                .Where(avatar => string.IsNullOrWhiteSpace(avatar.RawDisplayName) || avatar.RawDisplayName == "??")
+                .Select(avatar => avatar.AgentId)
+                .Take(100)
+                .ToArray();
+            if (missing.Length == 0)
+            {
+                return;
+            }
+
+            _lastNameTagDisplayNameFetch = now;
+            _ = FetchDisplayNamesAsync(client, missing, _sessionLifetime.Token);
+        }
 
         /// <summary>A short, plain-language description of the active Nearby filter.</summary>
         public string NearbyFilterStatus
@@ -540,6 +597,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 UpdateMapProjection();
                 NotifyRosterSummaries();
                 ResolveRadarNames(client);
+                RefreshNameTagDirectory();
+                RequestNameTagDisplayNames(client);
                 ExpireTyping();
                 _avatarPresenceInitialized = true;
             }
@@ -650,6 +709,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     FilteredNearbyAvatars.Remove(removed);
                     NotifyRosterSummaries();
                 }
+
+                RefreshNameTagDirectory();
 
                 if (wasTracked
                     && _presenceSeeding == false
@@ -952,6 +1013,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             _activeGroupId = Guid.Empty;
             _rosterLoaded = false;
             _lastRadarNameResolution = DateTimeOffset.MinValue;
+            _lastNameTagDisplayNameFetch = DateTimeOffset.MinValue;
+            if (_nameTagDirectory.Count > 0)
+            {
+                _nameTagDirectory = WorldAvatarNameTagDirectory.Empty;
+                OnPropertyChanged(nameof(NameTagDirectory));
+            }
             _presenceSeeding = false;
             _avatarPresenceInitialized = false;
             ClearMapProjection();
@@ -1569,6 +1636,75 @@ namespace LibFopSLop.Avalonia.ViewModels
                 : string.Empty;
         }
 
+        /// <summary>
+        /// Click-action data for the world context menu: the object's touch flag and click action, whether it
+        /// can be sat on, and whether the agent is currently seated on this object or one of its prims.
+        /// </summary>
+        public ObjectInteractionState ResolveObjectInteraction(Guid objectId)
+        {
+            var client = _session.Client;
+            if (client is null || objectId == Guid.Empty)
+            {
+                return default;
+            }
+
+            var observed = client.Objects.GetObserved();
+            var entity = observed.FirstOrDefault(candidate => candidate.Id == objectId);
+            if (entity is null)
+            {
+                return default;
+            }
+
+            var sittable = entity.ClickAction == ObjectClickAction.Sit
+                || string.IsNullOrWhiteSpace(entity.Properties?.SitName) == false;
+            return new ObjectInteractionState(
+                entity.Flags.HasFlag(ObjectFlags.HandlesTouch),
+                entity.ClickAction,
+                sittable,
+                IsSeatedOnObservedObject(entity, observed));
+        }
+
+        /// <summary>
+        /// True when the agent's avatar is parented to the seat or one of its linkset ancestors. The viewer's
+        /// ObjectGrab/sit response parents the avatar to the picked prim, so compare the observed parent local id.
+        /// </summary>
+        private bool IsSeatedOnObservedObject(WorldObjectSnapshot seat, IReadOnlyList<WorldObjectSnapshot> observed)
+        {
+            var self = observed.FirstOrDefault(candidate => candidate.Id == _selfId);
+            if (self is null || self.ParentLocalId == 0)
+            {
+                return false;
+            }
+
+            var byLocalId = new Dictionary<(ulong Region, uint LocalId), WorldObjectSnapshot>();
+            foreach (var worldObject in observed)
+            {
+                if (worldObject.LocalId != 0)
+                {
+                    byLocalId[(worldObject.RegionHandle, worldObject.LocalId)] = worldObject;
+                }
+            }
+
+            var current = seat;
+            for (var depth = 0; depth < 64; depth++)
+            {
+                if (self.ParentLocalId == current.LocalId)
+                {
+                    return true;
+                }
+
+                if (current.ParentLocalId == 0
+                    || byLocalId.TryGetValue((current.RegionHandle, current.ParentLocalId), out var parent) == false)
+                {
+                    return false;
+                }
+
+                current = parent;
+            }
+
+            return false;
+        }
+
         private void SetActiveGroup(Guid groupId)
         {
             _activeGroupId = groupId;
@@ -1840,6 +1976,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             if (_avatarMap.TryGetValue(name.AgentId, out var avatar))
             {
                 avatar.UpdateDisplayName(name.Username, name.DisplayName);
+                RefreshNameTagDirectory();
             }
 
             if (name.AgentId == _selfId && !string.IsNullOrWhiteSpace(name.DisplayName))
@@ -1875,4 +2012,11 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
     }
+
+    /// <summary>Context-menu metadata for one observed object.</summary>
+    public readonly record struct ObjectInteractionState(
+        bool HandlesTouch,
+        ObjectClickAction? ClickAction,
+        bool IsSittable,
+        bool IsSeatedOnSelection);
 }

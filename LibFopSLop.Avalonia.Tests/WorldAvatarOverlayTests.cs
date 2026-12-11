@@ -355,6 +355,52 @@ namespace LibFopSLop.Avalonia.Tests
         }
 
         [Fact]
+        public void LoadedSkinlessMeshAtAvatarCenterDoesNotHoldTheClassicBodyOpen()
+        {
+            var scene = new WorldScene();
+            var avatarId = Guid.NewGuid();
+            var bodyId = Guid.NewGuid();
+            var rigidId = Guid.NewGuid();
+            scene.AddOrUpdate(CreateAvatar(avatarId));
+            scene.AddOrUpdate(CreateAttachment(bodyId, 40) with
+            {
+                Geometry = CreateSkinnedGeometry(),
+                GeometryAssetId = Guid.NewGuid(),
+                GeometryType = 5,
+            });
+            scene.AddOrUpdate(CreateAttachment(rigidId, 40) with
+            {
+                LocalId = 44,
+                // A rigid mesh accessory inside the same Avatar Center linkset: decoded already, no skin.
+                Geometry = new WorldObjectMesh(
+                    [Vector3.Zero, Vector3.UnitX, Vector3.UnitY],
+                    [Vector3.UnitZ, Vector3.UnitZ, Vector3.UnitZ],
+                    [Vector2.Zero, Vector2.UnitX, Vector2.UnitY],
+                    [0, 1, 2]),
+                GeometryAssetId = Guid.NewGuid(),
+                GeometryType = 5,
+            });
+            scene.SetAvatarGeometry(avatarId, CreateGeometry());
+            scene.SetAvatarAttachmentTransforms(new Dictionary<Guid, Matrix4x4>
+            {
+                [bodyId] = Matrix4x4.CreateTranslation(10, 10, 20),
+                [rigidId] = Matrix4x4.CreateTranslation(10, 10, 20),
+            });
+
+            var overlay = WorldAvatarOverlayBuilder.Build(
+                scene.Capture(),
+                scene.CaptureAvatarGeometry(),
+                new Vector3(10, 10, 20),
+                64);
+
+            // A decoded mesh that legitimately carries no skin is not "still downloading"; the mesh
+            // body is complete, so the classic body must not stay visible underneath it.
+            Assert.DoesNotContain(overlay.Vertices, vertex => vertex.ObjectId == avatarId);
+            Assert.Contains(overlay.Vertices, vertex => vertex.ObjectId == bodyId);
+            Assert.Contains(overlay.Vertices, vertex => vertex.ObjectId == rigidId);
+        }
+
+        [Fact]
         public void RemoteAvatarFragmentsAreReusedUntilTheirOwnRevisionChanges()
         {
             var scene = new WorldScene();
@@ -417,6 +463,71 @@ namespace LibFopSLop.Avalonia.Tests
             Build();
             Assert.Equal(3, cache.FragmentsBuilt);
             Assert.Equal(5, cache.FragmentsReused);
+        }
+
+        [Theory]
+        // LLVOVolume::calcLOD near ramp, then radius / (distance * PI/3) against 0.03/0.06/0.24/3.0.
+        [InlineData(0.5f, 4f)]     // very close: every threshold passes, maximum detail
+        [InlineData(1.2f, 2.5f)]   // close inspection: 16 sides
+        [InlineData(3.5f, 1.5f)]   // normal viewing distance: 8 sides, like the official viewer
+        [InlineData(40f, 1f)]      // far away: 6 sides
+        public void SculptLodMatchesTheViewerDetailThresholds(float distance, float expectedDetail)
+        {
+            var detail = WorldAvatarOverlayBuilder.ComputeSculptDetail(
+                Vector3.Zero,
+                new Vector3(0, 0, distance),
+                new Vector3(0.164f, 0, 0));
+            Assert.Equal(expectedDetail, detail);
+        }
+
+        [Fact]
+        public void SculptLodFallsBackToMaximumDetailForUnknownGeometry()
+        {
+            Assert.Equal(4f, WorldAvatarOverlayBuilder.ComputeSculptDetail(Vector3.Zero, Vector3.Zero, Vector3.One));
+            Assert.Equal(4f, WorldAvatarOverlayBuilder.ComputeSculptDetail(Vector3.Zero, new Vector3(0, 0, 3), Vector3.Zero));
+            Assert.Equal(4f, WorldAvatarOverlayBuilder.ComputeSculptDetail(
+                new Vector3(float.NaN), new Vector3(0, 0, 3), new Vector3(0.164f, 0, 0)));
+        }
+
+        [Fact]
+        public void AvatarDebugFilterChangesInvalidateCachedFragments()
+        {
+            var scene = new WorldScene();
+            var avatarId = new Guid("9c9c9c9c-9c9c-9c9c-9c9c-9c9c9c9c9c9c");
+            scene.AddOrUpdate(CreateAvatar(avatarId));
+            scene.SetAvatarGeometry(avatarId, CreateGeometry());
+            var cache = new WorldAvatarOverlayBuilder.AvatarFragmentCache();
+
+            WorldMesh Build()
+            {
+                return WorldAvatarOverlayBuilder.Build(
+                    scene.Capture(),
+                    scene.CaptureAvatarGeometry(),
+                    Vector3.Zero,
+                    64,
+                    filter: AvatarOverlayFilter.RemoteOnly,
+                    avatarRevisions: scene.CaptureAvatarRevisions(),
+                    fragmentCache: cache);
+            }
+
+            Build();
+            Assert.Equal(1, cache.FragmentsBuilt);
+            Assert.Equal(0, cache.FragmentsReused);
+
+            // The avatar's own revision did not change, but the debug filter did: the cached fragment
+            // must be discarded so a diagnostic A/B capture reflects the new filter.
+            WorldAvatarOverlayBuilder.BumpDebugFilters();
+            try
+            {
+                Build();
+                Assert.Equal(2, cache.FragmentsBuilt);
+                Assert.Equal(0, cache.FragmentsReused);
+            }
+            finally
+            {
+                // Leave the global debug generation ahead of anything a cached fragment remembers.
+                WorldAvatarOverlayBuilder.BumpDebugFilters();
+            }
         }
 
         [Fact]

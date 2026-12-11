@@ -1,0 +1,440 @@
+using System.Numerics;
+using LibFopSLop.Avalonia.Services;
+
+namespace LibFopSLop.Avalonia.World
+{
+    /// <summary>
+    /// One resolved name-tag text: the display name (or the legacy name until a display name is
+    /// known) and the account name shown on the smaller second line.
+    /// </summary>
+    public sealed record WorldAvatarNameTag(string PrimaryLine, string SecondaryLine)
+    {
+        public bool IsEmpty => PrimaryLine.Length == 0;
+
+        /// <summary>
+        /// Chooses the two tag lines from whatever name data has arrived. Display names stream in
+        /// after the legacy name, so the tag starts as a single legacy line and gains the second
+        /// line when the display name resolves. An empty legacy name with a known username still
+        /// produces a tag; no name information at all produces no tag.
+        /// </summary>
+        public static WorldAvatarNameTag? Create(string? displayName, string? username, string? legacyName)
+        {
+            var display = Clean(displayName);
+            var legacy = Clean(legacyName);
+            var accountName = Clean(username);
+            if (accountName.Length == 0 && display.Length > 0)
+            {
+                accountName = ViewerNameFormatter.UsernameFromLegacy(legacy);
+            }
+
+            // The grid's default display name repeats the legacy or account name; the official viewer
+            // suppresses the username line in that case, and so do we.
+            var displayIsDefault = display.Length == 0
+                || SameName(display, legacy)
+                || SameName(display, accountName);
+            var primary = displayIsDefault
+                ? display.Length > 0 ? display : legacy.Length > 0 ? legacy : accountName
+                : display;
+            if (primary.Length == 0)
+            {
+                return null;
+            }
+
+            var secondary = displayIsDefault ? string.Empty : accountName;
+            if (secondary.Length > 0 && SameName(secondary, primary))
+            {
+                secondary = string.Empty;
+            }
+
+            return new WorldAvatarNameTag(primary, secondary);
+        }
+
+        private static string Clean(string? value)
+        {
+            var text = value?.Trim() ?? string.Empty;
+            return text is "" or "??" or "Resolving name…" or "Resolving name..." ? string.Empty : text;
+        }
+
+        /// <summary>Compares names ignoring case and the punctuation that differs between display and account names.</summary>
+        internal static bool SameName(string left, string right)
+        {
+            var leftIndex = 0;
+            var rightIndex = 0;
+            while (true)
+            {
+                leftIndex = NextNameCharacter(left, leftIndex);
+                rightIndex = NextNameCharacter(right, rightIndex);
+                if (leftIndex >= left.Length || rightIndex >= right.Length)
+                {
+                    return leftIndex >= left.Length && rightIndex >= right.Length;
+                }
+
+                if (char.ToLowerInvariant(left[leftIndex]) != char.ToLowerInvariant(right[rightIndex]))
+                {
+                    return false;
+                }
+
+                leftIndex++;
+                rightIndex++;
+            }
+        }
+
+        private static int NextNameCharacter(string text, int index)
+        {
+            while (index < text.Length && (char.IsLetterOrDigit(text[index]) == false))
+            {
+                index++;
+            }
+
+            return index;
+        }
+    }
+
+    /// <summary>One resident's raw name fields, as gathered from the roster/presence cache.</summary>
+    public readonly record struct WorldAvatarNameTagEntry(
+        Guid AvatarId,
+        string? DisplayName,
+        string? Username,
+        string? LegacyName);
+
+    /// <summary>
+    /// Immutable id-to-name snapshot the viewport queries while drawing floating name tags. The
+    /// view model swaps the whole instance when a name changes and keeps the previous instance when
+    /// nothing changed, so per-avatar tag textures only rebuild on a real edit.
+    /// </summary>
+    public sealed class WorldAvatarNameTagDirectory
+    {
+        public static WorldAvatarNameTagDirectory Empty { get; } = new(0, new Dictionary<Guid, WorldAvatarNameTag>());
+
+        private readonly Dictionary<Guid, WorldAvatarNameTag> _tags;
+
+        private WorldAvatarNameTagDirectory(long revision, Dictionary<Guid, WorldAvatarNameTag> tags)
+        {
+            Revision = revision;
+            _tags = tags;
+        }
+
+        /// <summary>Advances only when the tag text for at least one resident changes.</summary>
+        public long Revision { get; }
+
+        public int Count => _tags.Count;
+
+        public bool TryGet(Guid avatarId, out WorldAvatarNameTag tag)
+        {
+            return _tags.TryGetValue(avatarId, out tag!);
+        }
+
+        /// <summary>
+        /// Builds the next snapshot, reusing <paramref name="previous"/> when every tag is unchanged
+        /// so the renderer does not invalidate its cached textures on every roster refresh.
+        /// </summary>
+        public static WorldAvatarNameTagDirectory Create(
+            WorldAvatarNameTagDirectory? previous,
+            IEnumerable<WorldAvatarNameTagEntry> entries)
+        {
+            ArgumentNullException.ThrowIfNull(entries);
+            var tags = new Dictionary<Guid, WorldAvatarNameTag>();
+            foreach (var entry in entries)
+            {
+                if (entry.AvatarId == Guid.Empty)
+                {
+                    continue;
+                }
+
+                if (WorldAvatarNameTag.Create(entry.DisplayName, entry.Username, entry.LegacyName) is { } tag)
+                {
+                    tags[entry.AvatarId] = tag;
+                }
+            }
+
+            if (previous is not null && SameTags(previous._tags, tags))
+            {
+                return previous;
+            }
+
+            return new WorldAvatarNameTagDirectory((previous?.Revision ?? 0) + 1, tags);
+        }
+
+        private static bool SameTags(
+            Dictionary<Guid, WorldAvatarNameTag> left,
+            Dictionary<Guid, WorldAvatarNameTag> right)
+        {
+            if (left.Count != right.Count)
+            {
+                return false;
+            }
+
+            foreach (var pair in left)
+            {
+                if (right.TryGetValue(pair.Key, out var other) == false || pair.Value != other)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Screen projection and distance scaling for floating name tags. The tag has a fixed world
+    /// height, projects to pixels through the viewport's perspective camera, and is clamped to a
+    /// readable pixel range; the last fifth of the draw distance fades it out.
+    /// </summary>
+    public static class WorldAvatarNameTagLayout
+    {
+        /// <summary>The world view's vertical field of view (60 degrees, matching CreateViewProjection).</summary>
+        public const float VerticalFieldOfViewRadians = MathF.PI / 3f;
+
+        /// <summary>Height of the tag in metres before the pixel clamp. At 3 m this is about 52 DIP.</summary>
+        public const float WorldHeightMeters = 0.28f;
+
+        /// <summary>Clamp range for the projected tag height, in DIPs (before render scaling).</summary>
+        public const float MinimumHeightDip = 20f;
+        public const float MaximumHeightDip = 52f;
+
+        /// <summary>The tag fades linearly over the last fraction of the draw distance.</summary>
+        public const float FadeStartFraction = 0.8f;
+
+        /// <summary>Head-top height above the avatar root for full character geometry, in metres.</summary>
+        public const float FullGeometryHeadHeightMeters = 1.95f;
+
+        /// <summary>Head-top height of the low-poly fallback proxy in avatar-local units (WorldAvatarMeshBuilder).</summary>
+        public const float ProxyHeadHeightMeters = 0.78f;
+
+        /// <summary>Extra clearance so the tag floats above the head.</summary>
+        public const float HeadClearanceMeters = 0.06f;
+
+        /// <summary>
+        /// Fraction of the measured head height added above the head anchor, like the official
+        /// viewer's name-tag ellipsoid (0.17 of the body height). It replaces the fixed clearance
+        /// when the actual head attachment is known, so compact/mesh avatars get tags just above
+        /// their real head instead of at a classic human's fixed height.
+        /// </summary>
+        public const float MeasuredHeadClearanceFraction = 0.2f;
+
+        /// <summary>Gap between the projected anchor and the tag's bottom edge, in physical pixels.</summary>
+        public const float VerticalScreenOffsetPixels = 25f;
+
+        /// <summary>
+        /// Height of the head above the avatar's region position. Full skinned characters use their
+        /// metre-scale bind pose; the low-poly proxy is scaled by the avatar root scale. Callers use
+        /// this only when no head attachment anchor could be measured.
+        /// </summary>
+        public static float EstimateHeadHeight(WorldSceneObject avatar)
+        {
+            ArgumentNullException.ThrowIfNull(avatar);
+            var height = avatar.AvatarGeometry is not null
+                ? FullGeometryHeadHeightMeters
+                : ProxyHeadHeightMeters * MathF.Abs(avatar.Scale.Z);
+            return MathF.Max(height, 0.5f) + HeadClearanceMeters;
+        }
+
+        /// <summary>
+        /// Turns a measured head-attachment height above the avatar root into the tag anchor height,
+        /// adding a clearance proportional to the avatar's size so big heads clear the ears.
+        /// </summary>
+        public static float WithHeadClearance(float headAnchorHeight)
+        {
+            if (float.IsFinite(headAnchorHeight) == false || headAnchorHeight <= 0)
+            {
+                return HeadClearanceMeters;
+            }
+
+            return headAnchorHeight
+                + MathF.Max(HeadClearanceMeters, headAnchorHeight * MeasuredHeadClearanceFraction);
+        }
+
+        /// <summary>
+        /// Projects a render-space point through the frame's view-projection matrix into physical
+        /// viewport pixels with the top-left origin used by the screen-space passes. Points behind
+        /// the camera are rejected rather than wrapped to the other side of the screen.
+        /// </summary>
+        public static bool TryProjectToScreen(
+            Vector3 renderPosition,
+            Matrix4x4 viewProjection,
+            float viewportWidth,
+            float viewportHeight,
+            out Vector2 screen)
+        {
+            screen = default;
+            if (float.IsFinite(renderPosition.X) == false
+                || float.IsFinite(renderPosition.Y) == false
+                || float.IsFinite(renderPosition.Z) == false
+                || viewportWidth <= 0
+                || viewportHeight <= 0)
+            {
+                return false;
+            }
+
+            var clip = Vector4.Transform(new Vector4(renderPosition, 1f), viewProjection);
+            if (clip.W <= 0.0001f)
+            {
+                return false;
+            }
+
+            var inverseW = 1f / clip.W;
+            var ndcX = clip.X * inverseW;
+            var ndcY = clip.Y * inverseW;
+            if (float.IsFinite(ndcX) == false || float.IsFinite(ndcY) == false)
+            {
+                return false;
+            }
+
+            screen = new Vector2(
+                (ndcX * 0.5f + 0.5f) * viewportWidth,
+                (0.5f - ndcY * 0.5f) * viewportHeight);
+            return true;
+        }
+
+        /// <summary>
+        /// Projected tag height for a distance: a fixed 0.28 m world height, clamped between 20 and
+        /// 52 DIP so close tags stay compact and distant tags stay legible.
+        /// </summary>
+        public static float HeightPixelsForDistance(
+            float distanceMeters,
+            float viewportHeightPixels,
+            float pixelScale)
+        {
+            var focalLength = viewportHeightPixels * 0.5f / MathF.Tan(VerticalFieldOfViewRadians * 0.5f);
+            var height = WorldHeightMeters * focalLength / MathF.Max(distanceMeters, 0.001f);
+            var scale = MathF.Max(pixelScale, 0.01f);
+            var minimum = MinimumHeightDip * scale;
+            var maximum = MathF.Max(minimum, MaximumHeightDip * scale);
+            return Math.Clamp(height, minimum, maximum);
+        }
+
+        /// <summary>1 near the camera, ramping to 0 across the last fifth of the draw distance.</summary>
+        public static float FadeAlpha(float distanceMeters, float drawDistanceMeters)
+        {
+            if (drawDistanceMeters <= 0 || distanceMeters >= drawDistanceMeters)
+            {
+                return 0;
+            }
+
+            var fadeStart = drawDistanceMeters * FadeStartFraction;
+            if (distanceMeters <= fadeStart)
+            {
+                return 1;
+            }
+
+            return Math.Clamp(
+                (drawDistanceMeters - distanceMeters) / (drawDistanceMeters - fadeStart),
+                0,
+                1);
+        }
+    }
+
+    /// <summary>
+    /// Finds where each resident's head actually is instead of assuming a classic human's height.
+    /// Every rigid attachment sitting on a head attachment point (skull, mouth, chin, ears, eyes,
+    /// nose) carries the posed head joint placement in its palette slot; the highest of those above
+    /// the avatar's presented root tracks small/chibi and mesh-body avatars, whose rendered head can
+    /// sit far below the classic body's bind-pose head. Avatars without a rigid head attachment (for
+    /// example a rigged mesh head) fall back to <see cref="WorldAvatarNameTagLayout.EstimateHeadHeight"/>.
+    /// </summary>
+    public static class WorldAvatarNameTagAnchorResolver
+    {
+        private static readonly HashSet<byte> s_headAttachmentPoints = [2, 11, 12, 13, 14, 15, 16, 17];
+
+        /// <summary>Attachment points carried by head geometry (official viewer attachment point table).</summary>
+        public static bool IsHeadAttachmentPoint(byte point)
+        {
+            return s_headAttachmentPoints.Contains(point);
+        }
+
+        /// <summary>
+        /// Indexes the palette slots of rigid attachment roots by object id. Rebuild only when the
+        /// overlay layout changes; the rigid slots do not depend on the animation frame.
+        /// </summary>
+        public static void BuildRigidSlotIndex(WorldSkinLayout layout, Dictionary<Guid, int> destination)
+        {
+            ArgumentNullException.ThrowIfNull(layout);
+            ArgumentNullException.ThrowIfNull(destination);
+            destination.Clear();
+            for (var index = 0; index < layout.Slots.Count; index++)
+            {
+                var slot = layout.Slots[index];
+                if (slot.Kind == WorldSkinSlotKind.Rigid)
+                {
+                    destination[slot.ObjectId] = index;
+                }
+            }
+        }
+
+        /// <summary>
+        /// One pass over the avatar forest, recording the highest head attachment point above each
+        /// avatar's presented root in Second Life metres. The forest is ordered avatar-first with its
+        /// worn linksets following, and the palette holds the posed, dead-reckoned placement.
+        /// </summary>
+        public static void ResolveHeadHeights(
+            IReadOnlyList<WorldSceneObject> forest,
+            WorldSkinPaletteState paletteState,
+            IReadOnlyDictionary<Guid, int> rigidSlotByObject,
+            Dictionary<Guid, float> destination)
+        {
+            ArgumentNullException.ThrowIfNull(forest);
+            ArgumentNullException.ThrowIfNull(paletteState);
+            ArgumentNullException.ThrowIfNull(rigidSlotByObject);
+            ArgumentNullException.ThrowIfNull(destination);
+            destination.Clear();
+            if (paletteState.Layout is not { } layout || rigidSlotByObject.Count == 0)
+            {
+                return;
+            }
+
+            var palette = paletteState.Data;
+            var currentAvatar = Guid.Empty;
+            var currentLocalId = 0u;
+            var currentRoot = Matrix4x4.Identity;
+            var hasRoot = false;
+            var currentHeight = float.NegativeInfinity;
+            for (var index = 0; index < forest.Count; index++)
+            {
+                var worldObject = forest[index];
+                if (worldObject.Shape == WorldPrimitiveShape.Avatar)
+                {
+                    FlushHeadHeight(destination, currentAvatar, hasRoot, currentHeight);
+                    currentAvatar = worldObject.Id;
+                    currentLocalId = worldObject.LocalId;
+                    hasRoot = paletteState.TryGetRootMatrix(worldObject.Id, out currentRoot);
+                    currentHeight = float.NegativeInfinity;
+                    continue;
+                }
+
+                if (currentAvatar == Guid.Empty
+                    || worldObject.ParentLocalId != currentLocalId
+                    || IsHeadAttachmentPoint(worldObject.AttachmentPoint) == false
+                    || rigidSlotByObject.TryGetValue(worldObject.Id, out var slot) == false)
+                {
+                    continue;
+                }
+
+                var matrix = WorldSkinPalette.Read(palette, layout.FirstSlot + slot);
+                var world = Vector3.Transform(matrix.Translation, currentRoot);
+                var height = world.Z - currentRoot.Translation.Z;
+                if (height > currentHeight)
+                {
+                    currentHeight = height;
+                }
+            }
+
+            FlushHeadHeight(destination, currentAvatar, hasRoot, currentHeight);
+        }
+
+        private static void FlushHeadHeight(
+            Dictionary<Guid, float> destination,
+            Guid avatarId,
+            bool hasRoot,
+            float height)
+        {
+            if (avatarId != Guid.Empty
+                && hasRoot
+                && float.IsFinite(height)
+                && height > float.NegativeInfinity)
+            {
+                destination[avatarId] = height;
+            }
+        }
+    }
+}

@@ -17,6 +17,7 @@ using LibFopSLop.Avalonia.Models;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
 using LibFopSLop.Avalonia.Views;
+using LibFopSLop.Avalonia.World;
 using LibFopSLop.Client;
 using LibFopSLop.Protocol.Wire;
 
@@ -1422,8 +1423,9 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Shows the object/ground context menu for a right click in the world. The official viewer opens its pie menu
-    /// (LLToolPie) on the same button; the actions here mirror the core entries it offers.
+    /// Shows the object/ground context menu for a right click in the world. The official viewer spawns its
+    /// object pie menu on right mouse down (LLToolPie::handleRightMouseDown in indra/newview/lltoolpie.cpp);
+    /// the viewport raises the request at that point and this method builds the flat equivalent.
     /// </summary>
     private void OnWorldObjectContextRequested(object? sender, WorldViewport.WorldObjectContextRequest request)
     {
@@ -1432,48 +1434,124 @@ public partial class MainWindow : Window
             return;
         }
 
+        var isAvatar = request.IsAvatar;
+        var hasObject = request.ObjectId != Guid.Empty;
+        var objectName = hasObject
+            ? isAvatar
+                ? _viewModel.DisplayNameFor(request.ObjectId, "Resident")
+                : _viewModel.ResolveObjectDisplayName(request.ObjectId)
+            : string.Empty;
+        var interaction = hasObject && isAvatar == false
+            ? _viewModel.ResolveObjectInteraction(request.ObjectId)
+            : default;
+        var model = WorldObjectContextMenu.Build(new WorldObjectContextMenuInfo(
+            HasObject: hasObject,
+            IsAvatar: isAvatar,
+            IsAttachment: request.IsAttachment,
+            HandlesTouch: interaction.HandlesTouch,
+            ClickAction: interaction.ClickAction,
+            IsSittable: interaction.IsSittable,
+            IsSeatedOnSelection: interaction.IsSeatedOnSelection,
+            CanFocus: request.FocusPosition is not null));
+
         var menu = new ContextMenu();
-        if (request.ObjectId != Guid.Empty)
+        foreach (var entry in model)
         {
-            if (request.IsAvatar)
+            if (entry.Action == WorldContextMenuAction.Separator)
             {
-                var avatarName = _viewModel.DisplayNameFor(request.ObjectId, "Resident");
-                var profile = new MenuItem { Header = "Profile" };
-                profile.Click += (_, _) => _viewModel.RequestResidentProfile(request.ObjectId, avatarName);
-                menu.Items.Add(profile);
-            }
-            else
-            {
-                var objectName = _viewModel.ResolveObjectDisplayName(request.ObjectId);
-                var touch = new MenuItem { Header = "Touch" };
-                touch.Click += async (_, _) => await _viewModel.TouchObjectAsync(request.ObjectId, objectName).ConfigureAwait(true);
-                menu.Items.Add(touch);
-                var sit = new MenuItem { Header = "Sit On" };
-                sit.Click += async (_, _) => await _viewModel.SitOnObjectAsync(request.ObjectId, objectName).ConfigureAwait(true);
-                menu.Items.Add(sit);
-                var properties = new MenuItem { Header = "Properties…" };
-                properties.Click += (_, _) => _viewModel.RequestObjectProperties(request.ObjectId, objectName);
-                menu.Items.Add(properties);
+                menu.Items.Add(new Separator());
+                continue;
             }
 
-            menu.Items.Add(new Separator());
+            var item = new MenuItem
+            {
+                Header = entry.Label,
+                IsEnabled = entry.IsEnabled,
+            };
+            item.Click += (_, _) => ExecuteWorldContextAction(sender, request, entry.Action, objectName);
+            menu.Items.Add(item);
         }
 
-        var zoom = new MenuItem
-        {
-            Header = "Zoom In",
-            IsEnabled = request.FocusPosition is not null,
-        };
-        zoom.Click += (_, _) =>
-        {
-            if (request.FocusPosition is { } focus)
-            {
-                WorldViewport.FocusCameraAt(focus);
-            }
-        };
-        menu.Items.Add(zoom);
-
         menu.Open(WorldViewport);
+    }
+
+    private void ExecuteWorldContextAction(
+        object? sender,
+        WorldViewport.WorldObjectContextRequest request,
+        WorldContextMenuAction action,
+        string objectName)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        // An action converts the transient right-click silhouette into a normal selection, matching
+        // LLSelectMgr::convertTransient in indra/newview/llselectmgr.cpp.
+        if (sender is WorldViewport viewport)
+        {
+            viewport.PromoteContextSelection();
+        }
+
+        switch (action)
+        {
+            case WorldContextMenuAction.Touch:
+                RunInBackground(() => _viewModel.TouchObjectAsync(
+                    request.ObjectId,
+                    objectName,
+                    BuildTouchSurface(request.Surface),
+                    announce: false));
+                break;
+            case WorldContextMenuAction.Sit:
+                RunInBackground(() => _viewModel.SitOnObjectAsync(request.ObjectId, objectName));
+                break;
+            case WorldContextMenuAction.Pay:
+                _viewModel.RequestPayAsync(request.ObjectId, objectName, isObject: true);
+                break;
+            case WorldContextMenuAction.SitHere:
+                if (request.ObjectId == Guid.Empty)
+                {
+                    _viewModel.SitGroundCommand.Execute(null);
+                }
+                else
+                {
+                    RunInBackground(() => _viewModel.SitOnObjectAsync(request.ObjectId, objectName));
+                }
+
+                break;
+            case WorldContextMenuAction.StandUp:
+                _viewModel.StandCommand.Execute(null);
+                break;
+            case WorldContextMenuAction.ZoomIn:
+                if (request.FocusPosition is { } focus)
+                {
+                    WorldViewport.FocusCameraAt(focus);
+                }
+
+                break;
+            case WorldContextMenuAction.Properties:
+                _viewModel.RequestObjectProperties(request.ObjectId, objectName);
+                break;
+            case WorldContextMenuAction.Profile:
+                _viewModel.RequestResidentProfile(request.ObjectId, objectName);
+                break;
+        }
+    }
+
+    private static TouchSurfaceInfo? BuildTouchSurface(WorldViewport.WorldObjectContextSurface? surface)
+    {
+        if (surface is not { } picked)
+        {
+            return null;
+        }
+
+        return new TouchSurfaceInfo(
+            new Vector3(picked.UvCoordinate.X, picked.UvCoordinate.Y, 0),
+            new Vector3(picked.StCoordinate.X, picked.StCoordinate.Y, 0),
+            picked.FaceIndex,
+            Vector3.Zero,
+            Vector3.UnitZ,
+            Vector3.UnitX);
     }
 
     /// <summary>

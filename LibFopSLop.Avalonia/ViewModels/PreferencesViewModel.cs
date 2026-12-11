@@ -39,6 +39,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private int _neighborRegionIndex;
         private int _networkBandwidthIndex;
         private bool _qualityAuto;
+        private bool _showNameTags;
         private int _volumeLodIndex;
 
         private static readonly double[] ScaleValues = [1.0, 1.25, 1.5, 1.75, 2.0];
@@ -74,6 +75,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _neighborRegionIndex = Math.Clamp(settings.NeighborRegionLimit, 0, NeighborRegionValues.Length - 1);
             _networkBandwidthIndex = NearestBandwidthIndex(settings.NetworkBandwidthKbps);
             _qualityAuto = settings.WorldQualityAuto;
+            _showNameTags = settings.WorldShowNameTags;
             _volumeLodIndex = NearestVolumeLodIndex(settings.WorldVolumeLodBias);
 
             var voices = new List<string> { "(System default voice)" };
@@ -202,6 +204,13 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             get => _qualityAuto;
             set => SetProperty(ref _qualityAuto, value);
+        }
+
+        /// <summary>Draw display-name and username tags above other residents in the 3D view.</summary>
+        public bool ShowNameTags
+        {
+            get => _showNameTags;
+            set => SetProperty(ref _showNameTags, value);
         }
 
         public int VolumeLodIndex
@@ -342,6 +351,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             settings.NeighborRegionLimit = NeighborRegionValues[NeighborRegionIndex];
             settings.NetworkBandwidthKbps = NetworkBandwidthValues[NetworkBandwidthIndex];
             settings.WorldQualityAuto = QualityAuto;
+            settings.WorldShowNameTags = ShowNameTags;
             settings.WorldVolumeLodBias = VolumeLodValues[VolumeLodIndex];
             settings.AnnounceChat = AnnounceChat;
             settings.AnnounceInstantMessages = AnnounceInstantMessages;

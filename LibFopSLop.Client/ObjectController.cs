@@ -2938,6 +2938,9 @@ namespace LibFopSLop.Client
                             linksetPrimCount = genericData.Span[0];
                         }
 
+                        // A sculpted prim still carries volume parameters (path/profile curves drive
+                        // its UV layout), but it has no editable primitive-preset kind.
+                        var sculpted = (row.ExtraParams ?? previous?.ExtraParams)?.Sculpt is not null;
                         var current = new WorldObjectSnapshot(
                             row.Id,
                             region,
@@ -2962,7 +2965,7 @@ namespace LibFopSLop.Client
                             Material = row.Material is { } material ? (ObjectMaterial)(material & MaterialTypeMask) : previous?.Material,
                             MaterialFlags = row.Material is { } code ? (byte)(code & MaterialFlagsMask) : previous?.MaterialFlags,
                             ClickAction = row.ClickAction is { } action ? (ObjectClickAction)action : previous?.ClickAction,
-                            Kind = IdentifyShape(row.Shape),
+                            Kind = sculpted ? null : IdentifyShape(row.Shape),
                             Shape = row.Shape is { } shape ? ToShapeParameters(shape) : previous?.Shape,
                             ExtraParams = row.ExtraParams ?? previous?.ExtraParams,
                             ParticleSystem = row.HasParticleSystem ? row.ParticleSystem : previous?.ParticleSystem,

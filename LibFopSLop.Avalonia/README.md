@@ -248,22 +248,56 @@ before starting the viewer:
 
 The server binds only to `127.0.0.1`. Endpoints are `/status`, `/world`, `/events` (or `/logs`,
 optionally `?after=<sequence>`), `/screenshot` (PNG), `/texture?id=<uuid>` (PNG for a loaded scene
-texture), `/hudpick?x=<pixels>&y=<pixels>` (every HUD triangle under a viewport point with its face,
-surface coordinate ST, texture coordinate UV, and front/back facing), `/hudmesh` (the built HUD
-mesh grouped by object and material slot, with HUD-space bounds and batches), `/config`, `/health`,
-and `POST /input`. Synthetic input actions are `selectWorld`,
-`selectChat`, `press`, `move`, `release`, `wheel`, `orbit`, `zoom`, `resetCamera`, `teleport`, `turn`,
+texture), `/object?id=<uuid>` or `/object?localId=<n>` (one object's full observed wire state plus its
+scene state: decoded path/profile volume parameters, a `shapeIsDefault` flag, the sculpt extra
+parameter with topology/mirror/invert, flags, click action, attachment/owner ids, transform, decoded
+TextureEntry faces, and whether the renderer has geometry/skin, including the rigged mesh skin's joint
+names and alternate-inverse-bind state — use it instead of joining `/world` with `/input textureEntry`),
+`/sculptmap?localId=<n>` (PNG of the decoded RGB position map one sculpted prim's surface is generated
+from, which separates "wrong map sampling" from "wrong texture mapping"), `/overrides?id=`/`?localId=`
+(the worn-mesh joint position overrides, scale locks and attachment-point position overrides currently
+applied to an avatar — a wrong override deforms the skinned body against rigid prim attachments),
+`/pose?id=<uuid>` or `/pose?localId=<n>` (the blended animation sample most recently posed for an
+avatar: every animated joint with its rotation/position, plus a `tail` list that shows whether
+`mTail1`–`mTail6` carry animation; an unknown joint name here is scrubbed to `mPelvis` during skinning),
+`/hudpick?x=<pixels>&y=<pixels>` (every HUD triangle under a viewport
+point with its face, surface coordinate ST, texture coordinate UV, and front/back facing), `/hudmesh`
+(the built HUD mesh grouped by object and material slot, with HUD-space bounds and batches),
+`/environment` (the region's ExtEnvironment document as parsed by the client: day length/offset, every
+day-cycle track keyframe, the inline sky frame settings — sun rotation, sunlight color, haze and
+cloud parameters — and the resolved `current` sun direction/colors/daylight; `?position=0..1` resolves
+an arbitrary day-cycle time for A/B captures), `/config`, `/health`, and `POST /input`. Synthetic input actions are `selectWorld`,
+`selectChat`, `press`, `move`, `release`, `wheel`, `orbit`, `zoom`, `resetCamera`, `focusCamera`
+(takes region-space `x`/`y`/`z` and re-centres the orbit camera there, which frames a peer avatar
+without driving the UI), `teleport`, `turn`,
 `walk`, `stopWalking`, `stand`, `pickAvatar`, `pointShadows`, `directionalShadows`, `terrainDebug`,
-`bloom`, `attachmentBones`, `physicsTest`, `touchHud`, `objectFlags`, and `water`; the toggle actions
+`bloom`, `attachmentBones`, `physicsTest`, `touchHud`, `touchObject`, `environmentPosition` (forces a
+day-cycle position 0..1 for sky/lighting captures; omit or send null to resume the region clock),
+`objectFlags`, `textureEntry`,
+`avatarDebug`, and `water`; the toggle actions
 take `{"enabled":false}` for A/B captures. `/world` also reports each avatar's driven physics morph
 weights.
 `touchHud` touches the front-facing HUD surface under `x`/`y` with the same face and
 llDetectedTouchST/UV values a real click sends. Diagnostics callers can vary the convention with
 `stFlipU`, `stFlipV`, `uvFlipU`, `uvFlipV`, explicit `stU`/`stV`/`uvU`/`uvV`, a `face` filter,
 `surfaceFace` to send a face other than the picked one, `includeBackFaces` to pick a culled surface,
-or `menuTouch` to send the viewer's uninitialized pick instead of a surface. `objectFlags` reports
+or `menuTouch` to send the viewer's uninitialized pick instead of a surface. `touchObject` takes the
+same surface fields but targets one object directly by `id` (UUID) or `localId`, without a viewport
+pick; it reaches scripted prims that a worn HUD keeps stacked off-screen before its own layout script
+runs. `unknownSurface` sends the same empty SurfaceInfo as the viewer's menu touch. `objectFlags` reports
 the observed ObjectUpdate flags (including `HandlesTouch`), click action, attachment item id and
-name-value pairs for an object id.
+name-value pairs for an object id. `textureEntry` decodes an observed object's raw legacy
+TextureEntry (`objectId`, optional `faces`) and returns every face's texture, colour, scale, offset,
+rotation, bump/shiny/fullbright, glow and material id, so texture transforms can be checked against
+the rendered result. `avatarDebug` rebuilds the avatar overlays with diagnostic filters for A/B
+captures (`hideClassic`, `hideWorn`, `hidePoint`, `hideLocalId`, `hideTexture=<uuid>`, `hideWhiteCards`,
+`soloLocalId` to build only one worn object, `ignorePosePositions` to drop .anm position curves,
+`showPoint`, `flipWornV`, `resetWornTransform`,
+`doubleSidedMode` 1–5, `sculptDetail` 1–4, `uvChecker`); all
+filters default off and are not persisted. `uvChecker` replaces every base texture with a repeating
+nearest-filtered UV checkerboard (red U=0 band, green V=0 band) while keeping each material's
+texture-entry transform, so a screenshot shows exactly which texture-space region a surface samples;
+it is the fastest visual check for a transposed or mis-scaled UV mapping.
 `press` and `move` accept a `modifiers` string, for example `"Alt, Control"`, to exercise picked-point
 camera controls. Camera status includes the rendered `eye`, `focus`, `focusDistance`, and
 `followingAvatar` state; `distance` retains the avatar-follow zoom setting.
@@ -309,7 +343,13 @@ Grid HTTP uses a bounded connection pool (32 per server, HTTP/2 preferred with a
   profile). Sculpted
   prims are generated from their prim path and profile with the viewer's sculpt topology,
   invert/mirror handling and sculpt-derived mesh resolution, continuous path/profile texture
-  coordinates, and smooth normals. The flexible path curve type (0x80) is generated as
+  coordinates, and smooth normals. Prim, sculpt and worn-sculpt LOD use `LLVOVolume::calcLOD`'s
+  exact dynamic-LOD selection (near distance ramp inside `sLODFactor * 2`, PI/3 factor,
+  `getDetailFromTan` thresholds 0.03/0.06/0.24/3.0, detail scales 1/1.5/2.5/4 → 6/8/16/32
+  sides) with the user's volume-detail bias scaling the tangent, so facial prims built at a
+  normal distance do not bulge past the skinned head and distant prims drop segments the
+  official viewer also drops; the avatar fragment cache includes a coarse camera-distance LOD
+  band so crossing a band refreshes cached fragments. The flexible path curve type (0x80) is generated as
   `LLDynamicPath`'s initial open line, so flexi skirt panels and ponytail strands are not revolved
   into circular sweeps. Prim side faces use `LLVolumeFace::createSide`'s per-face
   shared normals (with the doubled quad-diagonal contribution and seam wrapping), flat profiles
@@ -366,7 +406,9 @@ Grid HTTP uses a bounded connection pool (32 per server, HTTP/2 preferred with a
   procedural sky/ground environment term, and up to eight scripted local point lights with the viewer's
   legacy distance attenuation. Lighting is evaluated in linear space: base, emissive, and environment
   textures are decoded from sRGB, and the final color is encoded back to sRGB. A world-space procedural
-  sky adds a sun disc, glow, and FBM clouds; distance fog blends geometry into the same atmosphere.
+  sky adds a sun disc, glow, and FBM clouds; when the EEP sky frame carries a `cloud_id` the sky pass
+  samples that authored tiling cloud map instead (procedural noise remains the fallback); distance fog
+  blends geometry into the same atmosphere.
   Water uses animated multi-directional ripples, Fresnel-weighted environment reflection, and a sun
   glint. Particle sources emulate drops, explosions, angle/cone emission, bursts,
   wind, gravity, source-following, target interpolation, bounce, colour/scale/glow interpolation and the
@@ -410,10 +452,34 @@ Grid HTTP uses a bounded connection pool (32 per server, HTTP/2 preferred with a
   lighting and fog while preserving their base color and emissive contribution.
   The camera follows the avatar with frame-rate-independent offset smoothing and presentation-paced
   updates, rather than a 30 Hz render timer. Alt+left-drag focuses the clicked surface and combines
-  horizontal orbit with vertical zoom; Ctrl+Alt+left-drag orbits that point, and
-  Ctrl+Alt+Shift+left-drag pans. Ctrl+left-drag also orbits, Ctrl+Shift+left-drag pans, right-drag
-  orbits the current focus, middle-drag pans, and the wheel zooms. Escape or resuming movement returns
-  to avatar following. Plain left-click still selects objects. Scene-version checks avoid unchanged
+  horizontal orbit with vertical dolly (the official `0.99^dy` curve, so dragging down zooms in);
+  Ctrl+left-drag also focuses the picked world point and orbits around it, Ctrl+Alt+left-drag orbits
+  that point, and Ctrl+Alt+Shift or Ctrl+Shift with the left button pans. Modified camera drags wait
+  for the official 4-pixel slop before moving, so a click that only focuses does not nudge the view.
+  The wheel zooms by the official `2^0.25` distance step per notch. The right button selects the
+  clicked object (or ground) and opens the object/ground context menu; middle-drag pan is a
+  non-official convenience. Escape or resuming movement returns to avatar following, and a plain
+  left drag that starts on the self avatar enters mouse steering (follow plus orbit). Plain left-click
+  still selects objects. Right-clicking selects the whole linkset family and draws an official-style
+  selection silhouette: `WorldSelectionGeometry` extracts the family's triangles from the built static
+  and dynamic meshes, and a two-shell, depth-tested, depth-write-off alpha pass outlines it (yellow for
+  a normal selection, dim cyan for the transient right-click context selection; avatars and skinned
+  attachments use a bounds box). The right-click menu is built by `WorldObjectContextMenu` from the
+  object's flags and click action: Touch (with the picked face/ST/UV), Sit here, Stand up when seated
+  on the selection, Pay for objects that take money, Properties, Profile for avatars, and Zoom In;
+  ground and sky offer Sit here and Zoom In. Region environment lighting comes from the EEP day cycle:
+  the viewer reads ExtEnvironment, resolves the active sky frame (sun rotation/direction, sunlight
+  color, legacy haze colors, water fog color) with the official time formula, and feeds the main lighting, sky and
+  directional-shadow passes; the direct light switches to a dim moonlight fill when the sun is down
+  (`LLSettingsSky::getLightDirection`/`calculateLightSettings`), directional shadows stay sun-only,
+  and the haze colors become the sky gradient dimmed toward a moonlit floor at night. The sky frame's
+  authored `cloud_id` texture is loaded through the normal texture cache and sampled as the cloud layer
+  (falls back to procedural clouds until it uploads or when the frame has none). Below the region
+  water plane the fog switches to the water track's color/density and the sky is drawn as a flat
+  water tint, so the scene reads as underwater. The World tab's
+  **Environment time** selector follows the estate clock by default and can fix the time to Sunrise, Day,
+  Sunset or Night for visibility or screenshots; the choice is persisted and the `environmentPosition`
+  diagnostics action still overrides it temporarily. Scene-version checks avoid unchanged
   snapshot copies, mesh upload packing runs on workers, and animated body skinning is bounded to one
   background batch instead of blocking camera input on the UI thread.
   The local avatar is dead-reckoned between simulator updates the way `LLViewerObject::interpolateLinearMotion`

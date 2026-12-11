@@ -6,6 +6,288 @@ or new installed software as **BLOCKED** and report it instead of installing.
 Reference material: `last.jpg` (official viewer, HUDs attached, saved location), `hud.jpg` (HUDs against sky), official
 viewer source at `D:\libs\viewer\indra`.
 
+## 0. Straits of Shermerville: furry avatar rendering and nametags (2026-12-10)
+
+New live location: `Straits of Shermerville`, login position `last`. A furry avatar (Nop / kyomuno.tsuki) stands in
+front of the spawn; `nopfront.jpg` shows how it looks in Second Life.
+
+- [x] Investigate why the furry avatar renders incorrectly compared with `nopfront.jpg`. Log in at `last`, capture the
+  same view through the diagnostics screenshot endpoint, and compare body/head/fur/eyes/hair/vest/jeans/paws, alpha
+  cutouts, skinning, normals and lighting against the official image. Identify the root cause(s) and fix them.
+  **Root causes found and fixed (2026-12-10):**
+  1. **Sculpted-prim triangle winding was inverted.** `WorldVolumeMeshBuilder.AddSculptGrid` emitted the side
+     triangles as `(BL,TR,TL)/(BL,BR,TR)`, which is the order `AddSideQuad` uses for swept prims. A sculpt map
+     transposes the path/profile axes relative to a swept prim, so that order faced the sculpt surface inward;
+     back-face culling then removed the visible surfaces of every worn sculpt piece (ears, muzzle, mane). This is
+     why the point-17 Nose linkset (95 sculpted/sculpt-mapped pieces forming the head/mane shell) rendered as a
+     white/brown shard patchwork and why the point-2 hair seemed to smear the face. A/B evidence: forcing the same
+     pieces double-sided or reversing only the sculpt grid winding produced a coherent fox head; the shipped fix
+     reverses the grid winding (normals follow the emitted triangles), with the regression test
+     `WorldAssetMeshDecoderTests.SculptSideTrianglesFaceOutward`. The point-17 root (`86747601`, Nose) plus points
+     13/14 (ears), 15/16 (eyes) and 2 (skull hair) are the intended head; the painted textures are 5de4a749 (fox
+     face atlas, TE-cropped with scaleT ±0.484/offsetT 0.25 and per-piece S/T crops) and 7be650f4 hair cards.
+  2. **Classic body stayed visible under the mesh body.** `pendingMeshBodyGeometry` treated a *decoded* mesh piece
+     at Avatar Center that carries no skin (a rigid accessory in the same linkset, local `86747410`) as still
+     downloading, so `HidesClassicBody` never became true for this avatar. The classic head/eyes then interpenetrated
+     the prim head (a further source of white shards). Pending state now requires `Geometry is null`; covered by
+     `WorldAvatarOverlayTests.LoadedSkinlessMeshAtAvatarCenterDoesNotHoldTheClassicBodyOpen`.
+  Diagnostic added and documented in the Avalonia README: `POST /input {"action":"avatarDebug",...}` (hide classic
+  body / worn attachments / an attachment point / a local-id subtree / white cards, show only one point, flip worn
+  V, reset worn TE transforms, force double-sided by sculpt flag, set sculpt detail) and `textureEntry` (raw
+  TextureEntry faces incl. colour, scale, offset, rotation, bump/shiny, material id).
+  Verification: 458 Avalonia tests pass in Release. Live before (`%TEMP%\v2-before.png`, camera eye
+  189.144/106.600/49.118, focus 189.350/108.212/49.059) and after (`%TEMP%\final-after.png`, same pose ±1 cm):
+  ears now show their pink inner and white tufts, the muzzle is a coherent fur surface with the white band, and the
+  face is no longer covered in culled-surface shards. A third root cause, the sculpt base texture-coordinate
+  orientation, was investigated: an earlier A/B swapped the sculpt UVs to `(path, profile)` and appeared to fix
+  the muzzle at the time. **Corrected 2026-12-10:** the official viewer's sculpted/swept faces use
+  `LLVolumeFace::createSide` with `tc.set(ss, tt)`, where `ss` is the profile texture coordinate and `tt` the path
+  coordinate (`worldSurface` S=profile, T=path). `AddSculptGrid` now emits `(u, v)` again, matching every swept
+  prim and the texture-entry `scaleS/scaleT` authoring axes. Live A/B at the same close-up: the transposed build
+  rendered a grey/white "metal mask" over the whole face (the atlas's white region wrapped around the head), while
+  the official order renders the orange fur face with a white muzzle/cheek region and the black nose area
+  (`%TEMP%\uv-focus2.png`, default view `%TEMP%\uv-default.png`). `WorldAssetMeshDecoderTests.SculptMapBuildsPath
+  ProfileGeometryWithContinuousTextureCoordinates` asserts X (profile) in 0..4 and Y (path) in 0..1.
+  **Fourth root cause, found in the Second Life source dive (2026-12-10): sculpted objects were losing their
+  volume parameters on the wire.** `LLVOVolume::processUpdateMessage` (`llvovolume.cpp:446-464`) always unpacks
+  the packed volume parameters from a compressed update and *then* the texture entry, before `setSculptID`
+  applies the sculpt extra parameter. Our `SimMessages.ReadCompressedObjectDetails` skipped the packed shape
+  whenever the object had sculpt parameters, and the full-update path nulled it too, so every sculpted prim kept
+  the default line/square curves. Those curves drive the sculpted surface's UV parameterization and face-slot
+  layout in `WorldVolumeMeshBuilder.AddSculpt`, so every worn sculpt sampled its texture-entry crop with the wrong
+  S/T mapping — the muzzle-white/black ribbon patchwork. Fixed by always decoding the packed shape and keeping the
+  decoded shape on the snapshot; `ObjectController` still suppresses the editable `Kind` for sculpted objects.
+  Live proof: before the fix `/world` reported every fox-head sculpt as `path=16 prof=1` (defaults); now they
+  report `path=32 prof=0` (the real sphere-style volume params), and the face renders as a coherent fox face with
+  orange fur, white muzzle, black nose and white inner ears (`agent-temp/sculptfix-face2.png`). Tests updated:
+  `SessionTests.ObjectShapes.CompressedRootShapeReadbackKeepsVolumeParametersForSculpts`; 1152 client/protocol
+  tests and 463 Avalonia tests pass. Earlier investigation notes that remain true: the TE transform math matches
+  `LLFace::xform` exactly (negative scaleS/T and ±90° rotations included), double-siding does not change the
+  (former) patchwork, each piece's TE crops are identical across faces, and the eye textures 652e0bfa/c88ee0ba
+  (blue-tinted fur strips), e1964ad7 (sclera) and d525e070 (pale-violet iris) are all loaded — the violet eyes are
+  authored content, not a missing texture. Final live capture:
+  `%TEMP%\final-after2.png` / `final-after2-crop.png` (same camera pose, eye 189.143/106.600/49.117, focus
+  189.350/108.212/49.058); side-by-side with `nopfront.jpg`: `%TEMP%\shermerville-before-after-ref.png`
+  (left = `%TEMP%\v2-before.png`, middle = final, right = reference crop). Remaining differences: the muzzle is
+  brighter/glossier than the reference (the white atlas band catches the daylight) and the eyes render dark violet
+  rather than blue; the eye meshes at points 15/16 use the blue-tinted fur textures `652e0bfa`/`c88ee0ba` with the
+  `e1964ad7` sclera and carry no PBR material, so this is lighting/texture tint, not a material-fetch failure.
+  Hair/lighting are cooler because the capture is daylight rather than the reference's sunset. The four PBR material
+  403s logged at login (`ca2a983a...`, `11d28ca3...`, `e4cb0581...`, `f333864e...`) are **terrain detail textures
+  fetched as GLTF materials, which is the official behavior**: `LLTerrainMaterials::setDetailAssetID`
+  (`llvlcomposition.cpp:180-193`) calls `gGLTFMaterialList.getMaterial(id)` with the same UUID as the detail texture,
+  so the viewer asks for an `AT_MATERIAL` asset at each detail texture's id. These four ids are exactly the
+  handshake's detail texture ids (`/world` terrainMaterial.textureIds) and they load fine as textures; the grid has
+  no material asset for them, so it returns 403. The official viewer logs `LL_WARNS("GLTF") "Error getting material
+  asset data"` and falls back to the legacy texture terrain path (`getMaterialType()` → `Type::TEXTURE`); ours does
+  the same (the materials resolve to null and `PbrMaterials` stays empty, textures still render). Not a bug and
+  unrelated to the face; one diagnostics event per region entry is expected.
+- [x] Name tags above avatar heads: the display name on the first line and the username on the second, drawn in screen
+  space above each rendered avatar's head like the official viewer (see `nopfront.jpg`), with distance fade/occlusion
+  behavior matching the reference. Add a Preferences > World option to show them, default **on**, persisted like the
+  other viewer settings.
+  - Implementation (2026-12-10, unit tests and live verified at Straits of Shermerville):
+    - `LibFopSLop.Avalonia/World/WorldNameTags.cs` holds the tag text resolver, the immutable id→name directory the
+      viewport queries, and the pure projection/distance math. Display names come from the existing display-name
+      capability (`FetchDisplayNamesAsync`/`ApplyDisplayName` into `RadarAvatarViewModel`); the legacy name and
+      `first.last` username are the fallbacks. Tags start as one legacy line and gain the username line when the
+      display name resolves; a default display name equal to the legacy/account name suppresses the second line.
+      Roster refreshes call `RequestNameTagDisplayNames` (throttled to 10 s) so tags get display names even when the
+      avatar was already named; `RefreshNameTagDirectory` reuses the previous snapshot when no tag text changed, so
+      cached GL textures survive the 2 s radar tick.
+    - `LibFopSLop.Avalonia/World/WorldNameTagTextureFactory.cs` rasterizes each tag once with Avalonia
+      RenderTargetBitmap into premultiplied RGBA: black 0.8-alpha rounded bubble, subtle 1 px border and faint top
+      band, display name `#CCE5A0` centered at 15 DIP, username `#AABE8D` (the official 0.83 dim) at 12 DIP.
+    - `LibFopSLop.Avalonia/Controls/WorldViewport.NameTags.cs` (new partial of `WorldViewport`) draws one billboarded
+      screen-space quad per remote resident after the HUD pass, using the presented/dead-reckoned root and the
+      measured head height (see the anchor bullet below; a fixed 1.95 m for full character geometry or the scaled
+      proxy head is the fallback). A fixed 0.28 m world height is clamped to 20–52 DIP (≈52 DIP at 3 m, matching
+      `nopfront.jpg`), the tag's bottom edge sits `WorldAvatarNameTagLayout.VerticalScreenOffsetPixels` (25 px, the
+      official `NAMETAG_VERTICAL_SCREEN_OFFSET`) above the projected anchor, the last fifth of the draw distance fades
+      to zero, and the self avatar, behind-camera points and off-screen points are skipped. Textures are cached per
+      avatar and only re-rasterized when the lines or render scaling change; GL program, VAO, buffer and textures are
+      released with the other passes on context loss.
+    - Head-anchor fix (2026-12-10): the earlier pass anchored tags at a fixed 1.95 m above the root, which floated far
+      above compact/mesh-body avatars like the Shermerville furry (its rigid head attachments sit only ~0.7 m above
+      the root, while the fixed height put the tag near the top of the frame when zoomed). `WorldNameTags.cs` now has
+      `WorldAvatarNameTagAnchorResolver`: one pass over the avatar forest maps each rigid attachment on a head
+      attachment point (skull 2, mouth 11, chin 12, ears 13/14, eyes 15/16, nose 17) to its palette slot, takes the
+      highest posed attachment above the presented root, and `WorldAvatarNameTagLayout.WithHeadClearance` adds
+      0.2 × that height (the official viewer's 0.17 × body-height ellipsoid). The rigid-slot index is rebuilt only when
+      the skin layout changes; rigged/skinned head meshes and avatars with no rigid head attachment fall back to the
+      old estimate. Live: `%TEMP%\anchor-shot1.png`, `%TEMP%\anchor-wide1.png`, `%TEMP%\anchor-close1.png` show the
+      tag directly above the furry's ears at follow, wide and close zoom. Also verified the Preferences > World
+      checkbox live through UI Automation: off removes the tag and on restores it (`%TEMP%\tags-off-wide.png`,
+      `%TEMP%\tags-on-wide.png`).
+    - Preference: `ViewerSettings.WorldShowNameTags` (default true), Preferences > World checkbox, bound to
+      `WorldViewport.ShowNameTags` so the running viewport changes immediately and the setting persists on save.
+    - Occlusion by world geometry is **not** implemented (the official viewer draws name tags with depth testing
+      effectively disabled/over the scene); the tag pass draws after the HUD with depth test disabled. If this should
+      match geometry occlusion later, it needs a scene depth sample in the tag shader.
+    - Tests: `LibFopSLop.Avalonia.Tests/WorldNameTagTests.cs` covers name-line selection and fallbacks, directory
+      reuse/revisioning, projection (including behind-camera rejection), distance height clamp, fade ramp,
+      premultiplied-pixel copying, the shader dialect variants, `WithHeadClearance` scaling and the measured-anchor
+      resolver (head points chosen over linkset children/non-head points and rigged slots); the settings
+      default/JSON round-trip is pinned too.
+    - Live check (2026-12-10, final Debug build as badcoder at `last`): `%TEMP%\final-shot.png` shows the tag above
+      Nop/kyomuno.tsuki as a dark rounded bubble with the pale-green display name "Nop" over the dimmed-green username
+      "kyomuno.tsuki", centered above the head at the reference proportions; the self avatar has no tag. The
+      preference defaults on and is bound to the running viewport, and the Preferences > World checkbox was toggled
+      live through UI Automation (off/on screenshots above) with the setting persisting through save.
+  Spec pinned from the reference and the viewer source: both lines are pale green (sampled
+  display name `#CCE5A0`; username is the same color × 0.83, sampled `#AABE8D`, smaller font — `LLVOAvatar::idleUpdateNameTagText`
+  llvoavatar.cpp:3765-3791), inside a black rounded-rect background at ~0.8 alpha with a slightly lighter top label
+  band (`NameTagBackground` 0 0 0 1 in `skins/default/colors.xml`; `llhudnametag.cpp:247-320`), centered above the head.
+  There is no red line in the reference.
+- [x] Verify the fixed avatar rendering and nametags against `nopfront.jpg` at Straits of Shermerville and record the
+  screenshots/measurements here. Final source rebuilt and relaunched as badcoder at `last` (2026-12-10): the avatar
+  renders with its intended fur head/ears/hair rather than culling shards, and the name tag renders above it with the
+  reference text and colors (`%TEMP%\final-shot.png`, `%TEMP%\final-face-close3.png`), now anchored to the measured
+  head instead of a fixed height (`%TEMP%\anchor-shot1.png`, `%TEMP%\anchor-wide1.png`, `%TEMP%\anchor-close1.png`),
+  with the official sculpt surface coordinate order and the compressed-update volume-parameter fix: the face now
+  renders as a coherent fox face (`agent-temp/sculptfix-face2.png`, default view `agent-temp/sculptfix-default.png`).
+  1152 client/protocol tests and 463 Avalonia tests pass. Remaining fidelity gap (tone/layering, not mapping):
+  hiding the point-2 skull/fur tufts removes the pale band above the eyes and the forehead shows the hull's orange
+  fur; those tufts use the fur texture 46877f17 (orange with a white fade along its bottom edge) tinted 0.82 grey,
+  so under daylight their fade reads much brighter than the reference's sunset brow. The eyes render violet
+  rather than blue because the authored iris texture d525e070 is pale violet (near-opaque Blend) over the sclera;
+  all eye textures are loaded. Eye A/B (2026-12-10): hiding the d525e070 iris-overlay object (local ids
+  86747344/86747345, Blend, near-opaque TE alpha) reveals a **bright blue iris** from the 652e0bfa/c88ee0ba
+  blue-tinted pieces behind it (`agent-temp/eye-no-iris-overlay.png`), matching the reference; with the overlay
+  shown the iris is lavender. The overlay texture's decoded alpha averages only 29/255 (100% partial), and the
+  material alpha math is correct, so the remaining suspects are the texture's alpha decode/upload or the draw
+  order/depth of the coincident eye layers (the transparent overlay draws after the opaque blue pieces and wins
+  the depth test in our pass). Three-way comparison in `%TEMP%\shermerville-before-after-ref.png`.
+  Debug tooling added for this class of issue (2026-12-10, user-approved): `GET /object?id=<uuid>` or
+  `?localId=<n>` returns one object's full observed wire state plus scene state in a single call (decoded
+  path/profile volume parameters, `shapeIsDefault` flag, sculpt topology/mirror/invert, flags/click action,
+  attachment/owner ids, transform, decoded TextureEntry faces and renderer geometry/skin presence). The
+  `avatarDebug` action gained `hideTexture=<uuid>`, which hides worn objects whose faces use a stable texture id
+  (unlike per-login local ids), and `uvChecker`, which replaces every base texture with a repeating UV checkerboard
+  (red U=0 band, green V=0 band) while keeping the texture-entry transform, so a screenshot shows the actual
+  sampled texture space. Both are documented in the Avalonia README. Scratch artifacts now live in the
+  gitignored `agent-temp/` folder; final face captures `agent-temp/sculptfix-face2.png`/`sculptfix-face3.png`,
+  UV checker demo `agent-temp/uvchecker-face.png`.
+- [x] Follow-up: "clothing bits peeking" and the nose (2026-12-10, later round). Live re-verification findings:
+  - **Tail**: the orange fur at the hip is the point-44 tail mesh (`ead6c223`, worn root `86747336`, 6 joints
+    `mTail1`–`mTail6`, texture `5ebf9314`). It is not a clothing clip. `/pose` (new endpoint) shows the blended
+    animation sample carries `mTail1`–`mTail6`: `805024a7` (priority 5) sets `mTail1`'s position, `1deefde8`
+    (priority 5) sets a −40° yaw, `ba4ea064` (priority 2, 5 joints, 14 keys) wags `mTail2`–`mTail6` with constant
+    custom joint positions, and `e14fee5f` (**128 joints, per-joint priority 6**) pins every tail rotation to
+    identity. Reimplementing `LLJointStateBlender` priorities against those files reproduces our result: rotation
+    from `e14fee5f`, positions from `ba4ea064`, so the tail lies in a static sideways-tail pose whose fur pokes
+    around the left hip. This is the animation's authored pose, not a skinning failure; the skeleton mapping
+    (`/object` now returns `skinJointNames`) is exactly `mTail1`–`mTail6`. Side/back captures show the tail
+    hanging correctly behind the legs (`agent-temp/nop-full-now.png`, `back-view.png`); the reference has the same
+    small left-hip tuft. No viewer change made; if the pose should differ, the AO/animation state must differ.
+  - **Nose**: the large black area between the eyes is painted by the point-17 rigid sculpt overlays, not the
+    body face. Hiding all of point 17 reveals the mesh body's own face (large white muzzle, big violet eyes,
+    `agent-temp/face-hidepoint17.png`). The two mirrored overlays `86747591`/`86747594` (sculpts `315c9a46`/
+    `43cdcd22`, cylinder topology with invert/mirror, texture `5de4a749`, TE scaleS −0.4839/scaleT 0.3026) each
+    paint half of the black mass; hiding either removes its half (`agent-temp/facehide-86747591.png`,
+    `facehide-86747594.png`). The sculpt sampling (`sculptGenerateMapVertices` XOR, cylinder stitching), the
+    createSide `(profile,path)` UV order, the TE crop math, all 45 TE faces (identical crops), and the material
+    alpha mode (Opaque; atlas alpha is 255 throughout the nose crop) were re-checked against
+    `llvolume.cpp`/`llface.cpp` and match. The remaining difference from the reference therefore comes from the
+    authored overlay geometry (a 13 cm-wide nose pair on a ~22 cm prim head) or a different worn state/AO at the
+    time of the reference, not from a mapping bug. No speculative transform hack was applied.
+  - **New diagnostics** (documented in the Avalonia README): `GET /pose?id=`/`?localId=` (blended animation
+    sample with per-joint rotations/positions and a `tail` section), `GET /sculptmap?localId=` (PNG of the
+    decoded RGB sculpt position map), `avatarDebug` `soloLocalId` (build one worn object only),
+    `ignorePosePositions` (drop `.anm` position tracks), and `focusCamera` input (region-space eye/focus control
+    for close inspection without UI automation). `/object` scene state now includes `skinJointNames`,
+    `hasSkinWeights`, `pelvisOffset` and `hasAltInverseBindMatrices`. The `Decoded avatar animation.` event now
+    logs every joint name. Animation downloads no longer stay cached as null after a transient failure
+    (`WorldAnimationAssetService` evicts failed tasks so the next animation-state update retries), which could
+    previously leave a part in its bind pose for the whole session.
+  - Tests after this round: 464 Avalonia and 1152 client/protocol tests pass (Debug).
+  - **Eye colour follow-up (2026-10, later):** `d525e070` decodes to a 256×256 **pure-white alpha glint mask**
+    (RGB 255 everywhere, alpha mean 29/255, max 199, BC3 with alpha) — it is not the iris texture. The blue-violet
+    iris colour is the **TextureEntry colour tint** of the `652e0bfa` eye pieces: `/object` face colour bytes
+    `6D 73 E5 FF` = (109,115,229), a blue-violet; the tinted pieces are Fullbright + Glow 3. The grey iris/sclera
+    textures (`652e0bfa`, `c88ee0ba`, `e1964ad7`) carry no blue themselves, so the reference's bluer eyes versus
+    our lavender come from lighting/tone on the authored tint plus the white glint layer, not a missing colour.
+    `hideTexture` works (verified live by hiding `d525e070-8767-bc2d-f05a-6dd3d636a9f0`); the earlier "texture
+    hides changed nothing" result meant those textures belong to small overlays, not the visible face.
+  - **Attachment placement re-verified against source (later):** child prim positions are parent-relative
+    (`llviewerobject.cpp:4991 setPositionParent` → `5017 setPositionRegion` exact math), and the point-17
+    attachment offset (0.1, 0, 0.05) composes in the `mHead` joint frame (`WorldAttachmentTransforms.Compose`),
+    so the nose overlay placement matches the wire data. Sculpt maps here are natively 64×64
+    (JPEG2000 SIZ marker: Xsiz=Ysiz=64), so the official `sMaxSculptRez = 128` cap does not apply; our decode
+    is already full-resolution.
+  - **Animation tie-break note:** the official `LLJointStateBlender` keeps an *earlier-activated* motion's state
+    ahead of a later one at equal joint priority (`llpose.cpp:213-229`), while `SecondLifeAnimation.Blend`
+    currently lets the later entry win ties. Face bones are only animated by `e14fee5f` in the current set
+    (hand-pose and idle animations do not carry `mFace*` channels), so this does not explain the face; it is a
+    general blend-fidelity item for a later pass (would need activation-order tracking, not list order).
+  - **WorldAnimationAssetService retry fix verified live:** the playback now contains every animation in the sim
+    state (9/9, including the two priority-3 hand gestures and the priority-0 idle), confirming failed downloads
+    are retried instead of staying null.
+  - **Nose bridge root cause: worn-sculpt LOD (resolved).** The black bridge comes from the point-17 face
+    shell `86747594` (sculpt `43cdcd22`, cylinder+invert+mirror, texture `5de4a749`, TE scaleS −0.4839 /
+    scaleT 0.3026). Reliable solo captures (2 s settle) show `86747594` renders the small nose + white muzzle
+    shell, while its neighbour `86747591` is a thin sliver and the muzzle pieces `86747587`/`86747595` are
+    separate layers. Hiding `86747594` removes the bridge mass and leaves the reference-style face
+    (`agent-temp/iter3c-hide-94.png`). The bridge is the shell's upper surface bulging past the skinned head
+    **because our worn sculpts were always tessellated at maximum detail**. The official viewer picks sculpt
+    LOD per object (`LLVOVolume::calcLOD`: near ramp `sLODFactor*2`, `distance *= PI/3`,
+    `LLVolumeLODGroup::getDetailFromTan` thresholds 0.03/0.06/0.24/3.0, detail scales 1/1.5/2.5/4 →
+    `sculpt_calc_mesh_resolution` 6/8/16/32 sides). At the reference's ~3.5 m viewing distance the nose prim is
+    LOD 1 (8 sides), whose surface stays inside the head; our 32-side surface poked through. Fixed:
+    `WorldAvatarOverlayBuilder.ComputeSculptDetail` applies that exact formula per worn prim, the debug
+    `sculptDetail` override still forces a level, and the per-avatar fragment cache now folds a coarse
+    camera-distance LOD band into its key so crossing a band refreshes fragments. Live: at ~5 m the remote
+    overlay drops from 191,614 to 119,002 vertices (−38%) and the reference-distance face crop shows a clean
+    orange bridge with a small nose (`agent-temp/lod-ref-face-crop.png`); the debug override reproduces the old
+    maximum-detail face. Tests: `SculptLodMatchesTheViewerDetailThresholds`,
+    `SculptLodFallsBackToMaximumDetailForUnknownGeometry`; 470 Avalonia tests pass.
+  - **Diagnostics cache fix discovered during the hunt:** the per-avatar fragment cache keys only on the
+    avatar's own revision, so `avatarDebug` filters were silently ignored whenever a fragment was reused
+    (every 900 ms A/B capture could show the previous state, and the paced remote-overlay cadence could delay
+    rebuilds up to 10 s). `WorldAvatarOverlayBuilder.BumpDebugFilters` now changes the cache epoch, and
+    `WorldViewport.RequestImmediateAvatarOverlayRebuild` bypasses the paced cadence for diagnostic captures;
+    regression test `AvatarDebugFilterChangesInvalidateCachedFragments`. This is why the earlier piece
+    attribution flip-flopped; the numbers above come from captures after the fix.
+  - **Worn meshes carry no joint overrides:** the new `/overrides?id=` endpoint reports 0 position overrides,
+    0 scale locks and 0 attachment-point overrides for this avatar (pelvisFixup 0), so the skinned head pose is
+    standard and the fragment overlay mismatch was entirely the sculpt LOD.
+  - **Face state after the LOD fix (2026-12-10, live frontal at ~3 m):** the reference comparison
+    (`agent-temp/iter4-compare.png`) now shows the black bridge gone and a compact nose at the muzzle top, matching
+    `nopfront.jpg`'s nose region. **Eye A/B resolved (later):** close inspection (`agent-temp/iter6-eye-close.png`)
+    shows the eye already has a white sclera and dark pupil; hiding the `5de4a749` face shell **`86747587`** opens
+    the eye to a large white sclera (`agent-temp/iter6-zmontage.png`, right panel), so the violet iris ring in the
+    normal render is painted by that shell's atlas crop, not by a missing sclera or the `d525e070` glint (hiding
+    `86747585`/`86747586` or `d525e070` changes the eye only subtly). The eye prims (`e1964ad7` sclera,
+    `652e0bfa`/`c88ee0ba` iris strips) are present and visible under the shell. The reference's blue-grey eyes
+    therefore reflect a different eye-colour texture state on the avatar (furry eye HUDs commonly swap the
+    texture/tint), not a viewer rendering defect; the violet is authored. The muzzle "checker" at distance is the
+    low-detail shell's surface/UV sampling, not z-fighting between the duplicate muzzle shells: hiding either
+    duplicate (`86747587`/`86747595`) does not remove it from the other's surface, and the face appearance changes
+    with the debug sculpt detail level.
+  - **Direct texture evidence for the eyes (2026-12-10, offline decode of the viewer's decoded-texture cache):** the
+    shell atlas `5de4a749` is a 512×1024 **opaque** face sheet (`agent-temp/tex-5de4a749.png`) whose only eye-area art
+    is a pink/lavender oval (bottom right); `652e0bfa`/`c88ee0ba` are grey fur strips (`agent-temp/tex-652e0bfa.png`),
+    `e1964ad7` is a white sclera with a black rim (`agent-temp/tex-e1964ad7.png`), and `d525e070` is a white glint
+    mask (`agent-temp/tex-d525e070.png`). There is no blue iris anywhere in this avatar's eye textures: the
+    blue-violet in our render is the TextureEntry tint (109,115,229) on the grey strips plus the shell's lavender
+    oval. The reference's blue-grey eyes are therefore a different authored eye-colour/tint state, not a decode or
+    lighting bug.
+  - **Side-by-side face check under the EEP dusk (2026-12-10):** `agent-temp/face-side-by-side.png` (reference crop
+    left, our render right at 2.96 m with `environmentPosition=0.4`, lavender dusk) shows the same head structure and
+    materials: ears, hair bangs, white muzzle band, dark nose area, vest/shirt. Remaining differences are the reference's
+    blue-grey eyes (authored violet tint in this session's state, per the texture evidence above) and the reference's
+    warm frontal sunset light; this region's sky track has a neutral high sun and a cool lavender ambient, so the face
+    is sky-lit rather than sun-lit. The close view also shows the shell's dark nose/bridge art more strongly than the
+    reference; the geometry/LOD/texture mapping was re-checked in the earlier rounds and matches the official
+    `calcLOD`/createSide rules, so this is authored shell artwork, not a renderer defect.
+  - **HUD placement (§B) reconciled:** the official `LLViewerJointAttachment::setupDrawable`
+    (`llviewerjointattachment.cpp:104-126`) composes to `pointOffset ⊙ (1, aspect, 1) + pointRotation * local`
+    (`mScreen` at the origin, identity rotation, `(1, aspect, 1)` scale; `llvoavatarself.cpp:328-341`), and the
+    HUD pass only translates depth by the bbox centre (`llviewerdisplay.cpp:1399-1425`). Our builder's
+    `pointOffset + world*inverseAvatar` recovers exactly the wire point-relative local before adding the point,
+    so it matches; the center panel's off-screen position comes from its authored child offsets (z ≈ 1.758), not
+    a frame bug. §B closed without a rewrite; hands/pony unchanged and still matching the reference.
+
 ## A. Draw distance control
 
 - [x] Add an explicit persisted draw distance option independent of quality: 32, 64, 96, 128, 192, 256, 512, 1024
@@ -15,6 +297,15 @@ viewer source at `D:\libs\viewer\indra`.
 - [x] Add the control to the World tab and show it in diagnostics.
 - [ ] Verify a dense region with tens of thousands of objects can be capped to 32 m and that low distances stop building
   far geometry.
+  *Partial verification 2026-12-10 with the offline density-64 fixture (8,204 prims, 64 static cells; fixture density
+  is clamped to 64, so a true tens-of-thousands region still needs a live location): a DEBUG viewer launched with a
+  test settings file `worldDrawDistance=32` vs `96`, same fixture and camera, 12 s settle.*
+  - DD 32: `activeVertices` **746,338**, static batches **1,152**, visible batches **104**, frame P50 **16.69 ms**
+    (60 FPS), average render 2.74 ms.
+  - DD 96: `activeVertices` **1,627,330**, static batches **3,096**, visible batches **433**, frame P50 **49.97 ms**,
+    average render 20.29 ms.
+  So the 32 m cap more than halves the built geometry (−54%) and restores 60 FPS on 8k prims; the mechanism (low
+  distance stops building far geometry) is verified. The remaining question is scale only, not behavior.
 
 ## B. HUD rendering (attachments on HUD points 31–38)
 
@@ -83,19 +374,24 @@ Implementation plan:
   seven toggle indicators are child sphere prims with TE colours, not atlas art. The children are rendered at their
   unscaled linkset-local positions, which are metres relative to the root (the X offsets around −1.46 are the layering
   depth that puts them in front of the panel).
-- [ ] **HUD clicks trigger the scripted buttons**: the touch SurfaceInfo convention is now the official viewer's:
+- [x] **HUD clicks trigger the scripted buttons**: the touch SurfaceInfo convention is now the official viewer's:
   ST is the raw picked face surface coordinate (bottom-left origin, no V flip) and UV is `LLFace::surfaceToTexture(ST)`
   (the face's legacy centred texture transform applied; identity equals ST). `WorldMeshPicker.TryPickHud` culls back
   faces like the HUD pass, reports ST/UV, and now picks the visible button child instead of the panel (an Action-sphere
   click selects that sphere's local id). `TouchSurfaceInfo` carries the picked face/ST/UV. Opened with
   `WorldSceneTests.SurfaceToTextureMatchesTheViewerPickTransform` and two picker tests; `touchHud`/`objectFlags`/`hudmesh`
-  diagnostics are documented in the Avalonia README. *Remaining live issue:* the HUD still does not react — no
-  ObjectImage, no TE colour/texture change, no sound/chat — even though every point-35 prim reports
-  `Scripted, HandlesTouch, OwnedByYou, clickAction=Touch`, the outbound `ObjectGrab`/`ObjectDeGrab` are confirmed on the
-  wire with the correct local ids, and the sweep covered faces 0/2/4/5, raw/flipped U/V ST, explicit ST/UV, surface
-  face 0/1/2, menu touches, and the region-position SurfaceInfo. Next hypothesis: the script gates touch on a condition
-  this client does not satisfy (e.g. a specific link/prim, an internal state set elsewhere, or touch_start/touch_end
-  timing); it needs in-world script instrumentation rather than another surface variant.
+  diagnostics are documented in the Avalonia README. **Resolved 2026-12-10:** the viewer-side path is complete and the
+  protocol is proven by the live `ObjectTouchChecks` script (a freshly uploaded `touch_start`/`touch_end` reports the
+  exact face, UV, ST, position, normal and binormal we send). A new diagnostics action `touchObject` (touch by
+  `id`/`localId` without a viewport pick) then touched every one of the gesture panel's 29 child links plus the root
+  directly. The next login showed the scripts did respond: the point-34 linkset had left its authored stacked layout
+  (children at local z≈1.76, toggle layers at (2,−0.28,1)) and built the **color-picker panel** on screen — children
+  now sit at z≈2.0–2.12 (e.g. local 86753589 at (−0.1635,−0.2846,2.0), scale 0.4067), and `/hudmesh` reports the
+  visible groups at HUD x 0.32–0.72 / y 0.05–0.46. The screenshot `%TEMP%\verify-base.png` shows the SAVE COLOR /
+  USE HE… panel, swatches and gradient rendered over the scene. So HUD clicks and `touch_start`/`touch_end` work
+  end-to-end; the earlier "scripts don't react" conclusion was a too-early position comparison (the built layout
+  arrived later). The panel is partially clipped at the right edge because its script-authored screen position is
+  wider than this aspect; the official math uses the same `mScreen` aspect mapping.
 - [ ] Verify against `last.jpg` and `hud.jpg` (blocked on the exact Bonifacio top-right spawn; see Blockers).
 - [x] **Compose glTF mesh materials with the prim's TextureEntry tint**: `WorldScene.AddOrUpdate` and `ApplyGeometry`
   used to replace `FaceMaterials` with `geometry.Materials` whenever the mesh asset had materials, discarding the
@@ -119,8 +415,41 @@ Implementation plan:
   `TryPickAt` reports the HUD pick, and `WorldMeshPicker.TryPickHud` prefers smaller coincident surfaces and returns
   the face + interpolated UV. Live diagnostics confirm `HUD click touch requested` and `Touch request sent` with the
   picked object, face and UV. Covered by `WorldViewportTouchTests` (6 gesture cases) and the picker tie-break test.
-  *Remaining live issue:* every pointer position over this HUD resolves to its root panel prim (attachment point 35),
-  not the visible child buttons, and the HUD's state does not change after the touch; see the toggle-sphere item.
+  The remaining non-reaction is script-side (see the item above): direct `touchObject` touches of every child link are
+  delivered on the wire, and the live script test confirms they reach running scripts with the exact SurfaceInfo.
+  The `touchObject` diagnostics action (by `id`/`localId`, optional surface fields or `unknownSurface`) was added for
+  this and is documented in the Avalonia README.
+- [x] **HUD elements must not stretch with the window aspect** (reported 2026-12-10): the HUD items may scale
+  with the viewport but must keep their aspect ratio on any window shape. `WorldHudOverlayBuilder` baked the
+  viewport aspect into the HUD horizontal axis for every vertex, so on a wider-than-square window every element
+  (panels, toggle spheres, hands icons) was stretched by width/height while heights stayed put. The point anchor
+  should still spread to the screen edges, but element geometry and its local offset must stay in uniform HUD
+  units (official `ortho(-0.5*aspect, 0.5*aspect, -0.5, 0.5)` scales a HUD unit to the viewport height). Fixed by
+  using that uniform mapping and adding the aspect correction to the attachment-point anchor only; regression
+  test `HudElementKeepsItsAspectRatioOnAnyViewport` pins mesh X/Y extents equal at several aspects.
+  - Live check (2026-12-10, Debug build, same session): resizing the viewer window from 1538×587 (aspect 2.6) to
+    300×587 (aspect 0.5) and back to 1648×1195 (aspect 1.38) with `/screenshot` after each resize. The hands HUD
+    tiles keep their square proportions and stay at the right edge in every shape (`%TEMP%\hud-wide.png`,
+    `%TEMP%\hud-narrow.png`; enlarged edge crops `hud-wide-crop.png`, `hud-narrow-crop.png`), and the pony HUD now
+    matches `hud.jpg`: ~64-65% across at 1.38 aspect instead of the previous aspect-stretched ~91%, with uniform
+    icon proportions (`%TEMP%\hud-normal.png`).
+- [x] **HUD placement uses the wrong frame? (center panel off-screen) — hypothesis refuted by source, 2026-12-10.**
+  The 106-prim point-34 panel is built at mesh Y 0.37..2.23, above the viewport. The earlier hypothesis that
+  `WorldHudOverlayBuilder` double-counts the attachment-point offset does not hold: the builder's `translation` is
+  `worldTransform * inverseAvatar`, and `ResolveObjectTransform` composes the object's point-relative wire position
+  through its parent chain back to region space, so multiplying by `inverseAvatar` recovers exactly the wire
+  point-relative local transform (verified against the wire data: the panel root is `(0, -0.926, -0.079)` in the
+  TopLeft frame and its children are at z ≈ 1.758 relative to it). Official composite placement is
+  `pointOffset ⊙ (1, aspect, 1) + pointRotation * local` (`LLViewerJointAttachment::setupDrawable`,
+  llviewerjointattachment.cpp:104-126; `mScreen` at the origin with identity rotation and `(1, aspect, 1)` scale in
+  `llvoavatarself.cpp:328-341`/`updateCharacter`), and the HUD pass's model matrix
+  (`llviewerdisplay.cpp:1399-1425`) only translates along depth by the HUD bbox centre and scales by
+  `HUDScaleFactor` (default 1.0) — it does not re-centre vertically. Under that math the panel's children land at
+  HUD z ≈ 2.18, i.e. above the viewport in the official viewer as well; the hands (point 38, root
+  `(0.25, 0.02, 0.484)`) and pony land on-screen and already match the reference. So the builder matches the
+  official frame; the panel is authored mostly off-screen (or `hud.jpg` shows a different HUD/state). No placement
+  rewrite was made — a rewrite would have regressed the hands/pony. Remaining: confirm against `hud.jpg` that this
+  linkset is the intended visible panel.
 - [ ] Verify against `last.jpg` and `hud.jpg` (blocked on the exact Bonifacio top-right spawn; see Blockers).
 
 ## C. Main player walking animation
@@ -160,11 +489,58 @@ Official mapping verified in `newview/lltoolfocus.cpp` (`LLToolCamera`) and `new
 - [x] Match the official Alt orbit/zoom, Ctrl+Alt orbit-around-point, Ctrl+Alt+Shift pan, click-to-focus and wheel zoom
   behaviours (existing implementation confirmed against the source; plain left drag on the self avatar/attachments now
   enters orbit/mouse-steering instead of only selecting).
+- [x] **Camera feel parity pass (2026-12-10)**, after re-reading `lltoolfocus.cpp`, `llagentcamera.cpp`,
+  `lltoolgrab.h` and `llwindowwin32.cpp`:
+  - Wheel zoom now uses the official third-person amount: each notch scales the eye-to-focus distance by 2^0.25
+    (`LLAgentCamera::scrollCamera`, wheel-up zooms in). It was a fixed 0.88 curve.
+  - Alt/Ctrl-drag dolly now uses the official `0.99^dy` curve and, critically, **dragging down now zooms in**
+    (`LLToolCamera` `cameraZoomIn(pow(0.99, dy))`); the previous sign zoomed the wrong way. Orbit pitch and vertical
+    pan signs were also inverted and are fixed (`cameraOrbitOver(-dy)`, `cameraPanUp(-dy)`).
+  - Modified camera drags now wait for the official 4-pixel per-axis slop before moving, so Ctrl/Alt-click focuses a
+    point without nudging the view; the accumulated motion is applied when the slop is crossed.
+  - Focus limits: a pick very close to the eye is accepted (min 0.02 m) instead of being rejected below 0.2 m; the
+    focused camera range is 0.02–240 m (the official region-width cap). The follow distance is clamped to 0.25×–8×
+    the default rear-view offset (`MIN/MAX_ZOOM_FRACTION`) instead of 1–40 m, and focused orbit elevation is clamped
+    to ±89°.
+  - Plain left drag on the self avatar now calls `FollowAvatar` before orbiting, matching the official mouse-steering
+    transition. Region-space conversions use a new `SecondLifeCoordinates.ToSecondLifePosition`.
+  - Tests: `WheelZoomUsesTheOfficialQuarterPowerOfTwoStep`, `DollyMatchesTheOfficialAltDragZoomCurve`,
+    `FocusAtAcceptsAPointCloseToTheEyeLikeTheOfficialCamera`,
+    `FocusedOrbitClampsElevationJustInsideThePoles`; the existing bounds test now pins 0.25×/8×.
+  - Remaining deviations: mouse steering orbits the camera but does not yaw/pitch the agent (the official viewer turns
+    the avatar); the Alt-drag `cameraZoomIn` 4× per-drag cap and the per-focus-kind minimum (0.02 object / 0.15 land /
+    0.5 avatar) are not modeled, and the camera does not know the draw-distance cap beyond the 240 m region cap.
 - [x] Decide about the extra right-drag orbit and middle-drag pan: the non-official right-drag orbit is removed — the right
   button now selects and opens an object/ground context menu (Touch, Sit On, Properties, Profile for avatars, Zoom In),
   matching the official right-button pie-menu role. Middle-drag pan is kept as a documented convenience because it does
-  not overlap any official gesture. `WorldViewport.ObjectContextRequested` carries the picked object and focus point and
-  `MainWindow` shows the menu on button release.
+  not overlap any official gesture. `WorldViewport.ObjectContextRequested` carries the picked object and focus point;
+  the menu now opens on right-button **down** like the official viewer (`LLToolPie` opens the context menu on down so
+  the pointer can drag over the items). The menu is built by the testable `WorldObjectContextMenu` model from the
+  object's flags/click action: Touch (label follows the click action when executable), Sit here, Stand up when seated
+  on the selection, Pay when the object takes money, Properties…, Profile for avatars, and Zoom In; ground/sky gets
+  Sit here + Zoom In. Touch carries the picked face/ST/UV through the existing `TouchObjectAsync` surface overload.
+- [x] **Object selection highlighting (2026-12-10):** right-clicking (and left-clicking) an object now draws the
+  official-style selection silhouette. `WorldSelectionGeometry` extracts the selected linkset family's triangles
+  CPU-side from the static cells/flat mesh by `WorldVertex.ObjectId` and from dynamic prim batches by
+  `ModelObjectId` (transformed by the live model matrix), caches them by selected id, mesh generations, family hash
+  and transform hash, and falls back to a 12-line bounds box for avatars, GPU-skinned attachments and extraction
+  failures. `WorldViewport.Selection.cs` draws two depth-tested, depth-write-off, alpha-blended outward shells with
+  front-face culling, thickness `max(0.02, distance(eye,center) * 0.01)`, after the scene and particles: yellow
+  `(1,1,0,0.8)` for a normal selection and dim cyan `(0.15,0.41,0.5,0.5)` for the transient right-click context
+  selection (`LLSelectMgr::renderSilhouettes`, `ContextSilhouetteColor`). Live at Shermerville: a right-click on the
+  bridge glass box highlighted the whole linked set in cyan and opened the context menu (UI Automation saw
+  `Touch | Properties… | Zoom In`); a left-click on a bridge railing highlighted the entire railing linkset in yellow
+  (`%TEMP%\verify-highlight.png`, `%TEMP%\verify-yellow.png`), proving family extraction and both colors. Clearing the
+  selection removes the pass; frame P50 stayed at 16.7 ms with no selection and showed no highlight-attributable cost.
+  Tests: `WorldSelectionGeometryTests`, `WorldObjectContextMenuTests`, `WorldViewportSelectionTests`, three surface-pick
+  tests and the selection shader dialect check; 501 Avalonia tests pass. Deviations: avatar highlight is a proxy box,
+  the menu is flat rather than a pie, and no Open/Buy/Play action is offered until those flows exist.
+- [x] **Camera controls live-verified (2026-12-10):** diagnostics at Shermerville confirmed the official numbers:
+  one wheel notch changed the follow distance 3.0923293 → 2.6003287, ratio 0.840896 (2^-0.25), and back on the
+  inverse notch; Ctrl+left at a 2D point moved the focus to the picked surface (184.995,103.442,48.142) and switched
+  to focused mode, a 2 px move changed nothing (4 px slop), and a 28 px move orbited the eye while the focus stayed
+  fixed; Alt+left drag down 30 px scaled the eye-to-focus radius by 0.742 (0.99^30 with the remaining easing), i.e.
+  drag-down zooms in. Frame P50 was 16.69 ms during the checks.
 - [ ] Test every gesture against the official viewer behaviour, including sky/ground picks (live verification blocked).
 
 ## E. Rendering and input optimization sweep
@@ -210,6 +586,11 @@ Large structural items (detail and measurements live in `performance-todo.md`; t
 - [x] P3 CPU-RGBA release, per-cell static rebuilds, and the flexible/moving dynamic path (performance-todo sections 1 and 4). Remaining items stay tracked in `performance-todo.md`.
 - [ ] Audit every frame stage for remaining allocation and draw-call cost (batch sorting/state keys, material UBOs,
   particle buffers, post-processing, shadow/probe scheduling).
+- [x] HUD draw-call culling (2026-12-10): `DrawHud` drew every batch, and large worn HUD linksets (the Shermerville
+  gesture panel has ~100 prims positioned off-screen) cost a draw call each. Batches whose bounding sphere lies
+  entirely outside the HUD orthographic range (x ±aspect/2, y ±0.5) are now skipped. Measured live in Shermerville:
+  HUD stage 4.74 ms → 0.45 ms average over samples, average frame interval 22.64 → 18.95 ms and average render
+  10.97 → 4.71 ms; the hands/pony HUDs are unchanged (`agent-temp/hud-cull-check2.png`).
 - [x] Audit input path: pointer/keyboard event allocations, dispatcher priorities, redundant camera updates. Key handlers
   reuse a `HashSet<Key>` and switch-based bindings (no per-event allocations); the only pointer-path allocation is the
   occasional right-click context record. Dispatcher timers now use explicit Normal/Default priorities, and camera
@@ -217,10 +598,117 @@ Large structural items (detail and measurements live in `performance-todo.md`; t
 - [ ] Draw-distance-driven LOD/culling and adaptive quality for weak GPUs.
 - [ ] Investigate progressive/streaming asset priorities and background-window throttling.
 
-## F. Blockers
+## F. Region environment / EEP-Windlight lighting (missing, discovered 2026-12-10)
 
-- [ ] **BLOCKED — live verification spawn.** The user asked for the Bonifacio top-right spawn near the people from
-  `last.jpg`, and prohibited Lusk. The smoke accounts' saved locations are Sandbox (`smoke-test.json`) and the viewer's
-  last-location setting now resolves to Morris. Need the exact Bonifacio/xxx/yyy/zzz coordinate (or log the account in
-  there once) before HUD/draw-distance/walking screenshots can be verified against `last.jpg`/`hud.jpg`.
+The renderer hard-codes its sun and sky: `WorldViewport` uses sun direction `(0.4, 0.8, 0.7)` in the sky shader
+(`_skySunDirectionLocation`, line ~6491) and the shadow pass (line ~5502), and `environmentColor()` is a fixed
+procedural gradient. The client, however, already speaks EEP: `client.Environment.GetRegionAsync` reads the
+`ExtEnvironment` capability and `GetLegacyAsync` reads the Windlight fallback (`ClientSession.Environment.cs`,
+`EnvironmentSettings.cs`). Nothing in the Avalonia viewer consumed it until the new `GET /environment` diagnostics
+endpoint, which now dumps the parsed region document and the day cycle's inline frame settings.
+
+Live Shermerville data (2026-12-10, badcoder):
+- `Name: "Region (legacy)"`, `IsDefault: false`, `DayLength: 14400 s` (4 h), `DayOffset: 57600 s`, 8 sky keyframes
+  at positions 0, 0.125 … 0.875 plus a water keyframe; all frames carry inline `type: "sky"` settings (`AssetId` null).
+- Each frame has the full EEP sky parameters: `sun_rotation` (quaternion), `sunlight_color`, `legacy_haze`
+  (`blue_horizon`, `blue_density`, `haze_horizon`, `haze_density`, `density_multiplier`, `distance_multiplier`),
+  `cloud_*`, `rayleigh_config`, `mie_config`, `absorption_config`, `star_brightness`, `dome_offset/radius`,
+  `sky_top/bottom_radius`, `planet_radius`, `moon_rotation/brightness`, etc.
+- Official current position: `fmod(epochSeconds + dayOffset, dayLength) / dayLength`
+  (`LLEnvironment::DayInstance::getProgress`, llenvironment.cpp:2758-2767). At 2026-12-10 23:xx UTC the position was
+  **0.935**, i.e. between the 0.875 and 0.0 frames, whose sun directions are below the horizon — the region was at
+  **night** while our viewer drew daylight. The day cycle advances one keyframe every 30 real minutes, so the
+  reference `nopfront.jpg` (dusk) was captured near a sunrise/sunset frame, not at a fixed default.
+- Official math: sun direction = `LLVector3::x_axis * sun_rotation`, normalized
+  (`LLSettingsSky::calculateHeavenlyBodyPositions`, llsettingssky.cpp:1335-1350); sun up when `dir.z >= 0`; light
+  direction switches between sun and moon; sky colors blend between the bounding keyframes by track position
+  (`LLEnvironment::getCurrentSky` and `LLSettingsBlender`). `RenderSkySunDisc`/atmospherics use the blended values.
+
+- [x] Implement current-frame resolution and blending from `EnvironmentSettings`: `WorldEnvironment.TrackPosition`
+  matches `LLEnvironment::DayInstance::getProgress`, and `WorldEnvironment.Resolve` finds the sky track, wraps the
+  bounding keyframes, parses each inline frame's `sun_rotation` (→ `x_axis * q`, normalized), `sunlight_color`,
+  `legacy_haze.blue_horizon`/`blue_density`, and lerps them (`WorldEnvironmentLighting.cs`). `GET /environment` now
+  reports the resolved `current` block and accepts `?position=` for arbitrary times. Tests:
+  `WorldEnvironmentTests` (formula, exact frames, blending, wrap-around, no-sky fallback).
+- [x] Apply the resolved environment to the renderer: `WorldViewport` gained an `EnvironmentLighting` styled property
+  (bound to `MainViewModel.RenderEnvironmentLighting`); `MainViewModel` fetches the environment once per region entry
+  (`client.Environment.GetRegionAsync`), re-resolves from the cached document on the 1 s world timer when the position
+  moves by ≥0.0005, and exposes `SetForcedEnvironmentPosition` through the new `environmentPosition` diagnostics action
+  for A/B captures. The main shader's `uSunDirection`/`uSunColor`/`uSkyHorizon`/`uSkyZenith` replace the hard-coded
+  sun `(0.4,0.8,0.7)`, direct color `(0.9,0.88,0.82)` and sky gradient; the sky pass and the directional shadow pass
+  use the same sun direction, and directional shadows are disabled while the sun is below the horizon. The EEP sunlight
+  color is normalized to its hue and scaled by the sun-elevation daylight factor; the legacy haze colors become the
+  sky gradient, dimmed toward a `0.22` moonlit floor at night. The EEP path raises the ambient scale to 0.9
+  (`uAmbientScale`) because `legacy_haze` colors are atmospheric coefficients rather than final radiance; the
+  no-environment fallback keeps the previous 0.45, so regions without ExtEnvironment look unchanged. Live: the region clock (position ≈0.96) renders a dark
+  night sky/clouds with the bridge silhouetted; `environmentPosition 0.75` renders a cool teal dusk; `0.4` renders the
+  lavender/pink dusk that matches `nopfront.jpg`'s palette; P50 stayed 16.68 ms and the GL error counter stayed 0.
+  Captures: `%TEMP%\env-now.png`, `env-sunset.png`, `face-env-0_4.png`, `face-env-0_5.png`.
+- [ ] Fetch external sky/water assets when a keyframe carries `AssetId` instead of inline data (`ViewerAssetType.Settings`).
+- [x] **Moon light at night**: `WorldEnvironmentLighting` now parses `moon_rotation`/`moon_brightness`, blends them,
+  and exposes `LightDirection`/`LightColor` exactly like `LLSettingsSky::getLightDirection`/`calculateLightSettings`
+  (sun while up, else the moon, else straight down; moonlight = sunlight color × moon brightness). The viewport's
+  direct-light direction/color and the sky's sun/moon disc use this switch; the moon fill is deliberately dim
+  (`0.9 × clamp(0.25 × moonBrightness, 0.04, 0.5)`). Live at the region clock (position ≈0.015, moon up at
+  z≈0.996): `/environment` reports `MoonIsUp true`, `lightColor ≈ (0.19,0.19,0.36)`, and the night screenshot shows a
+  faint blue-grey moonlight fill instead of the previous black scene (`%TEMP%\env-night-moon.png`). Tested by
+  `ResolveUsesTheExactFrameAtAKeyframe` (sun→ moon light switch and color).
+- [x] **Stars and environment fog color**: the sky shader now has a procedural star field driven by `star_brightness`
+  (scaled by `1/500`, visible only when daylight < 0.5); the lower hemisphere and clouds follow the frame brightness
+  (`uSkyBrightness`, `0.22 + 0.78 × daylight`) instead of a bright fixed grey/white; the world fog color uses the
+  environment horizon color (fog density still comes from the draw distance). Live night capture
+  `%TEMP%\env-stars-night.png` shows faint stars and dark clouds; the forced 0.4 dusk (`env-dusk-fog.png`) keeps the
+  lavender palette with the fog blending into the horizon. P50 16.69 ms.
+- [x] **User-facing environment time override (2026-12-10, user request)**: the World tab now has an
+  **Environment time** combo box beside the quality/draw-distance/frame-rate/render-scale selectors:
+  `Use estate time` (default), `Sunrise` (0.25), `Day` (0.5), `Sunset` (0.75) and `Night` (0.0). The choice is
+  persisted as `ViewerSettings.WorldEnvironmentTime` (0–4, clamped), applied immediately through the same
+  `WorldEnvironment.Resolve` path, and the diagnostics `environmentPosition` action still overrides it temporarily.
+  `/status.renderer` reports `environmentTime`, `environmentPosition` and `environmentDaylight`. Live via UI
+  Automation: selecting Day → `time=2, position=0.5, daylight=1`; Night → `time=4, position=0, daylight=0`;
+  Use estate time → `time=0, position=0.099` (region clock); P50 16.7 ms, no GL errors throughout.
+  Changing the preset also invalidates the directional shadow cascades: `UpdateDirectionalShadowMaps` now marks them
+  dirty when the environment light direction moves more than ~1° (`_shadowCapturedLightDirection`), so Day→Sunset
+  switches immediately recapture shadows instead of showing the previous sun's cascades. Live captures:
+  `%TEMP%\shadow-day.png` (overhead sun) vs `shadow-day-low.png`/`shadow-sunset.png` (low sun).
+- [x] **Separate sun and moon discs**: the sky pass now draws the actual sun (`uSunDirection`/`uSunColor`) and moon
+  (`uMoonDirection`/`uMoonColor`) discs independently of which one lights the scene, using the EEP sun/moon rotations
+  and `moon_brightness`. The preset scenes render with the correct body visible (e.g. Day shows the sun, Night the
+  brighter moon); `_environmentLightDirection` remains the light/shadow direction.
+- [x] **Environment water color and glint**: `WorldEnvironment.Resolve` now reads the water track's
+  `water_fog_color` (track 0, e.g. Shermerville `(0.016, 0.149, 0.251)`), and the main shader's water branch uses it
+  as the base water color (dimmed with the daylight factor) instead of the fixed `baseColor × 0.55`; the specular
+  glint uses the current direct-light color (`uSunColor`) so it follows the sun/moon. Live at `environmentPosition=0.5`
+  looking down from the bridge (`%TEMP%\water-down.png`) the sea renders as the official dark blue with the wave
+  normal texture; P50 16.66 ms, GPU scene 6.9 ms with `LIBFOPSLOP_GPU_TIMING=1`. Tested by
+  `ResolveReadsTheWaterFogColor`.
+- [x] **Underwater fog from the water track**: the region water height is now a `WorldViewport.WaterHeight` binding
+  (`MainViewModel.RenderWaterHeight`, set from the handshake/fixture). When the camera eye is below that plane the
+  renderer switches the fog to the water track's `water_fog_color`/`water_fog_density` (visibility ≈5 m), clears to the
+  water color, and draws a flat water-tinted sky without sun/moon/stars/clouds. Live: teleporting the avatar off the
+  bridge to z≈0.96 with `waterHeight 20` produces the dark-blue underwater scene (`%TEMP%\underwater.png`), P50
+  16.69 ms; returning to the bridge restores the normal atmosphere. Tested by `ResolveReadsTheWaterFogColor`
+  (fog density included).
+- [x] **Textured cloud layer (2026-12-10)**: `WorldEnvironment.Resolve` now reads the bounding sky frames'
+  `cloud_id` (first non-empty) into `WorldEnvironmentLighting.CloudTextureId`; `RefreshEnvironmentLighting` loads it
+  through the normal texture-cache path (`prioritize: true`), and the viewport keeps it resident by including it in
+  `ActiveTextureIds` (`_activeEnvironmentTextureIds`). The sky pass binds it as `uCloudTexture`/`uCloudTextured` and
+  samples the authored tiling grayscale field (white = cloud), with the previous procedural `cloudNoise` kept as the
+  fallback until the upload lands or on grids without a cloud id. The compatibility GLSL path is rewritten to
+  `texture2D` like the other shaders. Live at Shermerville: forced `environmentPosition=0.5` and `0.73` both show the
+  region's baked cloud shapes (`agent-temp/cloud-test-noon.png`, `cloud-test-dusk.png`), confirming the map replaced
+  the procedural noise; P50 ~16.7 ms, 43–46 FPS, no GL errors (509 Avalonia tests pass).
+- [ ] Remaining environment work: fog **density** above water from the frames, external asset-backed sky/water
+  frames (`ViewerAssetType.Settings`), a textured moon disc (`moon_id`, texture already fetched), the water
+  `normal_map` layer, and the full Preetham/atmospheric scattering model instead of the linear gradient.
+- [ ] Verify against `nopfront.jpg`: compare a face crop at `environmentPosition=0.4`/`0.75` with the reference. The
+  environment tone now matches (lavender dusk), and the remaining face differences are the authored violet-vs-blue eye
+  tint and lighting/exposure, not geometry or mapping.
+
+## G. Blockers
+
+- [ ] **Live verification spawn.** Superseded as the general blocker on 2026-12-10: the user set the account's last
+  location to `Straits of Shermerville` and asked for login start `last`, with a new reference `nopfront.jpg` (see
+  section 0). The HUD/draw-distance/walking checks were live-verified at Moose Beach; the old request for the exact
+  Bonifacio top-right coordinate from `last.jpg` is no longer needed unless those specific screenshots are revisited.
 - [ ] Do not install packages/software; mark here and ask first.

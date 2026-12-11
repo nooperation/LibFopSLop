@@ -127,6 +127,12 @@ namespace LibFopSLop.Avalonia.World
             return Vector3.Transform(position, s_toRender);
         }
 
+        /// <summary>The inverse of <see cref="ToRenderPosition"/>: a render-space point back to Second Life region space.</summary>
+        public static Vector3 ToSecondLifePosition(Vector3 position)
+        {
+            return Vector3.Transform(position, s_toSecondLife);
+        }
+
         /// <summary>
         /// Converts a Second Life space transform into the equivalent render-space transform, for replaying
         /// geometry that was baked in the render frame (render = SL * C, so the render transform is C⁻¹ * T * C).
@@ -333,10 +339,27 @@ namespace LibFopSLop.Avalonia.World
         {
             ArgumentNullException.ThrowIfNull(worldObject);
             var factor = float.IsFinite(volumeLodFactor) ? Math.Clamp(volumeLodFactor, 0.25f, 4f) : 1f;
-            var radius = Math.Max(worldObject.Scale.Length() * 0.5f, 0.1f);
-            var distance = Math.Max(Vector3.Distance(cameraPosition, worldObject.Position), radius);
-            var projectedSize = radius / (distance * MathF.Tan(MathF.PI / 6f)) * factor;
-            return SelectLod(projectedSize);
+            // LLVOVolume::calcLOD (dynamic LOD): distance is ramped inside sLODFactor*2, multiplied by
+            // PI/3, then radius/distance is compared against LLVolumeLODGroup::mDetailThresholds
+            // {0.03, 0.06, 0.24, 3.0}. The viewer uses the scale vector's length as the radius (the
+            // source notes it is not a true radius, so prims get more detail than a half-extent would
+            // give), and the user's RenderVolumeLODFactor scales the tangent.
+            var radius = worldObject.Scale.Length();
+            var distance = Vector3.Distance(cameraPosition, worldObject.Position);
+            if (float.IsFinite(distance) == false || float.IsFinite(radius) == false || distance <= 0.0001f || radius <= 0.0001f)
+            {
+                return 3;
+            }
+
+            const float RampDistance = 2f; // LLVOVolume::sLODFactor (1) * 2.
+            if (distance < RampDistance)
+            {
+                distance = distance * distance / RampDistance;
+            }
+
+            distance *= MathF.PI / 3f;
+            var tangent = factor * radius / distance;
+            return tangent <= 0.03f ? 0 : tangent <= 0.06f ? 1 : tangent <= 0.24f ? 2 : 3;
         }
 
         /// <summary>

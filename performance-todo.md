@@ -244,6 +244,12 @@ time-slices `rebuildPriorityGroups` / `updateGeom` (`pipeline.cpp:2830`).
   could have changed. The base terrain/water key uses an 8 m quantized camera, so walking reuses terrain/water too.
   The 48 m `cameraMoved` trigger remains purely as an LOD refresh cadence; quality/draw-distance changes reset the
   cache. Covered by `CameraMovesReuseCellsWhoseLodDistanceDidNotChange`.*
+  *Density-64 verification (2026-12-10, offline fixture, 8,204 prims, test settings `worldDrawDistance` 32 vs 96,
+  12 s settle): DD 32 built 746,338 vertices in 1,152 static batches with 104 visible batches and P50 16.69 ms;
+  DD 96 built 1,627,330 vertices in 3,096 batches with 433 visible and P50 49.97 ms (average render 2.74 vs
+  20.29 ms). The build ring is `drawDistance + 48 m`, so the cap still tessellates a margin around the camera but
+  more than halves the built geometry and restores 60 FPS on 8k prims. A true tens-of-thousands live region is the
+  only unverified scale point.*
 - [x] **Move flexible prims and moving objects to a dynamic path (H, frame).** Like the viewer's active drawables, put
   flexi prims, physical or scripted movers, and terse-updated objects in a small dynamic partition. Draw it with a
   per-object `uModel` matrix (already in the shader); flexi vertices update in a small streaming buffer. A terse update
@@ -330,10 +336,17 @@ time-slices `rebuildPriorityGroups` / `updateGeom` (`pipeline.cpp:2830`).
 
 ## 2. Level of detail
 
-- [ ] **Prim volume LOD by projected size (H, both).** Port `LLVOVolume::computeLODDetail` / `calcLOD`
+- [x] **Prim volume LOD by projected size (H, both).** Port `LLVOVolume::computeLODDetail` / `calcLOD`
   (`llvovolume.cpp:1469–1651`): detail scales 1, 1.5, 2.5 and 4, chosen from distance, radius and
   `RenderVolumeLODFactor`, with hysteresis. Profiles currently use fixed segment counts
-  (`WorldVolumeMeshBuilder.cs` ~475–505).
+  (`WorldVolumeMeshBuilder.cs` ~475–505). **Final 2026-12-10:** `SelectVolumeLod` now uses the exact dynamic-LOD
+  formula — radius = `Scale.Length()` (the viewer's non-halved radius), distance ramped inside `sLODFactor * 2`,
+  multiplied by `PI/3`, tangent compared against `mDetailThresholds` {0.03, 0.06, 0.24, 3.0} with the user
+  bias scaling the tangent. Density-24 benchmark (Debug, offline fixture): 208,304 → **248,280 vertices**
+  (+19%), 120,442 → 139,954 triangles, `lastStaticMs` 377 → 370, frame pacing P50 16.73 ms (60 FPS), average
+  render 2.76 ms, scene stage 2.08 ms, 616 static batches — so the faithful thresholds are affordable. Tests
+  updated: `VolumeLodBiasScalesPrimDetail` (0.5× now keeps detail 2.5 at 8 m per the official tangent) and
+  `PrimDetailFollowsTheViewerLodScales` (20 m → 2.5, 40 m → 1.5).
   *Progress: volume prims now follow the viewer's four detail scales (1, 1.5, 2.5 and 4) selected from projected
   size: circle profiles use the viewer's `MIN_DETAIL_FACES * detail` (6–24 sides, capped at the authored 16-segment
   ring) and curved paths use `(6 * detail + twist * 3.5 * (detail - 0.5)) * revolutions` points, while squares,
@@ -346,6 +359,13 @@ time-slices `rebuildPriorityGroups` / `updateGeom` (`pipeline.cpp:2830`).
   0.5× → 190,280 vertices / 111,682 triangles, 1× → 208,304 / 120,442, 2× → 244,748 / 138,190, all at 60 FPS.
   `WorldSceneTests.VolumeLodBiasScalesPrimDetail` and `PrimDetailFollowsTheViewerLodScales` cover the mapping. A
   dedicated per-object volume hysteresis margin remains open (the cell-cache tolerance covers rebuild flapping).*
+  *Follow-up (2026-12-10, worn-sculpt face fix): the avatar overlay now selects sculpt detail with the exact
+  `LLVOVolume::calcLOD`/`computeLODDetail` formula (near ramp `sLODFactor*2`, `distance *= PI/3`, radius =
+  scale length, thresholds 0.03/0.06/0.24/3.0), folded into a coarse camera-distance band in the fragment cache.
+  Live at ~5 m the remote overlay dropped 191,614 → 119,002 vertices. The static path's older projected-size
+  approximation (`SelectVolumeLod`: radius = scale length × 0.5, `tan(PI/6)`, thresholds 0.04/0.12/0.35) was
+  unified onto the same exact formula: density-24 rose 208,304 → 248,280 vertices (+19%) while frame pacing
+  stayed at P50 16.73 ms with the scene stage at 2.08 ms and build time unchanged (see the item above).*
 - [x] **Mesh asset LOD by projected size (H, load + frame).** `WorldGeometryAssetService` always decodes LOD 2. Select
   lowest, low, medium or high per object the way `llvovolume.cpp:565, 1651` does, and swap LOD when the object's
   projected size changes. `SelectRenderMeshLod` already picks 0–3 from projected size (avatar parts share their
@@ -430,6 +450,17 @@ at full quality all the time.
   FXAA or bloom) unless a reduced render-resolution target is needed for upscaling, skipping the full-screen resolve;
   Balanced/High still use the scene target for FXAA and bloom. Bloom already runs on a half-resolution target
   (`EnsureBloomTarget`); quarter resolution and a free-standing "bloom off" path for Balanced/High remain optional.
+- [x] **Anisotropic filtering on mipmapped world textures (M, face/ground quality).** The official viewer's
+  textures default to `TFO_ANISOTROPIC` (`llimagegl.cpp:568`) and `LLTexUnit::setTextureFilteringOptionFast` applies
+  `glTexParameterf(GL_TEXTURE_MAX_ANISOTROPY, RenderAnisotropicLevel)` clamped to the driver maximum
+  (`llrender.cpp:527-538`); the featuretable tiers are 0/2/4/8 with 16 on the highest GPU profile. We sampled every
+  world texture with trilinear mips only, which smears steeply viewed surfaces (the face atlas at an angle, ground
+  planes) into visible blocks. `WorldViewport` now detects `GL_EXT_texture_filter_anisotropic`, adds a
+  `glTexParameterf` binding, sets the level (1/2/4/8 for Low/Balanced/High/Ultra) on every mipmapped upload, and
+  reports `textureCache.anisotropicFiltering` / `anisotropyLevel` in `/status`. Live Shermerville at High with the
+  initial mapping (8×): frame P50 16.69 ms, GPU scene 6.6 ms and HUD 1.24 ms from `EXT_disjoint_timer_query`, so
+  anisotropic filtering has no measurable frame cost at this scene. The mapping was then aligned to the official
+  tiers (Low 1×/off, Balanced 2×, High 4×, Ultra 8×); the 4× High state was re-checked live.
 - [x] **Frame cap, vsync and background throttling (M, both).** The fixture benchmark rendered uncapped at 143 FPS.
   Add an FPS limit and vsync option, and throttle to a low rate when the window is unfocused or minimized, so the
   laptop doesn't burn CPU and GPU time on frames nobody sees. The World tab now has a persisted frame-rate cap

@@ -241,14 +241,66 @@ public sealed class WorldAssetMeshDecoderTests
         var mesh = WorldMeshBuilder.Build(scene.Capture(), Vector3.Zero, 32);
 
         Assert.NotEmpty(mesh.Vertices);
-        Assert.True(mesh.Vertices.Select(vertex => vertex.TextureCoordinate.X).Distinct().Count() > 4);
+        Assert.True(mesh.Vertices.Select(vertex => vertex.TextureCoordinate.Y).Distinct().Count() > 4);
         Assert.All(mesh.Vertices, vertex =>
         {
-            // The default prim uses a square profile, whose viewer texture coordinates span 0..4.
+            // Sculpted surfaces use the viewer's face coordinate order (LLVolumeFace::createSide
+            // sets tc = (ss, tt)): S is the profile coordinate (0..4 for a flat square profile)
+            // and T is the path coordinate (0..1).
             Assert.InRange(vertex.TextureCoordinate.X, 0, 4);
             Assert.InRange(vertex.TextureCoordinate.Y, 0, 1);
             Assert.True(float.IsFinite(vertex.Normal.X) && float.IsFinite(vertex.Normal.Y) && float.IsFinite(vertex.Normal.Z));
         });
+    }
+
+    [Fact]
+    public void SculptSideTrianglesFaceOutward()
+    {
+        // A plane sculpt (R -> local X, G -> local Y) built from the viewer's square profile.
+        const int size = 32;
+        var pixels = new byte[size * size * 4];
+        for (var y = 0; y < size; y++)
+        {
+            for (var x = 0; x < size; x++)
+            {
+                var offset = (y * size + x) * 4;
+                pixels[offset] = (byte)(x * 8);
+                pixels[offset + 1] = (byte)(y * 8);
+                pixels[offset + 2] = 128;
+                pixels[offset + 3] = byte.MaxValue;
+            }
+        }
+
+        var scene = new WorldScene();
+        scene.AddOrUpdate(new WorldSceneObject(
+            Guid.NewGuid(),
+            1,
+            0,
+            Vector3.Zero,
+            Quaternion.Identity,
+            Vector3.One,
+            WorldPrimitiveShape.Box,
+            Vector4.One)
+        {
+            GeometryAssetId = Guid.NewGuid(),
+            Geometry = new WorldObjectMesh([], [], [], [])
+            {
+                SculptMap = new WorldSculptMap(pixels, size, size, 3),
+            },
+        });
+
+        var mesh = WorldMeshBuilder.Build(scene.Capture(), Vector3.Zero, 32);
+        Assert.NotEmpty(mesh.Indices);
+
+        // The map's X/Y gradients leave the authored face pointing along Second Life -Z, which is
+        // render-space -Y. Sculpted prims used to emit their side triangles in the opposite order, so
+        // back-face culling removed the visible surface (inside-out heads, ears and muzzles on worn
+        // sculpt attachments).
+        var triangleNormal = Vector3.Cross(
+            mesh.Vertices[mesh.Indices[1]].Position - mesh.Vertices[mesh.Indices[0]].Position,
+            mesh.Vertices[mesh.Indices[2]].Position - mesh.Vertices[mesh.Indices[0]].Position);
+        Assert.True(triangleNormal.Y < 0, $"sculpt triangle normal Y was {triangleNormal.Y}");
+        Assert.True(mesh.Vertices[mesh.Indices[0]].Normal.Y < 0);
     }
 
     [Fact]

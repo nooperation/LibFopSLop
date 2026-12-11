@@ -101,7 +101,7 @@ namespace LibFopSLop.Tests
         [Theory]
         [InlineData(false)]
         [InlineData(true)]
-        public void CompressedRootShapeReadbackHonorsSculptParameters(bool sculpted)
+        public void CompressedRootShapeReadbackKeepsVolumeParametersForSculpts(bool sculpted)
         {
             var full = ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.None);
             var shape = full[120..143];
@@ -128,14 +128,9 @@ namespace LibFopSLop.Tests
             Assert.Equal(s_objectId, observed.Id);
             Assert.Equal((byte)ObjectMaterial.Wood, observed.Material);
             Assert.Equal((byte)ObjectClickAction.Sit, observed.ClickAction);
-            if (sculpted == true)
-            {
-                Assert.Null(observed.Shape);
-            }
-            else
-            {
-                Assert.Equal(new SimPrimitiveShape(), observed.Shape);
-            }
+            // The compressed update always packs the volume parameters before the texture entry,
+            // sculpted or not; the sculpt extra parameter does not replace them.
+            Assert.Equal(new SimPrimitiveShape(), observed.Shape);
         }
 
         [Fact]

@@ -73,6 +73,54 @@ namespace LibFopSLop.Avalonia.Tests
             Assert.InRange(center.Y, 0.45f, 0.55f);
         }
 
+        [Fact]
+        public void HudBatchVisibilityCullsOnlyBatchesOutsideTheOrthographicViewport()
+        {
+            const float aspect = 1.5f; // half width 0.75
+            Assert.True(WorldHudLayout.IsBatchVisible(new Vector3(0, 0, -1), 0.1f, aspect));
+            Assert.True(WorldHudLayout.IsBatchVisible(new Vector3(0.7f, 0.45f, -1), 0.1f, aspect));
+            Assert.True(WorldHudLayout.IsBatchVisible(new Vector3(0.85f, 0, -1), 0.2f, aspect));
+            Assert.False(WorldHudLayout.IsBatchVisible(new Vector3(-2, 0, -1), 0.1f, aspect));
+            Assert.False(WorldHudLayout.IsBatchVisible(new Vector3(2, 0, -1), 0.1f, aspect));
+            Assert.False(WorldHudLayout.IsBatchVisible(new Vector3(0, 1.5f, -1), 0.1f, aspect));
+            Assert.False(WorldHudLayout.IsBatchVisible(new Vector3(0, -1.5f, -1), 0.1f, aspect));
+            // An unknown viewport size must not cull anything.
+            Assert.True(WorldHudLayout.IsBatchVisible(new Vector3(10, 10, -1), 0.1f, 0f));
+            Assert.True(WorldHudLayout.IsBatchVisible(new Vector3(10, 10, -1), float.NaN, aspect));
+        }
+
+        [Theory]
+        [InlineData(1f)]
+        [InlineData(16f / 9f)]
+        [InlineData(3f)]
+        public void HudElementKeepsItsAspectRatioOnAnyViewport(float aspect)
+        {
+            var scene = new WorldScene();
+            var avatarId = Guid.NewGuid();
+            var attachmentId = Guid.NewGuid();
+            scene.AddOrUpdate(CreateAvatar(avatarId));
+            scene.AddOrUpdate(CreateAttachment(attachmentId, WorldHudLayout.TopRight));
+
+            var mesh = WorldHudOverlayBuilder.Build(scene.Capture(), avatarId, aspect);
+
+            Assert.NotNull(mesh);
+            var min = new Vector3(float.MaxValue);
+            var max = new Vector3(float.MinValue);
+            foreach (var vertex in mesh!.Vertices)
+            {
+                min = Vector3.Min(min, vertex.Position);
+                max = Vector3.Max(max, vertex.Position);
+            }
+
+            // The HUD pass divides the mesh X by the aspect, so uniform on-screen scaling requires
+            // the builder's horizontal (X) extent to equal its vertical (Y) extent at every aspect.
+            // Anchoring the point at the screen corner is checked by the test above.
+            var width = max.X - min.X;
+            var height = max.Y - min.Y;
+            Assert.True(width > 0);
+            Assert.Equal(height, width, 3);
+        }
+
         private static WorldSceneObject CreateAttachment(Guid attachmentId, byte attachmentPoint)
         {
             return new WorldSceneObject(

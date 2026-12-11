@@ -43,6 +43,34 @@ namespace LibFopSLop.Avalonia.Services
                     }
                 }
 
+                // A failed download or decode must not stick as a permanently-null entry: the avatar
+                // would keep that animation missing for the whole session (a bento tail or face part
+                // frozen in its bind pose) even though the next animation-state update would have
+                // retried it. Evict failed tasks so the next request fetches again.
+                if (existing.IsCompleted == false)
+                {
+                    _ = existing.ContinueWith(
+                        completed =>
+                        {
+                            if (completed.Status == TaskStatus.RanToCompletion && completed.Result is not null)
+                            {
+                                return;
+                            }
+
+                            lock (_gate)
+                            {
+                                if (_cache.TryGetValue(animationId, out var current) == true
+                                    && ReferenceEquals(current, completed) == true)
+                                {
+                                    _cache.Remove(animationId);
+                                }
+                            }
+                        },
+                        CancellationToken.None,
+                        TaskContinuationOptions.ExecuteSynchronously,
+                        TaskScheduler.Default);
+                }
+
                 task = existing;
             }
 
@@ -75,6 +103,9 @@ namespace LibFopSLop.Avalonia.Services
                     animation.Duration,
                     animation.Loop,
                     joints = animation.Joints.Count,
+                    // Full joint list: bento animations that never reach a body part are invisible in a
+                    // bare joint count, and tail/joint name mismatches are the usual cause.
+                    jointNames = animation.Joints.Select(joint => joint.JointName).ToArray(),
                     rotationKeys = animation.Joints.Sum(joint => joint.RotationKeys.Count),
                     positionKeys = animation.Joints.Sum(joint => joint.PositionKeys.Count),
                     positionRanges = animation.Joints

@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Text.Json;
 using Avalonia.Media;
 using LibFopSLop.Avalonia.Services;
 
@@ -45,6 +46,17 @@ public sealed class ViewerSettingsTests
         Assert.True(settings.AutoScrollTranscript);
         Assert.False(settings.AnnounceOnlyWhenUnfocused);
         Assert.Equal(3000, settings.NetworkBandwidthKbps);
+    }
+
+    [Fact]
+    public void EnvironmentTimeDefaultsToEstateClockAndRoundTrips()
+    {
+        Assert.Equal(0, new ViewerSettings().WorldEnvironmentTime);
+
+        var settings = new ViewerSettings { WorldEnvironmentTime = 3 };
+        var json = JsonSerializer.Serialize(settings);
+        Assert.Contains("\"WorldEnvironmentTime\":3", json, StringComparison.Ordinal);
+        Assert.Equal(3, JsonSerializer.Deserialize<ViewerSettings>(json)!.WorldEnvironmentTime);
     }
 
     [Fact]

@@ -108,6 +108,10 @@ namespace LibFopSLop.Avalonia.ViewModels
         private readonly Dictionary<Guid, IReadOnlyList<AvatarAnimationSignal>> _avatarAnimationPending = new();
         private readonly Dictionary<Guid, long> _avatarAnimationNextAttempt = new();
         private readonly Dictionary<Guid, AvatarLocomotion> _avatarLocomotion = new();
+        /// <summary>The last blended animation sample posed for each avatar, for live diagnostics.</summary>
+        private readonly Dictionary<Guid, SecondLifeAnimationSample> _avatarBlendedSamples = new();
+        /// <summary>The worn-mesh joint overrides last applied to each posed avatar, for live diagnostics.</summary>
+        private readonly Dictionary<Guid, SecondLifeJointOverrides> _avatarJointOverrides = new();
         private readonly Dictionary<Guid, SecondLifeAvatarPhysicsController> _avatarPhysics = new();
         private readonly Dictionary<Guid, Matrix4x4[]> _avatarBodyPalettes = [];
         private readonly HashSet<Guid> _avatarPhysicsGeometryPending = [];
@@ -366,6 +370,47 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public WorldCamera RenderCamera { get; } = new();
 
+        private EnvironmentSettings? _environmentSettings;
+        private ulong _environmentRegionHandle;
+        private double? _forcedEnvironmentPosition;
+        private WorldEnvironmentLighting? _renderEnvironmentLighting;
+        private double _lastEnvironmentPosition = double.NaN;
+        private readonly HashSet<Guid> _environmentTextureRequests = [];
+
+        /// <summary>The region environment lighting pushed to the viewport; null keeps the default daylight.</summary>
+        public WorldEnvironmentLighting? RenderEnvironmentLighting
+        {
+            get => _renderEnvironmentLighting;
+            private set
+            {
+                if (Equals(_renderEnvironmentLighting, value))
+                {
+                    return;
+                }
+
+                _renderEnvironmentLighting = value;
+                OnPropertyChanged(nameof(RenderEnvironmentLighting));
+            }
+        }
+
+        private float? _renderWaterHeight;
+
+        /// <summary>The region water plane height for the viewport's underwater fog.</summary>
+        public float? RenderWaterHeight
+        {
+            get => _renderWaterHeight;
+            private set
+            {
+                if (Nullable.Equals(_renderWaterHeight, value))
+                {
+                    return;
+                }
+
+                _renderWaterHeight = value;
+                OnPropertyChanged(nameof(RenderWaterHeight));
+            }
+        }
+
         public int WorldQualityLevel
         {
             get => _settings.WorldQualityLevel;
@@ -422,6 +467,33 @@ namespace LibFopSLop.Avalonia.ViewModels
                 OnPropertyChanged();
             }
         }
+
+        /// <summary>
+        /// Environment time override: 0 follows the estate/region clock, 1 sunrise, 2 day, 3 sunset,
+        /// 4 night. A preset fixes the day-cycle position so the scene is visible regardless of the
+        /// region's current time.
+        /// </summary>
+        public int WorldEnvironmentTime
+        {
+            get => _settings.WorldEnvironmentTime;
+            set
+            {
+                var time = Math.Clamp(value, 0, 4);
+                if (_settings.WorldEnvironmentTime == time)
+                {
+                    return;
+                }
+
+                _settings.WorldEnvironmentTime = time;
+                _settings.Save();
+                _lastEnvironmentPosition = double.NaN;
+                RefreshEnvironmentLighting();
+                OnPropertyChanged();
+            }
+        }
+
+        private double? EffectiveForcedEnvironmentPosition =>
+            _forcedEnvironmentPosition ?? WorldEnvironment.PresetPosition(WorldEnvironmentTime);
 
         /// <summary>Matches the decoded texture cap to the GPU budget the tier can actually use.</summary>
         private void ApplyTextureDecodeBudget()
@@ -571,6 +643,23 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        /// <summary>Draw floating display-name/username tags above other residents in the 3D view.</summary>
+        public bool WorldShowNameTags
+        {
+            get => _settings.WorldShowNameTags;
+            set
+            {
+                if (_settings.WorldShowNameTags == value)
+                {
+                    return;
+                }
+
+                _settings.WorldShowNameTags = value;
+                _settings.Save();
+                OnPropertyChanged();
+            }
+        }
+
         private float EffectiveWorldDrawDistance => WorldDrawDistance > 0
             ? WorldDrawDistance : WorldViewport.SelectQualityDrawDistance(WorldQualityLevel);
 
@@ -637,6 +726,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 RenderScene.ApplyTexture(generation, texture);
             }
             RenderScene.SetWaterHeight(fixture.WaterHeight);
+            RenderWaterHeight = fixture.WaterHeight;
             RenderScene.SetSelfAvatarPresentation(WorldSceneFixture.SelfAvatarId, null);
             RenderCamera.Update(new Vector3(128, 128, 24), Vector3.UnitX);
             KeepChatOpenAfterDisconnect = true;
@@ -1707,13 +1797,26 @@ namespace LibFopSLop.Avalonia.ViewModels
                             continue;
                         }
 
+                        var animationSample = entry.Animation.Sample(skeleton, entry.Animation.ResolveTime(elapsed));
+                        if (WorldAvatarOverlayBuilder.DebugIgnoreAnimationPositions == true)
+                        {
+                            animationSample = new SecondLifeAnimationSample(
+                                animationSample.Rotations,
+                                new Vector3?[skeleton.Bones.Count]);
+                        }
+
                         samples.Add((
-                            entry.Animation.Sample(skeleton, entry.Animation.ResolveTime(elapsed)),
+                            animationSample,
                             entry.Animation.GetJointPriorities(skeleton),
                             weight));
                     }
 
                     blended = SecondLifeAnimation.Blend(samples);
+                }
+
+                if (blended is not null)
+                {
+                    _avatarBlendedSamples[avatar.Id] = blended;
                 }
 
                 var wearableWeights = GetAvatarWearableWeights(avatar.Id);
@@ -1724,6 +1827,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 try
                 {
                     jointOverrides = CollectAvatarJointOverrides(avatarWorn);
+                    _avatarJointOverrides[avatar.Id] = jointOverrides;
                 }
                 catch (Exception exception)
                 {
@@ -1887,6 +1991,20 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
             }
             _avatarPhysicsGeometryPending.IntersectWith(activeAvatars);
+            foreach (var avatarId in _avatarBlendedSamples.Keys.ToArray())
+            {
+                if (activeAvatars.Contains(avatarId) == false)
+                {
+                    _avatarBlendedSamples.Remove(avatarId);
+                }
+            }
+            foreach (var avatarId in _avatarJointOverrides.Keys.ToArray())
+            {
+                if (activeAvatars.Contains(avatarId) == false)
+                {
+                    _avatarJointOverrides.Remove(avatarId);
+                }
+            }
             foreach (var avatarId in _avatarAttachmentFrames.Keys.ToArray())
             {
                 if (activeAvatars.Contains(avatarId) == false)
@@ -2070,6 +2188,18 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public long RemoteAvatarGeometryUpdateCount => Interlocked.Read(ref _remoteAvatarGeometryUpdates);
 
+        /// <summary>The last blended animation sample for one avatar, for live diagnostics.</summary>
+        public SecondLifeAnimationSample? GetAvatarAnimationSample(Guid avatarId)
+        {
+            return _avatarBlendedSamples.GetValueOrDefault(avatarId);
+        }
+
+        /// <summary>The worn-mesh joint overrides last applied to one avatar, for live diagnostics.</summary>
+        public SecondLifeJointOverrides? GetAvatarJointOverrides(Guid avatarId)
+        {
+            return _avatarJointOverrides.GetValueOrDefault(avatarId);
+        }
+
         /// <summary>Driven physics morph weights for one avatar, for live diagnostics.</summary>
         public IReadOnlyDictionary<int, float> GetAvatarPhysicsDrivenWeights(Guid avatarId)
         {
@@ -2229,6 +2359,20 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             RefreshTerrainMaterial(client);
+            if (_environmentSettings is null || _environmentRegionHandle != location.RegionHandle)
+            {
+                var changedRegion = _environmentRegionHandle != 0 && _environmentRegionHandle != location.RegionHandle;
+                _environmentRegionHandle = location.RegionHandle;
+                if (changedRegion)
+                {
+                    // Do not keep the previous region's sky while the new document loads.
+                    _environmentSettings = null;
+                    _lastEnvironmentPosition = double.NaN;
+                    RenderEnvironmentLighting = null;
+                }
+
+                _ = LoadEnvironmentLightingAsync(client, _sessionLifetime.Token);
+            }
         }
 
         private void HandleRenderObjectChanged(ObjectChangedEvent changed)
@@ -2918,6 +3062,13 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        /// <summary>Diagnostics: downloads and decodes any texture id for inspection (environment assets included).</summary>
+        internal async Task<WorldTextureAsset?> LoadDiagnosticTextureAsync(Guid textureId, CancellationToken cancellationToken)
+        {
+            var client = Client ?? throw new InvalidOperationException("The viewer is not connected.");
+            return await _worldTextureAssets.GetAsync(client, textureId, cancellationToken, prioritize: true).ConfigureAwait(false);
+        }
+
         private void QueueRenderTexture(SecondLifeClient client, Guid textureId, bool prioritize = false)
         {
             if (textureId == Guid.Empty
@@ -3029,6 +3180,90 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        /// <summary>
+        /// Reads the region's EEP/Windlight environment once per region entry. The day cycle is resolved
+        /// locally after this; the grid only supplies the document.
+        /// </summary>
+        private async Task LoadEnvironmentLightingAsync(SecondLifeClient client, CancellationToken cancellationToken)
+        {
+            try
+            {
+                var settings = await client.Environment.GetRegionAsync(cancellationToken).ConfigureAwait(false);
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                _environmentSettings = settings;
+                _environmentTextureRequests.Clear();
+                _lastEnvironmentPosition = double.NaN;
+                await Dispatcher.UIThread.InvokeAsync(RefreshEnvironmentLighting);
+            }
+            catch (Exception exception) when (exception is EnvironmentException or GridException or InvalidOperationException or OperationCanceledException)
+            {
+                // The region may not grant ExtEnvironment; the renderer keeps its default daylight.
+            }
+        }
+
+        /// <summary>
+        /// Re-resolves the active sky frame from the cached environment document. Called from the 1 s world
+        /// timer; the position only advances enough to matter every few seconds, so sub-threshold ticks skip
+        /// the resolve and the property change.
+        /// </summary>
+        private void RefreshEnvironmentLighting()
+        {
+            var settings = _environmentSettings;
+            if (settings is null)
+            {
+                return;
+            }
+
+            var now = DateTimeOffset.UtcNow;
+            var forcedPosition = EffectiveForcedEnvironmentPosition;
+            var position = forcedPosition ?? WorldEnvironment.TrackPosition(settings.DayLength, settings.DayOffset, now);
+            if (forcedPosition is null
+                && double.IsFinite(position)
+                && Math.Abs(position - _lastEnvironmentPosition) < 0.0005)
+            {
+                return;
+            }
+
+            var lighting = WorldEnvironment.Resolve(settings, now, forcedPosition);
+            if (lighting is null)
+            {
+                return;
+            }
+
+            RenderEnvironmentLighting = lighting;
+            _lastEnvironmentPosition = lighting.Position;
+            if (Client is { } client)
+            {
+                // Load the sky frame's authored cloud and moon textures into the scene texture cache;
+                // the viewport keeps them resident through ActiveTextureIds and samples them in the sky pass.
+                QueueEnvironmentTexture(client, lighting.CloudTextureId);
+                QueueEnvironmentTexture(client, lighting.MoonTextureId);
+            }
+        }
+
+        private void QueueEnvironmentTexture(SecondLifeClient client, Guid textureId)
+        {
+            if (textureId != Guid.Empty && _environmentTextureRequests.Add(textureId))
+            {
+                _ = LoadRenderTextureAsync(client, textureId, _sessionLifetime.Token, prioritize: true);
+            }
+        }
+
+        /// <summary>
+        /// Diagnostics: forces a day-cycle position (0..1) for A/B captures, or null to resume the
+        /// selected estate/preset time. The environment document must already be loaded.
+        /// </summary>
+        internal void SetForcedEnvironmentPosition(double? position)
+        {
+            _forcedEnvironmentPosition = position is >= 0 and <= 1 ? position : null;
+            _lastEnvironmentPosition = double.NaN;
+            RefreshEnvironmentLighting();
+        }
+
         private void RefreshTerrainMaterial(SecondLifeClient client)
         {
             var handshake = client.Regions.Handshake;
@@ -3050,7 +3285,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                 PbrMaterials = previous.LegacyTextureIds.SequenceEqual(detailIds) ? previous.PbrMaterials : Array.Empty<WorldSurfaceMaterial?>(),
             };
             RenderScene.SetTerrainMaterial(material);
-            RenderScene.SetWaterHeight(handshake.WaterHeight > 0.01f ? handshake.WaterHeight : null);
+            var waterHeight = handshake.WaterHeight > 0.01f ? handshake.WaterHeight : (float?)null;
+            RenderScene.SetWaterHeight(waterHeight);
+            RenderWaterHeight = waterHeight;
             RefreshTerrainTextures(client);
             _ = LoadTerrainPbrMaterialsAsync(client, detailIds, _sessionLifetime.Token);
         }

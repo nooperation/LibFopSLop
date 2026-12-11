@@ -229,6 +229,10 @@
                       IsChecked="{Binding QualityAuto}"
                       AutomationProperties.Name="Automatic 3D quality"
                       AutomationProperties.HelpText="Picks Low, Balanced or High from the GPU name when the 3D view starts. Ultra is manual only. Turn off to keep a manual preset." />
+            <CheckBox Content="Show name tags above other residents"
+                      IsChecked="{Binding ShowNameTags}"
+                      AutomationProperties.Name="Show name tags"
+                      AutomationProperties.HelpText="Draws the display name and username above every resident except your own avatar in the 3D view." />
             <TextBlock Text="Volume detail" FontWeight="SemiBold" />
             <TextBlock Text="Biases how much tessellation prims receive at a given distance. Lower values cut triangles without changing the draw distance."
                        Classes="muted"

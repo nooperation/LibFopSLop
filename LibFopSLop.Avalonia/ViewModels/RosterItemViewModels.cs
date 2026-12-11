@@ -528,6 +528,15 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public Guid AgentId { get; }
 
+        /// <summary>The resident's legacy First Last name, possibly still empty while it resolves.</summary>
+        public string LegacyName => _name;
+
+        /// <summary>The account name ("first.last") once display-name data has resolved it.</summary>
+        public string Username => _username;
+
+        /// <summary>The chosen display name, or an empty string while it is unknown.</summary>
+        public string RawDisplayName => _displayName;
+
         public string Name
         {
             get => _name;

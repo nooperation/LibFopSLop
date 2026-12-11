@@ -1392,6 +1392,17 @@ namespace LibFopSLop.Avalonia.World
         }
 
         /// <summary>
+        /// Diagnostics only: forces the avatar overlays to rebuild so temporary avatar-debug filters take effect.
+        /// </summary>
+        public void DebugBumpAvatarGeometry()
+        {
+            lock (_gate)
+            {
+                BumpAllAvatarGeometryLocked();
+            }
+        }
+
+        /// <summary>
         /// Names the local avatar and the dead-reckoned pose it is presented at this frame. The scene object keeps the
         /// simulator transform; the renderer roots the self avatar's skinned overlay at this pose instead. A null pose
         /// presents the avatar from the skin frame like any other avatar.
@@ -2807,12 +2818,21 @@ namespace LibFopSLop.Avalonia.World
     {
         private const float RearViewHorizontalOffset = 3f;
         private const float RearViewVerticalOffset = 0.75f;
-        private const float RearViewMinimumDistance = 1f;
-        private const float RearViewMaximumDistance = 40f;
-        private const float MaximumFocusDistance = 512f;
+        // LLAgentCamera's MIN_ZOOM_FRACTION/MAX_ZOOM_FRACTION clamp the third-person follow distance to
+        // 0.25x..8x the default rear-view offset.
+        private const float RearViewMinimumFraction = 0.25f;
+        private const float RearViewMaximumFraction = 8f;
+        // The official focus distance caps at min(496 m, draw distance - 1 m, region width - 16 m). The
+        // 240 m region cap applies even with an unlimited draw distance.
+        private const float MaximumFocusDistance = 240f;
+        private const float MinimumFocusDistance = 0.02f;
+        // cameraOrbitOver/clamp: keep the orbit elevation just inside the poles (89 degrees).
+        private const float MaximumOrbitPitch = 1.5533431f;
         private const float SmoothingHalfLife = 0.04f;
         private static readonly float s_defaultPitch = MathF.Atan2(RearViewVerticalOffset, RearViewHorizontalOffset);
         private static readonly float s_defaultDistance = MathF.Sqrt(RearViewHorizontalOffset * RearViewHorizontalOffset + RearViewVerticalOffset * RearViewVerticalOffset);
+        private static readonly float s_rearViewMinimumDistance = s_defaultDistance * RearViewMinimumFraction;
+        private static readonly float s_rearViewMaximumDistance = s_defaultDistance * RearViewMaximumFraction;
         private static readonly Vector3 s_defaultOffset = new(-RearViewHorizontalOffset - 1, 0, RearViewVerticalOffset - 1);
 
         private readonly Lock _gate = new();
@@ -2948,9 +2968,17 @@ namespace LibFopSLop.Avalonia.World
             {
                 var pose = CapturePoseCore();
                 var offset = pose.Eye - position;
-                if (offset.LengthSquared() < 0.04f)
+                var length = offset.Length();
+                if (length < 0.0001f)
                 {
                     return;
+                }
+
+                // A pick very close to the eye is a valid pivot; the official viewer clamps the focus
+                // distance instead of rejecting the click (llagentcamera.cpp min zoom 0.02/0.15/0.5).
+                if (length < MinimumFocusDistance)
+                {
+                    offset *= MinimumFocusDistance / length;
                 }
 
                 _focus = position;
@@ -2981,12 +3009,57 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
+        /// <summary>
+        /// Scales the eye-to-focus distance by 0.99^amount, the official camera tool's Alt-drag zoom
+        /// (lltoolfocus.cpp cameraZoomIn(pow(0.99, dy))). Positive amounts (dragging down) zoom in.
+        /// </summary>
         public void Dolly(float logarithmicDistance)
         {
-            if (float.IsFinite(logarithmicDistance))
+            if (float.IsFinite(logarithmicDistance) == false)
             {
-                Zoom(logarithmicDistance / MathF.Log(0.88f));
+                return;
             }
+
+            lock (_gate)
+            {
+                ApplyZoomFactor(MathF.Pow(0.99f, logarithmicDistance));
+            }
+        }
+
+        /// <summary>
+        /// Wheel zoom in the official third-person amount: each notch scales the distance by 2^0.25
+        /// (llagentcamera.cpp scrollCamera, pow(sqrt(sqrt(2)), clicks)). A positive notch is one wheel
+        /// click up, which zooms in.
+        /// </summary>
+        public void WheelZoom(float notches)
+        {
+            if (float.IsFinite(notches) == false)
+            {
+                return;
+            }
+
+            lock (_gate)
+            {
+                ApplyZoomFactor(MathF.Pow(2f, -0.25f * notches));
+            }
+        }
+
+        private void ApplyZoomFactor(float factor)
+        {
+            if (_focus is not null)
+            {
+                var radius = _focusOffset.Length();
+                if (radius <= 0.0001f)
+                {
+                    return;
+                }
+
+                var target = Math.Clamp(radius * factor, MinimumFocusDistance, MaximumFocusDistance);
+                _focusOffset *= target / radius;
+                return;
+            }
+
+            _distance = Math.Clamp(_distance * factor, s_rearViewMinimumDistance, s_rearViewMaximumDistance);
         }
 
         private WorldCameraPose CaptureTargetPose()
@@ -3015,7 +3088,7 @@ namespace LibFopSLop.Avalonia.World
                 {
                     var radius = _focusOffset.Length();
                     var yaw = MathF.Atan2(_focusOffset.Y, _focusOffset.X) + yawDelta;
-                    var pitch = Math.Clamp(MathF.Asin(Math.Clamp(_focusOffset.Z / radius, -1, 1)) + pitchDelta, -1.5f, 1.5f);
+                    var pitch = Math.Clamp(MathF.Asin(Math.Clamp(_focusOffset.Z / radius, -1, 1)) + pitchDelta, -MaximumOrbitPitch, MaximumOrbitPitch);
                     _focusOffset = new Vector3(MathF.Cos(yaw) * MathF.Cos(pitch), MathF.Sin(yaw) * MathF.Cos(pitch), MathF.Sin(pitch)) * radius;
                     return;
                 }
@@ -3037,11 +3110,11 @@ namespace LibFopSLop.Avalonia.World
                 if (_focus is not null)
                 {
                     var radius = _focusOffset.Length();
-                    _focusOffset *= Math.Clamp(radius * MathF.Pow(0.88f, amount), 0.2f, MaximumFocusDistance) / radius;
+                    _focusOffset *= Math.Clamp(radius * MathF.Pow(0.88f, amount), MinimumFocusDistance, MaximumFocusDistance) / radius;
                     return;
                 }
 
-                _distance = Math.Clamp(_distance * MathF.Pow(0.88f, amount), RearViewMinimumDistance, RearViewMaximumDistance);
+                _distance = Math.Clamp(_distance * MathF.Pow(0.88f, amount), s_rearViewMinimumDistance, s_rearViewMaximumDistance);
             }
         }
 

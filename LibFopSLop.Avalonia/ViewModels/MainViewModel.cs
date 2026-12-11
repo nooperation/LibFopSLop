@@ -146,6 +146,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     RefreshRenderObjectLods();
                     if (_session.Client is { } worldClient)
                     {
+                        RefreshEnvironmentLighting();
                         stepStarted = System.Diagnostics.Stopwatch.GetTimestamp();
                         RefreshTerrainTextures(worldClient);
                         Interlocked.Exchange(ref _worldTerrainTextureMilliseconds, (long)System.Diagnostics.Stopwatch.GetElapsedTime(stepStarted).TotalMilliseconds);
@@ -1356,6 +1357,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             OnPropertyChanged(nameof(UiFontSize));
             OnPropertyChanged(nameof(WorldQualityAuto));
             OnPropertyChanged(nameof(WorldVolumeLodBias));
+            OnPropertyChanged(nameof(WorldShowNameTags));
             RefreshNameFormatting();
             if (_session.Client is { } client)
             {

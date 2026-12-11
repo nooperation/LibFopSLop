@@ -163,6 +163,25 @@ public sealed class WorldViewportShaderTests
     }
 
     [Fact]
+    public void SelectionSilhouetteShadersProvideShellExpansionVariants()
+    {
+        var shaders = GetSelectionShaderSources(GlProfileType.OpenGL);
+
+        Assert.Equal(4, shaders.Count);
+        Assert.Contains("uThickness", shaders[0].VertexShader, StringComparison.Ordinal);
+        Assert.Contains("uShellScale", shaders[0].VertexShader, StringComparison.Ordinal);
+        Assert.Contains("uModel", shaders[0].VertexShader, StringComparison.Ordinal);
+        Assert.Contains("aNormal", shaders[0].VertexShader, StringComparison.Ordinal);
+        Assert.Contains("uColor", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("outputColor", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("attribute vec3 aPosition", shaders[3].VertexShader, StringComparison.Ordinal);
+        Assert.Contains("attribute vec3 aNormal", shaders[3].VertexShader, StringComparison.Ordinal);
+        Assert.Contains("gl_FragColor", shaders[3].FragmentShader, StringComparison.Ordinal);
+        Assert.DoesNotContain(" in vec3 ", shaders[3].VertexShader, StringComparison.Ordinal);
+        Assert.Equal(2, GetSelectionShaderSources(GlProfileType.OpenGLES).Count);
+    }
+
+    [Fact]
     public void OpenGlColumnMajorDataTransposesRowVectorTransform()
     {
         var matrix = new Matrix4x4(
@@ -208,6 +227,14 @@ public sealed class WorldViewportShaderTests
     private static IReadOnlyList<(string Name, string VertexShader, string FragmentShader)> GetSkyShaderSources(GlProfileType profileType)
     {
         var method = typeof(WorldViewport).GetMethod("GetSkyShaderSources", BindingFlags.NonPublic | BindingFlags.Static);
+        Assert.NotNull(method);
+        return Assert.IsAssignableFrom<IReadOnlyList<(string Name, string VertexShader, string FragmentShader)>>(
+            method.Invoke(null, [profileType]));
+    }
+
+    private static IReadOnlyList<(string Name, string VertexShader, string FragmentShader)> GetSelectionShaderSources(GlProfileType profileType)
+    {
+        var method = typeof(WorldViewport).GetMethod("GetSelectionShaderSources", BindingFlags.NonPublic | BindingFlags.Static);
         Assert.NotNull(method);
         return Assert.IsAssignableFrom<IReadOnlyList<(string Name, string VertexShader, string FragmentShader)>>(
             method.Invoke(null, [profileType]));

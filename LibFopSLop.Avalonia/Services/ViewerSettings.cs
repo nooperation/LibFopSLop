@@ -91,6 +91,16 @@ namespace LibFopSLop.Avalonia.Services
         /// <summary>Adapt the render scale to the observed frame time instead of using <see cref="WorldRenderScale"/>.</summary>
         public bool WorldDynamicRenderResolution { get; set; }
 
+        /// <summary>Draws floating display-name/username tags above other residents in the 3D view.</summary>
+        public bool WorldShowNameTags { get; set; } = true;
+
+        /// <summary>
+        /// Environment time override: 0 follows the estate/region clock, 1 sunrise, 2 day, 3 sunset,
+        /// 4 night. The presets fix the day-cycle position so the scene is visible regardless of the
+        /// region's current time.
+        /// </summary>
+        public int WorldEnvironmentTime { get; set; }
+
         // Network
         /// <summary>
         /// Total simulator bandwidth requested with AgentThrottle, in Kbps. The default channel shares are
@@ -223,6 +233,7 @@ namespace LibFopSLop.Avalonia.Services
             }
             settings.WorldRenderScale = Math.Clamp(settings.WorldRenderScale, 0.5, 1.0);
             settings.WorldVolumeLodBias = Math.Clamp(settings.WorldVolumeLodBias, 0.5, 2.0);
+            settings.WorldEnvironmentTime = Math.Clamp(settings.WorldEnvironmentTime, 0, 4);
             settings.NetworkBandwidthKbps = Math.Clamp(settings.NetworkBandwidthKbps, 50, 10000);
             settings.WindowWidth = Math.Clamp(settings.WindowWidth, 800, 10000);
             settings.WindowHeight = Math.Clamp(settings.WindowHeight, 600, 10000);

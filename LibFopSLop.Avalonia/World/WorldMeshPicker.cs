@@ -11,6 +11,18 @@ namespace LibFopSLop.Avalonia.World
     /// </summary>
     public readonly record struct WorldHudPick(Guid ObjectId, int FaceIndex, Vector2 StCoordinate, Vector2 UvCoordinate);
 
+    /// <summary>
+    /// One world pick with the touched surface. <see cref="StCoordinate"/> is the interpolated mesh UV
+    /// (llDetectedTouchST) and <see cref="UvCoordinate"/> applies the face's texture transform
+    /// (llDetectedTouchUV). <see cref="Distance"/> is the ray distance, for comparing hits across meshes.
+    /// </summary>
+    public readonly record struct WorldSurfacePick(
+        Guid ObjectId,
+        float Distance,
+        int FaceIndex,
+        Vector2 StCoordinate,
+        Vector2 UvCoordinate);
+
     /// <summary>One triangle hit along a HUD pick ray, with the material state needed to explain the pick.</summary>
     public readonly record struct WorldHudHit(
         Guid ObjectId,
@@ -407,6 +419,143 @@ namespace LibFopSLop.Avalonia.World
 
                 nearestDistance = hitDistance;
                 pickedObjectId = first.ObjectId;
+                found = true;
+            }
+        }
+
+        /// <summary>
+        /// Nearest pick that also reports the touched surface: the face (material slot), the interpolated
+        /// surface coordinate (llDetectedTouchST) and the texture-space coordinate after the face's texture
+        /// transform (llDetectedTouchUV). The official viewer sends the same data in ObjectGrab's
+        /// TouchSurfaceInfo block (indra/newview/llviewerobject.cpp / indra/newview/lltoolpie.cpp).
+        /// </summary>
+        public static bool TryPickSurface(
+            WorldMesh mesh,
+            WorldRay ray,
+            out WorldSurfacePick pick,
+            bool includeTerrain = false,
+            Func<Guid, Matrix4x4>? modelTransform = null)
+        {
+            ArgumentNullException.ThrowIfNull(mesh);
+            pick = default;
+            if (IsFinite(ray.Origin) == false
+                || IsFinite(ray.Direction) == false
+                || ray.Direction.LengthSquared() < 0.000001f)
+            {
+                return false;
+            }
+
+            var nearestDistance = float.PositiveInfinity;
+            var found = false;
+            var best = default(WorldSurfacePick);
+
+            // Cell builds keep their geometry segmented, so pick from each cell's own arrays.
+            if (mesh.StaticCells.Count > 0)
+            {
+                foreach (var cell in mesh.StaticCells)
+                {
+                    foreach (var batch in cell.LocalBatches)
+                    {
+                        var start = Math.Max(0, batch.StartIndex);
+                        var end = Math.Min(cell.LocalIndices.Length, batch.StartIndex + batch.IndexCount);
+                        for (var index = start; index + 2 < end; index += 3)
+                        {
+                            ConsiderTriangle(cell.Vertices, cell.LocalIndices, index, Matrix4x4.Identity, batch.Material);
+                        }
+                    }
+                }
+            }
+            else
+            {
+                var hasModelBatches = false;
+                foreach (var batch in mesh.Batches)
+                {
+                    if (batch.ModelObjectId != Guid.Empty)
+                    {
+                        hasModelBatches = true;
+                        break;
+                    }
+                }
+
+                if (hasModelBatches == true && modelTransform is not null)
+                {
+                    foreach (var batch in mesh.Batches)
+                    {
+                        var model = batch.ModelObjectId == Guid.Empty ? Matrix4x4.Identity : modelTransform(batch.ModelObjectId);
+                        var start = Math.Max(0, batch.StartIndex);
+                        var end = Math.Min(mesh.Indices.Length, batch.StartIndex + batch.IndexCount);
+                        for (var index = start; index + 2 < end; index += 3)
+                        {
+                            ConsiderTriangle(mesh.Vertices, mesh.Indices, index, model, batch.Material);
+                        }
+                    }
+                }
+                else
+                {
+                    for (var index = 0; index + 2 < mesh.Indices.Length; index += 3)
+                    {
+                        ConsiderTriangle(mesh.Vertices, mesh.Indices, index, Matrix4x4.Identity, FindBatchMaterial(mesh, index));
+                    }
+                }
+            }
+
+            if (found == false)
+            {
+                return false;
+            }
+
+            pick = best;
+            return true;
+
+            void ConsiderTriangle(
+                IReadOnlyList<WorldVertex> vertices,
+                IReadOnlyList<uint> indices,
+                int index,
+                Matrix4x4 model,
+                WorldSurfaceMaterial? material)
+            {
+                var firstIndex = indices[index];
+                var secondIndex = indices[index + 1];
+                var thirdIndex = indices[index + 2];
+                if (firstIndex >= vertices.Count
+                    || secondIndex >= vertices.Count
+                    || thirdIndex >= vertices.Count)
+                {
+                    return;
+                }
+
+                var first = vertices[(int)firstIndex];
+                if ((first.ObjectId == Guid.Empty && includeTerrain == false)
+                    || first.ObjectId != vertices[(int)secondIndex].ObjectId
+                    || first.ObjectId != vertices[(int)thirdIndex].ObjectId)
+                {
+                    return;
+                }
+
+                var second = vertices[(int)secondIndex];
+                var third = vertices[(int)thirdIndex];
+                var firstPosition = model == Matrix4x4.Identity ? first.Position : Vector3.Transform(first.Position, model);
+                var secondPosition = model == Matrix4x4.Identity ? second.Position : Vector3.Transform(second.Position, model);
+                var thirdPosition = model == Matrix4x4.Identity ? third.Position : Vector3.Transform(third.Position, model);
+                if (TryIntersectTriangle(
+                        ray,
+                        firstPosition,
+                        secondPosition,
+                        thirdPosition,
+                        out var hitDistance,
+                        out var barycentricU,
+                        out var barycentricV) == false
+                    || hitDistance >= nearestDistance)
+                {
+                    return;
+                }
+
+                nearestDistance = hitDistance;
+                var st = first.TextureCoordinate * (1 - barycentricU - barycentricV)
+                    + second.TextureCoordinate * barycentricU
+                    + third.TextureCoordinate * barycentricV;
+                var uv = material?.SurfaceToTexture(st) ?? st;
+                best = new WorldSurfacePick(first.ObjectId, hitDistance, first.MaterialSlot, st, uv);
                 found = true;
             }
         }

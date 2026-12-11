@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Numerics;
@@ -5,10 +6,13 @@ using System.Text;
 using System.Text.Json;
 using Avalonia.Input;
 using Avalonia.Threading;
+using LibFopSLop.Avalonia.Character;
 using LibFopSLop.Avalonia.Controls;
 using LibFopSLop.Avalonia.ViewModels;
 using LibFopSLop.Avalonia.World;
 using LibFopSLop.Client;
+using LibFopSLop.Protocol;
+using LibFopSLop.Protocol.Http;
 using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Avalonia.Services
@@ -209,10 +213,15 @@ namespace LibFopSLop.Avalonia.Services
                 return (request.Method, request.Path) switch
                 {
                     ("GET", "/") or ("GET", "/status") or ("GET", "/health") => JsonResponse(200, await BuildStatusAsync().ConfigureAwait(false)),
-                    ("GET", "/world") => JsonResponse(200, BuildWorldSnapshot()),
+                    ("GET", "/world") => JsonResponse(200, BuildWorldSnapshot(request.Query)),
+                    ("GET", "/environment") => await EnvironmentResponse(request.Query, token).ConfigureAwait(false),
                     ("GET", "/events") or ("GET", "/logs") => JsonResponse(200, BuildEventSnapshot(request.Query)),
                     ("GET", "/screenshot") or ("GET", "/screenshot.png") => await CaptureScreenshotAsync(token).ConfigureAwait(false),
-                    ("GET", "/texture") => TextureResponse(request.Query),
+                    ("GET", "/texture") => await TextureResponse(request.Query, token).ConfigureAwait(false),
+                    ("GET", "/sculptmap") => SculptMapResponse(request.Query),
+                    ("GET", "/object") => ObjectResponse(request.Query),
+                    ("GET", "/pose") => AvatarPoseResponse(request.Query),
+                    ("GET", "/overrides") => AvatarOverridesResponse(request.Query),
                     ("GET", "/hudpick") => await HudPickResponse(request.Query).ConfigureAwait(false),
                     ("GET", "/hudmesh") => await HudMeshResponse().ConfigureAwait(false),
                     ("POST", "/input") => await HandleInputAsync(request, token).ConfigureAwait(false),
@@ -268,6 +277,9 @@ namespace LibFopSLop.Avalonia.Services
                     showPerformanceDetails = viewport?.ShowPerformanceDetails,
                     performanceText = viewport?.PerformanceText,
                     frameLoop = viewport?.FrameLoopDiagnostics,
+                    environmentTime = _viewModel.WorldEnvironmentTime,
+                    environmentPosition = _viewModel.RenderEnvironmentLighting?.Position,
+                    environmentDaylight = _viewModel.RenderEnvironmentLighting?.Daylight,
                     bounds = viewport is null
                         ? null
                         : new[] { viewport.Bounds.Width, viewport.Bounds.Height },
@@ -415,8 +427,144 @@ namespace LibFopSLop.Avalonia.Services
             };
         }
 
-        private object BuildWorldSnapshot()
+        /// <summary>
+        /// Diagnostics: the region's environment document as the client parses it, plus the legacy
+        /// EnvironmentSettings sky/water fallback when the grid still grants it. <c>?position=0..1</c> resolves an
+        /// arbitrary day-cycle position for A/B captures; the renderer follows the estate clock unless the World
+        /// tab's Environment time selector or the <c>environmentPosition</c> action overrides it.
+        /// </summary>
+        private async Task<HttpResponse> EnvironmentResponse(IReadOnlyDictionary<string, string>? query, CancellationToken token)
         {
+            double? forcedPosition = null;
+            if (query?.TryGetValue("position", out var positionText) == true
+                && double.TryParse(positionText, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedPosition) == true
+                && double.IsFinite(parsedPosition))
+            {
+                forcedPosition = parsedPosition;
+            }
+
+            var client = _viewModel.Client ?? throw new HttpRequestException(503, "The viewer is not connected.");
+            object? region = null;
+            string? regionError = null;
+            WorldEnvironmentLighting? current = null;
+            try
+            {
+                var settings = await client.Environment.GetRegionAsync(token).ConfigureAwait(false);
+                current = WorldEnvironment.Resolve(settings, DateTimeOffset.UtcNow, forcedPosition);
+                region = new
+                {
+                    settings.Name,
+                    settings.IsDefault,
+                    settings.DayLength,
+                    settings.DayOffset,
+                    settings.DayName,
+                    settings.DayAssetId,
+                    settings.FrameCount,
+                    trackAltitudes = settings.TrackAltitudes,
+                    frames = settings.Frames.ToDictionary(pair => pair.Key, pair => SummarizeLlsd(pair.Value)),
+                    tracks = settings.Tracks.Select((track, index) => new
+                    {
+                        index,
+                        keyframes = track.Keyframes.Select(keyframe => new
+                        {
+                            keyframe.Position,
+                            keyframe.KeyName,
+                            keyframe.Type,
+                            keyframe.AssetId,
+                        }).ToArray(),
+                    }).ToArray(),
+                };
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                regionError = exception.Message;
+            }
+
+            object? legacy = null;
+            string? legacyError = null;
+            try
+            {
+                var settings = await client.Environment.GetLegacyAsync(token).ConfigureAwait(false);
+                if (settings is not null)
+                {
+                    legacy = new
+                    {
+                        settings.RegionId,
+                        settings.MatchesRegion,
+                        sky = SummarizeLlsd(settings.Sky),
+                        water = SummarizeLlsd(settings.Water),
+                    };
+                }
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                legacyError = exception.Message;
+            }
+
+            return JsonResponse(200, new
+            {
+                ok = true,
+                forcedPosition,
+                current = current is null
+                    ? null
+                    : new
+                    {
+                        current.Position,
+                        sunDirection = new[] { current.SunDirection.X, current.SunDirection.Y, current.SunDirection.Z },
+                        sunlightColor = new[] { current.SunlightColor.X, current.SunlightColor.Y, current.SunlightColor.Z },
+                        horizonColor = new[] { current.HorizonColor.X, current.HorizonColor.Y, current.HorizonColor.Z },
+                        zenithColor = new[] { current.ZenithColor.X, current.ZenithColor.Y, current.ZenithColor.Z },
+                        current.Daylight,
+                        current.SunIsUp,
+                        current.MoonIsUp,
+                        moonDirection = new[] { current.MoonDirection.X, current.MoonDirection.Y, current.MoonDirection.Z },
+                        current.MoonBrightness,
+                        current.StarBrightness,
+                        lightDirection = new[] { current.LightDirection.X, current.LightDirection.Y, current.LightDirection.Z },
+                        lightColor = new[] { current.LightColor.X, current.LightColor.Y, current.LightColor.Z },
+                    },
+                region,
+                regionError,
+                legacy,
+                legacyError,
+            });
+        }
+
+        private static object? SummarizeLlsd(LlsdXml.Value? value, int depth = 0)
+        {
+            if (value is null || depth > 4)
+            {
+                return null;
+            }
+
+            return value switch
+            {
+                LlsdXml.Map map => map.Entries.ToDictionary(pair => pair.Key, pair => SummarizeLlsd(pair.Value, depth + 1)),
+                LlsdXml.Array array => array.Items.Take(128).Select(item => SummarizeLlsd(item, depth + 1)).ToArray(),
+                LlsdXml.Scalar<string> text => text.Data,
+                LlsdXml.Scalar<int> integer => integer.Data,
+                LlsdXml.Scalar<uint> unsigned => unsigned.Data,
+                LlsdXml.Scalar<double> real => real.Data,
+                LlsdXml.Scalar<bool> boolean => boolean.Data,
+                LlsdXml.Scalar<Guid> id => id.Data.ToString("D"),
+                LlsdXml.Scalar<Uri> uri => uri.Data.ToString(),
+                LlsdXml.Scalar<DateTimeOffset> date => date.Data.ToString("O"),
+                _ => value.ToString(),
+            };
+        }
+
+        private object BuildWorldSnapshot(IReadOnlyDictionary<string, string>? query = null)
+        {
+            // The default 48 nearest objects is tuned for a compact status page; investigations of a
+            // specific avatar's linkset can ask for more (?nearby=1024).
+            var nearbyCount = 48;
+            if (query is not null
+                && query.TryGetValue("nearby", out var nearbyText) == true
+                && int.TryParse(nearbyText, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var requestedNearby) == true)
+            {
+                nearbyCount = Math.Clamp(requestedNearby, 1, 4096);
+            }
+
             var scene = _viewModel.RenderScene.Capture();
             var shapeCounts = scene.Objects
                 .GroupBy(worldObject => worldObject.Shape.ToString(), StringComparer.Ordinal)
@@ -543,7 +691,7 @@ namespace LibFopSLop.Avalonia.Services
                     };
                 })
                 .OrderBy(worldObject => worldObject.distance)
-                .Take(48)
+                .Take(nearbyCount)
                 .ToArray();
             var textures = scene.Textures.Values
                 .OrderBy(texture => texture.Id)
@@ -850,19 +998,339 @@ namespace LibFopSLop.Avalonia.Services
             return JsonResponse(200, result);
         }
 
-        private HttpResponse TextureResponse(IReadOnlyDictionary<string, string> query)
+        /// <summary>
+        /// Diagnostics: one object's observed wire state plus its current scene state in a single call.
+        /// Agents debugging prims/sculpts need the decoded volume parameters (path/profile curves),
+        /// the sculpt extra parameter and the texture-entry faces side by side; this avoids joining
+        /// /world rows with separate /input textureEntry calls and makes a "shape silently stayed at
+        /// the defaults" bug obvious through <c>shapeIsDefault</c> plus <c>sculpt</c>.
+        /// </summary>
+        private HttpResponse ObjectResponse(IReadOnlyDictionary<string, string> query)
+        {
+            var client = _viewModel.Client;
+            if (client is null)
+            {
+                return JsonResponse(503, new { error = "The viewer is not connected." });
+            }
+
+            var observed = client.Objects.GetObserved();
+            WorldObjectSnapshot? snapshot = null;
+            if (query.TryGetValue("id", out var idText) && Guid.TryParse(idText, out var objectId))
+            {
+                snapshot = observed.FirstOrDefault(item => item.Id == objectId);
+            }
+            else if (query.TryGetValue("localId", out var localText) && uint.TryParse(localText, out var localId))
+            {
+                snapshot = observed.FirstOrDefault(item => item.LocalId == localId);
+            }
+
+            if (snapshot is null)
+            {
+                return JsonResponse(404, new { error = "Pass ?id=<uuid> or ?localId=<uint> for an observed object." });
+            }
+
+            var shape = snapshot.Shape;
+            var sculpt = snapshot.ExtraParams?.Sculpt;
+            var sceneObject = _viewModel.RenderScene.Capture().Objects.FirstOrDefault(item => item.Id == snapshot.Id);
+            object[]? faces = null;
+            if (snapshot.TextureEntry is { Length: > 0 } textureEntry)
+            {
+                try
+                {
+                    var declaredFaces = snapshot.Properties?.TextureIds.Count ?? 0;
+                    var decoded = ObjectSurfaceCodec.DecodeTextureEntry(
+                        textureEntry,
+                        declaredFaces > 0 ? declaredFaces : 45);
+                    faces = decoded.Select((face, index) => (object)new
+                    {
+                        index,
+                        textureId = face.TextureId,
+                        color = new[] { face.Red, face.Green, face.Blue, face.Alpha },
+                        scaleS = face.ScaleS,
+                        scaleT = face.ScaleT,
+                        offsetS = face.OffsetS,
+                        offsetT = face.OffsetT,
+                        rotation = face.Rotation,
+                        bump = face.Bumpmap,
+                        shiny = face.Shiny,
+                        fullbright = face.Fullbright,
+                        glow = face.Glow,
+                        materialId = face.MaterialId,
+                        texGen = face.TexGen,
+                    }).ToArray();
+                }
+                catch (Exception exception) when (exception is ObjectException or ArgumentException or InvalidOperationException)
+                {
+                    faces = null;
+                }
+            }
+
+            return JsonResponse(200, new
+            {
+                ok = true,
+                id = snapshot.Id,
+                localId = snapshot.LocalId,
+                parentLocalId = snapshot.ParentLocalId,
+                regionHandle = snapshot.RegionHandle,
+                pcode = snapshot.Pcode,
+                kind = snapshot.Kind?.ToString(),
+                flags = snapshot.Flags.ToString(),
+                clickAction = snapshot.ClickAction?.ToString(),
+                material = snapshot.Material?.ToString(),
+                materialFlags = snapshot.MaterialFlags,
+                attachmentState = snapshot.AttachmentState,
+                attachmentItemId = snapshot.AttachmentItemId,
+                ownerId = snapshot.OwnerId,
+                position = snapshot.Position is { } position ? new[] { position.X, position.Y, position.Z } : null,
+                rotation = snapshot.Rotation is { } rotation ? new[] { rotation.X, rotation.Y, rotation.Z, rotation.W } : null,
+                scale = snapshot.Scale is { } scale ? new[] { scale.X, scale.Y, scale.Z } : null,
+                velocity = snapshot.Velocity is { } velocity ? new[] { velocity.X, velocity.Y, velocity.Z } : null,
+                nameValues = snapshot.NameValues,
+                shape = shape is null ? null : new
+                {
+                    pathCurve = shape.PathCurve,
+                    profileCurve = shape.ProfileCurve,
+                    pathBegin = shape.PathBegin,
+                    pathEnd = shape.PathEnd,
+                    pathScaleX = shape.PathScaleX,
+                    pathScaleY = shape.PathScaleY,
+                    pathShearX = shape.PathShearX,
+                    pathShearY = shape.PathShearY,
+                    pathTwist = shape.PathTwist,
+                    pathTwistBegin = shape.PathTwistBegin,
+                    pathRadiusOffset = shape.PathRadiusOffset,
+                    pathTaperX = shape.PathTaperX,
+                    pathTaperY = shape.PathTaperY,
+                    pathRevolutions = shape.PathRevolutions,
+                    pathSkew = shape.PathSkew,
+                    profileBegin = shape.ProfileBegin,
+                    profileEnd = shape.ProfileEnd,
+                    profileHollow = shape.ProfileHollow,
+                },
+                // The default line/square shape is what the decoder produced when it silently skipped the
+                // volume block; a sculpted object still on the defaults is the signature of that bug.
+                shapeIsDefault = shape is null || shape == new ObjectShapeParameters(),
+                sculpt = sculpt is null ? null : new
+                {
+                    textureId = sculpt.TextureId,
+                    sculptType = sculpt.SculptType,
+                    topology = sculpt.SculptType & 0x3F,
+                    mirror = (sculpt.SculptType & 0x80) != 0,
+                    invert = (sculpt.SculptType & 0x40) != 0,
+                },
+                textureEntryLength = snapshot.TextureEntry?.Length ?? 0,
+                textureFaces = faces,
+                scene = sceneObject is null ? null : new
+                {
+                    shape = sceneObject.Shape.ToString(),
+                    geometryAssetId = sceneObject.GeometryAssetId,
+                    hasGeometry = sceneObject.Geometry is not null,
+                    hasSkin = sceneObject.Geometry?.Skin is not null,
+                    // Rigged-mesh debugging needs the asset's joint names: a name the skeleton does not
+                    // know is silently scrubbed to mPelvis during palette setup, which freezes the part.
+                    skinJointNames = sceneObject.Geometry?.Skin?.JointNames,
+                    hasSkinWeights = sceneObject.Geometry?.SkinWeights is not null,
+                    pelvisOffset = sceneObject.Geometry?.Skin?.PelvisOffset,
+                    hasAltInverseBindMatrices = sceneObject.Geometry?.Skin?.AltInverseBindMatrices is not null,
+                    sculptType = sceneObject.SculptType,
+                    attachmentPoint = sceneObject.AttachmentPoint,
+                    materialFaces = sceneObject.FaceMaterials.Count,
+                },
+            });
+        }
+
+        /// <summary>
+        /// Diagnostics: the blended animation sample most recently posed for an avatar, joint by joint.
+        /// A part that never moves can be caused by the animation list (no channels), the skeleton mapping
+        /// (unknown names scrubbed to mPelvis), or the blend (priority fold). This shows which joints the
+        /// pose actually carries; the mTail joints are also reported separately because bento tails are
+        /// the usual "stuck in bind pose" case on furry avatars.
+        /// </summary>
+        private HttpResponse AvatarPoseResponse(IReadOnlyDictionary<string, string> query)
+        {
+            var scene = _viewModel.RenderScene.Capture();
+            var avatarId = Guid.Empty;
+            if (query.TryGetValue("id", out var idText) && Guid.TryParse(idText, out var id))
+            {
+                avatarId = id;
+            }
+            else if (query.TryGetValue("localId", out var localText) && uint.TryParse(localText, out var localId))
+            {
+                avatarId = scene.Objects
+                    .FirstOrDefault(worldObject => worldObject.LocalId == localId && worldObject.Shape == WorldPrimitiveShape.Avatar)?.Id
+                    ?? Guid.Empty;
+            }
+
+            if (avatarId == Guid.Empty)
+            {
+                return JsonResponse(404, new { error = "Pass ?id=<uuid> or ?localId=<uint> for an avatar." });
+            }
+
+            var sample = _viewModel.GetAvatarAnimationSample(avatarId);
+            var skeleton = SecondLifeAvatarGeometryBuilder.Skeleton;
+            var animated = new List<object>();
+            object[] tail;
+            if (sample is null)
+            {
+                tail = Array.Empty<object>();
+            }
+            else
+            {
+                var tailEntries = new List<object>();
+                for (var index = 0; index < skeleton.Bones.Count; index++)
+                {
+                    var bone = skeleton.Bones[index];
+                    var rotation = sample.RotationFor(index);
+                    var position = sample.PositionFor(index);
+                    var isTail = bone.Name.StartsWith("mTail", StringComparison.Ordinal);
+                    if (rotation is not null || position is not null)
+                    {
+                        object entry = new
+                        {
+                            name = bone.Name,
+                            index,
+                            rotation = rotation is { } rotationValue
+                                ? new[] { rotationValue.X, rotationValue.Y, rotationValue.Z, rotationValue.W }
+                                : null,
+                            position = position is { } positionValue
+                                ? new[] { positionValue.X, positionValue.Y, positionValue.Z }
+                                : null,
+                        };
+                        animated.Add(entry);
+                        if (isTail == true)
+                        {
+                            tailEntries.Add(entry);
+                        }
+                    }
+                    else if (isTail == true)
+                    {
+                        tailEntries.Add(new { name = bone.Name, index, animated = false });
+                    }
+                }
+
+                tail = tailEntries.ToArray();
+            }
+
+            return JsonResponse(200, new
+            {
+                ok = true,
+                avatarId,
+                hasSample = sample is not null,
+                animatedCount = animated.Count,
+                animated = animated.ToArray(),
+                tail,
+            });
+        }
+
+        /// <summary>
+        /// Diagnostics: the worn-mesh joint and attachment-point overrides currently applied to an
+        /// avatar. A rigged mesh can carry alternate inverse bind matrices that replace joint positions
+        /// (and, for joints named after an attachment point, the attachment offset). An override that
+        /// differs from the official result deforms the skinned body relative to rigid prim attachments,
+        /// which shows up as parts poking through each other.
+        /// </summary>
+        private HttpResponse AvatarOverridesResponse(IReadOnlyDictionary<string, string> query)
+        {
+            var scene = _viewModel.RenderScene.Capture();
+            var avatarId = Guid.Empty;
+            if (query.TryGetValue("id", out var idText) && Guid.TryParse(idText, out var id))
+            {
+                avatarId = id;
+            }
+            else if (query.TryGetValue("localId", out var localText) && uint.TryParse(localText, out var localId))
+            {
+                avatarId = scene.Objects
+                    .FirstOrDefault(worldObject => worldObject.LocalId == localId && worldObject.Shape == WorldPrimitiveShape.Avatar)?.Id
+                    ?? Guid.Empty;
+            }
+
+            if (avatarId == Guid.Empty)
+            {
+                return JsonResponse(404, new { error = "Pass ?id=<uuid> or ?localId=<uint> for an avatar." });
+            }
+
+            var overrides = _viewModel.GetAvatarJointOverrides(avatarId);
+            if (overrides is null)
+            {
+                return JsonResponse(404, new { error = "No joint overrides have been built for this avatar yet.", avatarId });
+            }
+
+            var skeleton = SecondLifeAvatarGeometryBuilder.Skeleton;
+            var bones = new List<object>();
+            for (var index = 0; index < skeleton.Bones.Count; index++)
+            {
+                var position = overrides.PositionFor(index);
+                var scaleLocked = overrides.IsScaleLocked(index);
+                if (position is null && scaleLocked == false)
+                {
+                    continue;
+                }
+
+                bones.Add(new
+                {
+                    name = skeleton.Bones[index].Name,
+                    index,
+                    position = position is { } value ? new[] { value.X, value.Y, value.Z } : null,
+                    scaleLocked,
+                });
+            }
+
+            var attachmentPoints = new List<object>();
+            for (byte pointId = 1; pointId <= 60; pointId++)
+            {
+                var point = SecondLifeAvatarGeometryBuilder.GetAttachmentPoint(pointId);
+                if (point is null || overrides.TryGetAttachmentPointPosition(point.Name, out var position) == false)
+                {
+                    continue;
+                }
+
+                attachmentPoints.Add(new
+                {
+                    id = (int)pointId,
+                    name = point.Name,
+                    position = new[] { position.X, position.Y, position.Z },
+                    defaultPosition = new[] { point.Position.X, point.Position.Y, point.Position.Z },
+                });
+            }
+
+            return JsonResponse(200, new
+            {
+                ok = true,
+                avatarId,
+                pelvisFixup = overrides.PelvisFixup,
+                bones,
+                attachmentPoints,
+            });
+        }
+
+        private async Task<HttpResponse> TextureResponse(IReadOnlyDictionary<string, string> query, CancellationToken token)
         {
             if (query.TryGetValue("id", out var idText) == false
                 || Guid.TryParse(idText, out var textureId) == false
                 || textureId == Guid.Empty)
             {
-                return JsonResponse(400, new { error = "Pass the loaded texture id as ?id=<uuid>." });
+                return JsonResponse(400, new { error = "Pass the texture id as ?id=<uuid>." });
             }
 
             var scene = _viewModel.RenderScene.Capture();
-            if (scene.Textures.TryGetValue(textureId, out var texture) == false)
+            WorldTextureAsset? texture = scene.Textures.TryGetValue(textureId, out var sceneTexture) ? sceneTexture : null;
+            if (texture is null)
             {
-                return JsonResponse(404, new { error = "The texture is not loaded in the scene cache.", textureId });
+                // Not a scene texture (environment sky/water assets): fetch it through the same texture
+                // service so diagnostics can inspect arbitrary grid textures by id.
+                try
+                {
+                    texture = await _viewModel.LoadDiagnosticTextureAsync(textureId, token).ConfigureAwait(false);
+                }
+                catch (Exception exception) when (exception is GridException or InvalidOperationException or HttpRequestException)
+                {
+                    return JsonResponse(502, new { error = exception.Message, textureId });
+                }
+
+                if (texture is null)
+                {
+                    return JsonResponse(404, new { error = "The texture could not be loaded.", textureId });
+                }
             }
 
             try
@@ -883,6 +1351,31 @@ namespace LibFopSLop.Avalonia.Services
             {
                 return JsonResponse(409, new { error = exception.Message, textureId });
             }
+        }
+
+        /// <summary>
+        /// Diagnostics: the decoded RGB sculpt map one prim's surface was generated from, as PNG. Sculpt
+        /// maps are position data, so this shows the exact shape a worn sculpt samples (nose, muzzle, ear)
+        /// without reconstructing it from the rendered mesh.
+        /// </summary>
+        private HttpResponse SculptMapResponse(IReadOnlyDictionary<string, string> query)
+        {
+            if (query.TryGetValue("localId", out var localText) == false
+                || uint.TryParse(localText, out var localId) == false)
+            {
+                return JsonResponse(400, new { error = "Pass the sculpted object's ?localId=<uint>." });
+            }
+
+            var sceneObject = _viewModel.RenderScene.Capture().Objects
+                .FirstOrDefault(worldObject => worldObject.LocalId == localId);
+            var sculptMap = sceneObject?.Geometry?.SculptMap;
+            if (sculptMap is null || sculptMap.Width <= 0 || sculptMap.Height <= 0)
+            {
+                return JsonResponse(404, new { error = "The object is not a loaded sculpted prim.", localId });
+            }
+
+            var png = PngEncoder.EncodeRgbaTopDown(sculptMap.Width, sculptMap.Height, sculptMap.Rgba);
+            return new HttpResponse(200, "image/png", png);
         }
 
         private async Task<HttpResponse> HandleInputAsync(HttpRequest request, CancellationToken token)
@@ -970,6 +1463,97 @@ namespace LibFopSLop.Avalonia.Services
                 return await HandleTouchHudAsync(root, token).ConfigureAwait(false);
             }
 
+            if (string.Equals(action, "touchObject", StringComparison.Ordinal) == true)
+            {
+                return await HandleTouchObjectAsync(root, token).ConfigureAwait(false);
+            }
+
+            if (string.Equals(action, "environmentPosition", StringComparison.Ordinal) == true)
+            {
+                // Diagnostics: force a day-cycle position (0..1) for environment A/B captures, or null to
+                // resume the region clock. The environment document must already be loaded.
+                double? position = TryReadNumber(root, "position", out var positionValue)
+                    && positionValue >= 0
+                    && positionValue <= 1
+                    ? positionValue
+                    : null;
+                await Dispatcher.UIThread.InvokeAsync(
+                    () => _viewModel.SetForcedEnvironmentPosition(position));
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "environmentPosition",
+                    position,
+                });
+            }
+
+            if (string.Equals(action, "textureEntry", StringComparison.Ordinal) == true)
+            {
+                var objectId = Guid.Parse(ReadString(root, "objectId"));
+                var client = _viewModel.Client ?? throw new HttpRequestException(503, "The viewer is not connected.");
+                var snapshot = client.Objects.GetObserved().FirstOrDefault(item => item.Id == objectId);
+                if (snapshot?.TextureEntry is not { Length: > 0 } textureEntry)
+                {
+                    return JsonResponse(404, new { error = "No texture entry observed for that object.", objectId });
+                }
+
+                var declaredFaces = snapshot.Properties?.TextureIds.Count ?? 0;
+                var requestedFaces = TryReadNumber(root, "faces", out var facesValue) ? (int)facesValue : 0;
+                var decodedFaceCount = requestedFaces > 0
+                    ? requestedFaces
+                    : declaredFaces > 0
+                        ? declaredFaces
+                        : 6;
+                IReadOnlyList<ObjectSurfaceFace> decoded;
+                try
+                {
+                    decoded = ObjectSurfaceCodec.DecodeTextureEntry(textureEntry, decodedFaceCount);
+                }
+                catch (Exception exception) when (exception is ObjectException or ArgumentException or InvalidOperationException)
+                {
+                    return JsonResponse(409, new
+                    {
+                        error = exception.Message,
+                        objectId,
+                        teLength = textureEntry.Length,
+                        declaredFaces,
+                        decodedFaceCount,
+                    });
+                }
+
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    objectId,
+                    snapshot?.LocalId,
+                    teLength = textureEntry.Length,
+                    declaredFaces,
+                    decodedFaceCount,
+                    kind = snapshot?.Kind?.ToString(),
+                    snapshot?.Pcode,
+                    scale = snapshot?.Scale is { } scale ? new[] { scale.X, scale.Y, scale.Z } : null,
+                    faces = decoded.Select((face, index) => new
+                    {
+                        index,
+                        textureId = face.TextureId,
+                        red = face.Red,
+                        green = face.Green,
+                        blue = face.Blue,
+                        alpha = face.Alpha,
+                        scaleS = face.ScaleS,
+                        scaleT = face.ScaleT,
+                        offsetS = face.OffsetS,
+                        offsetT = face.OffsetT,
+                        rotation = face.Rotation,
+                        bump = face.Bumpmap,
+                        shiny = face.Shiny,
+                        fullbright = face.Fullbright,
+                        glow = face.Glow,
+                        materialId = face.MaterialId,
+                        texGen = face.TexGen,
+                    }).ToArray(),
+                });
+            }
             if (string.Equals(action, "objectFlags", StringComparison.Ordinal) == true)
             {
                 var objectId = Guid.Parse(ReadString(root, "objectId"));
@@ -1037,6 +1621,14 @@ namespace LibFopSLop.Avalonia.Services
                     case "resetCamera":
                         RequireViewport().Camera?.ResetView();
                         break;
+                    case "focusCamera":
+                        // The camera works in region coordinates (the same space as its status eye/focus),
+                        // so this frames a peer avatar without driving the UI.
+                        RequireViewport().FocusCameraAt(new Vector3(
+                            (float)ReadNumber(root, "x"),
+                            (float)ReadNumber(root, "y"),
+                            (float)ReadNumber(root, "z")));
+                        break;
                     case "pickAvatar":
                         avatarPickId = RequireViewport().TryPickAvatarAt(
                             ReadNumber(root, "x"),
@@ -1079,6 +1671,43 @@ namespace LibFopSLop.Avalonia.Services
                         var waterEnabled = root.TryGetProperty("enabled", out var waterProperty) == true
                             && waterProperty.ValueKind == JsonValueKind.True;
                         RequireViewport().SetWaterEnabled(waterEnabled);
+                        break;
+                    case "avatarDebug":
+                        WorldAvatarOverlayBuilder.DebugHideClassicBody = ReadFlag(root, "hideClassic");
+                        WorldAvatarOverlayBuilder.DebugHideWornAttachments = ReadFlag(root, "hideWorn");
+                        WorldAvatarOverlayBuilder.DebugHideAttachmentPoint = TryReadNumber(root, "hidePoint", out var hidePoint)
+                            ? (int)hidePoint
+                            : -1;
+                        WorldAvatarOverlayBuilder.DebugHideLocalId = TryReadNumber(root, "hideLocalId", out var hideLocalId)
+                            ? (long)hideLocalId
+                            : -1;
+                        WorldAvatarOverlayBuilder.DebugSoloLocalId = TryReadNumber(root, "soloLocalId", out var soloLocalId)
+                            ? (long)soloLocalId
+                            : -1;
+                        WorldAvatarOverlayBuilder.DebugIgnoreAnimationPositions = ReadFlag(root, "ignorePosePositions");
+                        WorldAvatarOverlayBuilder.DebugHideTextureId =
+                            Guid.TryParse(ReadString(root, "hideTexture", string.Empty), out var hideTextureId)
+                                ? hideTextureId
+                                : Guid.Empty;
+                        WorldAvatarOverlayBuilder.DebugFlipWornTextureV = ReadFlag(root, "flipWornV");
+                        WorldAvatarOverlayBuilder.DebugHideOpaqueWhiteCards = ReadFlag(root, "hideWhiteCards");
+                        WorldAvatarOverlayBuilder.DebugShowOnlyAttachmentPoint = TryReadNumber(root, "showPoint", out var showPoint)
+                            ? (int)showPoint
+                            : -1;
+                        WorldAvatarOverlayBuilder.DebugResetWornTextureTransform = ReadFlag(root, "resetWornTransform");
+                        WorldAvatarOverlayBuilder.DebugSculptDetail = TryReadNumber(root, "sculptDetail", out var sculptDetail)
+                            ? (float)sculptDetail
+                            : 0f;
+                        WorldAvatarOverlayBuilder.DebugDoubleSidedWornMode = TryReadNumber(root, "doubleSidedMode", out var doubleSidedMode)
+                            ? (int)doubleSidedMode
+                            : ReadFlag(root, "doubleSidedWorn") ? 5 : 0;
+                        RequireViewport().DebugUvChecker = ReadFlag(root, "uvChecker");
+                        // Debug filters do not touch an avatar's own revision, so explicitly invalidate
+                        // the cached avatar fragments and the paced remote rebuild before requesting the
+                        // rebuild; otherwise a filtered capture can silently show the previous state.
+                        WorldAvatarOverlayBuilder.BumpDebugFilters();
+                        RequireViewport().RequestImmediateAvatarOverlayRebuild();
+                        _viewModel.RenderScene.DebugBumpAvatarGeometry();
                         break;
                     default:
                         throw new ArgumentException($"Unknown input action '{action}'.");
@@ -1236,6 +1865,91 @@ namespace LibFopSLop.Avalonia.Services
                 uv = new[] { uv.X, uv.Y },
                 pickedSt = new[] { hit.StCoordinate.X, hit.StCoordinate.Y },
                 pickedUv = new[] { hit.UvCoordinate.X, hit.UvCoordinate.Y },
+            });
+        }
+
+        /// <summary>
+        /// Diagnostics: touches one object by id or local id, without a viewport pick. HUD elements that a worn
+        /// script keeps stacked off-screen (before its Build button arranges them) cannot be reached by
+        /// <c>touchHud</c>, which only picks visible surface; this action reaches the scripted prim directly
+        /// with a caller-supplied SurfaceInfo, exactly like a click that hit it.
+        /// </summary>
+        private async Task<HttpResponse> HandleTouchObjectAsync(JsonElement root, CancellationToken token)
+        {
+            var scene = _viewModel.RenderScene.Capture();
+            Guid? objectId = null;
+            if (root.TryGetProperty("id", out var idProperty) == true
+                && idProperty.ValueKind == JsonValueKind.String
+                && Guid.TryParse(idProperty.GetString(), out var parsedId) == true)
+            {
+                objectId = parsedId;
+            }
+
+            uint? localId = TryReadNumber(root, "localId", out var localIdValue) ? (uint)localIdValue : null;
+            var target = objectId is { } id
+                ? scene.Objects.FirstOrDefault(worldObject => worldObject.Id == id)
+                : localId is { } local
+                    ? scene.Objects.FirstOrDefault(worldObject => worldObject.LocalId == local)
+                    : null;
+            if (target is null)
+            {
+                return JsonResponse(404, new
+                {
+                    error = "Pass ?id=<uuid> or localId=<uint> for a scene object.",
+                    id = objectId,
+                    localId,
+                });
+            }
+
+            var unknownSurface = ReadFlag(root, "unknownSurface");
+            var st = new Vector2(
+                TryReadNumber(root, "stU", out var stU) ? (float)stU : 0.5f,
+                TryReadNumber(root, "stV", out var stV) ? (float)stV : 0.5f);
+            var uv = new Vector2(
+                TryReadNumber(root, "uvU", out var uvU) ? (float)uvU : 0.5f,
+                TryReadNumber(root, "uvV", out var uvV) ? (float)uvV : 0.5f);
+            var surfaceFace = TryReadNumber(root, "face", out var faceValue) ? (int)faceValue : 0;
+            var position = new Vector3(
+                TryReadNumber(root, "posX", out var posX) ? (float)posX : 0,
+                TryReadNumber(root, "posY", out var posY) ? (float)posY : 0,
+                TryReadNumber(root, "posZ", out var posZ) ? (float)posZ : 0);
+            var normal = new Vector3(
+                TryReadNumber(root, "normalX", out var normalX) ? (float)normalX : 0,
+                TryReadNumber(root, "normalY", out var normalY) ? (float)normalY : 0,
+                TryReadNumber(root, "normalZ", out var normalZ) ? (float)normalZ : 1);
+            var binormal = new Vector3(
+                TryReadNumber(root, "binormalX", out var binormalX) ? (float)binormalX : 1,
+                TryReadNumber(root, "binormalY", out var binormalY) ? (float)binormalY : 0,
+                TryReadNumber(root, "binormalZ", out var binormalZ) ? (float)binormalZ : 0);
+            var surface = unknownSurface
+                ? TouchSurfaceInfo.Unknown
+                : new TouchSurfaceInfo(
+                    new Vector3(uv.X, uv.Y, 0),
+                    new Vector3(st.X, st.Y, 0),
+                    surfaceFace,
+                    position,
+                    normal,
+                    binormal);
+            await _viewModel.TouchObjectAsync(target.Id, "Object", surface, announce: false).ConfigureAwait(false);
+            DiagnosticsHub.Record("touch-object", "Diagnostics object touch sent.", new
+            {
+                objectId = target.Id,
+                localId = target.LocalId,
+                attachmentPoint = target.AttachmentPoint,
+                unknownSurface,
+                face = surfaceFace,
+            });
+            return JsonResponse(200, new
+            {
+                ok = true,
+                action = "touchObject",
+                objectId = target.Id,
+                localId = target.LocalId,
+                attachmentPoint = target.AttachmentPoint,
+                unknownSurface,
+                face = surfaceFace,
+                st = new[] { st.X, st.Y },
+                uv = new[] { uv.X, uv.Y },
             });
         }
 

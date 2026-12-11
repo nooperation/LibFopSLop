@@ -24,6 +24,10 @@ namespace LibFopSLop.Protocol.Http
         public int Flags { get; init; }
         public IReadOnlyList<double> TrackAltitudes { get; init; } = Array.Empty<double>();
         public IReadOnlyList<EnvironmentTrack> Tracks { get; init; } = Array.Empty<EnvironmentTrack>();
+        // The day cycle's frames keyed by key_name. Each value is the frame's inline settings map (or an
+        // asset reference); the renderer needs sun_direction/sky colors from these, not just the key list.
+        public IReadOnlyDictionary<string, LlsdXml.Value> Frames { get; init; } =
+            new Dictionary<string, LlsdXml.Value>();
         public int FrameCount { get; init; }
 
         public override string ToString()
@@ -39,7 +43,7 @@ namespace LibFopSLop.Protocol.Http
             }
 
             var dayCycle = map.Entries.GetValueOrDefault("day_cycle") as LlsdXml.Map;
-            var (tracks, frameCount) = ReadTracks(dayCycle);
+            var (tracks, frameCount, frames) = ReadTracks(dayCycle);
             var isDefault = ReadBool(map, "is_default", defaultValue: true);
 
             // Without a day cycle the viewer keeps the current region day length/offset; with one, an omitted field
@@ -68,6 +72,7 @@ namespace LibFopSLop.Protocol.Http
                 Flags = ReadInt(map, "flags") ?? 0,
                 TrackAltitudes = ReadRealArray(map, "track_altitudes"),
                 Tracks = tracks,
+                Frames = frames,
                 FrameCount = frameCount,
             };
         }
@@ -88,14 +93,22 @@ namespace LibFopSLop.Protocol.Http
             return cycleName is null ? Array.Empty<string>() : Array.AsReadOnly(new[] { cycleName });
         }
 
-        private static (IReadOnlyList<EnvironmentTrack> Tracks, int FrameCount) ReadTracks(LlsdXml.Map? dayCycle)
+        private static (IReadOnlyList<EnvironmentTrack> Tracks, int FrameCount, IReadOnlyDictionary<string, LlsdXml.Value> Frames) ReadTracks(LlsdXml.Map? dayCycle)
         {
             if (dayCycle is null || dayCycle.Entries.GetValueOrDefault("tracks") is not LlsdXml.Array trackList)
             {
-                return (Array.Empty<EnvironmentTrack>(), 0);
+                return (Array.Empty<EnvironmentTrack>(), 0, new Dictionary<string, LlsdXml.Value>());
             }
 
             var frames = dayCycle.Entries.GetValueOrDefault("frames") as LlsdXml.Map;
+            var frameSettings = new Dictionary<string, LlsdXml.Value>(StringComparer.Ordinal);
+            if (frames is not null)
+            {
+                foreach (var entry in frames.Entries)
+                {
+                    frameSettings[entry.Key] = entry.Value;
+                }
+            }
             var trackRecords = new List<EnvironmentTrack>(trackList.Items.Count);
             var frameCount = 0;
             foreach (var item in trackList.Items)
@@ -125,7 +138,7 @@ namespace LibFopSLop.Protocol.Http
                 frameCount += keyframes.Count;
             }
 
-            return (trackRecords.AsReadOnly(), frameCount);
+            return (trackRecords.AsReadOnly(), frameCount, frameSettings);
         }
 
         private static bool ReadBool(LlsdXml.Map map, string key, bool defaultValue = false)

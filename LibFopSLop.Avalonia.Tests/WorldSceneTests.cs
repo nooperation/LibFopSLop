@@ -85,8 +85,70 @@ public sealed class WorldSceneTests
         Assert.Equal(position, close.Position);
         Assert.Equal(heading, close.Heading);
         Assert.InRange(close.OrbitPitch, -0.15f, 1.2f);
-        Assert.Equal(1, close.Distance);
-        Assert.Equal(40, far.Distance);
+        // LLAgentCamera MIN_ZOOM_FRACTION/MAX_ZOOM_FRACTION: 0.25x and 8x the default rear-view offset.
+        var defaultDistance = MathF.Sqrt(3f * 3f + 0.75f * 0.75f);
+        Assert.Equal(defaultDistance * 0.25f, close.Distance, 3);
+        Assert.Equal(defaultDistance * 8f, far.Distance, 3);
+    }
+
+    [Fact]
+    public void WheelZoomUsesTheOfficialQuarterPowerOfTwoStep()
+    {
+        var camera = new WorldCamera();
+        camera.Update(new Vector3(10, 20, 30), Vector3.UnitY);
+        var defaultDistance = camera.CaptureView().Distance;
+
+        camera.WheelZoom(1);
+        Assert.Equal(defaultDistance * MathF.Pow(2f, -0.25f), camera.CaptureView().Distance, 3);
+
+        camera.WheelZoom(-1);
+        Assert.Equal(defaultDistance, camera.CaptureView().Distance, 3);
+    }
+
+    [Fact]
+    public void DollyMatchesTheOfficialAltDragZoomCurve()
+    {
+        var camera = new WorldCamera();
+        camera.Update(new Vector3(10, 20, 30), Vector3.UnitY);
+        var initial = camera.CapturePose();
+        camera.FocusAt(initial.Focus);
+        var focused = camera.CapturePose();
+        var radius = Vector3.Distance(focused.Eye, focused.Focus);
+
+        camera.Dolly(10);
+        camera.Advance(1f);
+        var zoomed = camera.CapturePose();
+        Assert.Equal(radius * MathF.Pow(0.99f, 10f), Vector3.Distance(zoomed.Eye, zoomed.Focus), 3);
+    }
+
+    [Fact]
+    public void FocusAtAcceptsAPointCloseToTheEyeLikeTheOfficialCamera()
+    {
+        var camera = new WorldCamera();
+        camera.Update(new Vector3(10, 20, 30), Vector3.UnitY);
+        var pose = camera.CapturePose();
+        var target = pose.Eye + Vector3.UnitZ * 0.05f;
+
+        camera.FocusAt(target);
+
+        var focused = camera.CapturePose();
+        Assert.Equal(target, focused.Focus);
+        Assert.Equal(0.05f, Vector3.Distance(focused.Eye, focused.Focus), 3);
+    }
+
+    [Fact]
+    public void FocusedOrbitClampsElevationJustInsideThePoles()
+    {
+        var camera = new WorldCamera();
+        camera.Update(new Vector3(10, 20, 30), Vector3.UnitY);
+        camera.FocusAt(camera.CapturePose().Focus);
+
+        camera.Orbit(0, 100);
+        camera.Advance(1f);
+        var offset = camera.CapturePose().Eye - camera.CapturePose().Focus;
+        var elevation = MathF.Asin(offset.Z / offset.Length());
+
+        Assert.InRange(elevation, 1.5f, 1.5535f);
     }
 
     [Fact]
@@ -949,7 +1011,10 @@ public sealed class WorldSceneTests
 
         Assert.Equal(2.5f, WorldMeshBuilder.SelectPrimDetail(worldObject, camera));
         Assert.Equal(4f, WorldMeshBuilder.SelectPrimDetail(worldObject, camera, 2f));
-        Assert.Equal(1.5f, WorldMeshBuilder.SelectPrimDetail(worldObject, camera, 0.5f));
+        // LLVOVolume::computeLODDetail: radius |scale| = sqrt(3), distance 8 * PI/3, tangent
+        // sqrt(3) / (8 PI/3) = 0.207 at 1x; at 0.5x it is 0.103, still inside the 0.24 LOD-2
+        // threshold, so the half-rate bias keeps 2.5 rather than dropping to 1.5.
+        Assert.Equal(2.5f, WorldMeshBuilder.SelectPrimDetail(worldObject, camera, 0.5f));
 
         Assert.Equal(3f, WorldMeshBuilder.SelectSculptDetail(worldObject, camera));
         Assert.Equal(4f, WorldMeshBuilder.SelectSculptDetail(worldObject, camera, 2f));
@@ -965,10 +1030,13 @@ public sealed class WorldSceneTests
         var snapshot = scene.Capture();
         var worldObject = Assert.Single(snapshot.Objects, item => item.Id == id);
 
+        // LLVOVolume::calcLOD thresholds with radius |scale| = sqrt(3):
+        // 2 m -> tan 0.83 (LOD 3), 10 m -> 0.165 (LOD 2), 20 m -> 0.083 (LOD 2),
+        // 40 m -> 0.041 (LOD 1).
         Assert.Equal(4f, WorldMeshBuilder.SelectPrimDetail(worldObject, new Vector3(0, 0, 2)));
         Assert.Equal(2.5f, WorldMeshBuilder.SelectPrimDetail(worldObject, new Vector3(0, 0, 10)));
-        Assert.Equal(1.5f, WorldMeshBuilder.SelectPrimDetail(worldObject, new Vector3(0, 0, 20)));
-        Assert.Equal(1f, WorldMeshBuilder.SelectPrimDetail(worldObject, new Vector3(0, 0, 40)));
+        Assert.Equal(2.5f, WorldMeshBuilder.SelectPrimDetail(worldObject, new Vector3(0, 0, 20)));
+        Assert.Equal(1.5f, WorldMeshBuilder.SelectPrimDetail(worldObject, new Vector3(0, 0, 40)));
 
         // Each LOD step removes profile and path segments, so a nearer build cannot be cheaper.
         var near = WorldMeshBuilder.Build(snapshot, new Vector3(0, 0, 2), 1000);

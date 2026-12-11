@@ -11,6 +11,7 @@ namespace LibFopSLop.Avalonia.Controls
         public const uint DynamicDraw = 0x88E8;
         public const uint Float = 0x1406;
         public const uint UnsignedInt = 0x1405;
+        public const uint Lines = 0x0001;
         public const uint Triangles = 0x0004;
         public const uint VertexShader = 0x8B31;
         public const uint FragmentShader = 0x8B30;
@@ -21,6 +22,7 @@ namespace LibFopSLop.Avalonia.Controls
         public const uint DepthTest = 0x0B71;
         public const uint LessOrEqual = 0x0203;
         public const uint CullFaceCapability = 0x0B44;
+        public const uint Front = 0x0404;
         public const uint Back = 0x0405;
         public const uint Framebuffer = 0x8D40;
         public const uint Texture2D = 0x0DE1;
@@ -35,11 +37,15 @@ namespace LibFopSLop.Avalonia.Controls
         public const uint HalfFloat = 0x140B;
         public const uint FramebufferComplete = 0x8CD5;
         public const uint ClampToEdge = 0x812F;
+        public const uint Repeat = 0x2901;
         public const uint TextureWrapS = 0x2802;
         public const uint TextureWrapT = 0x2803;
         public const uint TextureMinFilter = 0x2801;
         public const uint TextureMagFilter = 0x2800;
         public const uint TextureMaxLevel = 0x813D;
+        // EXT_texture_filter_anisotropic: texture parameter and the advertised maximum query.
+        public const uint TextureMaxAnisotropy = 0x84FE;
+        public const uint MaxTextureMaxAnisotropy = 0x84FF;
         public const uint OutOfMemory = 0x0505;
         public const int Nearest = 0x2600;
         public const int Linear = 0x2601;
@@ -126,6 +132,7 @@ namespace LibFopSLop.Avalonia.Controls
             GenTextures = Load<GlGenTextures>(gl, "glGenTextures");
             BindTexture = Load<GlBindTexture>(gl, "glBindTexture");
             TexParameteri = Load<GlTexParameteri>(gl, "glTexParameteri");
+            TexParameterf = Load<GlTexParameterf>(gl, "glTexParameterf");
             TexImage2D = Load<GlTexImage2D>(gl, "glTexImage2D");
             TexSubImage2D = Load<GlTexSubImage2D>(gl, "glTexSubImage2D");
             GenerateMipmap = TryLoad<GlGenerateMipmap>(gl, "glGenerateMipmap");
@@ -205,6 +212,7 @@ namespace LibFopSLop.Avalonia.Controls
         public GlGenTextures GenTextures { get; }
         public GlBindTexture BindTexture { get; }
         public GlTexParameteri TexParameteri { get; }
+        public GlTexParameterf TexParameterf { get; }
         public GlTexImage2D TexImage2D { get; }
         public GlTexSubImage2D TexSubImage2D { get; }
         public GlGenerateMipmap? GenerateMipmap { get; }
@@ -314,6 +322,7 @@ namespace LibFopSLop.Avalonia.Controls
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlGenTextures(int count, out uint textures);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlBindTexture(uint target, uint texture);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlTexParameteri(uint target, uint parameter, int value);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlTexParameterf(uint target, uint parameter, float value);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlTexImage2D(uint target, int level, int internalFormat, int width, int height, int border, uint format, uint type, IntPtr data);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlTexSubImage2D(uint target, int level, int xOffset, int yOffset, int width, int height, uint format, uint type, IntPtr data);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlGenerateMipmap(uint target);

@@ -6,7 +6,8 @@ namespace LibFopSLop.Avalonia.World
     /// Builds the self avatar's HUD attachments into a screen-space mesh. HUD objects live on attachment points 31–38,
     /// which the official viewer parents to the virtual <c>mScreen</c> joint and draws with an orthographic camera after
     /// the world pass (LLViewerDisplay::render_hud_attachments). The mesh produced here is in render HUD space: x is
-    /// horizontal (already scaled by the viewport aspect), y is vertical, and z is depth.
+    /// horizontal, y is vertical, and z is depth. One HUD unit is the viewport height on both axes; only the attachment
+    /// point anchor is spread by the viewport aspect, so HUD elements keep their aspect ratio on any window shape.
     /// </summary>
     public static class WorldHudOverlayBuilder
     {
@@ -33,9 +34,13 @@ namespace LibFopSLop.Avalonia.World
                 return null;
             }
 
+            // HUD geometry and each element's local offset stay in uniform HUD units, matching the
+            // official ortho(-0.5*aspect, 0.5*aspect, -0.5, 0.5) HUD camera: one HUD unit is the
+            // viewport height on both axes. Baking the aspect into the geometry as well stretched
+            // every HUD element horizontally whenever the window was wider than a square.
             var hudToBuilder = new Matrix4x4(
                 0, -1, 0, 0,
-                -aspect, 0, 0, 0,
+                -1, 0, 0, 0,
                 0, 0, 1, 0,
                 0, 0, 0, 1);
             var vertices = new List<WorldVertex>();
@@ -59,11 +64,15 @@ namespace LibFopSLop.Avalonia.World
                     continue;
                 }
 
-                var hudPosition = WorldHudLayout.GetPointPosition(root.AttachmentPoint) + translation;
+                var hudPoint = WorldHudLayout.GetPointPosition(root.AttachmentPoint);
+                var hudPosition = hudPoint + translation;
+                // Only the point anchor is spread to the viewport edges by the aspect; the element's
+                // own geometry and local offset keep their uniform HUD scale.
                 var transform = Matrix4x4.CreateScale(scale)
                     * Matrix4x4.CreateFromQuaternion(Quaternion.Normalize(rotation))
                     * Matrix4x4.CreateTranslation(hudPosition)
-                    * hudToBuilder;
+                    * hudToBuilder
+                    * Matrix4x4.CreateTranslation((1f - aspect) * hudPoint.Y, 0, 0);
                 var faceMaterials = worldObject.FaceMaterials.Count == 0
                     ? [new WorldSurfaceMaterial { Color = worldObject.Color }]
                     : worldObject.FaceMaterials;

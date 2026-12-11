@@ -446,6 +446,8 @@
               <controls:WorldViewport x:Name="WorldViewport"
                                       Scene="{Binding RenderScene}"
                                       Camera="{Binding RenderCamera}"
+                                      EnvironmentLighting="{Binding RenderEnvironmentLighting}"
+                                      WaterHeight="{Binding RenderWaterHeight}"
                                       QualityLevel="{Binding WorldQualityLevel, Mode=TwoWay}"
                                       AutoQuality="{Binding WorldQualityAuto}"
                                       VolumeLodFactor="{Binding WorldVolumeLodBias}"
@@ -453,6 +455,8 @@
                                       MaximumFrameRate="{Binding WorldMaximumFrameRate}"
                                       RenderResolutionScale="{Binding WorldRenderScale}"
                                       DynamicRenderResolution="{Binding WorldDynamicRenderResolution}"
+                                      ShowNameTags="{Binding WorldShowNameTags}"
+                                      NameTagDirectory="{Binding NameTagDirectory}"
                                       IsSettling="{Binding IsWorldSettling}"
                                       HorizontalAlignment="Stretch"
                                       VerticalAlignment="Stretch"
@@ -532,8 +536,20 @@
                 <ComboBoxItem Content="66%" />
                 <ComboBoxItem Content="50%" />
               </ComboBox>
+              <ComboBox SelectedIndex="{Binding WorldEnvironmentTime, Mode=TwoWay}"
+                        Margin="8,152,8,8"
+                        HorizontalAlignment="Right"
+                        VerticalAlignment="Top"
+                        AutomationProperties.Name="Environment time"
+                        ToolTip.Tip="Uses the estate/region day cycle by default. Sunrise, Day, Sunset and Night fix the sky and lighting to that time so the scene stays visible regardless of the region clock.">
+                <ComboBoxItem Content="Use estate time" />
+                <ComboBoxItem Content="Sunrise" />
+                <ComboBoxItem Content="Day" />
+                <ComboBoxItem Content="Sunset" />
+                <ComboBoxItem Content="Night" />
+              </ComboBox>
               <ToggleButton Content="Perf"
-                            Margin="8,152,8,8"
+                            Margin="8,188,8,8"
                             HorizontalAlignment="Right"
                             VerticalAlignment="Top"
                             IsChecked="{Binding ShowPerformanceDetails, ElementName=WorldViewport, Mode=TwoWay}"

@@ -40,13 +40,34 @@ namespace LibFopSLop.Avalonia.World
         }
 
         /// <summary>
-        /// Maps HUD space into the renderer's orthographic HUD space. The horizontal axis is scaled by the
-        /// viewport aspect so ±0.5 reaches the left and right edges, while ±0.5 vertically reaches top and bottom.
-        /// Depth stays in x so nearer HUDs win the depth test.
+        /// Maps a HUD attachment-point anchor into the renderer's orthographic HUD space. The horizontal
+        /// anchor axis is scaled by the viewport aspect so ±0.5 reaches the left and right edges, while ±0.5
+        /// vertically reaches top and bottom. HUD element geometry and local offsets must NOT use this
+        /// mapping: they stay in uniform HUD units (one unit = viewport height) or wide windows stretch them.
         /// </summary>
         public static Vector3 ToRenderHudSpace(Vector3 hudSpace, float aspect)
         {
             return new Vector3(-hudSpace.Y * aspect, hudSpace.Z, hudSpace.X);
+        }
+
+        /// <summary>
+        /// True when a HUD batch's bounding sphere overlaps the orthographic viewport. The HUD pass
+        /// maps x to ±aspect/2 and y to ±0.5; batches entirely outside that range can be skipped
+        /// without affecting anything on screen (large worn HUD linksets contain many such prims).
+        /// A non-positive aspect means the viewport size is not known yet, so nothing is culled.
+        /// </summary>
+        public static bool IsBatchVisible(Vector3 center, float radius, float aspect)
+        {
+            if (float.IsFinite(aspect) == false || aspect <= 0 || float.IsFinite(radius) == false)
+            {
+                return true;
+            }
+
+            var halfWidth = aspect * 0.5f;
+            return center.X + radius >= -halfWidth
+                && center.X - radius <= halfWidth
+                && center.Y + radius >= -0.5f
+                && center.Y - radius <= 0.5f;
         }
 
         /// <summary>HUD attachment point names in the order used by inventory menus.</summary>
