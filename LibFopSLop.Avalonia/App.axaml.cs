@@ -26,6 +26,7 @@ public partial class App : Application
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             DiagnosticsHub.ConfigureFromEnvironment();
+            DiagnosticsTraceListener.Attach();
             var settings = ViewerSettings.Load();
 #if DEBUG
             // The live GUI smoke uses a separate neighbour-region limit without changing the saved preference.
@@ -52,6 +53,7 @@ public partial class App : Application
                 tab => window.SelectCenterTab(tab));
             desktop.Exit += (_, _) =>
             {
+                DiagnosticsTraceListener.Detach();
                 _ = s_diagnosticsServer?.DisposeAsync();
                 s_diagnosticsServer = null;
                 DiagnosticsHub.Shutdown();

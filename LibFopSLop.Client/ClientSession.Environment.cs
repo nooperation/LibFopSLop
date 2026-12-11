@@ -64,9 +64,130 @@ namespace LibFopSLop.Client
                 throw new EnvironmentException("ExtEnvironmentRefused");
             }
 
-            var settings = EnvironmentSettings.Read(document);
+            // A document without a day cycle (including the default environment) carries no authoritative
+            // day length/offset; the viewer starts from the LLSettingsDay defaults.
+            var settings = EnvironmentSettings.Read(document, EnvironmentSettings.DefaultDayLength, EnvironmentSettings.DefaultDayOffset);
+            if (parcelId is null)
+            {
+                // The renderer consumes the region environment; parcel documents may legitimately
+                // inherit the region cycle, so the external-asset resolution applies to the region only.
+                settings = await ResolveExternalEnvironmentAsync(settings, token).ConfigureAwait(false);
+            }
+
             _events.TryWrite(new EnvironmentSettingsReceivedEvent(settings));
             return settings;
+        }
+
+        /// <summary>LLSettingsDay::DEFAULT_ASSET_ID (llsettingsdaycycle.cpp:122), the viewer's built-in day cycle.</summary>
+        private static readonly Guid s_defaultDayCycleAssetId = new("5646d39e-d3d7-6aff-ed71-30fc87d64a91");
+
+        /// <summary>
+        /// Resolves the environment's external settings assets through the ViewerAsset capability. Frames can be
+        /// references (<c>{type, asset_id}</c>) to sky/water settings assets instead of inline settings; when the
+        /// whole day cycle is absent, the official viewer loads a day-cycle asset (llenvironment.cpp:1757-1777).
+        /// Best effort: a refused asset keeps the parsed document, so the renderer falls back to fixed daylight.
+        /// </summary>
+        private async Task<EnvironmentSettings> ResolveExternalEnvironmentAsync(EnvironmentSettings settings, CancellationToken token)
+        {
+            var context = GetRegionContext();
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(context.Token, token);
+            var fetched = new Dictionary<Guid, LlsdXml.Value?>();
+            var frames = new Dictionary<string, LlsdXml.Value>(settings.Frames, StringComparer.Ordinal);
+            var changed = false;
+
+            async Task<LlsdXml.Value?> FetchAsync(Guid assetId)
+            {
+                if (fetched.TryGetValue(assetId, out var cached))
+                {
+                    return cached;
+                }
+
+                LlsdXml.Value? value = null;
+                try
+                {
+                    var bytes = await GetViewerAssetAsync(ViewerAssetType.Settings, assetId, linked.Token).ConfigureAwait(false);
+                    value = SettingsCodec.Decode(bytes);
+                }
+                catch (Exception exception) when (exception is GridException or FormatException or InvalidOperationException)
+                {
+                    // ViewerAsset may be ungranted or the settings asset unavailable.
+                }
+
+                fetched[assetId] = value;
+                return value;
+            }
+
+            foreach (var keyframe in settings.Tracks.SelectMany(track => track.Keyframes))
+            {
+                if (keyframe.AssetId is not { } assetId
+                    || assetId == Guid.Empty
+                    || (frames.TryGetValue(keyframe.KeyName, out var inline) && NeedsAssetResolution(inline, keyframe.Type) == false))
+                {
+                    continue;
+                }
+
+                if (await FetchAsync(assetId).ConfigureAwait(false) is { } value)
+                {
+                    frames[keyframe.KeyName] = value;
+                    changed = true;
+                }
+            }
+
+            if (changed)
+            {
+                settings = settings with { Frames = frames };
+            }
+
+            if (settings.Frames.Count > 0 && settings.Tracks.Any(track => track.Keyframes.Count > 0))
+            {
+                return settings;
+            }
+
+            var dayAssetIds = new List<Guid>(2);
+            if (settings.DayAssetId is { } dayAsset && dayAsset != Guid.Empty)
+            {
+                dayAssetIds.Add(dayAsset);
+            }
+
+            if (dayAssetIds.Contains(s_defaultDayCycleAssetId) == false)
+            {
+                dayAssetIds.Add(s_defaultDayCycleAssetId);
+            }
+
+            foreach (var assetId in dayAssetIds)
+            {
+                if (await FetchAsync(assetId).ConfigureAwait(false) is { } value
+                    && EnvironmentSettings.ReadDayCycle(value, settings.DayLength, settings.DayOffset) is { } dayCycle)
+                {
+                    return dayCycle;
+                }
+            }
+
+            return settings;
+        }
+
+        /// <summary>
+        /// True when a frame map is an asset reference rather than inline settings: it carries a type and an
+        /// asset id but none of the parameters the renderer needs from that settings type.
+        /// </summary>
+        private static bool NeedsAssetResolution(LlsdXml.Value frame, string type)
+        {
+            if (frame is not LlsdXml.Map map)
+            {
+                return true;
+            }
+
+            if (string.Equals(type, "sky", StringComparison.OrdinalIgnoreCase))
+            {
+                return map.Entries.ContainsKey("sun_rotation") == false;
+            }
+
+            if (string.Equals(type, "water", StringComparison.OrdinalIgnoreCase))
+            {
+                return map.Entries.ContainsKey("water_fog_color") == false;
+            }
+
+            return false;
         }
 
         /// <summary>Writes region, parcel or track environment settings. This changes shared environment state.</summary>

@@ -223,6 +223,8 @@ namespace LibFopSLop.Avalonia.Services
                     ("GET", "/pose") => AvatarPoseResponse(request.Query),
                     ("GET", "/overrides") => AvatarOverridesResponse(request.Query),
                     ("GET", "/hudpick") => await HudPickResponse(request.Query).ConfigureAwait(false),
+                    ("GET", "/pick") => await PickResponse(request.Query).ConfigureAwait(false),
+                    ("GET", "/lights") => await LightsResponse().ConfigureAwait(false),
                     ("GET", "/hudmesh") => await HudMeshResponse().ConfigureAwait(false),
                     ("POST", "/input") => await HandleInputAsync(request, token).ConfigureAwait(false),
                     ("GET", "/config") => JsonResponse(200, new
@@ -272,6 +274,9 @@ namespace LibFopSLop.Avalonia.Services
                     textureCache = viewport?.TextureCacheDiagnostics,
                     frameTiming = viewport?.FrameTiming,
                     stages = viewport?.StageTimings,
+                    // Since the last resetPerformance action: the mean CPU stage timings and the
+                    // frame-timing percentiles above cover the same measurement window.
+                    stagesAverage = viewport?.StageAverages,
                     gpuStages = viewport?.GpuStageTimings,
                     gpuTiming = viewport?.GpuTimingDiagnostics,
                     showPerformanceDetails = viewport?.ShowPerformanceDetails,
@@ -283,6 +288,7 @@ namespace LibFopSLop.Avalonia.Services
                     bounds = viewport is null
                         ? null
                         : new[] { viewport.Bounds.Width, viewport.Bounds.Height },
+                    hasMovingObjects = _viewModel.RenderScene.HasMovingObjects,
                 };
             });
 
@@ -451,6 +457,11 @@ namespace LibFopSLop.Avalonia.Services
             {
                 var settings = await client.Environment.GetRegionAsync(token).ConfigureAwait(false);
                 current = WorldEnvironment.Resolve(settings, DateTimeOffset.UtcNow, forcedPosition);
+                if (current is not null)
+                {
+                    // Reflect the diagnostics optics overrides so captures can be interpreted.
+                    current = _viewModel.ApplyAtmosphereOverrides(current);
+                }
                 region = new
                 {
                     settings.Name,
@@ -522,6 +533,22 @@ namespace LibFopSLop.Avalonia.Services
                         current.StarBrightness,
                         lightDirection = new[] { current.LightDirection.X, current.LightDirection.Y, current.LightDirection.Z },
                         lightColor = new[] { current.LightColor.X, current.LightColor.Y, current.LightColor.Z },
+                        atmosphericHorizonColor = new[] { current.AtmosphericHorizonColor.X, current.AtmosphericHorizonColor.Y, current.AtmosphericHorizonColor.Z },
+                        atmosphericSunHorizonColor = new[] { current.AtmosphericSunHorizonColor.X, current.AtmosphericSunHorizonColor.Y, current.AtmosphericSunHorizonColor.Z },
+                        atmosphericZenithColor = new[] { current.AtmosphericZenithColor.X, current.AtmosphericZenithColor.Y, current.AtmosphericZenithColor.Z },
+                        rainbowTextureId = current.RainbowTextureId == Guid.Empty ? null : current.RainbowTextureId.ToString("D"),
+                        haloTextureId = current.HaloTextureId == Guid.Empty ? null : current.HaloTextureId.ToString("D"),
+                        sunTextureId = current.SunTextureId == Guid.Empty ? null : current.SunTextureId.ToString("D"),
+                        cloudColor = new[] { current.CloudColor.X, current.CloudColor.Y, current.CloudColor.Z },
+                        current.CloudScale,
+                        cloudPosDensity1 = new[] { current.CloudPosDensity1.X, current.CloudPosDensity1.Y, current.CloudPosDensity1.Z, current.CloudPosDensity1.W },
+                        cloudPosDensity2 = new[] { current.CloudPosDensity2.X, current.CloudPosDensity2.Y, current.CloudPosDensity2.Z, current.CloudPosDensity2.W },
+                        cloudScrollRate = new[] { current.CloudScrollRate.X, current.CloudScrollRate.Y },
+                        current.CloudVariance,
+                        current.CloudShadow,
+                        current.MoistureLevel,
+                        current.DropletRadius,
+                        current.IceLevel,
                     },
                 region,
                 regionError,
@@ -982,6 +1009,97 @@ namespace LibFopSLop.Avalonia.Services
                 return viewport is null
                     ? (object)new { available = false, hits = Array.Empty<object>() }
                     : viewport.DescribeHudPick(x, y);
+            });
+            return JsonResponse(200, result);
+        }
+
+        /// <summary>
+        /// Diagnostics: the nearest world or HUD hit at a viewport point, without selecting it. Combines
+        /// the renderer pick (object id, hit point, distance, face/ST/UV) with the observed object's
+        /// local id/flags/name values so an agent can identify what a screen point corresponds to.
+        /// </summary>
+        private async Task<HttpResponse> PickResponse(IReadOnlyDictionary<string, string> query)
+        {
+            var x = query.TryGetValue("x", out var xText)
+                && double.TryParse(xText, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var parsedX)
+                ? parsedX
+                : double.NaN;
+            var y = query.TryGetValue("y", out var yText)
+                && double.TryParse(yText, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var parsedY)
+                ? parsedY
+                : double.NaN;
+            if (double.IsFinite(x) == false || double.IsFinite(y) == false)
+            {
+                return JsonResponse(400, new { error = "Pass the viewport point as ?x=<pixels>&y=<pixels>." });
+            }
+
+            var pick = await Dispatcher.UIThread.InvokeAsync(() => _viewportAccessor()?.DescribePickAt(x, y));
+            if (pick is not { } result || result.Available == false)
+            {
+                return JsonResponse(200, new { available = false });
+            }
+
+            object? observed = null;
+            if (result.Hit && _viewModel.Client is { } client)
+            {
+                var snapshot = client.Objects.GetObserved().FirstOrDefault(item => item.Id == result.ObjectId);
+                observed = snapshot is null
+                    ? null
+                    : new
+                    {
+                        snapshot.LocalId,
+                        flags = snapshot.Flags.ToString(),
+                        touchable = snapshot.Flags.HasFlag(ObjectFlags.HandlesTouch),
+                        clickAction = snapshot.ClickAction?.ToString(),
+                        attachmentItemId = snapshot.AttachmentItemId,
+                        nameValues = snapshot.NameValues,
+                    };
+            }
+
+            return JsonResponse(200, new
+            {
+                available = true,
+                result.Hit,
+                objectId = result.Hit ? result.ObjectId : (Guid?)null,
+                result.IsHud,
+                position = result.Hit
+                    ? new[] { result.Position.X, result.Position.Y, result.Position.Z }
+                    : null,
+                distance = result.Distance,
+                surface = result.Hit
+                    ? new
+                    {
+                        face = result.FaceIndex,
+                        st = new[] { result.StCoordinate.X, result.StCoordinate.Y },
+                        uv = new[] { result.UvCoordinate.X, result.UvCoordinate.Y },
+                    }
+                    : null,
+                // Per-mesh picks before the nearest-distance merge. A click can miss an avatar mesh
+                // while still hitting a prim behind it; comparing these fields shows which mesh won.
+                staticMesh = MeshHit(result.StaticMesh),
+                avatarSurface = MeshHit(result.AvatarSurface),
+                avatarHull = MeshHit(result.AvatarHull),
+                remoteAvatar = MeshHit(result.RemoteAvatar),
+                flexibleMesh = MeshHit(result.FlexibleMesh),
+                observed,
+            });
+
+            static object? MeshHit(WorldViewport.WorldPickMeshHit? hit)
+            {
+                return hit is { } value
+                    ? new { objectId = value.ObjectId, distance = value.Distance }
+                    : null;
+            }
+        }
+
+        private async Task<HttpResponse> LightsResponse()
+        {
+            var result = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var viewport = _viewportAccessor();
+                return viewport is null
+                    ? (object)new { available = false, pointLights = Array.Empty<object>(), spotLights = Array.Empty<object>(), probes = Array.Empty<object>() }
+                    : viewport.DescribeLights();
             });
             return JsonResponse(200, result);
         }
@@ -1484,6 +1602,74 @@ namespace LibFopSLop.Avalonia.Services
                     ok = true,
                     action = "environmentPosition",
                     position,
+                });
+            }
+
+            if (string.Equals(action, "traceProbe", StringComparison.Ordinal) == true)
+            {
+                // AI-first self-test: emits a Trace warning so an agent can verify that
+                // DiagnosticsTraceListener delivers renderer warnings through /events.
+                var message = ReadString(root, "message", "Diagnostics trace probe.");
+                System.Diagnostics.Trace.TraceWarning(message);
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "traceProbe",
+                    message,
+                });
+            }
+
+            if (string.Equals(action, "atmosphereOverrides", StringComparison.Ordinal) == true)
+            {
+                // Diagnostics: force the rainbow/halo optics for A/B captures. Authored regions
+                // usually leave moisture and ice at zero, so the layers are otherwise invisible.
+                float? moisture = TryReadNumber(root, "moisture", out var moistureValue) ? (float)moistureValue : null;
+                float? ice = TryReadNumber(root, "ice", out var iceValue) ? (float)iceValue : null;
+                float? droplet = TryReadNumber(root, "droplet", out var dropletValue) ? (float)dropletValue : null;
+                await Dispatcher.UIThread.InvokeAsync(
+                    () => _viewModel.SetAtmosphereOverrides(moisture, ice, droplet));
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "atmosphereOverrides",
+                    moisture,
+                    ice,
+                    droplet,
+                });
+            }
+
+            if (string.Equals(action, "sunTextureOverride", StringComparison.Ordinal) == true)
+            {
+                // Diagnostics: force the authored sun texture for A/B captures; omit or send a null
+                // id to resume the frame's sun_id (usually null, so the procedural sun returns).
+                Guid? textureId = null;
+                if (root.ValueKind == JsonValueKind.Object
+                    && root.TryGetProperty("id", out var idElement)
+                    && idElement.ValueKind == JsonValueKind.String
+                    && Guid.TryParse(idElement.GetString(), out var parsedId)
+                    && parsedId != Guid.Empty)
+                {
+                    textureId = parsedId;
+                }
+
+                await Dispatcher.UIThread.InvokeAsync(() => _viewModel.SetSunTextureOverride(textureId));
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "sunTextureOverride",
+                    id = textureId,
+                });
+            }
+
+            if (string.Equals(action, "resetPerformance", StringComparison.Ordinal) == true)
+            {
+                // AI-first benchmark window: reset the frame-timing samples, CPU stage averages and
+                // GPU stage smoothing, run the scenario, then read /status.frameTiming/stagesAverage.
+                await Dispatcher.UIThread.InvokeAsync(() => _viewportAccessor()?.ResetFrameTiming());
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "resetPerformance",
                 });
             }
 

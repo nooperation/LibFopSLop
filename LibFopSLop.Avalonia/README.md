@@ -263,10 +263,24 @@ avatar: every animated joint with its rotation/position, plus a `tail` list that
 `/hudpick?x=<pixels>&y=<pixels>` (every HUD triangle under a viewport
 point with its face, surface coordinate ST, texture coordinate UV, and front/back facing), `/hudmesh`
 (the built HUD mesh grouped by object and material slot, with HUD-space bounds and batches),
+`/pick?x=<pixels>&y=<pixels>` (the nearest world or HUD hit at a viewport point without changing
+selection: object id, region-space hit position, ray distance, face/ST/UV, the observed object's
+local id/flags/name values, and each candidate mesh's own pick — static, avatar surface and hull,
+remote avatar, flexible — so an agent can see which mesh won and why a click missed; `x`/`y` are
+viewport DIPs, whose size `/status.renderer.bounds` reports while `/screenshot` is in physical
+pixels), `/lights` (the scripted point/spot lights and reflection probes submitted for the scene, with
+region-space positions, camera distances, cone/focus/falloff parameters and the spot/point shadow
+capture state — use it to explain lighting and shadow-pass cost),
 `/environment` (the region's ExtEnvironment document as parsed by the client: day length/offset, every
 day-cycle track keyframe, the inline sky frame settings — sun rotation, sunlight color, haze and
-cloud parameters — and the resolved `current` sun direction/colors/daylight; `?position=0..1` resolves
-an arbitrary day-cycle time for A/B captures), `/config`, `/health`, and `POST /input`. Synthetic input actions are `selectWorld`,
+cloud parameters — and the resolved `current` sun direction/colors/daylight plus the evaluated
+`atmosphericHorizonColor`/`atmosphericSunHorizonColor`/`atmosphericZenithColor`; `?position=0..1` resolves
+an arbitrary day-cycle time for A/B captures), `/config`, `/health`, and `POST /input`. `/events` also carries
+`Trace` warnings and errors under the `trace` category — shader-compile fallbacks, renderer warnings and GL
+problems reach an agent without a debugger or stderr capture; the listener deduplicates and rate-limits them,
+and the `traceProbe` input action emits one synthetic warning as an end-to-end self-test. A world right-click
+also records a `context-menu` event with the target object (or null), the focus point and the built menu items
+with their enabled state, so object/ground/sky menus can be verified without UI Automation. Synthetic input actions are `selectWorld`,
 `selectChat`, `press`, `move`, `release`, `wheel`, `orbit`, `zoom`, `resetCamera`, `focusCamera`
 (takes region-space `x`/`y`/`z` and re-centres the orbit camera there, which frames a peer avatar
 without driving the UI), `teleport`, `turn`,
@@ -274,6 +288,12 @@ without driving the UI), `teleport`, `turn`,
 `bloom`, `attachmentBones`, `physicsTest`, `touchHud`, `touchObject`, `environmentPosition` (forces a
 day-cycle position 0..1 for sky/lighting captures; omit or send null to resume the region clock),
 `objectFlags`, `textureEntry`,
+`traceProbe` (emits a Trace warning with an optional `message` so the `/events` trace capture can be
+self-tested), `atmosphereOverrides` (forces the rainbow/halo optics with `moisture`, `ice` and
+`droplet`, each null to resume the frame's authored values; `/environment` reflects the override),
+`sunTextureOverride` (forces the `sun_id` texture via `id`, null to resume; the frames usually leave
+it null, so this A/Bs the authored sun disc),
+`resetPerformance` (starts a fresh frame-timing/stage-average measurement window),
 `avatarDebug`, and `water`; the toggle actions
 take `{"enabled":false}` for A/B captures. `/world` also reports each avatar's driven physics morph
 weights.
@@ -407,9 +427,12 @@ Grid HTTP uses a bounded connection pool (32 per server, HTTP/2 preferred with a
   legacy distance attenuation. Lighting is evaluated in linear space: base, emissive, and environment
   textures are decoded from sRGB, and the final color is encoded back to sRGB. A world-space procedural
   sky adds a sun disc, glow, and FBM clouds; when the EEP sky frame carries a `cloud_id` the sky pass
-  samples that authored tiling cloud map instead (procedural noise remains the fallback); distance fog
-  blends geometry into the same atmosphere.
-  Water uses animated multi-directional ripples, Fresnel-weighted environment reflection, and a sun
+  samples that authored tiling cloud map instead (white-cloud smoothstep, procedural noise as the
+  fallback). The official cloudsF.glsl density model and its parsed parameters were evaluated but turn
+  into a uniform speckle sheet under our planar cloud projection (it needs the official dome UVs), so the
+  authored-map look is kept; distance fog blends geometry into the same atmosphere.
+  Water uses animated multi-directional ripples (or the region water track's authored `normal_map` when
+  the grid supplies one), Fresnel-weighted environment reflection, and a sun
   glint. Particle sources emulate drops, explosions, angle/cone emission, bursts,
   wind, gravity, source-following, target interpolation, bounce, colour/scale/glow interpolation and the
   common blend functions; ordinary particles are camera-facing billboards, beams stretch from source to
@@ -423,7 +446,9 @@ Grid HTTP uses a bounded connection pool (32 per server, HTTP/2 preferred with a
   9-tap PCF filter; the two nearest spot/projector lights use 512² shadow faces in the bottom half of
   a shared 1024² shadow atlas, and the nearest point light uses six 256² cube faces in its top half.
   The nearest mirror-flagged reflection probe renders a 512² planar reflection and applies it to
-  surfaces inside its volume. Scene textures use mipmaps when they are uploaded, and the frame is
+  surfaces inside its volume. Spot and point shadows recapture on a moving-scene cadence, but a stationary
+  point light over a static scene with no animated caster in range keeps its captured cube (`/lights`
+  reports the cache guards and capture counter). Scene textures use mipmaps when they are uploaded, and the frame is
   rendered through an offscreen target, a half-resolution bright-pass/blur bloom pass, and an FXAA
   post-process before presentation. The diagnostics `bloom` input toggles bloom for A/B captures.
   Static GLTF bind-pose skinning applies joints, inverse bind matrices and vertex weights; avatar
@@ -472,9 +497,19 @@ Grid HTTP uses a bounded connection pool (32 per server, HTTP/2 preferred with a
   color, legacy haze colors, water fog color) with the official time formula, and feeds the main lighting, sky and
   directional-shadow passes; the direct light switches to a dim moonlight fill when the sun is down
   (`LLSettingsSky::getLightDirection`/`calculateLightSettings`), directional shadows stay sun-only,
-  and the haze colors become the sky gradient dimmed toward a moonlit floor at night. The sky frame's
+  and the haze colors become the sky gradient dimmed toward a moonlit floor at night. The sky also evaluates the
+  EEP atmospheric haze color for the active frame (`skyF.glsl`'s transmittance, sun-elevation attenuation and
+  azimuthal glow) and blends it into the horizon near the sun, so the glow follows the sun's position while the
+  base gradient keeps the authored palette. The sky frame's
   authored `cloud_id` texture is loaded through the normal texture cache and sampled as the cloud layer
-  (falls back to procedural clouds until it uploads or when the frame has none). Below the region
+  (falls back to procedural clouds until it uploads or when the frame has none), and a resident `moon_id`
+  texture replaces the procedural moon disc with the authored surface; an authored `sun_id` disc is
+  sampled the same way, with the procedural sun as the fallback. The frame's `moisture_level` and
+  `ice_level` drive the EEP atmospheric optics: a rainbow centred on the antisolar point samples
+  `rainbow_id` with the frame's `droplet_radius`, and a 22° halo around the active light samples
+  `halo_id`; both are occluded by clouds and zeroed when neither sun nor moon is up. Sky/water frames
+  that reference external settings assets are fetched through the `ViewerAsset` capability, and a
+  region with no inline day cycle loads the viewer's default day-cycle asset. Below the region
   water plane the fog switches to the water track's color/density and the sky is drawn as a flat
   water tint, so the scene reads as underwater. The World tab's
   **Environment time** selector follows the estate clock by default and can fix the time to Sunrise, Day,
@@ -489,7 +524,10 @@ Grid HTTP uses a bounded connection pool (32 per server, HTTP/2 preferred with a
   that presented position, and the self body and its attachments are moved on the GPU each frame by a
   rigid model transform, so they track the camera without re-skinning.
   `/status` reports `renderer.frameTiming` (frame-interval p50/p95/p99/max and hitches over the last 600
-  frames) plus `renderer.stages` CPU milliseconds per render stage. Set `LIBFOPSLOP_GPU_TIMING=1` (or pass
+  frames) plus `renderer.stages` CPU milliseconds per render stage. `renderer.stagesAverage` is the mean CPU
+  stage cost since the last `resetPerformance` input action (which also clears the frame-timing window and
+  the GPU stage smoothing), giving agents a reproducible measurement window: reset, run the scenario, then
+  read `/status`. Set `LIBFOPSLOP_GPU_TIMING=1` (or pass
   `-GpuTiming` to `tools/benchmark-world-fixture.ps1`) to add `renderer.gpuStages` from
   `EXT_disjoint_timer_query`, with `renderer.gpuTiming` reporting extension/API availability and query counts.
   Timer queries are opt-in because some drivers serialize them. The World tab's **Perf** toggle opens an overlay

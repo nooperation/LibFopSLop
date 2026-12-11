@@ -23,6 +23,32 @@ namespace LibFopSLop.Avalonia.World
         public float WaterFogDensity { get; init; } = 10f;
         public Guid CloudTextureId { get; init; }
         public Guid MoonTextureId { get; init; }
+        public Guid SunTextureId { get; init; }
+        public Guid WaterNormalTextureId { get; init; }
+        public Guid RainbowTextureId { get; init; }
+        public Guid HaloTextureId { get; init; }
+        // The authored cloud layer: cloud_color tints the lit cloud, cloud_scale maps the noise field,
+        // cloud_pos_density1/2 carry the large/small layer offsets and density weights, and the scroll
+        // rate advances the large layer (llsettingsvo.cpp:774-777, skyF.glsl cloudsF.glsl:110-180).
+        public Vector3 CloudColor { get; init; } = new(0.4099f);
+        public float CloudScale { get; init; } = 0.4199f;
+        public Vector4 CloudPosDensity1 { get; init; } = new(1f, 0.526f, 1f, 0f);
+        public Vector4 CloudPosDensity2 { get; init; } = new(1f, 0.526f, 1f, 0f);
+        public Vector2 CloudScrollRate { get; init; } = new(0.2f, 0.01f);
+        public float CloudVariance { get; init; }
+        public float CloudShadow { get; init; } = 0.2699f;
+        // EEP atmospheric optics: moisture drives the rainbow layer, ice the 22-degree halo;
+        // both are zeroed by the viewer when neither sun nor moon is up (lldrawpoolwlsky.cpp:197-202).
+        public float MoistureLevel { get; init; }
+        public float DropletRadius { get; init; } = 800f;
+        public float IceLevel { get; init; }
+        // Display-referred colors from the official legacy atmospheric model
+        // (LLAtmospherics::calcSkyColorWLVert/calcSkyColorInDir, lllegacyatmospherics.cpp:206-378).
+        // They are exposed separately from the raw legacy_haze coefficients so the renderer can
+        // A/B the two before consuming them.
+        public Vector3 AtmosphericHorizonColor { get; init; }
+        public Vector3 AtmosphericSunHorizonColor { get; init; }
+        public Vector3 AtmosphericZenithColor { get; init; }
 
         public bool SunIsUp => SunDirection.Z >= 0f;
         public bool MoonIsUp => MoonDirection.Z >= 0f;
@@ -167,7 +193,31 @@ namespace LibFopSLop.Avalonia.World
                 moonDirection = Vector3.Normalize(moonDirection);
             }
 
-            TryReadWater(settings, out var waterColor, out var waterFogDensity);
+            TryReadWater(settings, out var waterColor, out var waterFogDensity, out var waterNormalTextureId);
+            var horizontalSun = new Vector2(direction.X, direction.Y);
+            if (horizontalSun.LengthSquared() < 0.000001f)
+            {
+                horizontalSun = Vector2.UnitX;
+            }
+
+            horizontalSun = Vector2.Normalize(horizontalSun);
+            var sunHorizonDirection = Vector3.Normalize(new Vector3(horizontalSun.X, horizontalSun.Y, 0.06f));
+            var antiHorizonDirection = Vector3.Normalize(new Vector3(-horizontalSun.X, -horizontalSun.Y, 0.06f));
+            var sunlight = Vector3.Lerp(firstValues.SunlightColor, secondValues.SunlightColor, blend);
+            var moonBrightness = MathF.Max(0, Lerp(firstValues.MoonBrightness, secondValues.MoonBrightness, blend));
+            // skyF.glsl: sunlight_color while the sun is up, else moonlight_color * 0.7; the haze glow
+            // factor is 1 with the sun up and moonBrightness * 0.25 with the moon up, and the shader
+            // zeroes the glow whenever the factor is below 1 (llsettingssky.cpp:1317-1321).
+            var skySunlight = direction.Z >= 0
+                ? sunlight
+                : moonDirection.Z >= 0
+                    ? sunlight * (moonBrightness * 0.7f)
+                    : Vector3.Zero;
+            var sunGlowFactor = direction.Z >= 0 ? 1f : 0f;
+            var atmosphere = BlendAtmosphere(firstValues, secondValues, blend, skySunlight, sunGlowFactor);
+            var atmosphericSunHorizon = AtmosphericHazeColor(atmosphere, direction, sunHorizonDirection);
+            var atmosphericHorizon = AtmosphericHazeColor(atmosphere, direction, antiHorizonDirection);
+            var atmosphericZenith = AtmosphericHazeColor(atmosphere, direction, Vector3.UnitZ);
             return new WorldEnvironmentLighting(
                 position,
                 direction,
@@ -177,27 +227,148 @@ namespace LibFopSLop.Avalonia.World
                 SmoothStep(-0.08f, 0.12f, direction.Z))
             {
                 MoonDirection = moonDirection,
-                MoonBrightness = MathF.Max(0, Lerp(firstValues.MoonBrightness, secondValues.MoonBrightness, blend)),
+                MoonBrightness = moonBrightness,
                 StarBrightness = MathF.Max(0, Lerp(firstValues.StarBrightness, secondValues.StarBrightness, blend)),
                 WaterColor = waterColor,
                 WaterFogDensity = waterFogDensity,
+                WaterNormalTextureId = waterNormalTextureId,
+                AtmosphericHorizonColor = atmosphericHorizon,
+                AtmosphericSunHorizonColor = atmosphericSunHorizon,
+                AtmosphericZenithColor = atmosphericZenith,
                 CloudTextureId = firstValues.CloudTextureId != Guid.Empty
                     ? firstValues.CloudTextureId
                     : secondValues.CloudTextureId,
                 MoonTextureId = firstValues.MoonTextureId != Guid.Empty
                     ? firstValues.MoonTextureId
                     : secondValues.MoonTextureId,
+                SunTextureId = firstValues.SunTextureId != Guid.Empty
+                    ? firstValues.SunTextureId
+                    : secondValues.SunTextureId,
+                RainbowTextureId = firstValues.RainbowTextureId != Guid.Empty
+                    ? firstValues.RainbowTextureId
+                    : secondValues.RainbowTextureId,
+                HaloTextureId = firstValues.HaloTextureId != Guid.Empty
+                    ? firstValues.HaloTextureId
+                    : secondValues.HaloTextureId,
+                MoistureLevel = Lerp(firstValues.MoistureLevel, secondValues.MoistureLevel, blend),
+                DropletRadius = Lerp(firstValues.DropletRadius, secondValues.DropletRadius, blend),
+                IceLevel = Lerp(firstValues.IceLevel, secondValues.IceLevel, blend),
+                CloudColor = Vector3.Lerp(firstValues.CloudColor, secondValues.CloudColor, blend),
+                CloudScale = Lerp(firstValues.CloudScale, secondValues.CloudScale, blend),
+                CloudPosDensity1 = Vector4.Lerp(firstValues.CloudPosDensity1, secondValues.CloudPosDensity1, blend),
+                CloudPosDensity2 = Vector4.Lerp(firstValues.CloudPosDensity2, secondValues.CloudPosDensity2, blend),
+                CloudScrollRate = Vector2.Lerp(firstValues.CloudScrollRate, secondValues.CloudScrollRate, blend),
+                CloudVariance = Lerp(firstValues.CloudVariance, secondValues.CloudVariance, blend),
+                CloudShadow = Lerp(firstValues.CloudShadow, secondValues.CloudShadow, blend),
             };
         }
 
         /// <summary>
-        /// Reads the region water track's <c>water_fog_color</c> and <c>water_fog_density</c>. Water uses
-        /// track 0 in LLSettingsDay; the values drive the base water color and the underwater fog.
+        /// Blends the legacy atmospheric parameters of the bounding sky frames. The colors are the
+        /// coefficients from <c>legacy_haze</c> (or the frame's top level) and the scalar multipliers.
         /// </summary>
-        private static bool TryReadWater(EnvironmentSettings settings, out Vector3 color, out float density)
+        private static Atmosphere BlendAtmosphere(FrameValues first, FrameValues second, float blend, Vector3 sunlight, float sunGlowFactor)
+        {
+            return new Atmosphere(
+                Vector3.Lerp(first.BlueDensity, second.BlueDensity, blend),
+                Vector3.Lerp(first.BlueHorizon, second.BlueHorizon, blend),
+                Lerp(first.HazeDensity, second.HazeDensity, blend),
+                Lerp(first.HazeHorizon, second.HazeHorizon, blend),
+                Lerp(first.DensityMultiplier, second.DensityMultiplier, blend),
+                Vector3.Lerp(first.Ambient, second.Ambient, blend),
+                Lerp(first.MaxY, second.MaxY, blend),
+                Vector3.Lerp(first.Glow, second.Glow, blend),
+                Lerp(first.CloudShadow, second.CloudShadow, blend),
+                sunlight,
+                sunGlowFactor);
+        }
+
+        /// <summary>
+        /// Evaluates the EEP sky's atmospheric haze color for a view direction, ported from
+        /// <c>class1/deferred/skyF.glsl</c> (the model the current viewer renders with, unlike the
+        /// older dome-projected C++ path in lllegacyatmospherics.cpp). Directions use the region
+        /// frame (x east, y north, z up) and the returned color is the shader's linear-ish radiance.
+        /// </summary>
+        private static Vector3 AtmosphericHazeColor(Atmosphere values, Vector3 sunDirection, Vector3 direction)
+        {
+            direction = Vector3.Normalize(direction);
+            var up = direction.Z;
+            // skyF.glsl clamps the relative position to the atmosphere height, so the ray length is
+            // max_y / sin(elevation) above the horizon and 32000 / sin(elevation) below it.
+            var length = up > 0.000001f
+                ? values.MaxY / up
+                : up < -0.000001f
+                    ? 32000f / -up
+                    : 32000f;
+            var combinedHaze = Vector3.Max(
+                new Vector3(MathF.Abs(values.BlueDensity.X), MathF.Abs(values.BlueDensity.Y), MathF.Abs(values.BlueDensity.Z))
+                    + new Vector3(MathF.Abs(values.HazeDensity)),
+                new Vector3(0.000001f));
+            var blueWeight = values.BlueDensity / combinedHaze;
+            var hazeWeight = new Vector3(values.HazeDensity) / combinedHaze;
+
+            var sunlight = values.Sunlight;
+            var lightAttenuation = (values.BlueDensity + new Vector3(values.HazeDensity * 0.25f)) * (values.DensityMultiplier * values.MaxY);
+            var offAxis = 1f / MathF.Max(0.000001f, MathF.Max(0f, up) + sunDirection.Z);
+            sunlight *= ComponentExp(-lightAttenuation * offAxis);
+
+            var transmittance = ComponentExp(-combinedHaze * (length * values.DensityMultiplier));
+            var glow = 1f - Vector3.Dot(direction, sunDirection);
+            glow = MathF.Max(glow, 0.001f);
+            glow *= values.Glow.X;
+            glow = MathF.Pow(glow, values.Glow.Z);
+            glow = values.SunGlowFactor < 1f ? 0f : values.SunGlowFactor * (glow + 0.25f);
+
+            var color = values.BlueHorizon * blueWeight * (sunlight + values.Ambient)
+                + (values.HazeHorizon * hazeWeight) * (sunlight * glow + values.Ambient);
+            color *= Vector3.One - transmittance;
+
+            // skyF.glsl blends the high-altitude haze color toward the below-cloud color as the
+            // atmosphere thins: ambient rises with cloud_shadow and sunlight is dimmed by it, and the
+            // below-cloud term is not multiplied by the transmittance.
+            var belowAmbient = values.Ambient
+                + Vector3.Max(Vector3.Zero, Vector3.One - values.Ambient) * (values.CloudShadow * 0.5f);
+            var belowSunlight = sunlight * MathF.Max(0f, 1f - values.CloudShadow);
+            var belowCloud = values.BlueHorizon * blueWeight * (belowSunlight + belowAmbient)
+                + (values.HazeHorizon * hazeWeight) * (belowSunlight * glow + belowAmbient);
+            var sqrtTransmittance = new Vector3(
+                MathF.Sqrt(MathF.Max(transmittance.X, 0f)),
+                MathF.Sqrt(MathF.Max(transmittance.Y, 0f)),
+                MathF.Sqrt(MathF.Max(transmittance.Z, 0f)));
+            color += (belowCloud - color) * (Vector3.One - sqrtTransmittance);
+
+            // The shader doubles and clamps the haze color before writing it to the HDR buffer.
+            return Vector3.Clamp(color * 2f, Vector3.Zero, new Vector3(5f));
+        }
+
+        private static Vector3 ComponentExp(Vector3 value)
+        {
+            return new Vector3(MathF.Exp(value.X), MathF.Exp(value.Y), MathF.Exp(value.Z));
+        }
+
+        private sealed record Atmosphere(
+            Vector3 BlueDensity,
+            Vector3 BlueHorizon,
+            float HazeDensity,
+            float HazeHorizon,
+            float DensityMultiplier,
+            Vector3 Ambient,
+            float MaxY,
+            Vector3 Glow,
+            float CloudShadow,
+            Vector3 Sunlight,
+            float SunGlowFactor);
+
+        /// <summary>
+        /// Reads the region water track's <c>water_fog_color</c>, <c>water_fog_density</c> and
+        /// <c>normal_map</c>. Water uses track 0 in LLSettingsDay; the values drive the base water color,
+        /// the underwater fog and the water surface normal texture.
+        /// </summary>
+        private static bool TryReadWater(EnvironmentSettings settings, out Vector3 color, out float density, out Guid normalMapId)
         {
             color = new Vector3(0.016f, 0.149f, 0.251f);
             density = 10f;
+            normalMapId = Guid.Empty;
             var track = settings.Tracks.FirstOrDefault(track =>
                 track.Keyframes.Any(keyframe => string.Equals(keyframe.Type, "water", StringComparison.OrdinalIgnoreCase)));
             if (track is null)
@@ -223,6 +394,12 @@ namespace LibFopSLop.Avalonia.World
                 if (TryReadFloat(frame, "water_fog_density", out var densityValue))
                 {
                     density = MathF.Max(0, densityValue);
+                    found = true;
+                }
+
+                if (TryReadGuid(frame, "normal_map", out var normalMap))
+                {
+                    normalMapId = normalMap;
                     found = true;
                 }
 
@@ -327,6 +504,24 @@ namespace LibFopSLop.Avalonia.World
                 }
             }
 
+            // Legacy atmospheric parameters. LLSettingsSky reads each from the legacy_haze map when
+            // present, else the frame's top level, else its defaults (llsettingssky.cpp:1226-1232);
+            // max_y/dome_*/glow/gamma/cloud_shadow are top-level frame values.
+            var hazeMap = frame.Entries.GetValueOrDefault("legacy_haze") as LlsdXml.Map;
+            var blueDensity = ReadAtmosphereColor(frame, hazeMap, "blue_density", new Vector3(0.2447f, 0.4487f, 0.7599f));
+            var blueHorizon = ReadAtmosphereColor(frame, hazeMap, "blue_horizon", new Vector3(0.4954f, 0.4954f, 0.6399f));
+            var hazeDensity = ReadAtmosphereFloat(frame, hazeMap, "haze_density", 0.7f);
+            var hazeHorizon = ReadAtmosphereFloat(frame, hazeMap, "haze_horizon", 0.19f);
+            var densityMultiplier = ReadAtmosphereFloat(frame, hazeMap, "density_multiplier", 0.0001f);
+            var ambient = ReadAtmosphereColor(frame, hazeMap, "ambient", new Vector3(0.25f));
+            var maxY = TryReadFloat(frame, "max_y", out var maxYValue) ? maxYValue : 1605f;
+            var glow = ReadAtmosphereColor(frame, null, "glow", new Vector3(5f, 0.001f, -0.4799f));
+            var cloudShadow = TryReadFloat(frame, "cloud_shadow", out var cloudShadowValue) ? cloudShadowValue : 0.2699f;
+            // Rainbow/halo optics (skyF.glsl:94-102; defaults and ranges llsetsettingssky.cpp:936-938, 803-810).
+            var moisture = Math.Clamp(TryReadFloat(frame, "moisture_level", out var moistureValue) ? moistureValue : 0f, 0f, 1f);
+            var dropletRadius = Math.Clamp(TryReadFloat(frame, "droplet_radius", out var dropletValue) ? dropletValue : 800f, 5f, 1000f);
+            var iceLevel = Math.Clamp(TryReadFloat(frame, "ice_level", out var iceValue) ? iceValue : 0f, 0f, 1f);
+
             return new FrameValues(
                 direction,
                 sunlight,
@@ -336,7 +531,71 @@ namespace LibFopSLop.Avalonia.World
                 TryReadFloat(frame, "moon_brightness", out var moonBrightness) ? moonBrightness : 0.5f,
                 TryReadFloat(frame, "star_brightness", out var starBrightness) ? starBrightness : 0f,
                 TryReadGuid(frame, "cloud_id", out var cloudId) ? cloudId : Guid.Empty,
-                TryReadGuid(frame, "moon_id", out var moonId) ? moonId : Guid.Empty);
+                TryReadGuid(frame, "moon_id", out var moonId) ? moonId : Guid.Empty,
+                TryReadGuid(frame, "sun_id", out var sunId) ? sunId : Guid.Empty,
+                TryReadGuid(frame, "rainbow_id", out var rainbowId) ? rainbowId : Guid.Empty,
+                TryReadGuid(frame, "halo_id", out var haloId) ? haloId : Guid.Empty,
+                moisture,
+                dropletRadius,
+                iceLevel,
+                ReadAtmosphereColor(frame, null, "cloud_color", new Vector3(0.4099f)),
+                TryReadFloat(frame, "cloud_scale", out var cloudScaleValue) ? cloudScaleValue : 0.4199f,
+                ReadAtmosphereVector4(frame, "cloud_pos_density1", new Vector4(1f, 0.526f, 1f, 0f)),
+                ReadAtmosphereVector4(frame, "cloud_pos_density2", new Vector4(1f, 0.526f, 1f, 0f)),
+                ReadAtmosphereVector2(frame, "cloud_scroll_rate", new Vector2(0.2f, 0.01f)),
+                TryReadFloat(frame, "cloud_variance", out var cloudVarianceValue) ? cloudVarianceValue : 0f,
+                blueDensity,
+                blueHorizon,
+                hazeDensity,
+                hazeHorizon,
+                densityMultiplier,
+                ambient,
+                maxY,
+                glow,
+                cloudShadow);
+        }
+
+        private static Vector4 ReadAtmosphereVector4(LlsdXml.Map frame, string key, Vector4 fallback)
+        {
+            if (TryReadFloats(frame, key, out var values) == false)
+            {
+                return fallback;
+            }
+
+            return values.Length >= 4
+                ? new Vector4(values[0], values[1], values[2], values[3])
+                : values.Length >= 3
+                    ? new Vector4(values[0], values[1], values[2], 0f)
+                    : fallback;
+        }
+
+        private static Vector2 ReadAtmosphereVector2(LlsdXml.Map frame, string key, Vector2 fallback)
+        {
+            return TryReadFloats(frame, key, out var values) && values.Length >= 2
+                ? new Vector2(values[0], values[1])
+                : fallback;
+        }
+
+        private static float ReadAtmosphereFloat(LlsdXml.Map frame, LlsdXml.Map? haze, string key, float fallback)
+        {
+            if (haze is not null && TryReadFloat(haze, key, out var legacy))
+            {
+                return legacy;
+            }
+
+            return TryReadFloat(frame, key, out var value) ? value : fallback;
+        }
+
+        private static Vector3 ReadAtmosphereColor(LlsdXml.Map frame, LlsdXml.Map? haze, string key, Vector3 fallback)
+        {
+            if (haze is not null && TryReadFloats(haze, key, out var legacy) && legacy.Length >= 3)
+            {
+                return new Vector3(legacy[0], legacy[1], legacy[2]);
+            }
+
+            return TryReadFloats(frame, key, out var value) && value.Length >= 3
+                ? new Vector3(value[0], value[1], value[2])
+                : fallback;
         }
 
         private static bool TryReadGuid(LlsdXml.Map map, string key, out Guid value)
@@ -416,6 +675,27 @@ namespace LibFopSLop.Avalonia.World
             float MoonBrightness,
             float StarBrightness,
             Guid CloudTextureId,
-            Guid MoonTextureId);
+            Guid MoonTextureId,
+            Guid SunTextureId,
+            Guid RainbowTextureId,
+            Guid HaloTextureId,
+            float MoistureLevel,
+            float DropletRadius,
+            float IceLevel,
+            Vector3 CloudColor,
+            float CloudScale,
+            Vector4 CloudPosDensity1,
+            Vector4 CloudPosDensity2,
+            Vector2 CloudScrollRate,
+            float CloudVariance,
+            Vector3 BlueDensity,
+            Vector3 BlueHorizon,
+            float HazeDensity,
+            float HazeHorizon,
+            float DensityMultiplier,
+            Vector3 Ambient,
+            float MaxY,
+            Vector3 Glow,
+            float CloudShadow);
     }
 }

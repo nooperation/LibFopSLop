@@ -86,6 +86,84 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task ExternalSkyFrameAssetsAreResolvedThroughViewerAsset()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var skyAssetId = Guid.Parse("11111111-2222-3333-4444-555555555555");
+            grid.EnvironmentHandler = (_, _) => Task.FromResult(GridFixture.Ok(EnvironmentDocument));
+            grid.ViewerAssetHandler = (request, _) =>
+            {
+                Assert.Equal(HttpMethod.Get, request.Method);
+                Assert.Equal($"?settings_id={skyAssetId:D}", request.RequestUri!.Query);
+                var notation = "<? llsd/notation ?>\n{'type':'sky','name':'Resolved','sun_rotation':[r0,r0,r0,r1],'sunlight_color':[r1,r1,r1],'legacy_haze':{'blue_horizon':[r0.2,r0.2,r0.2],'blue_density':[r0.3,r0.3,r0.3]}}";
+                return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                {
+                    Content = new System.Net.Http.ByteArrayContent(Encoding.UTF8.GetBytes(notation)),
+                });
+            };
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var settings = await client.Environment.GetRegionAsync(token);
+                var resolved = Assert.IsType<LlsdXml.Map>(settings.Frames["skyA"]);
+                Assert.True(resolved.Entries.ContainsKey("sun_rotation"));
+                Assert.Equal("Resolved", ((LlsdXml.Scalar<string>)resolved.Entries["name"]).Data);
+                var sky = settings.Tracks[1].Keyframes;
+                Assert.Equal("sky", sky[0].Type);
+                Assert.Equal(skyAssetId, sky[0].AssetId);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task RegionWithoutInlineDayCycleLoadsTheDefaultDayCycleAsset()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            grid.EnvironmentHandler = (_, _) => Task.FromResult(GridFixture.Ok(
+                "<llsd><map><key>environment</key><map><key>is_default</key><boolean>true</boolean></map></map></llsd>"));
+            var requested = Guid.Empty;
+            grid.ViewerAssetHandler = (request, _) =>
+            {
+                var query = request.RequestUri!.Query;
+                requested = Guid.Parse(query["?settings_id=".Length..]);
+                var notation = """
+                    <? llsd/notation ?>
+                    {'type':'daycycle','name':'Default','track_altitudes':[r1000,r2000,r3000],'tracks':[[{'key_name':'water0','key_keyframe':r0}],[{'key_name':'sky0','key_keyframe':r0}]],'frames':{'water0':{'type':'water','water_fog_color':[r0.02,r0.15,r0.25],'water_fog_density':r10},'sky0':{'type':'sky','sun_rotation':[r0,r0,r0,r1],'sunlight_color':[r1,r1,r1],'legacy_haze':{'blue_horizon':[r0.2,r0.2,r0.2],'blue_density':[r0.3,r0.3,r0.3]}}}}
+                    """;
+                return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                {
+                    Content = new System.Net.Http.ByteArrayContent(Encoding.UTF8.GetBytes(notation)),
+                });
+            };
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var settings = await client.Environment.GetRegionAsync(token);
+                Assert.Equal(Guid.Parse("5646d39e-d3d7-6aff-ed71-30fc87d64a91"), requested);
+                // A document without a day cycle has no authoritative day length; the viewer's
+                // LLSettingsDay defaults apply (llsettingsdaycycle.cpp:108-112).
+                Assert.Equal(14400, settings.DayLength);
+                Assert.Equal(57600, settings.DayOffset);
+                Assert.Equal(2, settings.Tracks.Count);
+                Assert.True(settings.Frames.ContainsKey("sky0"));
+                Assert.True(settings.Frames.ContainsKey("water0"));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task ParcelEnvironmentAddsTheParcelQueryAndRejectsNegativeIds()
         {
             using var deadline = Watchdog();

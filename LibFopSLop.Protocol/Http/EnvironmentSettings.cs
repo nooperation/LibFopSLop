@@ -9,6 +9,12 @@ namespace LibFopSLop.Protocol.Http
     /// <summary>Read-only environment document from the ExtEnvironment capability.</summary>
     public sealed record EnvironmentSettings
     {
+        /// <summary>LLSettingsDay::DEFAULT_DAYLENGTH (llsettingsdaycycle.cpp:108), a four-hour day.</summary>
+        public const double DefaultDayLength = 14400;
+
+        /// <summary>LLSettingsDay::DEFAULT_DAYOFFSET (llsettingsdaycycle.cpp:112), the -8 hour SLT offset.</summary>
+        public const double DefaultDayOffset = 57600;
+
         public string? Name { get; init; }
         public Guid? AssetId { get; init; }
         public int EnvironmentVersion { get; init; }
@@ -74,6 +80,39 @@ namespace LibFopSLop.Protocol.Http
                 Tracks = tracks,
                 Frames = frames,
                 FrameCount = frameCount,
+            };
+        }
+
+        /// <summary>
+        /// Reads a day-cycle settings asset (type <c>daycycle</c>) fetched through the ViewerAsset capability,
+        /// used when the ExtEnvironment document carries no inline day cycle (llenvironment.cpp:1757-1777 loads
+        /// LLSettingsDay::GetDefaultAssetId in that case). The day length/offset come from the environment
+        /// document; missing values use the viewer defaults (llsettingsdaycycle.cpp:108-112).
+        /// </summary>
+        internal static EnvironmentSettings? ReadDayCycle(LlsdXml.Value value, double dayLength, double dayOffset)
+        {
+            if (value is not LlsdXml.Map map
+                || string.Equals(SettingsCodec.ReadType(map), "daycycle", StringComparison.Ordinal) == false)
+            {
+                return null;
+            }
+
+            var (tracks, frameCount, frames) = ReadTracks(map);
+            if (frames.Count == 0 || tracks.All(track => track.Keyframes.Count == 0))
+            {
+                return null;
+            }
+
+            return new EnvironmentSettings
+            {
+                Name = ReadText(map, "name"),
+                IsDefault = true,
+                DayLength = dayLength > 0 && double.IsFinite(dayLength) ? dayLength : DefaultDayLength,
+                DayOffset = double.IsFinite(dayOffset) ? dayOffset : DefaultDayOffset,
+                Tracks = tracks,
+                Frames = frames,
+                FrameCount = frameCount,
+                TrackAltitudes = ReadRealArray(map, "track_altitudes"),
             };
         }
 

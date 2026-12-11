@@ -373,6 +373,10 @@ namespace LibFopSLop.Avalonia.ViewModels
         private EnvironmentSettings? _environmentSettings;
         private ulong _environmentRegionHandle;
         private double? _forcedEnvironmentPosition;
+        private float? _forcedMoistureLevel;
+        private float? _forcedIceLevel;
+        private float? _forcedDropletRadius;
+        private Guid? _forcedSunTextureId;
         private WorldEnvironmentLighting? _renderEnvironmentLighting;
         private double _lastEnvironmentPosition = double.NaN;
         private readonly HashSet<Guid> _environmentTextureRequests = [];
@@ -3234,14 +3238,21 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
+            lighting = ApplyAtmosphereOverrides(lighting);
+
             RenderEnvironmentLighting = lighting;
             _lastEnvironmentPosition = lighting.Position;
             if (Client is { } client)
             {
-                // Load the sky frame's authored cloud and moon textures into the scene texture cache;
-                // the viewport keeps them resident through ActiveTextureIds and samples them in the sky pass.
+                // Load the sky frame's authored cloud, moon, rainbow and halo textures and the water
+                // normal map into the scene texture cache; the viewport keeps them resident through
+                // ActiveTextureIds and samples them in the sky and water passes.
                 QueueEnvironmentTexture(client, lighting.CloudTextureId);
                 QueueEnvironmentTexture(client, lighting.MoonTextureId);
+                QueueEnvironmentTexture(client, lighting.SunTextureId);
+                QueueEnvironmentTexture(client, lighting.WaterNormalTextureId);
+                QueueEnvironmentTexture(client, lighting.RainbowTextureId);
+                QueueEnvironmentTexture(client, lighting.HaloTextureId);
             }
         }
 
@@ -3262,6 +3273,55 @@ namespace LibFopSLop.Avalonia.ViewModels
             _forcedEnvironmentPosition = position is >= 0 and <= 1 ? position : null;
             _lastEnvironmentPosition = double.NaN;
             RefreshEnvironmentLighting();
+        }
+
+        /// <summary>
+        /// Diagnostics: forces the rainbow/halo optics for A/B captures (moisture, ice and droplet
+        /// radius, each 0..1 or null to resume the frame's authored values). Re-resolves immediately.
+        /// </summary>
+        internal void SetAtmosphereOverrides(float? moisture, float? ice, float? dropletRadius)
+        {
+            _forcedMoistureLevel = moisture is null ? null : Math.Clamp(moisture.Value, 0f, 1f);
+            _forcedIceLevel = ice is null ? null : Math.Clamp(ice.Value, 0f, 1f);
+            _forcedDropletRadius = dropletRadius is null ? null : Math.Clamp(dropletRadius.Value, 5f, 1000f);
+            _lastEnvironmentPosition = double.NaN;
+            RefreshEnvironmentLighting();
+        }
+
+        /// <summary>
+        /// Diagnostics: forces the sun texture for A/B captures of an authored sun disc (the region
+        /// frames usually leave <c>sun_id</c> null); null resumes the frame's authored id.
+        /// </summary>
+        internal void SetSunTextureOverride(Guid? textureId)
+        {
+            _forcedSunTextureId = textureId;
+            _lastEnvironmentPosition = double.NaN;
+            RefreshEnvironmentLighting();
+        }
+
+        /// <summary>
+        /// Applies the diagnostics atmosphere overrides (rainbow/halo optics and the sun texture) to
+        /// a resolved sample. Shared by the renderer and /environment so the endpoint reports what
+        /// is on screen.
+        /// </summary>
+        internal WorldEnvironmentLighting ApplyAtmosphereOverrides(WorldEnvironmentLighting lighting)
+        {
+            if (_forcedSunTextureId is { } sunTextureId)
+            {
+                lighting = lighting with { SunTextureId = sunTextureId };
+            }
+
+            if (_forcedMoistureLevel is null && _forcedIceLevel is null && _forcedDropletRadius is null)
+            {
+                return lighting;
+            }
+
+            return lighting with
+            {
+                MoistureLevel = Math.Clamp(_forcedMoistureLevel ?? lighting.MoistureLevel, 0f, 1f),
+                IceLevel = Math.Clamp(_forcedIceLevel ?? lighting.IceLevel, 0f, 1f),
+                DropletRadius = Math.Clamp(_forcedDropletRadius ?? lighting.DropletRadius, 5f, 1000f),
+            };
         }
 
         private void RefreshTerrainMaterial(SecondLifeClient client)

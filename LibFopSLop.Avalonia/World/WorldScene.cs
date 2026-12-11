@@ -544,6 +544,18 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
+        /// <summary>
+        /// One-lock snapshot of the dynamic-scene flags the renderer reads several times per frame;
+        /// taking them separately contends on the scene gate inside measured render stages.
+        /// </summary>
+        public (bool HasMovingObjects, bool HasFlexibleObjects, bool HasAnimatedWornObjects) CaptureDynamicFlags()
+        {
+            lock (_gate)
+            {
+                return (_movingObjectCount > 0, _flexibleObjectCount > 0, _animatedWornObjectCount > 0);
+            }
+        }
+
         public bool TryGetObject(Guid id, out WorldSceneObject? worldObject)
         {
             lock (_gate)

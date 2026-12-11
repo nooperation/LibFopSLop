@@ -19,6 +19,52 @@ payoff. Each one names the current behaviour (with code locations) and the viewe
 - [x] Fixed the seven overlay tests left failing by the pulled GPU-skinning change (they now resolve the fallback palette before asserting world positions, and no longer expect pose changes to bump `AvatarGeometryVersion`), plus a stale `SceneEntity` velocity expectation in `SessionTests`. 312 Avalonia + 1,133 core tests pass; zero-warning build.
 - Next up: **P3** release full CPU RGBA after GPU upload (or keep a small mip) and convert scene-cache eviction to a true O(1) LRU; **P7/section 1** per-cell static rebuilds, per-object geometry cache and terrain-per-patch caching; **P5** avatar impostors/complexity limits; **section 1** move flexible and terse-moving prims to a dynamic per-object path.
 
+## Live baseline: Straits of Shermerville, 2026-12-10, badcoder, Debug build, GPU timing enabled
+
+Debug build on the Intel Iris Xe machine (ANGLE/D3D11, GLES 3.0), 1648×1195 framebuffer, 396 static batches /
+175,778 triangles visible, 2 directional cascades + point shadow, FXAA, bloom, authored EEP sky with cloud/moon
+textures. 600 frames sampled after settling.
+
+| Metric | Value |
+|---|---|
+| Frame interval P50 / P95 / P99 / max | 16.67 / 17.09 / 18.88 / 33.41 ms; 1 hitch |
+| CPU render callback avg / P95 | 4.74 / 5.63 ms |
+| CPU stages (per frame) | scene 1.43, spot shadow 0.95, shadow 0.36, sky 0.27, mirror 0.26, mesh upload 0.20, texture upload 0.16, post 0.13, HUD 0.12, probe 0.05, particles 0.06 ms |
+| GPU stages (per sampled frame) | scene 4.66, sky 0.70, post 0.68, HUD 0.10 ms; directional/spot/mirror read 0 on the sampled frame because their captures are amortized (cascades one per frame, spot/point every 2–3 frames) |
+| Managed allocation | 1.03 GB over 600 frames, 74 Gen0 / 22 Gen1 / 5 Gen2, heap 432 MB, GC pause 0.51% |
+| Runtime | 59 FPS (vsync-capped 60) |
+
+The scene GPU pass dominates; sky, post and shadows are small. GC pause is under 1% and allocations are ~14× lower
+than the 2026-12-08 Bonifacio baseline, so load/build churn — not steady-state GC — remains the place to look for
+the weak laptop. Re-measure on a Release build and a busy region before choosing the next optimization.
+
+A follow-up measurement used the new `resetPerformance` window (reset, 5 s, read `/status`): 290 samples, P50
+16.68 ms, P95 17.92, render avg 4.46 ms, `stagesAverage` sky 0.32 / scene 1.66 / shadow 0.20 / spot shadow 1.24 /
+post 0.17 / HUD 0.18 ms. The spot/point shadow pass is the largest non-scene CPU stage because it draws the whole
+caster set into the 1024² atlas every 2–3 frames; if a weak-GPU optimization round is needed, caching static
+casters or using a coarser shadow-only mesh there has the clearest payoff. GPU scene read 6.1 ms in that window
+(EMA still settling). The new `/lights` inspector explains the figure: the region has 0 spot lights but 2
+scripted point lights (a red one at region (192,110,89) radius 10 and a white one at (202,1,28) radius 10), so
+the 1.24 ms is the six-face point-light cube capture (1024² atlas clear + six caster passes every 2–3 frames),
+not spot cones. A cheap follow-up is to skip the point cube when a stationary light's influence contains no
+moving caster (the current loop already iterates every static cell per face).
+
+**Point-light cube cache (2026-12-10).** Implemented: `UpdateSpotShadowMaps` now reuses the captured cube when
+no spot lights exist and the point light is stationary, the static mesh instance is unchanged, the scene reports
+no moving objects, no flexible batches exist, no remote avatar is present, and the self avatar is outside
+`radius + 4`. `/lights.pointShadowCache` reports each guard, the capture counter and `reusable`. Live at
+Shermerville: 0 captures over a 351-frame window (previously one every 2–3 frames).
+
+**GPU-timing measurement caveat (2026-12-10).** The residual ~0.9 ms I first attributed to the shadow stage was
+an artifact of enabling `LIBFOPSLOP_GPU_TIMING`: `BeginGpuStage` reads the previous query's result with
+`glGetQueryObjectuiv/glGetQueryObjectui64v`, which flushes on ANGLE and lands inside the measured window. With GPU
+timing **off**, the same run gives `stagesAverage`: sky 0.155, scene 2.694, shadow 0.001, **spot 0.006**, post
+0.107, HUD 0.204 ms, and render avg 3.43 ms (vs 5.4 ms with GPU timing enabled — the timer costs about 2 ms/frame
+on this driver). So the point-shadow cache reduces the steady-state spot/point stage to ~6 µs, and GPU-timing
+runs are only for rough GPU numbers, not CPU stage comparisons. The per-frame dynamic-scene flag snapshot
+(`WorldScene.CaptureDynamicFlags`) is still in place so the scene lock is taken once per frame outside measured
+stages.
+
 ## Live baseline: Bonifacio, 2026-12-08, badcoder, gaming PC, Release
 
 The scene had 2,317 objects, 11 avatars, 258k static triangles and 517k avatar triangles. Measurements came from

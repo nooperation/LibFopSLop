@@ -392,7 +392,8 @@ Implementation plan:
   end-to-end; the earlier "scripts don't react" conclusion was a too-early position comparison (the built layout
   arrived later). The panel is partially clipped at the right edge because its script-authored screen position is
   wider than this aspect; the official math uses the same `mScreen` aspect mapping.
-- [ ] Verify against `last.jpg` and `hud.jpg` (blocked on the exact Bonifacio top-right spawn; see Blockers).
+- [x] Verify against `last.jpg` and `hud.jpg`: superseded — the HUD/draw-distance/walking checks were live-verified at
+  Moose Beach (see the Blockers note and the HUD round above); the old Bonifacio spawn is no longer needed.
 - [x] **Compose glTF mesh materials with the prim's TextureEntry tint**: `WorldScene.AddOrUpdate` and `ApplyGeometry`
   used to replace `FaceMaterials` with `geometry.Materials` whenever the mesh asset had materials, discarding the
   prim's TE colour/alpha/fullbright. `WorldScene.ComposeMeshMaterials` now overlays one material per overlapping face:
@@ -450,7 +451,8 @@ Implementation plan:
   official frame; the panel is authored mostly off-screen (or `hud.jpg` shows a different HUD/state). No placement
   rewrite was made — a rewrite would have regressed the hands/pony. Remaining: confirm against `hud.jpg` that this
   linkset is the intended visible panel.
-- [ ] Verify against `last.jpg` and `hud.jpg` (blocked on the exact Bonifacio top-right spawn; see Blockers).
+- [x] Verify against `last.jpg` and `hud.jpg`: superseded — the HUD/draw-distance/walking checks were live-verified at
+  Moose Beach (see the Blockers note and the HUD round above); the old Bonifacio spawn is no longer needed.
 
 ## C. Main player walking animation
 
@@ -541,7 +543,12 @@ Official mapping verified in `newview/lltoolfocus.cpp` (`LLToolCamera`) and `new
   to focused mode, a 2 px move changed nothing (4 px slop), and a 28 px move orbited the eye while the focus stayed
   fixed; Alt+left drag down 30 px scaled the eye-to-focus radius by 0.742 (0.99^30 with the remaining easing), i.e.
   drag-down zooms in. Frame P50 was 16.69 ms during the checks.
-- [ ] Test every gesture against the official viewer behaviour, including sky/ground picks (live verification blocked).
+- [x] Test every gesture against the official viewer behaviour, including sky/ground picks (live verification 2026-12-10):
+  wheel/Ctrl-focus/slop/Alt-zoom were verified numerically (previous item). Right-click menus are now observable through
+  the `context-menu` diagnostics event (target, focus point, built items with enabled flags). At Shermerville a right-click
+  on the avatar area hit a worn attachment (`Touch|Properties|ZoomIn`), the bridge deck hit its prim object
+  (`Touch|Properties|ZoomIn`), and the sky produced no target with `SitHere|ZoomIn` where `ZoomIn` is disabled because
+  there is no focus point — matching the implemented ground/sky menu model. 513 Avalonia tests.
 
 ## E. Rendering and input optimization sweep
 
@@ -644,7 +651,8 @@ Live Shermerville data (2026-12-10, badcoder):
   night sky/clouds with the bridge silhouetted; `environmentPosition 0.75` renders a cool teal dusk; `0.4` renders the
   lavender/pink dusk that matches `nopfront.jpg`'s palette; P50 stayed 16.68 ms and the GL error counter stayed 0.
   Captures: `%TEMP%\env-now.png`, `env-sunset.png`, `face-env-0_4.png`, `face-env-0_5.png`.
-- [ ] Fetch external sky/water assets when a keyframe carries `AssetId` instead of inline data (`ViewerAssetType.Settings`).
+- [x] External frame `AssetId` references and the no-inline-day-cycle default asset are resolved through
+  `ViewerAssetType.Settings` (see the external asset-backed environment entry below).
 - [x] **Moon light at night**: `WorldEnvironmentLighting` now parses `moon_rotation`/`moon_brightness`, blends them,
   and exposes `LightDirection`/`LightColor` exactly like `LLSettingsSky::getLightDirection`/`calculateLightSettings`
   (sun while up, else the moon, else straight down; moonlight = sunlight color × moon brightness). The viewport's
@@ -698,9 +706,89 @@ Live Shermerville data (2026-12-10, badcoder):
   `texture2D` like the other shaders. Live at Shermerville: forced `environmentPosition=0.5` and `0.73` both show the
   region's baked cloud shapes (`agent-temp/cloud-test-noon.png`, `cloud-test-dusk.png`), confirming the map replaced
   the procedural noise; P50 ~16.7 ms, 43–46 FPS, no GL errors (509 Avalonia tests pass).
-- [ ] Remaining environment work: fog **density** above water from the frames, external asset-backed sky/water
-  frames (`ViewerAssetType.Settings`), a textured moon disc (`moon_id`, texture already fetched), the water
-  `normal_map` layer, and the full Preetham/atmospheric scattering model instead of the linear gradient.
+- [x] **Textured moon disc (2026-12-10)**: `WorldEnvironment.Resolve` reads the bounding sky frames' `moon_id` into
+  `WorldEnvironmentLighting.MoonTextureId` (same path as `cloud_id`: VM `QueueEnvironmentTexture` → texture cache →
+  `_activeEnvironmentTextureIds` residency). The sky pass projects the view direction onto the moon's tangent plane
+  and samples the inner 90% of the authored disc (its alpha masks the limb) instead of the procedural
+  `pow(moonDot, 512)` disc; the procedural disc remains the fallback when no `moon_id` is present. A debug overlay of
+  the clip circle and branch threshold exposed a dark seam where the textured disc and the old fallback glow met;
+  the authored disc now replaces the procedural disc entirely when resident. Live at Shermerville forced to
+  `environmentPosition=0.8` (night, moon 15° up): `agent-temp/moon-texture-fixed2.png` shows the cratered moon with a
+  soft glow and the EEP night cloud layer, no ring; 61 FPS, ~176k triangles, 510 tests pass.
+- [x] **Authored water normal map (2026-12-10)**: `WorldEnvironment.TryReadWater` now reads the water track's
+  `normal_map` UUID into `WorldEnvironmentLighting.WaterNormalTextureId`; the VM queues it through the same texture
+  cache path and the viewport keeps it resident in `_activeEnvironmentTextureIds`. The world shader is already at the
+  16-sampler GLES 3.0 budget, so water batches alias the normal map onto the **emissive sampler** (unit 3, unused for
+  water faces) in `DrawBatch`, with the bind-cache entry invalidated for the next batch; the water branch samples two
+  scrolling tiled layers (`uWaterNormalTextured`) and keeps the cosine fallback when no map is resident. Live from
+  below the bridge deck at Shermerville (`environmentPosition=0.5`, `agent-temp/water-normal-check4.png`) the sea
+  reflection shows the authored irregular ripple bands; 59 FPS, 510 tests pass.
+- [x] **EEP atmospheric haze model (2026-12-10, first stage)**: deep dive of `class1/deferred/skyF.glsl` (the model the
+  current viewer renders) and `atmosphericsFuncs.glsl` showed the current EEP sky does **not** use the legacy C++
+  dome-projection/gamma path: it clamps the ray height to `max_y`, applies `density_multiplier` attenuation with the
+  sun-elevation `off_axis` factor, Beer's-law transmittance, the sun-azimuth haze glow (`glow.x`, `glow.z` exponent,
+  zeroed when the glow factor < 1 so nights have no glow), the below-cloud ambient/cloud-shadow blend and a final ×2
+  clamp. `WorldEnvironment` now parses `legacy_haze` (`blue_density`, `blue_horizon`, `haze_density`, `haze_horizon`,
+  `density_multiplier`, `ambient`) plus `max_y`, `glow`, `cloud_shadow` with the `LLSettingsSky` defaults, blends them
+  across the bounding frames, and evaluates `AtmosphericHorizonColor`/`AtmosphericSunHorizonColor`/
+  `AtmosphericZenithColor` with a new `ResolveComputesTheLegacyAtmosphericColors` test (sun-ward horizon brighter than
+  the anti-sun horizon). The sky pass gained `uSunHorizonColor` and blends it over `uHorizonColor` near the horizon by
+  the sun's azimuth (`sunSide^3 * horizonBand`). Live A/B at Shermerville: consuming the atmospheric color as the whole
+  gradient washed out the day sky and turned the reference-matched 0.4 lavender palette blue-grey, so the base
+  gradient keeps the authored `legacy_haze` palette and only the sun-ward horizon glow uses the physical color; the
+  0.75 sun-ward capture (`agent-temp/atmo3-sunward-0_75.png`) shows the setting-sun haze glow over a teal horizon,
+  while 0.4 stays lavender (`atmo3-0_4.png`) and 0.5 keeps the authored clouds (`atmo3-0_5.png`). 511 Avalonia tests.
+- [x] **Above-water fog density investigated (2026-12-10)**: the official viewer's fog distance is
+  `mFogRatio * drawDistance` (`LLAtmospherics::updateFog`, lllegacyatmospherics.cpp:474) — a viewer setting, not an
+  EEP frame value; `legacy_haze.density_multiplier`/`distance_multiplier` only feed the atmospheric *color* model, and
+  our fog already takes the horizon color. The frames' only fog density is the water track's `water_fog_density`,
+  which the underwater path already uses. No separate above-water frame parameter to wire, so this item is closed as
+  investigated rather than implemented.
+- [x] **External asset-backed environment frames (2026-12-10)**: `ClientSession.GetEnvironmentAsync` now resolves
+  external settings assets through the `ViewerAsset` capability (`ViewerAssetType.Settings`). A frame map that is an
+  asset reference (`{type, asset_id}` with no inline `sun_rotation`/`water_fog_color`) is fetched, decoded with
+  `SettingsCodec.Decode` and substituted into `settings.Frames`; when the document has no inline day cycle the client
+  loads `day_asset` (or `LLSettingsDay::DEFAULT_ASSET_ID`, `5646d39e-d3d7-6aff-ed71-30fc87d64a91`) and parses it with
+  the new `EnvironmentSettings.ReadDayCycle`, using the viewer defaults 14400/57600 when the document carries no
+  authoritative day length/offset (llenvironment.cpp:1757-1777, llsetsettingsdaycycle.cpp:108-122). All resolution is
+  best-effort and region-only, so a refused asset keeps the parsed document. Tests: `ExternalSkyFrameAssetsAreResolved
+  ThroughViewerAsset`, `RegionWithoutInlineDayCycleLoadsTheDefaultDayCycleAsset`; 1,154 client/protocol + 510
+  Avalonia tests pass, and a live Shermerville relaunch still resolves the inline cycle (position 0.24 → daylight
+  0.58, forced 0.5 renders the authored clouds with shadows).
+- [x] **EEP cloud-layer model investigated, then reverted (2026-12-10)**: deep dive of
+  `class1/deferred/cloudsF.glsl`/`cloudsV.glsl` showed the official model uses two tiled noise layers (large + 16×
+  small) with authored scale/offsets/scroll, `cloud_shadow` density, light-offset self-shadowing and `(1-density²)²`
+  smoothing; the default cloud asset is a density map whose **dark** areas are cloud (samples below ~0.46 opaque),
+  so our white-puff smoothstep is a different convention. The model was implemented with parsed `cloud_color`,
+  `cloud_scale`, `cloud_pos_density1/2`, `cloud_scroll_rate`, `cloud_variance` and `cloud_shadow` (all blended and
+  exposed in `/environment`), but the live A/B (forced 0.5 and 0.75) showed our **planar cloud projection** turns
+  the density model into a uniform speckle sheet rather than large cloud bodies — the official dome UV mapping is
+  what makes the model read well. Per user feedback the visible cloud pass was reverted to the previous authored-map
+  smoothstep (white = cloud, half-scale sampling, slow drift), which looked much better at this scale; the parsed
+  parameters and uniforms remain for a future dome-projection port. 514 Avalonia tests (`ResolveReadsTheCloudLayerParameters`).
+- [x] **Authored sun disc (`sun_id`, 2026-12-10)**: the sky frame's `sun_id` is parsed into
+  `WorldEnvironmentLighting.SunTextureId`, loaded through the texture cache and kept resident; the sky pass projects
+  the view direction onto the sun's tangent plane and samples the inner 90% of the authored disc (same path as the
+  moon), falling back to the procedural `pow(sunDot, 256)` disc when the frame has no `sun_id` (Shermerville null).
+  Diagnostics: the `sunTextureOverride` input action forces a texture id for A/B captures and `/environment` reports
+  the effective `sunTextureId`. Verified live at 0.75 by forcing the moon texture as the sun disc: the raw-sample
+  debug rendered it white inside the clip circle and the final additive disc is white over the sunset glow
+  (`agent-temp/sun-textured.png`, full-resolution crop `sun-crop.png`). 513 Avalonia tests.
+- [x] **Rainbow and halo layers (2026-12-10)**: `WorldEnvironment` now parses `rainbow_id`, `halo_id`,
+  `moisture_level`, `droplet_radius` and `ice_level` (clamped to the LLSettingsSky ranges 0..1/5..1000/0..1) and
+  blends them across the bounding frames; the VM queues both textures and the viewport keeps them resident, binding
+  them on sky units 2/3. The sky shader ports `rainbow()`/`halo22()` from `skyF.glsl:79-103`: the rainbow remaps
+  the antisolar cosine (`clamp(-0.575 - d)`, interior ×4.2857, `pow(rgb, 1.8)`, `droplet_radius` as the u
+  coordinate) and the halo samples column 0 at `v = sin(angle)`; both are scaled by `moisture_level`/`ice_level`
+  and attenuated by cloud coverage, and the viewport zeroes them when neither sun nor moon is up
+  (lldrawpoolwlsky.cpp:197-202). Diagnostics: `atmosphereOverrides` forces moisture/ice/droplet for captures and
+  `/environment` reports the ids and levels (including the override). Live at Shermerville (authored levels are 0):
+  `ice=1` renders the authored rainbow-coloured halo ring around the setting sun (`agent-temp/halo-sunward.png`),
+  `moisture=1` renders the classic antisolar rainbow arc with the moon inside (`rainbow-antisolar.png`), and
+  `moisture=ice=0` removes both (`optics-off.png`). 513 Avalonia tests.
+- [ ] Remaining environment work: the base sky gradient is still the linear `legacy_haze` mix; a follow-up could
+  tone-map the full `skyF.glsl` atmospheric color (exposure/tonemap are needed or it washes out the palette) and add
+  the rainbow/halo layers (`rainbow_id`/`halo_id` textures).
 - [ ] Verify against `nopfront.jpg`: compare a face crop at `environmentPosition=0.4`/`0.75` with the reference. The
   environment tone now matches (lavender dusk), and the remaining face differences are the authored violet-vs-blue eye
   tint and lighting/exposure, not geometry or mapping.

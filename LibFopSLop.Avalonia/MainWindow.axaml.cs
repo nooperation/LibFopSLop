@@ -1454,6 +1454,22 @@ public partial class MainWindow : Window
             IsSeatedOnSelection: interaction.IsSeatedOnSelection,
             CanFocus: request.FocusPosition is not null));
 
+        // AI-first observability: the built menu is otherwise only reachable through UI Automation.
+        // Agents use this to verify object/ground/sky right-click behaviour from /events.
+        DiagnosticsHub.Record("context-menu", "World context menu requested.", new
+        {
+            objectId = hasObject ? request.ObjectId : (Guid?)null,
+            isAvatar,
+            isAttachment = request.IsAttachment,
+            focusPosition = request.FocusPosition is { } focus
+                ? new[] { focus.X, focus.Y, focus.Z }
+                : null,
+            items = model
+                .Where(entry => entry.Action != WorldContextMenuAction.Separator)
+                .Select(entry => new { action = entry.Action.ToString(), entry.Label, entry.IsEnabled })
+                .ToArray(),
+        });
+
         var menu = new ContextMenu();
         foreach (var entry in model)
         {
