@@ -148,6 +148,7 @@ namespace LibFopSLop.Avalonia.World
         private readonly Dictionary<ParticleBatchKey, List<ParticleDraw>> _batchGroups = [];
         private readonly Dictionary<ParticleBatchKey, float> _batchMaxDistances = [];
         private readonly Dictionary<ParticleBatchKey, WorldParticleVertex[]> _batchVertexPools = [];
+        private readonly Dictionary<ParticleBatchKey, int[]> _batchIndexPools = [];
         private readonly List<KeyValuePair<ParticleBatchKey, List<ParticleDraw>>> _orderedGroups = [];
         private readonly List<WorldParticleBatch> _batches = [];
         private readonly Comparison<KeyValuePair<ParticleBatchKey, List<ParticleDraw>>> _compareGroupDistance;
@@ -332,6 +333,39 @@ namespace LibFopSLop.Avalonia.World
                     _batchGroups[key] = group;
                 }
 
+                // Ribbon fields are only read by AddRibbon; plain billboards and beams skip the
+                // parent transforms and emitter lookup entirely.
+                Vector3 parentPosition;
+                Vector3 ribbonAxis;
+                Vector3 parentAxis;
+                float parentScale;
+                Vector4 parentColor;
+                float parentGlow;
+                if ((particle.Flags & RibbonFlag) != 0)
+                {
+                    parentPosition = particle.RibbonParent is { } parent
+                        ? SecondLifeCoordinates.ToRenderPosition(parent.Position)
+                        : SecondLifeCoordinates.ToRenderPosition(particle.SourcePosition);
+                    ribbonAxis = SecondLifeCoordinates.ToRenderDirection(particle.RibbonAxis);
+                    parentAxis = particle.RibbonParent is { } linkedParent
+                        ? SecondLifeCoordinates.ToRenderDirection(linkedParent.RibbonAxis)
+                        : _emitters.TryGetValue(particle.EmitterId, out var emitter)
+                            ? SecondLifeCoordinates.ToRenderDirection(Vector3.Transform(Vector3.UnitZ, emitter.ObjectRotation))
+                            : ribbonAxis;
+                    parentScale = particle.RibbonParent?.Scale.X ?? particle.StartScale.X;
+                    parentColor = particle.RibbonParent?.Color ?? particle.StartColor;
+                    parentGlow = particle.RibbonParent?.Glow ?? particle.StartGlow;
+                }
+                else
+                {
+                    parentPosition = Vector3.Zero;
+                    ribbonAxis = Vector3.Zero;
+                    parentAxis = Vector3.Zero;
+                    parentScale = 0;
+                    parentColor = Vector4.Zero;
+                    parentGlow = 0;
+                }
+
                 group.Add(new ParticleDraw(
                     position,
                     distanceSquared,
@@ -342,21 +376,12 @@ namespace LibFopSLop.Avalonia.World
                     particle.Velocity,
                     particle.SourcePosition,
                     particle.TargetPosition,
-                    particle.RibbonParent is { } parent
-                        ? SecondLifeCoordinates.ToRenderPosition(parent.Position)
-                        : SecondLifeCoordinates.ToRenderPosition(particle.SourcePosition),
-                    SecondLifeCoordinates.ToRenderDirection(particle.RibbonAxis),
-                    particle.RibbonParent is { } linkedParent
-                        ? SecondLifeCoordinates.ToRenderDirection(linkedParent.RibbonAxis)
-                        : _emitters.TryGetValue(particle.EmitterId, out var emitter)
-                            ? SecondLifeCoordinates.ToRenderDirection(Vector3.Transform(Vector3.UnitZ, emitter.ObjectRotation))
-                            : SecondLifeCoordinates.ToRenderDirection(particle.RibbonAxis),
-                    particle.RibbonParent?.Scale.X ?? particle.StartScale.X,
-                    particle.RibbonParent?.Color ?? particle.StartColor,
-                    particle.RibbonParent?.Glow ?? particle.StartGlow));
-                _batchMaxDistances[key] = _batchMaxDistances.TryGetValue(key, out var maximum)
-                    ? MathF.Max(maximum, distanceSquared)
-                    : distanceSquared;
+                    parentPosition,
+                    ribbonAxis,
+                    parentAxis,
+                    parentScale,
+                    parentColor,
+                    parentGlow));
             }
 
             _orderedGroups.Clear();
@@ -365,6 +390,13 @@ namespace LibFopSLop.Avalonia.World
                 if (pair.Value.Count > 0)
                 {
                     _orderedGroups.Add(pair);
+                    var maximum = 0f;
+                    foreach (var draw in pair.Value)
+                    {
+                        maximum = MathF.Max(maximum, draw.DistanceSquared);
+                    }
+
+                    _batchMaxDistances[pair.Key] = maximum;
                 }
             }
 
@@ -377,7 +409,21 @@ namespace LibFopSLop.Avalonia.World
             _batches.Clear();
             foreach (var (key, draws) in _orderedGroups)
             {
-                draws.Sort((left, right) => right.DistanceSquared.CompareTo(left.DistanceSquared));
+                // Sort small indices instead of the 144-byte ParticleDraw values: the comparison
+                // dereferences the contiguous draws list, while the sort itself only moves ints.
+                if (_batchIndexPools.TryGetValue(key, out var indices) == false || indices.Length < draws.Count)
+                {
+                    indices = new int[Math.Max(draws.Count, (indices?.Length ?? 0) * 2)];
+                    _batchIndexPools[key] = indices;
+                }
+
+                for (var index = 0; index < draws.Count; index++)
+                {
+                    indices[index] = index;
+                }
+
+                indices.AsSpan(0, draws.Count).Sort(
+                    (left, right) => draws[right].DistanceSquared.CompareTo(draws[left].DistanceSquared));
                 var requiredVertices = draws.Count * 6;
                 if (_batchVertexPools.TryGetValue(key, out var vertices) == false
                     || vertices.Length < requiredVertices)
@@ -389,7 +435,7 @@ namespace LibFopSLop.Avalonia.World
                 var vertexSpan = vertices.AsSpan(0, requiredVertices);
                 for (var index = 0; index < draws.Count; index++)
                 {
-                    AddBillboard(vertexSpan.Slice(index * 6, 6), draws[index], cameraPositionRender);
+                    AddBillboard(vertexSpan.Slice(index * 6, 6), draws[indices[index]], cameraPositionRender);
                 }
 
                 _batches.Add(new WorldParticleBatch(key.TextureId, key.BlendSource, key.BlendDest, vertices)

@@ -233,6 +233,10 @@
                       IsChecked="{Binding ShowNameTags}"
                       AutomationProperties.Name="Show name tags"
                       AutomationProperties.HelpText="Draws the display name and username above every resident except your own avatar in the 3D view." />
+            <CheckBox Content="Use billboard impostors for distant residents"
+                      IsChecked="{Binding AvatarImpostors}"
+                      AutomationProperties.Name="Distant avatar impostors"
+                      AutomationProperties.HelpText="Renders the farthest residents beyond 18 metres as cached pictures instead of fully animated avatars. Saves rendering work in crowds; turn off to keep every resident fully animated at any distance." />
             <TextBlock Text="Volume detail" FontWeight="SemiBold" />
             <TextBlock Text="Biases how much tessellation prims receive at a given distance. Lower values cut triangles without changing the draw distance."
                        Classes="muted"

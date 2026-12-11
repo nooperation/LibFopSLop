@@ -66,6 +66,20 @@ public partial class MainWindow : Window
         AddHandler(KeyDownEvent, OnWindowKeyDown, RoutingStrategies.Tunnel);
         AddHandler(KeyUpEvent, OnWindowKeyUp, RoutingStrategies.Tunnel);
         CenterTabs.SelectionChanged += OnCenterTabsSelectionChanged;
+        Activated += (_, _) =>
+        {
+            if (_viewModel is not null)
+            {
+                _viewModel.IsViewerWindowActive = true;
+            }
+        };
+        Deactivated += (_, _) =>
+        {
+            if (_viewModel is not null)
+            {
+                _viewModel.IsViewerWindowActive = false;
+            }
+        };
         WorldViewport.LostFocus += OnWorldViewportLostFocus;
         WorldViewport.FrameUpdating += (_, _) => _viewModel?.RefreshRenderCamera();
         WorldViewport.ObjectContextRequested += OnWorldObjectContextRequested;
@@ -102,6 +116,11 @@ public partial class MainWindow : Window
     private void Attach(MainViewModel viewModel)
     {
         _viewModel = viewModel;
+        // The texture-demand scan prefers the projected size of geometry the viewport actually
+        // submitted last second over the object-level radius estimate.
+        viewModel.DrawnTextureRadiiProvider = () => WorldViewport.CaptureDrawnTextureProjectedRadii();
+        viewModel.IsWorldViewVisible = ReferenceEquals(CenterTabs.SelectedItem, WorldTab);
+        viewModel.IsViewerWindowActive = IsActive;
         viewModel.FocusComposerRequested += OnFocusComposerRequested;
         viewModel.TranscriptFindRequested += OnTranscriptFindRequested;
         viewModel.CopyTranscriptRequested += OnCopyTranscriptRequested;
@@ -997,7 +1016,13 @@ public partial class MainWindow : Window
 
     private void OnCenterTabsSelectionChanged(object? sender, SelectionChangedEventArgs e)
     {
-        if (ReferenceEquals(CenterTabs.SelectedItem, WorldTab))
+        var worldVisible = ReferenceEquals(CenterTabs.SelectedItem, WorldTab);
+        if (_viewModel is not null)
+        {
+            _viewModel.IsWorldViewVisible = worldVisible;
+        }
+
+        if (worldVisible == true)
         {
             // Move focus out of the hidden Chat composer so WASD edits the avatar, not a
             // transcript that is no longer visible.

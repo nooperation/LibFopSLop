@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace LibFopSLop.Protocol.Http
 {
     /// <summary>The asset kinds the viewer's ViewerAsset capability accepts, named as LLAssetType::lookup returns them.</summary>
@@ -147,7 +149,7 @@ namespace LibFopSLop.Protocol.Http
                 throw new GridException(GridErrorCode.InvalidCapabilityResponse, response.Status);
             }
 
-            return new ViewerAssetRange(response.Body.ToArray(), response.Status == 206);
+            return ViewerAssetRange.FromResponse(response.Body.ToArray(), response.Status == 206, response.ContentRange);
         }
 
         /// <summary>
@@ -174,6 +176,66 @@ namespace LibFopSLop.Protocol.Http
         }
     }
 
-    /// <summary>One ViewerAsset Range response. Partial is false when the server returned the whole asset.</summary>
-    public sealed record ViewerAssetRange(byte[] Bytes, bool Partial);
+    /// <summary>
+    /// One ViewerAsset Range response. <see cref="Partial"/> is false when the server returned the whole asset.
+    /// When the server sent <c>Content-Range</c>, <see cref="Offset"/>/<see cref="Length"/>/<see cref="TotalLength"/>
+    /// describe the served window; capability proxies sometimes scrub the header, so they can be null even for a
+    /// 206 response.
+    /// </summary>
+    public sealed record ViewerAssetRange(
+        byte[] Bytes,
+        bool Partial,
+        long? Offset = null,
+        long? Length = null,
+        long? TotalLength = null)
+    {
+        /// <summary>The exclusive end of the served window, when known.</summary>
+        public long? EndExclusive => Offset is { } offset && Length is { } length ? offset + length : null;
+
+        /// <summary>True when the bytes are the complete asset (a 200, or a 206 covering the reported total).</summary>
+        public bool Complete => Partial == false
+            || (Offset == 0 && Length == Bytes.Length && TotalLength is { } total && Length == total);
+
+        internal static ViewerAssetRange FromResponse(byte[] bytes, bool partial, string? contentRange)
+        {
+            if (partial == false || string.IsNullOrWhiteSpace(contentRange) == true)
+            {
+                return new ViewerAssetRange(bytes, partial);
+            }
+
+            // RFC 7233: "bytes START-END/TOTAL"; TOTAL may be "*".
+            var text = contentRange.Trim();
+            if (text.StartsWith("bytes ", StringComparison.OrdinalIgnoreCase) == false)
+            {
+                return new ViewerAssetRange(bytes, partial);
+            }
+
+            var span = text[6..].Trim();
+            var slash = span.IndexOf('/');
+            if (slash < 0)
+            {
+                return new ViewerAssetRange(bytes, partial);
+            }
+
+            var range = span[..slash];
+            var dash = range.IndexOf('-');
+            if (dash < 0)
+            {
+                return new ViewerAssetRange(bytes, partial);
+            }
+
+            if (long.TryParse(range[..dash], NumberStyles.Integer, CultureInfo.InvariantCulture, out var start) == false
+                || long.TryParse(range[(dash + 1)..], NumberStyles.Integer, CultureInfo.InvariantCulture, out var end) == false
+                || end < start)
+            {
+                return new ViewerAssetRange(bytes, partial);
+            }
+
+            long? total = long.TryParse(span[(slash + 1)..], NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedTotal) == true
+                && parsedTotal >= end
+                ? parsedTotal
+                : null;
+            return new ViewerAssetRange(bytes, partial, start, end - start + 1, total);
+        }
+    }
 }

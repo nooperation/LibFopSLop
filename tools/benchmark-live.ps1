@@ -83,11 +83,15 @@ try {
     if (-not [string]::IsNullOrWhiteSpace($Location)) {
         $smokeArguments += @('-StartLocation', $Location)
     }
-    & powershell -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'gui-live-smoke.ps1') @smokeArguments
+    # Keep stdout machine-parseable: the smoke script's markers are only surfaced when the capture
+    # fails. Successful runs print exactly one JSON object.
+    $smokeOutput = & powershell -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'gui-live-smoke.ps1') @smokeArguments
     if ($LASTEXITCODE -ne 0) {
+        $smokeOutput | Write-Output
         throw "The live status capture failed with exit code $LASTEXITCODE."
     }
     if ((Test-Path -LiteralPath $statusPath) -eq $false) {
+        $smokeOutput | Write-Output
         throw 'The live status file was not captured.'
     }
 

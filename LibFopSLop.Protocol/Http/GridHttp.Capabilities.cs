@@ -87,6 +87,7 @@ namespace LibFopSLop.Protocol.Http
             return new CapabilityResponse(response.Status, response.MediaType, response.Body)
             {
                 Location = response.Location,
+                ContentRange = response.ContentRange,
             };
         }
 
@@ -110,6 +111,7 @@ namespace LibFopSLop.Protocol.Http
             return new CapabilityResponse(response.Status, response.MediaType, response.Body)
             {
                 Location = response.Location,
+                ContentRange = response.ContentRange,
             };
         }
 
@@ -146,6 +148,7 @@ namespace LibFopSLop.Protocol.Http
                 return new CapabilityResponse(response.Status, response.MediaType, response.Body)
                 {
                     Location = response.Location,
+                    ContentRange = response.ContentRange,
                 };
             }
         }
@@ -182,6 +185,7 @@ namespace LibFopSLop.Protocol.Http
                 return new CapabilityResponse(response.Status, response.MediaType, response.Body)
                 {
                     Location = response.Location,
+                    ContentRange = response.ContentRange,
                 };
             }
         }
@@ -525,6 +529,12 @@ namespace LibFopSLop.Protocol.Http
 
         /// <summary>The response Location header, which ServerReleaseNotes uses for its redirect target.</summary>
         public Uri? Location { get; init; }
+
+        /// <summary>
+        /// The raw <c>Content-Range</c> header of a 206 response ("bytes start-end/total"), when the server
+        /// sends one. Capability proxies may scrub it, so a 206 can arrive with this null.
+        /// </summary>
+        public string? ContentRange { get; init; }
 
         public LlsdXml.Value ReadLlsdXml()
         {

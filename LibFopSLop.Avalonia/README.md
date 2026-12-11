@@ -248,10 +248,22 @@ before starting the viewer:
 
 The server binds only to `127.0.0.1`. Endpoints are `/status`, `/world`, `/events` (or `/logs`,
 optionally `?after=<sequence>`), `/screenshot` (PNG), `/texture?id=<uuid>` (PNG for a loaded scene
-texture), `/object?id=<uuid>` or `/object?localId=<n>` (one object's full observed wire state plus its
+texture), `/material?id=<uuid>` (the raw GLTF JSON of a PBR material asset, showing authored texture UUIDs,
+factors and extensions — use it to tell a parser bug from authored content when a live PBR face looks wrong),
+`/textures?limit=N&sort=bytes|demand|size|id&preview=1&resident=1&bucket=N` (texture residency
+inspector: every scene-cache texture joined with its current demand bucket, GPU residency/uploaded dimension,
+preview flag and byte counts, plus totals and a demand-bucket histogram; use `?preview=1` to find soft progressive
+previews awaiting refinement and `?sort=demand` to see what the loader considers on-screen; buckets for textures
+whose geometry was actually submitted last second come from the drawn projected size, and
+`/status.loadTimeline.textureDemandDrawn` counts them),
+`/avatars?limit=N&worn=1` (avatar render-state inspector: every scene avatar's tier — `self`/`full`/`impostor`/`proxy`/`none`,
+nearest first — with full-overlay batches/indices, impostor bake count and age, proxy vertices, worn-object count,
+name, position and camera distance; `worn=1` adds each avatar's worn objects with their composed face texture slots,
+which is how a Bakes-on-Mesh sentinel or a PBR material face is traced to its attachment), `/object?id=<uuid>` or `/object?localId=<n>` (one object's full observed wire state plus its
 scene state: decoded path/profile volume parameters, a `shapeIsDefault` flag, the sculpt extra
 parameter with topology/mirror/invert, flags, click action, attachment/owner ids, transform, decoded
-TextureEntry faces, and whether the renderer has geometry/skin, including the rigged mesh skin's joint
+TextureEntry faces, the parsed glTF material override faces, and whether the renderer has geometry/skin — with
+the composed `faceMaterials` texture slots and factors — including the rigged mesh skin's joint
 names and alternate-inverse-bind state — use it instead of joining `/world` with `/input textureEntry`),
 `/sculptmap?localId=<n>` (PNG of the decoded RGB position map one sculpted prim's surface is generated
 from, which separates "wrong map sampling" from "wrong texture mapping"), `/overrides?id=`/`?localId=`
@@ -263,14 +275,32 @@ avatar: every animated joint with its rotation/position, plus a `tail` list that
 `/hudpick?x=<pixels>&y=<pixels>` (every HUD triangle under a viewport
 point with its face, surface coordinate ST, texture coordinate UV, and front/back facing), `/hudmesh`
 (the built HUD mesh grouped by object and material slot, with HUD-space bounds and batches),
+`/batches?limit=N&sort=triangles|index|smallest` (the built world draw batches — static cells, self/remote avatar
+overlays and flexible prims — with material identity, triangle/index counts, bounds and object ids, plus totals for
+batch count, distinct and shared materials, tiny batches and batches without an object id, broken down per kind;
+`smallest` lists the tiny batches first. Use it to explain draw-call counts and find merge candidates),
 `/pick?x=<pixels>&y=<pixels>` (the nearest world or HUD hit at a viewport point without changing
 selection: object id, region-space hit position, ray distance, face/ST/UV, the observed object's
 local id/flags/name values, and each candidate mesh's own pick — static, avatar surface and hull,
-remote avatar, flexible — so an agent can see which mesh won and why a click missed; `x`/`y` are
+remote avatar, flexible — so an agent can see which mesh won and why a click missed; `pickStats`
+reports the static-cell pass's cells/batches/triangles tested and elapsed milliseconds, which exposes
+whether the per-object pick table and distance pruning are doing their job; `x`/`y` are
 viewport DIPs, whose size `/status.renderer.bounds` reports while `/screenshot` is in physical
 pixels), `/lights` (the scripted point/spot lights and reflection probes submitted for the scene, with
 region-space positions, camera distances, cone/focus/falloff parameters and the spot/point shadow
-capture state — use it to explain lighting and shadow-pass cost),
+capture state — use it to explain lighting and shadow-pass cost), `/frames?count=N` (the most recent N
+rendered frames in chronological order: interval, render/scene/upload milliseconds and the process gen0
+count at each frame; unlike the 600-frame percentiles this exposes periodic, phase-locked or
+collection-clustered 33 ms frames, default 120, max 240),
+`/materials?feature=pbr|normal|specular|bump|glow|fullbright|blend|mask|planar|legacy|animation|exclusion&count=N`
+(region-wide material discovery: scans every scene object — not just the nearest set — and returns per-feature
+face totals plus matching objects ordered by posed distance with face indices and a sample material; use it to
+find live content for a renderer path, for example PBR or bump-mapped faces, before trying to verify it visually),
+`/impostor` (diagnostics: renders one avatar overlay into a 256×256 offscreen target with the world program,
+avatar VAO and skin palette — the same path billboard impostors will use — and returns it as a PNG on a transparent
+background; the presented frame is unaffected. Without `?id=` the self overlay is baked; `?id=<uuid>` bakes that
+avatar from the current remote overlay, filtering the overlay's batches to the avatar's skin root and framing its
+bind-pose local bounds centred on the presented root, the same window the billboard card uses),
 `/environment` (the region's ExtEnvironment document as parsed by the client: day length/offset, every
 day-cycle track keyframe, the inline sky frame settings — sun rotation, sunlight color, haze and
 cloud parameters — and the resolved `current` sun direction/colors/daylight plus the evaluated
@@ -280,22 +310,98 @@ an arbitrary day-cycle time for A/B captures), `/config`, `/health`, and `POST /
 problems reach an agent without a debugger or stderr capture; the listener deduplicates and rate-limits them,
 and the `traceProbe` input action emits one synthetic warning as an end-to-end self-test. A world right-click
 also records a `context-menu` event with the target object (or null), the focus point and the built menu items
-with their enabled state, so object/ground/sky menus can be verified without UI Automation. Synthetic input actions are `selectWorld`,
+with their enabled state, so object/ground/sky menus can be verified without UI Automation. Frames that miss
+vsync are recorded under the `frame-hitch` category (at most one per second) with the interval, render/scene/upload
+milliseconds, GC gen0/1/2 and allocated-byte deltas since the previous reported hitch, visible batches, texture and
+upload counters, and the animation-frame latency, so a hitch can be correlated with a collection or a streaming
+upload instead of being inferred from a 600-frame average. Synthetic input actions are `selectWorld`,
 `selectChat`, `press`, `move`, `release`, `wheel`, `orbit`, `zoom`, `resetCamera`, `focusCamera`
 (takes region-space `x`/`y`/`z` and re-centres the orbit camera there, which frames a peer avatar
-without driving the UI), `teleport`, `turn`,
-`walk`, `stopWalking`, `stand`, `pickAvatar`, `pointShadows`, `directionalShadows`, `terrainDebug`,
-`bloom`, `attachmentBones`, `physicsTest`, `touchHud`, `touchObject`, `environmentPosition` (forces a
+without driving the UI), `cameraPose` (takes region-space `eyeX`/`eyeY`/`eyeZ` and
+`focusX`/`focusY`/`focusZ` and places the eye and focus directly, bypassing avatar follow and orbit
+smoothing — use it for repeatable captures from viewpoints the UI cannot reach), `look` (resolves an object `id` or `localId` to its live posed attachment or
+composed linkset position and focuses the camera there; avatars aim 1.4 m above their root, so an agent
+can frame any object or avatar in one call), `teleport`, `turn`,
+`walk`, `stopWalking`, `stand`, `pickAvatar`, `pointShadows`, `spotShadows`, `directionalShadows`, `terrainDebug`,
+`bloom`, `ssao` (with `enabled`, default true; A/B toggles screen-space ambient occlusion, active on the
+scene-target tiers; `meshBuilds.ssao` reports enabled/debug/active/size/lastMs), `ssaoDebug` (with `enabled`;
+shows the raw occlusion factor in grayscale, white = unoccluded, so contact shading and silhouette halos can be
+inspected directly), `gpuTiming` (enables/disables the per-stage `EXT_disjoint_timer_query` timers at runtime with
+`enabled`; the same path as `LIBFOPSLOP_GPU_TIMING=1`, and it must stay off for pacing measurements because
+query result reads stall ANGLE and inflate the frame interval), `frameCap` (sets the persisted
+frame-rate cap from `value`; 0 is unlimited), `renderPump` (with `enabled` and an optional
+`milliseconds` interval, 1–33 ms, default 16, forces the dispatcher-timer invalidation pump on or off; it can
+break a 30 Hz Avalonia compositor cadence lock, but an interval sweep showed the lock flips on its own and 4/8/12/16 ms
+all produced both 16.7 and 33 ms p50 runs, so pacing stays a manual A/B probe; `frameLoop.renderPumpEnabled` and
+`renderPumpIntervalMs` report the state), `impostors` (with `enabled`, switches the farthest `limit` remote avatars — default 4 —
+beyond `minimumDistance` metres — default 18 — to a baked camera-facing card instead of their full skinned
+batches; the tier is on by default and this action overrides it for A/B runs; a candidate keeps its full
+geometry until its first bake lands (a card is not created until the avatar has drawable overlay batches),
+cards are rebaked about every 2 s from
+the current camera eye, and the farthest `limit` candidates form the active set with ±2-rank hysteresis so small
+distance changes do not flap; a baked card that leaves the active set stays pooled but is neither drawn nor hidden,
+and `meshBuilds.impostors` reports cards, active cards, bakes, skipped batches and drawn cards),
+`materialChannels` (each of `normal`, `specular`, `emissive`, `occlusion` set to true
+disables that material texture channel by binding the flat fallback, for channel-isolation A/B captures;
+absent flags stay enabled and `meshBuilds.materialChannels` reports the state),
+`materialDebug` (with `pbr`; tints every PBR-material face magenta in the world pass so live PBR content is
+findable in a capture even when its shading looks ordinary; `meshBuilds.materialChannels.pbrTinted` reports it),
+`water` (with `enabled`),
+`waterRefraction` (with `enabled`; toggles the screen-space water refraction copy and sampling, for A/B captures;
+`meshBuilds.waterRefraction` reports the copy target size, copy count, last copy ms and whether the frame sampled it),
+`waterShoreline` (with `enabled`; toggles the depth-based shoreline fade while refraction stays on, so the fade can be
+captured independently),
+`waterRefractionBlur` (with `enabled`; toggles the 4-tap cross filter on the half-resolution refraction copy,
+turning it off to isolate the raw grazing-angle sampling),
+`waterFog` (with `enabled`, default true; A/B toggles the official water fog applied to submerged fragments from
+`waterFogF.glsl` `getWaterFogViewNoClip`, with the LLSettingsWater underwater density modifier;
+`meshBuilds.waterRefraction.fogEnabled` reports the state),
+`waterFresnel` (with `enabled`, default true; selects the official `waterF.glsl` Fresnel factors
+(`fresnel_scale`/`fresnel_offset` over three ripple layers, reflection scaled by `df2.y`) or the legacy
+Schlick curve for A/B captures; `meshBuilds.waterRefraction.fresnelOfficial` reports the state),
+`waterExclusion` (with `enabled`; A/B toggles the invisiprim/water-exclusion mask while refraction stays on, so a
+capture isolates what the exclusion faces remove),
+`waterExclusionDebug` (with `enabled`; tints the sampled exclusion mask over the water surface: magenta where the
+surface is suppressed, cyan where it draws, so the mask's landing position after distortion is visible),
+`waterReflection` (with `enabled`; A/B toggles the whole-scene planar water reflection rendered from a camera
+mirrored across the water plane),
+`waterReflectionDebug` (with `enabled`; shows the raw planar reflection texture on the water surface instead of the
+Fresnel-weighted mix, so its content and alignment are directly visible),
+`attachmentBones`, `physicsTest`, `touchHud`, `touchObject`, `environmentPosition` (forces a
 day-cycle position 0..1 for sky/lighting captures; omit or send null to resume the region clock),
+`freezeTime` (with `enabled`, optional `time` seconds; freezes the render clock so water ripples, cloud drift,
+texture animation and the particle step stop advancing, making A/B captures pixel-stable; the sky shares the
+same clock, and enabling it also resets flexible prims to their rest pose and pauses their rebuilds;
+`frameLoop.timeFrozen`/`shaderTimeSeconds` report the state),
+`particles` (with `enabled`; false clears live particles and stops the particle simulation and draw, for
+deterministic captures and particle-cost isolation; `frameLoop.particlesEnabled` reports the state),
 `objectFlags`, `textureEntry`,
 `traceProbe` (emits a Trace warning with an optional `message` so the `/events` trace capture can be
-self-tested), `atmosphereOverrides` (forces the rainbow/halo optics with `moisture`, `ice` and
+self-tested), `atmosphereGradient` (switches the sky base between the authored `legacy_haze` palette and the
+per-pixel `skyF.glsl` atmosphere with the Khronos Neutral tonemap at `exposure`, default 0.5; use exposure 1.0 for
+day/dusk A/B captures), `atmosphereOverrides` (forces the rainbow/halo optics with `moisture`, `ice` and
 `droplet`, each null to resume the frame's authored values; `/environment` reflects the override),
+`atmosFog` (with `enabled`, default true; switches world fragments between the EEP atmospheric fog
+(`atmosphericsFuncs.glsl` `calcAtmosphericVars`: per-channel haze transmittance plus the sun-ward additive
+glow applied like the deferred `atmosFragLighting`) and the legacy square-exponential distance fog toward the
+horizon colour; the fixture and underwater rendering always use the legacy path),
+`cloudModel` (`mode` 0 = authored cloud_id smoothstep, 1 = official `cloudsF.glsl` density model on the
+cloud-dome planar UV, 2 = the same density model on the perspective ground-plane UV; mode 1 is only
+well-conditioned near the zenith because the official dome is a 22.5° cap, while mode 2 reads naturally
+across the sky; `/status.renderer.cloudModel` reports the active mode),
 `sunTextureOverride` (forces the `sun_id` texture via `id`, null to resume; the frames usually leave
 it null, so this A/Bs the authored sun disc),
-`resetPerformance` (starts a fresh frame-timing/stage-average measurement window),
+`resetPerformance` (starts a fresh frame-timing/stage-average and managed-allocation measurement window;
+`/status.runtime.window` then reports elapsed seconds, allocated bytes and bytes/second, and gen0/1/2
+collections since the reset),
+`benchmark` (resets the window, optionally orbits the camera for `seconds` when `orbit` is true, then returns
+`frameTiming`, `stagesAverage`, `gpuStages` and `allocationWindow` in one response — a single-call live
+benchmark for agents),
 `avatarDebug`, and `water`; the toggle actions
-take `{"enabled":false}` for A/B captures. `/world` also reports each avatar's driven physics morph
+take `{"enabled":false}` for A/B captures. `avatarAnimation` pauses or resumes the 30 Hz avatar pose
+tick (with `enabled`) while the 3D view keeps rendering, so frame pacing can be compared with and
+without posing; `/status.timers` reports `worldViewVisible`, `windowActive` and
+`avatarAnimationPaused`. `/world` also reports each avatar's driven physics morph
 weights.
 `touchHud` touches the front-facing HUD surface under `x`/`y` with the same face and
 llDetectedTouchST/UV values a real click sends. Diagnostics callers can vary the convention with
@@ -340,9 +446,127 @@ counters, which help separate local input state from simulator movement. Its `an
 counts received and filtered avatar-animation broadcasts. When a token is configured, append
 `?token=...` to every request. The diagnostics log never contains account credentials.
 
+### Agent debugging workflows
+
+These are the shortest request sequences for the questions an agent most often needs to answer. Assume `$base` is
+the diagnostics URL.
+
+- **Is the frame rate actually bad, and where does the time go?** `POST /input {"action":"resetPerformance"}`, run
+  the scenario for 5–10 s, then read `/status.renderer.frameTiming` (600-frame p50/p95/hitches),
+  `/status.renderer.stagesAverage` (mean CPU per stage), `/status.runtime.window` (allocated bytes/s and gen0/1/2),
+  and `GET /frames?count=240` (ordered intervals with render/scene/upload milliseconds and the gen0 count per
+  frame). `/events` carries a `frame-hitch` entry for every missed vsync (throttled to one per second) with the GC
+  and upload deltas since the previous one. Do not measure pacing with `gpuTiming` enabled: query result reads stall
+  ANGLE and can lock the view to 30 FPS. The `benchmark` action resets, orbits for `seconds` and returns the same
+  data in one call.
+- **Why are some frames 33 ms when rendering is cheap?** Check `/status.renderer.frameLoop`. An
+  `animationFrameIntervalMilliseconds` above 20 with a tiny `animationFrameCallbackMilliseconds` and a small
+  `frameTiming.AverageRenderMs` means the Avalonia compositor cadence dropped to 30 Hz, not a renderer cost; the
+  `frames` timeline shows the bistable 16.7/33.3 ms runs. The `renderPump` action can break a lock but stays a manual
+  probe; `frameCap` values of 57/58 make pacing worse because their target exceeds a 60 Hz vsync. Dynamic resolution
+  (`renderResolutionScale` in the same block) is driven by `dynamicRenderStageMilliseconds`, not the frame interval,
+  specifically so a cadence lock does not shrink the render scale; `dynamicRenderScaleAdjustments` counts the steps.
+- **How do I test a persisted preference without touching my saved settings?** Launch the Debug viewer with
+  `LIBFOPSLOP_VIEWER_TEST_SETTINGS=<path>`; the viewer loads and saves that file instead of
+  `%LOCALAPPDATA%\LibFopSLop\viewer\settings.json` and deletes it on exit. The on-disk format is camelCase (for
+  example `"worldDynamicRenderResolution": true`); the loader also accepts PascalCase, so hand-written diagnostic
+  files in either spelling work.
+- **Where is live content for a renderer feature?** `GET /materials?feature=pbr|normal|specular|bump|glow|fullbright|blend|
+  mask|planar|legacy|animation|exclusion&count=32` scans every scene object and returns resolved positions (posed attachments,
+  composed linkset children), matching face indices and a sample material. Follow with `/object?id=` for the wire
+  state, then `/pick` and `/screenshot` to see it. The `exclusion` filter finds legacy invisiprim/water-exclusion
+  faces (the `IMG_INVISIBLE` sentinel): they render invisible, cast no shadows, are skipped by probe/mirror passes,
+  and feed the water-exclusion alpha mask (the refraction copy's alpha) that suppresses the water surface over
+  their silhouette; `waterExclusionDebug` tints that mask for a capture.
+- **How do I frame a specific object or avatar?** `POST /input {"action":"look","id":"<uuid>"}` (or `localId`)
+  resolves the live posed attachment/composed linkset position and focuses the orbit camera there — one call
+  instead of `/world` plus `focusCamera`. Follow with `/screenshot` or `/pick`.
+- **Is a worn or child object where I think it is?** `/materials` and `/world` report posed attachment positions and
+  composed linkset transforms; `/overrides` explains alternate bind/joint overrides, `/pose` shows the blended
+  animation sample, and `/hudmesh` shows the HUD-space build.
+- **Why does a texture look wrong?** `/texture?id=` returns the decoded PNG and `/sculptmap?localId=` the sculpt
+  position map; the `avatarDebug` `uvChecker` flag renders texture-space coordinates on every surface. `/textures`
+  lists the scene cache with demand buckets and GPU residency, so a soft preview (`preview: true`), an evicted
+  texture (`resident: false`) or a texture still waiting on the downsampled upload is visible without guessing.
+- **Which avatars are drawn how?** `/avatars` lists every avatar with its render tier (`self`, `full`, `impostor`,
+  `proxy`, `none`), full-overlay batch/index counts, impostor bake age and proxy vertex count. Use it to verify LOD
+  transitions, catch avatars stuck as `none`, or see which candidates actually baked. Add `?worn=1` to list each
+  avatar's worn objects and their composed face texture slots; `/object?localId=` then shows the parsed material
+  override next to the stored asset slots, which tells a Bakes-on-Mesh sentinel apart from a textureless authored
+  PBR material (the official viewer only substitutes sentinels that appear in a texture slot). The remote overlay
+  only rebuilds when an avatar it actually includes changes (or the avatar count/camera/self changes); a change to a
+  proxy or impostor-tier peer is skipped because the cached fragments would merge to the same mesh.
+- **Why are there N draw calls?** `GET /batches?limit=64` lists the built draw batches (static cells, self/remote
+  avatar overlays, flexible prims) with material identity, triangle counts, bounds and object ids. `sharedMaterials`/
+  `sharedMaterialBatches` show how many batches share an identical material (merge or instancing candidates);
+  `tinyBatches` counts batches at or below 8 triangles; `batchesWithoutObject` counts merged static prim runs whose
+  per-object identity the pick table still recovers; `byKind` splits the batch/triangle/shared/tiny totals by kind
+  (static, self, remote, flexible), and `?sort=index|smallest` walks a cell's draw order or lists tiny batches first.
+- **Does a material map actually contribute?** The `materialChannels` action disables any of the normal, specular,
+  emissive or occlusion channels (flat fallback + cleared shader flag), so a screenshot pair isolates that channel's
+  contribution — for example confirming the avatar's legacy-material normal maps actually perturb the shading.
+  `materialDebug {"pbr":true}` tints PBR faces magenta to locate live PBR content; `/materials?feature=pbr` then
+  reports each face's base colour, metallic/roughness, and base-colour/metallic-roughness/emissive/occlusion
+  texture ids, while `/material?id=` returns the raw GLTF JSON to separate authored textureless materials from
+  parser/loader failures.
+  For legacy `LLMaterial` faces, `/materials` reports `specularGlossiness` (the specular exponent byte / 255) and
+  `environmentIntensity` separately; the shader uses glossiness × normal-map alpha for the official normalized
+  Blinn-Phong highlight and suppresses the environment reflection when the intensity is zero.
+- **What does an impostor billboard sample?** `GET /impostor` bakes one avatar overlay with the world program,
+  avatar VAO and skin palette into a 256×256 transparent PNG — the same path the live billboard impostors use —
+  without touching the presented frame. `?id=` bakes a remote overlay avatar (the batch filter is its skin root),
+  so a fixture crowd (`LIBFOPSLOP_WORLD_FIXTURE_AVATARS=16`) exercises the remote path offline. Use it to check
+  bake lighting, alpha and framing directly.
+- **Pixel A/B without an image tool.** `tools/capture-ab.ps1 -BaseUrl http://127.0.0.1:46520 -Action '<json>'
+  -RestoreAction '<json>' -RegionX 700 -RegionY 600 -RegionWidth 260 -RegionHeight 540` captures the framebuffer
+  before and after posting the action, writes `<Name>-before.png`/`<Name>-after.png` to TEMP, and prints the mean
+  absolute per-pixel difference, pixels changed above 12/765, the maximum and a region breakdown. Use it for
+  `materialChannels`, `bloom`, shadows, `avatarDebug` filters or `environmentPosition`; use a static camera,
+  `POST /input {"action":"freezeTime","enabled":true}` to stop water/cloud/texture/particle animation, and a forced
+  environment, so only the effect under test changes between captures.
+- **Render regression against baselines.** Start the fixture with `tools/start-world-fixture.ps1` (isolated
+  `{}` settings, so captures do not depend on saved quality/draw-distance preferences), then
+  `tools/render-regression.ps1 -BaseUrl http://127.0.0.1:18766` captures
+  the fixture's `default`, `water`, `mask`, `hud` and `reflection` (raw planar reflection) views with fixed camera
+  poses, a frozen clock and particles disabled, then compares them pixel-by-pixel with the baselines in
+  `agent-temp/render-baseline`. `-UpdateBaseline` accepts the current output, `-Views` picks a subset, and
+  `-MeanTolerance`/`-ChangedTolerance` tune the pass rule. A per-view warm-up pass plus a wait for two planar
+  reflection captures since the camera change make all five views byte-identical across consecutive runs in the
+  fixture (and across fixture sessions started by the launcher).
+- **Which lights and shadows are active?** `/lights` lists scripted point/spot lights, reflection probes and the
+  point/spot shadow capture state; `pointShadows`, `spotShadows` and `directionalShadows` A/B them
+  (`renderer.shadowsEnabled` reports the active toggles).
+- **Where do the allocations come from?** After `resetPerformance`, the timer counters
+  (`worldTickAllocatedBytes`, `lodScanAllocatedBytes`, `radarTickAllocatedBytes`, `animationTickAllocatedBytes`) plus
+  `frameLoop.frameUpdatingAllocatedBytes`/`renderAllocatedBytesPerFrame` split the process rate by subsystem.
+  Load-time churn is attributed separately: `loadTimeline.textureDecodeAllocatedBytes` covers worker-thread JPEG2000
+  decode/downsample/mips/BC, and `meshBuilds.staticBuildAllocatedBytes`, `avatarBuildAllocatedBytes`,
+  `remoteAvatarBuildAllocatedBytes` and `flexibleBuildAllocatedBytes` are cumulative per build kind (the
+  `last*AllocBytes` fields are only the most recent build). A live Sandbox 60 s sample attributed 9.29 GB to 5.17 GB
+  texture decode (444 decodes) and 2.56 GB geometry builds (1.84 GB of it remote avatar overlays).
+  `textureDecodeImageAllocatedBytes`, `textureMipAllocatedBytes` and `textureCompressAllocatedBytes` split the
+  decode figure, and `texturePreviewDecodeAllocatedBytes`/`textureFullDecodeAllocatedBytes` separate progressive
+  previews from whole downloads. Be aware that CoreJ2K allocates near-full-size working buffers even for a reduced
+  preview (a 512² codestream at 128 px allocated 4.9 MB versus 4.6 MB for a capped full decode), so preview
+  decodes cost about as much as full ones; `smallAssetPreviewSkips` counts the refine-aware shortcut where a
+  ≤48 KB asset the demand pass will refine downloads whole instead of paying two decodes.
+- **How many draw calls, and of what?** `/status.renderer.meshBuilds.drawStats` breaks the last main-view pass down
+  by kind, opacity and material feature; `meshBuilds` also reports build time, last-build allocation and cache reuse.
+  `drawStats.materialUniformCalls`/`materialUniformSkips` and `textureBindCalls`/`textureBindSkips` count the GL
+  submissions that survived the per-slot uniform and per-unit bind caches, which is the evidence for whether a
+  batching or UBO change would remove real work. Shadow work is separate: `meshBuilds.shadowDrawStats` reports
+  the most recent capture pass (`pass` = directional/spot/point), submitted batches/triangles, and skipped
+  casters by reason (blended, sub-texel, frustum/cone-culled, impostor card). Shadow maps are cached, so these
+  counters describe the last capture, not the last frame.
+
+Pitfalls: the status line's FPS is a 600-frame mean, not an instantaneous counter; `drawStats` describes the last
+main-view pass (not shadow, probe or mirror passes); `renderer.stages` is the last frame while `stagesAverage` is the
+reset window; GPU stage numbers are the last available sample per stage and are not a frame total unless every stage
+has a reading.
+
 ## Asset caching
 
-Asset downloads persist across restarts in `%LOCALAPPDATA%\LibFopSLop\assets\v1` on Windows, with a default 2 GiB least-recently-used budget. Textures (including avatar bakes), meshes, GLTF materials, animations and sounds use the library cache before downloading. A second-tier `decoded-textures-v1` cache stores decoded RGBA, the mip chain and the BC1/BC3 payload, keyed by texture id and decode dimension, so warm starts skip the JPEG2000 decode, mip generation and recompression; it trims to 512 MiB least-recently-used and still reads version-1 RGBA-only entries. After a compressed GPU upload the scene drops its own RGBA and mip copy, keeping the BC levels for re-upload after eviction (terrain PBR swatches and non-S3TC hosts keep their pixels). Full and compressed object updates also persist per region in `viewer/object-cache/v1` as gzipped JSON keyed by local id and CRC; RegionHandshakeReply advertises the cache only when rows exist, and matching `ObjectUpdateCached` probes restore objects without a simulator request. In-memory and GPU budgets bound live use. Corrupt entries are fetched again and disk-cache failures appear in diagnostics under `asset-cache`; `/status.objectCache` reports hits, misses and probed rows.
+Asset downloads persist across restarts in `%LOCALAPPDATA%\LibFopSLop\assets\v1` on Windows, with a default 2 GiB least-recently-used budget. Textures (including avatar bakes), meshes, GLTF materials, animations and sounds use the library cache before downloading. A second-tier `decoded-textures-v1` cache stores decoded RGBA, the mip chain and the BC1/BC3 payload, keyed by texture id and decode dimension, so warm starts skip the JPEG2000 decode, mip generation and recompression; it trims to 512 MiB least-recently-used and still reads version-1 RGBA-only entries. An opt-out progressive preview (on by default; `LIBFOPSLOP_PROGRESSIVE_TEXTURES=0` or `false`/`off` disables it) fetches an 8/32/64 KB codestream prefix for demand-capped textures (128/256/512 px), strict-decodes it and returns it, falling back to the whole-asset download for a 200, an undecodable prefix or a transport error; `=2` forces it for every surface as a diagnostics stress mode. Live Moose Beach validation in default mode produced 85 previews, 0 fallbacks and 3 refinements with crisp captures and no renderer warnings. Previews in demand buckets 0–1 are refined in the background by the normal whole-asset download at their demand dimension (one per texture, published through the usual texture-upgrade path); distant/tiny buckets keep their preview. The preview path checks the decoded disk cache first, so warm full assets are never replaced by a prefix. `loadTimeline.progressivePreviews`/`progressiveFallbacks`/`progressiveRefinements` count the outcomes. After a compressed GPU upload the scene drops its own RGBA and mip copy, keeping the BC levels for re-upload after eviction (terrain PBR swatches and non-S3TC hosts keep their pixels). Full and compressed object updates also persist per region in `viewer/object-cache/v1` as gzipped JSON keyed by local id and CRC; RegionHandshakeReply advertises the cache only when rows exist, and matching `ObjectUpdateCached` probes restore objects without a simulator request. In-memory and GPU budgets bound live use. Corrupt entries are fetched again and disk-cache failures appear in diagnostics under `asset-cache`; `/status.objectCache` reports hits, misses and probed rows.
 
 Grid HTTP uses a bounded connection pool (32 per server, HTTP/2 preferred with an HTTP/1.1 fallback) and 10-minute pooled connections; the texture-CDN fallback and map tiles use smaller pools. Texture and mesh downloads start at 12 and 16 requests and adapt between 4–16 and 4–24 with a latency/failure-driven window. Preferences > World sets the total simulator bandwidth (500–10000 Kbps, default 3000), which scales the viewer's default Resend/Land/Wind/Cloud/Task/Texture/Asset shares at login.
 
@@ -415,6 +639,12 @@ Grid HTTP uses a bounded connection pool (32 per server, HTTP/2 preferred with a
   `LLViewerObject::getBakedTextureForMagicId`, and the sentinel placeholders are never
   downloaded. Avatar overlay batches resolve loaded texture alpha, so masks present in the
   server-baked body textures blend like static materials instead of rendering as opaque faces.
+  Remote overlays keep fully skinned bodies and garments for only the nearest 12 peers (self is
+  exempt); the rest of the in-range crowd is drawn as merged low-poly proxy stand-ins. On top of that,
+  the farthest remote avatars past 18 m (up to four) are cached as per-avatar 256² billboard
+  impostors on a roughly 2 s rebake cadence, replacing their skinned draw calls with one camera-facing
+  card each. The tier is on by default and can be turned off in Preferences > World or overridden by
+  the diagnostics `impostors` action; a candidate keeps its full geometry until its first bake lands.
   Static GLTF materials load UUID-based base-color, normal, metallic-roughness, emissive, and occlusion
   textures, including texture transforms, occlusion strength, alpha mode, double-sided state, and
   independent UV0–UV3 selection per texture channel. GLTF `COLOR_0` values are decoded as linear
@@ -432,8 +662,41 @@ Grid HTTP uses a bounded connection pool (32 per server, HTTP/2 preferred with a
   into a uniform speckle sheet under our planar cloud projection (it needs the official dome UVs), so the
   authored-map look is kept; distance fog blends geometry into the same atmosphere.
   Water uses animated multi-directional ripples (or the region water track's authored `normal_map` when
-  the grid supplies one), Fresnel-weighted environment reflection, and a sun
-  glint. Particle sources emulate drops, explosions, angle/cone emission, bursts,
+  the grid supplies one), Fresnel-weighted environment reflection, a sun glint, and screen-space refraction.
+  The water track is resolved at the active day position and its bounding keyframes are blended
+  (`LLSettingsWater::blend`), so fog colour/density, Fresnel and distortion scales follow the environment clock.
+  The Fresnel follows the official `waterF.glsl` `calculateFresnelFactors`: the two ripple layers and their
+  blend each contribute `clamp01(dot(eye→fragment, wave) · fresnel_scale + fresnel_offset)`, the squared sum
+  is the reflection mix weight, and the reflected radiance is scaled by the un-squared `wavef` term; the water
+  track's `fresnel_scale`/`fresnel_offset` are parsed (`waterFresnel` A/Bs the legacy Schlick curve). Under the
+  surface the refraction switches to the water track's `scale_below` (default 0.2, `lldrawpoolwater.cpp:283-290`),
+  the surface shows the wave-distorted scene through it without a reflection mix, and water fog is applied over
+  the distance to the surface, matching `underWaterF.glsl`. The
+  opaque scene colour is copied to a half-resolution target before the transparent pass and sampled at a
+  wave-distorted position (the official waterF.glsl distortion with the water track's `scale_above`), so the
+  seabed seen through the surface ripples with it. Submerged fragments (from either side of the surface) are
+  fogged by the official `waterFogF.glsl` `getWaterFogViewNoClip` model: the eye ray's path below the water plane
+  tints the colour by the water track's `water_fog_color`/`water_fog_density` and attenuates it by
+  `0.98^(length·density)`, while the density is raised to `underwater_fog_mod` (default 0.25) when the eye is
+  under water (`LLSettingsWater::getModifiedWaterFogDensity`) and `waterFogKS = 1/max(light elevation, 0.3)`.
+  Because the refraction copy already carries that fog, the surface takes the copied colour directly as
+  `waterF.glsl` does; `waterFog` A/Bs it (`meshBuilds.waterRefraction.fogEnabled`). A full-resolution
+  scene-depth copy drives the official
+  shoreline fade (the surface dissolves into the raw scene colour over the last 10 m of water depth); the
+  refraction copy is sampled with a 4-tap cross at its texel size to suppress grazing-angle shimmer
+  (`waterRefractionBlur` A/B). The `waterRefraction` action A/Bs the copy, `waterShoreline` the fade, and
+  `meshBuilds.waterRefraction` reports their cost. Legacy invisiprim faces (`IMG_INVISIBLE`) feed the official water-exclusion mask: a
+  colour-masked alpha-only pass draws them into the scene target just before the copy, the copy's alpha carries
+  the mask, and the water shader samples it at the distorted coordinate to suppress the surface exactly where
+  the invisiprim covers the screen (`waterExclusion` A/B, `waterExclusionDebug` magenta/cyan mask tint,
+  `meshBuilds.waterRefraction.exclusion*` counters). The surface reflection is whole-scene planar: on the
+  High/Ultra tiers a 512² pass re-renders the above-water scene from a camera mirrored across the water plane
+  (below-plane fragments clipped via a capture-only shader uniform, water itself skipped) at most every eighth
+  frame and at least twice a second — skipped while water is off-screen or the camera is underwater, and backed
+  off on frames over 20 ms unless the last capture is already 500 ms old —
+  and culled to 96 m with a doubled minimum-pixel radius; water fragments sample it projectively through their
+  unused specular sampler unit, replacing the sky/probe reflection inside the Fresnel mix (`waterReflection` A/B,
+  `waterReflectionDebug` raw-image view; `/status` `waterRefraction.reflection*` tracks captures and cost). Particle sources emulate drops, explosions, angle/cone emission, bursts,
   wind, gravity, source-following, target interpolation, bounce, colour/scale/glow interpolation and the
   common blend functions; ordinary particles are camera-facing billboards, beams stretch from source to
   target, and follow-velocity/ribbon particles orient along their motion. Particles sample the region
@@ -446,11 +709,18 @@ Grid HTTP uses a bounded connection pool (32 per server, HTTP/2 preferred with a
   9-tap PCF filter; the two nearest spot/projector lights use 512² shadow faces in the bottom half of
   a shared 1024² shadow atlas, and the nearest point light uses six 256² cube faces in its top half.
   The nearest mirror-flagged reflection probe renders a 512² planar reflection and applies it to
-  surfaces inside its volume. Spot and point shadows recapture on a moving-scene cadence, but a stationary
-  point light over a static scene with no animated caster in range keeps its captured cube (`/lights`
-  reports the cache guards and capture counter). Scene textures use mipmaps when they are uploaded, and the frame is
+  surfaces inside its volume. Spot and point shadows recapture on a moving-scene cadence, but each spot
+  atlas slot and the point-light cube keep their capture while the light/static mesh are unchanged and
+  no moving, flexible or animated avatar caster is inside the light's influence (`/lights` reports
+  `spotShadowCache` and `pointShadowCache` with the capture counters). A live Sandbox Island window with
+  five avatars and 18 dynamic batches captured the point cube once in 8 s and drove the spot/point stage
+  average to 0.04 ms. Scene textures use mipmaps when they are uploaded, and the frame is
   rendered through an offscreen target, a half-resolution bright-pass/blur bloom pass, and an FXAA
-  post-process before presentation. The diagnostics `bloom` input toggles bloom for A/B captures.
+  post-process before presentation. A half-resolution ambient-occlusion pass reconstructs view positions from
+  the scene depth and runs the official `aoUtil.glsl` 8-sample kernel with depth-reconstructed normals; a
+  separable blur smooths the factor, which multiplies the scene colour after FXAA (bloom stays additive).
+  The diagnostics `bloom` input toggles bloom for A/B captures, and `ssao`/`ssaoDebug` A/B and inspect the
+  occlusion pass (`meshBuilds.ssao` reports its size and cost).
   Static GLTF bind-pose skinning applies joints, inverse bind matrices and vertex weights; avatar
   bodies are skinned to the imported viewer skeleton, and worn attachments are rebuilt in the
   animated avatar overlay at their attachment-point joint. Classic mesh assets with a skin block use
@@ -496,11 +766,20 @@ Grid HTTP uses a bounded connection pool (32 per server, HTTP/2 preferred with a
   the viewer reads ExtEnvironment, resolves the active sky frame (sun rotation/direction, sunlight
   color, legacy haze colors, water fog color) with the official time formula, and feeds the main lighting, sky and
   directional-shadow passes; the direct light switches to a dim moonlight fill when the sun is down
-  (`LLSettingsSky::getLightDirection`/`calculateLightSettings`), directional shadows stay sun-only,
-  and the haze colors become the sky gradient dimmed toward a moonlit floor at night. The sky also evaluates the
+  (`LLSettingsSky::getLightDirection`/`calculateLightSettings`), and the directional shadow follows the
+  same active light, so moon shadows render while the moon is above the horizon instead of switching off
+  at sunset. The haze colors become the sky gradient dimmed toward a moonlit floor at night. The sky also evaluates the
   EEP atmospheric haze color for the active frame (`skyF.glsl`'s transmittance, sun-elevation attenuation and
   azimuthal glow) and blends it into the horizon near the sun, so the glow follows the sun's position while the
-  base gradient keeps the authored palette. The sky frame's
+  base gradient keeps the authored palette. The `atmosphereGradient` action additionally evaluates the full
+  per-fragment atmosphere with the Khronos Neutral tonemap for A/B captures; the authored palette remains the
+  default because the atmospheric palette shift is a subjective look choice. World fragments use the same
+  `legacy_haze` coefficients for the official atmospheric fog: `distance_multiplier` is parsed (default 0.8,
+  `llsettingssky.cpp:1226`), the haze line integral attenuates the lit colour per channel by
+  `exp(-combined_haze · distance · density_multiplier · distance_multiplier)`, and the sun-ward additive glow
+  is added in linear space exactly as the deferred `atmosFragLighting` does (`light *= atten.r;
+  light += srgb_to_linear(additive * 2)`). The legacy square-exponential fog remains the fallback for the
+  fixture, region transitions and underwater rendering, and the `atmosFog` action A/Bs the two. The sky frame's
   authored `cloud_id` texture is loaded through the normal texture cache and sampled as the cloud layer
   (falls back to procedural clouds until it uploads or when the frame has none), and a resident `moon_id`
   texture replaces the procedural moon disc with the authored surface; an authored `sun_id` disc is
@@ -524,13 +803,27 @@ Grid HTTP uses a bounded connection pool (32 per server, HTTP/2 preferred with a
   that presented position, and the self body and its attachments are moved on the GPU each frame by a
   rigid model transform, so they track the camera without re-skinning.
   `/status` reports `renderer.frameTiming` (frame-interval p50/p95/p99/max and hitches over the last 600
-  frames) plus `renderer.stages` CPU milliseconds per render stage. `renderer.stagesAverage` is the mean CPU
+  frames) plus `renderer.stages` CPU milliseconds per render stage. The status line's FPS is derived from
+  the same 600-frame mean interval, not a one-second frame-count delta, so a single hitch or the status
+  update's own cost cannot report 45 FPS while the measured interval is a steady 16.7 ms. `renderer.stagesAverage` is the mean CPU
   stage cost since the last `resetPerformance` input action (which also clears the frame-timing window and
   the GPU stage smoothing), giving agents a reproducible measurement window: reset, run the scenario, then
   read `/status`. Set `LIBFOPSLOP_GPU_TIMING=1` (or pass
   `-GpuTiming` to `tools/benchmark-world-fixture.ps1`) to add `renderer.gpuStages` from
   `EXT_disjoint_timer_query`, with `renderer.gpuTiming` reporting extension/API availability and query counts.
-  Timer queries are opt-in because some drivers serialize them. The World tab's **Perf** toggle opens an overlay
+  The fixture benchmark also accepts `-RenderPump -RenderPumpIntervalMs` and emits a 240-frame `frameTimeline`
+  (p50/mean interval, fast <18 ms %, slow >20 ms %, render mean) plus `frameLoop`, so the bistable 16.7/33 ms
+  compositor cadence cannot masquerade as one steady result; use it whenever comparing pacing changes.
+  Timer queries are opt-in because some drivers serialize them: on ANGLE the result read blocks, which
+  raised the render callback from ~2.2 to ~7.7 ms and locked heavy views to 30 FPS in a 2026-12-11 sector
+  sweep. Leave GPU timing off for any visual or pacing measurement; `renderer.frameLoop.gpuTimingEnabled`
+  reports the live state, and the `gpuTiming` input action toggles it without a relaunch (turn it on for a
+  short GPU-only capture, then off again). `renderer.frameLoop` also reports the animation-frame interval,
+  callback duration, `FrameUpdating` duration and the per-thread bytes allocated by the update and render
+  halves, which separate scheduler stalls, GC churn and render cost. `renderer.timers` attributes allocation
+  per periodic task (`worldTickAllocatedBytes`, `lodScanAllocatedBytes`, `radarTickAllocatedBytes`,
+  `animationTickAllocatedBytes`); a settled Shermerville window measured world 24 KB/s, LOD 0, radar 82 KB/s and
+  the 30 Hz avatar pose tick 6.1 MB/s of a 7.3 MB/s process total, with 0 hitches. The World tab's **Perf** toggle opens an overlay
   with frame p50/p95, CPU and GPU stage costs, draw counts, resident textures and GC counts (`renderer.performanceText`
   in `/status`; the `performanceOverlay` input action toggles it). Preferences > World can pick Low/Balanced/High
   automatically from the reported `GL_RENDERER` (opt-in; software and Intel HD/UHD parts get Low, other integrated
@@ -555,10 +848,20 @@ Grid HTTP uses a bounded connection pool (32 per server, HTTP/2 preferred with a
   Static geometry is split into
   32 m region cells with per-cell VAO/VBO/IBO buffers; a static object edit re-tessellates and re-uploads only
   its cell while the rest keep drawing (`renderer.meshBuilds.activeStaticCells`/`staticCellsReused`).
+  `renderer.meshBuilds.drawStats` breaks the last main-view pass's submissions down by kind (static/cell,
+  self avatar, remote avatar, flexible) with drawn batches and triangles, opaque versus transparent totals,
+  and how many draw calls use normal maps, PBR materials, emissive maps, glow, bump, fullbright or terrain
+  swatches — the unit that shader-permutation and instancing work can remove.
   Setting `LIBFOPSLOP_WORLD_FIXTURE_DENSITY=N` with the fixture fills all 256 terrain patches and
-  adds an N×N grid of textured linked prim pairs for frame-pacing measurements. `tools/benchmark-live.ps1`
-  runs the same metrics against a live login through the smoke auto-login; pass `-ColdObjectCache` for a
-  disposable empty object cache or `-GpuTiming` for GPU stage timers.
+  adds an N×N grid of textured linked prim pairs for frame-pacing measurements (clamped to 128, which is
+  16,384 pairs / 32,780 scene objects for tens-of-thousands draw-distance checks). `LIBFOPSLOP_WORLD_FIXTURE_AVATARS=N`
+  adds N synthetic remote avatars in an arc 10–45 m in front of the fixture camera, each with a neutral box body and
+  scene avatar geometry, so the remote overlay, proxy and impostor billboard paths can be exercised without a login:
+  16 avatars produce 12 full overlays and 4 proxy mannequins, verified in the offline fixture. `tools/benchmark-live.ps1`
+  runs the same metrics against a live login through the smoke auto-login and prints exactly one JSON object, so
+  `benchmark-live.ps1 ... | ConvertFrom-Json` works directly; pass `-ColdObjectCache` for a disposable empty object
+  cache, `-ColdDiskCache` to isolate the asset/decoded-texture caches for a fully cold run, `-Location` to start at a
+  named region without changing the profile, or `-GpuTiming` for GPU stage timers (not for pacing measurements).
   Unsupported OpenGL hosts show a **3D unavailable** message; Android, iOS, and WebAssembly hosts are not
   validated. Profile pictures, group insignias, pick snapshots, and map tiles are decoded and shown. Sound
   assets can be previewed
@@ -570,7 +873,18 @@ Grid HTTP uses a bounded connection pool (32 per server, HTTP/2 preferred with a
   radial particle burst and a screen-space HUD panel with a child prim (both using a HUD-only
   checker texture) plus red/green face-coloured indicator spheres without signing in;
   `renderer-todo.md` records the interactive validation
-  results. `LIBFOPSLOP_WORLD_FIXTURE_MOVING=1` adds a transform-updated green prim for the per-object
+  results. A water-exclusion (invisiprim) panel at (134.5, 132.5, 21) straddles the waterline on the
+  left of the view, so the water-mask pass, its A/B (`waterExclusion`) and its debug tint
+  (`waterExclusionDebug`) are checkable offline; a bright red pylon at (136, 134, 24) and the green
+  flexible prim give the planar water reflection (`waterReflection`, `waterReflectionDebug`) clear
+  mirrored shapes to verify. `LIBFOPSLOP_WORLD_FIXTURE_PARTICLES=N` drives the emitter at ≈N live
+  particles (up to the 4096 cap) so `frameLoop.particleUpdateMilliseconds` (simulator + wind) and
+  `particleCaptureMilliseconds`/`particleStagingMilliseconds`/`particleSubmitMilliseconds`
+  (CaptureBatches, float staging, GL upload+draw) can attribute particle cost offline.
+  The nearest crowd avatar (`LIBFOPSLOP_WORLD_FIXTURE_AVATARS=1` or more) wears a flexible attachment, so the
+  worn-flexi dynamic path is checkable offline: `meshBuilds.flexibleBatches` becomes 2 (static + worn) and
+  `/batches` shows the worn batch carrying the avatar root's `ModelObjectId`.
+  `LIBFOPSLOP_WORLD_FIXTURE_MOVING=1` adds a transform-updated green prim for the per-object
   `uModel` path, and `LIBFOPSLOP_WORLD_FIXTURE_EDIT=1` retints a static prim every five seconds so
   stationary-camera rebuilds exercise the per-cell static geometry cache (see
   `renderer.meshBuilds.staticCellCacheHits/Misses/Cells` in `/status`).

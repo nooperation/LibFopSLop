@@ -51,6 +51,33 @@ namespace LibFopSLop.Avalonia.Controls
             }
         }
 
+        /// <summary>
+        /// Mean frame-to-frame interval over the ring, computed without allocating or sorting. The status
+        /// line uses this instead of a one-second frame-count delta, which is dominated by whichever
+        /// single second it samples and by the cost of the status update itself.
+        /// </summary>
+        public double MeanIntervalMilliseconds
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    if (_count == 0)
+                    {
+                        return 0;
+                    }
+
+                    var sum = 0.0;
+                    for (var index = 0; index < _count; index++)
+                    {
+                        sum += _intervals[index];
+                    }
+
+                    return sum / _count;
+                }
+            }
+        }
+
         public WorldFrameTiming Capture()
         {
             double[] intervals;

@@ -18,7 +18,8 @@ namespace LibFopSLop.Avalonia.World
             IReadOnlyList<WorldDrawBatch> localBatches,
             Vector3 center,
             float boundsRadius,
-            Vector3 cameraPosition)
+            Vector3 cameraPosition,
+            WorldPickTable? pickTable = null)
         {
             Vertices = vertices;
             LocalIndices = localIndices;
@@ -27,6 +28,7 @@ namespace LibFopSLop.Avalonia.World
             Center = center;
             BoundsRadius = boundsRadius;
             CameraPosition = cameraPosition;
+            PickTable = pickTable;
         }
 
         public WorldVertex[] Vertices { get; }
@@ -45,6 +47,9 @@ namespace LibFopSLop.Avalonia.World
 
         /// <summary>Render-space camera position this geometry's LOD choices were built for.</summary>
         public Vector3 CameraPosition { get; }
+
+        /// <summary>Per-object pick bounds and triangle runs recorded in the batched index order.</summary>
+        public WorldPickTable? PickTable { get; }
     }
 
     /// <summary>

@@ -40,6 +40,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private int _networkBandwidthIndex;
         private bool _qualityAuto;
         private bool _showNameTags;
+        private bool _avatarImpostors;
         private int _volumeLodIndex;
 
         private static readonly double[] ScaleValues = [1.0, 1.25, 1.5, 1.75, 2.0];
@@ -76,6 +77,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _networkBandwidthIndex = NearestBandwidthIndex(settings.NetworkBandwidthKbps);
             _qualityAuto = settings.WorldQualityAuto;
             _showNameTags = settings.WorldShowNameTags;
+            _avatarImpostors = settings.WorldAvatarImpostors;
             _volumeLodIndex = NearestVolumeLodIndex(settings.WorldVolumeLodBias);
 
             var voices = new List<string> { "(System default voice)" };
@@ -211,6 +213,13 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             get => _showNameTags;
             set => SetProperty(ref _showNameTags, value);
+        }
+
+        /// <summary>Use cached billboard impostors for distant remote avatars.</summary>
+        public bool AvatarImpostors
+        {
+            get => _avatarImpostors;
+            set => SetProperty(ref _avatarImpostors, value);
         }
 
         public int VolumeLodIndex
@@ -352,6 +361,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             settings.NetworkBandwidthKbps = NetworkBandwidthValues[NetworkBandwidthIndex];
             settings.WorldQualityAuto = QualityAuto;
             settings.WorldShowNameTags = ShowNameTags;
+            settings.WorldAvatarImpostors = AvatarImpostors;
             settings.WorldVolumeLodBias = VolumeLodValues[VolumeLodIndex];
             settings.AnnounceChat = AnnounceChat;
             settings.AnnounceInstantMessages = AnnounceInstantMessages;

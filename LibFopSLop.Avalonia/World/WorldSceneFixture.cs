@@ -6,11 +6,28 @@ namespace LibFopSLop.Avalonia.World
     {
         public const string DensityEnvironmentVariable = "LIBFOPSLOP_WORLD_FIXTURE_DENSITY";
         public const string UniqueTexturesEnvironmentVariable = "LIBFOPSLOP_WORLD_FIXTURE_UNIQUE_TEXTURES";
+        /// <summary>
+        /// Adds N synthetic remote avatars in an arc in front of the fixture camera (self excluded). They carry
+        /// neutral box bodies and geometry, so the remote overlay, proxy and impostor-selection paths can be
+        /// exercised offline without a live crowd. 0 disables the crowd.
+        /// </summary>
+        public const string CrowdEnvironmentVariable = "LIBFOPSLOP_WORLD_FIXTURE_AVATARS";
+
+        /// <summary>
+        /// Sustains roughly N live particles from the fixture emitter (clamped to the simulator's 4096 cap),
+        /// so particle simulator and geometry-staging costs can be measured offline.
+        /// </summary>
+        public const string ParticleStressEnvironmentVariable = "LIBFOPSLOP_WORLD_FIXTURE_PARTICLES";
 
         /// <summary>The fixture's local avatar; the HUD panel is worn by it and drawn in the screen-space pass.</summary>
         public static readonly Guid SelfAvatarId = new("10101010-2020-3030-4040-505050505050");
 
         public static WorldScene Create()
+        {
+            return Create(ReadCrowdCount());
+        }
+
+        public static WorldScene Create(int crowdAvatars)
         {
             var scene = new WorldScene();
             var density = ReadDensity();
@@ -75,7 +92,7 @@ namespace LibFopSLop.Avalonia.World
             {
                 ReflectionProbe = new WorldReflectionProbeParameters(0.45f, 18, 0),
             });
-            scene.AddOrUpdate(new WorldSceneObject(
+            var particleObject = new WorldSceneObject(
                 new Guid("77777777-7777-7777-7777-777777777777"),
                 103,
                 0,
@@ -108,7 +125,25 @@ namespace LibFopSLop.Avalonia.World
                     TextureId = s_particleTexture,
                 },
                 Light = new WorldLocalLight(new Vector3(1f, 0.6f, 0.2f) * 0.8f, 8, 0, 0.5f),
-            });
+            };
+            // Particle stress mode: sustain roughly N live particles from the same emitter so the
+            // simulator/geometry split can be measured offline. Spawn rate = BurstPartCount /
+            // BurstRate, so a 50 ms burst interval needs ceil(N * 0.05 / MaxAge) parts per burst.
+            var particleStress = ReadParticleStressCount();
+            if (particleStress > 0 && particleObject.Particles is { } particleSystem)
+            {
+                var maxAge = MathF.Max(particleSystem.Particle.MaxAge, 0.1f);
+                particleObject = particleObject with
+                {
+                    Particles = particleSystem with
+                    {
+                        BurstRate = 0.05f,
+                        BurstPartCount = (byte)Math.Clamp((int)MathF.Ceiling(particleStress * 0.05f / maxAge), 1, 255),
+                    },
+                };
+            }
+
+            scene.AddOrUpdate(particleObject);
             scene.AddOrUpdate(new WorldSceneObject(
                 new Guid("99999999-9999-9999-9999-999999999999"),
                 104,
@@ -172,6 +207,49 @@ namespace LibFopSLop.Avalonia.World
                         FlipTextureV = false,
                         UsesCenteredTextureTransform = false,
                     },
+                ],
+            });
+            // A water-exclusion (invisiprim) panel straddling the waterline over the open water to the
+            // left of the fixture's glass panel. Its faces draw no colour and cast no shadows; the main
+            // pass writes them into the refraction copy's alpha so the water surface is suppressed over
+            // the silhouette. Diagnostics: POST /input {"action":"waterExclusion","enabled":false}
+            // restores the water; {"action":"waterExclusionDebug","enabled":true} tints the sampled
+            // mask magenta (masked) / cyan (surface), and /status.waterRefraction counts the pass.
+            scene.AddOrUpdate(new WorldSceneObject(
+                new Guid("d1d1d1d1-d1d1-d1d1-d1d1-d1d1d1d1d1d1"),
+                107,
+                0,
+                new Vector3(134.5f, 132.5f, 21f),
+                Quaternion.Identity,
+                new Vector3(0.2f, 4.5f, 5f),
+                WorldPrimitiveShape.Box,
+                Vector4.One)
+            {
+                FaceMaterials =
+                [
+                    new WorldSurfaceMaterial
+                    {
+                        WaterExclusion = true,
+                        DoubleSided = true,
+                    },
+                ],
+            });
+            // A bright red pylon standing above the water line, left of the fixture camera, so the
+            // planar water reflection is unmistakable in A/B captures (the reflection of a vertical
+            // object is a long mirrored streak on the water below it).
+            scene.AddOrUpdate(new WorldSceneObject(
+                new Guid("d2d2d2d2-d2d2-d2d2-d2d2-d2d2d2d2d2d2"),
+                108,
+                0,
+                new Vector3(136, 134, 24),
+                Quaternion.Identity,
+                new Vector3(1, 1, 6),
+                WorldPrimitiveShape.Box,
+                new Vector4(0.9f, 0.1f, 0.1f, 1))
+            {
+                FaceMaterials =
+                [
+                    new WorldSurfaceMaterial { Color = new Vector4(0.9f, 0.1f, 0.1f, 1), Fullbright = true },
                 ],
             });
             if (string.Equals(Environment.GetEnvironmentVariable("LIBFOPSLOP_WORLD_FIXTURE_MOVING"), "1", StringComparison.Ordinal) == true)
@@ -275,6 +353,8 @@ namespace LibFopSLop.Avalonia.World
                 ],
             });
 
+            AddAvatarCrowd(scene, Math.Clamp(crowdAvatars, 0, 64));
+
             scene.SetWaterHeight(20);
             var generation = scene.Capture().Generation;
             scene.ApplyTexture(generation, CreateParticleTexture());
@@ -298,7 +378,138 @@ namespace LibFopSLop.Avalonia.World
         private static int ReadDensity()
         {
             var value = Environment.GetEnvironmentVariable(DensityEnvironmentVariable);
-            return int.TryParse(value, out var density) == true ? Math.Clamp(density, 0, 64) : 0;
+            // 128 yields 16,384 linked pairs (~32k objects), enough to exercise the tens-of-thousands
+            // draw-distance cap offline; the static mesh still builds only the cells in range.
+            return int.TryParse(value, out var density) == true ? Math.Clamp(density, 0, 128) : 0;
+        }
+
+        private static int ReadCrowdCount()
+        {
+            var value = Environment.GetEnvironmentVariable(CrowdEnvironmentVariable);
+            return int.TryParse(value, out var count) == true ? Math.Clamp(count, 0, 64) : 0;
+        }
+
+        private static int ReadParticleStressCount()
+        {
+            var value = Environment.GetEnvironmentVariable(ParticleStressEnvironmentVariable);
+            return int.TryParse(value, out var count) == true ? Math.Clamp(count, 0, 4096) : 0;
+        }
+
+        /// <summary>
+        /// Adds neutral remote avatars in front of the fixture camera at (128,128,24) looking along +X. Each gets a
+        /// simple box body and avatar geometry, which the remote overlay builder consumes; peers beyond the
+        /// nearest-avatar cap fall through to the proxy builder. This makes crowd LOD work testable without a login.
+        /// </summary>
+        private static void AddAvatarCrowd(WorldScene scene, int count)
+        {
+            if (count <= 0)
+            {
+                return;
+            }
+
+            var geometry = CreateCrowdAvatarGeometry();
+            var colors = new[]
+            {
+                new Vector4(0.75f, 0.35f, 0.25f, 1),
+                new Vector4(0.30f, 0.55f, 0.75f, 1),
+                new Vector4(0.45f, 0.70f, 0.35f, 1),
+                new Vector4(0.70f, 0.60f, 0.30f, 1),
+                new Vector4(0.55f, 0.40f, 0.70f, 1),
+            };
+            for (var index = 0; index < count; index++)
+            {
+                var row = index / 7;
+                var column = (index % 7) - 3;
+                var forward = 10f + (row * 7f);
+                // Spread in proportion to the distance so the arc stays inside the camera's 60-degree frustum.
+                var lateral = column * forward * 0.15f;
+                var position = new Vector3(128f + forward, 128f + lateral, 22f);
+                var id = CreateCrowdAvatarId(index);
+                var color = colors[index % colors.Length];
+                scene.AddOrUpdate(new WorldSceneObject(
+                    id,
+                    (uint)(300 + index),
+                    0,
+                    position,
+                    Quaternion.Identity,
+                    Vector3.One,
+                    WorldPrimitiveShape.Avatar,
+                    color)
+                {
+                    FaceMaterials =
+                    [
+                        new WorldSurfaceMaterial { Color = color, DoubleSided = true },
+                    ],
+                });
+                scene.SetAvatarGeometry(id, geometry);
+
+                if (index == 0)
+                {
+                    // A worn flexible attachment on the nearest crowd avatar: the renderer must
+                    // move it from the avatar overlay to the dynamic flexible mesh (presented-root
+                    // transforms), so the fixture can verify the worn-flexi path offline.
+                    scene.AddOrUpdate(new WorldSceneObject(
+                        new Guid("c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1"),
+                        950,
+                        (uint)(300 + index),
+                        new Vector3(0, 0, 0.9f),
+                        Quaternion.Identity,
+                        new Vector3(0.9f, 0.05f, 0.6f),
+                        WorldPrimitiveShape.Box,
+                        new Vector4(0.85f, 0.3f, 0.5f, 1))
+                    {
+                        AttachmentPoint = 5,
+                        Parameters = new WorldPrimitiveParameters { PathCurve = 0x80 },
+                        Flexible = new WorldFlexibleParameters(1.5f, 0.5f, 3f, 8f, new Vector3(0.4f, 0, 0.6f), 3),
+                        FaceMaterials =
+                        [
+                            new WorldSurfaceMaterial { Color = new Vector4(0.85f, 0.3f, 0.5f, 1), DoubleSided = true },
+                        ],
+                    });
+                }
+            }
+        }
+
+        private static Guid CreateCrowdAvatarId(int index)
+        {
+            var bytes = new byte[16];
+            bytes[0] = 0x5a;
+            bytes[1] = 0x5a;
+            bytes[2] = 0x5a;
+            bytes[3] = 0x5a;
+            bytes[6] = 0x40;
+            bytes[15] = (byte)index;
+            return new Guid(bytes);
+        }
+
+        private static WorldAvatarGeometry CreateCrowdAvatarGeometry()
+        {
+            // A 0.6 x 0.4 x 1.8 m box with smooth outward normals; one material slot, so the avatar's
+            // face material supplies the colour. Double-sided on the object, so winding is not critical.
+            var positions = new[]
+            {
+                new Vector3(-0.3f, -0.2f, 0),
+                new Vector3(0.3f, -0.2f, 0),
+                new Vector3(0.3f, 0.2f, 0),
+                new Vector3(-0.3f, 0.2f, 0),
+                new Vector3(-0.3f, -0.2f, 1.8f),
+                new Vector3(0.3f, -0.2f, 1.8f),
+                new Vector3(0.3f, 0.2f, 1.8f),
+                new Vector3(-0.3f, 0.2f, 1.8f),
+            };
+            var center = new Vector3(0, 0, 0.9f);
+            var normals = positions.Select(position => Vector3.Normalize(position - center)).ToArray();
+            var uvs = new Vector2[positions.Length];
+            var indices = new uint[]
+            {
+                0, 2, 1, 0, 3, 2,
+                4, 5, 6, 4, 6, 7,
+                0, 1, 5, 0, 5, 4,
+                3, 7, 6, 3, 6, 2,
+                0, 4, 7, 0, 7, 3,
+                1, 2, 6, 1, 6, 5,
+            };
+            return new WorldAvatarGeometry(positions, normals, uvs, indices, new int[positions.Length]);
         }
 
         /// <summary>

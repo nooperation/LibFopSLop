@@ -395,6 +395,29 @@ public sealed class WorldSceneTests
     }
 
     [Fact]
+    public void FixtureCrowdAddsSyntheticAvatarsWithGeometry()
+    {
+        var scene = WorldSceneFixture.Create(crowdAvatars: 9);
+        var snapshot = scene.Capture();
+        var crowd = snapshot.Objects
+            .Where(worldObject => worldObject.Shape == WorldPrimitiveShape.Avatar
+                && worldObject.Id != WorldSceneFixture.SelfAvatarId)
+            .ToArray();
+        Assert.Equal(9, crowd.Length);
+        Assert.Equal(9, crowd.Select(worldObject => worldObject.Id).Distinct().Count());
+        var geometries = scene.CaptureAvatarGeometry();
+        Assert.All(crowd, avatar => Assert.True(geometries.ContainsKey(avatar.Id)));
+        Assert.All(crowd, avatar => Assert.True(avatar.Position.X > 128f));
+    }
+
+    [Fact]
+    public void FixtureWithoutCrowdHasOnlyTheSelfAvatar()
+    {
+        var snapshot = WorldSceneFixture.Create(crowdAvatars: 0).Capture();
+        Assert.Single(snapshot.Objects, worldObject => worldObject.Shape == WorldPrimitiveShape.Avatar);
+    }
+
+    [Fact]
     public void FixtureResolvesNestedLinkedChild()
     {
         var snapshot = WorldSceneFixture.Create().Capture();
@@ -2698,6 +2721,43 @@ public sealed class WorldSceneTests
         var cleared = scene.CaptureAvatarRevisions();
         Assert.NotEqual(after.Epoch, cleared.Epoch);
         Assert.Empty(cleared.Revisions);
+    }
+
+    [Fact]
+    public void ApplyingEqualFaceMaterialsIsANoOp()
+    {
+        var scene = new WorldScene();
+        var staticId = Guid.NewGuid();
+        var avatarId = Guid.NewGuid();
+        var attachmentId = Guid.NewGuid();
+        scene.AddOrUpdate(CreateObject(staticId, Vector3.Zero));
+        scene.AddOrUpdate(CreateObject(avatarId, Vector3.Zero) with
+        {
+            Shape = WorldPrimitiveShape.Avatar,
+            LocalId = 10,
+        });
+        scene.AddOrUpdate(CreateObject(attachmentId, new Vector3(0, 0, 1)) with
+        {
+            LocalId = 12,
+            ParentLocalId = 10,
+            AttachmentPoint = 1,
+        });
+
+        Assert.True(scene.TryGetObject(staticId, out var staticObject));
+        var staticRevision = scene.CaptureVersion().Revision;
+        Assert.False(scene.ApplyFaceMaterials(
+            staticId,
+            staticObject!.FaceMaterials,
+            staticObject.FaceMaterials.ToArray()));
+        Assert.Equal(staticRevision, scene.CaptureVersion().Revision);
+
+        var avatarVersion = scene.AvatarGeometryVersion;
+        Assert.True(scene.TryGetObject(attachmentId, out var attachment));
+        Assert.False(scene.ApplyFaceMaterials(
+            attachmentId,
+            attachment!.FaceMaterials,
+            attachment.FaceMaterials.Select(material => material with { }).ToArray()));
+        Assert.Equal(avatarVersion, scene.AvatarGeometryVersion);
     }
 
     [Fact]

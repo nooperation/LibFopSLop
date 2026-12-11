@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Numerics;
+using System.Runtime.InteropServices;
 
 namespace LibFopSLop.Avalonia.World
 {
@@ -27,6 +28,17 @@ namespace LibFopSLop.Avalonia.World
         /// render transform at draw time (moving prims) instead of being baked into the dynamic mesh.
         /// </summary>
         public Guid ModelObjectId { get; init; }
+    }
+
+    /// <summary>
+    /// Bind-pose vertical extent of one avatar's overlay geometry in avatar-local render space (Y up).
+    /// Impostor bakes use the centre and height to frame the card instead of a fixed window.
+    /// </summary>
+    public readonly record struct WorldAvatarLocalBounds(float MinY, float MaxY)
+    {
+        public float Height => MathF.Max(0f, MaxY - MinY);
+
+        public float CenterY => (MinY + MaxY) * 0.5f;
     }
 
     public sealed record WorldMesh(
@@ -70,6 +82,12 @@ namespace LibFopSLop.Avalonia.World
         public WorldSkinLayout? SkinLayout { get; init; }
 
         /// <summary>
+        /// Per-avatar-root vertical bounds of the bind-pose overlay vertices, keyed by
+        /// <see cref="WorldDrawBatch.SkinRoot"/>. Null for meshes that are not avatar overlays.
+        /// </summary>
+        public IReadOnlyDictionary<int, WorldAvatarLocalBounds>? AvatarBounds { get; init; }
+
+        /// <summary>
         /// Static geometry partitioned by 32 m region cell (base terrain/water is cell -1). Each cell owns
         /// its vertices, batched local indices and local batch runs, so neither rebuilding nor GPU upload
         /// needs a merged array. Empty for non-static builds.
@@ -85,6 +103,43 @@ namespace LibFopSLop.Avalonia.World
         public int EffectiveIndexCount => StaticCells.Count == 0
             ? Indices.Length
             : StaticCells.Sum(cell => cell.LocalIndices.Length);
+    }
+
+    /// <summary>
+    /// One pickable object inside a static cell: its bounding sphere and the contiguous triangle run it
+    /// occupies in <see cref="WorldPickTable.Indices"/>. Static cell indices are first appended per
+    /// object, before batching, so the run covers exactly the object's triangles.
+    /// </summary>
+    public readonly record struct WorldPickObject(
+        Guid ObjectId,
+        Vector3 Center,
+        float Radius,
+        int IndexStart,
+        int IndexCount);
+
+    /// <summary>
+    /// Per-cell pick acceleration data, or null when the cell has no object geometry. Indices are in
+    /// pre-batch (object) order; draw batches merge several objects, but this array keeps each object's
+    /// triangles contiguous so a pick walks only the candidate objects' triangles.
+    /// </summary>
+    public sealed class WorldPickTable
+    {
+        public WorldPickTable(WorldPickObject[] objects, uint[] indices, bool hasUntrackedTriangles)
+        {
+            Objects = objects;
+            Indices = indices;
+            HasUntrackedTriangles = hasUntrackedTriangles;
+        }
+
+        public WorldPickObject[] Objects { get; }
+
+        public uint[] Indices { get; }
+
+        /// <summary>
+        /// True when the cell also holds indices that belong to no recorded object (for example terrain),
+        /// so a picker that includes terrain must fall back to scanning the cell's batches.
+        /// </summary>
+        public bool HasUntrackedTriangles { get; }
     }
 
     /// <summary>
@@ -104,6 +159,12 @@ namespace LibFopSLop.Avalonia.World
         bool Reused)
     {
         public int IndexCount => LocalIndices.Length;
+
+        /// <summary>Per-object bounds and pre-batch index runs for fast picking; null on older meshes.</summary>
+        public WorldPickTable? PickTable { get; init; }
+
+        /// <summary>Face materials the cell's vertices index through <see cref="WorldVertex.MaterialSlot"/>.</summary>
+        public IReadOnlyList<WorldSurfaceMaterial>? Materials { get; init; }
 
         public int BatchCount => LocalBatches.Count;
     }
@@ -592,6 +653,12 @@ namespace LibFopSLop.Avalonia.World
         private static long s_lastTerrainPhaseMilliseconds;
         private static long s_lastObjectPhaseMilliseconds;
         private static long s_lastBatchPhaseMilliseconds;
+        // Allocation split of the last static-cell build: the object partition pass, the per-cell
+        // tessellation lists, and the batch/store phase. These separate the 3.7 GB first-build
+        // reproduction at 32k objects into actionable parts.
+        private static long s_lastCellPartitionAllocBytes;
+        private static long s_lastCellTessellationAllocBytes;
+        private static long s_lastCellBatchAllocBytes;
 
         /// <summary>Wall time spent building terrain and water in the most recent static build.</summary>
         public static long LastTerrainPhaseMilliseconds => Interlocked.Read(ref s_lastTerrainPhaseMilliseconds);
@@ -601,6 +668,12 @@ namespace LibFopSLop.Avalonia.World
 
         /// <summary>Wall time spent grouping vertices into material batches in the most recent static build.</summary>
         public static long LastBatchPhaseMilliseconds => Interlocked.Read(ref s_lastBatchPhaseMilliseconds);
+
+        public static long LastCellPartitionAllocBytes => Interlocked.Read(ref s_lastCellPartitionAllocBytes);
+
+        public static long LastCellTessellationAllocBytes => Interlocked.Read(ref s_lastCellTessellationAllocBytes);
+
+        public static long LastCellBatchAllocBytes => Interlocked.Read(ref s_lastCellBatchAllocBytes);
 
         public static WorldMesh Build(
             WorldSceneSnapshot scene,
@@ -722,6 +795,7 @@ namespace LibFopSLop.Avalonia.World
                     cameraPosition)
                 : default;
             StaticCellEntry? cachedBaseEntry = null;
+            var basePickObjects = new List<WorldPickObject>();
             if (geometryFilter != WorldGeometryFilter.Flexible)
             {
                 terrainSlot = slots.Count;
@@ -750,7 +824,9 @@ namespace LibFopSLop.Avalonia.World
                         new BatchSet(cachedBase.LocalIndices, cachedBase.LocalBatches),
                         true,
                         cachedBase.Center,
-                        cachedBase.BoundsRadius);
+                        cachedBase.BoundsRadius,
+                        cachedBase.PickTable,
+                        cachedBase.Materials);
                 }
                 else
                 {
@@ -776,6 +852,8 @@ namespace LibFopSLop.Avalonia.World
                             0);
                         if (HorizontalDistanceSquared(cameraPosition, patchCenter) <= maximumDistanceSquared)
                         {
+                            var patchFirstVertex = vertices.Count;
+                            var patchFirstIndex = indices.Count;
                             if (terrainCache is null)
                             {
                                 AddTerrain(vertices, indices, patch, terrainByCoordinate, terrainStep, terrainSlot);
@@ -783,6 +861,23 @@ namespace LibFopSLop.Avalonia.World
                             else
                             {
                                 terrainCache.Append(vertices, indices, patch, terrainByCoordinate, terrainStep, terrainSlot);
+                            }
+
+                            var patchIndexCount = indices.Count - patchFirstIndex;
+                            if (patchIndexCount > 0 && vertices.Count > patchFirstVertex)
+                            {
+                                // Terrain is pickable only with includeTerrain, and ObjectId.Empty marks
+                                // that; per-patch bounds let ground picks skip patches past the hit.
+                                var (patchPickCenter, patchPickRadius) = ComputeBounds(
+                                    vertices,
+                                    patchFirstVertex,
+                                    vertices.Count - patchFirstVertex);
+                                basePickObjects.Add(new WorldPickObject(
+                                    Guid.Empty,
+                                    patchPickCenter,
+                                    patchPickRadius,
+                                    patchFirstIndex,
+                                    patchIndexCount));
                             }
                         }
                     }
@@ -803,7 +898,23 @@ namespace LibFopSLop.Avalonia.World
                             Array.Empty<Guid>(),
                             Array.Empty<float>(),
                             Array.Empty<float>()));
+                        var waterFirstVertex = vertices.Count;
+                        var waterFirstIndex = indices.Count;
                         AddWaterPlane(vertices, indices, cameraPosition, drawDistance, waterHeight, waterSlot);
+                        var waterIndexCount = indices.Count - waterFirstIndex;
+                        if (waterIndexCount > 0 && vertices.Count > waterFirstVertex)
+                        {
+                            var (waterCenter, waterRadius) = ComputeBounds(
+                                vertices,
+                                waterFirstVertex,
+                                vertices.Count - waterFirstVertex);
+                            basePickObjects.Add(new WorldPickObject(
+                                Guid.Empty,
+                                waterCenter,
+                                waterRadius,
+                                waterFirstIndex,
+                                waterIndexCount));
+                        }
                     }
                 }
             }
@@ -835,6 +946,7 @@ namespace LibFopSLop.Avalonia.World
                     reuseStaticCells,
                     volumeLodFactor,
                     cachedBaseEntry,
+                    basePickObjects,
                     emitters,
                     lights,
                     spotLights,
@@ -851,11 +963,12 @@ namespace LibFopSLop.Avalonia.World
                         new WorldStaticCellGeometry(
                             baseEntry.Vertices,
                             baseEntry.Batches.Indices as uint[] ?? baseEntry.Batches.Indices.ToArray(),
-                            Array.Empty<WorldSurfaceMaterial>(),
+                            baseEntry.Materials ?? Array.Empty<WorldSurfaceMaterial>(),
                             baseEntry.Batches.Batches as WorldDrawBatch[] ?? baseEntry.Batches.Batches.ToArray(),
                             baseEntry.Center,
                             baseEntry.BoundsRadius,
-                            SecondLifeCoordinates.ToRenderPosition(cameraPosition)));
+                            SecondLifeCoordinates.ToRenderPosition(cameraPosition),
+                            baseEntry.PickTable));
                 }
             }
             else
@@ -1270,6 +1383,7 @@ namespace LibFopSLop.Avalonia.World
             bool reuseCells,
             float volumeLodFactor,
             StaticCellEntry? cachedBase,
+            List<WorldPickObject> basePickObjects,
             List<WorldParticleEmitter> emitters,
             List<WorldPointLightCandidate> lights,
             List<WorldSpotLightCandidate> spotLights,
@@ -1282,13 +1396,32 @@ namespace LibFopSLop.Avalonia.World
             var renderCameraPosition = SecondLifeCoordinates.ToRenderPosition(cameraPosition);
             // Everything appended before the cell loop (terrain and water) is the base cell. Batch it and
             // keep its own vertex array unless the base cache already supplied it.
+            WorldPickTable? basePickTable = cachedBase?.PickTable;
+            if (basePickTable is null && basePickObjects.Count > 0)
+            {
+                var basePickIndices = indices.ToArray();
+                var trackedIndices = 0;
+                foreach (var pickObject in basePickObjects)
+                {
+                    trackedIndices += pickObject.IndexCount;
+                }
+
+                basePickTable = new WorldPickTable(
+                    basePickObjects.ToArray(),
+                    basePickIndices,
+                    trackedIndices != basePickIndices.Length);
+            }
+
             var baseVertices = cachedBase?.Vertices ?? vertices.ToArray();
             var baseBatches = cachedBase?.Batches ?? BuildBatchSet(vertices, indices, slots, cameraPosition);
+            var baseMaterials = cachedBase?.Materials
+                ?? slots.Select(slot => slot.Material).ToArray();
             indices.Clear();
             var cellEntries = new StaticCellEntry?[WorldScene.StaticCellCount];
             var cellObjects = new List<WorldSceneObject>?[WorldScene.StaticCellCount];
             var cellUncacheable = new bool[WorldScene.StaticCellCount];
             Dictionary<Guid, WorldSceneObject>? objectsById = null;
+            var partitionAllocStarted = GC.GetAllocatedBytesForCurrentThread();
 
             // First pass collects scene metadata (which cached cells still need) and partitions the
             // geometry-buildable objects by cell.
@@ -1428,6 +1561,19 @@ namespace LibFopSLop.Avalonia.World
             }
 
             cache.BeginBuild(scene.StaticCellEpoch, scene.Generation);
+            Interlocked.Exchange(
+                ref s_lastCellPartitionAllocBytes,
+                GC.GetAllocatedBytesForCurrentThread() - partitionAllocStarted);
+            long tessellationAllocBytes = 0;
+            long batchAllocBytes = 0;
+            // Reuse one scratch cell across every uncached cell. Building a fresh List<WorldVertex>
+            // per cell made every cell grow from zero by doubling; at 32k objects that alone
+            // allocated ~2.1 GB, more than the retained cell arrays. One list keeps the largest
+            // cell's capacity and is cleared between cells.
+            var cellVertices = new List<WorldVertex>();
+            var cellIndices = new List<uint>();
+            var cellMaterials = new List<WorldSurfaceMaterial>();
+            var cellPickObjects = new List<WorldPickObject>();
             for (var cell = 0; cell < WorldScene.StaticCellCount; cell++)
             {
                 var cellSerial = scene.StaticCellSerials[cell];
@@ -1462,13 +1608,17 @@ namespace LibFopSLop.Avalonia.World
                         batches,
                         true,
                         cached.Center,
-                        cached.BoundsRadius);
+                        cached.BoundsRadius,
+                        cached.PickTable,
+                        cached.Materials);
                     continue;
                 }
 
-                var cellVertices = new List<WorldVertex>();
-                var cellIndices = new List<uint>();
-                var cellMaterials = new List<WorldSurfaceMaterial>();
+                cellVertices.Clear();
+                cellIndices.Clear();
+                cellMaterials.Clear();
+                cellPickObjects.Clear();
+                var tessellationAllocStarted = GC.GetAllocatedBytesForCurrentThread();
                 HashSet<DuplicatePrimKey>? builtDuplicates = cellUncacheable[cell] == true && duplicateCounts.Count > 0 ? [] : null;
                 var cellObjectsForCell = cellObjects[cell];
                 if (cellObjectsForCell is not null)
@@ -1498,6 +1648,7 @@ namespace LibFopSLop.Avalonia.World
                         }
 
                         var firstVertex = cellVertices.Count;
+                        var firstIndex = cellIndices.Count;
                         var transform = SecondLifeCoordinates.ResolveObjectTransform(worldObject, objectsByLocalId);
                         if (worldObject.Geometry is { SculptMap: { } sculptMap })
                         {
@@ -1539,9 +1690,25 @@ namespace LibFopSLop.Avalonia.World
 
                         ApplyPlanarMapping(cellVertices, firstVertex, worldObject, transform, faceMaterials, firstMaterialSlot);
                         SetObjectId(cellVertices, firstVertex, worldObject.Id);
+                        var pickIndexCount = cellIndices.Count - firstIndex;
+                        if (cellVertices.Count > firstVertex && pickIndexCount > 0)
+                        {
+                            var (pickCenter, pickRadius) = ComputeBounds(
+                                cellVertices,
+                                firstVertex,
+                                cellVertices.Count - firstVertex);
+                            cellPickObjects.Add(new WorldPickObject(
+                                worldObject.Id,
+                                pickCenter,
+                                pickRadius,
+                                firstIndex,
+                                pickIndexCount));
+                        }
                     }
                 }
 
+                tessellationAllocBytes += GC.GetAllocatedBytesForCurrentThread() - tessellationAllocStarted;
+                var batchAllocStarted = GC.GetAllocatedBytesForCurrentThread();
                 var cellSlots = new List<MaterialSlot>(cellMaterials.Count);
                 foreach (var material in cellMaterials)
                 {
@@ -1551,40 +1718,66 @@ namespace LibFopSLop.Avalonia.World
                 // Batch the cell in isolation; the cell keeps its own vertices, local indices and batches,
                 // so no merged arrays are built and cached cells replay without any copying.
                 var cellBatchSet = BuildBatchSet(cellVertices, cellIndices, cellSlots, cameraPosition);
+                // Indices are appended object-by-object before batching, so each object already owns a
+                // contiguous run. Keeping that order for picks avoids walking a merged batch's triangles.
+                WorldPickTable? cellPickTable = null;
+                if (cellPickObjects.Count > 0)
+                {
+                    var trackedIndices = 0;
+                    foreach (var pickObject in cellPickObjects)
+                    {
+                        trackedIndices += pickObject.IndexCount;
+                    }
+
+                    cellPickTable = new WorldPickTable(
+                        cellPickObjects.ToArray(),
+                        cellIndices.ToArray(),
+                        trackedIndices != cellIndices.Count);
+                }
 
                 var (cellCenter, cellRadius) = ComputeBounds(cellVertices, 0, cellVertices.Count);
+                var cellMaterialsArray = cellMaterials.ToArray();
                 if (cacheable == true)
                 {
                     var storedVertices = cellVertices.ToArray();
-                    var storedIndices = cellBatchSet.Indices.ToArray();
-                    var storedBatches = cellBatchSet.Batches.ToArray();
+                    var storedIndices = cellBatchSet.Indices as uint[] ?? cellBatchSet.Indices.ToArray();
+                    var storedBatches = cellBatchSet.Batches as WorldDrawBatch[] ?? cellBatchSet.Batches.ToArray();
                     cache.Store(
                         cell,
                         cellSerial,
                         new WorldStaticCellGeometry(
                             storedVertices,
                             storedIndices,
-                            cellMaterials.ToArray(),
+                            cellMaterialsArray,
                             storedBatches,
                             cellCenter,
                             cellRadius,
-                            renderCameraPosition));
+                            renderCameraPosition,
+                            cellPickTable));
                     cellEntries[cell] = new StaticCellEntry(
                         storedVertices,
                         new BatchSet(storedIndices, storedBatches),
                         false,
                         cellCenter,
-                        cellRadius);
+                        cellRadius,
+                        cellPickTable,
+                        cellMaterialsArray);
                 }
                 else
                 {
                     cellEntries[cell] = new StaticCellEntry(
                         cellVertices.ToArray(),
-                        new BatchSet(cellBatchSet.Indices.ToArray(), cellBatchSet.Batches.ToArray()),
+                        new BatchSet(
+                            cellBatchSet.Indices as uint[] ?? cellBatchSet.Indices.ToArray(),
+                            cellBatchSet.Batches as WorldDrawBatch[] ?? cellBatchSet.Batches.ToArray()),
                         false,
                         cellCenter,
-                        cellRadius);
+                        cellRadius,
+                        cellPickTable,
+                        cellMaterialsArray);
                 }
+
+                batchAllocBytes += GC.GetAllocatedBytesForCurrentThread() - batchAllocStarted;
             }
 
             if (cachedBase is null && vertices.Count == 0 && hasDynamicPrims == false)
@@ -1605,9 +1798,18 @@ namespace LibFopSLop.Avalonia.World
             if (baseCell is null)
             {
                 var (baseCenter, baseRadius) = ComputeBounds(baseVertices, 0, baseVertices.Length);
-                baseCell = new StaticCellEntry(baseVertices, baseBatches, false, baseCenter, baseRadius);
+                baseCell = new StaticCellEntry(
+                    baseVertices,
+                    baseBatches,
+                    false,
+                    baseCenter,
+                    baseRadius,
+                    basePickTable,
+                    baseMaterials);
             }
 
+            Interlocked.Exchange(ref s_lastCellTessellationAllocBytes, tessellationAllocBytes);
+            Interlocked.Exchange(ref s_lastCellBatchAllocBytes, batchAllocBytes);
             return new StaticCellBatchResult(baseCell, cellEntries);
         }
 
@@ -1626,6 +1828,34 @@ namespace LibFopSLop.Avalonia.World
             for (var index = start; index < start + count; index++)
             {
                 var position = vertices[index].Position;
+                minimum = Vector3.Min(minimum, position);
+                maximum = Vector3.Max(maximum, position);
+            }
+
+            return ((minimum + maximum) * 0.5f, (maximum - minimum).Length() * 0.5f);
+        }
+
+        /// <summary>
+        /// Per-object bounds during cell tessellation. Reading a List through its indexer copies the
+        /// whole vertex struct (110+ bytes) in unoptimized builds, so scan through a span instead; at
+        /// 32k objects that copy alone cost seconds of build time.
+        /// </summary>
+        private static (Vector3 Center, float Radius) ComputeBounds(
+            List<WorldVertex> vertices,
+            int start,
+            int count)
+        {
+            if (count <= 0)
+            {
+                return (Vector3.Zero, 0);
+            }
+
+            var span = CollectionsMarshal.AsSpan(vertices);
+            var minimum = new Vector3(float.PositiveInfinity);
+            var maximum = new Vector3(float.NegativeInfinity);
+            for (var index = start; index < start + count; index++)
+            {
+                var position = span[index].Position;
                 minimum = Vector3.Min(minimum, position);
                 maximum = Vector3.Max(maximum, position);
             }
@@ -1936,8 +2166,6 @@ namespace LibFopSLop.Avalonia.World
             return new TerrainPatchGeometry(patchVertices.ToArray(), patchIndices.ToArray());
         }
 
-        private readonly record struct BatchGroupKey(int Cell, int CanonicalSlot, Guid ModelObjectId);
-
         /// <summary>Batched indices and batch runs for one cell (or the base), local to that geometry.</summary>
         private sealed record BatchSet(IReadOnlyList<uint> Indices, IReadOnlyList<WorldDrawBatch> Batches);
 
@@ -1947,7 +2175,9 @@ namespace LibFopSLop.Avalonia.World
             BatchSet Batches,
             bool Reused,
             Vector3 Center,
-            float BoundsRadius);
+            float BoundsRadius,
+            WorldPickTable? PickTable = null,
+            IReadOnlyList<WorldSurfaceMaterial>? Materials = null);
 
         private sealed record StaticCellBatchResult(StaticCellEntry BaseCell, StaticCellEntry?[] Cells);
 
@@ -1974,6 +2204,11 @@ namespace LibFopSLop.Avalonia.World
                 var slot = slots[slotIndex];
                 if (slot.Material.AlphaMode == WorldAlphaMode.Blend)
                 {
+                    // Blended slots stay per-slot so each keeps its own sort key for the main view's
+                    // back-to-front pass. The official alpha pass likewise submits per-face draw infos
+                    // (LLDrawPoolAlpha::renderAlpha) instead of merging them by material. A Shermerville
+                    // sample had 43 static blend batches carrying only 674 triangles, but they are the
+                    // correct sorting unit, not spare draw calls.
                     canonicalSlots[slotIndex] = slotIndex;
                     continue;
                 }
@@ -1995,6 +2230,10 @@ namespace LibFopSLop.Avalonia.World
 
             var groups = new List<BatchAccumulator>(slots.Count);
             Dictionary<(int CanonicalSlot, Guid ModelObjectId), BatchAccumulator>? groupLookup = null;
+            // First pass: create the batch groups, accumulate their bounds and count indices. The
+            // indices themselves are written straight into one pre-sized array in the second pass;
+            // the old per-group List<uint> grew from zero and was then copied again into the batch
+            // order, which at 6.45M vertices was the largest remaining batch-phase allocation.
             for (var index = 0; index + 2 < indices.Count; index += 3)
             {
                 var firstVertex = vertices[checked((int)indices[index])];
@@ -2008,12 +2247,10 @@ namespace LibFopSLop.Avalonia.World
                     groups.Add(group);
                 }
 
-                for (var offset = 0; offset < 3; offset++)
-                {
-                    var vertexIndex = indices[index + offset];
-                    group.Indices.Add(vertexIndex);
-                    group.Include(vertices[checked((int)vertexIndex)].Position);
-                }
+                group.Include(vertices[checked((int)indices[index])].Position);
+                group.Include(vertices[checked((int)indices[index + 1])].Position);
+                group.Include(vertices[checked((int)indices[index + 2])].Position);
+                group.IndexCount += 3;
             }
 
             var cameraRenderPosition = SecondLifeCoordinates.ToRenderPosition(cameraPosition);
@@ -2027,15 +2264,16 @@ namespace LibFopSLop.Avalonia.World
             }
 
             ordered.Sort((left, right) => CompareBatches(left, right, cameraRenderPosition));
-            var sortedIndices = new List<uint>(indices.Count);
-            var batches = new List<WorldDrawBatch>(ordered.Count);
-            foreach (var group in ordered)
+            var sortedIndices = new uint[indices.Count];
+            var batches = new WorldDrawBatch[ordered.Count];
+            var writePosition = 0;
+            for (var batchIndex = 0; batchIndex < ordered.Count; batchIndex++)
             {
-                var start = sortedIndices.Count;
-                sortedIndices.AddRange(group.Indices);
-                batches.Add(new WorldDrawBatch(
-                    start,
-                    group.Indices.Count,
+                var group = ordered[batchIndex];
+                group.WriteStart = writePosition;
+                batches[batchIndex] = new WorldDrawBatch(
+                    writePosition,
+                    group.IndexCount,
                     group.Slot.Material,
                     group.Center,
                     group.Slot.IsTerrain,
@@ -2046,7 +2284,23 @@ namespace LibFopSLop.Avalonia.World
                     BoundingRadius = group.BoundingRadius,
                     TerrainPbr = group.Slot.TerrainPbr,
                     ModelObjectId = group.ModelObjectId,
-                });
+                };
+                writePosition += group.IndexCount;
+            }
+
+            // Second pass: resolve each triangle's batch again and copy its indices into the final
+            // array. The lookup is a value-key dictionary hit, cheaper than the growth copies and
+            // the extra list traversals it replaces.
+            for (var index = 0; index + 2 < indices.Count; index += 3)
+            {
+                var firstVertex = vertices[checked((int)indices[index])];
+                var slotIndex = Math.Clamp(firstVertex.MaterialSlot, 0, slots.Count - 1);
+                var group = groupLookup![(canonicalSlots[slotIndex], firstVertex.ModelObjectId)];
+                var destination = group.WriteStart + group.WriteCursor;
+                sortedIndices[destination] = indices[index];
+                sortedIndices[destination + 1] = indices[index + 1];
+                sortedIndices[destination + 2] = indices[index + 2];
+                group.WriteCursor += 3;
             }
 
             return new BatchSet(sortedIndices, batches);
@@ -2100,7 +2354,11 @@ namespace LibFopSLop.Avalonia.World
                     localBatches,
                     entry.Center,
                     entry.BoundsRadius,
-                    entry.Reused));
+                    entry.Reused)
+                {
+                    PickTable = entry.PickTable,
+                    Materials = entry.Materials,
+                });
                 indexBase += localIndices.Length;
             }
         }
@@ -2113,94 +2371,15 @@ namespace LibFopSLop.Avalonia.World
             long generation,
             Vector3 cameraPosition)
         {
-            // A shared transparent slot must not merge across cells or with another slot's geometry; opaque
-            // slots merge when their material/terrain identity matches. Resolving that once per slot keeps
-            // the per-triangle work to an array read plus a small integer/GUID key.
-            var canonicalSlots = new int[slots.Count];
-            var canonicalLookup = new Dictionary<BatchKey, int>(slots.Count);
-            for (var slotIndex = 0; slotIndex < slots.Count; slotIndex++)
-            {
-                var slot = slots[slotIndex];
-                if (slot.Material.AlphaMode == WorldAlphaMode.Blend)
-                {
-                    canonicalSlots[slotIndex] = slotIndex;
-                    continue;
-                }
-
-                var key = new BatchKey(
-                    slot.Material,
-                    slot.IsTerrain,
-                    string.Join(";", slot.TerrainTextureIds),
-                    -1,
-                    Guid.Empty);
-                if (canonicalLookup.TryGetValue(key, out var canonical) == false)
-                {
-                    canonical = slotIndex;
-                    canonicalLookup[key] = canonical;
-                }
-
-                canonicalSlots[slotIndex] = canonical;
-            }
-
-            var groups = new List<BatchAccumulator>(slots.Count);
-            Dictionary<BatchGroupKey, BatchAccumulator>? groupLookup = null;
-            for (var index = 0; index + 2 < indices.Count; index += 3)
-            {
-                var firstVertex = vertices[checked((int)indices[index])];
-                var slotIndex = Math.Clamp(firstVertex.MaterialSlot, 0, slots.Count - 1);
-                var key = new BatchGroupKey(-1, canonicalSlots[slotIndex], firstVertex.ModelObjectId);
-                groupLookup ??= [];
-                if (groupLookup.TryGetValue(key, out var group) == false)
-                {
-                    group = new BatchAccumulator(slots[canonicalSlots[slotIndex]], firstVertex.ModelObjectId);
-                    groupLookup[key] = group;
-                    groups.Add(group);
-                }
-
-                for (var offset = 0; offset < 3; offset++)
-                {
-                    var vertexIndex = indices[index + offset];
-                    group.Indices.Add(vertexIndex);
-                    group.Include(vertices[checked((int)vertexIndex)].Position);
-                }
-            }
-
-            var cameraRenderPosition = SecondLifeCoordinates.ToRenderPosition(cameraPosition);
-            var ordered = new List<BatchAccumulator>(groups.Count);
-            foreach (var group in groups)
-            {
-                if (group.PositionCount > 0)
-                {
-                    ordered.Add(group);
-                }
-            }
-
-            // Non-cell builds keep opaque batches in texture-binding order and transparent batches back to
-            // front; the scene pass re-sorts transparent batches globally before drawing.
-            ordered.Sort((left, right) => CompareBatches(left, right, cameraRenderPosition));
-            var sortedIndices = new List<uint>(indices.Count);
-            var batches = new List<WorldDrawBatch>(ordered.Count);
-            foreach (var group in ordered)
-            {
-                var start = sortedIndices.Count;
-                sortedIndices.AddRange(group.Indices);
-                batches.Add(new WorldDrawBatch(
-                    start,
-                    group.Indices.Count,
-                    group.Slot.Material,
-                    group.Center,
-                    group.Slot.IsTerrain,
-                    group.Slot.TerrainTextureIds,
-                    group.Slot.TerrainHeightStarts,
-                    group.Slot.TerrainHeightRanges)
-                {
-                    BoundingRadius = group.BoundingRadius,
-                    TerrainPbr = group.Slot.TerrainPbr,
-                    ModelObjectId = group.ModelObjectId,
-                });
-            }
-
-            return new WorldMesh(vertices.ToArray(), sortedIndices.ToArray(), batches, textures, generation);
+            // Same grouping and sort as the per-cell path; BuildBatchSet returns the final index and
+            // batch arrays directly, so the mesh does not copy them again.
+            var batchSet = BuildBatchSet(vertices, indices, slots, cameraPosition);
+            return new WorldMesh(
+                vertices.ToArray(),
+                batchSet.Indices as uint[] ?? batchSet.Indices.ToArray(),
+                batchSet.Batches,
+                textures,
+                generation);
         }
 
         private static int CompareBatches(BatchAccumulator left, BatchAccumulator right, Vector3 cameraRenderPosition)
@@ -2623,7 +2802,14 @@ namespace LibFopSLop.Avalonia.World
             /// <summary>Static cell this group belongs to (-1 for terrain/water/non-cell builds).</summary>
             public int Cell { get; init; } = -1;
 
-            public List<uint> Indices { get; } = [];
+            /// <summary>Number of indices in this batch, counted by the batching first pass.</summary>
+            public int IndexCount { get; set; }
+
+            /// <summary>Where this batch's indices start in the final sorted index array.</summary>
+            public int WriteStart { get; set; }
+
+            /// <summary>How many indices the second pass has written for this batch.</summary>
+            public int WriteCursor { get; set; }
 
             public Vector3 PositionSum { get; set; }
 

@@ -8,6 +8,7 @@ using LibFopSLop.Avalonia.Controls;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.World;
 using LibFopSLop.Client;
+using LibFopSLop.Protocol;
 using LibFopSLop.Protocol.Http;
 using LibFopSLop.Protocol.Wire;
 
@@ -62,6 +63,11 @@ namespace LibFopSLop.Avalonia.ViewModels
         private readonly SecondLifeSelfWearableService _selfWearables = new(new WorldTextureAssetService());
         private readonly Dictionary<Guid, IReadOnlyList<WorldSurfaceMaterial>> _avatarAppearanceMaterials = new();
         private readonly Dictionary<Guid, int> _textureDemand = [];
+        // Supplied by the window from the viewport: per-texture projected radius of geometry actually
+        // submitted last frame (rebuilt once a second). When a texture is present the demand pass uses
+        // this instead of the object-level radius estimate.
+        internal Func<IReadOnlyDictionary<Guid, float>?>? DrawnTextureRadiiProvider { get; set; }
+        private int _textureDemandDrawn;
         private readonly Dictionary<Guid, IReadOnlyDictionary<int, WorldSurfaceMaterial>> _avatarCompositionMaterials = new();
         private readonly Dictionary<Guid, int> _avatarAppearanceCompositionVersions = [];
         private int? _selfCofVersion;
@@ -245,11 +251,22 @@ namespace LibFopSLop.Avalonia.ViewModels
             peakObjects = _loadPeakObjects,
             texturesPending = _worldTextureAssets.QueuedDownloads,
             texturesDecoded = _worldTextureAssets.CompletedDownloads,
+            textureDecodeAllocatedBytes = _worldTextureAssets.DecodedAllocatedBytes,
+            textureDecodeImageAllocatedBytes = _worldTextureAssets.DecodeImageAllocatedBytes,
+            textureMipAllocatedBytes = _worldTextureAssets.DecodeMipAllocatedBytes,
+            textureCompressAllocatedBytes = _worldTextureAssets.DecodeCompressAllocatedBytes,
+            texturePreviewDecodeAllocatedBytes = _worldTextureAssets.PreviewDecodeAllocatedBytes,
+            textureFullDecodeAllocatedBytes = _worldTextureAssets.FullDecodeAllocatedBytes,
+            smallAssetPreviewSkips = _worldTextureAssets.SmallAssetPreviewSkips,
             texturesUploaded = RenderScene.TextureUploadCount,
             textureDemand = _textureDemand.Count,
+            textureDemandDrawn = _textureDemandDrawn,
             textureDemandUpgrades = _worldTextureAssets.DemandUpgrades,
             textureDemandDowngrades = _worldTextureAssets.DemandDowngrades,
             textureUpgrades = _worldTextureAssets.TextureUpgrades,
+            progressivePreviews = _worldTextureAssets.ProgressivePreviews,
+            progressiveFallbacks = _worldTextureAssets.ProgressiveFallbacks,
+            progressiveRefinements = _worldTextureAssets.ProgressiveRefinements,
             meshRangeFetches = _worldGeometryAssets.MeshRangeFetches,
             meshBlockCacheHits = _worldGeometryAssets.MeshBlockCacheHits,
             meshWholeDownloads = _worldGeometryAssets.MeshWholeDownloads,
@@ -262,6 +279,16 @@ namespace LibFopSLop.Avalonia.ViewModels
             materialDecodes = Interlocked.Read(ref _materialDecodes),
             materialCacheHits = Interlocked.Read(ref _materialCacheHits),
         };
+
+        /// <summary>
+        /// Diagnostics: a copy of the per-texture demand buckets the world timer last computed. The world
+        /// timer owns the map on the UI thread, so callers should invoke this on the UI thread and join it
+        /// with the scene texture cache for <c>GET /textures</c>.
+        /// </summary>
+        internal Dictionary<Guid, int> CaptureTextureDemand()
+        {
+            return new Dictionary<Guid, int>(_textureDemand);
+        }
 
         private static double? NullableMilliseconds(double value)
         {
@@ -664,6 +691,23 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        /// <summary>Draw distant remote avatars as cached billboard impostors instead of full overlays.</summary>
+        public bool WorldAvatarImpostors
+        {
+            get => _settings.WorldAvatarImpostors;
+            set
+            {
+                if (_settings.WorldAvatarImpostors == value)
+                {
+                    return;
+                }
+
+                _settings.WorldAvatarImpostors = value;
+                _settings.Save();
+                OnPropertyChanged();
+            }
+        }
+
         private float EffectiveWorldDrawDistance => WorldDrawDistance > 0
             ? WorldDrawDistance : WorldViewport.SelectQualityDrawDistance(WorldQualityLevel);
 
@@ -717,8 +761,15 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            var fixture = WorldSceneFixture.Create().Capture();
+            var fixtureScene = WorldSceneFixture.Create();
+            var fixture = fixtureScene.Capture();
             RenderScene.ReplaceObjects(fixture.Objects);
+            // ReplaceObjects copies the object table only; overlay geometry lives in a separate scene store, so a
+            // fixture crowd (LIBFOPSLOP_WORLD_FIXTURE_AVATARS) needs its synthetic bodies copied explicitly.
+            foreach (var avatarGeometry in fixtureScene.CaptureAvatarGeometry())
+            {
+                RenderScene.SetAvatarGeometry(avatarGeometry.Key, avatarGeometry.Value);
+            }
             foreach (var patch in fixture.Terrain)
             {
                 RenderScene.AddOrUpdate(patch);
@@ -1603,6 +1654,33 @@ namespace LibFopSLop.Avalonia.ViewModels
             if (_disposed == true || IsConnected == false)
             {
                 return;
+            }
+
+            if (PauseAvatarAnimation == true)
+            {
+                return;
+            }
+
+            // Nothing renders the 3D view while another centre tab is selected, so posing every tick
+            // would allocate and skin for frames nobody displays. The next visible tick re-poses from
+            // the live animation clock (poses are a pure function of time).
+            if (IsWorldViewVisible == false)
+            {
+                return;
+            }
+
+            // The viewport presents at 4 FPS while the window is inactive. Cap posing at 5 Hz so the
+            // background window keeps a live pose for those frames without 30 Hz of wasted work.
+            if (IsViewerWindowActive == false)
+            {
+                var pausedNow = Stopwatch.GetTimestamp();
+                if (_lastInactivePoseTimestamp != 0
+                    && Stopwatch.GetElapsedTime(_lastInactivePoseTimestamp, pausedNow).TotalMilliseconds < 200)
+                {
+                    return;
+                }
+
+                _lastInactivePoseTimestamp = pausedNow;
             }
 
             if (_session.Client is { } selfClient && selfClient.Avatar.Location is { } selfLocation)
@@ -2751,6 +2829,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             var cameraPosition = _renderObjectLodScanCameraPosition;
             var cameraForward = _renderObjectLodScanCameraForward;
             var hasCameraForward = _renderObjectLodScanHasCameraForward;
+            var drawnTextureRadii = DrawnTextureRadiiProvider?.Invoke();
+            _textureDemandDrawn = drawnTextureRadii?.Count ?? 0;
             var budgetTicks = Stopwatch.Frequency / 250; // 4 ms
             var sliceStarted = Stopwatch.GetTimestamp();
             // The mesh-LOD phase runs before the demand phase, like the original scan; counting both
@@ -2778,7 +2858,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                         cameraPosition,
                         cameraForward,
                         hasCameraForward,
-                        objectsByLocalId);
+                        objectsByLocalId,
+                        drawnTextureRadii);
                     _renderObjectLodScanDemandTicks += Stopwatch.GetTimestamp() - stepStarted;
                 }
 
@@ -2825,7 +2906,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             Vector3 cameraPosition,
             Vector3 cameraForward,
             bool hasCameraForward,
-            IReadOnlyDictionary<uint, WorldSceneObject> objectsByLocalId)
+            IReadOnlyDictionary<uint, WorldSceneObject> objectsByLocalId,
+            IReadOnlyDictionary<Guid, float>? drawnTextureRadii)
         {
             var demand = _textureDemand;
             Vector3 position;
@@ -2864,23 +2946,44 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             var priority = WorldTextureAssetService.DemandPriority(projected, offScreen);
-            if (WorldAttachmentHierarchy.IsHudAttachment(worldObject, objectsByLocalId) == true)
+            var isHud = WorldAttachmentHierarchy.IsHudAttachment(worldObject, objectsByLocalId);
+            if (isHud == true)
             {
                 // BOOST_HUD: HUD attachments are tiny in world space but cover the screen, so their
                 // textures must never be demand-descended to a thumbnail decode.
                 priority = 0;
             }
 
+            // A texture that the viewport actually submitted last second uses its drawn projected
+            // size instead of this object's bounding radius; culled or screen-tiny faces stop
+            // keeping a texture hot. HUD textures keep the boost because they draw in the HUD pass.
+            int FacePriority(Guid textureId)
+            {
+                if (isHud == true)
+                {
+                    return 0;
+                }
+
+                if (drawnTextureRadii is not null
+                    && drawnTextureRadii.TryGetValue(textureId, out var drawnProjected) == true
+                    && drawnProjected > 0)
+                {
+                    return WorldTextureAssetService.DemandPriority(drawnProjected, offScreen: false);
+                }
+
+                return priority;
+            }
+
             var materials = worldObject.FaceMaterials;
             for (var face = 0; face < materials.Count; face++)
             {
                 var material = materials[face];
-                AddTextureDemand(demand, material.TextureId, priority);
-                AddTextureDemand(demand, material.NormalTextureId, priority);
-                AddTextureDemand(demand, material.SpecularTextureId, priority);
-                AddTextureDemand(demand, material.PbrMetallicRoughnessTextureId, priority);
-                AddTextureDemand(demand, material.PbrEmissiveTextureId, priority);
-                AddTextureDemand(demand, material.OcclusionTextureId, priority);
+                AddTextureDemand(demand, material.TextureId, FacePriority(material.TextureId));
+                AddTextureDemand(demand, material.NormalTextureId, FacePriority(material.NormalTextureId));
+                AddTextureDemand(demand, material.SpecularTextureId, FacePriority(material.SpecularTextureId));
+                AddTextureDemand(demand, material.PbrMetallicRoughnessTextureId, FacePriority(material.PbrMetallicRoughnessTextureId));
+                AddTextureDemand(demand, material.PbrEmissiveTextureId, FacePriority(material.PbrEmissiveTextureId));
+                AddTextureDemand(demand, material.OcclusionTextureId, FacePriority(material.OcclusionTextureId));
             }
 
             if (worldObject.Particles is { TextureId: var particleTextureId })
@@ -3071,6 +3174,18 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             var client = Client ?? throw new InvalidOperationException("The viewer is not connected.");
             return await _worldTextureAssets.GetAsync(client, textureId, cancellationToken, prioritize: true).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Diagnostics: the raw GLTF JSON of a PBR material asset, so an agent can see the authored
+        /// texture UUIDs, factors and extensions behind a face material. Used by <c>GET /material</c>.
+        /// </summary>
+        internal async Task<string?> LoadDiagnosticMaterialAssetAsync(Guid materialId, CancellationToken cancellationToken)
+        {
+            var client = Client ?? throw new InvalidOperationException("The viewer is not connected.");
+            var bytes = await client.Inventory.GetAssetAsync(materialId, ViewerAssetType.Material, cancellationToken).ConfigureAwait(false);
+            var asset = MaterialCodec.Decode(bytes);
+            return asset.GltfJson;
         }
 
         private void QueueRenderTexture(SecondLifeClient client, Guid textureId, bool prioritize = false)
@@ -3845,12 +3960,17 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary>LLDrawPoolAvatar::sMinimumAlpha.</summary>
         private const float AvatarMinimumAlpha = 0.2f;
 
-        private static WorldSurfaceMaterial ToWorldMaterial(ObjectSurfaceFace face)
+        internal static WorldSurfaceMaterial ToWorldMaterial(ObjectSurfaceFace face)
         {
+            // IMG_INVISIBLE is the legacy invisiprim/water-exclusion sentinel: the face has no texture
+            // request and is never drawn. Keep the flag so the renderer can treat it as exclusion
+            // geometry instead of rendering a texture-less white surface.
+            var waterExclusion = face.TextureId == SecondLifeAvatarTextureIds.Invisible;
             var alphaMode = face.Alpha < byte.MaxValue ? WorldAlphaMode.Blend : WorldAlphaMode.Opaque;
             return new WorldSurfaceMaterial
             {
-                TextureId = face.TextureId,
+                TextureId = waterExclusion ? Guid.Empty : face.TextureId,
+                WaterExclusion = waterExclusion,
                 Color = new Vector4(face.Red, face.Green, face.Blue, face.Alpha) / byte.MaxValue,
                 TextureScale = new Vector2(face.ScaleS, face.ScaleT),
                 TextureOffset = new Vector2(face.OffsetS, face.OffsetT) / short.MaxValue,
@@ -3865,7 +3985,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             };
         }
 
-        private static WorldSurfaceMaterial ApplyLegacyMaterial(WorldSurfaceMaterial material, LegacyMaterial legacy)
+        internal static WorldSurfaceMaterial ApplyLegacyMaterial(WorldSurfaceMaterial material, LegacyMaterial legacy)
         {
             var alphaMode = legacy.DiffuseAlphaMode switch
             {
@@ -3877,6 +3997,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 alphaMode = WorldAlphaMode.Blend;
             }
+            var glossiness = Math.Clamp(legacy.SpecularExponent / 255f, 0f, 1f);
             return material with
             {
                 AutoDetectAlpha = false,
@@ -3885,7 +4006,12 @@ namespace LibFopSLop.Avalonia.ViewModels
                 SpecularTextureId = legacy.SpecularMap,
                 PbrMetallicRoughnessTextureTransform = WorldSurfaceMaterial.CenterLegacyTextureTransform(new Vector2(legacy.SpecularRepeatX, legacy.SpecularRepeatY), new Vector2(legacy.SpecularOffsetX, legacy.SpecularOffsetY), legacy.SpecularRotation),
                 SpecularColor = new Vector3(legacy.SpecularRed, legacy.SpecularGreen, legacy.SpecularBlue) / byte.MaxValue,
-                SpecularStrength = Math.Clamp(legacy.SpecularExponent / 255f + legacy.EnvironmentIntensity / 255f, 0, 1),
+                // The official uniform carries specular color in RGB and the specular exponent
+                // (glossiness) in alpha; environment intensity is a separate uniform
+                // (llvovolume.cpp:5578-5583, materialF.glsl:204,307).
+                SpecularStrength = glossiness,
+                SpecularGlossiness = glossiness,
+                EnvironmentIntensity = Math.Clamp(legacy.EnvironmentIntensity / 255f, 0f, 1f),
                 AlphaMode = alphaMode,
                 AlphaCutoff = legacy.AlphaMaskCutoff / 255f,
             };

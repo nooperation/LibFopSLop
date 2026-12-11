@@ -83,6 +83,17 @@ public static class GuiSmokeNative {
   [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT r);
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+  [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(POINT p);
+  // The process that owns the top-level window under a screen point. If this is not the viewer,
+  // an unrelated dialog is covering the automation target (a real failure mode: an IDE file
+  // dialog stole a right-click meant for the inventory row).
+  public static uint ProcessAtPoint(int x, int y) {
+    var hwnd = WindowFromPoint(new POINT { X = x, Y = y });
+    uint pid;
+    GetWindowThreadProcessId(hwnd, out pid);
+    return pid;
+  }
   // A background process cannot normally call SetForegroundWindow. Attach to the foreground
   // thread for the duration of the call so the automation's mouse and keyboard input reach the
   // viewer even when the terminal that launched the smoke test is active.
@@ -3720,11 +3731,51 @@ try {
     $uuidItem = if ($null -ne $taggedItem) { $taggedItem } else { $anyItem }
     [GuiSmokeNative]::SetForegroundWindow($inventory) | Out-Null
     Start-Sleep -Milliseconds 300
+    # Prefer a row that is actually inside the inventory window. With a 3.9k-item tree the first
+    # tagged item can be realized far below the viewport, so its automation rectangle is off-screen
+    # and a synthetic click would never reach the viewer.
+    $inventoryRect = $inventory.Current.BoundingRectangle
+    $visibleItems = $inventoryTree.FindAll([System.Windows.Automation.TreeScope]::Descendants, $rootCondition)
+    foreach ($treeItem in $visibleItems) {
+        if ($treeItem.Current.ControlType -ne [System.Windows.Automation.ControlType]::TreeItem) { continue }
+        $name = $treeItem.Current.Name
+        if (-not $name -or $name -like '*, folder*' -or $name -like '*Load more*') { continue }
+        $rowRect = $treeItem.Current.BoundingRectangle
+        if ($rowRect.Width -gt 0 -and $rowRect.Height -gt 0 -and $treeItem.Current.IsOffscreen -eq $false -and $rowRect.Top -ge $inventoryRect.Top -and $rowRect.Bottom -le $inventoryRect.Bottom) {
+            $uuidItem = $treeItem
+            break
+        }
+    }
+    try {
+        $scrollPattern = $uuidItem.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern)
+        $scrollPattern.ScrollIntoView()
+        Start-Sleep -Milliseconds 400
+    }
+    catch {
+    }
     $uuidRect = $uuidItem.Current.BoundingRectangle
     $previousContext = [GuiSmokeNative]::SetThreadDpiAwarenessContext([IntPtr](-4))
     try {
         $clickX = [int]($uuidRect.X + [Math]::Min(150, $uuidRect.Width / 2))
         $clickY = [int]($uuidRect.Y + $uuidRect.Height / 2)
+        $virtualScreen = [System.Windows.Forms.SystemInformation]::VirtualScreen
+        if ($clickX -lt $virtualScreen.Left -or $clickX -ge $virtualScreen.Right -or $clickY -lt $virtualScreen.Top -or $clickY -ge $virtualScreen.Bottom) {
+            throw "SMOKE_BLOCKED the inventory row is off-screen at $clickX,$clickY after ScrollIntoView; the tree did not scroll the item into view."
+        }
+        # If an unrelated window (for example an IDE file dialog) covers the row, the right-click
+        # lands on it and the menu check would report a false "Copy UUID missing" regression.
+        # Wait briefly for the viewer to own the point, then fail with a distinct blocked marker.
+        $ownerDeadline = (Get-Date).AddSeconds(10)
+        while ((Get-Date) -lt $ownerDeadline -and [GuiSmokeNative]::ProcessAtPoint($clickX, $clickY) -ne [uint32]$viewer.Id) {
+            [GuiSmokeNative]::SetForegroundWindow($inventory) | Out-Null
+            Start-Sleep -Milliseconds 400
+        }
+        $pointOwner = [GuiSmokeNative]::ProcessAtPoint($clickX, $clickY)
+        if ($pointOwner -ne [uint32]$viewer.Id) {
+            $blocker = Get-Process -Id $pointOwner -ErrorAction SilentlyContinue
+            $blockerName = if ($null -ne $blocker) { $blocker.ProcessName } else { 'unknown' }
+            throw "SMOKE_BLOCKED an unrelated window (pid $pointOwner, $blockerName) covers the inventory item at $clickX,$clickY; close it and re-run."
+        }
         [GuiSmokeNative]::SetCursorPos($clickX, $clickY) | Out-Null
         Start-Sleep -Milliseconds 250
         [GuiSmokeNative]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
@@ -3758,26 +3809,41 @@ try {
     }
     Write-Output 'GUI_INVENTORY_UUID_OK'
 
-    # Double-clicking a non-preview item opens the editable properties form.
+    # Open Properties from the item context menu. Double-click is type-dependent (textures,
+    # sounds, animations and landmarks open preview windows, worn objects toggle), so invoking
+    # the menu command is the deterministic path that still exercises the same properties form.
     [GuiSmokeNative]::SetForegroundWindow($inventory) | Out-Null
     Start-Sleep -Milliseconds 300
     $uuidItem.SetFocus()
-    $propertiesRect = $uuidItem.Current.BoundingRectangle
     $previousContext = [GuiSmokeNative]::SetThreadDpiAwarenessContext([IntPtr](-4))
     try {
-        $clickX = [int]($propertiesRect.X + [Math]::Min(150, $propertiesRect.Width / 2))
-        $clickY = [int]($propertiesRect.Y + $propertiesRect.Height / 2)
         [GuiSmokeNative]::SetCursorPos($clickX, $clickY) | Out-Null
         Start-Sleep -Milliseconds 250
-        [GuiSmokeNative]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
-        [GuiSmokeNative]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
-        Start-Sleep -Milliseconds 120
         [GuiSmokeNative]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
         [GuiSmokeNative]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
     }
     finally {
         [GuiSmokeNative]::SetThreadDpiAwarenessContext($previousContext) | Out-Null
     }
+    Start-Sleep -Milliseconds 500
+    [System.Windows.Forms.SendKeys]::SendWait('+{F10}')
+    # Match the prefix: the accessible name may use three periods instead of the ellipsis glyph.
+    $menuItemCondition = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+        [System.Windows.Automation.ControlType]::MenuItem)
+    $propertiesMenu = $null
+    $deadline = (Get-Date).AddSeconds(6)
+    while ((Get-Date) -lt $deadline -and $null -eq $propertiesMenu) {
+        foreach ($menuItem in $desktop.FindAll([System.Windows.Automation.TreeScope]::Descendants, $menuItemCondition)) {
+            if ($menuItem.Current.Name -like 'Properties*') {
+                $propertiesMenu = $menuItem
+                break
+            }
+        }
+        if ($null -eq $propertiesMenu) { Start-Sleep -Milliseconds 300 }
+    }
+    if ($null -eq $propertiesMenu) { throw "The inventory item context menu did not expose Properties." }
+    $propertiesMenu.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
     $propertiesWindow = Wait-WindowTitle $viewer 'Item properties' 15
     if ($propertiesWindow -eq [IntPtr]::Zero) { throw "The item properties window did not open." }
     $propertiesRoot = [System.Windows.Automation.AutomationElement]::FromHandle($propertiesWindow)

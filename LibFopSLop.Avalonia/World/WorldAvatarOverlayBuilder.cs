@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.InteropServices;
 using LibFopSLop.Avalonia.Character;
 
 namespace LibFopSLop.Avalonia.World
@@ -340,30 +341,16 @@ namespace LibFopSLop.Avalonia.World
             HashSet<Guid>? visibleRemoteAvatars = null;
             if (filter != AvatarOverlayFilter.SelfOnly && maximumRemoteAvatars < int.MaxValue)
             {
-                var remoteAvatars = new List<(Guid Id, float DistanceSquared)>();
-                foreach (var avatar in scene.Objects)
+                var selection = WorldAvatarLodSelector.Select(
+                    scene,
+                    cameraPosition,
+                    drawDistance,
+                    selfAvatarId,
+                    maximumRemoteAvatars,
+                    objectsByLocalId);
+                if (selection.ProxyAvatars.Count > 0)
                 {
-                    if (avatar.Shape != WorldPrimitiveShape.Avatar || avatar.Id == selfAvatarId)
-                    {
-                        continue;
-                    }
-
-                    var distanceSquared = HorizontalDistanceSquared(
-                        cameraPosition,
-                        WorldAvatarRoot.FromObject(avatar, objectsByLocalId).Position);
-                    if (distanceSquared > 0.0001f && distanceSquared <= maximumDistanceSquared)
-                    {
-                        remoteAvatars.Add((avatar.Id, distanceSquared));
-                    }
-                }
-
-                if (remoteAvatars.Count > maximumRemoteAvatars)
-                {
-                    visibleRemoteAvatars = remoteAvatars
-                        .OrderBy(pair => pair.DistanceSquared)
-                        .Take(maximumRemoteAvatars)
-                        .Select(pair => pair.Id)
-                        .ToHashSet();
+                    visibleRemoteAvatars = selection.FullAvatars.ToHashSet();
                 }
             }
 
@@ -828,7 +815,9 @@ namespace LibFopSLop.Avalonia.World
 
         /// <summary>
         /// Replaces Bakes-on-Mesh sentinel textures with the owning avatar's baked or client-composed
-        /// face, matching LLViewerObject::getBakedTextureForMagicId for worn attachments.
+        /// face, matching LLViewerObject::getBakedTextureForMagicId for worn attachments. The official
+        /// viewer resolves PBR texture-info slots the same way (LLViewerObject::updateTEMaterialTextures
+        /// refreshes base color, normal, metallic-roughness and emissive), so those slots are resolved too.
         /// </summary>
         private static IReadOnlyList<WorldSurfaceMaterial> ResolveFaceMaterials(
             WorldSceneObject worldObject,
@@ -848,20 +837,52 @@ namespace LibFopSLop.Avalonia.World
             WorldSurfaceMaterial[]? resolved = null;
             for (var index = 0; index < faceMaterials.Count; index++)
             {
-                if (SecondLifeAvatarTextureIds.TryGetBakedFaceIndex(faceMaterials[index].TextureId, out var bakedFace) == false
-                    || bakedFace >= ownerAvatar.FaceMaterials.Count)
+                var material = faceMaterials[index];
+                var changed = false;
+                if (TryResolveBakedTexture(material.TextureId, ownerAvatar, out var baseColor) == true)
                 {
-                    continue;
+                    material = material with { TextureId = baseColor };
+                    changed = true;
                 }
-
-                resolved ??= faceMaterials.ToArray();
-                resolved[index] = faceMaterials[index] with
+                if (TryResolveBakedTexture(material.NormalTextureId, ownerAvatar, out var normal) == true)
                 {
-                    TextureId = ownerAvatar.FaceMaterials[bakedFace].TextureId,
-                };
+                    material = material with { NormalTextureId = normal };
+                    changed = true;
+                }
+                if (TryResolveBakedTexture(material.PbrMetallicRoughnessTextureId, ownerAvatar, out var metallicRoughness) == true)
+                {
+                    material = material with { PbrMetallicRoughnessTextureId = metallicRoughness };
+                    changed = true;
+                }
+                if (TryResolveBakedTexture(material.PbrEmissiveTextureId, ownerAvatar, out var emissive) == true)
+                {
+                    material = material with { PbrEmissiveTextureId = emissive };
+                    changed = true;
+                }
+                if (changed == true)
+                {
+                    resolved ??= faceMaterials.ToArray();
+                    resolved[index] = material;
+                }
             }
 
             return resolved ?? faceMaterials;
+        }
+
+        private static bool TryResolveBakedTexture(
+            Guid textureId,
+            WorldSceneObject ownerAvatar,
+            out Guid resolved)
+        {
+            if (SecondLifeAvatarTextureIds.TryGetBakedFaceIndex(textureId, out var bakedFace) == true
+                && bakedFace < ownerAvatar.FaceMaterials.Count)
+            {
+                resolved = ownerAvatar.FaceMaterials[bakedFace].TextureId;
+                return true;
+            }
+
+            resolved = textureId;
+            return false;
         }
 
         private static List<AvatarBatchGroup> MergeGroups(List<AvatarBatchGroup> groups)
@@ -907,6 +928,9 @@ namespace LibFopSLop.Avalonia.World
         public sealed class AvatarFragmentCache
         {
             private readonly Dictionary<Guid, AvatarFragment> _fragments = [];
+            // Avatars this build actually included (not merely cached). The viewport uses the set to
+            // skip rebuilds when the changed avatars are all outside the current overlay.
+            private readonly HashSet<Guid> _included = [];
             private long _epoch;
             private long _debugRevision;
             private bool _hasEpoch;
@@ -922,8 +946,15 @@ namespace LibFopSLop.Avalonia.World
             /// <summary>Fragments currently cached for avatars seen at least once.</summary>
             public int CachedFragments => _fragments.Count;
 
+            /// <summary>
+            /// Avatar ids the most recent build included. Read after the build task completes (one build
+            /// runs at a time), so no lock is needed.
+            /// </summary>
+            public IReadOnlyCollection<Guid> IncludedAvatarIds => _included.Count == 0 ? Array.Empty<Guid>() : _included.ToArray();
+
             internal void Prepare(long epoch, long debugRevision)
             {
+                _included.Clear();
                 if (_hasEpoch == false || _epoch != epoch || _debugRevision != debugRevision)
                 {
                     _fragments.Clear();
@@ -935,6 +966,7 @@ namespace LibFopSLop.Avalonia.World
 
             internal AvatarFragment? TryGet(Guid avatarId, long revision)
             {
+                _included.Add(avatarId);
                 return _fragments.TryGetValue(avatarId, out var fragment) && fragment.Revision == revision
                     ? fragment
                     : null;
@@ -942,6 +974,7 @@ namespace LibFopSLop.Avalonia.World
 
             internal void Store(Guid avatarId, long revision, AvatarFragment? fragment)
             {
+                _included.Add(avatarId);
                 if (fragment is null)
                 {
                     return;
@@ -1185,12 +1218,23 @@ namespace LibFopSLop.Avalonia.World
                     .OrderBy(group => group.Material.AlphaMode == WorldAlphaMode.Blend ? 1 : 0)
                     .ThenByDescending(group => group.Material.AlphaMode == WorldAlphaMode.Blend ? Vector3.DistanceSquared(group.Center, cameraRenderPosition) : 0)
                     .ToArray();
-                var indexes = new List<uint>(ordered.Sum(group => group.Indexes.Count));
-                var batches = new List<WorldDrawBatch>(ordered.Length);
+                // Write the final index buffer directly instead of copying every group into a growing
+                // List and then copying that list again. A crowded remote overlay moves several
+                // megabytes of indices per rebuild through this path.
+                var indexCount = 0;
                 foreach (var group in ordered)
                 {
-                    var start = indexes.Count;
-                    indexes.AddRange(group.Indexes);
+                    indexCount += group.Indexes.Count;
+                }
+
+                var meshIndices = new uint[indexCount];
+                var batches = new List<WorldDrawBatch>(ordered.Length);
+                var indexOffset = 0;
+                foreach (var group in ordered)
+                {
+                    var start = indexOffset;
+                    CollectionsMarshal.AsSpan(group.Indexes).CopyTo(meshIndices.AsSpan(indexOffset));
+                    indexOffset += group.Indexes.Count;
                     batches.Add(new WorldDrawBatch(start, group.Indexes.Count, group.Material, group.Center, false, Array.Empty<Guid>(), Array.Empty<float>(), Array.Empty<float>())
                     {
                         BoundingRadius = group.BoundingRadius,
@@ -1199,13 +1243,17 @@ namespace LibFopSLop.Avalonia.World
                     });
                 }
 
-                return new WorldMesh(Vertices.ToArray(), indexes.ToArray(), batches, Scene.Textures, Scene.Generation)
+                var vertices = Vertices.ToArray();
+                return new WorldMesh(vertices, meshIndices, batches, Scene.Textures, Scene.Generation)
                 {
                     HasAnimatedObjects = HasAnimatedObjects,
                     NearestAnimatedDistance = NearestAnimatedDistance,
                     // Copy: the build lists/dictionaries are reused by the next build on this thread.
                     ParticleEmitters = Emitters.Count == 0 ? Array.Empty<WorldParticleEmitter>() : Emitters.ToArray(),
                     Skinning = Skins.ToArray(),
+                    // Bind-pose local extents so impostor cards frame the whole body (head to feet,
+                    // including worn attachments) instead of a fixed 3 m window.
+                    AvatarBounds = ComputeAvatarBounds(vertices, meshIndices, batches),
                     SkinLayout = new WorldSkinLayout(Roots.ToArray(), RootFallbacks.ToArray(), Slots.ToArray())
                     {
                         EmitterRoots = EmitterRoots.Count == 0
@@ -1213,6 +1261,63 @@ namespace LibFopSLop.Avalonia.World
                             : new Dictionary<Guid, int>(EmitterRoots),
                     },
                 };
+            }
+
+            /// <summary>
+            /// Vertical (render-space Y) extent of every avatar root's bind-pose vertices. One pass over
+            /// the merged indices; root 0 (geometry already in region space) is skipped.
+            /// </summary>
+            private static Dictionary<int, WorldAvatarLocalBounds>? ComputeAvatarBounds(
+                WorldVertex[] vertices,
+                uint[] indices,
+                IReadOnlyList<WorldDrawBatch> batches)
+            {
+                Dictionary<int, (float Min, float Max)>? ranges = null;
+                foreach (var batch in batches)
+                {
+                    if (batch.SkinRoot <= 0 || batch.IndexCount <= 0)
+                    {
+                        continue;
+                    }
+
+                    ranges ??= [];
+                    if (ranges.TryGetValue(batch.SkinRoot, out var range) == false)
+                    {
+                        range = (float.PositiveInfinity, float.NegativeInfinity);
+                    }
+
+                    var end = Math.Min(indices.Length, batch.StartIndex + batch.IndexCount);
+                    for (var index = batch.StartIndex; index < end; index++)
+                    {
+                        var y = vertices[indices[index]].Position.Y;
+                        if (y < range.Min)
+                        {
+                            range.Min = y;
+                        }
+                        if (y > range.Max)
+                        {
+                            range.Max = y;
+                        }
+                    }
+
+                    ranges[batch.SkinRoot] = range;
+                }
+
+                if (ranges is null)
+                {
+                    return null;
+                }
+
+                var bounds = new Dictionary<int, WorldAvatarLocalBounds>(ranges.Count);
+                foreach (var (root, range) in ranges)
+                {
+                    if (float.IsFinite(range.Min) == true && float.IsFinite(range.Max) == true)
+                    {
+                        bounds[root] = new WorldAvatarLocalBounds(range.Min, range.Max);
+                    }
+                }
+
+                return bounds.Count == 0 ? null : bounds;
             }
         }
     }

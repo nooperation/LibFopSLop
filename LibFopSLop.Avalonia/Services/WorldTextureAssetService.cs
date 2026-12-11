@@ -41,6 +41,116 @@ namespace LibFopSLop.Avalonia.Services
         private long _demandDowngrades;
         private long _completedDownloads;
         private long _textureUpgrades;
+        private long _progressivePreviews;
+        private long _progressiveFallbacks;
+        private long _progressiveRefinements;
+        private long _decodedAllocatedBytes;
+        private long _decodeImageAllocatedBytes;
+        private long _decodeMipAllocatedBytes;
+        private long _decodeCompressAllocatedBytes;
+        private long _previewDecodeAllocatedBytes;
+        private long _fullDecodeAllocatedBytes;
+        private long _smallAssetPreviewSkips;
+
+        // Below this total asset size a preview decode is a net loss: the whole asset arrives in
+        // roughly the same number of round trips, and CoreJ2K allocates near-full-size working
+        // buffers for every decode (including a 128 px preview of a large codestream).
+        private const int SmallAssetWholeDownloadBytes = 48 * 1024;
+
+        /// <summary>Worker-thread bytes allocated by JPEG2000 decode, mip generation and BC compression.</summary>
+        public long DecodedAllocatedBytes => Interlocked.Read(ref _decodedAllocatedBytes);
+
+        /// <summary>Of <see cref="DecodedAllocatedBytes"/>: decode + downsample into managed RGBA.</summary>
+        public long DecodeImageAllocatedBytes => Interlocked.Read(ref _decodeImageAllocatedBytes);
+
+        /// <summary>Of <see cref="DecodedAllocatedBytes"/>: RGBA mip-chain construction.</summary>
+        public long DecodeMipAllocatedBytes => Interlocked.Read(ref _decodeMipAllocatedBytes);
+
+        /// <summary>Of <see cref="DecodedAllocatedBytes"/>: BC1/BC3 block compression.</summary>
+        public long DecodeCompressAllocatedBytes => Interlocked.Read(ref _decodeCompressAllocatedBytes);
+
+        /// <summary>Of <see cref="DecodedAllocatedBytes"/>: progressive prefix preview decodes.</summary>
+        public long PreviewDecodeAllocatedBytes => Interlocked.Read(ref _previewDecodeAllocatedBytes);
+
+        /// <summary>Of <see cref="DecodedAllocatedBytes"/>: whole-asset (and refinement) decodes.</summary>
+        public long FullDecodeAllocatedBytes => Interlocked.Read(ref _fullDecodeAllocatedBytes);
+
+        /// <summary>Previews skipped because the whole asset is small enough to fetch directly.</summary>
+        public long SmallAssetPreviewSkips => Interlocked.Read(ref _smallAssetPreviewSkips);
+
+        /// <summary>What a progressive Range response should do next.</summary>
+        public enum ProgressiveRangeDecision
+        {
+            /// <summary>The response already holds the whole asset; decode it once without a preview.</summary>
+            DecodeWholeAsset,
+            /// <summary>The asset is small; skip the preview decode and fetch the whole asset.</summary>
+            DownloadWholeAsset,
+            /// <summary>Decode the prefix as a preview and refine later.</summary>
+            Preview,
+        }
+
+        /// <summary>
+        /// Decides whether a Range response is worth a preview decode. CoreJ2K allocates
+        /// near-full-size working buffers even for a reduced preview, so for a small asset that the
+        /// demand pass will refine anyway (one preview decode plus one full decode) the whole asset is
+        /// cheaper to fetch directly. Small assets that will not be refined keep their preview: it
+        /// saves downloading the whole asset even though it costs the same single decode.
+        /// </summary>
+        internal static ProgressiveRangeDecision DecideProgressiveRange(
+            long? totalBytes,
+            int receivedBytes,
+            bool willRefine)
+        {
+            if (totalBytes is not { } total || receivedBytes <= 0)
+            {
+                return ProgressiveRangeDecision.Preview;
+            }
+
+            if (receivedBytes >= total)
+            {
+                return ProgressiveRangeDecision.DecodeWholeAsset;
+            }
+
+            return willRefine && total <= SmallAssetWholeDownloadBytes
+                ? ProgressiveRangeDecision.DownloadWholeAsset
+                : ProgressiveRangeDecision.Preview;
+        }
+
+        /// <summary>Previews served from a codestream prefix instead of a whole-asset download.</summary>
+        public long ProgressivePreviews => Interlocked.Read(ref _progressivePreviews);
+
+        /// <summary>Demand-capped requests where Range was unavailable/ignored or the prefix undecodable.</summary>
+        public long ProgressiveFallbacks => Interlocked.Read(ref _progressiveFallbacks);
+
+        /// <summary>
+        /// Background refinements started for previews whose on-screen demand justifies the full download.
+        /// A refinement is the normal full fetch decoded at the demand dimension, published through
+        /// <see cref="TextureUpgraded"/> like any other demand upgrade.
+        /// </summary>
+        public long ProgressiveRefinements => Interlocked.Read(ref _progressiveRefinements);
+
+        private static bool ProgressiveTexturesEnabled =>
+            IsProgressiveTexturesEnabled(Environment.GetEnvironmentVariable(ProgressiveTexturesEnvironmentVariable));
+
+        /// <summary>Environment variable that opts out of (0/false/off) or forces (2) progressive previews.</summary>
+        internal const string ProgressiveTexturesEnvironmentVariable = "LIBFOPSLOP_PROGRESSIVE_TEXTURES";
+
+        /// <summary>
+        /// Demand-capped progressive previews are on by default (validated live at Moose Beach on
+        /// 2026-12-11: 79 previews, 0 fallbacks, 0 warnings, crisp captures, textures settled to 0).
+        /// <c>LIBFOPSLOP_PROGRESSIVE_TEXTURES=0</c> (or false/off) restores whole-asset downloads;
+        /// <c>=2</c> additionally forces previews for full-detail surfaces as a diagnostics mode.
+        /// </summary>
+        internal static bool IsProgressiveTexturesEnabled(string? value)
+        {
+            return string.Equals(value, "0", StringComparison.Ordinal) == false
+                && string.Equals(value, "false", StringComparison.OrdinalIgnoreCase) == false
+                && string.Equals(value, "off", StringComparison.OrdinalIgnoreCase) == false;
+        }
+
+        /// <summary>Diagnostics override (env value 2): use the progressive preview for full-detail surfaces too.</summary>
+        private static bool ProgressiveForceAll =>
+            string.Equals(Environment.GetEnvironmentVariable(ProgressiveTexturesEnvironmentVariable), "2", StringComparison.Ordinal);
 
         /// <summary>Number of queued downloads moved to a better bucket by on-screen demand.</summary>
         public long DemandUpgrades => Interlocked.Read(ref _demandUpgrades);
@@ -150,17 +260,23 @@ namespace LibFopSLop.Avalonia.Services
                 return Task.FromResult<WorldTextureAsset?>(null);
             }
 
+            var progressive = ProgressiveTexturesEnabled;
+            var progressiveForceAll = ProgressiveForceAll;
+            Task<WorldTextureAsset?> FullDownload(int dimension) => DownloadAndDecodeAsync(
+                assetId,
+                token => client.Inventory.GetTextureAsync(assetId, token),
+                maximumDimension: dimension,
+                retain: false,
+                writeDiskCache: dimension >= MaximumDecodedDimension);
             return GetOrCreateAsync(
                 assetId,
-                dimension => DownloadAndDecodeAsync(
-                    assetId,
-                    token => client.Inventory.GetTextureAsync(assetId, token),
-                    maximumDimension: dimension,
-                    retain: false,
-                    writeDiskCache: dimension >= MaximumDecodedDimension),
+                dimension => progressive && (progressiveForceAll || dimension < MaximumDecodedDimension)
+                    ? DownloadProgressivePreviewAsync(client, assetId, dimension)
+                    : FullDownload(dimension),
                 fixedDimension: null,
                 cancellationToken,
-                prioritize);
+                prioritize,
+                fullDownload: progressive ? FullDownload : null);
         }
 
         /// <summary>
@@ -198,7 +314,8 @@ namespace LibFopSLop.Avalonia.Services
             Func<int, Task<WorldTextureAsset?>> create,
             int? fixedDimension,
             CancellationToken cancellationToken,
-            bool prioritize)
+            bool prioritize,
+            Func<int, Task<WorldTextureAsset?>>? fullDownload = null)
         {
             Task<WorldTextureAsset?> task;
             lock (_gate)
@@ -215,7 +332,7 @@ namespace LibFopSLop.Avalonia.Services
                 }
                 else
                 {
-                    var entry = new CacheEntry(create, fixedDimension, ++_accessSequence, prioritize ? 0 : DefaultDownloadPriority);
+                    var entry = new CacheEntry(create, fullDownload, fixedDimension, ++_accessSequence, prioritize ? 0 : DefaultDownloadPriority);
                     task = entry.Task;
                     _cache[assetId] = entry;
                     _downloads.Enqueue(entry, (entry.Priority, entry.LastAccess));
@@ -244,7 +361,7 @@ namespace LibFopSLop.Avalonia.Services
         public void UpdateDemand(IReadOnlyDictionary<Guid, int> demand)
         {
             ArgumentNullException.ThrowIfNull(demand);
-            List<(Guid AssetId, CacheEntry Entry, int Priority)>? upgrades = null;
+            List<(Guid AssetId, CacheEntry Entry, int Priority, bool ForceFull)>? upgrades = null;
             lock (_gate)
             {
                 var changed = false;
@@ -259,11 +376,22 @@ namespace LibFopSLop.Avalonia.Services
                     {
                         if (entry.FixedDimension is null
                             && entry.UpgradeInFlight == false
-                            && entry.RequestedDimension is int decodedDimension
-                            && SelectDemandDecodeDimension(pair.Value, MaximumDecodedDimension) > decodedDimension)
+                            && entry.RequestedDimension is int decodedDimension)
                         {
-                            entry.UpgradeInFlight = true;
-                            (upgrades ??= []).Add((pair.Key, entry, pair.Value));
+                            var target = SelectDemandDecodeDimension(pair.Value, MaximumDecodedDimension);
+                            var refine = ShouldRefinePreview(pair.Value, entry.ProgressivePreview, entry.ProgressiveRefined);
+                            if (target > decodedDimension || refine)
+                            {
+                                entry.UpgradeInFlight = true;
+                                if (refine == true)
+                                {
+                                    // A preview is about to be replaced by the whole asset at this demand
+                                    // dimension; never schedule a second refinement for this entry.
+                                    entry.ProgressiveRefined = true;
+                                }
+
+                                (upgrades ??= []).Add((pair.Key, entry, pair.Value, refine));
+                            }
                         }
 
                         continue;
@@ -298,23 +426,43 @@ namespace LibFopSLop.Avalonia.Services
             {
                 foreach (var upgrade in upgrades)
                 {
-                    StartTextureUpgrade(upgrade.AssetId, upgrade.Entry, upgrade.Priority);
+                    StartTextureUpgrade(upgrade.AssetId, upgrade.Entry, upgrade.Priority, upgrade.ForceFull);
                 }
             }
         }
 
         /// <summary>
+        /// True when a completed progressive preview should get its one background whole-asset download.
+        /// Refining only buckets 0 and 1 keeps the progressive goal intact: distant or tiny surfaces keep
+        /// their compact preview rather than pulling every full texture into the cache.
+        /// </summary>
+        internal static bool ShouldRefinePreview(int demandPriority, bool progressivePreview, bool alreadyRefined)
+        {
+            return progressivePreview && alreadyRefined == false && demandPriority <= 1;
+        }
+
+        /// <summary>
         /// Re-decodes a completed low-detail texture at the dimension its improved demand calls for and
         /// publishes the replacement through <see cref="TextureUpgraded"/>. Upgrades are capped at two
-        /// concurrent decodes so a camera turn does not flood the CPU.
+        /// concurrent decodes so a camera turn does not flood the CPU. <paramref name="forceFull"/> makes
+        /// a progressive preview perform its one whole-asset refinement even when the target dimension
+        /// equals the preview's requested dimension (the prefix may be soft at that size).
         /// </summary>
-        private void StartTextureUpgrade(Guid assetId, CacheEntry entry, int demandPriority)
+        private void StartTextureUpgrade(Guid assetId, CacheEntry entry, int demandPriority, bool forceFull = false)
         {
             var target = SelectDemandDecodeDimension(demandPriority, MaximumDecodedDimension);
-            if (entry.RequestedDimension is not int currentDimension || target <= currentDimension)
+            if (entry.RequestedDimension is not int currentDimension || (forceFull == false && target <= currentDimension))
             {
                 entry.UpgradeInFlight = false;
                 return;
+            }
+
+            var download = forceFull && entry.FullDownload is { } fullDownload
+                ? fullDownload
+                : entry.Download;
+            if (forceFull)
+            {
+                Interlocked.Increment(ref _progressiveRefinements);
             }
 
             Interlocked.Increment(ref _textureUpgrades);
@@ -323,7 +471,7 @@ namespace LibFopSLop.Avalonia.Services
                 await _upgradeSlots.WaitAsync().ConfigureAwait(false);
                 try
                 {
-                    var asset = await entry.Download(target).ConfigureAwait(false);
+                    var asset = await download(target).ConfigureAwait(false);
                     if (asset is null)
                     {
                         return;
@@ -338,7 +486,11 @@ namespace LibFopSLop.Avalonia.Services
 
                         _completedBytes += asset.RetainedByteCount - entry.ByteCount;
                         entry.ByteCount = asset.RetainedByteCount;
-                        entry.RequestedDimension = target;
+                        entry.RequestedDimension = Math.Max(target, Math.Max(asset.Width, asset.Height));
+                        if (asset.Preview == false)
+                        {
+                            entry.ProgressivePreview = false;
+                        }
                         entry.UpgradedAsset = asset;
                     }
 
@@ -398,6 +550,55 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
+        /// <summary>
+        /// Tries the decoded disk cache at the given dimension. A warm hit skips the network fetch, the
+        /// JPEG2000 decode, mip generation and (for version-2 entries) the BC compression pass. The
+        /// progressive preview path checks the cache first as well, so a warm full asset is never
+        /// replaced by a prefix fetch.
+        /// </summary>
+        private async Task<WorldTextureAsset?> TryReadCachedAssetAsync(
+            Guid assetId,
+            int maximumDimension,
+            bool retain,
+            CancellationToken cancellationToken)
+        {
+            if (_diskCache is null)
+            {
+                return null;
+            }
+
+            var cacheDimension = Math.Clamp(maximumDimension, 128, MaximumDimension);
+            var cached = await _diskCache.TryReadAsync(assetId, cacheDimension, cancellationToken).ConfigureAwait(false);
+            if (cached is null)
+            {
+                return null;
+            }
+
+            if (cached.Compressed is not null)
+            {
+                return cached with { Retain = retain };
+            }
+
+            var cachedMips = cached.MipLevels ?? BuildMipLevels(cached.Width, cached.Height, cached.Rgba);
+            WorldCompressedTexture? cachedCompressed;
+            await _decodeSlots.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                cachedCompressed = CompressForGpu(cached.Width, cached.Height, cached.Rgba, cached.HasAlpha, cachedMips);
+            }
+            finally
+            {
+                _decodeSlots.Release();
+            }
+
+            return cached with
+            {
+                Retain = retain,
+                MipLevels = cachedMips,
+                Compressed = cachedCompressed,
+            };
+        }
+
         private async Task<WorldTextureAsset?> DownloadAndDecodeAsync(
             Guid assetId,
             Func<CancellationToken, Task<byte[]>> download,
@@ -408,115 +609,14 @@ namespace LibFopSLop.Avalonia.Services
             try
             {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
-                var cacheDimension = Math.Clamp(maximumDimension, 128, MaximumDimension);
-                if (_diskCache is not null)
+                var cached = await TryReadCachedAssetAsync(assetId, maximumDimension, retain, timeout.Token).ConfigureAwait(false);
+                if (cached is not null)
                 {
-                    // A warm decoded cache hit skips the network fetch, the JPEG2000 decode, mip generation
-                    // and (for version-2 entries) the BC compression pass.
-                    var cached = await _diskCache.TryReadAsync(assetId, cacheDimension, timeout.Token).ConfigureAwait(false);
-                    if (cached is not null)
-                    {
-                        if (cached.Compressed is not null)
-                        {
-                            return cached with { Retain = retain };
-                        }
-
-                        var cachedMips = cached.MipLevels ?? BuildMipLevels(cached.Width, cached.Height, cached.Rgba);
-                        WorldCompressedTexture? cachedCompressed;
-                        await _decodeSlots.WaitAsync(timeout.Token).ConfigureAwait(false);
-                        try
-                        {
-                            cachedCompressed = CompressForGpu(cached.Width, cached.Height, cached.Rgba, cached.HasAlpha, cachedMips);
-                        }
-                        finally
-                        {
-                            _decodeSlots.Release();
-                        }
-
-                        return cached with
-                        {
-                            Retain = retain,
-                            MipLevels = cachedMips,
-                            Compressed = cachedCompressed,
-                        };
-                    }
+                    return cached;
                 }
 
                 var bytes = await download(timeout.Token).ConfigureAwait(false);
-                if (bytes.Length == 0 || bytes.Length > MaximumSourceBytes)
-                {
-                    DiagnosticsHub.Record("texture", "Texture source size was rejected.", new
-                    {
-                        assetId,
-                        bytes = bytes.Length,
-                        maximum = MaximumSourceBytes,
-                    });
-                    return null;
-                }
-
-                DecodedTextureResult decodedResult;
-                await _decodeSlots.WaitAsync(timeout.Token).ConfigureAwait(false);
-                try
-                {
-                    decodedResult = await Task.Run(() =>
-                    {
-                        var image = TextureImageService.DecodeTextureToRgba(bytes, maximumDimension);
-                        if (image is null)
-                        {
-                            return default;
-                        }
-                        if (Math.Max(image.Width, image.Height) > maximumDimension)
-                        {
-                            image = Downsample(image, maximumDimension);
-                        }
-
-                        // Build the mip chain on the decode worker so the render thread can upload it
-                        // without a glGenerateMipmap stall for every power-of-two texture. S3TC payloads are
-                        // built here too; only the render thread's glCompressedTexImage2D remains.
-                        var mipLevels = BuildMipLevels(image.Width, image.Height, image.Rgba);
-                        return new DecodedTextureResult(
-                            image,
-                            mipLevels,
-                            CompressForGpu(image.Width, image.Height, image.Rgba, image.HasAlpha, mipLevels));
-                    }, timeout.Token).ConfigureAwait(false);
-                }
-                finally
-                {
-                    _decodeSlots.Release();
-                }
-
-                var decoded = decodedResult.Image;
-                if (decoded is null
-                    || decoded.Width > MaximumDimension
-                    || decoded.Height > MaximumDimension
-                    || decoded.Rgba.LongLength > MaximumCacheBytes)
-                {
-                    DiagnosticsHub.Record("texture", "Texture decoding was rejected.", new
-                    {
-                        assetId,
-                        sourceBytes = bytes.Length,
-                        width = decoded?.Width,
-                        height = decoded?.Height,
-                        decodedBytes = decoded?.Rgba.LongLength,
-                    });
-                    return null;
-                }
-
-                var asset = new WorldTextureAsset(assetId, decoded.Width, decoded.Height, decoded.Rgba, decoded.HasAlpha)
-                {
-                    Retain = retain,
-                    MipLevels = decodedResult.MipLevels,
-                    Compressed = decodedResult.Compressed,
-                };
-                // Demand-capped decodes are transient: writing a 128/256/512 px copy would replace a
-                // higher-resolution cached variant, so only full-detail decodes (and avatar bakes)
-                // populate the decoded disk cache.
-                if (_diskCache is not null && writeDiskCache == true)
-                {
-                    await _diskCache.WriteAsync(asset, cacheDimension, CancellationToken.None).ConfigureAwait(false);
-                }
-
-                return asset;
+                return await DecodeAssetBytesAsync(assetId, bytes, maximumDimension, retain, writeDiskCache, timeout.Token).ConfigureAwait(false);
             }
             catch (Exception exception)
             {
@@ -529,6 +629,244 @@ namespace LibFopSLop.Avalonia.Services
                 });
                 Debug.WriteLine($"World texture {assetId} could not be loaded: {exception}");
                 return null;
+            }
+        }
+
+        /// <summary>
+        /// Decodes one already-downloaded (or prefix) codestream into a texture asset: size gate, JPEG2000
+        /// decode (strict prefix variant when requested), downsample, mip chain, BC compression and the
+        /// optional decoded-disk-cache write. Shared by the full download and progressive preview paths.
+        /// </summary>
+        private async Task<WorldTextureAsset?> DecodeAssetBytesAsync(
+            Guid assetId,
+            byte[] bytes,
+            int maximumDimension,
+            bool retain,
+            bool writeDiskCache,
+            CancellationToken token,
+            bool strictPrefix = false)
+        {
+            if (bytes.Length == 0 || bytes.Length > MaximumSourceBytes)
+            {
+                DiagnosticsHub.Record("texture", "Texture source size was rejected.", new
+                {
+                    assetId,
+                    bytes = bytes.Length,
+                    maximum = MaximumSourceBytes,
+                });
+                return null;
+            }
+
+            DecodedTextureResult decodedResult;
+            await _decodeSlots.WaitAsync(token).ConfigureAwait(false);
+            try
+            {
+                decodedResult = await Task.Run(() =>
+                {
+                    var allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
+                    try
+                    {
+                        var image = strictPrefix
+                            ? TextureImageService.DecodeTextureToRgbaPrefix(bytes, maximumDimension)
+                            : TextureImageService.DecodeTextureToRgba(bytes, maximumDimension);
+                        var imageAllocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
+                        Interlocked.Add(ref _decodeImageAllocatedBytes, imageAllocated);
+                        if (image is null)
+                        {
+                            return default;
+                        }
+                        if (Math.Max(image.Width, image.Height) > maximumDimension)
+                        {
+                            image = Downsample(image, maximumDimension);
+                        }
+
+                        // Build the mip chain on the decode worker so the render thread can upload it
+                        // without a glGenerateMipmap stall for every power-of-two texture. S3TC payloads are
+                        // built here too; only the render thread's glCompressedTexImage2D remains.
+                        var mipStarted = GC.GetAllocatedBytesForCurrentThread();
+                        var mipLevels = BuildMipLevels(image.Width, image.Height, image.Rgba);
+                        var mipAllocated = GC.GetAllocatedBytesForCurrentThread() - mipStarted;
+                        Interlocked.Add(ref _decodeMipAllocatedBytes, mipAllocated);
+                        var compressStarted = GC.GetAllocatedBytesForCurrentThread();
+                        var compressed = CompressForGpu(image.Width, image.Height, image.Rgba, image.HasAlpha, mipLevels);
+                        var compressAllocated = GC.GetAllocatedBytesForCurrentThread() - compressStarted;
+                        Interlocked.Add(ref _decodeCompressAllocatedBytes, compressAllocated);
+                        return new DecodedTextureResult(image, mipLevels, compressed);
+                    }
+                    finally
+                    {
+                        var totalAllocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
+                        Interlocked.Add(ref _decodedAllocatedBytes, totalAllocated);
+                        if (strictPrefix == true)
+                        {
+                            Interlocked.Add(ref _previewDecodeAllocatedBytes, totalAllocated);
+                        }
+                        else
+                        {
+                            Interlocked.Add(ref _fullDecodeAllocatedBytes, totalAllocated);
+                        }
+                    }
+                }, token).ConfigureAwait(false);
+            }
+            finally
+            {
+                _decodeSlots.Release();
+            }
+
+            var decoded = decodedResult.Image;
+            if (decoded is null
+                || decoded.Width > MaximumDimension
+                || decoded.Height > MaximumDimension
+                || decoded.Rgba.LongLength > MaximumCacheBytes)
+            {
+                DiagnosticsHub.Record("texture", "Texture decoding was rejected.", new
+                {
+                    assetId,
+                    sourceBytes = bytes.Length,
+                    width = decoded?.Width,
+                    height = decoded?.Height,
+                    decodedBytes = decoded?.Rgba.LongLength,
+                });
+                return null;
+            }
+
+            var asset = new WorldTextureAsset(assetId, decoded.Width, decoded.Height, decoded.Rgba, decoded.HasAlpha)
+            {
+                Retain = retain,
+                MipLevels = decodedResult.MipLevels,
+                Compressed = decodedResult.Compressed,
+            };
+            // Demand-capped decodes are transient: writing a 128/256/512 px copy would replace a
+            // higher-resolution cached variant, so only full-detail decodes (and avatar bakes)
+            // populate the decoded disk cache.
+            if (_diskCache is not null && writeDiskCache == true)
+            {
+                var cacheDimension = Math.Clamp(maximumDimension, 128, MaximumDimension);
+                await _diskCache.WriteAsync(asset, cacheDimension, CancellationToken.None).ConfigureAwait(false);
+            }
+
+            return asset;
+        }
+
+        /// <summary>
+        /// Progressive preview for a demand-capped texture: fetch a small codestream prefix through the
+        /// ViewerAsset Range endpoint, decode it at the demand dimension and return it immediately instead of
+        /// downloading the whole asset. A later demand upgrade fetches the full asset through the normal path.
+        /// A server that ignores Range (200), an unusable prefix and transport failures fall back to the
+        /// whole-asset download. On by default; <c>LIBFOPSLOP_PROGRESSIVE_TEXTURES=0</c> opts out and
+        /// <c>=2</c> forces full-detail surfaces through previews as a diagnostics mode. The checkpoint
+        /// sizes come from the live 512x512 measurement (128 px converges ~8 KB,
+        /// 256 px ~32 KB, 512 px ~64 KB, mean error <= ~1.6/255 versus the full decode).
+        /// </summary>
+        private async Task<WorldTextureAsset?> DownloadProgressivePreviewAsync(
+            SecondLifeClient client,
+            Guid assetId,
+            int maximumDimension)
+        {
+            try
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+                // Warm cache first: the full decoded asset at the tier cap is always at least as good as
+                // a prefix and avoids both the range request and the prefix decode.
+                var cached = await TryReadCachedAssetAsync(
+                    assetId,
+                    MaximumDecodedDimension,
+                    retain: false,
+                    timeout.Token).ConfigureAwait(false);
+                if (cached is not null)
+                {
+                    return cached;
+                }
+
+                var target = Math.Clamp(maximumDimension, 128, MaximumDimension);
+                var prefixBytes = target <= 128 ? 8192 : target <= 256 ? 32768 : 65536;
+                ViewerAssetRange range;
+                try
+                {
+                    range = await client.Inventory.GetAssetRangeAsync(
+                        assetId,
+                        ViewerAssetType.Texture,
+                        0,
+                        prefixBytes,
+                        timeout.Token).ConfigureAwait(false);
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                    Interlocked.Increment(ref _progressiveFallbacks);
+                    return await FullDownloadAsync().ConfigureAwait(false);
+                }
+
+                if (range.Partial == false)
+                {
+                    // The server ignored Range and sent the whole asset. Decode it once with no extra fetch.
+                    Interlocked.Increment(ref _progressiveFallbacks);
+                    return await DecodeAssetBytesAsync(
+                        assetId,
+                        range.Bytes,
+                        maximumDimension,
+                        retain: false,
+                        writeDiskCache: false,
+                        timeout.Token).ConfigureAwait(false);
+                }
+
+                switch (DecideProgressiveRange(
+                    range.TotalLength,
+                    range.Bytes.Length,
+                    willRefine: maximumDimension >= 512))
+                {
+                    case ProgressiveRangeDecision.DecodeWholeAsset:
+                        // The "prefix" already covers the whole asset; decode it once, not as a preview.
+                        return await DecodeAssetBytesAsync(
+                            assetId,
+                            range.Bytes,
+                            maximumDimension,
+                            retain: false,
+                            writeDiskCache: false,
+                            timeout.Token).ConfigureAwait(false);
+                    case ProgressiveRangeDecision.DownloadWholeAsset:
+                        // A second CoreJ2K decode costs more than waiting for the small remainder.
+                        Interlocked.Increment(ref _smallAssetPreviewSkips);
+                        return await FullDownloadAsync().ConfigureAwait(false);
+                }
+
+                var preview = await DecodeAssetBytesAsync(
+                    assetId,
+                    range.Bytes,
+                    maximumDimension,
+                    retain: false,
+                    writeDiskCache: false,
+                    timeout.Token,
+                    strictPrefix: true).ConfigureAwait(false);
+                if (preview is not null)
+                {
+                    Interlocked.Increment(ref _progressivePreviews);
+                    return preview with { Preview = true };
+                }
+
+                Interlocked.Increment(ref _progressiveFallbacks);
+                return await FullDownloadAsync().ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                DiagnosticsHub.Record("texture", "Progressive texture preview failed.", new
+                {
+                    assetId,
+                    type = exception.GetType().Name,
+                    status = (exception as GridException)?.HttpStatus,
+                    message = exception.Message,
+                });
+                Debug.WriteLine($"Progressive texture {assetId} preview failed: {exception.Message}");
+                return null;
+            }
+
+            async Task<WorldTextureAsset?> FullDownloadAsync()
+            {
+                return await DownloadAndDecodeAsync(
+                    assetId,
+                    token => client.Inventory.GetTextureAsync(assetId, token),
+                    maximumDimension,
+                    retain: false,
+                    writeDiskCache: false).ConfigureAwait(false);
             }
         }
 
@@ -684,6 +1022,16 @@ namespace LibFopSLop.Avalonia.Services
                 if (completed.Status == TaskStatus.RanToCompletion && completed.Result is not null)
                 {
                     Interlocked.Increment(ref _completedDownloads);
+                    // The asset's actual size may exceed the requested dimension (warm cache hit) or be
+                    // smaller (a small source texture); keep RequestedDimension from overstating either.
+                    entry.RequestedDimension = Math.Max(
+                        entry.RequestedDimension ?? 0,
+                        Math.Max(completed.Result.Width, completed.Result.Height));
+                    if (completed.Result.Preview)
+                    {
+                        entry.ProgressivePreview = true;
+                        entry.PreviewDimension = Math.Max(completed.Result.Width, completed.Result.Height);
+                    }
                 }
                 TrimCompletedEntries();
             }
@@ -707,12 +1055,29 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
-        private sealed class CacheEntry(Func<int, Task<WorldTextureAsset?>> download, int? fixedDimension, long lastAccess, int priority)
+        private sealed class CacheEntry(
+            Func<int, Task<WorldTextureAsset?>> download,
+            Func<int, Task<WorldTextureAsset?>>? fullDownload,
+            int? fixedDimension,
+            long lastAccess,
+            int priority)
         {
             private WorldTextureAsset? _upgradedAsset;
             private Task<WorldTextureAsset?>? _upgradedTask;
 
             public Func<int, Task<WorldTextureAsset?>> Download { get; } = download;
+
+            /// <summary>The whole-asset download used to refine a progressive preview; null without progressive.</summary>
+            public Func<int, Task<WorldTextureAsset?>>? FullDownload { get; } = fullDownload;
+
+            /// <summary>The current asset came from a progressive prefix and still deserves one full refine.</summary>
+            public bool ProgressivePreview { get; set; }
+
+            /// <summary>A full refinement was started; do not schedule another.</summary>
+            public bool ProgressiveRefined { get; set; }
+
+            /// <summary>The preview's decoded maximum dimension, for texture diagnostics.</summary>
+            public int PreviewDimension { get; set; }
 
             /// <summary>Set for textures with a fixed decode size (avatar bakes); they never demand-upgrade.</summary>
             public int? FixedDimension { get; } = fixedDimension;

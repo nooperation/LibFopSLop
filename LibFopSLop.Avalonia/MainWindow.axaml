@@ -456,6 +456,7 @@
                                       RenderResolutionScale="{Binding WorldRenderScale}"
                                       DynamicRenderResolution="{Binding WorldDynamicRenderResolution}"
                                       ShowNameTags="{Binding WorldShowNameTags}"
+                                      AvatarImpostors="{Binding WorldAvatarImpostors}"
                                       NameTagDirectory="{Binding NameTagDirectory}"
                                       IsSettling="{Binding IsWorldSettling}"
                                       HorizontalAlignment="Stretch"

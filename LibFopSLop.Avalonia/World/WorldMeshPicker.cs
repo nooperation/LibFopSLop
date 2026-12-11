@@ -36,6 +36,53 @@ namespace LibFopSLop.Avalonia.World
 
     public static class WorldMeshPicker
     {
+        /// <summary>Cell/batch/triangle counts the last static-cell surface pick walked, for diagnostics.</summary>
+        internal readonly record struct PickCallStats(
+            int CellsTested,
+            int CellsCulled,
+            int BatchesTested,
+            int BatchesCulled,
+            int TrianglesTested,
+            double ElapsedMilliseconds);
+
+        internal static PickCallStats LastSurfacePickStats { get; private set; }
+
+        private readonly record struct PickCandidate(float Along, WorldPickObject Object);
+
+        /// <summary>
+        /// Collects the cell's objects whose bounds the ray reaches, nearest first. Sorted by the sphere
+        /// center's ray projection so a caller can stop once the nearest confirmed hit is closer than a
+        /// candidate's sphere entry, which prunes the rest of the ray corridor after the first hit.
+        /// Terrain/water entries carry <see cref="Guid.Empty"/> and are only candidates when the caller
+        /// includes terrain.
+        /// </summary>
+        private static void CollectPickCandidates(
+            WorldPickTable table,
+            WorldRay ray,
+            bool includeTerrain,
+            List<PickCandidate> candidates)
+        {
+            candidates.Clear();
+            foreach (var pickObject in table.Objects)
+            {
+                if (pickObject.ObjectId == Guid.Empty && includeTerrain == false)
+                {
+                    continue;
+                }
+
+                if (RayIntersectsSphere(ray, pickObject.Center, pickObject.Radius) == false)
+                {
+                    continue;
+                }
+
+                candidates.Add(new PickCandidate(
+                    Vector3.Dot(pickObject.Center - ray.Origin, ray.Direction),
+                    pickObject));
+            }
+
+            candidates.Sort(static (left, right) => left.Along.CompareTo(right.Along));
+        }
+
         public static bool TryCreateRay(
             Vector2 pointerPosition,
             Vector2 viewportSize,
@@ -283,22 +330,58 @@ namespace LibFopSLop.Avalonia.World
                 return false;
             }
 
+            ray = new WorldRay(ray.Origin, Vector3.Normalize(ray.Direction));
             var nearestDistance = float.PositiveInfinity;
             var found = false;
             var pickedObjectId = Guid.Empty;
+            var pickCandidates = new List<PickCandidate>();
 
             // Cell builds keep their geometry segmented, so pick from each cell's own arrays.
             if (mesh.StaticCells.Count > 0)
             {
                 foreach (var cell in mesh.StaticCells)
                 {
+                    if (RayIntersectsSphere(ray, cell.Center, cell.BoundsRadius) == false)
+                    {
+                        continue;
+                    }
+
+                    // Pick only the candidate objects' triangle runs; see TryPickSurface for the layout.
+                    if (cell.PickTable is { } pickTable
+                        && (includeTerrain == false || pickTable.HasUntrackedTriangles == false))
+                    {
+                        CollectPickCandidates(pickTable, ray, includeTerrain, pickCandidates);
+                        foreach (var candidate in pickCandidates)
+                        {
+                            if (candidate.Along - candidate.Object.Radius > nearestDistance)
+                            {
+                                break;
+                            }
+
+                            var pickObject = candidate.Object;
+                            var start = Math.Max(0, pickObject.IndexStart);
+                            var end = Math.Min(pickTable.Indices.Length, pickObject.IndexStart + pickObject.IndexCount);
+                            for (var index = start; index + 2 < end; index += 3)
+                            {
+                                ConsiderCellTriangle(pickTable.Indices, cell, index);
+                            }
+                        }
+
+                        continue;
+                    }
+
                     foreach (var batch in cell.LocalBatches)
                     {
+                        if (RayIntersectsSphere(ray, batch.SortCenter, batch.BoundingRadius) == false)
+                        {
+                            continue;
+                        }
+
                         var start = Math.Max(0, batch.StartIndex);
                         var end = Math.Min(cell.LocalIndices.Length, batch.StartIndex + batch.IndexCount);
                         for (var index = start; index + 2 < end; index += 3)
                         {
-                            ConsiderCellTriangle(cell, index);
+                            ConsiderCellTriangle(cell.LocalIndices, cell, index);
                         }
                     }
                 }
@@ -327,6 +410,12 @@ namespace LibFopSLop.Avalonia.World
             {
                 foreach (var batch in mesh.Batches)
                 {
+                    if (batch.ModelObjectId == Guid.Empty
+                        && RayIntersectsSphere(ray, batch.SortCenter, batch.BoundingRadius) == false)
+                    {
+                        continue;
+                    }
+
                     var model = batch.ModelObjectId == Guid.Empty ? Matrix4x4.Identity : modelTransform(batch.ModelObjectId);
                     var start = Math.Max(0, batch.StartIndex);
                     var end = Math.Min(mesh.Indices.Length, batch.StartIndex + batch.IndexCount);
@@ -365,16 +454,16 @@ namespace LibFopSLop.Avalonia.World
                     return;
                 }
 
-                var first = mesh.Vertices[firstIndex];
+                ref readonly var first = ref mesh.Vertices[firstIndex];
+                ref readonly var second = ref mesh.Vertices[secondIndex];
+                ref readonly var third = ref mesh.Vertices[thirdIndex];
                 if ((first.ObjectId == Guid.Empty && includeTerrain == false)
-                    || first.ObjectId != mesh.Vertices[secondIndex].ObjectId
-                    || first.ObjectId != mesh.Vertices[thirdIndex].ObjectId)
+                    || first.ObjectId != second.ObjectId
+                    || first.ObjectId != third.ObjectId)
                 {
                     return;
                 }
 
-                var second = mesh.Vertices[secondIndex];
-                var third = mesh.Vertices[thirdIndex];
                 var firstPosition = model == Matrix4x4.Identity ? first.Position : Vector3.Transform(first.Position, model);
                 var secondPosition = model == Matrix4x4.Identity ? second.Position : Vector3.Transform(second.Position, model);
                 var thirdPosition = model == Matrix4x4.Identity ? third.Position : Vector3.Transform(third.Position, model);
@@ -389,11 +478,11 @@ namespace LibFopSLop.Avalonia.World
                 found = true;
             }
 
-            void ConsiderCellTriangle(WorldStaticCellLayout cell, int index)
+            void ConsiderCellTriangle(uint[] indices, WorldStaticCellLayout cell, int index)
             {
-                var firstIndex = cell.LocalIndices[index];
-                var secondIndex = cell.LocalIndices[index + 1];
-                var thirdIndex = cell.LocalIndices[index + 2];
+                var firstIndex = indices[index];
+                var secondIndex = indices[index + 1];
+                var thirdIndex = indices[index + 2];
                 if (firstIndex >= cell.Vertices.Length
                     || secondIndex >= cell.Vertices.Length
                     || thirdIndex >= cell.Vertices.Length)
@@ -401,16 +490,16 @@ namespace LibFopSLop.Avalonia.World
                     return;
                 }
 
-                var first = cell.Vertices[firstIndex];
+                ref readonly var first = ref cell.Vertices[firstIndex];
+                ref readonly var second = ref cell.Vertices[secondIndex];
+                ref readonly var third = ref cell.Vertices[thirdIndex];
                 if ((first.ObjectId == Guid.Empty && includeTerrain == false)
-                    || first.ObjectId != cell.Vertices[secondIndex].ObjectId
-                    || first.ObjectId != cell.Vertices[thirdIndex].ObjectId)
+                    || first.ObjectId != second.ObjectId
+                    || first.ObjectId != third.ObjectId)
                 {
                     return;
                 }
 
-                var second = cell.Vertices[secondIndex];
-                var third = cell.Vertices[thirdIndex];
                 if (TryIntersectTriangle(ray, first.Position, second.Position, third.Position, out var hitDistance) == false
                     || hitDistance >= nearestDistance)
                 {
@@ -445,22 +534,86 @@ namespace LibFopSLop.Avalonia.World
                 return false;
             }
 
+            ray = new WorldRay(ray.Origin, Vector3.Normalize(ray.Direction));
             var nearestDistance = float.PositiveInfinity;
             var found = false;
             var best = default(WorldSurfacePick);
+            var cellsTested = 0;
+            var cellsCulled = 0;
+            var batchesTested = 0;
+            var batchesCulled = 0;
+            var trianglesTested = 0;
+            var cellPickStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+            var pickCandidates = new List<PickCandidate>();
 
             // Cell builds keep their geometry segmented, so pick from each cell's own arrays.
             if (mesh.StaticCells.Count > 0)
             {
                 foreach (var cell in mesh.StaticCells)
                 {
+                    cellsTested++;
+                    if (RayIntersectsSphere(ray, cell.Center, cell.BoundsRadius) == false)
+                    {
+                        cellsCulled++;
+                        continue;
+                    }
+
+                    // Draw batches merge objects that share a material, so walking a merged batch still
+                    // tests thousands of unrelated triangles. The pick table lists each object's runs in
+                    // the batched index order, so only candidate objects' triangles are visited.
+                    if (cell.PickTable is { } pickTable
+                        && (includeTerrain == false || pickTable.HasUntrackedTriangles == false))
+                    {
+                        CollectPickCandidates(pickTable, ray, includeTerrain, pickCandidates);
+                        foreach (var candidate in pickCandidates)
+                        {
+                            // Candidates are nearest-first; once the confirmed hit is closer than this
+                            // object's sphere entry, no remaining object can produce a nearer hit.
+                            if (candidate.Along - candidate.Object.Radius > nearestDistance)
+                            {
+                                break;
+                            }
+
+                            var pickObject = candidate.Object;
+                            var start = Math.Max(0, pickObject.IndexStart);
+                            var end = Math.Min(pickTable.Indices.Length, pickObject.IndexStart + pickObject.IndexCount);
+                            trianglesTested += Math.Max(0, end - start) / 3;
+                            for (var index = start; index + 2 < end; index += 3)
+                            {
+                                ConsiderTriangle(
+                                    cell.Vertices,
+                                    pickTable.Indices,
+                                    index,
+                                    Matrix4x4.Identity,
+                                    null,
+                                    cell.Materials);
+                            }
+                        }
+
+                        continue;
+                    }
+
                     foreach (var batch in cell.LocalBatches)
                     {
+                        batchesTested++;
+                        if (RayIntersectsSphere(ray, batch.SortCenter, batch.BoundingRadius) == false)
+                        {
+                            batchesCulled++;
+                            continue;
+                        }
+
                         var start = Math.Max(0, batch.StartIndex);
                         var end = Math.Min(cell.LocalIndices.Length, batch.StartIndex + batch.IndexCount);
+                        trianglesTested += Math.Max(0, end - start) / 3;
                         for (var index = start; index + 2 < end; index += 3)
                         {
-                            ConsiderTriangle(cell.Vertices, cell.LocalIndices, index, Matrix4x4.Identity, batch.Material);
+                            ConsiderTriangle(
+                                cell.Vertices,
+                                cell.LocalIndices,
+                                index,
+                                Matrix4x4.Identity,
+                                batch.Material,
+                                null);
                         }
                     }
                 }
@@ -481,12 +634,18 @@ namespace LibFopSLop.Avalonia.World
                 {
                     foreach (var batch in mesh.Batches)
                     {
+                        if (batch.ModelObjectId == Guid.Empty
+                            && RayIntersectsSphere(ray, batch.SortCenter, batch.BoundingRadius) == false)
+                        {
+                            continue;
+                        }
+
                         var model = batch.ModelObjectId == Guid.Empty ? Matrix4x4.Identity : modelTransform(batch.ModelObjectId);
                         var start = Math.Max(0, batch.StartIndex);
                         var end = Math.Min(mesh.Indices.Length, batch.StartIndex + batch.IndexCount);
                         for (var index = start; index + 2 < end; index += 3)
                         {
-                            ConsiderTriangle(mesh.Vertices, mesh.Indices, index, model, batch.Material);
+                            ConsiderTriangle(mesh.Vertices, mesh.Indices, index, model, batch.Material, null);
                         }
                     }
                 }
@@ -494,9 +653,20 @@ namespace LibFopSLop.Avalonia.World
                 {
                     for (var index = 0; index + 2 < mesh.Indices.Length; index += 3)
                     {
-                        ConsiderTriangle(mesh.Vertices, mesh.Indices, index, Matrix4x4.Identity, FindBatchMaterial(mesh, index));
+                        ConsiderTriangle(mesh.Vertices, mesh.Indices, index, Matrix4x4.Identity, FindBatchMaterial(mesh, index), null);
                     }
                 }
+            }
+
+            if (mesh.StaticCells.Count > 0)
+            {
+                LastSurfacePickStats = new PickCallStats(
+                    cellsTested,
+                    cellsCulled,
+                    batchesTested,
+                    batchesCulled,
+                    trianglesTested,
+                    System.Diagnostics.Stopwatch.GetElapsedTime(cellPickStarted).TotalMilliseconds);
             }
 
             if (found == false)
@@ -508,35 +678,43 @@ namespace LibFopSLop.Avalonia.World
             return true;
 
             void ConsiderTriangle(
-                IReadOnlyList<WorldVertex> vertices,
-                IReadOnlyList<uint> indices,
+                WorldVertex[] vertices,
+                uint[] indices,
                 int index,
                 Matrix4x4 model,
-                WorldSurfaceMaterial? material)
+                WorldSurfaceMaterial? material,
+                IReadOnlyList<WorldSurfaceMaterial>? cellMaterials)
             {
                 var firstIndex = indices[index];
                 var secondIndex = indices[index + 1];
                 var thirdIndex = indices[index + 2];
-                if (firstIndex >= vertices.Count
-                    || secondIndex >= vertices.Count
-                    || thirdIndex >= vertices.Count)
+                if (firstIndex >= vertices.Length
+                    || secondIndex >= vertices.Length
+                    || thirdIndex >= vertices.Length)
                 {
                     return;
                 }
 
-                var first = vertices[(int)firstIndex];
+                ref readonly var first = ref vertices[firstIndex];
+                ref readonly var second = ref vertices[secondIndex];
+                ref readonly var third = ref vertices[thirdIndex];
                 if ((first.ObjectId == Guid.Empty && includeTerrain == false)
-                    || first.ObjectId != vertices[(int)secondIndex].ObjectId
-                    || first.ObjectId != vertices[(int)thirdIndex].ObjectId)
+                    || first.ObjectId != second.ObjectId
+                    || first.ObjectId != third.ObjectId)
                 {
                     return;
                 }
 
-                var second = vertices[(int)secondIndex];
-                var third = vertices[(int)thirdIndex];
-                var firstPosition = model == Matrix4x4.Identity ? first.Position : Vector3.Transform(first.Position, model);
-                var secondPosition = model == Matrix4x4.Identity ? second.Position : Vector3.Transform(second.Position, model);
-                var thirdPosition = model == Matrix4x4.Identity ? third.Position : Vector3.Transform(third.Position, model);
+                var firstPosition = first.Position;
+                var secondPosition = second.Position;
+                var thirdPosition = third.Position;
+                if (model != Matrix4x4.Identity)
+                {
+                    firstPosition = Vector3.Transform(firstPosition, model);
+                    secondPosition = Vector3.Transform(secondPosition, model);
+                    thirdPosition = Vector3.Transform(thirdPosition, model);
+                }
+
                 if (TryIntersectTriangle(
                         ray,
                         firstPosition,
@@ -551,6 +729,15 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 nearestDistance = hitDistance;
+                if (cellMaterials is not null
+                    && first.MaterialSlot >= 0
+                    && first.MaterialSlot < cellMaterials.Count)
+                {
+                    // Table picks read the face material straight from the vertex slot; the pre-batch
+                    // index order does not correspond to a single draw batch.
+                    material = cellMaterials[first.MaterialSlot];
+                }
+
                 var st = first.TextureCoordinate * (1 - barycentricU - barycentricV)
                     + second.TextureCoordinate * barycentricU
                     + third.TextureCoordinate * barycentricV;
@@ -558,6 +745,27 @@ namespace LibFopSLop.Avalonia.World
                 best = new WorldSurfacePick(first.ObjectId, hitDistance, first.MaterialSlot, st, uv);
                 found = true;
             }
+        }
+
+        /// <summary>
+        /// Conservative ray/sphere overlap test. Cells and their draw batches carry a bounding sphere, so
+        /// a pointer ray can skip their triangle lists entirely; a dense 32k-object scene otherwise tests
+        /// millions of triangles per click. Object pick tables use the same test per object, since draw
+        /// batches merge objects that share a material. A non-positive or non-finite radius means
+        /// "unknown bounds" and is not used to cull, so missing bounds can never hide a hit.
+        /// </summary>
+        internal static bool RayIntersectsSphere(WorldRay ray, Vector3 center, float radius)
+        {
+            if (radius <= 0f || float.IsFinite(radius) == false || float.IsFinite(center.X) == false)
+            {
+                return true;
+            }
+
+            var offset = center - ray.Origin;
+            var along = Vector3.Dot(offset, ray.Direction);
+            var closest = ray.Origin + (ray.Direction * MathF.Max(0f, along));
+            var limit = radius + 0.01f;
+            return Vector3.DistanceSquared(closest, center) <= limit * limit;
         }
 
         private static bool TryIntersectTriangle(WorldRay ray, Vector3 first, Vector3 second, Vector3 third, out float distance)

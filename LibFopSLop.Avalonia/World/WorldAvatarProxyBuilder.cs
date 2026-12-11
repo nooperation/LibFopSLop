@@ -10,9 +10,6 @@ namespace LibFopSLop.Avalonia.World
     /// </summary>
     public static class WorldAvatarProxyBuilder
     {
-        /// <summary>Matches <see cref="WorldAvatarOverlayBuilder"/>'s build range.</summary>
-        private const float DrawDistanceMargin = 32f;
-
         public static WorldMesh? Build(
             WorldSceneSnapshot scene,
             Vector3 cameraPosition,
@@ -27,36 +24,29 @@ namespace LibFopSLop.Avalonia.World
             }
 
             var objectsByLocalId = WorldSnapshotIndex.ObjectsByLocalId(scene);
-            var maximumDistanceSquared = (drawDistance + DrawDistanceMargin) * (drawDistance + DrawDistanceMargin);
-            var remoteAvatars = new List<(WorldSceneObject Avatar, float DistanceSquared)>();
-            foreach (var avatar in scene.Objects)
-            {
-                if (avatar.Shape != WorldPrimitiveShape.Avatar || avatar.Id == selfAvatarId)
-                {
-                    continue;
-                }
-
-                var position = WorldAvatarRoot.FromObject(avatar, objectsByLocalId).Position;
-                var distanceSquared = HorizontalDistanceSquared(cameraPosition, position);
-                if (distanceSquared > 0.0001f && distanceSquared <= maximumDistanceSquared)
-                {
-                    remoteAvatars.Add((avatar, distanceSquared));
-                }
-            }
-
-            if (remoteAvatars.Count <= maximumFullRemoteAvatars)
+            var selection = WorldAvatarLodSelector.Select(
+                scene,
+                cameraPosition,
+                drawDistance,
+                selfAvatarId,
+                maximumFullRemoteAvatars,
+                objectsByLocalId);
+            if (selection.ProxyAvatars.Count == 0)
             {
                 return null;
             }
 
-            remoteAvatars.Sort((left, right) => left.DistanceSquared.CompareTo(right.DistanceSquared));
             var material = new WorldSurfaceMaterial { Color = Vector4.One };
             var vertices = new List<WorldVertex>();
             var indices = new List<uint>();
             var batches = new List<WorldDrawBatch>();
-            for (var index = maximumFullRemoteAvatars; index < remoteAvatars.Count; index++)
+            foreach (var avatar in scene.Objects)
             {
-                var avatar = remoteAvatars[index].Avatar;
+                if (avatar.Shape != WorldPrimitiveShape.Avatar || selection.ProxyAvatars.Contains(avatar.Id) == false)
+                {
+                    continue;
+                }
+
                 var transform = Matrix4x4.CreateScale(1f, 1f, 1.35f)
                     * SecondLifeCoordinates.ResolveObjectTransform(avatar, objectsByLocalId);
                 var proxy = avatar with
@@ -109,13 +99,6 @@ namespace LibFopSLop.Avalonia.World
             {
                 HasDynamicPrims = true,
             };
-        }
-
-        private static float HorizontalDistanceSquared(Vector3 left, Vector3 right)
-        {
-            var x = left.X - right.X;
-            var y = left.Y - right.Y;
-            return (x * x) + (y * y);
         }
     }
 }

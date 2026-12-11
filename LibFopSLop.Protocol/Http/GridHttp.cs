@@ -258,7 +258,7 @@ namespace LibFopSLop.Protocol.Http
             }
         }
 
-        private async Task<(byte[] Body, int Status, string? MediaType, Uri? Location, TimeSpan? CacheLifetime)> SendAsync(
+        private async Task<(byte[] Body, int Status, string? MediaType, Uri? Location, TimeSpan? CacheLifetime, string? ContentRange)> SendAsync(
             HttpRequestMessage request,
             string? accept,
             CancellationToken ct,
@@ -287,18 +287,23 @@ namespace LibFopSLop.Protocol.Http
                 var status = (int)response.StatusCode;
                 observedStatus = status;
                 var cacheLifetime = response.Headers.CacheControl?.MaxAge;
+                // Range responses advertise the served window here. Capability proxies sometimes scrub it,
+                // so callers must handle a 206 without Content-Range as well.
+                var contentRange = response.Content.Headers.TryGetValues("Content-Range", out var contentRangeValues) == true
+                    ? contentRangeValues.FirstOrDefault()
+                    : null;
                 if (status >= 300 && status < 400)
                 {
                     if (allowRedirect == true)
                     {
                         // Some capabilities redirect to a page the viewer reads through the Location header.
-                        return ([], status, null, response.Headers.Location, null);
+                        return ([], status, null, response.Headers.Location, null, contentRange);
                     }
 
                     if (throwOnHttpFailure == false)
                     {
                         // Callers such as RequestTaskInventory treat 304 as a valid unchanged answer.
-                        return ([], status, null, response.Headers.Location, null);
+                        return ([], status, null, response.Headers.Location, null, contentRange);
                     }
 
                     throw new GridException(GridErrorCode.RedirectNotSupported, httpStatus: status);
@@ -312,12 +317,12 @@ namespace LibFopSLop.Protocol.Http
                 var mediaType = response.Content.Headers.ContentType?.MediaType;
                 if (headersOnly)
                 {
-                    return ([], status, mediaType, response.Headers.Location, cacheLifetime);
+                    return ([], status, mediaType, response.Headers.Location, cacheLifetime, contentRange);
                 }
 
                 await response.Content.LoadIntoBufferAsync(MaxResponseBytes, deadline.Token).ConfigureAwait(false);
                 var body = await response.Content.ReadAsByteArrayAsync(deadline.Token).ConfigureAwait(false);
-                return (body, status, mediaType, response.Headers.Location, cacheLifetime);
+                return (body, status, mediaType, response.Headers.Location, cacheLifetime, contentRange);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {

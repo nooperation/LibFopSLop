@@ -34,4 +34,34 @@ public sealed class QualityPresetTests
     {
         Assert.Equal(expected, WorldTextureAssetService.SelectDecodeDimension(qualityLevel));
     }
+
+    [Theory]
+    [InlineData(0, 1024)]
+    [InlineData(1, 1024)]
+    [InlineData(2, 1024)]
+    [InlineData(3, 2048)]
+    public void DirectionalShadowResolutionDoublesForUltra(int qualityLevel, int expected)
+    {
+        Assert.Equal(expected, WorldViewport.SelectQualityShadowMapSize(qualityLevel));
+    }
+
+    [Theory]
+    [InlineData(0, 512)]
+    [InlineData(1, 512)]
+    [InlineData(2, 512)]
+    [InlineData(3, 1024)]
+    public void SpotShadowResolutionDoublesForUltra(int qualityLevel, int expected)
+    {
+        Assert.Equal(expected, WorldViewport.SelectQualitySpotShadowMapSize(qualityLevel));
+    }
+
+    [Theory]
+    [InlineData(0, 128)]
+    [InlineData(1, 128)]
+    [InlineData(2, 128)]
+    [InlineData(3, 256)]
+    public void ProbeCaptureResolutionDoublesForUltra(int qualityLevel, int expected)
+    {
+        Assert.Equal(expected, WorldViewport.SelectQualityProbeCaptureSize(qualityLevel));
+    }
 }

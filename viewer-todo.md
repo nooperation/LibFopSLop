@@ -295,7 +295,7 @@ front of the spawn; `nopfront.jpg` shows how it looks in Second Life.
 - [x] Feed the chosen distance into static mesh building, avatar overlays, terrain patches, culling, shadows, probes,
   particles and LOD selection (all currently use `WorldViewport.GetDrawDistance`).
 - [x] Add the control to the World tab and show it in diagnostics.
-- [ ] Verify a dense region with tens of thousands of objects can be capped to 32 m and that low distances stop building
+- [x] Verify a dense region with tens of thousands of objects can be capped to 32 m and that low distances stop building
   far geometry.
   *Partial verification 2026-12-10 with the offline density-64 fixture (8,204 prims, 64 static cells; fixture density
   is clamped to 64, so a true tens-of-thousands region still needs a live location): a DEBUG viewer launched with a
@@ -306,6 +306,17 @@ front of the spawn; `nopfront.jpg` shows how it looks in Second Life.
     average render 20.29 ms.
   So the 32 m cap more than halves the built geometry (−54%) and restores 60 FPS on 8k prims; the mechanism (low
   distance stops building far geometry) is verified. The remaining question is scale only, not behavior.
+  **Completed 2026-12-11 at 32k objects:** the fixture density clamp was raised to 128, giving 16,384 linked pairs
+  (**32,780 scene objects**), and the same DD 32 vs 96 A/B ran on a Debug build with a camelCase settings file:
+  - DD 32: **33 active static cells, 2,931,082 active vertices, 1,575 static batches, 197 visible**, frame P50
+    16.73 ms / average render 3.72 ms, 5 hitches.
+  - DD 96: **65 cells, 6,450,290 vertices, 3,816 batches, 672 visible**, P50 16.67 ms / render 3.33 ms, 4 hitches;
+    the initial static build took 5,075 ms.
+  The 32 m cap halves the built geometry and visible draw calls at tens-of-thousands scale, and the scene still runs
+  at 60 FPS. Caveat: this is the synthetic fixture, not a live region; the initial DD-96 build allocated **3.72 GB**
+  (see the allocation-free-builders item in `performance-todo.md`). That allocation was then cut to **1.63 GB**
+  (−56%) by reusing one per-cell vertex/index scratch list instead of growing a new one per cell; the remaining
+  large cost is the retained per-cell arrays the GPU upload needs.
 
 ## B. HUD rendering (attachments on HUD points 31–38)
 
@@ -468,7 +479,12 @@ Implementation plan:
   `WorldScene.ClearPreservingSelfAvatar` (called from `HandleRegionEntered`) drops region objects but re-adds the self
   avatar and its attachment subtrees under local ids above the simulator's range, preserving their geometry, attachment
   transforms/skins and referenced textures. The first update that carries the same object id replaces the preserved copy.
-  Covered by two `WorldSceneTests`; live crossing verification still pending (see Blockers).
+  Covered by two `WorldSceneTests`; the live crossing attempt on 2026-12-11 is blocked by region geography:
+  teleported to the east border of Sandbox Island (250,128,30, facing +X) and walked east for two minutes with
+  `LIBFOPSLOP_VIEWER_TEST_NEIGHBOR_REGIONS=8`; the avatar oscillated between x≈255.5 and x≈256.7 without a
+  simulator handoff, `scene.terrainPatches` stayed 256 and `/events` recorded no region change, so the GUI
+  session had no connected east neighbour. The crossing behavior needs a GUI session whose adjacent region is
+  connected (the library-level cross-region feature exercised Ahern/Dore). See Blockers.
 - [x] Confirm walk/run blends with idle and stops cleanly while attachments stay on the body. Live Moose Beach
   verification with the diagnostics movement controls: holding Forward moved the avatar (65.27 → 65.70, 67.55) and
   `animationPlayback.selfLocomotion` reported **Walk** with the walk animation playing; releasing it returned to
@@ -576,23 +592,52 @@ Large structural items (detail and measurements live in `performance-todo.md`; t
   material bounds all apply the same per-frame matrix. `ReplaceObjects` now normalizes `MovingSinceRevision` from the
   source scene's timeline so captured scenes (offline fixture) also join the dynamic build. Fixture screenshot shows
   the moving green box at its updated transform (`modelBatches=1`); 331 tests pass.
-- [ ] Avatar impostors / complexity limits for crowds (P5/section 6). The 12-nearest full-avatar limit, matching animation
-  cap and low-poly proxy mannequins for the rest are in; pre-rendered billboard impostors and jelly-doll simplification
-  remain.
-- [ ] Material uniform buffers instead of per-batch uniform calls (section 5).
+- [x] Avatar impostors / complexity limits for crowds (P5/section 6). The 12-nearest full-avatar limit, matching animation
+  cap and low-poly proxy mannequins for the rest are in; per-avatar 256² billboard impostors for the farthest remote
+  avatars are now on by default (Preferences > World toggle, `WorldAvatarImpostors`; the diagnostics `impostors`
+  action overrides them). Live Sandbox Island replaced one avatar's 47 batches / 3,020 triangles with a single
+  card. A true jelly-doll simplified bake source remains an optional refinement; implementation history is in
+  `docs/avatar-impostors-design.md` and `performance-todo.md` section 6.
+- [x] Material uniform buffers instead of per-batch uniform calls (section 5). Investigated 2026-12-11: the existing
+  per-slot uniform cache already collapses ~40 touched slots to ~2.7 driver calls per batch (5,451 skips), so a UBO
+  would add buffer upload/bind work without removing meaningful cost. New `drawStats.materialUniformCalls`/
+  `materialUniformSkips` and `textureBindCalls`/`textureBindSkips` counters record the submission floor for future
+  batching work; skinned-state uniforms are cached per program as well.
 - [x] Compact vertex format (packed normals/colors, half UV1–3, float UV0 and position; 44 B / 60 B skinned instead of
   72 B), verified in fixture and live avatar rendering.
 - [ ] Shader permutations per material/feature instead of the uber-shader (section 3).
 - [x] Render resolution scale and dynamic resolution targeting frame time (section 3): fixed 50–100% scales plus an
-  Auto mode that adapts the scale to the observed frame time, fixture-verified.
-- [ ] Progressive/Range texture fetch (section 4). Projected-radius prioritization and off-screen deprioritization are implemented.
+  Auto mode that adapts the scale to the observed frame time, fixture-verified. **Corrected 2026-12-11:** Auto now
+  adapts to the measured render-stage cost instead of the frame interval alone, because Avalonia's compositor can
+  lock at 2× the display period (33.3 ms) while the render callback takes 2–3 ms; the old logic lowered the scale
+  every second down to 0.5 during such a lock and could never raise it. `ShouldLowerDynamicRenderScale` requires the
+  stage cost near/above the target (or a long interval plus a stage cost above 75% of target), and
+  `ShouldRaiseDynamicRenderScale` raises at stage < 60% of target. `frameLoop.dynamicRenderStageMilliseconds` and
+  `dynamicRenderScaleAdjustments` expose the driver; `DynamicResolutionTests` covers the lock false-positive, real
+  render pressure, the 0.5 floor and the raise threshold. Live fixture with Auto + frame caps 57/58 kept scale 1.0
+  with 0 adjustments at P50 16.7 ms (the cadence stayed in its fast state during the check).
+- [x] Progressive/Range texture fetch (section 4). Projected-radius prioritization and off-screen deprioritization are implemented.
+  Feasibility and implementation plan: `docs/progressive-textures-design.md` (2026-12-11) — CDN Range verified live,
+  CoreJ2K prefix decode measured, checkpoint sizes, touch points, tests and risks. `Content-Range` is captured by the
+  HTTP layer and parsed by `ViewerAssetRange`; `TextureImageService.DecodeTextureToRgbaPrefix` is the strict prefix
+  decoder. Demand-capped previews (8/32/64 KB for 128/256/512 px) and the background refine loop are now **on by
+  default**; `LIBFOPSLOP_PROGRESSIVE_TEXTURES=0`/false/off opts out and `=2` forces full-detail surfaces as a
+  diagnostics mode. Live Moose Beach at 65/64/23: 85 previews, 0 fallbacks, 3 refinements, 0 warnings, textures
+  settled, crisp captures; counters in `loadTimeline.progressivePreviews`/`progressiveFallbacks`/`progressiveRefinements`.
 - [x] Persistent per-region object cache advertising `ObjectUpdateCached` (section 4). Terse transforms and lazily fetched properties are not merged into the cached rows.
 - [ ] Apply object updates off the UI thread with a per-frame budget (section 7).
 - [x] GPU-compressed textures (BC1/BC3) with disk-cached compressed payloads (section 4). ETC2 for hosts without S3TC remains open.
 
 - [x] P3 CPU-RGBA release, per-cell static rebuilds, and the flexible/moving dynamic path (performance-todo sections 1 and 4). Remaining items stay tracked in `performance-todo.md`.
-- [ ] Audit every frame stage for remaining allocation and draw-call cost (batch sorting/state keys, material UBOs,
-  particle buffers, post-processing, shadow/probe scheduling).
+- [x] Audit every frame stage for remaining allocation and draw-call cost. Steady-state allocations are attributed
+  by `frameLoop.frameUpdatingAllocatedBytes`/`renderAllocatedBytesPerFrame` (render ~1.0 KB/frame, update 232 B/frame)
+  and per-timer counters (`worldTickAllocatedBytes` 24 KB/s, `lodScanAllocatedBytes` 0, `radarTickAllocatedBytes`
+  82 KB/s, `animationTickAllocatedBytes` ~204 KB per 33 ms tick = 6.1 MB/s of a 7.3 MB/s total); draw calls are
+  broken down by kind, opacity and material features in `renderer.meshBuilds.drawStats` (live Shermerville: 149
+  calls, 45 of them transparent for only 5% of triangles — 43 static batches drawing just 674 triangles plus 2
+  avatar batches drawing 5,627). During streaming the rate rises to 13–19 MB/s from object/mesh/texture churn, and
+  every missed-vsync frame is now a `frame-hitch` `/events` entry with GC/upload deltas for correlation. Details in
+  `performance-todo.md` section 5. Material UBOs and shader permutations stay tracked there.
 - [x] HUD draw-call culling (2026-12-10): `DrawHud` drew every batch, and large worn HUD linksets (the Shermerville
   gesture panel has ~100 prims positioned off-screen) cost a draw call each. Batches whose bounding sphere lies
   entirely outside the HUD orthographic range (x ±aspect/2, y ±0.5) are now skipped. Measured live in Shermerville:
@@ -603,7 +648,11 @@ Large structural items (detail and measurements live in `performance-todo.md`; t
   occasional right-click context record. Dispatcher timers now use explicit Normal/Default priorities, and camera
   refresh runs once per animation frame rather than per rendered frame.
 - [ ] Draw-distance-driven LOD/culling and adaptive quality for weak GPUs.
-- [ ] Investigate progressive/streaming asset priorities and background-window throttling.
+- [x] Progressive/streaming asset priorities and background-window throttling. Demand buckets and off-screen
+  deprioritization are implemented (section 4); the render loop already dropped to 4 FPS unfocused, and the avatar
+  pose tick now pauses entirely while the World tab is hidden and caps at 5 Hz while the window is inactive
+  (live: Chat-tab process allocation 6.05 → 0.19 MB/s, avatar tick 204 KB → 0, gen0 7 → 0). The `avatarAnimation`
+  diagnostics action A/Bs posing while the World tab stays visible.
 
 ## F. Region environment / EEP-Windlight lighting (missing, discovered 2026-12-10)
 
@@ -683,6 +732,12 @@ Live Shermerville data (2026-12-10, badcoder):
   (`uMoonDirection`/`uMoonColor`) discs independently of which one lights the scene, using the EEP sun/moon rotations
   and `moon_brightness`. The preset scenes render with the correct body visible (e.g. Day shows the sun, Night the
   brighter moon); `_environmentLightDirection` remains the light/shadow direction.
+- [x] **Moon shadows (2026-12-11)**: the directional-shadow capture and cascade count are gated by the active
+  light being above the horizon (`HasDirectionalShadowLight`, render-space Y) instead of `_environmentDaylight`,
+  so the cascades follow the moon after sunset exactly as they follow the sun. Live Sandbox Island at
+  `environmentPosition=0` (moon at the zenith, `daylight=0`): the status line reported `shadow cascades x2`, and an
+  A/B with `directionalShadows` off changed 62,261 pixels (avatar-region 15,188, max 186 at the avatar) —
+  `agent-temp/moonshadow-night-*.png`. `ShadowCasterCullingTests` pins the light-direction gate.
 - [x] **Environment water color and glint**: `WorldEnvironment.Resolve` now reads the water track's
   `water_fog_color` (track 0, e.g. Shermerville `(0.016, 0.149, 0.251)`), and the main shader's water branch uses it
   as the base water color (dimmed with the daylight factor) instead of the fixed `baseColor × 0.55`; the specular
@@ -766,6 +821,20 @@ Live Shermerville data (2026-12-10, badcoder):
   what makes the model read well. Per user feedback the visible cloud pass was reverted to the previous authored-map
   smoothstep (white = cloud, half-scale sampling, slow drift), which looked much better at this scale; the parsed
   parameters and uniforms remain for a future dome-projection port. 514 Avalonia tests (`ResolveReadsTheCloudLayerParameters`).
+  **Follow-up (2026-12-11):** the density model now has a real implementation behind the `cloudModel` diagnostics
+  action (`POST /input {"action":"cloudModel","mode":0|1|2}`, `/status.renderer.cloudModel`). Mode 1 is the official
+  `cloudsV.glsl` dome UV (planar unit-direction projection, horizontally flipped per SL-13084, zoomed about the
+  center by `cloud_scale`) and mode 2 reuses the same density/self-shadow/color math on our perspective
+  ground-plane UV (`direction.xz / (direction.y + 0.18)`). The color path is now faithful: the atmosphere
+  attenuates the cloud lighting by `sqrt(transmittance)`, the skyF below-cloud haze color is added unattenuated
+  and untinted by `cloud_color`, and clouds are **not** dimmed by `cloud_shadow` themselves (only the below-cloud
+  haze is). Mode 1 confirms why the first attempt failed: the official dome only spans a 22.5° cap (the viewer
+  renders it as a 3D cap), so its planar UV is only well-conditioned near the zenith; applied to our full-screen
+  sky it produces radial streaks toward the horizon. Mode 2 gives natural, shaded cloud bodies at day and dusk
+  (`agent-temp/live-day4-mode2.png`, `live-dusk4-mode2.png`; mode 1 streak comparison `live-day4-mode1.png`).
+  The default remains mode 0 (the authored-map smoothstep) pending a visual preference decision; `/environment`
+  now also reports `cloudTextureId`/`moonTextureId`/`waterNormalTextureId` and the raw atmosphere
+  ambient/sunlight/blue/haze/glow values used by these models. 584 Avalonia tests pass.
 - [x] **Authored sun disc (`sun_id`, 2026-12-10)**: the sky frame's `sun_id` is parsed into
   `WorldEnvironmentLighting.SunTextureId`, loaded through the texture cache and kept resident; the sky pass projects
   the view direction onto the sun's tangent plane and samples the inner 90% of the authored disc (same path as the
@@ -786,12 +855,34 @@ Live Shermerville data (2026-12-10, badcoder):
   `ice=1` renders the authored rainbow-coloured halo ring around the setting sun (`agent-temp/halo-sunward.png`),
   `moisture=1` renders the classic antisolar rainbow arc with the moon inside (`rainbow-antisolar.png`), and
   `moisture=ice=0` removes both (`optics-off.png`). 513 Avalonia tests.
-- [ ] Remaining environment work: the base sky gradient is still the linear `legacy_haze` mix; a follow-up could
-  tone-map the full `skyF.glsl` atmospheric color (exposure/tonemap are needed or it washes out the palette) and add
-  the rainbow/halo layers (`rainbow_id`/`halo_id` textures).
-- [ ] Verify against `nopfront.jpg`: compare a face crop at `environmentPosition=0.4`/`0.75` with the reference. The
-  environment tone now matches (lavender dusk), and the remaining face differences are the authored violet-vs-blue eye
-  tint and lighting/exposure, not geometry or mapping.
+- [x] Remaining environment work: the full per-pixel `skyF.glsl` atmosphere with exposure/tonemapping is implemented
+  (2026-12-11) as the diagnostics `atmosphereGradient` mode. The raw `legacy_haze` coefficients
+  (`blue_density`/`blue_horizon`/`haze_density`/`haze_horizon`/`density_multiplier`/`max_y`/`glow`/`ambient`/
+  cloud-shadow/sun-go-light factor) come from `WorldEnvironmentLighting`, the sky shader evaluates the official
+  transmittance, haze glow and below-cloud blend per fragment, and applies the Khronos Neutral tonemap
+  (`tonemapUtilF.glsl`) at a configurable exposure before compositing clouds/optics. The default remains the authored
+  `legacy_haze` palette because the atmospheric A/B is a subjective palette change: live captures at exposure 1.0
+  showed a rich day blue with a bright horizon (close to the authored sky), a blue dusk with a distinct pink horizon
+  band versus the softer lavender legacy dusk, and a near-black night; exposure 0.5 was too dark and exposure 2–3
+  washed out at day (`agent-temp/perpixel-*.png`). The CPU `WorldEnvironment.TonemapNeutral` mirrors the GLSL curve
+  and is unit-tested; `POST /input {"action":"atmosphereGradient","enabled":true,"exposure":1.0}` toggles it for A/B.
+  The rainbow/halo layers remain as before.
+- [x] Verify against `nopfront.jpg`: a side-by-side face crop at `environmentPosition=0.4` (`agent-temp/face-side-by-side.png`)
+  confirms the head structure and material match; the environment tone is the same lavender dusk. The remaining
+  differences are the authored violet-vs-blue eye tint and lighting/exposure, not geometry or mapping.
+- [x] Full live GUI smoke (2026-12-11): `tools/gui-live-smoke.ps1 -TimeoutSeconds 180` passed end-to-end as badcoder
+  in Sandbox Island (`GUI_LIVE_SMOKE_PASSED`) after harness fixes for real automation failure modes found in this
+  environment: (1) with a 3.9k-item tree the first permission-tagged row can be realized far below the viewport, so
+  the script now prefers an on-screen row inside the inventory window, calls `ScrollItemPattern.ScrollIntoView`, and
+  rejects off-screen click points; (2) a right-click can land on an unrelated foreground dialog (an IDE file dialog
+  did), so `ProcessAtPoint` now verifies the viewer owns the click point and reports a distinct `SMOKE_BLOCKED`
+  instead of a false missing-menu regression; (3) the item properties check opens `Properties…` from the context
+  menu (double-click is type-dependent: textures/sounds/animations/landmarks open previews, worn objects toggle) and
+  matches the accessible name by prefix because the ellipsis may be three periods. The run covered login, toolbar,
+  parcel audio, movement pad, Nearby menu/filter, mini-map zoom/dots/pan, friends rights, group members/info/people,
+  attachments shortcut, inventory counts/permissions/UUID/properties/outfit filter/cache, objects and object
+  properties, attachment rows/properties, profile map/details, About Land, map dots, preferences, outbound chat,
+  transcript copy/selection/find, nearby chat/IM, the chat menu and the persistent inventory cache.
 
 ## G. Blockers
 
@@ -799,4 +890,8 @@ Live Shermerville data (2026-12-10, badcoder):
   location to `Straits of Shermerville` and asked for login start `last`, with a new reference `nopfront.jpg` (see
   section 0). The HUD/draw-distance/walking checks were live-verified at Moose Beach; the old request for the exact
   Bonifacio top-right coordinate from `last.jpg` is no longer needed unless those specific screenshots are revisited.
+- [ ] **Live GUI region-crossing check.** Needs a GUI session with a *connected* adjacent region. A 2026-12-11
+  attempt at Sandbox Island's east border walked the avatar for two minutes with no handoff and no neighbour
+  terrain (256 patches), with or without `LIBFOPSLOP_VIEWER_TEST_NEIGHBOR_REGIONS=8`; use a location whose sim
+  links a neighbour, or drive the crossing through a region known to hand off.
 - [ ] Do not install packages/software; mark here and ask first.

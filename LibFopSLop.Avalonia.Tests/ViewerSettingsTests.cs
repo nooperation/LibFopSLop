@@ -60,6 +60,34 @@ public sealed class ViewerSettingsTests
     }
 
     [Fact]
+    public void AvatarImpostorsDefaultOnAndRespectAnOlderSettingsFile()
+    {
+        Assert.True(new ViewerSettings().WorldAvatarImpostors);
+        // A settings file written before the preference existed must keep the new default.
+        Assert.True(JsonSerializer.Deserialize<ViewerSettings>("{}")!.WorldAvatarImpostors);
+
+        var json = JsonSerializer.Serialize(new ViewerSettings { WorldAvatarImpostors = false });
+        Assert.False(JsonSerializer.Deserialize<ViewerSettings>(json)!.WorldAvatarImpostors);
+    }
+
+    [Fact]
+    public void SettingsStorageIsCamelCaseAndAcceptsEitherSpelling()
+    {
+        var json = JsonSerializer.Serialize(
+            new ViewerSettings { WorldDynamicRenderResolution = true },
+            ViewerSettings.SerializerOptions);
+        Assert.Contains("\"worldDynamicRenderResolution\": true", json, StringComparison.Ordinal);
+
+        // The viewer writes camelCase, but an agent-written test settings file may use either form.
+        Assert.True(JsonSerializer.Deserialize<ViewerSettings>(
+            "{\"worldDynamicRenderResolution\":true}",
+            ViewerSettings.SerializerOptions)!.WorldDynamicRenderResolution);
+        Assert.True(JsonSerializer.Deserialize<ViewerSettings>(
+            "{\"WorldDynamicRenderResolution\":true}",
+            ViewerSettings.SerializerOptions)!.WorldDynamicRenderResolution);
+    }
+
+    [Fact]
     public void EachThemeHasItsOwnCompletePalette()
     {
         var settings = new ViewerSettings();

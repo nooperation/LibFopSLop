@@ -1,5 +1,57 @@
 # World renderer TODO
 
+## Screen-space ambient occlusion (2026-12-11)
+
+- [x] Add the official deferred SSAO kernel to the forward pipeline. The scene depth texture is
+  reconstructed through the inverse main projection and run through the `aoUtil.glsl`
+  `calcAmbientOcclusion` / `sunLightSSAOF.glsl` kernel: 8 exponentially spread screen samples reflected around a
+  per-pixel hash rotation, the `dot(samppos - 0.05·norm - pos, norm) > 0` tangent-plane test, `1/dist²` falloff
+  clamped by `1/factor`, and samples closer to the camera treated as "no data". View-space normals are
+  reconstructed from the four depth neighbours (closer sample per axis, so silhouettes fall back to a one-sided
+  difference) because the forward path has no normal buffer. Parameters match the official settings
+  (`RenderSSAOScale` 500, `RenderSSAOMaxScale` 200, `RenderSSAOFactor` 0.3). The factor renders to a
+  half-resolution target and is smoothed by a separable 5-tap Gaussian (the official pipeline also blurs its AO
+  buffer) before the post pass multiplies the scene colour at 0.8 strength after FXAA, with bloom left additive.
+  This is a forward-pipeline approximation of the official ambient-only application: it darkens the final scene
+  colour rather than only the sky/ambient term, and it applies to the water surface as well. Active on the
+  scene-target tiers (Balanced and above; Low has no scene target or depth texture). Diagnostics: `ssao`
+  A/B toggles the pass, `ssaoDebug` shows the raw factor (white = unoccluded, which also confirmed no silhouette
+  halos), and `meshBuilds.ssao` reports enabled/debug/active/size/lastMs. Frozen fixture A/B at the default view:
+  mean 7.47/765, 275,609 pixels >12, max 261 before the blur; after the separable blur the pass is artifact-free
+  and all five `tools/render-regression.ps1` views were re-baselined and then matched exactly. Live Sandbox
+  Island at the auto-selected Balanced tier: 465×426 half-res target, 0.11 ms pass, post stage
+  0.092 → 0.121 ms, P50 16.7 ms and average render 9.0 ms unchanged across on/off benchmark windows.
+  604 Avalonia tests pass.
+
+## Atmospheric fog round (2026-12-11)
+
+- [x] Port the official EEP atmospheric fog into the world fragment pass. The simple square-exponential
+  `mix(rgb, horizon, 1 - exp(-(dist·density)²))` fog is replaced, when a resolved sky exists, by a faithful
+  port of `atmosphericsFuncs.glsl` `calcAtmosphericVars` plus the deferred pipeline's `atmosFragLighting`
+  (`atmosphericsF.glsl:35-42`): the eye ray is camera-relative with the official `max_y` altitude clamp;
+  sunlight is attenuated by `(blue_density + haze_density·0.25)·density_multiplier·max_y` divided by the
+  light direction's elevation; the per-channel haze integral is
+  `exp(-combined_haze · |rel_pos| · density_multiplier · distance_multiplier)`; `atten` multiplies the lit
+  colour (official uses `atten.r`), the anti-solar haze-glow tower
+  (`glow.x` width, `glow.z` falloff, the +0.25 floor and `sun_moon_glow_factor`) shapes the additive term, and
+  `additive = (blue_horizon·blue_weight·(sunlight·(1-cloud_shadow) + ambient + (1-ambient)·cloud_shadow·0.5) +
+  haze_horizon·haze_weight·(…)) · (1-atten)` is added as `srgb_to_linear(additive·2)`, clamped to 10. This is
+  the same linear-space application as `fullbrightF.glsl:83-92` and `waterFogF.glsl:115-144`, so the shader's
+  existing linear lighting pipeline and final `linearToSrgb` are untouched.
+  `legacy_haze.distance_multiplier` (official default **0.8**, `llsettingssky.cpp:1226`) is now parsed and
+  blended with the frame values; `/environment` exposes `AtmosphereDistanceMultiplier`, and the other raw
+  coefficients already surfaced (`AtmosphereBlueDensity/Horizon`, `HazeDensity/Horizon`, `DensityMultiplier`,
+  `MaxY`, `Glow`, `Ambient`, `Sunlight`, `SunGlowFactor`, `CloudShadow`) are uploaded as `uAtmos*` uniforms.
+  The legacy fog stays for the fixture (no resolved environment), region transitions and underwater water fog,
+  and the `atmosFog` diagnostics action (default enabled) A/Bs the two. Live Sandbox Island, forced day
+  position 0.5 and a frozen clock: the far-terrain crop (0,330 400×200) changed by mean **13.76/765** with
+  **17,620 pixels > 12** and max 218 when the atmospheric fog was switched off, while the whole frame changed
+  by mean 6.79/70,207 pixels (the rest is the still-animating avatar); the atmospheric path fades the
+  draw-distance terrain into the sky's horizon haze instead of leaving the legacy fog's harder cut. Offline,
+  all five `tools/render-regression.ps1` views still match their baselines (fixture keeps the legacy path,
+  shader compiles on ANGLE). 599 Avalonia tests pass, including the new shader-port and
+  `distance_multiplier`-parse tests.
+
 ## Streaming-performance round (2026-12-08, later)
 
 - [x] Fix the root cause of stalled animation, LOD and texture sweeps: Avalonia 12's `DispatcherTimer` defaults to `Background`, below `Input`, `Default` and `Render`, so every timer with the default priority starves while a region streams events or the world view composites. The world timer, avatar animation timer, avatar-dispatch timer and viewport frame-scheduling timer now use explicit priorities (`Default` for workload timers, `Normal` for scheduling). Live `/status` ticks went from 0 over 90 s to 1/s world and ~10/s animation while the world view was open.
@@ -114,7 +166,7 @@ These are verified repairs, not a claim of full viewer parity. PBR terrain, GLTF
 - [x] Apply loaded texture alpha to animated avatar bodies and worn attachments in the overlay. Live baked head/upper/lower textures reported `hasAlpha: true`; the overlay previously used the opaque face material directly, while only the static mesh resolved texture alpha. The overlay now promotes opaque materials with alpha textures to blended rendering.
 - [x] Compose the self avatar's wearable layers client-side from the Current Outfit Folder and run soft-body/soft-skirt physics. `SecondLifeWearableCompositor` ports `LLTexLayer`'s color/alpha compositing (global colors, param colors, alpha params, static color and mask TGA layers, visibility masks, `IMG_INVISIBLE` hiding), publishes six 512-pixel region textures, and routes them to the self avatar's baked faces without touching peers. The physics port registers all six `LLPhysicsMotion` motions, tracks avatar-space joint motion, drives parameters 1200–1207 (including the skirt morph 1203), clamps driven weights to their declared ranges, and runs on the 20 Hz animation tick. Live 2026-12-07: the classic Girl Next Door avatar wore a Library "Female Bollywood Sari Skirt" added through `WearLibraryItemAsync`; composition produced head/upper/lower/eyes/hair/skirt regions and the skirt face used the composed texture. With the worn physics item's Max Effect = 3, walking 14.9 m moved every driven parameter (clamped maximum 3.0) and the skirt mesh's Z span changed by 1.29 m.
 - [x] Bakes-on-Mesh texture substitution. Worn meshes that use the viewer's `IMG_USE_BAKED_HEAD/UPPER/LOWER/EYES/SKIRT/HAIR` sentinels (`indra_constants.cpp:80-90`) now resolve each sentinel to the owning avatar's baked or client-composed face in the avatar overlay, matching `LLViewerObject::getBakedTextureForMagicId`; sentinel ids are no longer downloaded as placeholder assets. A regression test covers the upper-body sentinel.
-- [x] Fix classic-mesh skinning for full mesh bodies. The skin block's `alt_inverse_bind_matrix` translations are the bind-pose joint positions, so `WorldMeshSkinPalette` poses a bind skeleton from them instead of treating them as offsets; `pelvis_offset` shifts the avatar root, `lock_scale_if_joint_position` keeps the bind scale, bind-shape normals use the inverse-transpose, and the palette is capped at the viewer's 110 joints with joint indices clamped. The Senra body's spiral had the same root cause; live mesh-body verification is still pending.
+- [x] Fix classic-mesh skinning for full mesh bodies. The skin block's `alt_inverse_bind_matrix` translations are the bind-pose joint positions, so `WorldMeshSkinPalette` poses a bind skeleton from them instead of treating them as offsets; `pelvis_offset` shifts the avatar root, `lock_scale_if_joint_position` keeps the bind scale, bind-shape normals use the inverse-transpose, and the palette is capped at the viewer's 110 joints with joint indices clamped. The Senra body's spiral had the same root cause; live mesh-body verification resolved 2026-12-08 (mesh assets load and skin palettes fit the worn Zoe suit; `PARAMS_MESH` 0x60 and the ExtraData-clearing finding are recorded in the round memory).
 - [x] Follow the whole worn linkset, not just attachment roots. Rigid child prims are placed by the composed attachment transforms and skinned child prims use the same avatar-local palette; the static mesh builder skips the entire worn subtree so children cannot stay at their stale region transform. Regression tests cover rigid and skinned children.
 - [x] Match `LLVolume` face geometry more closely: per-face material slot ordering (begin cap, four box sides or one swept side, inner face, end cap, profile cuts), cap UVs derived from the profile points with the bottom cap mirroring v, profile-cut UVs that use s = 0/1 across the cut and the path's texture T as v, shared per-face side normals with the viewer's doubled quad-diagonal contribution and T/S seam wrapping, the half-circle profile treated as open (it uses angular scale 0.5), and degenerate cap/cut quads skipped. Regression tests cover face slots, cap and cut UVs, outward side normals and winding.
 - [x] Stitch sculpt side normals the way `LLVolumeFace::createSide` does: double the triangle contribution at the shared quad corner, average the normal across sphere poles, wrap normals across the S seam for sphere/torus/cylinder sculpts, and wrap T for tori.
@@ -139,8 +191,8 @@ These are verified repairs, not a claim of full viewer parity. PBR terrain, GLTF
 - [x] Decode `LightImage` projector parameters and render the two nearest as spot cones pointing along the object's local -Z axis, using fov, focus and ambiance plus the scripted light colour/radius/falloff.
 - [x] Project the resident `LightImage` texture through the spot cone with a per-light projector matrix and fall back to an untextured cone when the texture has not loaded.
 - [x] Add a directional-light shadow map: a 1024² depth texture is captured from the sun direction and sampled with a 9-tap PCF filter on direct lighting. The fixture reports **shadow map** at 32 FPS.
-- [x] Add two 512² spot/projector shadow faces packed into the bottom half of a shared 1024² shadow atlas, using each light's projector view-projection and a 9-tap PCF filter on the spot contribution. The fixture reported **spot shadows x2** at 31 FPS.
-- [x] Split directional sunlight into two 1024² cascades (near/far) with a distance-based shader selection. The fixture reported **shadow cascades x2**.
+- [x] Add two 512² spot/projector shadow faces packed into the bottom half of a shared 1024² shadow atlas, using each light's projector view-projection and a 9-tap PCF filter on the spot contribution. The fixture reported **spot shadows x2** at 31 FPS. **`shadowUtil.glsl` parity 2026-12-11:** spot shadow sampling now applies the official normal offset (`pos += norm * 0.04`, `RenderSpotShadowOffset` default in `settings.xml`), with a `spotShadows` diagnostics toggle (also `renderer.shadowsEnabled`) for A/B captures. A ground-facing fixture view shows mean 8.868 / 296,669 pixels >12 / max 239 when spot shadows are toggled; the default view is unaffected because the fixture's spot cones do not reach its visible surfaces.
+- [x] Split directional sunlight into two 1024² cascades (near/far) with a distance-based shader selection. The fixture reported **shadow cascades x2**. **`shadowUtil.glsl` parity 2026-12-11:** the fragment lookup now offsets the shadow position along the sun direction by `(1 - N·L) * 0.02`, matching the official `sampleDirectionalShadow` slope-scaled offset (`shadowUtil.glsl:105-109`, `RenderShadowOffset` default 0.01 × 2) instead of relying only on a constant depth bias, and the two cascades are blended across a ±15% transition band around `uShadowSplit` (the official samples up to four cascades with weighted transitions), so a hard resolution seam cannot appear at the split. The fixture still shows a clear directional-shadow A/B (mean 2.145, 69,394 pixels >12, max 80), `shadowDrawStats` reports 8 batches / 1,016 triangles / 1 blend + 1 invisiprim skipped, and all five render-regression views remain byte-identical across runs.
 - [x] Add point-light shadow cubes. The nearest point light renders six 256² faces into the top half of the shared shadow atlas, while the two spot faces occupy the bottom half; the shader selects a cube face from the light-to-fragment direction and applies 9-tap PCF to light 0. The fixture reported **point shadow** at 31–32 FPS. A diagnostics `pointShadows` action can disable it for A/B captures.
 - [x] Refactor the sampler budget instead of splitting the pipeline: the two directional cascades now render into one 2048×1024 depth atlas sampled through a single `uShadowMapAtlas` sampler. That freed one texture unit, which now carries the planar mirror texture; the point-light shadow reuses the spot shadow atlas. The fragment shader is still exactly at 16 samplers.
 - [x] Render particle beams as stretched source-to-target quads, and orient follow-velocity particles along their screen-space motion.
@@ -159,6 +211,155 @@ These are verified repairs, not a claim of full viewer parity. PBR terrain, GLTF
 - [x] Render PBR terrain materials. Each handshake detail asset is fetched as both a texture and a GLTF material, and the region's `ModifyRegion` overrides (`ObjectsClient.GetTerrainMaterialOverridesAsync`) are applied per swatch. As in `LLTerrainMaterials::getMaterialType`, any loaded detail texture keeps legacy texture terrain; otherwise the swatches render with the `pbrterrain` shader math: the 0.1 ramp-mix threshold, three-plane triplanar sampling with blend factor 8 and the 0.01 threshold, the viewer's per-plane UV orientation, `terrain_texture_transform` with `RenderTerrainPBRScale` (8 m), base-colour/ORM/emissive factors, flat-normal and white fallbacks, and the MASK minimum-alpha discard. Because the world shader is already at the 16-sampler limit, the four swatches of each channel are packed into 2x2 atlases with independent per-cell mip chains. Explicit-LOD profiles sample with a mip-scaled half-texel inset; legacy profiles now use the same inset while relying on implicit LOD. Tangent frames come from screen-space derivatives per plane rather than the viewer's normal-swizzle hack. The paint map is a local bake of the viewer's height/noise weights (`LLTerrainPaintMap::bakeHeightNoiseIntoPBRPaintMapRGB`), not a region asset/capability; custom local painted weights cannot be retrieved from the simulator.
 - [x] Play GLTF animations. `WorldGltfAnimation` samples the first animation of a GLTF asset on the shared render clock, wrapping time like `LL::GLTF::Animation::apply`, and re-poses node and skinned vertices. Static objects rebuild at 5 Hz and worn ones with the avatar overlay. STEP and CUBICSPLINE interpolation follow the glTF spec, which goes beyond the viewer's linear-only sampling.
 - [x] Arbitrate mesh joint overrides avatar-wide. `SecondLifeJointOverrides` collects position overrides above the 0.1 mm threshold from every rigged attachment with alternate bind matrices, picks the largest mesh UUID per joint as `LLJoint::findActiveOverride` does, locks scale for overridden joints, and applies the winning pelvis offset. The skeleton pose, attachment points and skin palettes all use the same overridden pose.
+- [x] Legacy `LLMaterial` glossiness and environment intensity. `ApplyLegacyMaterial` now maps the material fields
+  the way the official viewer does: specular color RGB from the material color, glossiness from
+  `SpecularExponent / 255` (the official `specular_color.a` uniform, `llvovolume.cpp:5578-5581`), and
+  environment intensity from `EnvironmentIntensity / 255` as a separate value (`llvovolume.cpp:5583`) instead of
+  summing both into `SpecularStrength`. The shader multiplies glossiness by the normal map's alpha
+  (`materialF.glsl:223-227`), evaluates the official Blinn-Phong specular LUT analytically instead of sampling a
+  1,024×256 texture (`pipeline.cpp:1464-1486`: `n = glossiness³·368`,
+  `pow(N·H, n)·(n+2)(n+4)/(8π(2^(-n/2)+n))`), applies the `min(N·L·6,1)·shadow·Fresnel·LUT·G/(N·H·N·L)` highlight in
+  place of the GGX specular term, and scales the environment reflection by `environmentIntensity × specularMap.a`
+  (`materialF.glsl:306,367-402`). Specular map RGB is still applied per channel. `materialChannels` isolates each
+  channel; a forced-daylight A/B with the normal channel disabled changed **15,416 pixels in the avatar region**
+  (mean 7.44/765, max 261) and the specular-channel A/B changed **13,799 pixels** (mean 6.31, max 241), confirming
+  both live legacy maps. `/materials?feature=specular` finds the avatar's 6 legacy-material mesh objects with 270
+  specular-mapped faces (also normal-mapped, white specular color, glossiness 0.2) and now reports
+  `specularGlossiness`/`environmentIntensity` separately. `WorldMaterialLegacySpecularTests` covers the mapping;
+  528 Avalonia tests pass.
+- [x] Screen-space water refraction. Water was shaded as `mix(uWaterColor, sampleEnvironment(reflect(...)))`
+  with the EEP normal maps, Fresnel and a sun glint, but never sampled the rendered opaque scene. The renderer now
+  copies the opaque scene colour to a half-resolution refraction target after the opaque batches and before the
+  transparent pass (`glBlitFramebuffer`, ~0.1–0.6 ms at 824×565 on the Iris Xe, only when a water batch is visible),
+  binds it to the occlusion sampler unit for water batches (water has no occlusion map, so the 16-sampler budget is
+  unchanged), and samples it at `gl_FragCoord * texelSize + normal.xz * 6 * scale_above / sqrt(distance)` — the official
+  `waterF.glsl:244-280` distortion. The water track's `scale_above` is parsed (default 0.0299) and the surface
+  outputs alpha 1 while refracting so the seabed is not blended twice. The refracted seabed carries the official
+  water fog (see below) rather than the earlier authored-colour approximation. `waterRefraction` input action and
+  `meshBuilds.waterRefraction` diagnostics provide an on/off A/B (fixture: mean 24.7 diff, 864,657 pixels changed;
+  live Sandbox Island over open water: mean 2.96, 154,648 pixels changed, copy 0.19 ms, render 1.5–2.5 ms and frames
+  ~16.6 ms, so pacing is unaffected).
+  **Official water fog (2026-12-11):** every submerged fragment, viewed from above or below, is now fogged by
+  `waterFogF.glsl` `getWaterFogViewNoClip`: the eye ray's path from the water-plane intersection to the fragment
+  gives `F=0.98`, `t1 = -kd·F^(ks·e0)`, `t2 = kd + ks·es`, `t3 = F^(t2·l) - 1`,
+  `L = pow(min(t1/t2·t3, 1), 1/1.7)` and `D = 0.98^(l·kd)`, so the colour becomes
+  `color·D + linear(water_fog_color)·L` (waterFogF.glsl:40-74). The shader derives the official camera-relative
+  plane from a world-space `uWaterPlane`, `uWaterFogKS = 1/max(light elevation, 0.3)` (`llsettingsvo.cpp:1123`), and
+  the fog density uses `LLSettingsWater::getModifiedWaterFogDensity`: `pow(density, underwater_fog_mod)` while the
+  eye is under water (mod clamped 0–10, negative-density guard, `llsettingswater.cpp:378-401`); the water track's
+  `underwater_fog_mod` (default 0.25) and the official `water_fog_density` default (2.0) are parsed, the raw
+  `water_fog_color` is used instead of the daylight-scaled surface tint, and the water surface (render mode 2) and
+  HUD are excluded. The refraction copy now contains fogged seabed, so the surface no longer mixes 35% authored
+  water colour over it (`waterF.glsl` takes the copied colour directly). `waterFog` input action
+  (`meshBuilds.waterRefraction.fogEnabled`) A/Bs it: frozen fixture water view changed by mean 7.19,
+  491,111 pixels >12, max 143, with the seabed fading into the authored water colour; live Sandbox Island changed
+  the visible water band by mean 2.22 / 17,049 pixels (the region has no seabed below its water plane, so the
+  fixture is the submerged reference). `GetModifiedWaterFogDensity` and the `underwater_fog_mod` parse are covered
+  by tests; 601 Avalonia tests pass.
+  **Official water Fresnel (2026-12-11):** the surface's standard Schlick curve (0.02 + 0.98·(1−N·V)⁵) is replaced
+  by `waterF.glsl` `calculateFresnelFactors` (lines 162-179): three ripple layers (the two scrolling normal-map
+  layers and their 50/50 blend) each contribute `clamp01(dot(eye→fragment, wave)·fresnel_scale + fresnel_offset)`;
+  the squared sum is the refraction/reflection mix weight (`df2.x`, capped at 1) and the un-squared wavef term
+  (`df2.y`) scales the reflected radiance. `wavef` is the official
+  `normalize((wave1 + wave2·0.4 + wave3·0.6)·0.5)` shading normal. The water track's `fresnel_scale`/`fresnel_offset`
+  (defaults 0.3999/0.5) are now parsed and uploaded; the legacy Schlick curve remains behind the `waterFresnel`
+  diagnostics action (`meshBuilds.waterRefraction.fresnelOfficial`, default on). Frozen fixture A/B at the water
+  view: mean 18.82/765, 834,174 pixels >12, max 106 — the official water is visibly softer and less mirror-like at
+  grazing angles, matching the official reflection scaling. The five regression views were re-baselined to the
+  official look and then matched exactly across consecutive runs; 602 Avalonia tests pass.
+  **Underwater surface (2026-12-11):** the water track's `scale_below` (default 0.2) is now parsed, and the
+  refraction distortion switches from `scale_above` to `scale_below` while the camera is under the surface, as
+  `lldrawpoolwater.cpp:283-290` does. The surface seen from below no longer mixes the environment/planar
+  reflection: it shows the wave-distorted refraction copy and then receives the official water fog over the
+  distance to the surface, matching `class3/environment/underWaterF.glsl` (`fb = screenTex(distort)` followed by
+  `applyWaterFogViewLinearNoClip`). The generic fog branch applies water fog to render-mode-2 fragments only when
+  the eye is below the water plane (above water the surface stays excluded). Fixture verification with
+  `cameraPose` eye (130,128,19.2) below the water plane (water height 20): the upward view shows the teal water
+  volume with the HUD unaffected, the level view shows the underwater terrain with the distorted, fogged surface
+  band above it, and a frozen `waterFog` A/B changed 61,064 pixels (mean 4.73, max 26 — short 0.8 m path, so the
+  fog is physically light). 605 Avalonia tests pass.
+  **Water track blending (2026-12-11):** `TryReadWater` used to take the first water keyframe that had any
+  recognized field, so a day cycle with several water keyframes never followed the clock. It now resolves the
+  water track at the active day position through `BoundingKeyframes` and blends the bounding frames exactly as
+  `LLSettingsWater::blend` (`llsettingswater.cpp:235-266`) does: fog colour, fog density, `underwater_fog_mod`,
+  `fresnel_scale`/`fresnel_offset` and `scale_above`/`scale_below` are all lerped, and the dominant keyframe's
+  `normal_map` is used (texture ids cannot blend). `ResolveBlendsTheWaterTrackBetweenKeyframes` covers a
+  0.25-position blend across two water frames; 606 Avalonia tests pass. The fixture regression is unchanged
+  (the fixture has no environment).
+  **Fixture determinism fix:** the fixture viewer was reading the developer's saved preferences
+  (`worldQualityLevel`, draw distance, ...), so a saved High/4×-anisotropy profile produced different captures
+  than default settings (the visible deltas were anisotropic-filtered angled textures). `tools/start-world-fixture.ps1`
+  now launches the fixture with `LIBFOPSLOP_WORLD_FIXTURE=1`, a fresh `{}` settings file via
+  `LIBFOPSLOP_VIEWER_TEST_SETTINGS`, and the diagnostics port; the baselines are captured under those defaults
+  (Balanced, 2× anisotropy) and a restarted fixture session passes all five views (mean ≤ 0.023, no pixels over
+  12/765).
+  The half-resolution refraction copy's grazing-angle aliasing is filtered (2026-12-11) with a 4-tap cross at the
+  copy's texel size (`uWaterScreenTexelSize * 2`): the water branch averages four taps of the refraction copy and
+  uses the result for the refracted colour, while the exclusion mask keeps sampling the single distortion
+  coordinate. `waterRefractionBlur` A/Bs the filter and `meshBuilds.waterRefraction.refractionBlur` reports it;
+  frozen-time fixture A/B changed 747 pixels (mean 0.22, max 41), but the fixture's smooth seabed limits how
+  visible the shimmer is — live grazing water is the better reference. The whole-scene planar
+  water reflection is implemented (2026-12-11): a 512² RGBA+depth target renders the above-water scene from a
+  camera mirrored across the water plane. Geometry below the plane is discarded through a capture-only
+  `uWaterClip` uniform in the world shader, water faces are skipped in the capture, and the sky is drawn from
+  the mirrored camera. Water fragments sample the target projectively with the reflection camera's
+  view-projection (`uWaterReflectionViewProjection`) through the water faces' unused specular sampler unit
+  (2), so the 16-sampler budget is unchanged; the sample replaces the environment reflection inside the
+  Fresnel mix. Captured in the High/Ultra reflection stage window (mirror + water), disabled
+  below quality 2, while the camera is underwater, while it looks away from water, and on frames whose
+  predecessor exceeded 20 ms; at most every eighth frame, culled to 96 m with a 2× minimum-pixel radius.
+  Diagnostics: `waterReflection` A/B, `waterReflectionDebug`
+  shows the raw reflection image on the water surface, and `meshBuilds.waterRefraction` reports
+  reflectionEnabled/Supported/Captured/Captures/lastReflectionMs/size. Offline fixture: a red pylon and the
+  flexible/green prims show correct inverted reflections in the water; the debug view displays the mirrored
+  scene (inverted objects under the reflected horizon). Live cost (Sandbox Island, 99 visible batches,
+  quality 2, camera facing water): every-third-frame capture averaged a 1.33 ms mirror stage and raised
+  average render CPU 8.66 → 9.83 ms; the capture's own DrawSceneBatches costs 5–9 ms because it re-submits
+  the reflected scene and switches render targets (a fixed per-capture flush the 8-batch fixture does not
+  show). At the final cadence the mirror stage averaged 0.20–0.70 ms (0.8–9 captures/s under load), and
+  reflection-off windows still showed the compositor's bistable 16.7/33.3 ms cadence. **Capture-staleness bug
+  found and fixed 2026-12-11:** the slow-frame backoff (`previous frame > 20 ms → skip`) combined with the
+  compositor's 30 FPS lock (every frame ~33 ms) could skip the capture indefinitely, leaving the reflection
+  texture from an older camera pose — this is what made the render-regression `reflection` view alternate
+  between two stable states. The capture now always refreshes when the last capture is 500 ms old (a ≥2 Hz
+  floor) and exposes `waterRefraction.reflectionBatches` (batches drawn by the last capture; 0 would mean a
+  broken reflection frustum). With the fix, all five regression views match exactly across consecutive runs.
+  The same session exposed an unrelated pre-existing cost: a scripted emitter with 2,662 particles measured a 13 ms particle
+  stage while the scene stage was 4.5 ms — particle simulator/geometry attribution is the next investigation.
+  `WaterShaderSupportsThePlanarReflection` covers the shader wiring; 595 Avalonia tests pass.
+- [x] Water shoreline fade. The official `waterF.glsl` samples the scene depth at the refracted coordinate and fades
+  the refraction over the last 10 m of water depth. Implemented: the scene target's full-resolution 16-bit depth is
+  copied beside the colour (1:1 `glBlitFramebuffer` with `GL_DEPTH_BUFFER_BIT`, ~0.3–0.5 ms; depth blits cannot be
+  scaled portably), the water shader reconstructs view distances from `gl_FragCoord.z` and the sampled depth with the
+  main projection's near/far (`uCameraNearFar`), scales the distortion by `min(1, fade*10)` and dissolves the surface
+  into the raw scene colour at `min(1, fade*60)`, matching `waterF.glsl:258-341`. The depth copy is bound to the normal
+  sampler unit for water faces and validated once with `glGetError`; if the blit is unsupported the fade disables and
+  refraction keeps working. `waterShoreline` input action and `meshBuilds.waterRefraction.depth*` diagnostics provide
+  an A/B (fixture: mean 15.1 diff, 476,845 pixels changed). The per-pixel exclusion mask removes the last known
+  discrepancy: a distorted sample can still pull above-water terrain into the surface, and the depth fade reduces
+  but does not remove that.
+  **Invisiprim exclusion detection and water mask (2026-12-11):** texture-entry faces using the `IMG_INVISIBLE`
+  sentinel now decode to `WorldSurfaceMaterial.WaterExclusion` with the sentinel texture id cleared, so they are no
+  longer rendered as texture-less white surfaces. The renderer skips them in the main, probe and mirror passes and
+  in every shadow caster loop (`shadowDrawStats.skippedInvisible`); picking/selection still sees the geometry.
+  `/materials?feature=exclusion` finds live content (Sandbox Island: 6 objects / 60 faces, including the self
+  avatar's 32-face body layer).
+  The official water-suppression mask is implemented on the refraction copy's otherwise-unused alpha channel:
+  after the four opaque passes and before `CopySceneForWaterRefraction`, a mask pass clears the target alpha to 1
+  with `glColorMask(a)` and draws only `WaterExclusion` batches double-sided with `uWaterExclusionMaskPass` set, so
+  the fragment shader outputs alpha 0 (depth testing still applies, so faces hidden behind other geometry do not
+  mask water). The copy carries the mask, and water samples it at the same distorted coordinate as the refraction
+  (`waterMask = TEX(uOcclusionTexture, distortionUv).a`) and sets `outputAlpha = waterMask`, so the surface is
+  suppressed exactly where an invisiprim covers the screen. The scene target's alpha is restored to 1 right after
+  the copy so later blending and the window composite never see masked pixels. The pass is folded into the existing
+  copy (no extra sampler: the 16-sampler budget is unchanged) and only runs when a visible exclusion face and water
+  are both present. Diagnostics: `waterExclusion` A/B (mask off vs on), `waterExclusionDebug` tints the sampled
+  mask magenta/cyan over the water surface, and `meshBuilds.waterRefraction` reports `exclusionEnabled`,
+  `exclusionBatchesSeen/Visible`, `exclusionMaskValid`, `exclusionMaskDraws/Triangles` and pass count. An offline
+  fixture panel at (134.5, 132.5, 21) straddles the waterline; with the mask on the debug view shows the magenta
+  panel silhouette at the distorted sample position and the A/B screenshots show the surface removed inside it.
+  `WaterShaderSupportsTheExclusionMask` and `InvisibleTextureFacesBecomeWaterExclusionSurfaces` cover the shader
+  wiring and decode; 594 Avalonia tests pass.
 
 ## Interactive validation
 
@@ -172,7 +373,41 @@ These are verified repairs, not a claim of full viewer parity. PBR terrain, GLTF
 - [x] Verify baked avatar textures in a live region. The session applied 512×512 head, upper, lower, eyes, hair, and skirt bakes through the login-provided appearance service, and live captures showed textured avatars with visible eyes and hair.
 - [x] Verify walking animation transitions in a live region. On 2026-12-06 the `gui-peer-walk` live fixture connected as the second smoke account, walked back and forth beside the GUI session, and the viewer observed speeds of 0.9–2.8 m/s. The walk asset (`6ed24bd8-91aa-4b12-ccc7-c97c857ab4e0`, 0.93 s, 251 rotation keys) was decoded and applied, live captures showed alternating leg/arm poses, and the avatar returned to the stand asset after the peer stopped. Synthetic forward input also moved the viewer's own avatar at spawn (172,154 to 172,160.7). A local-teleport bug found during this check was fixed: a `TeleportStart` preceding `TeleportLocal` left the teleport gate set, suppressing every later `AgentUpdate`; `TeleportLocal` now clears it, a regression test covers the sequence, and live forward input moved the avatar from 40,40 to 44.1,44.1 after a local teleport.
 - [x] Verify a simulator-signaled gesture while an avatar is visible. The GUI session was not subscribed to `AvatarAnimationStateEvent` at all, so the main view model's animation-state case was dead code and only locally requested stand/walk played. After adding the subscription, a peer's hello state arrived with stand plus two idle animations, the viewer decoded the hello asset (priority 2, 1.77 s, 4 joints), and a live capture showed the peer's raised arm. The hello state also confirmed that observed animation broadcasts include built-ins and gesture assets.
-- [ ] Verify controlled GLTF PBR texture views and a full projected-size mesh LOD sweep in a live region. The previous claim that Sandbox Island had no classic meshes was caused by the missing `0x60` extra-parameter alias. Classic meshes are now decoded and close-up worn meshes have been verified at LOD 3.
+- [x] Verify a full projected-size mesh LOD sweep in a live region. At Straits of Shermerville on 2026-12-11 the
+  self avatar's 11 worn classic meshes were all at `geometryLod 3` at the 3.09 m follow distance; after 14 wheel-out
+  notches (distance 24.74 m) `/world.geometryObjects` reported **9 at LOD 0 and 2 at LOD 1**, and 14 notches back in
+  restored all 11 to LOD 3. The far capture shows the avatar still correctly placed on the bridge with no LOD
+  artifacts. A threshold mapping (3 notches at a time) stayed at LOD 3 through 5.20/8.75/14.71 m and switched to
+  0/1 at 24.74 m; two reads 3 s apart at every stop were identical, so the hysteresis band does not flap live. The
+  hysteresis and selector tests cover the remaining levels; LOD 2 was not observed on this avatar's small parts.
+- [x] Verify controlled GLTF PBR texture views in a live region. Sandbox Island now hosts live PBR content: 3 worn
+  attachments / 8 PBR faces on the remote avatars. `materialDebug {"pbr":true}` (new input action) tints PBR faces
+  magenta and made the PBR mesh head unmistakable (345 sampled magenta pixels in a close capture);
+  `/materials?feature=pbr` reports the face's base colour, metallic/roughness and base-colour/metallic-roughness/
+  emissive/occlusion texture ids; `/material?id=` (new endpoint) returns the raw GLTF asset. The check exposed and
+  fixed a classification bug: `uPbrFactors.z` was set only when a metallic-roughness texture existed, so
+  textureless PBR materials fell into non-PBR branches; it now follows the material identity
+  (`PbrMaterialId != Empty || PbrMetallicRoughnessTextureId != Empty`), and the fixture's PBR box is now found by
+  `/materials` too. The live head's material is genuinely authored as
+  `{"asset":{"version":"2.0"},"materials":[{"pbrMetallicRoughness":{"roughnessFactor":0.65}}]}` — no textures,
+  default white base colour, default metallic 1 — so the gray metallic head is authored content, not a PBR
+  parser/loader failure. The follow-up investigation below confirms the official viewer does not replace it with a
+  BoM bake either. Offline fixture PBR tint and live `/material` fetch verified; 536 Avalonia tests passed at the time.
+- [x] Bakes-on-Mesh on PBR-material mesh faces, investigated 2026-12-11. The official viewer has no automatic
+  "textureless material uses the bake" path: `getBakedTextureForMagicId` is only consulted when a texture slot
+  itself holds a bake sentinel, and `LLViewerObject::updateTEMaterialTextures` (`llviewerobject.cpp:5453-5500`)
+  applies it to the base-color, normal, metallic-roughness and emissive PBR slots. `refreshBakeTexture`
+  (`llviewerobject.cpp:5505-5537`) re-resolves those four slots when a bake updates. Live Sandbox Island evidence
+  settled the open head question: Peheroes' mesh head (`localId 606302315`, material `2a553be3-…`) has
+  `materialOverride: null`, no bake sentinel in any of its 45 TextureEntry faces or composed material slots, and
+  renders its authored `{"metallic":1,"roughness":0.65}` textureless material — the gray head is authored content,
+  not a missing BoM substitution. The same session showed real BoM wear resolving normally: celestia's four
+  head-point attachments carry `BakedHead` and render a skinned face, and both avatars' upper/lower body linksets
+  carry `BakedUpper`/`BakedLower`. Our overlay now also resolves sentinels in the normal, metallic-roughness and
+  emissive slots (previously base color only), matching the official four-slot behavior; a new overlay test pins
+  per-slot resolution (556 Avalonia tests pass). New debugging surface: `/avatars?worn=1` lists each avatar's worn
+  objects and composed face slots, and `/object` reports the parsed glTF material override plus composed
+  `faceMaterials`, so the next BoM/material question can be answered without a client rebuild.
 - [x] Verify the quality pass live in Sandbox Island on 2026-12-06: the status line reported **FXAA**, the water showed animated ripples with sky reflection and fog, and the open-water view ran at ~38 FPS with 400,538 triangles. In the dense avatar area all 894 batches were visible and the rate fell to ~12 FPS. A live self-appearance event was keyed to the real avatar id, and `/world` showed the self mesh attachment's 45 red-tinted faces with their white texture loaded; the classic body remained empty because the outfit uses sentinel textures, so this is authored content rather than missing geometry.
 - [x] Verify baked avatar alpha live on 2026-12-06. The loaded head, upper, and lower baked textures for a nearby avatar all reported `hasAlpha: true`; after the overlay alpha fix, the peer avatar rendered solidly in a close capture while a second avatar remained visible behind it. A new overlay test covers promoting an opaque avatar face to blend when its texture has alpha, and another verifies that an opaque material without alpha stays opaque.
 - [x] Verify attachment joint following live on 2026-12-06. The self avatar's four worn items resolved to their neck, left-hand, left-ear, and chest points and moved with the avatar while walking; a peer fixture in Sandbox Island showed an upright body and a raised arm during the hello gesture, then walked across the view. Before batch merging, the attachment overlay produced 1,685 visible batches and dropped a dense view to 7 FPS; merging overlay batches by material reduced the same spawn view to 82–103 visible batches at 33–38 FPS.

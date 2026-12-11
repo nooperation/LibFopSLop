@@ -40,6 +40,11 @@ namespace LibFopSLop.Avalonia.ViewModels
         private long _worldMissingTextureMilliseconds;
         private long _worldWornRetryMilliseconds;
         private long _lastAnimationTickMilliseconds;
+        private long _lastAnimationTickAllocatedBytes;
+        private long _lastWorldTickAllocatedBytes;
+        private long _lastLodScanAllocatedBytes;
+        private long _lastRadarTickAllocatedBytes;
+        private long _lastInactivePoseTimestamp;
         private long _worldTickCount;
         private long _animationTickCount;
         private long _lastClientEventMilliseconds;
@@ -135,6 +140,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _worldTimer.Tick += (_, _) =>
             {
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                var allocatedStart = GC.GetAllocatedBytesForCurrentThread();
                 try
                 {
                     var stepStarted = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -160,6 +166,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
                 finally
                 {
+                    Interlocked.Exchange(ref _lastWorldTickAllocatedBytes, GC.GetAllocatedBytesForCurrentThread() - allocatedStart);
                     Interlocked.Exchange(ref _lastWorldTickMilliseconds, (long)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds);
                     Interlocked.Increment(ref _worldTickCount);
                 }
@@ -169,7 +176,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             // spends at most ~4 ms so a busy region's 30–45 ms pass never lands as one world-tick
             // hitch while a complete pass still finishes about once a second.
             _lodScanTimer = new DispatcherTimer(DispatcherPriority.Default) { Interval = TimeSpan.FromMilliseconds(100) };
-            _lodScanTimer.Tick += (_, _) => AdvanceRenderObjectLodScan();
+            _lodScanTimer.Tick += (_, _) =>
+            {
+                var allocatedStart = GC.GetAllocatedBytesForCurrentThread();
+                AdvanceRenderObjectLodScan();
+                Interlocked.Exchange(ref _lastLodScanAllocatedBytes, GC.GetAllocatedBytesForCurrentThread() - allocatedStart);
+            };
 
             // Body posing runs independently; camera tracking is sampled on presentation frames.
             // Animation runs below render and normal posts but above the Input-priority event
@@ -178,19 +190,26 @@ namespace LibFopSLop.Avalonia.ViewModels
             _avatarAnimationTimer.Tick += (_, _) =>
             {
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                var allocatedStart = GC.GetAllocatedBytesForCurrentThread();
                 try
                 {
                     AdvanceAvatarAnimations();
                 }
                 finally
                 {
+                    Interlocked.Exchange(ref _lastAnimationTickAllocatedBytes, GC.GetAllocatedBytesForCurrentThread() - allocatedStart);
                     Interlocked.Exchange(ref _lastAnimationTickMilliseconds, (long)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds);
                     Interlocked.Increment(ref _animationTickCount);
                 }
             };
 
             _radarTimer = new DispatcherTimer(DispatcherPriority.Normal) { Interval = TimeSpan.FromSeconds(2) };
-            _radarTimer.Tick += (_, _) => RefreshRadar();
+            _radarTimer.Tick += (_, _) =>
+            {
+                var allocatedStart = GC.GetAllocatedBytesForCurrentThread();
+                RefreshRadar();
+                Interlocked.Exchange(ref _lastRadarTickAllocatedBytes, GC.GetAllocatedBytesForCurrentThread() - allocatedStart);
+            };
             InitializeGroupRosterSync();
 
             InitializeMovementCommands();
@@ -223,6 +242,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             worldMissingTextureMs = Interlocked.Read(ref _worldMissingTextureMilliseconds),
             worldWornRetryMs = Interlocked.Read(ref _worldWornRetryMilliseconds),
             animationTickMs = Interlocked.Read(ref _lastAnimationTickMilliseconds),
+            animationTickAllocatedBytes = Interlocked.Read(ref _lastAnimationTickAllocatedBytes),
+            worldTickAllocatedBytes = Interlocked.Read(ref _lastWorldTickAllocatedBytes),
+            lodScanAllocatedBytes = Interlocked.Read(ref _lastLodScanAllocatedBytes),
+            radarTickAllocatedBytes = Interlocked.Read(ref _lastRadarTickAllocatedBytes),
             animationPrepMs = Interlocked.Read(ref _animationPrepMilliseconds),
             animationAvatarMs = Interlocked.Read(ref _animationAvatarMilliseconds),
             animationPublishMs = Interlocked.Read(ref _animationPublishMilliseconds),
@@ -232,6 +255,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             eventMs = Interlocked.Read(ref _clientEventMilliseconds),
             eventCount = Interlocked.Read(ref _clientEventCount),
             isWorldSettling = IsWorldSettling,
+            worldViewVisible = IsWorldViewVisible,
+            windowActive = IsViewerWindowActive,
+            avatarAnimationPaused = PauseAvatarAnimation,
         };
 
         public LoginViewModel Login { get; }
@@ -315,6 +341,25 @@ namespace LibFopSLop.Avalonia.ViewModels
         public bool IsDisconnected => State == SessionState.Disconnected;
         public bool IsConnecting => State == SessionState.Connecting;
         public bool IsDisconnecting => State == SessionState.Disconnecting;
+
+        /// <summary>
+        /// Set by <c>MainWindow</c> when the centre tab changes. The 30 Hz avatar pose tick pauses while
+        /// the World tab is hidden because nothing consumes the skin frame; the next tick after returning
+        /// re-poses every avatar from the live animation clock.
+        /// </summary>
+        public bool IsWorldViewVisible { get; set; } = true;
+
+        /// <summary>
+        /// Set by <c>MainWindow</c> on activation changes. While the window is inactive the viewport
+        /// presents at 4 FPS, so the pose tick is capped at 5 Hz instead of running at 30 Hz.
+        /// </summary>
+        public bool IsViewerWindowActive { get; set; } = true;
+
+        /// <summary>
+        /// Diagnostics switch for A/B testing frame pacing with and without avatar posing. The
+        /// <c>avatarAnimation</c> input action sets this; normal sessions leave it false.
+        /// </summary>
+        public bool PauseAvatarAnimation { get; set; }
 
         /// <summary>True after an unexpected disconnect when the reader chose to keep the transcript open.</summary>
         public bool KeepChatOpenAfterDisconnect
@@ -1358,6 +1403,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             OnPropertyChanged(nameof(WorldQualityAuto));
             OnPropertyChanged(nameof(WorldVolumeLodBias));
             OnPropertyChanged(nameof(WorldShowNameTags));
+            OnPropertyChanged(nameof(WorldAvatarImpostors));
             RefreshNameFormatting();
             if (_session.Client is { } client)
             {

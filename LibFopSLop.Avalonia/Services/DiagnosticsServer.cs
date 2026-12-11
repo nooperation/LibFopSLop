@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
@@ -36,6 +37,15 @@ namespace LibFopSLop.Avalonia.Services
         private readonly Task _acceptLoop;
         private readonly Lock _clientGate = new();
         private readonly HashSet<Task> _clientTasks = [];
+        // Managed allocation and GC counts since the last resetPerformance/benchmark action. Frame
+        // percentiles alone cannot distinguish steady-state GC churn from a slow draw pass; pairing the
+        // two windows makes "audit every frame stage for allocations" a single GET /status.
+        private readonly Lock _performanceWindowGate = new();
+        private long _performanceWindowTimestamp;
+        private long _performanceWindowAllocatedBytes;
+        private int _performanceWindowGen0;
+        private int _performanceWindowGen1;
+        private int _performanceWindowGen2;
 
         private DiagnosticsServer(
             MainViewModel viewModel,
@@ -48,6 +58,7 @@ namespace LibFopSLop.Avalonia.Services
             _selectCenterTab = selectCenterTab;
             _listener = listener;
             Port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            ResetPerformanceWindow();
             _acceptLoop = AcceptLoopAsync(_stop.Token);
         }
 
@@ -218,6 +229,9 @@ namespace LibFopSLop.Avalonia.Services
                     ("GET", "/events") or ("GET", "/logs") => JsonResponse(200, BuildEventSnapshot(request.Query)),
                     ("GET", "/screenshot") or ("GET", "/screenshot.png") => await CaptureScreenshotAsync(token).ConfigureAwait(false),
                     ("GET", "/texture") => await TextureResponse(request.Query, token).ConfigureAwait(false),
+                    ("GET", "/material") => await MaterialAssetResponse(request.Query, token).ConfigureAwait(false),
+                    ("GET", "/textures") => await TexturesResponse(request.Query).ConfigureAwait(false),
+                    ("GET", "/avatars") => await AvatarsResponse(request.Query).ConfigureAwait(false),
                     ("GET", "/sculptmap") => SculptMapResponse(request.Query),
                     ("GET", "/object") => ObjectResponse(request.Query),
                     ("GET", "/pose") => AvatarPoseResponse(request.Query),
@@ -225,7 +239,11 @@ namespace LibFopSLop.Avalonia.Services
                     ("GET", "/hudpick") => await HudPickResponse(request.Query).ConfigureAwait(false),
                     ("GET", "/pick") => await PickResponse(request.Query).ConfigureAwait(false),
                     ("GET", "/lights") => await LightsResponse().ConfigureAwait(false),
+                    ("GET", "/frames") => await FramesResponse(request).ConfigureAwait(false),
+                    ("GET", "/materials") => MaterialsResponse(request),
+                    ("GET", "/impostor") => await ImpostorResponse(request).ConfigureAwait(false),
                     ("GET", "/hudmesh") => await HudMeshResponse().ConfigureAwait(false),
+                    ("GET", "/batches") => await DrawBatchesResponse(request.Query).ConfigureAwait(false),
                     ("POST", "/input") => await HandleInputAsync(request, token).ConfigureAwait(false),
                     ("GET", "/config") => JsonResponse(200, new
                     {
@@ -282,9 +300,11 @@ namespace LibFopSLop.Avalonia.Services
                     showPerformanceDetails = viewport?.ShowPerformanceDetails,
                     performanceText = viewport?.PerformanceText,
                     frameLoop = viewport?.FrameLoopDiagnostics,
+                    qualityResources = viewport?.QualityResourceDiagnostics,
                     environmentTime = _viewModel.WorldEnvironmentTime,
                     environmentPosition = _viewModel.RenderEnvironmentLighting?.Position,
                     environmentDaylight = _viewModel.RenderEnvironmentLighting?.Daylight,
+                    cloudModel = viewport?.CloudModelMode,
                     bounds = viewport is null
                         ? null
                         : new[] { viewport.Bounds.Width, viewport.Bounds.Height },
@@ -354,6 +374,7 @@ namespace LibFopSLop.Avalonia.Services
                     pauseTimePercent = GC.GetGCMemoryInfo().PauseTimePercentage,
                     workingSetBytes = Environment.WorkingSet,
                     threadPoolThreads = ThreadPool.ThreadCount,
+                    window = CapturePerformanceWindow(),
                 },
                 renderer,
                 scene = new
@@ -540,12 +561,29 @@ namespace LibFopSLop.Avalonia.Services
                         haloTextureId = current.HaloTextureId == Guid.Empty ? null : current.HaloTextureId.ToString("D"),
                         sunTextureId = current.SunTextureId == Guid.Empty ? null : current.SunTextureId.ToString("D"),
                         cloudColor = new[] { current.CloudColor.X, current.CloudColor.Y, current.CloudColor.Z },
+                        cloudTextureId = current.CloudTextureId == Guid.Empty ? null : current.CloudTextureId.ToString("D"),
+                        moonTextureId = current.MoonTextureId == Guid.Empty ? null : current.MoonTextureId.ToString("D"),
+                        waterNormalTextureId = current.WaterNormalTextureId == Guid.Empty ? null : current.WaterNormalTextureId.ToString("D"),
                         current.CloudScale,
                         cloudPosDensity1 = new[] { current.CloudPosDensity1.X, current.CloudPosDensity1.Y, current.CloudPosDensity1.Z, current.CloudPosDensity1.W },
                         cloudPosDensity2 = new[] { current.CloudPosDensity2.X, current.CloudPosDensity2.Y, current.CloudPosDensity2.Z, current.CloudPosDensity2.W },
                         cloudScrollRate = new[] { current.CloudScrollRate.X, current.CloudScrollRate.Y },
                         current.CloudVariance,
                         current.CloudShadow,
+                        // Raw legacy_haze coefficients and derived atmosphere values used by the
+                        // per-fragment skyF.glsl model and the cloudsF.glsl density model.
+                        atmosphereAmbient = new[] { current.AtmosphereAmbient.X, current.AtmosphereAmbient.Y, current.AtmosphereAmbient.Z },
+                        atmosphereSunlight = new[] { current.AtmosphereSunlight.X, current.AtmosphereSunlight.Y, current.AtmosphereSunlight.Z },
+                        atmosphereBlueHorizon = new[] { current.AtmosphereBlueHorizon.X, current.AtmosphereBlueHorizon.Y, current.AtmosphereBlueHorizon.Z },
+                        atmosphereBlueDensity = new[] { current.AtmosphereBlueDensity.X, current.AtmosphereBlueDensity.Y, current.AtmosphereBlueDensity.Z },
+                        current.AtmosphereHazeHorizon,
+                        current.AtmosphereHazeDensity,
+                        current.AtmosphereDensityMultiplier,
+                        current.AtmosphereDistanceMultiplier,
+                        current.AtmosphereMaxY,
+                        atmosphereGlow = new[] { current.AtmosphereGlow.X, current.AtmosphereGlow.Y, current.AtmosphereGlow.Z },
+                        current.AtmosphereSunGlowFactor,
+                        current.AtmosphereCloudShadow,
                         current.MoistureLevel,
                         current.DropletRadius,
                         current.IceLevel,
@@ -1081,6 +1119,15 @@ namespace LibFopSLop.Avalonia.Services
                 avatarHull = MeshHit(result.AvatarHull),
                 remoteAvatar = MeshHit(result.RemoteAvatar),
                 flexibleMesh = MeshHit(result.FlexibleMesh),
+                pickStats = new
+                {
+                    cellsTested = WorldMeshPicker.LastSurfacePickStats.CellsTested,
+                    cellsCulled = WorldMeshPicker.LastSurfacePickStats.CellsCulled,
+                    batchesTested = WorldMeshPicker.LastSurfacePickStats.BatchesTested,
+                    batchesCulled = WorldMeshPicker.LastSurfacePickStats.BatchesCulled,
+                    trianglesTested = WorldMeshPicker.LastSurfacePickStats.TrianglesTested,
+                    elapsedMilliseconds = WorldMeshPicker.LastSurfacePickStats.ElapsedMilliseconds,
+                },
                 observed,
             });
 
@@ -1104,6 +1151,304 @@ namespace LibFopSLop.Avalonia.Services
             return JsonResponse(200, result);
         }
 
+        /// <summary>
+        /// Ordered per-frame timeline for pacing diagnosis. `?count=N` returns the most recent N frames
+        /// (default 120, max 240); unlike the percentiles in /status it preserves order so periodic or
+        /// collection-clustered 33 ms frames are visible.
+        /// </summary>
+        /// <summary>
+        /// Region-wide material discovery: `?feature=pbr|normal|bump|glow|fullbright|blend|mask|planar|legacy|animation`
+        /// (default pbr, `?count=1..256` matching objects) scans every scene object, not just the nearest set, and
+        /// returns per-feature face totals plus the matching objects ordered by distance. Use it to find live
+        /// content for a renderer path (for example PBR or bump-mapped faces) before trying to verify it visually.
+        /// </summary>
+        private HttpResponse MaterialsResponse(HttpRequest request)
+        {
+            var feature = request.Query.TryGetValue("feature", out var featureText) == true
+                && string.IsNullOrWhiteSpace(featureText) == false
+                ? featureText.Trim().ToLowerInvariant()
+                : "pbr";
+            if (feature is not ("pbr" or "normal" or "specular" or "bump" or "glow" or "fullbright" or "blend" or "mask" or "planar" or "legacy" or "animation" or "exclusion" or "invisible"))
+            {
+                throw new InvalidDataException(
+                    "feature must be one of pbr, normal, specular, bump, glow, fullbright, blend, mask, planar, legacy, animation, exclusion.");
+            }
+
+            var limit = 64;
+            if (request.Query.TryGetValue("count", out var countText) == true
+                && int.TryParse(countText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedCount) == true)
+            {
+                limit = Math.Clamp(parsedCount, 1, 256);
+            }
+
+            var scene = _viewModel.RenderScene.Capture();
+            var camera = _viewModel.RenderCamera.CapturePose().Eye;
+            var objectsByLocalId = new Dictionary<uint, WorldSceneObject>(scene.Objects.Count);
+            foreach (var worldObject in scene.Objects)
+            {
+                objectsByLocalId[worldObject.LocalId] = worldObject;
+            }
+            var totalFaces = 0;
+            var pbrFaces = 0;
+            var normalFaces = 0;
+            var specularFaces = 0;
+            var bumpFaces = 0;
+            var glowFaces = 0;
+            var fullbrightFaces = 0;
+            var blendFaces = 0;
+            var maskFaces = 0;
+            var planarFaces = 0;
+            var legacyMaterialFaces = 0;
+            var animatedFaces = 0;
+            var matches = new List<(double Distance, object Entry)>();
+            var matchingFaces = 0;
+            foreach (var worldObject in scene.Objects)
+            {
+                var faces = worldObject.FaceMaterials;
+                if (faces.Count == 0)
+                {
+                    continue;
+                }
+
+                var matched = new List<int>();
+                for (var index = 0; index < faces.Count; index++)
+                {
+                    var material = faces[index];
+                    totalFaces++;
+                    if (material.PbrMaterialId != Guid.Empty)
+                    {
+                        pbrFaces++;
+                    }
+                    if (material.NormalTextureId != Guid.Empty)
+                    {
+                        normalFaces++;
+                    }
+                    if (material.SpecularTextureId != Guid.Empty)
+                    {
+                        specularFaces++;
+                    }
+                    if (material.Bump != 0)
+                    {
+                        bumpFaces++;
+                    }
+                    if (material.Glow > 0)
+                    {
+                        glowFaces++;
+                    }
+                    if (material.Fullbright == true)
+                    {
+                        fullbrightFaces++;
+                    }
+                    if (material.AlphaMode == WorldAlphaMode.Blend)
+                    {
+                        blendFaces++;
+                    }
+                    if (material.AlphaMode == WorldAlphaMode.Mask)
+                    {
+                        maskFaces++;
+                    }
+                    if (material.PlanarMapping == true)
+                    {
+                        planarFaces++;
+                    }
+                    if (material.LegacyMaterialId != Guid.Empty)
+                    {
+                        legacyMaterialFaces++;
+                    }
+                    if (material.TextureAnimation is not null)
+                    {
+                        animatedFaces++;
+                    }
+                    if (MatchesFeature(feature, material) == true)
+                    {
+                        matched.Add(index);
+                    }
+                }
+
+                if (matched.Count == 0)
+                {
+                    continue;
+                }
+
+                matchingFaces += matched.Count;
+                var sampleMaterial = faces[matched[0]];
+                // Worn objects keep their pre-attach position; the posed transform is where they render.
+                // Static child prims store linkset-local positions, so compose the root chain for both
+                // the reported position and the distance used for ordering.
+                var displayPosition = scene.AvatarAttachmentTransforms.TryGetValue(worldObject.Id, out var posedTransform)
+                    && Matrix4x4.Decompose(posedTransform, out _, out _, out var posedTranslation) == true
+                    ? posedTranslation
+                    : Vector3.Transform(Vector3.Zero, SecondLifeCoordinates.ResolveObjectTransform(worldObject, objectsByLocalId));
+                var distance = Vector3.Distance(displayPosition, camera);
+                matches.Add((distance, new
+                {
+                    worldObject.Id,
+                    worldObject.LocalId,
+                    attachmentPoint = worldObject.AttachmentPoint,
+                    position = new[] { displayPosition.X, displayPosition.Y, displayPosition.Z },
+                    distance = Math.Round(distance, 2),
+                    faceMatchCount = matched.Count,
+                    faces = matched.Take(32).ToArray(),
+                    material = new
+                    {
+                        textureId = sampleMaterial.TextureId,
+                        pbrMaterialId = sampleMaterial.PbrMaterialId,
+                        normalTextureId = sampleMaterial.NormalTextureId,
+                        specularTextureId = sampleMaterial.SpecularTextureId,
+                        pbrMetallicRoughnessTextureId = sampleMaterial.PbrMetallicRoughnessTextureId,
+                        pbrEmissiveTextureId = sampleMaterial.PbrEmissiveTextureId,
+                        occlusionTextureId = sampleMaterial.OcclusionTextureId,
+                        baseColor = new[]
+                        {
+                            sampleMaterial.Color.X,
+                            sampleMaterial.Color.Y,
+                            sampleMaterial.Color.Z,
+                            sampleMaterial.Color.W,
+                        },
+                        emissiveColor = new[]
+                        {
+                            sampleMaterial.EmissiveColor.X,
+                            sampleMaterial.EmissiveColor.Y,
+                            sampleMaterial.EmissiveColor.Z,
+                        },
+                        unlit = sampleMaterial.IsUnlit,
+                        bump = sampleMaterial.Bump,
+                        glow = sampleMaterial.Glow,
+                        fullbright = sampleMaterial.Fullbright,
+                        alphaMode = sampleMaterial.AlphaMode.ToString(),
+                        doubleSided = sampleMaterial.DoubleSided,
+                        planarMapping = sampleMaterial.PlanarMapping,
+                        legacyMaterialId = sampleMaterial.LegacyMaterialId,
+                        specularColor = new[]
+                        {
+                            sampleMaterial.SpecularColor.X,
+                            sampleMaterial.SpecularColor.Y,
+                            sampleMaterial.SpecularColor.Z,
+                        },
+                        specularStrength = sampleMaterial.SpecularStrength,
+                        specularGlossiness = sampleMaterial.SpecularGlossiness,
+                        environmentIntensity = sampleMaterial.EnvironmentIntensity,
+                        normalScale = sampleMaterial.NormalScale,
+                        metallic = sampleMaterial.Metallic,
+                        roughness = sampleMaterial.Roughness,
+                        textureAnimation = sampleMaterial.TextureAnimation is not null,
+                    },
+                }));
+            }
+
+            return JsonResponse(200, new
+            {
+                feature,
+                objectCount = scene.Objects.Count,
+                faceCount = totalFaces,
+                matchingObjects = matches.Count,
+                matchingFaces,
+                totals = new
+                {
+                    pbrFaces,
+                    normalFaces,
+                    specularFaces,
+                    bumpFaces,
+                    glowFaces,
+                    fullbrightFaces,
+                    blendFaces,
+                    maskFaces,
+                    planarFaces,
+                    legacyMaterialFaces,
+                    animatedFaces,
+                },
+                objects = matches
+                    .OrderBy(match => match.Distance)
+                    .Take(limit)
+                    .Select(match => match.Entry)
+                    .ToArray(),
+            });
+        }
+
+        /// <summary>
+        /// Diagnostics: bakes one avatar overlay into a 256x256 PNG with the world program, avatar VAO and
+        /// skin palette, the same path billboard impostors will use. Without an id the self overlay is baked;
+        /// with <c>?id=</c> the avatar must be in the current remote overlay. The presented frame is unaffected
+        /// because the bake renders into its own framebuffer and the scene target is restored before the scene
+        /// draw continues.
+        /// </summary>
+        private async Task<HttpResponse> ImpostorResponse(HttpRequest request)
+        {
+            var avatarId = Guid.Empty;
+            if (request.Query.TryGetValue("id", out var idText))
+            {
+                if (Guid.TryParse(idText, out var parsedId) == false)
+                {
+                    return JsonResponse(400, new { error = "id must be a UUID." });
+                }
+
+                avatarId = parsedId;
+            }
+
+            byte[]? png;
+            try
+            {
+                png = await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    var viewport = _viewportAccessor();
+                    return viewport is null
+                        ? Task.FromResult<byte[]?>(null)
+                        : viewport.BakeAvatarAsync(avatarId, TimeSpan.FromSeconds(10));
+                }).ConfigureAwait(false);
+            }
+            catch (InvalidOperationException exception)
+            {
+                return JsonResponse(409, new { error = exception.Message });
+            }
+            catch (NotSupportedException exception)
+            {
+                return JsonResponse(503, new { error = exception.Message });
+            }
+
+            return png is null || png.Length == 0
+                ? JsonResponse(503, new { error = "The avatar bake did not complete." })
+                : new HttpResponse(200, "image/png", png);
+        }
+
+        private static bool MatchesFeature(string feature, WorldSurfaceMaterial material)
+        {
+            return feature switch
+            {
+                "pbr" => material.PbrMaterialId != Guid.Empty || material.PbrMetallicRoughnessTextureId != Guid.Empty,
+                "normal" => material.NormalTextureId != Guid.Empty,
+                "specular" => material.SpecularTextureId != Guid.Empty,
+                "bump" => material.Bump != 0,
+                "glow" => material.Glow > 0,
+                "fullbright" => material.Fullbright == true,
+                "blend" => material.AlphaMode == WorldAlphaMode.Blend,
+                "mask" => material.AlphaMode == WorldAlphaMode.Mask,
+                "planar" => material.PlanarMapping == true,
+                "legacy" => material.LegacyMaterialId != Guid.Empty,
+                "animation" => material.TextureAnimation is not null,
+                "exclusion" or "invisible" => material.WaterExclusion,
+                _ => material.PbrMaterialId != Guid.Empty,
+            };
+        }
+
+        private async Task<HttpResponse> FramesResponse(HttpRequest request)
+        {
+            var count = 120;
+            if (request.Query.TryGetValue("count", out var countText) == true
+                && int.TryParse(countText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) == true)
+            {
+                count = parsed;
+            }
+
+            var result = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var viewport = _viewportAccessor();
+                return viewport is null
+                    ? (object)new { available = false, frames = Array.Empty<object>() }
+                    : viewport.DescribeFrameTimeline(count);
+            });
+            return JsonResponse(200, result);
+        }
+
         private async Task<HttpResponse> HudMeshResponse()
         {
             var result = await Dispatcher.UIThread.InvokeAsync(() =>
@@ -1112,6 +1457,32 @@ namespace LibFopSLop.Avalonia.Services
                 return viewport is null
                     ? (object)new { available = false, groups = Array.Empty<object>(), batches = Array.Empty<object>() }
                     : viewport.DescribeHudMesh();
+            });
+            return JsonResponse(200, result);
+        }
+
+        /// <summary>
+        /// Diagnostics: the built draw batches with material identity and sizes. `?limit=N` (default 64,
+        /// max 1024) caps the returned rows; `?sort=index|triangles` orders them (triangles descending is
+        /// the default). Totals include per-kind counts, distinct/shared material counts and tiny batches,
+        /// which indicate how much batch merging or instancing could remove.
+        /// </summary>
+        private async Task<HttpResponse> DrawBatchesResponse(IReadOnlyDictionary<string, string> query)
+        {
+            var limit = 64;
+            if (query.TryGetValue("limit", out var limitText) == true
+                && int.TryParse(limitText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedLimit) == true)
+            {
+                limit = Math.Clamp(parsedLimit, 1, 1024);
+            }
+
+            var sort = query.TryGetValue("sort", out var sortText) == true ? sortText : null;
+            var result = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var viewport = _viewportAccessor();
+                return viewport is null
+                    ? (object)new { available = false, batches = Array.Empty<object>() }
+                    : viewport.DescribeDrawBatches(limit, sort);
             });
             return JsonResponse(200, result);
         }
@@ -1150,6 +1521,7 @@ namespace LibFopSLop.Avalonia.Services
             var shape = snapshot.Shape;
             var sculpt = snapshot.ExtraParams?.Sculpt;
             var sceneObject = _viewModel.RenderScene.Capture().Objects.FirstOrDefault(item => item.Id == snapshot.Id);
+            var materialOverride = client.Objects.GetMaterialOverride(snapshot.RegionHandle, snapshot.LocalId);
             object[]? faces = null;
             if (snapshot.TextureEntry is { Length: > 0 } textureEntry)
             {
@@ -1238,6 +1610,26 @@ namespace LibFopSLop.Avalonia.Services
                 },
                 textureEntryLength = snapshot.TextureEntry?.Length ?? 0,
                 textureFaces = faces,
+                // The glTF material override stream is applied on top of the stored material asset.
+                // A baked sentinel in any of its texture slots is what turns a worn PBR face into a
+                // Bakes-on-Mesh face, so expose the parsed override next to the composed materials.
+                materialOverride = materialOverride is null
+                    ? null
+                    : new
+                    {
+                        faces = materialOverride.Faces.Take(32).Select(face => new
+                        {
+                            face = face.Face,
+                            textures = face.Textures,
+                            baseColor = face.BaseColor,
+                            emissiveColor = face.EmissiveColor,
+                            metallic = face.MetallicFactor,
+                            roughness = face.RoughnessFactor,
+                            alphaMode = face.AlphaMode,
+                            alphaCutoff = face.AlphaCutoff,
+                            doubleSided = face.DoubleSided,
+                        }).ToArray(),
+                    },
                 scene = sceneObject is null ? null : new
                 {
                     shape = sceneObject.Shape.ToString(),
@@ -1253,6 +1645,23 @@ namespace LibFopSLop.Avalonia.Services
                     sculptType = sceneObject.SculptType,
                     attachmentPoint = sceneObject.AttachmentPoint,
                     materialFaces = sceneObject.FaceMaterials.Count,
+                    // The composed face materials decide whether a Bakes-on-Mesh sentinel in a PBR
+                    // texture slot resolved to the avatar bake, and which texture the face draws.
+                    faceMaterials = sceneObject.FaceMaterials.Take(32).Select(material => new
+                    {
+                        textureId = material.TextureId,
+                        color = new[] { material.Color.X, material.Color.Y, material.Color.Z, material.Color.W },
+                        pbrMaterialId = material.PbrMaterialId,
+                        metallic = material.Metallic,
+                        roughness = material.Roughness,
+                        normalTextureId = material.NormalTextureId,
+                        specularTextureId = material.SpecularTextureId,
+                        pbrMetallicRoughnessTextureId = material.PbrMetallicRoughnessTextureId,
+                        pbrEmissiveTextureId = material.PbrEmissiveTextureId,
+                        occlusionTextureId = material.OcclusionTextureId,
+                        alphaMode = material.AlphaMode.ToString(),
+                        unlit = material.IsUnlit,
+                    }).ToArray(),
                 },
             });
         }
@@ -1472,6 +1881,479 @@ namespace LibFopSLop.Avalonia.Services
         }
 
         /// <summary>
+        /// Diagnostics: the authored GLTF JSON of a PBR material asset. This separates a renderer bug
+        /// (texture ids parsed but not loaded) from authored content (the material genuinely has no
+        /// textures) when a live PBR face looks wrong.
+        /// </summary>
+        private async Task<HttpResponse> MaterialAssetResponse(
+            IReadOnlyDictionary<string, string> query,
+            CancellationToken token)
+        {
+            if (query.TryGetValue("id", out var idText) == false
+                || Guid.TryParse(idText, out var materialId) == false
+                || materialId == Guid.Empty)
+            {
+                return JsonResponse(400, new { error = "Pass the material asset id as ?id=<uuid>." });
+            }
+
+            try
+            {
+                var json = await _viewModel.LoadDiagnosticMaterialAssetAsync(materialId, token).ConfigureAwait(false);
+                if (json is null)
+                {
+                    return JsonResponse(404, new { error = "The material asset returned no GLTF document.", materialId });
+                }
+
+                return new HttpResponse(200, "application/json", Encoding.UTF8.GetBytes(json));
+            }
+            catch (Exception exception) when (exception is GridException or FormatException or InvalidDataException or HttpRequestException or InvalidOperationException)
+            {
+                return JsonResponse(502, new { error = exception.Message, materialId });
+            }
+        }
+
+        /// <summary>One row of the texture residency inspector.</summary>
+        private readonly record struct TextureInspectionEntry(
+            Guid Id,
+            int Width,
+            int Height,
+            bool HasAlpha,
+            long Bytes,
+            bool Preview,
+            int? DemandBucket,
+            bool Resident,
+            int GpuWidth,
+            int GpuHeight,
+            int UploadedDimension,
+            long GpuBytes,
+            bool Compressed);
+
+        /// <summary>
+        /// Diagnostics: the scene texture cache joined with each texture's current demand bucket and GPU
+        /// residency. Agents use this to find soft previews awaiting refinement (<c>?preview=1</c>),
+        /// non-resident or evicted textures (<c>?resident=false</c> is not supported; use the field), the
+        /// biggest cache entries (<c>?sort=bytes</c>), and textures claimed by the world but never uploaded.
+        /// Filters: <c>limit</c> (default 100, max 1000), <c>sort=bytes|demand|size|id</c>, <c>preview=1</c>,
+        /// <c>resident=1</c>, and <c>bucket=N</c> (0 near/large through 4 off-screen).
+        /// </summary>
+        private async Task<HttpResponse> TexturesResponse(IReadOnlyDictionary<string, string> query)
+        {
+            var limit = 100;
+            if (query.TryGetValue("limit", out var limitText) == true && int.TryParse(limitText, out var parsedLimit))
+            {
+                limit = Math.Clamp(parsedLimit, 1, 1000);
+            }
+
+            var sort = query.TryGetValue("sort", out var sortText) == true ? sortText.ToLowerInvariant() : "bytes";
+            var previewOnly = QueryFlag(query, "preview");
+            var residentOnly = QueryFlag(query, "resident");
+            int? bucketFilter = query.TryGetValue("bucket", out var bucketText) == true
+                && int.TryParse(bucketText, out var parsedBucket)
+                ? parsedBucket
+                : null;
+
+            var payload = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var textures = _viewModel.RenderScene.CaptureTextureAssets();
+                var demand = _viewModel.CaptureTextureDemand();
+                var viewport = _viewportAccessor();
+                var buckets = new int[6];
+                var entries = new List<TextureInspectionEntry>(textures.Length);
+                long sceneBytes = 0;
+                long gpuBytes = 0;
+                var previews = 0;
+                var residents = 0;
+                foreach (var texture in textures)
+                {
+                    var hasBucket = demand.TryGetValue(texture.Id, out var bucket);
+                    var bucketIndex = hasBucket && bucket >= 0 && bucket <= 4 ? bucket : 5;
+                    buckets[bucketIndex]++;
+                    if (texture.Preview)
+                    {
+                        previews++;
+                    }
+
+                    var resident = viewport?.GetResidentTexture(texture.Id);
+                    if (resident is not null)
+                    {
+                        residents++;
+                        gpuBytes += resident.ByteCount;
+                    }
+
+                    var bytes = texture.RetainedByteCount;
+                    sceneBytes += bytes;
+                    entries.Add(new TextureInspectionEntry(
+                        texture.Id,
+                        texture.Width,
+                        texture.Height,
+                        texture.HasAlpha,
+                        bytes,
+                        texture.Preview,
+                        hasBucket ? bucket : null,
+                        resident is not null,
+                        resident?.AssetWidth ?? 0,
+                        resident?.AssetHeight ?? 0,
+                        resident?.UploadedDimension ?? 0,
+                        resident?.ByteCount ?? 0,
+                        resident?.Compressed ?? false));
+                }
+
+                IEnumerable<TextureInspectionEntry> filtered = entries;
+                if (previewOnly)
+                {
+                    filtered = filtered.Where(entry => entry.Preview);
+                }
+
+                if (residentOnly)
+                {
+                    filtered = filtered.Where(entry => entry.Resident);
+                }
+
+                if (bucketFilter is int wantedBucket)
+                {
+                    filtered = filtered.Where(entry => entry.DemandBucket == wantedBucket);
+                }
+
+                filtered = sort switch
+                {
+                    "demand" => filtered
+                        .OrderBy(entry => entry.DemandBucket ?? int.MaxValue)
+                        .ThenByDescending(entry => entry.Bytes),
+                    "size" => filtered
+                        .OrderByDescending(entry => Math.Max(entry.Width, entry.Height))
+                        .ThenByDescending(entry => entry.Bytes),
+                    "id" => filtered.OrderBy(entry => entry.Id),
+                    _ => filtered.OrderByDescending(entry => entry.Bytes),
+                };
+                var page = filtered.Take(limit).Select(entry => new
+                {
+                    id = entry.Id,
+                    width = entry.Width,
+                    height = entry.Height,
+                    hasAlpha = entry.HasAlpha,
+                    bytes = entry.Bytes,
+                    preview = entry.Preview,
+                    demandBucket = entry.DemandBucket,
+                    resident = entry.Resident,
+                    gpuWidth = entry.GpuWidth,
+                    gpuHeight = entry.GpuHeight,
+                    uploadedDimension = entry.UploadedDimension,
+                    gpuBytes = entry.GpuBytes,
+                    compressed = entry.Compressed,
+                }).ToArray();
+
+                return new
+                {
+                    total = entries.Count,
+                    returned = page.Length,
+                    totals = new
+                    {
+                        sceneBytes,
+                        gpuBytes,
+                        previews,
+                        residents,
+                    },
+                    demandBuckets = new
+                    {
+                        near = buckets[0],
+                        large = buckets[1],
+                        medium = buckets[2],
+                        small = buckets[3],
+                        offScreen = buckets[4],
+                        unknown = buckets[5],
+                    },
+                    textures = page,
+                };
+            });
+            return JsonResponse(200, payload);
+        }
+
+        private static bool QueryFlag(IReadOnlyDictionary<string, string> query, string key)
+        {
+            return query.TryGetValue(key, out var value) == true
+                && (value == "1" || string.Equals(value, "true", StringComparison.OrdinalIgnoreCase));
+        }
+
+        /// <summary>One row of the avatar render-state inspector.</summary>
+        private readonly record struct AvatarInspectionRow(
+            Guid Id,
+            uint LocalId,
+            string? Name,
+            string? UserName,
+            bool Self,
+            Vector3 Position,
+            float Distance,
+            string Tier,
+            int FullBatches,
+            int FullIndices,
+            bool Impostor,
+            int ImpostorBakes,
+            double? LastBakeAgeMs,
+            int ProxyVertices,
+            int WornObjects);
+
+        /// <summary>
+        /// Diagnostics: every avatar in the scene joined with its render tier (self/full/impostor/proxy/none),
+        /// full-overlay batch/index counts, impostor bake age, proxy vertices, worn-object count and name.
+        /// Sorted nearest first; <c>limit</c> (default 100, max 1000) caps the rows.
+        /// </summary>
+        private async Task<HttpResponse> AvatarsResponse(IReadOnlyDictionary<string, string> query)
+        {
+            var limit = 100;
+            if (query.TryGetValue("limit", out var limitText) == true && int.TryParse(limitText, out var parsedLimit))
+            {
+                limit = Math.Clamp(parsedLimit, 1, 1000);
+            }
+
+            // ?worn=1 adds each avatar's worn objects and their composed face textures. The payload is
+            // large in crowded regions, so it stays opt-in; 40 objects and 8 faces each are enough to
+            // find the mesh body/head and check a Bakes-on-Mesh substitution.
+            var includeWorn = query.TryGetValue("worn", out var wornOption) == true
+                && (wornOption == "1" || wornOption.Equals("true", StringComparison.OrdinalIgnoreCase));
+
+            var payload = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var scene = _viewModel.RenderScene.Capture(includeAttachmentState: false);
+                var viewport = _viewportAccessor();
+                var cameraPose = viewport?.Camera?.CapturePose();
+                // The smoke fixture signs in with no session self id; the self overlay still knows which
+                // avatar it belongs to, so fall back to that root for the render-tier label.
+                var selfId = _viewModel.SelfId != Guid.Empty
+                    ? _viewModel.SelfId
+                    : viewport?.SelfOverlayAvatarId ?? Guid.Empty;
+                var objects = scene.Objects;
+                var byLocalId = new Dictionary<uint, WorldSceneObject>(objects.Count);
+                foreach (var worldObject in objects)
+                {
+                    byLocalId[worldObject.LocalId] = worldObject;
+                }
+
+                var avatarObjects = new List<WorldSceneObject>();
+                var avatarIds = new HashSet<Guid>();
+                foreach (var worldObject in objects)
+                {
+                    if (worldObject.Shape == WorldPrimitiveShape.Avatar)
+                    {
+                        avatarObjects.Add(worldObject);
+                        avatarIds.Add(worldObject.Id);
+                    }
+                }
+
+                // Resolve every non-avatar object's avatar ancestor once, memoised by local id.
+                var owners = new Dictionary<uint, Guid>();
+                var worn = new Dictionary<Guid, int>();
+                var wornByAvatar = new Dictionary<Guid, List<WorldSceneObject>>();
+                var path = new List<WorldSceneObject>();
+                foreach (var worldObject in objects)
+                {
+                    if (avatarIds.Contains(worldObject.Id))
+                    {
+                        continue;
+                    }
+
+                    var owner = ResolveOwner(worldObject);
+                    if (owner != Guid.Empty)
+                    {
+                        worn[owner] = worn.TryGetValue(owner, out var count) ? count + 1 : 1;
+                        if (includeWorn)
+                        {
+                            if (wornByAvatar.TryGetValue(owner, out var wornList) == false)
+                            {
+                                wornByAvatar[owner] = wornList = [];
+                            }
+
+                            wornList.Add(worldObject);
+                        }
+                    }
+                }
+
+                Guid ResolveOwner(WorldSceneObject worldObject)
+                {
+                    path.Clear();
+                    var current = worldObject;
+                    for (var depth = 0; depth < 32; depth++)
+                    {
+                        if (avatarIds.Contains(current.Id))
+                        {
+                            foreach (var entry in path)
+                            {
+                                owners[entry.LocalId] = current.Id;
+                            }
+
+                            return current.Id;
+                        }
+
+                        if (owners.TryGetValue(current.LocalId, out var known))
+                        {
+                            foreach (var entry in path)
+                            {
+                                owners[entry.LocalId] = known;
+                            }
+
+                            return known;
+                        }
+
+                        if (current.ParentLocalId == 0
+                            || byLocalId.TryGetValue(current.ParentLocalId, out var parent) == false)
+                        {
+                            foreach (var entry in path)
+                            {
+                                owners[entry.LocalId] = Guid.Empty;
+                            }
+
+                            return Guid.Empty;
+                        }
+
+                        path.Add(current);
+                        current = parent;
+                    }
+
+                    return Guid.Empty;
+                }
+
+                var batchInfo = new Dictionary<Guid, WorldViewport.RemoteAvatarBatchInfo>();
+                if (viewport is not null)
+                {
+                    foreach (var info in viewport.DescribeRemoteAvatarBatches())
+                    {
+                        batchInfo[info.AvatarId] = info;
+                    }
+                }
+
+                var cardInfo = new Dictionary<Guid, WorldViewport.ImpostorCardInfo>();
+                if (viewport is not null)
+                {
+                    foreach (var info in viewport.DescribeImpostorCards())
+                    {
+                        cardInfo[info.AvatarId] = info;
+                    }
+                }
+
+                var directory = viewport?.NameTagDirectory;
+                var cameraEye = cameraPose?.Eye;
+                var rows = new List<AvatarInspectionRow>(avatarObjects.Count);
+                foreach (var avatar in avatarObjects)
+                {
+                    var isSelf = avatar.Id == selfId;
+                    var hasBatches = batchInfo.TryGetValue(avatar.Id, out var batch) && batch.Batches > 0;
+                    var hasCard = cardInfo.TryGetValue(avatar.Id, out var card);
+                    var proxyVertices = viewport?.CountAvatarProxyVertices(avatar.Id) ?? 0;
+                    var tier = isSelf
+                        ? "self"
+                        : hasCard
+                            ? "impostor"
+                            : hasBatches
+                                ? "full"
+                                : proxyVertices > 0 ? "proxy" : "none";
+                    string? name = null;
+                    string? userName = null;
+                    if (directory is not null && directory.TryGet(avatar.Id, out var tag))
+                    {
+                        name = tag.PrimaryLine;
+                        userName = tag.SecondaryLine;
+                    }
+
+                    rows.Add(new AvatarInspectionRow(
+                        avatar.Id,
+                        avatar.LocalId,
+                        name,
+                        userName,
+                        isSelf,
+                        avatar.Position,
+                        cameraEye is Vector3 eye ? Vector3.Distance(eye, avatar.Position) : float.PositiveInfinity,
+                        tier,
+                        hasBatches ? batch.Batches : 0,
+                        hasBatches ? batch.Indices : 0,
+                        hasCard,
+                        hasCard ? card.Bakes : 0,
+                        hasCard && double.IsFinite(card.AgeMilliseconds) ? card.AgeMilliseconds : null,
+                        proxyVertices,
+                        worn.TryGetValue(avatar.Id, out var wornCount) ? wornCount : 0));
+                }
+
+                rows.Sort(static (left, right) => left.Distance.CompareTo(right.Distance));
+                var full = rows.Count(row => row.Tier == "full");
+                var impostors = rows.Count(row => row.Tier == "impostor");
+                var proxies = rows.Count(row => row.Tier == "proxy");
+
+                object[]? DescribeWorn(Guid avatarId)
+                {
+                    if (wornByAvatar.TryGetValue(avatarId, out var wornList) == false)
+                    {
+                        return null;
+                    }
+
+                    return wornList
+                        .OrderBy(wornObject => wornObject.AttachmentPoint)
+                        .ThenBy(wornObject => wornObject.LocalId)
+                        .Take(40)
+                        .Select(wornObject => (object)new
+                        {
+                            id = wornObject.Id,
+                            localId = wornObject.LocalId,
+                            parentLocalId = wornObject.ParentLocalId,
+                            attachmentPoint = wornObject.AttachmentPoint,
+                            geometryAssetId = wornObject.GeometryAssetId,
+                            hasGeometry = wornObject.Geometry is not null,
+                            hasSkin = wornObject.Geometry?.Skin is not null,
+                            materialFaces = wornObject.FaceMaterials.Count,
+                            faceMaterials = wornObject.FaceMaterials.Take(8).Select(material => new
+                            {
+                                textureId = material.TextureId,
+                                pbrMaterialId = material.PbrMaterialId,
+                                metallic = material.Metallic,
+                                roughness = material.Roughness,
+                                normalTextureId = material.NormalTextureId,
+                                pbrMetallicRoughnessTextureId = material.PbrMetallicRoughnessTextureId,
+                            }).ToArray(),
+                        })
+                        .ToArray();
+                }
+
+                var page = rows
+                    .Take(limit)
+                    .Select(row => new
+                    {
+                        id = row.Id,
+                        localId = row.LocalId,
+                        name = row.Name,
+                        userName = row.UserName,
+                        self = row.Self,
+                        position = new[] { row.Position.X, row.Position.Y, row.Position.Z },
+                        distance = float.IsFinite(row.Distance) ? MathF.Round(row.Distance, 2) : (float?)null,
+                        tier = row.Tier,
+                        fullBatches = row.FullBatches,
+                        fullIndices = row.FullIndices,
+                        impostor = row.Impostor,
+                        impostorBakes = row.ImpostorBakes,
+                        lastBakeAgeMs = row.LastBakeAgeMs is { } age ? Math.Round(age, 1) : (double?)null,
+                        proxyVertices = row.ProxyVertices,
+                        wornObjects = row.WornObjects,
+                        worn = includeWorn ? DescribeWorn(row.Id) : null,
+                    })
+                    .ToArray();
+
+                return new
+                {
+                    total = rows.Count,
+                    returned = page.Length,
+                    totals = new
+                    {
+                        avatars = rows.Count,
+                        full,
+                        impostors,
+                        proxies,
+                        none = rows.Count - full - impostors - proxies,
+                        wornObjects = rows.Sum(row => row.WornObjects),
+                        remoteIndices = rows.Sum(row => row.FullIndices),
+                    },
+                    avatars = page,
+                };
+            });
+            return JsonResponse(200, payload);
+        }
+
+        /// <summary>
         /// Diagnostics: the decoded RGB sculpt map one prim's surface was generated from, as PNG. Sculpt
         /// maps are position data, so this shows the exact shape a worn sculpt samples (nose, muzzle, ear)
         /// without reconstructing it from the rendered mesh.
@@ -1544,6 +2426,24 @@ namespace LibFopSLop.Avalonia.Services
                 var level = (int)Math.Clamp(ReadNumber(root, "level"), 0, 3);
                 await Dispatcher.UIThread.InvokeAsync(() => _viewModel.WorldQualityLevel = level);
                 return JsonResponse(200, new { ok = true, action = "quality", level });
+            }
+
+            if (string.Equals(action, "frameCap", StringComparison.Ordinal) == true)
+            {
+                // Pacing experiments: a cap slightly below the display rate shifts the invalidation
+                // phase relative to the compositor and can break a 30 Hz/60 Hz cadence lock.
+                var cap = TryReadNumber(root, "value", out var capValue) ? (int)Math.Clamp(capValue, 0, 360) : 0;
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    var viewport = _viewportAccessor();
+                    if (viewport is null)
+                    {
+                        throw new HttpRequestException(503, "The 3D viewport is not available.");
+                    }
+
+                    viewport.MaximumFrameRate = cap;
+                });
+                return JsonResponse(200, new { ok = true, action = "frameCap", value = cap });
             }
 
             if (string.Equals(action, "login", StringComparison.Ordinal) == true)
@@ -1619,6 +2519,194 @@ namespace LibFopSLop.Avalonia.Services
                 });
             }
 
+            if (string.Equals(action, "atmosphereGradient", StringComparison.Ordinal) == true)
+            {
+                // Diagnostics: use the EEP atmospheric radiance (tonemapped) as the sky gradient
+                // instead of the authored legacy_haze palette; exposure defaults to 0.5.
+                var gradientEnabled = ReadFlag(root, "enabled");
+                var gradientExposure = TryReadNumber(root, "exposure", out var exposureValue)
+                    ? (float)exposureValue
+                    : 0.5f;
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    var viewport = _viewportAccessor()
+                        ?? throw new HttpRequestException(503, "The 3D viewport is not available.");
+                    viewport.SetAtmosphereGradient(gradientEnabled, gradientExposure);
+                });
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "atmosphereGradient",
+                    enabled = gradientEnabled,
+                    exposure = gradientExposure,
+                });
+            }
+
+            if (string.Equals(action, "atmosFog", StringComparison.Ordinal) == true)
+            {
+                // Diagnostics: A/B the world fog model. Enabled (the default when omitted) uses the
+                // EEP atmospheric fog (calcAtmosphericVars); false restores the square-exponential
+                // distance fog toward the horizon colour.
+                var atmosFogEnabled = root.TryGetProperty("enabled", out var atmosFogProperty) == false
+                    || atmosFogProperty.ValueKind == JsonValueKind.True;
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    var viewport = _viewportAccessor()
+                        ?? throw new HttpRequestException(503, "The 3D viewport is not available.");
+                    viewport.SetAtmosphereFog(atmosFogEnabled);
+                });
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "atmosFog",
+                    enabled = atmosFogEnabled,
+                });
+            }
+
+            if (string.Equals(action, "waterFog", StringComparison.Ordinal) == true)
+            {
+                // Diagnostics: A/B the official water fog applied to submerged fragments
+                // (waterFogF.glsl getWaterFogViewNoClip). Enabled is the default when omitted.
+                var waterFogEnabled = root.TryGetProperty("enabled", out var waterFogProperty) == false
+                    || waterFogProperty.ValueKind == JsonValueKind.True;
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    var viewport = _viewportAccessor()
+                        ?? throw new HttpRequestException(503, "The 3D viewport is not available.");
+                    viewport.SetWaterFogEnabled(waterFogEnabled);
+                });
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "waterFog",
+                    enabled = waterFogEnabled,
+                });
+            }
+
+            if (string.Equals(action, "waterFresnel", StringComparison.Ordinal) == true)
+            {
+                // Diagnostics: A/B the official waterF.glsl Fresnel factors (the default when
+                // enabled is omitted) against the legacy Schlick curve.
+                var officialFresnel = root.TryGetProperty("enabled", out var waterFresnelProperty) == false
+                    || waterFresnelProperty.ValueKind == JsonValueKind.True;
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    var viewport = _viewportAccessor()
+                        ?? throw new HttpRequestException(503, "The 3D viewport is not available.");
+                    viewport.SetWaterFresnelOfficial(officialFresnel);
+                });
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "waterFresnel",
+                    official = officialFresnel,
+                });
+            }
+
+            if (string.Equals(action, "ssao", StringComparison.Ordinal) == true)
+            {
+                // Diagnostics: A/B screen-space ambient occlusion (the official aoUtil kernel applied
+                // to the scene depth). The pass is active on the scene-target tiers (Balanced and
+                // above) when a depth texture exists; `/status.renderer.meshBuilds.ssao` reports it.
+                var ssaoEnabled = root.TryGetProperty("enabled", out var ssaoProperty) == false
+                    || ssaoProperty.ValueKind == JsonValueKind.True;
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    var viewport = _viewportAccessor()
+                        ?? throw new HttpRequestException(503, "The 3D viewport is not available.");
+                    viewport.SetSsaoEnabled(ssaoEnabled);
+                });
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "ssao",
+                    enabled = ssaoEnabled,
+                });
+            }
+
+            if (string.Equals(action, "ssaoDebug", StringComparison.Ordinal) == true)
+            {
+                // Diagnostics: show the raw ambient-occlusion factor (white = unoccluded) instead of
+                // the shaded scene, so the kernel's contact shading can be inspected directly.
+                var ssaoDebugEnabled = root.TryGetProperty("enabled", out var ssaoDebugProperty) == false
+                    || ssaoDebugProperty.ValueKind == JsonValueKind.True;
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    var viewport = _viewportAccessor()
+                        ?? throw new HttpRequestException(503, "The 3D viewport is not available.");
+                    viewport.SetSsaoDebug(ssaoDebugEnabled);
+                });
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "ssaoDebug",
+                    enabled = ssaoDebugEnabled,
+                });
+            }
+
+            if (string.Equals(action, "cloudModel", StringComparison.Ordinal) == true)
+            {
+                // Diagnostics: 0 = authored-map smoothstep, 1 = official cloudsF.glsl density model
+                // on the dome planar UVs, 2 = the density model with the ground-plane UV.
+                var cloudMode = TryReadNumber(root, "mode", out var modeValue)
+                    ? (int)modeValue
+                    : ReadFlag(root, "official") ? 1 : 0;
+                cloudMode = Math.Clamp(cloudMode, 0, 2);
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    var viewport = _viewportAccessor()
+                        ?? throw new HttpRequestException(503, "The 3D viewport is not available.");
+                    viewport.SetCloudModel(cloudMode);
+                });
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "cloudModel",
+                    mode = cloudMode,
+                });
+            }
+
+            if (string.Equals(action, "freezeTime", StringComparison.Ordinal) == true)
+            {
+                // Diagnostics: freeze shader time (water ripples, cloud drift, texture animation)
+                // and the particle step so A/B captures are pixel-stable; the optional "time"
+                // value sets the frozen shader seconds.
+                var timeFrozen = ReadFlag(root, "enabled");
+                float? frozenAt = TryReadNumber(root, "time", out var frozenValue) ? (float)frozenValue : null;
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    var viewport = _viewportAccessor()
+                        ?? throw new HttpRequestException(503, "The 3D viewport is not available.");
+                    viewport.SetTimeFrozen(timeFrozen, frozenAt);
+                });
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "freezeTime",
+                    enabled = timeFrozen,
+                    time = frozenAt,
+                });
+            }
+
+            if (string.Equals(action, "particles", StringComparison.Ordinal) == true)
+            {
+                // Diagnostics: stop the particle simulator/draw and clear live particles so a
+                // deterministic capture has no burst geometry; re-enabling resumes emission.
+                var particlesEnabled = ReadFlag(root, "enabled");
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    var viewport = _viewportAccessor()
+                        ?? throw new HttpRequestException(503, "The 3D viewport is not available.");
+                    viewport.SetParticlesEnabled(particlesEnabled);
+                });
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "particles",
+                    enabled = particlesEnabled,
+                });
+            }
+
             if (string.Equals(action, "atmosphereOverrides", StringComparison.Ordinal) == true)
             {
                 // Diagnostics: force the rainbow/halo optics for A/B captures. Authored regions
@@ -1635,6 +2723,68 @@ namespace LibFopSLop.Avalonia.Services
                     moisture,
                     ice,
                     droplet,
+                });
+            }
+
+            if (string.Equals(action, "look", StringComparison.Ordinal) == true)
+            {
+                // Resolve an object or avatar to its live position (posed attachment or composed linkset) and
+                // centre the orbit focus there, so an agent can frame a specific thing without joining
+                // /world and /input focusCamera by hand.
+                Guid? targetId = root.ValueKind == JsonValueKind.Object
+                    && root.TryGetProperty("id", out var lookIdElement)
+                    && lookIdElement.ValueKind == JsonValueKind.String
+                    && Guid.TryParse(lookIdElement.GetString(), out var parsedLookId)
+                    && parsedLookId != Guid.Empty
+                    ? parsedLookId
+                    : null;
+                uint? targetLocalId = TryReadNumber(root, "localId", out var lookLocalIdValue) && lookLocalIdValue >= 0
+                    ? (uint)lookLocalIdValue
+                    : null;
+                if (targetId is null && targetLocalId is null)
+                {
+                    throw new InvalidDataException("Pass id=<uuid> or localId=<uint> to look at an object.");
+                }
+
+                var lookScene = _viewModel.RenderScene.Capture();
+                var target = targetId is { } objectId
+                    ? lookScene.Objects.FirstOrDefault(worldObject => worldObject.Id == objectId)
+                    : lookScene.Objects.FirstOrDefault(worldObject => worldObject.LocalId == targetLocalId!.Value);
+                if (target is null)
+                {
+                    return JsonResponse(404, new
+                    {
+                        error = "No such object is in the scene.",
+                        id = targetId,
+                        localId = targetLocalId,
+                    });
+                }
+
+                var lookObjectsByLocalId = new Dictionary<uint, WorldSceneObject>(lookScene.Objects.Count);
+                foreach (var worldObject in lookScene.Objects)
+                {
+                    lookObjectsByLocalId[worldObject.LocalId] = worldObject;
+                }
+
+                var lookPosition = lookScene.AvatarAttachmentTransforms.TryGetValue(target.Id, out var posedTransform)
+                    && Matrix4x4.Decompose(posedTransform, out _, out _, out var posedTranslation) == true
+                    ? posedTranslation
+                    : Vector3.Transform(Vector3.Zero, SecondLifeCoordinates.ResolveObjectTransform(target, lookObjectsByLocalId));
+                // Avatars are rooted at their feet; aim at the chest/head instead.
+                var lookFocus = target.Shape == WorldPrimitiveShape.Avatar
+                    ? lookPosition + new Vector3(0, 0, 1.4f)
+                    : lookPosition;
+                await Dispatcher.UIThread.InvokeAsync(() => _viewportAccessor()?.FocusCameraAt(lookFocus));
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "look",
+                    id = target.Id,
+                    localId = target.LocalId,
+                    shape = target.Shape.ToString(),
+                    attachmentPoint = target.AttachmentPoint,
+                    position = new[] { lookPosition.X, lookPosition.Y, lookPosition.Z },
+                    focus = new[] { lookFocus.X, lookFocus.Y, lookFocus.Z },
                 });
             }
 
@@ -1663,13 +2813,73 @@ namespace LibFopSLop.Avalonia.Services
 
             if (string.Equals(action, "resetPerformance", StringComparison.Ordinal) == true)
             {
-                // AI-first benchmark window: reset the frame-timing samples, CPU stage averages and
-                // GPU stage smoothing, run the scenario, then read /status.frameTiming/stagesAverage.
+                // AI-first benchmark window: reset the frame-timing samples, CPU stage averages, GPU
+                // stage smoothing and the managed-allocation baseline, run the scenario, then read
+                // /status.frameTiming/stagesAverage/runtime.window.
                 await Dispatcher.UIThread.InvokeAsync(() => _viewportAccessor()?.ResetFrameTiming());
+                ResetPerformanceWindow();
                 return JsonResponse(200, new
                 {
                     ok = true,
                     action = "resetPerformance",
+                });
+            }
+
+            if (string.Equals(action, "benchmark", StringComparison.Ordinal) == true)
+            {
+                // AI-first benchmark: reset the measurement window, optionally orbit the camera for
+                // the duration so the scene is exercised, and return the frame percentiles, CPU stage
+                // averages, GPU stage timings and managed-allocation window in one request.
+                var seconds = TryReadNumber(root, "seconds", out var secondsValue)
+                    ? Math.Clamp(secondsValue, 1, 60)
+                    : 5;
+                var orbit = root.ValueKind == JsonValueKind.Object
+                    && root.TryGetProperty("orbit", out var orbitElement)
+                    && orbitElement.ValueKind == JsonValueKind.True;
+                WorldViewport? viewport = null;
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    viewport = _viewportAccessor();
+                    viewport?.ResetFrameTiming();
+                });
+                ResetPerformanceWindow();
+                if (viewport is null)
+                {
+                    throw new HttpRequestException(503, "The 3D viewport is not available.");
+                }
+
+                using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
+                var steps = Math.Max(1, (int)Math.Round(seconds * 10));
+                if (orbit)
+                {
+                    var stepRadians = (float)(Math.Tau / steps);
+                    for (var step = 0; step < steps; step++)
+                    {
+                        await Task.Delay(100, cancellation.Token).ConfigureAwait(false);
+                        await Dispatcher.UIThread.InvokeAsync(() => viewport.Camera?.Orbit(stepRadians, 0f));
+                    }
+                }
+                else
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(seconds), cancellation.Token).ConfigureAwait(false);
+                }
+
+                var sample = await Dispatcher.UIThread.InvokeAsync(() => new
+                {
+                    frameTiming = viewport.FrameTiming,
+                    stagesAverage = viewport.StageAverages,
+                    gpuStages = viewport.GpuStageTimings,
+                });
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "benchmark",
+                    seconds,
+                    orbit,
+                    sample.frameTiming,
+                    sample.stagesAverage,
+                    sample.gpuStages,
+                    allocationWindow = CapturePerformanceWindow(),
                 });
             }
 
@@ -1815,6 +3025,19 @@ namespace LibFopSLop.Avalonia.Services
                             (float)ReadNumber(root, "y"),
                             (float)ReadNumber(root, "z")));
                         break;
+                    case "cameraPose":
+                        // Diagnostics: explicit region-space eye and focus for repeatable captures from
+                        // viewpoints the avatar-follow camera cannot reach.
+                        RequireViewport().SetCameraPose(
+                            new Vector3(
+                                (float)ReadNumber(root, "eyeX"),
+                                (float)ReadNumber(root, "eyeY"),
+                                (float)ReadNumber(root, "eyeZ")),
+                            new Vector3(
+                                (float)ReadNumber(root, "focusX"),
+                                (float)ReadNumber(root, "focusY"),
+                                (float)ReadNumber(root, "focusZ")));
+                        break;
                     case "pickAvatar":
                         avatarPickId = RequireViewport().TryPickAvatarAt(
                             ReadNumber(root, "x"),
@@ -1827,6 +3050,11 @@ namespace LibFopSLop.Avalonia.Services
                         var pointShadowsEnabled = root.TryGetProperty("enabled", out var enabledProperty) == true
                             && enabledProperty.ValueKind == JsonValueKind.True;
                         RequireViewport().SetPointShadowsEnabled(pointShadowsEnabled);
+                        break;
+                    case "spotShadows":
+                        var spotShadowsEnabled = root.TryGetProperty("enabled", out var spotEnabledProperty) == true
+                            && spotEnabledProperty.ValueKind == JsonValueKind.True;
+                        RequireViewport().SetSpotShadowsEnabled(spotShadowsEnabled);
                         break;
                     case "directionalShadows":
                         var directionalShadowsEnabled = root.TryGetProperty("enabled", out var directionalProperty) == true
@@ -1848,6 +3076,40 @@ namespace LibFopSLop.Avalonia.Services
                             && bloomProperty.ValueKind == JsonValueKind.True;
                         RequireViewport().SetBloomEnabled(bloomEnabled);
                         break;
+                    case "gpuTiming":
+                        var gpuTimingEnabled = root.TryGetProperty("enabled", out var gpuTimingProperty) == true
+                            && gpuTimingProperty.ValueKind == JsonValueKind.True;
+                        RequireViewport().SetGpuTiming(gpuTimingEnabled);
+                        break;
+                    case "renderPump":
+                        // A/B switch for display-rate invalidation vs callback-only re-arming. The
+                        // optional milliseconds interval probes whether sub-16 ms invalidation catches
+                        // the 16.67 ms vsync more reliably.
+                        RequireViewport().SetRenderPump(
+                            ReadFlag(root, "enabled"),
+                            TryReadNumber(root, "milliseconds", out var pumpMilliseconds) ? (int)pumpMilliseconds : 16);
+                        break;
+                    case "impostors":
+                        // Billboard-impostor tier: the farthest remote avatars beyond the minimum
+                        // distance switch from full skinned geometry to a baked camera-facing card.
+                        RequireViewport().SetImpostors(
+                            ReadFlag(root, "enabled"),
+                            TryReadNumber(root, "limit", out var impostorLimit) ? (int)impostorLimit : WorldViewport.DefaultImpostorLimit,
+                            TryReadNumber(root, "minimumDistance", out var impostorDistance) ? (float)impostorDistance : WorldViewport.DefaultImpostorMinimumDistance);
+                        break;
+                    case "materialChannels":
+                        // Each flag disables one material texture channel for channel-isolation captures;
+                        // an absent flag means the channel stays enabled.
+                        RequireViewport().SetMaterialChannelDebug(
+                            ReadFlag(root, "normal"),
+                            ReadFlag(root, "specular"),
+                            ReadFlag(root, "emissive"),
+                            ReadFlag(root, "occlusion"));
+                        break;
+                    case "materialDebug":
+                        // Tint PBR faces magenta so live PBR content is findable in a capture.
+                        RequireViewport().SetDebugTintPbr(ReadFlag(root, "pbr"));
+                        break;
                     case "attachmentBones":
                         var attachmentBonesEnabled = root.TryGetProperty("enabled", out var attachmentProperty) == true
                             && attachmentProperty.ValueKind == JsonValueKind.True;
@@ -1857,6 +3119,39 @@ namespace LibFopSLop.Avalonia.Services
                         var waterEnabled = root.TryGetProperty("enabled", out var waterProperty) == true
                             && waterProperty.ValueKind == JsonValueKind.True;
                         RequireViewport().SetWaterEnabled(waterEnabled);
+                        break;
+                    case "waterRefraction":
+                        // A/B switch for the screen-space refraction copy and shaded water sampling.
+                        RequireViewport().SetWaterRefractionEnabled(ReadFlag(root, "enabled"));
+                        break;
+                    case "waterShoreline":
+                        // A/B switch for the depth-based shoreline fade while refraction stays on.
+                        RequireViewport().SetWaterShorelineEnabled(ReadFlag(root, "enabled"));
+                        break;
+                    case "waterRefractionBlur":
+                        // A/B switch for the 4-tap refraction-copy filter (raw sample when off).
+                        RequireViewport().SetWaterRefractionBlurEnabled(ReadFlag(root, "enabled"));
+                        break;
+                    case "waterReflection":
+                        // A/B switch for the whole-scene planar water reflection (mirrored camera).
+                        RequireViewport().SetWaterReflectionEnabled(ReadFlag(root, "enabled"));
+                        break;
+                    case "waterReflectionDebug":
+                        // Shows the raw planar reflection texture on the water surface.
+                        RequireViewport().SetWaterReflectionDebugEnabled(ReadFlag(root, "enabled"));
+                        break;
+                    case "waterExclusion":
+                        // A/B switch for the invisiprim/water-exclusion mask; refraction stays on.
+                        RequireViewport().SetWaterExclusionEnabled(ReadFlag(root, "enabled"));
+                        break;
+                    case "waterExclusionDebug":
+                        // Tints the sampled mask over the water (magenta masked / cyan surface).
+                        RequireViewport().SetWaterExclusionDebugEnabled(ReadFlag(root, "enabled"));
+                        break;
+                    case "avatarAnimation":
+                        // A/B switch for frame-pacing work: stop or resume the 30 Hz pose tick while
+                        // leaving the 3D view rendering.
+                        _viewModel.PauseAvatarAnimation = ReadFlag(root, "enabled") == false;
                         break;
                     case "avatarDebug":
                         WorldAvatarOverlayBuilder.DebugHideClassicBody = ReadFlag(root, "hideClassic");
@@ -2266,6 +3561,44 @@ namespace LibFopSLop.Avalonia.Services
             }
 
             return defaultValue ?? throw new InvalidDataException($"The input body must include a string '{name}'.");
+        }
+
+        /// <summary>
+        /// Starts the managed-allocation/GC half of the benchmark window. resetPerformance and benchmark
+        /// reset this together with <see cref="WorldViewport.ResetFrameTiming"/> so one /status read pairs
+        /// frame pacing with allocation churn.
+        /// </summary>
+        private void ResetPerformanceWindow()
+        {
+            lock (_performanceWindowGate)
+            {
+                _performanceWindowTimestamp = Stopwatch.GetTimestamp();
+                _performanceWindowAllocatedBytes = GC.GetTotalAllocatedBytes(precise: false);
+                _performanceWindowGen0 = GC.CollectionCount(0);
+                _performanceWindowGen1 = GC.CollectionCount(1);
+                _performanceWindowGen2 = GC.CollectionCount(2);
+            }
+        }
+
+        private object CapturePerformanceWindow()
+        {
+            lock (_performanceWindowGate)
+            {
+                var seconds = _performanceWindowTimestamp == 0
+                    ? 0
+                    : Stopwatch.GetElapsedTime(_performanceWindowTimestamp).TotalSeconds;
+                var allocatedBytes = Math.Max(0, GC.GetTotalAllocatedBytes(precise: false) - _performanceWindowAllocatedBytes);
+                var divisor = Math.Max(seconds, 0.001);
+                return new
+                {
+                    seconds = Math.Round(seconds, 3),
+                    allocatedBytes,
+                    allocatedBytesPerSecond = (long)Math.Round(allocatedBytes / divisor),
+                    gen0 = GC.CollectionCount(0) - _performanceWindowGen0,
+                    gen1 = GC.CollectionCount(1) - _performanceWindowGen1,
+                    gen2 = GC.CollectionCount(2) - _performanceWindowGen2,
+                };
+            }
         }
 
         private static bool ReadFlag(JsonElement element, string name)

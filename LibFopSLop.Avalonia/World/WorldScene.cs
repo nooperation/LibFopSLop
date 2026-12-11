@@ -254,6 +254,11 @@ namespace LibFopSLop.Avalonia.World
         long RevisionFromClear,
         long TextureRevisionChanges,
         long AvatarVersionChanges,
+        long AvatarVersionChangesFromUpdates,
+        long AvatarVersionChangesFromRemovals,
+        long AvatarVersionChangesFromGeometry,
+        long AvatarVersionChangesFromMaterials,
+        long AvatarVersionChangesFromBulk,
         string LastStaticUpdateDetail);
 
     public sealed class WorldScene
@@ -299,6 +304,13 @@ namespace LibFopSLop.Avalonia.World
         private readonly Dictionary<Guid, Matrix4x4> _avatarAttachmentLocalTransforms = [];
         private readonly Dictionary<Guid, Matrix4x4[]> _avatarAttachmentSkins = [];
         private long _avatarGeometryVersion;
+        // Why the avatar geometry version moved. The global version triggers a remote-overlay merge even
+        // when one avatar's fragment is reused, so a high count from one cause is a rebuild-churn lead.
+        private long _avatarVersionChangesFromUpdates;
+        private long _avatarVersionChangesFromRemovals;
+        private long _avatarVersionChangesFromGeometry;
+        private long _avatarVersionChangesFromMaterials;
+        private long _avatarVersionChangesFromBulk;
         // Per-avatar change sequence for incremental overlay builds: a fragment is rebuilt only when its
         // own avatar (or one of its worn attachments) changed, instead of rebuilding the whole crowd.
         private readonly Dictionary<Guid, long> _avatarRevisions = [];
@@ -801,7 +813,7 @@ namespace LibFopSLop.Avalonia.World
                 {
                     if (IsMotionOnlyUpdate(existing!, worldObject) == false)
                     {
-                        BumpAvatarGeometryLocked(ResolveAvatarOwnerLocked(worldObject));
+                        BumpAvatarGeometryLocked(ResolveAvatarOwnerLocked(worldObject), AvatarGeometryBumpCause.Update);
                     }
                     else
                     {
@@ -826,7 +838,7 @@ namespace LibFopSLop.Avalonia.World
                     }
                     else if (IsAvatarOrAttachmentLocked(worldObject) == true)
                     {
-                        BumpAvatarGeometryLocked(ResolveAvatarOwnerLocked(worldObject));
+                        BumpAvatarGeometryLocked(ResolveAvatarOwnerLocked(worldObject), AvatarGeometryBumpCause.Update);
                     }
 
                     if (IsAvatarOrAttachmentLocked(worldObject) == false)
@@ -865,6 +877,11 @@ namespace LibFopSLop.Avalonia.World
                     _revisionFromClear,
                     _textureRevisionChanges,
                     _avatarVersionChanges,
+                    _avatarVersionChangesFromUpdates,
+                    _avatarVersionChangesFromRemovals,
+                    _avatarVersionChangesFromGeometry,
+                    _avatarVersionChangesFromMaterials,
+                    _avatarVersionChangesFromBulk,
                     _lastStaticUpdateDetail);
             }
         }
@@ -1335,7 +1352,7 @@ namespace LibFopSLop.Avalonia.World
                 _avatarGeometry.Remove(id);
                 _avatarAttachmentTransforms.Remove(id);
                 _avatarAttachmentSkins.Remove(id);
-                BumpAvatarGeometryLocked(ResolveAvatarOwnerLocked(removed));
+                BumpAvatarGeometryLocked(ResolveAvatarOwnerLocked(removed), AvatarGeometryBumpCause.Removal);
                 _revision++;
                 _revisionFromRemovals++;
                 return true;
@@ -1362,7 +1379,7 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 _avatarGeometry[avatarId] = geometry;
-                BumpAvatarGeometryLocked(avatarId);
+                BumpAvatarGeometryLocked(avatarId, AvatarGeometryBumpCause.Geometry);
             }
         }
 
@@ -1410,7 +1427,7 @@ namespace LibFopSLop.Avalonia.World
         {
             lock (_gate)
             {
-                BumpAllAvatarGeometryLocked();
+                BumpAllAvatarGeometryLocked(AvatarGeometryBumpCause.Bulk);
             }
         }
 
@@ -1502,10 +1519,38 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
-        private void BumpAvatarGeometryLocked(Guid avatarId)
+        private enum AvatarGeometryBumpCause
+        {
+            Update,
+            Removal,
+            Geometry,
+            Materials,
+            Bulk,
+        }
+
+        private void BumpAvatarGeometryLocked(Guid avatarId, AvatarGeometryBumpCause cause)
         {
             _avatarGeometryVersion++;
             _avatarVersionChanges++;
+            switch (cause)
+            {
+                case AvatarGeometryBumpCause.Update:
+                    _avatarVersionChangesFromUpdates++;
+                    break;
+                case AvatarGeometryBumpCause.Removal:
+                    _avatarVersionChangesFromRemovals++;
+                    break;
+                case AvatarGeometryBumpCause.Geometry:
+                    _avatarVersionChangesFromGeometry++;
+                    break;
+                case AvatarGeometryBumpCause.Materials:
+                    _avatarVersionChangesFromMaterials++;
+                    break;
+                default:
+                    _avatarVersionChangesFromBulk++;
+                    break;
+            }
+
             if (avatarId == Guid.Empty)
             {
                 _avatarRevisionEpoch++;
@@ -1515,12 +1560,30 @@ namespace LibFopSLop.Avalonia.World
             _avatarRevisions[avatarId] = ++_avatarRevisionSequence;
         }
 
-        private void BumpAllAvatarGeometryLocked()
+        private void BumpAllAvatarGeometryLocked(AvatarGeometryBumpCause cause)
         {
             _avatarRevisions.Clear();
             _avatarRevisionEpoch++;
             _avatarGeometryVersion++;
             _avatarVersionChanges++;
+            switch (cause)
+            {
+                case AvatarGeometryBumpCause.Update:
+                    _avatarVersionChangesFromUpdates++;
+                    break;
+                case AvatarGeometryBumpCause.Removal:
+                    _avatarVersionChangesFromRemovals++;
+                    break;
+                case AvatarGeometryBumpCause.Geometry:
+                    _avatarVersionChangesFromGeometry++;
+                    break;
+                case AvatarGeometryBumpCause.Materials:
+                    _avatarVersionChangesFromMaterials++;
+                    break;
+                default:
+                    _avatarVersionChangesFromBulk++;
+                    break;
+            }
         }
 
         /// <summary>The avatar whose overlay contains this object: itself for an avatar, else its linkset owner.</summary>
@@ -1690,7 +1753,7 @@ namespace LibFopSLop.Avalonia.World
                 _revision++;
                 if (IsAvatarOrAttachmentLocked(current) == true)
                 {
-                    BumpAvatarGeometryLocked(ResolveAvatarOwnerLocked(current));
+                    BumpAvatarGeometryLocked(ResolveAvatarOwnerLocked(current), AvatarGeometryBumpCause.Geometry);
                 }
                 else
                 {
@@ -2294,7 +2357,7 @@ namespace LibFopSLop.Avalonia.World
                 _objects[objectId] = current with { FaceMaterials = Array.AsReadOnly(materials) };
                 if (IsAvatarOrAttachmentLocked(current))
                 {
-                    BumpAvatarGeometryLocked(ResolveAvatarOwnerLocked(current));
+                    BumpAvatarGeometryLocked(ResolveAvatarOwnerLocked(current), AvatarGeometryBumpCause.Materials);
                 }
                 else
                 {
@@ -2322,10 +2385,18 @@ namespace LibFopSLop.Avalonia.World
                     return false;
                 }
 
+                if (current.FaceMaterials.SequenceEqual(materials))
+                {
+                    // Repeated asset resolutions can re-apply the same material values (for example a
+                    // cached GLTF/legacy material fetched again during an update burst). Treat equal
+                    // values as a no-op so they do not bump the static or avatar geometry revision.
+                    return false;
+                }
+
                 _objects[objectId] = current with { FaceMaterials = materials };
                 if (IsAvatarOrAttachmentLocked(current))
                 {
-                    BumpAvatarGeometryLocked(ResolveAvatarOwnerLocked(current));
+                    BumpAvatarGeometryLocked(ResolveAvatarOwnerLocked(current), AvatarGeometryBumpCause.Materials);
                 }
                 else
                 {
@@ -2404,7 +2475,7 @@ namespace LibFopSLop.Avalonia.World
                 _avatarAttachmentLocalTransforms.Clear();
                 _avatarAttachmentSkins.Clear();
                 Volatile.Write(ref _avatarSkinFrame, WorldAvatarSkinFrame.Empty);
-                BumpAllAvatarGeometryLocked();
+                BumpAllAvatarGeometryLocked(AvatarGeometryBumpCause.Bulk);
                 _textureBytes = 0;
                 _terrainMaterial = WorldTerrainMaterial.Default;
                 _waterHeight = null;
@@ -2563,7 +2634,7 @@ namespace LibFopSLop.Avalonia.World
                     }
 
                     MarkAllStaticCellsLocked();
-                    BumpAllAvatarGeometryLocked();
+                    BumpAllAvatarGeometryLocked(AvatarGeometryBumpCause.Bulk);
                     _revision++;
                 }
             }
@@ -2589,6 +2660,18 @@ namespace LibFopSLop.Avalonia.World
             if (textureId != Guid.Empty)
             {
                 textureIds.Add(textureId);
+            }
+        }
+
+        /// <summary>
+        /// Diagnostics: copies the texture cache without capturing objects, terrain or attachment state.
+        /// Used by <c>GET /textures</c> so an agent can inspect residency, demand and preview state.
+        /// </summary>
+        public WorldTextureAsset[] CaptureTextureAssets()
+        {
+            lock (_gate)
+            {
+                return _textures.Values.ToArray();
             }
         }
 
@@ -2994,6 +3077,33 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 _focus = position;
+                _focusOffset = offset;
+                _smoothedOffset = offset;
+                _hasSmoothedOffset = true;
+            }
+        }
+
+        /// <summary>
+        /// Diagnostics: places the eye and focus directly instead of deriving them from the avatar pose,
+        /// orbit angles and smoothing. Region coordinates, the same space <see cref="CapturePose"/> uses.
+        /// A later focus/orbit/zoom input still works from the new offset.
+        /// </summary>
+        public void SetPose(Vector3 eye, Vector3 focus)
+        {
+            if (IsFinite(eye) == false || IsFinite(focus) == false)
+            {
+                return;
+            }
+
+            var offset = eye - focus;
+            if (offset.LengthSquared() < 0.0001f)
+            {
+                return;
+            }
+
+            lock (_gate)
+            {
+                _focus = focus;
                 _focusOffset = offset;
                 _smoothedOffset = offset;
                 _hasSmoothedOffset = true;

@@ -1,0 +1,63 @@
+#requires -Version 5.1
+<#
+.SYNOPSIS
+  Starts the offline world fixture with an isolated settings file, the fixture environment and the
+  diagnostics port, so captures are reproducible and do not depend on the developer's saved viewer
+  preferences (quality level, draw distance, anti-aliasing, ...).
+
+.DESCRIPTION
+  Use this instead of launching the exe with LIBFOPSLOP_WORLD_FIXTURE=1 by hand whenever you will
+  compare against tools/render-regression.ps1 baselines. The settings file is a fresh `{}`, which
+  makes ViewerSettings use its defaults; the app deletes it on exit.
+
+.PARAMETER Port
+  Diagnostics port (default 18766).
+
+.PARAMETER Density
+  Sets LIBFOPSLOP_WORLD_FIXTURE_DENSITY (N×N linked prim pairs; 0 omits it).
+
+.PARAMETER Avatars
+  Sets LIBFOPSLOP_WORLD_FIXTURE_AVATARS (synthetic remote crowd; 0 omits it).
+
+.PARAMETER Particles
+  Sets LIBFOPSLOP_WORLD_FIXTURE_PARTICLES (live particle target; 0 omits it).
+
+.PARAMETER Moving
+  Sets LIBFOPSLOP_WORLD_FIXTURE_MOVING=1.
+
+.PARAMETER Edit
+  Sets LIBFOPSLOP_WORLD_FIXTURE_EDIT=1.
+
+.EXAMPLE
+  tools/start-world-fixture.ps1
+  tools/start-world-fixture.ps1 -Port 18766 -Density 24 -Avatars 16
+#>
+param(
+    [int]$Port = 18766,
+    [int]$Density = 0,
+    [int]$Avatars = 0,
+    [int]$Particles = 0,
+    [switch]$Moving,
+    [switch]$Edit
+)
+
+$ErrorActionPreference = 'Stop'
+$repo = Split-Path -Parent $PSScriptRoot
+$exe = Join-Path $repo 'LibFopSLop.Avalonia\bin\Debug\net11.0\LibFopSLop.Avalonia.exe'
+if (-not (Test-Path $exe)) {
+    throw 'Build LibFopSLop.Avalonia (Debug) before starting the fixture.'
+}
+
+$settingsPath = Join-Path ([System.IO.Path]::GetTempPath()) 'fopslop-fixture-settings.json'
+Set-Content -LiteralPath $settingsPath -Value '{}' -Encoding utf8
+$env:LIBFOPSLOP_WORLD_FIXTURE = '1'
+$env:LIBFOPSLOP_VIEWER_TEST_SETTINGS = $settingsPath
+$env:LIBFOPSLOP_DIAGNOSTICS_PORT = [string]$Port
+if ($Density -gt 0) { $env:LIBFOPSLOP_WORLD_FIXTURE_DENSITY = [string]$Density }
+if ($Avatars -gt 0) { $env:LIBFOPSLOP_WORLD_FIXTURE_AVATARS = [string]$Avatars }
+if ($Particles -gt 0) { $env:LIBFOPSLOP_WORLD_FIXTURE_PARTICLES = [string]$Particles }
+if ($Moving) { $env:LIBFOPSLOP_WORLD_FIXTURE_MOVING = '1' }
+if ($Edit) { $env:LIBFOPSLOP_WORLD_FIXTURE_EDIT = '1' }
+
+$process = Start-Process -FilePath $exe -PassThru
+"pid=$($process.Id) port=$Port settings=$settingsPath"

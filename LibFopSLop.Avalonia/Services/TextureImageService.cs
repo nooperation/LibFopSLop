@@ -94,16 +94,43 @@ namespace LibFopSLop.Avalonia.Services
             }
 
             using var source = DecodeJpeg2000(texture, SelectReductionLevel(texture, maximumDimension));
-            if (source is null || source.Width <= 0 || source.Height <= 0)
+            return source is null || source.Width <= 0 || source.Height <= 0 ? null : CopyToDecodedTexture(source);
+        }
+
+        /// <summary>
+        /// Decodes a JPEG2000 prefix the way progressive fetching needs: a truncated codestream is decoded at the
+        /// requested reduction level and a missing/garbled header returns null instead of retrying at full
+        /// resolution, so the caller knows to grow the prefix. CoreJ2K has no completeness flag and treats missing
+        /// packets as absent, which is what makes prefix display work at all.
+        /// </summary>
+        public static DecodedTexture? DecodeTextureToRgbaPrefix(byte[] prefix, int maximumDimension = 0)
+        {
+            if (prefix.Length == 0)
             {
                 return null;
             }
 
+            try
+            {
+                using var source = DecodeJpeg2000Prefix(prefix, SelectReductionLevel(prefix, maximumDimension));
+                return source is null || source.Width <= 0 || source.Height <= 0
+                    ? null
+                    : CopyToDecodedTexture(source);
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                Debug.WriteLine($"JPEG2000 prefix decode failed for {prefix.Length} bytes: {exception.Message}");
+                return null;
+            }
+        }
+
+        private static DecodedTexture CopyToDecodedTexture(SKBitmap source)
+        {
             var info = new SKImageInfo(source.Width, source.Height, SKColorType.Rgba8888, SKAlphaType.Unpremul);
             using var converted = new SKBitmap(info);
             if (source.CopyTo(converted, SKColorType.Rgba8888) == false)
             {
-                return null;
+                throw new InvalidOperationException("The decoded JPEG2000 image could not be converted to RGBA.");
             }
 
             var pixels = converted.Bytes;
@@ -173,6 +200,26 @@ namespace LibFopSLop.Avalonia.Services
                 input.Position = 0;
                 return J2kImage.DecodeToImage<SKBitmap>(input);
             }
+        }
+
+        /// <summary>
+        /// Strict decoder for a codestream prefix: no full-resolution retry, so a missing/garbled header throws
+        /// and the progressive caller grows the prefix instead of paying for (and publishing) a failed decode.
+        /// </summary>
+        private static SKBitmap? DecodeJpeg2000Prefix(byte[] texture, int reductionLevel)
+        {
+            using var input = new MemoryStream(texture, writable: false);
+            if (reductionLevel <= 0)
+            {
+                return J2kImage.DecodeToImage<SKBitmap>(input);
+            }
+
+            var configuration = new CoreJ2K.Configuration.J2KDecoderConfiguration
+            {
+                ResolutionLevel = reductionLevel,
+            };
+            using var image = J2kImage.FromBytes(texture, configuration);
+            return image.As<SKBitmap>();
         }
 
         public sealed record DecodedTexture(int Width, int Height, byte[] Rgba, bool HasAlpha);

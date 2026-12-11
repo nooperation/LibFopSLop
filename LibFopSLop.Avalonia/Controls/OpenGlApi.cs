@@ -25,6 +25,8 @@ namespace LibFopSLop.Avalonia.Controls
         public const uint Front = 0x0404;
         public const uint Back = 0x0405;
         public const uint Framebuffer = 0x8D40;
+        public const uint ReadFramebuffer = 0x8CA8;
+        public const uint DrawFramebuffer = 0x8CA9;
         public const uint Texture2D = 0x0DE1;
         public const uint CubeMap = 0x8513;
         public const uint CubeMapPositiveX = 0x8515;
@@ -125,6 +127,7 @@ namespace LibFopSLop.Avalonia.Controls
             DrawElements = Load<GlDrawElements>(gl, "glDrawElements");
             DrawArrays = Load<GlDrawArrays>(gl, "glDrawArrays");
             BindFramebuffer = Load<GlBindFramebuffer>(gl, "glBindFramebuffer");
+            BlitFramebuffer = TryLoad<GlBlitFramebuffer>(gl, "glBlitFramebuffer");
             GenFramebuffers = TryLoad<GlGenFramebuffers>(gl, "glGenFramebuffers");
             DeleteFramebuffers = TryLoad<GlDeleteFramebuffers>(gl, "glDeleteFramebuffers");
             FramebufferTexture2D = TryLoad<GlFramebufferTexture2D>(gl, "glFramebufferTexture2D");
@@ -203,6 +206,7 @@ namespace LibFopSLop.Avalonia.Controls
         public GlDrawElements DrawElements { get; }
         public GlDrawArrays DrawArrays { get; }
         public GlBindFramebuffer BindFramebuffer { get; }
+        public GlBlitFramebuffer? BlitFramebuffer { get; }
         public GlGenFramebuffers? GenFramebuffers { get; }
         public GlDeleteFramebuffers? DeleteFramebuffers { get; }
         public GlFramebufferTexture2D? FramebufferTexture2D { get; }
@@ -315,6 +319,7 @@ namespace LibFopSLop.Avalonia.Controls
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlDrawElements(uint mode, int count, uint type, IntPtr indices);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlDrawArrays(uint mode, int first, int count);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlBindFramebuffer(uint target, uint framebuffer);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlBlitFramebuffer(int srcX0, int srcY0, int srcX1, int srcY1, int dstX0, int dstY0, int dstX1, int dstY1, uint mask, uint filter);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlGenFramebuffers(int count, out uint framebuffers);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlDeleteFramebuffers(int count, ref uint framebuffers);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlFramebufferTexture2D(uint target, uint attachment, uint textarget, uint texture, int level);

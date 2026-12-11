@@ -23,10 +23,13 @@ namespace LibFopSLop.Avalonia.Services
     /// <summary>Everything the viewer remembers between runs.</summary>
     public sealed class ViewerSettings
     {
-        private static readonly JsonSerializerOptions SerializerOptions = new()
+        internal static readonly JsonSerializerOptions SerializerOptions = new()
         {
             WriteIndented = true,
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+            // Hand-written diagnostics/test settings files may use PascalCase; accept either spelling
+            // while Save keeps writing the camelCase form.
+            PropertyNameCaseInsensitive = true,
             Converters = { new JsonStringEnumConverter() },
         };
 
@@ -93,6 +96,12 @@ namespace LibFopSLop.Avalonia.Services
 
         /// <summary>Draws floating display-name/username tags above other residents in the 3D view.</summary>
         public bool WorldShowNameTags { get; set; } = true;
+
+        /// <summary>
+        /// Renders remote avatars beyond a distance threshold as cached billboard impostors instead of
+        /// fully skinned geometry, matching the official viewer's avatar impostor tier.
+        /// </summary>
+        public bool WorldAvatarImpostors { get; set; } = true;
 
         /// <summary>
         /// Environment time override: 0 follows the estate/region clock, 1 sunrise, 2 day, 3 sunset,

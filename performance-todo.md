@@ -7,10 +7,10 @@ payoff. Each one names the current behaviour (with code locations) and the viewe
 
 ## Progress 2026-12-08 (after pull c0ddad6)
 
-- [x] **P1 groundwork is already in the tree**: the overlay is bind-pose with per-vertex `WorldVertexSkin` data, `WorldSkinLayout`/`WorldSkinFrame`, a palette texture and `SKINNING` vertex shader. Self overlay rebuilds measured ~1/s (not 31/s), and self body geometry rebuilt only once in a 111 s run. Flexible prims and glTF-animated worn objects still force overlay rebuilds; moving them to a dynamic path remains open.
+- [x] **P1 groundwork is already in the tree**: the overlay is bind-pose with per-vertex `WorldVertexSkin` data, `WorldSkinLayout`/`WorldSkinFrame`, a palette texture and `SKINNING` vertex shader. Self overlay rebuilds measured ~1/s (not 31/s), and self body geometry rebuilt only once in a 111 s run. Flexible prims and glTF-animated worn objects no longer force overlay rebuilds: they were moved to the dynamic flexible-prim mesh with presented-root model transforms (2026-12-11). Offline verification with a worn flexible attachment on the nearest crowd avatar (`LIBFOPSLOP_WORLD_FIXTURE_AVATARS=2`): two flexible batches (72 static + 40 worn triangles), the worn batch carries the avatar root's `ModelObjectId` and local-center geometry, and 44 flexible rebuilds ran — the overlay batches did not include it. Live Sandbox Island at verification time had zero flexible objects in the region, so the live check remains content-dependent.
 - [x] **P2 done**: `WorldAvatarOverlayBuilder` builds directly into its output vertex/index lists (no per-attachment temp lists or skins), pre-sizes them from known geometry counts, appends merged groups into one destination instead of copying, merges transparent groups per material and avatar root, and pre-sizes the final index list. Live at Lusk: remote overlay builds allocate ~0.33–0.65 GB (was ~2.3 GB at similar counts) and remote draw batches fell from ~3,600 to ~1,100 at comparable vertex counts.
 - [x] **P4 done (first pass)**: GPU textures are trimmed to budget even when every resident texture is active. Under pressure the upload-dimension limit halves (1024 → 512 → … → 128), active-but-old textures are evicted to a 75% watermark, and re-uploads use the reduced limit. Live: GPU texture bytes stayed at ~1,022 MB instead of the 2.15 GB baseline while the scene grew.
-- [x] **P3 partial**: the renderer now pushes the active-texture set into `WorldScene`; scene-cache eviction scans for a non-retained, non-active victim (falling back to non-retained, then giving up) instead of evicting the oldest arrival. Combined with the viewport's cached active set, visible textures are no longer dropped and immediately re-requested during streaming. Remaining: true O(1) LRU and releasing full CPU RGBA after GPU upload.
+- [x] **P3 partial**: the renderer now pushes the active-texture set into `WorldScene`; scene-cache eviction scans for a non-retained, non-active victim (falling back to non-retained, then giving up) instead of evicting the oldest arrival. Combined with the viewport's cached active set, visible textures are no longer dropped and immediately re-requested during streaming. The O(1) LRU and post-upload CPU pixel release are both complete (see the P3 entry below: intrusive LRU list plus `ReleaseTexturePixels`).
 - [x] **P7 partial**: `WorldMeshBuilder.Build` now pre-sizes its vertex and index lists from the static (non-worn) geometry in the scene, and `PrepareMesh` allocates its packed float buffer uninitialized (every element is written). This removes repeated `List` doubling and a full zero-fill of tens of megabytes on every region rebuild. The remaining static-build cost is tessellation, `BuildBatches` grouping and the per-vertex repack.
 - [x] **Zero per-frame allocations (partial).** The transparent-batch list and the particle vertex staging buffer are now reused across frames instead of allocated fresh on every scene pass. Remaining frame-time allocations include matrix conversion scratch arrays and particle grouping arrays.
 - [x] **Flexible-only static rebuilds are now throttled.** `QueueMeshBuild` no longer lets `flexibleDue` bypass the adaptive interval; a region containing a single flexi prim used to rebuild and re-upload the entire static mesh back-to-back (only bounded by the build itself). Flexible prims now refresh on the same 3×-last-build, 1–10 s cadence as other structural rebuilds; camera movement still bypasses.
@@ -55,6 +55,18 @@ no moving objects, no flexible batches exist, no remote avatar is present, and t
 `radius + 4`. `/lights.pointShadowCache` reports each guard, the capture counter and `reusable`. Live at
 Shermerville: 0 captures over a 351-frame window (previously one every 2–3 frames).
 
+**Per-slot spot cache and positional point cache (2026-12-11).** Both shadow targets now share one caster test
+(`HasDynamicCasterWithin`): a spot atlas slot or the point cube is reusable when the static mesh and light
+transform are unchanged and no moving/flexible prim, proxy avatar, or skinned avatar root (with a 3 m attachment
+radius) intersects the light's influence sphere. Spot slots are tracked independently (center/direction/radius/
+cosine plus the captured mesh), so one dirty light no longer forces the whole atlas to clear; captures are
+scissored to the dirty slot or the cube half. The previous point guard required the entire scene to be static and
+at most one avatar, which recaptured the six-face cube every 2–3 frames in any crowd even when the light was far
+from everyone. `/lights.spotShadowCache` and `pointShadowCache` expose per-slot captured/meshSame/reusable plus
+capture counters. Live Sandbox Island with 5 avatars and 18 dynamic batches: the point cube captured **once in an
+8 s window** and the spot/point stage average fell from **3.88 ms to 0.04 ms**; no renderer warnings, scene
+renders normally. `ShadowCasterCullingTests` pins the spot-state epsilon matching.
+
 **GPU-timing measurement caveat (2026-12-10).** The residual ~0.9 ms I first attributed to the shadow stage was
 an artifact of enabling `LIBFOPSLOP_GPU_TIMING`: `BeginGpuStage` reads the previous query's result with
 `glGetQueryObjectuiv/glGetQueryObjectui64v`, which flushes on ANGLE and lands inside the measured window. With GPU
@@ -64,6 +76,17 @@ on this driver). So the point-shadow cache reduces the steady-state spot/point s
 runs are only for rough GPU numbers, not CPU stage comparisons. The per-frame dynamic-scene flag snapshot
 (`WorldScene.CaptureDynamicFlags`) is still in place so the scene lock is taken once per frame outside measured
 stages.
+
+**GPU timing can lock the viewer to 30 FPS (2026-12-11).** A sector sweep (orbit 45° per step, 2 s settle) with
+`LIBFOPSLOP_GPU_TIMING=1` reported P50 stuck at 33.3 ms for five of eight sectors even where the GPU scene stage
+read 7–8 ms, and the status line said 30 FPS. The same camera and scene with GPU timing **off** reports 59 FPS,
+P50 16.67 ms and a 2.2 ms render callback; with timing on the render callback measures 7.7 ms because each
+`QueryResultRead` flushes ANGLE. The scheduler is not involved: the new `frameLoop` EMA shows the animation-frame
+callback (0.05 ms), `FrameUpdating` (0.04 ms) and the callback interval (16.69 ms) are all healthy. Treat the flag
+as a profiling-only tool; never leave it enabled for visual or pacing measurements, and do not diagnose a "30 FPS
+lock" from a run that had it on. The new `gpuTiming` input action (`{"action":"gpuTiming","enabled":true|false}`)
+toggles the same path at runtime without a relaunch, and `renderer.frameLoop.gpuTimingEnabled` reports the live
+state; it was smoke-tested on/off/on at Shermerville (60 FPS stayed, `gpuStages` populated and cleared correctly).
 
 ## Live baseline: Bonifacio, 2026-12-08, badcoder, gaming PC, Release
 
@@ -138,11 +161,14 @@ the same churn will also saturate the CPU.
 - [x] **P4 — Enforce the GPU texture budget (H, iGPU).** 2.15 GB is resident against a 1 GiB constant. Find why the trim
   doesn't apply (pinned or in-use textures?) and add downscaling (higher discard) under pressure. Otherwise the
   laptop's shared memory will page.
-- [ ] **P5 — Remote-avatar draw calls (M–H, frame).** 1,959 batches for 11 avatars means attachments aren't merged per
+- [x] **P5 — Remote-avatar draw calls (M–H, frame).** 1,959 batches for 11 avatars means attachments aren't merged per
   material. Merge per avatar and material, and add impostors past N avatars (section 6).
-  *Progress: `WorldAvatarOverlayBuilder.MergeGroups` now merges every opaque and transparent batch by material within
+  *Progress: `WorldAvatarOverlayBuilder.MergeGroups` merges every opaque and transparent batch by material within
   each avatar root (the per-object identity was removed), which took the busy-region remote overlay from ~3,600 to
-  ~1,100 batches. Still open: impostors/LOD past a remote-avatar count threshold.*
+  ~1,100 batches. Completed 2026-12-11 with the automatic impostor tier: the farthest remote avatars past 18 m use a
+  single billboard card each (default on, 4/18 m), replacing their full skinned batches; a live Sandbox check turned
+  one avatar's 47 batches / 3,020 triangles into 0 remote batches + 1 card. Remote avatars beyond the 12-nearest
+  overlay cap use the merged low-poly proxy mesh.*
 - [x] **P6 — Dispose SkiaSharp bitmaps after J2K decode (L–M).** `SKNativeObject.Finalize` takes 1.5% of sampled
   thread time: `TextureImageService.DecodeTextureToRgba` leaves `SKBitmap`s to the finalizer. Use `using`, or decode
   straight into a pooled RGBA buffer.
@@ -184,9 +210,32 @@ the same churn will also saturate the CPU.
   `renderer.meshBuilds`. Live 2026-12-09 (badcoder, Bonifacio): first terrain 543 ms, first object 282 ms, 100 objects
   888 ms, 90% of 1,532 objects at 4.44 s, textures still streaming at the 20 s sample. Covered by
   `LoadMilestoneTrackerTests`.
-- [ ] **Live benchmark script (M).** Log in as badcoder at a busy region and a sparse region, for both a cold and a warm
+- [x] **Live benchmark script (M).** Log in as badcoder at a busy region and a sparse region, for both a cold and a warm
   disk cache. Record the load timeline and frame statistics, and keep the results in this file next to the dense
   fixture benchmark (`LIBFOPSLOP_WORLD_FIXTURE_DENSITY`).
+  *Progress (2026-12-11): the viewer now exposes a single-call benchmark input action
+  (`POST /input {"action":"benchmark","seconds":6,"orbit":true}`): it resets the frame-timing/stage-average window,
+  orbits the camera for the duration, and returns `frameTiming`, `stagesAverage` and `gpuStages` in one response.
+  Earlier orbits measured P50 33.34 ms and were read as "some view directions are twice as expensive". That was an
+  instrumentation artifact: with `LIBFOPSLOP_GPU_TIMING` off, the same 6 s Shermerville orbit runs at
+  **396 samples, P50 16.67 ms / P95 17.07 ms, render CPU 2.0 ms**, while the idle view is also 16.67 ms. The
+  per-stage `QueryResultRead` stalls inflate the render callback from 2.2 to 7.7 ms and push most frames past the
+  vsync deadline; the GPU itself keeps up. Benchmarks that matter for pacing must run with GPU timing **off**.
+  Remaining: run the cold/warm comparison at a busy region.
+  *Camera-driven avatar rebuild throttle (2026-12-11).* The self overlay rebuilt whenever the camera moved 4 m,
+  purely to refresh sculpt LOD and texture demand; a 6 s orbit produced ~5 background builds (last one 43 ms) plus
+  uploads. It now needs an 8 m move and at least 1 s since the previous build (structural/texture changes and
+  flexible animation still bypass the delay). Benchmarks with GPU timing off: the 6 s orbit at Shermerville now
+  reports P50 16.67 / P95 17.07 ms, render 2.0 ms, 2 avatar builds (the orbit radius still crosses the 8 m margin),
+  and the viewer status line shows 59 FPS. `frameLoop` now also reports `animationFrameIntervalMilliseconds`,
+  `animationFrameCallbackMilliseconds` and `frameUpdatingMilliseconds` (all ~0.02–0.05 ms and 16.69 ms), proving the
+  UI-thread scheduler is not the limiter.
+  *Managed-allocation benchmark window (2026-12-11).* `resetPerformance` and `benchmark` now also reset a
+  process allocation baseline, and `/status.runtime.window` / the benchmark response's `allocationWindow` report
+  elapsed seconds, allocated bytes, bytes/second and gen0/1/2 collections since the reset. First live baseline at
+  Shermerville (6 s orbit, GPU timing off, settled scene): **40.8 MB allocated, 6.0 MB/s, 6 gen0, 0 gen1/gen2**,
+  frame P50 16.72 ms / P95 32.66 ms / render 2.46 ms. This gives the allocation audit a repeatable number to drive
+  down (the 2026-12-08 Bonifacio baseline was ~3 GB/s with 36 gen0/s and 1.9 gen2/s).
   *Progress: `tools/benchmark-world-fixture.ps1` runs the offline fixture (no grid login), selects the World tab,
   warms up, and prints frame timing, per-stage timings, mesh-build stats, texture-cache stats and runtime GC counters.
   Measured on 2026-12-09 (Debug build, default Balanced/96 m, 50–100% scale off): sparse density 0 → 16.69 ms average
@@ -212,7 +261,20 @@ the same churn will also saturate the CPU.
   cold object cache → 1,005 objects (684 worn), 4 avatars, 259 textures, 41,287 static vertices; P50 16.69 ms /
   19.01 average, 31 hitches, render CPU 6.93 ms average, 5.73 GB allocated, GC 180/70/9, 2.26% pause. Warm object
   cache → 1,000 objects, 25 hits / 152 misses / 177 probes; P50 16.69 / 17.75 average, 24 hitches, render CPU 6.26 ms,
-  4.78 GB allocated, GC 183/64/6, 1.5% pause; 90% of objects at 6.31 s. A sparse-region run remains open.*
+  4.78 GB allocated, GC 183/64/6, 1.5% pause; 90% of objects at 6.31 s.
+  **Completed 2026-12-11** with `tools/benchmark-live.ps1` at busy Moose Beach (`Moose%20Beach/65/64/23`) and sparse
+  Sandbox Island (`Sandbox%20Island/172/150/26`), 20–25 s after selecting World, GPU timing off, progressive textures
+  at their new default:
+  - busy warm: 1,879 objects / 526 textures / 368 MB, **146 previews, 0 fallbacks, 18 refinements**; P50 24.94 ms,
+    P95 113.03, 124 hitches, render 10.18 ms (still streaming during the sample).
+  - busy cold disk+object: 1,053 objects / 497 textures / 145 MB at the sample, **259 previews, 0 fallbacks,
+    12 refinements**; P50 29.94 ms, P95 74.81, 51 hitches, render 15.4 ms; 5.27M deferred-update events this run.
+  - sparse warm: 711 objects / 390 textures / 84 MB, **294 previews, 0 fallbacks, 4 refinements**; P50 16.67 ms,
+    P95 17.75, 14 hitches, render 5.74 ms; spot-shadow stage 3.88 ms.
+  - sparse cold: 124 objects / 164 textures / 37 MB at the sample, **94 previews, 0 fallbacks, 8 refinements**;
+    P50 16.68 ms, P95 17.0, 1 hitch, render 2.07 ms.
+  The busy-region pacing difference is load streaming (object/texture churn), not texture quality; progressive
+  previews reported zero fallbacks in all four runs. JSON captures are in `agent-temp/bench-live-*.json` (gitignored).*
 
 ## 1. Stop rebuilding the whole region (biggest load and hitch win)
 
@@ -260,6 +322,22 @@ time-slices `rebuildPriorityGroups` / `updateGeom` (`pipeline.cpp:2830`).
   `WorldMesh.Vertices`/`Indices` arrays are empty for cell builds, and `WorldMeshPicker` walks each cell's arrays
   (picking verified live by clicking a fixture prim). `EffectiveVertexCount`/`EffectiveIndexCount` cover
   diagnostics/selection checks, and cached bounds are carried on entries so replay does not rescan vertices.
+  **Pick culling (2026-12-11):** pointer picks now use a per-cell `WorldPickTable`. Static cell indices are
+  appended object-by-object before batching, so the table keeps that pre-batch index array and one bounding
+  sphere + contiguous index run per object; terrain and water are recorded per patch/plane with
+  `Guid.Empty` and only considered by include-terrain picks. Cells whose bounding sphere the ray misses are
+  skipped, candidates are sorted by their sphere-center projection along the ray, and the walk stops once the
+  nearest confirmed hit is closer than a candidate's sphere entry. Cells without a table (or with untracked
+  geometry) fall back to batch-sphere culling. Live fixture numbers: density-128 (32,780 objects / 6.45M
+  vertices) static-cell pick **0.4–1.5 ms** and `/pick` **8–9 ms** steady (down from 125–228 ms before any
+  culling); density-24 static pick 0.23 ms and `/pick` 2–3 ms; a default-fixture terrain pick returns
+  `Guid.Empty` in 0.1 ms. `/pick` reports `pickStats` (cells/batches/triangles tested, elapsed ms) for the
+  static-cell pass. The table keeps a second copy of each cell's indices in pre-batch order: 37 MB at the
+  density-128 fixture's 3.1M triangles (~2% of the 1.67 GB build allocation), traded for the pick speedup.
+  Bounds are computed through a span because indexing the vertex list copies the 112-byte
+  vertex struct per read in Debug builds. `WorldMeshPickerTests` covers per-object filtering, distance
+  pruning, terrain entries and the untracked fallback. The remaining diagnostics cost is `DescribePickAt`
+  performing its own per-mesh picks and then calling `TryPickAt`, which repeats the static and HUD picks.
   The base terrain/water geometry is cached under a `WorldStaticBaseKey` (generation, `TerrainRevision`,
   `TextureRevision`, draw distance, camera X/Y quantized to 0.5 m). `WorldScene.TerrainRevision` advances on patch,
   terrain-material and water changes, so terrain edits rebuild the base while object edits replay it, including its
@@ -376,9 +454,51 @@ time-slices `rebuildPriorityGroups` / `updateGeom` (`pipeline.cpp:2830`).
   at the same crowd size that previously measured 228 MB / 425 ms with fewer vertices. What remains is the per-build
   `WorldMesh` vertex/skin/index arrays and the packing copies — packing directly into upload buffers is the next step —
   plus the per-build worn-object grouping dictionaries in the overlay builder.
-- [ ] **Hardware instancing for identical shapes (M, frame).** With the shape cache, repeated prims (fences, tiles,
-  foliage) can use `glDrawElementsInstanced`, which GLES 3.0 supports. Today only exact duplicates are merged
-  (`SecondLifeSceneGeometry.cs` ~450–500).
+  **Overlay index copy removed (2026-12-11):** `WorldAvatarOverlayBuilder.ToMesh` now sizes the final `uint[]` index
+  buffer once and copies each merged group's indices straight into it with `CollectionsMarshal.AsSpan`, instead of
+  filling a growing `List<uint>` and then copying it with `ToArray`. That removes one full index-buffer copy (and the
+  list growth copies) from every overlay rebuild, which is several megabytes on a crowded remote overlay. Density-24
+  fixture with 16 synthetic avatars verified the output: 8 full overlays + 4 impostor cards + 4 proxies, 96 remote
+  vertices / 144 triangles, 432 remote indices, last remote build 60 ms / 756 KB, and the capture renders normally;
+  574 Avalonia tests pass (the overlay tests assert vertex/index/batch output).
+  **Large-scale reproduction (2026-12-11):** the fixture density clamp is now 128 (16,384 linked pairs, 32,780
+  objects). A first static build at 96 m draw distance over 65 cells / 6,450,290 vertices took **5,075 ms and
+  allocated 3.72 GB** (`lastStaticAllocBytes 3724172776`; `lastStaticObjectMs 2,979`, terrain 54 ms, batch 1 ms,
+  vertex packing included in the object phase), while the same fixture at 32 m draw distance built 33 cells /
+  2.93M vertices. The shape cache worked (`primitiveTemplateHits 31,142`); the allocation is per-prim tessellation,
+  not shape duplication. This is the next profiling target for the per-build arrays/templates.
+  **Cell scratch reuse (2026-12-11):** new sub-phase counters (`lastCellPartitionAllocBytes`,
+  `lastCellTessellationAllocBytes`, `lastCellBatchAllocBytes`) split the build and identified the source: each cell
+  allocated a fresh `List<WorldVertex>` that grew from zero by doubling, so 65 cells at 6.45M vertices spent
+  **2.16 GB** on growth copies alone. One scratch vertex/index/material list is now reused across cells (cleared per
+  cell, capacities retained), dropping tessellation allocation from **2.16 GB to 72 MB** and the whole first build
+  from **3.72 GB to 1.63 GB** (−56%) with identical output (65 cells, 3,816 static batches, 672 visible, 6.45M
+  vertices) and the same P50 16.66 ms. The remaining 871 MB batch phase is mostly the retained per-cell vertex
+  arrays (6.45M × 112 B ≈ 723 MB), which the GPU upload needs; packing directly into upload buffers remains the
+  next boundary. `lastStaticMs` stayed ~4.4 s.
+  **Two-pass batching (2026-12-11):** `BuildBatchSet` no longer stores each batch's indices in a growing
+  `List<uint>` and copies them into a second list. The first pass creates the groups, counts their indices and
+  accumulates bounds; the second resolves each triangle's group again and writes straight into one pre-sized
+  `uint[]` in batch order. `BuildBatches` (the non-cell path) was a duplicate of the same grouping and now calls
+  the shared implementation, so the final index/batch arrays are used without a further copy. Density-128 fixture,
+  same 6,450,594 vertices / 3,119,116 triangles / 64 cells: `lastCellBatchAllocBytes` fell **871 → 776 MB**, the
+  total build allocation **1.63 GB → 1.535 GB**, and the batch phase is now essentially the retained geometry floor
+  (722 MB vertices + 37 MB indices) with ~16 MB of scratch. Rendering is unchanged: all five
+  `tools/render-regression.ps1` views pass with zero pixels over the threshold (max 14/765), 601 Avalonia tests pass.
+  Packing the retained vertices into GPU format during the build (so the 112-byte `WorldVertex` arrays can be
+  released after upload) is the remaining order-of-magnitude boundary.
+- [x] **Hardware instancing for identical shapes — investigated and closed 2026-12-11.** The new
+  `GET /batches` inspector was used to size the candidate pool live (Sandbox Island, 417 objects, 4 avatars):
+  **431 built batches / 137,211 triangles / 304 distinct materials**, with `sharedMaterialBatches` 182 (180
+  static, 2 remote) and 154 tiny batches (100 static, 54 remote, ≤8 triangles). The draw-call profile is
+  *material*-bound, not shape-bound: static batching already merges identical materials within a cell, and the
+  180 shared static batches are the same materials spanning 12 cells. Instancing identical shapes would not
+  reduce these calls unless the material also matches (it then duplicates the existing merge), and cross-cell
+  merging was the experiment that previously halved pacing. The remaining honest levers are: a joint-palette
+  texture so an avatar's attachment batches can merge with other avatars' (135–198 remote batches for 4–5
+  avatars), a texture atlas for unique-material static prims (100 tiny static batches), or accepting the
+  submission cost. `SecondLifeSceneGeometry.cs` still merges exact coincident duplicates for alpha
+  compensation.
 
 ## 2. Level of detail
 
@@ -439,10 +559,24 @@ time-slices `rebuildPriorityGroups` / `updateGeom` (`pipeline.cpp:2830`).
   **348 block-cache hits vs 29 range fetches**, 0 fallbacks, same 222 files (15 MB after LOD additions) and correct
   rendering. `WorldAssetMeshDecoderTests` covers layout/block assembly and `MeshBlockDiskCacheTests` the cache
   round-trip; 417 Avalonia tests pass.
-- [ ] **Lower-detail geometry for shadow passes (M, frame).** Render shadow casters at a coarser LOD and skip small
+- [x] **Lower-detail geometry for shadow passes (M, frame) — investigated and closed 2026-12-11.** Render shadow casters at a coarser LOD and skip small
   casters. Static and flexible shadow batches now skip casters whose bounding radius is below about one shadow-map
   texel for the cascade (`max(0.02 m, radius / 1024)`; 0.02 m for spot/point faces), avoiding draw calls that only add
-  sub-pixel smudges. Coarse-LOD casting geometry remains open.
+  sub-pixel smudges.
+  **Source check:** the official viewer does not build a separate coarse shadow mesh. `LLDrawPoolAvatar::renderShadow`
+  (`lldrawpoolavatar.cpp:350-395`) draws the same skinned geometry and only skips avatars that are impostored/jellydolled,
+  too slow, invisible or not friends in friends-only mode; volume/terrain/tree shadow pools likewise reuse their
+  normal draw geometry. Our impostor-card skip already matches that avatar rule. A second coarse mesh would be a
+  non-parity optimization whose cost (a parallel build and cache per cell) is not justified by the measured caster
+  profile (density-24: 386 batches / 105,284 triangles, 1 blended + 49 culled skipped), and the earlier
+  batch-merging experiment showed GPU-bound behavior rather than draw-call overhead. The parity-consistent levers
+  (sub-texel caster cull, shadow-map caching, per-cascade refresh) are already in.
+  **Shadow caster accounting (2026-12-11):** `meshBuilds.shadowDrawStats` reports the most recent shadow capture
+  (`pass`: directional/spot/point), the submitted batches/triangles and the skipped reasons (blended, sub-texel,
+  frustum/cone-culled, impostor cards). Density-24 fixture, one directional cascade after a camera move:
+  **386 batches / 105,284 triangles**, 1 blended and 49 culled casters skipped. Shadow maps are cached, so the
+  counters describe the last capture rather than the last frame. Use them to decide whether coarse shadow
+  geometry or an extra caster cut is worth it.
   A related experiment — merging contiguous opaque static shadow batches per cell into single draw calls — was tried
   and reverted: on the density-24 fixture it halved frame pacing (P50 33 ms vs 16.7 ms) despite fewer draw calls, even
   with per-batch culling preserved. The per-batch shadow path stays until the GPU-side cause is understood.
@@ -475,11 +609,19 @@ at full quality all the time.
   `_maximumGpuTextureDimension` (the discard-bias halving/restoration respects the tier maximum). The world-tab preset
   selector has four entries, the diagnostics `/input` `{"action":"quality","level":N}` action selects a tier for
   automation, and `renderer.frameLoop.qualityLevel` reports the active tier. `QualityPresetTests` pins the per-tier draw
-  distance, batch radius and decode dimension (404 Avalonia tests pass). Live check at Moose Beach: switching High → Ultra
+  distance, batch radius and decode dimension. Live check at Moose Beach: switching High → Ultra
   via the diagnostics action activated the 256 m preset (static rebuild 342 ms over 2,319 objects), `frameLoop.qualityLevel`
   reported 3, frame P50 stayed 16.8 ms, and the viewport screenshot was unchanged; the saved tier was restored to High
-  afterwards. The 2048 px decode cap applies to textures decoded after the switch (mapping unit-tested). Still missing:
-  VRAM detection (GLES exposes no total), and probe/shadow target resolution stays at the High settings for Ultra.*
+  afterwards. The 2048 px decode cap applies to textures decoded after the switch (mapping unit-tested). Shadow, spot and
+  reflection-probe render targets are now tier-aware as well: Ultra doubles them to a 4096×2048 directional atlas,
+  2048×2048 spot/point atlas (512 px point faces) and 256 px probe cubes, while Low/Balanced/High keep 2048×1024,
+  1024×1024 (256 px faces) and 128 px beyond what each tier enables. The recreation is deferred to the render thread
+  (`ApplyPendingQualityTargetSizes`) because the property-changed callback runs without the GL context current, and it
+  runs only when a size actually changes. `renderer.qualityResources` in `/status` reports the active sizes and the
+  shadow/spot/probe readiness flags; `QualityPresetTests` pins the per-tier sizes (555 Avalonia tests pass). Live Sandbox
+  Island check: quality 2 reported 1024/512/128 with all three ready, quality 3 recreated to 2048/1024/256 with all
+  ready and no renderer warnings in `/events`, the Ultra screenshot was intact, and quality 2 restored the High sizes.
+  Still missing: VRAM detection (GLES exposes no total).*
 - [ ] **Shader permutations instead of one uber-shader (H, frame).** The main fragment shader branches at runtime over
   up to 8 point lights, several 3×3 PCF shadow loops (cascade, spot, point, mirror), probes and PBR
   (WorldViewport.cs ~1869–2780). Compile `#define` variants per enabled feature and material type, so Low-tier and
@@ -564,12 +706,52 @@ at full quality all the time.
 - [x] **Remove SHA-256 hashing on every cache hit (M, warm load).** `AssetDiskCache` no longer re-hashes the full file on
   read; it validates the magic and length, and writes are atomic (temporary file + move). The SHA-256 is still written
   for diagnostics. Verification stays on the write side.
-- [ ] **Progressive textures with HTTP Range requests (H, load).** Request the first discard levels' bytes first, show a
+- [x] **Progressive textures with HTTP Range requests (H, load).** Request the first discard levels' bytes first, show a
   low-resolution version, and refine only for large or near faces (`lltexturefetch.cpp:1388–1483`). Today whole
   assets are fetched (`InventoryClient.cs` ~651–695).
   *Progress: reduced-resolution decoding is in (`J2KDecoderConfiguration.ResolutionLevel` chosen from the COD marker),
   so a partial codestream can be shown at its available resolution. The HTTP Range fetch/refinement loop itself is
   still open; assets are downloaded whole.*
+  **Feasibility verified (2026-12-11):** the production CDN honors byte ranges (206 with `Content-Range` for prefix
+  and middle requests; a request beyond EOF returns the whole asset with 200, which the official viewer also guards
+  against). CoreJ2K 2.4.2.112 decodes J2K prefixes: the 512×512 plywood asset decodes 128×128 from 400–600 bytes
+  (mean Δ 3.4–2.8/255 vs full), 16 KB (Δ 0.6) and 64 KB (exact); header-only fails cleanly. Official progressive
+  loading is prefix decode plus re-decode as bytes arrive (`llimagej2c.cpp:307-348`). The full plan — checkpoint
+  sizes, `Content-Range` parsing, 200 fallback, touch points, offline tests and risks — is in
+  `docs/progressive-textures-design.md`.
+  **Groundwork landed (2026-12-11):** `GridHttp.SendAsync` captures the raw `Content-Range`, `CapabilityResponse`
+  exposes `ContentRange`, and `ViewerAssetRange` parses `Offset`/`Length`/`TotalLength` plus `Complete`/`EndExclusive`,
+  tolerating scrubbed 206s and 200 whole-asset answers. `TextureImageService.DecodeTextureToRgbaPrefix` is the strict
+  prefix decoder (no full-resolution retry; null for an unusable prefix, exact for a complete codestream).
+  `ViewerAssetRangeTests` and `TextureImageTests` cover these (1,162 core + 518 Avalonia tests pass). The progressive
+  **preview path** is now implemented behind `LIBFOPSLOP_PROGRESSIVE_TEXTURES=1`
+  (`WorldTextureAssetService.DownloadProgressivePreviewAsync`): demand-capped dimensions fetch an 8/32/64 KB prefix
+  (128/256/512 px), strict-decode it and return it; a 200, undecodable prefix or transport failure falls back to the
+  whole asset. A forced-mode live run with a fresh cache (`...=2`, all surfaces) served **52/52 previews with 0
+  fallbacks**, and a forced-daylight capture looked visually consistent; `/status.loadTimeline` exposes
+  `progressivePreviews`/`progressiveFallbacks`. It stays opt-in until a busy-region quality check at demand-capped
+  dimensions; the refine loop below now covers the background full-asset upgrade.
+  **Refine loop landed (2026-12-11):** a completed preview is marked on its cache entry, and `UpdateDemand` now
+  schedules one whole-asset refinement for previews in demand buckets 0–1 (`ShouldRefinePreview`; distant/tiny
+  buckets keep their compact preview). The refinement forces the normal full-download delegate at the demand
+  dimension even when it equals the preview's requested dimension (a prefix can be soft at that size), publishes the
+  replacement through the existing `TextureUpgraded` path and is counted as `progressiveRefinements`. The preview
+  path now checks the decoded disk cache at the tier cap first, so a warm full asset is never replaced by a prefix;
+  `RequestedDimension` also takes the asset's actual size so a warm cap-sized hit cannot be downgraded by a later
+  demand refresh. 535 Avalonia tests pass (`ShouldRefinePreview` cases). Live forced-mode verification with a cold
+  decoded cache (`...=2`, Sandbox Island): **352 previews, 6 fallbacks (all HTTP 403 unavailable assets), 25
+  refinements**, textures settled to 0 pending, and the scene rendered correctly; the forced cold load pushed the
+  settled p50 to 16.8 ms and p95 to 33.8 ms with texture churn, so the default opt-in path still needs the busy-region
+  check before it becomes the default.
+  **Default enabled (2026-12-11):** the demand-capped preview path is now on by default after the busy-region check.
+  `LIBFOPSLOP_PROGRESSIVE_TEXTURES=0` (or `false`/`off`) opts out; `=2` still forces previews for full-detail
+  surfaces as a diagnostics mode, and `WorldTextureDemandTests` pins the selector (564 Avalonia tests pass). Live
+  Moose Beach at 65/64/23 with the default (no environment variable): **85 previews, 0 fallbacks, 3 background
+  refinements**, textures pending settled to 0, 0 renderer warnings in `/events`, in an ~1,800-object region; yaw
+  captures showed sharp boardwalk, building, sign and avatar textures with no visible preview blockiness. The same
+  session in opt-in `=1` mode produced 57 previews, 0 fallbacks, 4 refinements and crisp captures in three yaw
+  directions. A baseline whole-asset session at the same spot differed mainly in the known bistable compositor
+  cadence (settled p50 33.3 ms vs 17.6 ms with similar render CPU), not in texture quality.
 - [x] **Prioritize fetches by on-screen pixel area (H, perceived load).** Compute each texture's maximum virtual size
   from faces drawn last frame, as `LLViewerFetchedTexture::processTextureStats` does, and re-prioritize the queue
   about once a second. `WorldTextureAssetService` only has a binary `prioritize` flag. Drop or deprioritize
@@ -581,7 +763,14 @@ at full quality all the time.
   get bucket 4, so hidden work waits behind visible work. `WorldTextureAssetService.UpdateDemand` now moves queued
   downloads both ways: a texture leaving the view cone can be deferred and re-entering restores it, while started or
   completed downloads are never reordered. `loadTimeline.textureDemand`/`textureDemandUpgrades`/`textureDemandDowngrades`
-  expose the map size and queue movement in `/status`. True last-frame face-area accounting remains open;
+  expose the map size and queue movement in `/status`. Last-frame drawn accounting landed 2026-12-11: the
+  viewport records the maximum projected radius (batch bounding radius / distance) for every texture on batches
+  actually submitted, publishes an immutable snapshot once a second, and `MainViewModel.DrawnTextureRadiiProvider`
+  (wired by `MainWindow` from `WorldViewport.CaptureDrawnTextureProjectedRadii`) uses that drawn size for the
+  per-face priority when present, falling back to the object estimate for undrawn/off-screen faces; HUD faces keep
+  their boost. Live Sandbox Island: `loadTimeline.textureDemand` **262** with `textureDemandDrawn` **63**, buckets
+  near 44 / large 20 / medium 21 / small 139 / off-screen 35, 177 downgrades, pending 0. Faces within a merged
+  batch still share that batch's bounding radius; per-triangle face area remains the approximation.
   `WorldTextureDemandTests` covers the bucket and off-screen mapping.*
 - [x] **Cap texture resolution by need, before decode (H, load + VRAM).** Today the only limit is 4096 px, applied after
   decode (`WorldTextureAssetService.cs` ~13, 167–180). Use the tier cap and pixel-area demand to pick the decode
@@ -700,11 +889,32 @@ at full quality all the time.
   on the moving path, 25 transform-quiet and baked. The ~900 persistent `modelBatches` there are worn avatar-attachment
   materials (951k remote-avatar vertices, 51 HUD textures), not moving prims, so this targets scripted-scene motion
   rather than the crowd's per-material draw calls.
-- [ ] **Material uniform buffers (M, frame).** Upload per-material data once into a UBO and bind an offset, instead of
-  setting many uniforms per batch.
-  *Progress: per-batch uniforms already go through a slot cache that suppresses unchanged values between consecutive
-  batches, so the ~45 calls per batch collapse to the values that actually change. Draw-thread scene CPU is ~0.9 ms in
-  the density-24 fixture, so a UBO would mainly reduce driver calls for material-heavy scenes; it stays low priority.*
+- [x] **Draw-call breakdown diagnostics (L, audit).** `renderer.meshBuilds.drawStats` reports the last main-view
+  pass by kind (static/cell, self avatar, remote avatar, flexible) with drawn batches and triangles, opaque versus
+  transparent totals, and draw calls using normal maps, PBR materials, emissive maps, glow, bump, fullbright or
+  terrain swatches. Live Shermerville rear view: 139 static batches / 88,094 triangles + 10 avatar batches /
+  36,874 triangles = 149 draw calls; 104 opaque / 118,667 triangles versus **45 transparent / 6,301 triangles**
+  (30% of calls for 5% of triangles), 6 normal-mapped, 1 glow, 1 fullbright and 1 terrain batch, no PBR or bump in
+  this region. The transparent split is 43 **static** batches drawing only **674 triangles** (~16 each) plus 2
+  avatar batches drawing 5,627 triangles. The 45 static faces share one texture, but `BuildBatchSet` deliberately
+  keeps every blend slot separate so each keeps its own sort key for the back-to-front pass, matching the official
+  alpha pass's per-face draw infos; merging them would trade ordering for a few dozen near-empty calls and is not a
+  simple win. This is the measurement the shader-permutation and instancing items should use.
+  The status line's FPS now uses `WorldFrameTimer.MeanIntervalMilliseconds` (the same 600-frame window as
+  `frameTiming`) instead of a one-second rendered-frame delta; the old value could read 42–47 FPS while the measured
+  mean interval was a steady 16.7 ms, which made transient hitches look like a sustained regression. A fresh
+  Shermerville sample after the change reported 60 FPS with 600/600 frames at P95 16.98 ms and 0 hitches.
+- [x] **Material uniform buffers (M, frame), investigated 2026-12-11 — not worth implementing.** Per-batch uniforms
+  already go through a slot cache that suppresses unchanged values between consecutive batches, and a new submission
+  counter measures exactly what reaches the driver. Density-24 fixture with unique textures and 4 remote avatars
+  (146 static + 1 flexible + 4 remote batches): **399–403 material-uniform calls against 5,451–5,603 cache skips**
+  (~2.7 calls per batch, out of ~40 slots touched) and **295 texture binds against 460–480 skips** (~2 per batch).
+  Scene CPU was 3.5–3.9 ms for ~150 batches, so the remaining per-batch cost is draw submission/state, not uniform
+  volume; a UBO would replace those ~2.7 calls with a buffer upload and binding, which is not a win. The counters are
+  exposed as `drawStats.materialUniformCalls`/`materialUniformSkips` and `textureBindCalls`/`textureBindSkips` so a
+  future batch/instancing change can verify its effect. Also added a cached `uSkinEnabled` value per program (one
+  uniform per skinned state instead of one per static batch), with the cache reset when the program's locations load.
+  The density-24 + 4-avatar screenshot confirmed skinned batches still render.
 - [x] **Zero per-frame allocations (M, smoothness).** Remove the remaining frame-time allocations:
   - `MatrixToOpenGlColumnMajor` (use scratch arrays);
   - the transparent batch list and sort (reuse it);
@@ -721,9 +931,66 @@ at full quality all the time.
   entries in a crowd), active-avatar set and per-avatar animation-blend sample list instead of allocating them every
   tick. The local-transform/skin dictionaries and avatar-root map deliberately stay per-tick because the published
   `WorldAvatarSkinFrame` retains them until the next frame.
+  **Allocation attribution (2026-12-11).** The new measurement window split the settled Shermerville process rate
+  (6.09 MB/s over a 7 s idle window) into: GL render callback **~1.0 KB/frame (~61 KB/s)**, `FrameUpdating`
+  **232 B/frame (~14 KB/s)**, and the 30 Hz avatar animation tick **~204 KB per 33 ms tick (~6.1 MB/s)** — the last
+  is essentially the whole process figure. A second pass added per-timer `GetAllocatedBytesForCurrentThread`
+  counters (`worldTickAllocatedBytes`, `lodScanAllocatedBytes`, `radarTickAllocatedBytes`): a settled 10 s window
+  measured world tick 24 KB/s, LOD scan 0, radar 82 KB/s, avatar tick 6.1 MB/s, total process 7.29 MB/s with
+  **0 hitches, P50 16.7 ms, P95 17.07 ms** — the timers account for the steady-state figure. The tick allocates the
+  pose, body-palette and per-attachment skin arrays that the published `WorldAvatarSkinFrame` hands to background
+  overlay builds; those snapshots are retained across ticks, so the arrays cannot be pooled without a race.
+  `timers.animationTickAllocatedBytes` exposes the per-tick figure for future work (double-buffering only becomes
+  safe if overlay builds are proven to hold at most one tick's frame). The render and update halves are now
+  allocation-clean at steady state. During region streaming the process rate rises to 13–19 MB/s from object/mesh/
+  texture churn regardless of posing; those windows are exactly the ones with 30 Hz hitches, and each hitch is now
+  recorded as a `frame-hitch` `/events` entry with the GC/upload deltas since the previous one, so churn hitches can
+  be separated from steady-state rendering. A representative steady-state hitch record: 33.3 ms interval,
+  render 4.6 ms (scene 3.7), upload 0.3 ms, gen0 4 since the previous record, no gen1/gen2, 20.3 MB allocated,
+  149 visible batches, animation-frame latency 20 ms; runtime GC pause is 0.27% of wall time. The render work is not
+  what misses the deadline — the avalonia compositor's request-to-callback latency sits above one vsync and the
+  young-generation nibbles occasionally push a frame over it. With posing paused the process still allocates
+  14–19 MB/s during region streaming, so the 33 ms frames in those windows are object/mesh/texture churn, not the
+  avatar tick.
+- [x] **Load-time allocation attribution (2026-12-11).** `loadTimeline.textureDecodeAllocatedBytes` reports
+  worker-thread bytes for JPEG2000 decode + downsample + mip generation + BC compression, and
+  `meshBuilds.staticBuildAllocatedBytes`/`avatarBuildAllocatedBytes`/`remoteAvatarBuildAllocatedBytes`/
+  `flexibleBuildAllocatedBytes` are cumulative per build kind (the `last*AllocBytes` fields only described one
+  build). Live Sandbox Island 60 s sample: process window **9.29 GB**, of which texture decode **5.17 GB (55.6%)**
+  across 444 decoded textures (≈11.6 MB per decode including decoder intermediates) and geometry builds
+  **2.56 GB (27.6%)** — remote avatar overlay 1.84 GB (48 builds ≈ 39 MB each), self avatar 0.36 GB, flexible
+  0.21 GB, static 0.16 GB. P50 16.68 ms during the sample. The remote overlay still merges/packs the whole included
+  crowd per paced build, and the decode figure is transient decoder/mip/BC buffers; those two paths are the next
+  allocation targets.
+  **Decode stage split (2026-12-11):** `textureDecodeImageAllocatedBytes`/`textureMipAllocatedBytes`/
+  `textureCompressAllocatedBytes` and `texturePreviewDecodeAllocatedBytes`/`textureFullDecodeAllocatedBytes` split the
+  decode figure. A live 45 s sample attributed **4.35 GB of 4.44 GB (98%) to the image decode itself**, 0.06 GB to
+  mip generation and 0.03 GB to BC compression; **3.47 GB came from progressive previews** (292 of them) and only
+  0.57 GB from full decodes. An offline test shows why: a 512² codestream decoded at 128 px allocates 4.9 MB versus
+  4.6 MB for a capped full decode — CoreJ2K's reduced `ResolutionLevel` shrinks the output bitmap but allocates
+  near-full-size working buffers, so previews cost about one full decode each. They remain a bandwidth/latency win
+  (most previews were 128 px from 8 KB prefixes), but are not an allocation saving. The refine-aware small-asset
+  gate (≤48 KB assets that the demand pass will refine anyway skip the preview and download whole, saving one decode;
+  non-refined small assets keep their preview because it avoids the whole download for the same single decode) is
+  covered by `ProgressiveRangeDecisionsSkipPreviewsForSmallOrCompleteAssets`; live samples showed 0–48 skips
+  depending on which assets were present. `PrefixDecodeHonorsTheDimensionCap` pins the reduced decode output.
+  592 Avalonia tests pass.
 - [x] **Particles: persistent streaming buffer (partial).** The per-frame particle vertex staging array is reused and
   only the used byte range is uploaded. The simulator's batch/grouping arrays are still rebuilt each frame.
   *Particle capture now reuses its groups, sorted key list, batch list and per-key vertex buffers as well.*
+  **Offline attribution 2026-12-11** (`LIBFOPSLOP_WORLD_FIXTURE_PARTICLES=N` sustains ≈N live particles from the
+  fixture emitter): at ~2,200 particles the `frameLoop.particle*` split measured the simulator at **0.5–1.9 ms**,
+  `particleCaptureMilliseconds` (CaptureBatches grouping/sort/particle-to-draw conversion) at **2.1–6.1 ms**,
+  `particleStagingMilliseconds` (float staging) at **0.46–0.9 ms** and `particleSubmitMilliseconds` (buffer
+  update + attributes + draw) at **0.28–0.5 ms** — so the per-particle draw conversion, not the GPU upload, is
+  the hot spot. The per-group back-to-front sort now sorts int indices with a cached comparison instead of
+  moving 144-byte `ParticleDraw` structs, and non-ribbon particles skip the ribbon parent transforms and the
+  per-particle emitter dictionary lookup entirely. A compact 12-float vertex layout showed no gain and was
+  reverted; the dynamic particle vertex buffer is persistent (`glBufferSubData` at capacity) instead of
+  `glBufferData` per frame. Later runs on the same build showed 2–3× worse absolute numbers across every
+  sub-stage, including unchanged code — the background machine drifts too much for A/B absolute timing, so
+  treat only the split as reliable. Next: remove or compact the `ParticleDraw` staging (e.g., pre-size a single
+  struct-of-arrays buffer) if a quieter measurement confirms capture dominance.
 - [x] **Occlusion culling per cell (M, frame in dense builds).** Once cells exist, issue `GL_ANY_SAMPLES_PASSED` queries
   against cell bounds and use the previous frame's result, as `LLOcclusionCullingGroup` does
   (`llspatialpartition.cpp:1046–1140`).
@@ -789,6 +1056,26 @@ at full quality all the time.
   remote avatars cached, 17 rebuild passes with 26 fragments built and **86 reused (77%)**, the last build at
   **783 ms / 168 MB**, frame P50 49.7 ms / P95 84.2 ms, render average 17.5 ms, and a 1.44 GB heap with 3.96% GC pause
   (the pre-cache run at a comparable crowd sat at 3 GB heap and 5.96% pause).
+  **Included-avatar gating (2026-12-11):** `AvatarFragmentCache` now records the avatar ids each build
+  actually included (`TryGet`/`Store`), and the viewport snapshots their per-avatar revisions plus the scene
+  avatar count after a successful remote build. When the global avatar geometry version moves only because an
+  avatar outside the overlay (proxy/impostor tier or beyond the nearest-N cap) changed, the merge/pack is
+  skipped instead of producing an identical mesh; a change to an included avatar, an avatar-count change, a
+  camera move or a self-avatar change still rebuilds. `FragmentCacheReportsOnlyAvatarsTheBuildIncluded` and the
+  included-id assertions in `RemoteAvatarFragmentsAreReusedUntilTheirOwnRevisionChanges` cover it (586 Avalonia
+  tests). Live Sandbox 60 s sample after the change: 44 remote builds / 1.75 GB; avatar counts vary per run, so
+  treat that as directional — the gating removes builds whose output would be byte-for-byte identical.
+- [x] **Avatar geometry revision causes and equal-material re-application (2026-12-11).** `scene.updates` now breaks
+  `AvatarVersionChanges` down by cause (`AvatarVersionChangesFromUpdates/Removals/Geometry/Materials/Bulk`). A live
+  Sandbox Island 60 s sample reported 16,445 avatar-version changes, of which **14,945 were from materials**, 1,036
+  from object updates and 463 from geometry — so repeated material application, not streaming geometry, was driving
+  overlay rebuild churn. `WorldScene.ApplyFaceMaterials` now returns false when the incoming list already equals the
+  stored list by value (repeated cached legacy/PBR material resolutions were re-applying equal materials and bumping
+  the static revision or every attachment owner's revision). Same-window result: avatar-version changes **16,445 →
+  2,503**, material-caused 14,945 → 1,006, static `RevisionFromFaceMaterials` **2,609 → 60**, process allocation 184.7
+  → 169.9 MB/s, P50 16.67 → 16.73 ms. Overlay build counts barely moved because the cost-scaled rebuild interval
+  already throttled them; the remaining version changes are real object updates and geometry arrivals.
+  `WorldSceneTests.ApplyingEqualFaceMaterialsIsANoOp` covers the static and attachment paths (585 Avalonia tests).
 - [x] **Stop full-scene snapshots on the animation tick (M, frame).** `AdvanceAvatarAnimations` captures every object,
   builds a local-ID dictionary and regroups attachments every 33 ms (`MainViewModel.RenderWorld.cs` ~954–1005).
   Maintain attachment groups incrementally from scene change events.
@@ -799,7 +1086,7 @@ at full quality all the time.
   `WorldScene.ObjectCount` instead of the captured list. Covered by
   `AvatarForestCaptureFollowsTheIncrementalParentIndex`, `ReplaceObjectsRebuildsTheAvatarForestIndex` and
   `AvatarShapeChangesUpdateTheForestRoots`.
-- [ ] **Avatar impostors and complexity limits (M, crowds).** Port `RenderAvatarMaxNonImpostors` (default 12, see
+- [x] **Avatar impostors and complexity limits (M, crowds).** Port `RenderAvatarMaxNonImpostors` (default 12, see
   `llvoavatar.cpp:11034–11092`) and jelly-doll limits. Distant avatars render as cached billboards.
   *Progress: the remote overlay caps full skinned bodies/garments at the 12 nearest peers (self exempt), and
   `WorldAvatarProxyBuilder` now renders the remaining in-range peers as low-poly unskinned mannequins merged into the
@@ -813,10 +1100,62 @@ at full quality all the time.
   unchanged-avatar rebuilds to ~0.8 s / 168 MB with 77% fragment reuse, but the merge, pack and upload still cover the
   whole crowd on every change, and the 12-nearest full-skin cap means every peer is still fully skinned. Billboard /
   jelly-doll LOD is what would cut the 385k–485k drawn vertices, not more batching.*
-- [ ] **Animation level of detail (L–M).** Joint LOD by pixel area (`llavatarjoint.cpp:170–194`). Extend the existing
-  distance stride (up to 8 ticks) with visibility: off-screen avatars are not posed.
-  *Progress: peers beyond 12 m outside a 60° half-angle view cone now reuse their previous pose (roots still move every
-  frame) instead of rebuilding skeleton poses and attachment palettes. Per-joint pixel-area LOD remains open.*
+  **Design memo (2026-12-11):** `docs/avatar-impostors-design.md` covers the official impostor pipeline and update
+  cadence (`pipeline.cpp:10798-11160`, `lldrawpoolavatar.cpp:745-790`), a `WorldAvatarLodSelector` with ±2-rank
+  hysteresis and quality-tier full caps, a phase-1 bake that draws the existing remote-overlay VAO into a small FBO
+  and a camera-facing billboard, picking/shadow/probe treatment, a synthetic crowd fixture
+  (`LIBFOPSLOP_WORLD_FIXTURE_AVATARS=N`), the test list, memory estimates and risks — use it as the implementation
+  starting point.
+  **Selection layer landed (2026-12-11):** `WorldAvatarLodSelector` is now the single tested split used by the
+  overlay and proxy builders (nearest-N full, the rest proxy, within draw distance + 32 m, self always excluded).
+  The 16-avatar fixture crowd still yields 12 full overlays + 4 proxies, and `WorldAvatarLodSelectorTests` covers
+  caps, range, self exclusion and stability (522 Avalonia tests). The animation tick still applies its own cap;
+  folding it in belongs with the impostor tier, as does the phase-1 FBO bake and billboard draw.
+  **Bake pipeline landed (2026-12-11):** `GET /impostor` renders the self avatar overlay into a 256×256 FBO with the
+  world program, avatar VAO and self skin palette, reads it back and returns a transparent PNG; validated live
+  without affecting pacing. `?id=` now bakes a remote-overlay avatar by filtering its batches to the avatar's skin
+  root and framing its presented root, so the offline fixture can exercise the real path.
+  **Billboard tier landed (2026-12-11):** the `impostors` input action switches the farthest `limit` (default 4)
+  remote avatars beyond `minimumDistance` (default 18 m) to a per-avatar 256² bake drawn as a camera-facing card.
+  `UpdateImpostorBakes` bakes at most one candidate per frame into a pool (cap 8, rebake 2 s), and
+  `IsImpostorBatch` hides an avatar's full remote batches only once its bake exists, so there is no hole at the
+  transition. The bake FOV floor dropped to 0.01 rad so distant avatars fill the target, and the bake/card share a
+  3 m window centred 0.1 m above the overlay root (the root is the pelvis). The fixture crowd verified 12 → 8
+  remote batches (144 → 96 tris) with 4 cards, 0.1 ms bakes, no missing avatars between on/off, and the distance
+  gate returning all 12 batches when raised; 525 Avalonia tests pass. Shadow passes now skip card avatars
+  (`IsImpostorShadowBatch`, main-camera distance gate) for official parity, and the main-pass skip is gated on
+  `mainView` so mirrors/probe captures keep drawing full avatars instead of hiding them without a card. Avatar-bounds
+  framing landed: the overlay records `WorldMesh.AvatarBounds` (bind-pose local Y extent per root) and the bake/card
+  use its centre and half-height scaled by the root with an 8% margin, so the card fits the body instead of a fixed
+  3 m window; the `?id=` bake shares the framing. Rank hysteresis landed: the active card set is the nearest
+  `limit` by distance, and an already-active card survives until it falls two ranks out of the set
+  (`ShouldKeepImpostorActive`), so at most `limit` avatars are cards at once even as distances reorder. Baked cards
+  for avatars that leave the set stay pooled for reuse but are neither drawn nor hidden. `meshBuilds.impostors.active`
+  reports the set; fixture limit 4 kept active=4 through a camera move while the card pool grew to 7.
+  Card picking already hits the avatar because the full overlay mesh remains for picking even when its draw is
+  skipped; no separate card pick volume is needed. Jelly-doll simplification remains open.
+  `cameraPose` was added to place the eye/focus directly for repeatable captures.
+  **Automatic tier landed (2026-12-11):** the billboard tier is now on by default (Preferences > World has "Use
+  billboard impostors for distant residents", persisted as `WorldAvatarImpostors`, and the viewport's new
+  `AvatarImpostors` property applies it immediately through `SetImpostors`). The `impostors` input action still
+  overrides limit/distance/state for A/B runs. A card is only created for an avatar that has at least one drawable
+  overlay batch, so a bake that runs before the overlay uploads cannot hide full geometry behind a blank card.
+  Live Sandbox Island with the default 4/18 m: impostors enabled at startup, 3 cards / 3 active (celestia 26 m,
+  Clawz 74 m, Peheroes 84 m), 20 bakes at ~1.5 ms, and the visible remote avatar's 47 batches / 3,020 triangles
+  became 0 remote batches + 1 drawn card. A/B captures on/off showed the card at the same silhouette and position
+  as the full avatar; disabling through the action returned all remote batches. 556 Avalonia tests pass. The bake
+  still renders full geometry; a true jelly-doll simplified bake source remains a possible fidelity/cost refinement,
+  not a functional gap.
+- [x] **Animation level of detail (L–M), closed 2026-12-11.** Joint LOD by pixel area (`llavatarjoint.cpp:170–194`).
+  Extend the existing distance stride (up to 8 ticks) with visibility: off-screen avatars are not posed.
+  *Progress: peers beyond 12 m outside a 60° half-angle view cone reuse their previous pose (roots still move every
+  frame) instead of rebuilding skeleton poses and attachment palettes. A source re-read shows the official
+  `LLAvatarJoint::updateLOD` toggles **joint mesh parts** (`LLAvatarJointMesh`) by projected pixel area; it does not
+  skip skeleton joints in the animation blend. Our avatar body is one merged GPU-skinned mesh per avatar and has no
+  per-joint mesh parts, so the mechanism does not map. Its effective equivalent is already in the draw path: every
+  static, self-avatar, remote-avatar and flexible batch is culled at `SelectQualityMinimumPixelRadius` before a draw
+  call, and the nearest-12 overlay/proxy split plus the automatic impostor tier bound how many avatars are posed and
+  drawn at all. Nothing further to port here.*
 
 ## 7. Threading and UI
 
@@ -880,4 +1219,46 @@ at full quality all the time.
   `AttachmentChangesShareTheBaseSnapshotAndRefreshOnlyState` and
   `SelfAvatarTransformAndTextureReleaseInvalidateCaches`. Attachment dictionaries are still copied per full capture,
   and the scene lock is still held while a snapshot is built.
+- [x] **Background throttling for the avatar pose tick (M, background CPU/allocation).** The 30 Hz pose tick ran even
+  when the World tab was hidden or the window was inactive, although nothing consumed the skin frame. `MainWindow`
+  now keeps two view-model flags in sync: `IsWorldViewVisible` (center-tab selection) and `IsViewerWindowActive`
+  (`Activated`/`Deactivated`). The tick returns immediately while the World tab is hidden, and while the window is
+  inactive it runs at most every 200 ms (matching the 4 FPS background presentation). Live at Shermerville: with the
+  Chat tab selected the process allocation window fell from **6.05 MB/s to 0.19 MB/s**, the per-tick allocation from
+  **204 KB to 0**, and gen0 collections from 7 to 0 over 7 s; switching back to World resumed the 204 KB tick and the
+  fully posed avatar (screenshot `fopslop-resume.png`). The `avatarAnimation` input action pauses/resumes the tick
+  without leaving the World tab for pacing A/B tests. A/B result: pausing posing did **not** remove the occasional
+  33 ms frames (11 hitches enabled, 30 paused, 29 enabled, 18 foregrounded across identical 10 s windows), and the
+  render callback stayed at 2.5 ms, so the residual ~3% missed vsyncs are UI-thread/compositor perturbations or
+  external load, not pose or GC cost. See the allocation attribution in section 5.
+- [x] **Bistable compositor cadence diagnosis (M, frame pacing).** `GET /frames` now returns the last 240 rendered
+  frames in order (interval, render/scene/upload ms and the gen0 count at each frame). At Shermerville it showed the
+  loop alternating between long runs of 16.7 ms and long runs of 33.3 ms, with an occasional ~13 ms catch-up frame
+  flipping the phase. In the locked state `frameLoop.animationFrameLatencyMilliseconds` equals the interval at
+  **33.2 ms**, the callback itself runs in 0.06 ms, `FrameUpdating` in 0.05 ms, the render callback in 2.5–3.2 ms
+  and the scene stage in 2–3 ms with no gen1/gen2 collections — the renderer is idle waiting for Avalonia's
+  compositor. GPU stages measured briefly with `gpuTiming` were scene 6.5 / sky 0.7 / post 0.68 ms, the viewer's
+  D3D 3D-engine utilization was ~55–64% at 30 FPS and DWM used ~10%, so raw GPU throughput is not the limit.
+  A/B results over 10–12 s windows: frame caps of 57/58 made it worse (target interval longer than vsync), 59/60
+  sometimes gave 240/240 clean frames but were not reliably better than unlimited; Low/Balanced/High interleaved
+  windows were dominated by run-to-run variance. The new `renderPump` action (a 16 ms dispatcher timer that
+  invalidates the viewport) produced 0/23/11 slow frames across three on-windows versus 37/30/0 with it off, at a
+  steadier ~17.4 ms average — it can suppress the 33 ms stretches but is not a guaranteed fix, so it stays opt-in.
+  Root cause is Avalonia's 16 ms animation timer beating against a 16.67 ms vsync; a missed compositor commit
+  persists as a phase lock until the timer catches up. The official viewer avoids this with its own swap loop.
+  A live test locked at 33.3 ms (32 FPS status, render 2.95 ms) returned to 59 FPS / P50 16.68 / loop interval
+  16.65 within 8 s of manually enabling the pump and stayed at 58 FPS after releasing it. An adaptive
+  engage/release version was tried and withdrawn: `frame-pacing` events showed it engaging, releasing after 30
+  healthy callbacks, and re-engaging 0.3 s later as the compositor relocked, producing oscillation rather than a
+  stable cadence. The pump therefore stays a manual A/B probe (`frameLoop.renderPumpEnabled` reports the state).
+  **Interval sweep (2026-12-11, dense fixture, 1,164 objects, render 3.7–4.1 ms, scene ~1.9 ms):** the pump
+  interval is now configurable (`renderPump` takes `milliseconds`, 1–33, default 16; `frameLoop.renderPumpIntervalMs`).
+  Off/16/12/8/4 ms runs on the same locked view gave p50 32.95/32.39/33.22/33.28/17.04 ms; a repeat of off/4 ms gave
+  p50 33.1/32.98 then **16.83** off and 32.08 at 4 ms, i.e. the state flips on its own and the first 4 ms win did not
+  reproduce. 8/12 ms even raised the slow-frame share to 77%/68%. Conclusion: the cadence lock is independent of pump
+  interval; do not change the default, and treat p50 17 vs 33 as the two compositor states rather than a render
+  regression. `tools/benchmark-world-fixture.ps1` now takes `-RenderPump -RenderPumpIntervalMs`, emits
+  `frameTimeline` (240-frame p50/mean, fast <18 ms %, slow >20 ms %, render mean) and includes `frameLoop`, so a
+  benchmark cannot silently report one cadence state as if it were the whole run.
+  Tools: `GET /frames`, the `frame-hitch` events, `frameCap` and `renderPump` input actions.
 

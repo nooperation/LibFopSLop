@@ -23,6 +23,62 @@ namespace LibFopSLop.Avalonia.Tests
         }
 
         [Fact]
+        public void OverlayRecordsAvatarLocalBoundsForImpostorFraming()
+        {
+            var scene = new WorldScene();
+            var avatarId = new Guid("9a9a9a9a-9a9a-9a9a-9a9a-9a9a9a9a9a9a");
+            scene.AddOrUpdate(CreateAvatar(avatarId));
+            scene.SetAvatarGeometry(avatarId, CreateGeometry());
+
+            var overlay = WorldAvatarOverlayBuilder.Build(
+                scene.Capture(),
+                scene.CaptureAvatarGeometry(),
+                Vector3.Zero,
+                64,
+                maximumRemoteAvatars: 8);
+
+            Assert.NotNull(overlay.AvatarBounds);
+            Assert.NotNull(overlay.SkinLayout);
+            var rootIndex = -1;
+            for (var index = 0; index < overlay.SkinLayout!.Roots.Count; index++)
+            {
+                if (overlay.SkinLayout.Roots[index] == avatarId)
+                {
+                    rootIndex = index;
+                    break;
+                }
+            }
+
+            Assert.True(rootIndex > 0);
+            Assert.True(overlay.AvatarBounds!.TryGetValue(rootIndex, out var bounds));
+
+            // The recorded bounds must equal the vertical extent of the vertices emitted for this
+            // avatar, so the impostor bake and card use exactly the body's own window.
+            var min = float.PositiveInfinity;
+            var max = float.NegativeInfinity;
+            foreach (var batch in overlay.Batches)
+            {
+                if (batch.SkinRoot != rootIndex)
+                {
+                    continue;
+                }
+
+                for (var index = batch.StartIndex; index < batch.StartIndex + batch.IndexCount; index++)
+                {
+                    var y = overlay.Vertices[overlay.Indices[index]].Position.Y;
+                    min = MathF.Min(min, y);
+                    max = MathF.Max(max, y);
+                }
+            }
+
+            Assert.True(float.IsFinite(min));
+            Assert.Equal(min, bounds.MinY, 4);
+            Assert.Equal(max, bounds.MaxY, 4);
+            Assert.Equal(max - min, bounds.Height, 4);
+            Assert.Equal((min + max) * 0.5f, bounds.CenterY, 4);
+        }
+
+        [Fact]
         public void AvatarProxyBuilderRendersOnlyAvatarsBeyondTheFullOverlayLimit()
         {
             var scene = new WorldScene();
@@ -441,6 +497,9 @@ namespace LibFopSLop.Avalonia.Tests
             Assert.NotEmpty(firstBuild.Vertices);
             Assert.Equal(2, cache.FragmentsBuilt);
             Assert.Equal(0, cache.FragmentsReused);
+            Assert.Equal(2, cache.IncludedAvatarIds.Count);
+            Assert.Contains(firstId, cache.IncludedAvatarIds);
+            Assert.Contains(secondId, cache.IncludedAvatarIds);
 
             // Nothing changed: both avatars reuse their bind-pose fragments.
             var secondBuild = Build();
@@ -463,6 +522,39 @@ namespace LibFopSLop.Avalonia.Tests
             Build();
             Assert.Equal(3, cache.FragmentsBuilt);
             Assert.Equal(5, cache.FragmentsReused);
+        }
+
+        [Fact]
+        public void FragmentCacheReportsOnlyAvatarsTheBuildIncluded()
+        {
+            var scene = new WorldScene();
+            var nearId = new Guid("9c9c9c9c-9c9c-9c9c-9c9c-9c9c9c9c9c9c");
+            var farId = new Guid("adadadad-adad-adad-adad-adadadadadad");
+            scene.AddOrUpdate(CreateAvatar(nearId));
+            scene.AddOrUpdate(CreateAvatar(farId) with
+            {
+                Position = new Vector3(50, 0, 0),
+                LocalId = 43,
+            });
+            scene.SetAvatarGeometry(nearId, CreateGeometry());
+            scene.SetAvatarGeometry(farId, CreateGeometry());
+            var cache = new WorldAvatarOverlayBuilder.AvatarFragmentCache();
+
+            WorldAvatarOverlayBuilder.Build(
+                scene.Capture(),
+                scene.CaptureAvatarGeometry(),
+                Vector3.Zero,
+                64,
+                filter: AvatarOverlayFilter.RemoteOnly,
+                maximumRemoteAvatars: 1,
+                avatarRevisions: scene.CaptureAvatarRevisions(),
+                fragmentCache: cache);
+
+            // The cap admits only the nearest peer; the distant one is a proxy, so its changes
+            // must not be reported as included overlay content.
+            Assert.Single(cache.IncludedAvatarIds);
+            Assert.Contains(nearId, cache.IncludedAvatarIds);
+            Assert.DoesNotContain(farId, cache.IncludedAvatarIds);
         }
 
         [Theory]
@@ -698,6 +790,63 @@ namespace LibFopSLop.Avalonia.Tests
             Assert.DoesNotContain(
                 overlay.Batches,
                 batch => batch.Material.TextureId == SecondLifeAvatarTextureIds.BakedUpper);
+        }
+
+        [Fact]
+        public void WornPbrMaterialBakeSentinelsResolvePerTextureSlot()
+        {
+            var scene = new WorldScene();
+            var avatarId = Guid.NewGuid();
+            var attachmentId = Guid.NewGuid();
+            var bakedHeadId = Guid.NewGuid();
+            var bakedUpperId = Guid.NewGuid();
+            var bakedLowerId = Guid.NewGuid();
+            var avatar = CreateAvatar(avatarId) with
+            {
+                FaceMaterials = Enumerable.Range(0, 21)
+                    .Select(index => new WorldSurfaceMaterial
+                    {
+                        TextureId = index switch
+                        {
+                            SecondLifeAvatarGeometryBuilder.HeadMaterialFace => bakedHeadId,
+                            SecondLifeAvatarGeometryBuilder.UpperBodyMaterialFace => bakedUpperId,
+                            SecondLifeAvatarGeometryBuilder.LowerBodyMaterialFace => bakedLowerId,
+                            _ => Guid.NewGuid(),
+                        },
+                    })
+                    .ToArray(),
+            };
+            scene.AddOrUpdate(avatar);
+            var pbrMaterialId = Guid.NewGuid();
+            scene.AddOrUpdate(CreateAttachment(attachmentId, 2) with
+            {
+                FaceMaterials =
+                [
+                    new WorldSurfaceMaterial
+                    {
+                        PbrMaterialId = pbrMaterialId,
+                        Metallic = 1,
+                        Roughness = 0.65f,
+                        TextureId = SecondLifeAvatarTextureIds.BakedHead,
+                        NormalTextureId = SecondLifeAvatarTextureIds.BakedUpper,
+                        PbrMetallicRoughnessTextureId = SecondLifeAvatarTextureIds.BakedLower,
+                        PbrEmissiveTextureId = SecondLifeAvatarTextureIds.BakedHead,
+                    },
+                ],
+            });
+
+            var overlay = WorldAvatarOverlayBuilder.Build(
+                scene.Capture(),
+                scene.CaptureAvatarGeometry(),
+                new Vector3(10, 10, 20),
+                64);
+
+            var material = Assert.Single(overlay.Batches, batch => batch.Material.PbrMaterialId == pbrMaterialId).Material;
+            Assert.Equal(pbrMaterialId, material.PbrMaterialId);
+            Assert.Equal(bakedHeadId, material.TextureId);
+            Assert.Equal(bakedUpperId, material.NormalTextureId);
+            Assert.Equal(bakedLowerId, material.PbrMetallicRoughnessTextureId);
+            Assert.Equal(bakedHeadId, material.PbrEmissiveTextureId);
         }
 
         [Fact]

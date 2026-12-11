@@ -39,6 +39,8 @@ param(
     [int]$SampleSeconds = 4,
     [int]$Port = 46399,
     [switch]$GpuTiming,
+    [switch]$RenderPump,
+    [int]$RenderPumpIntervalMs = 16,
     [string]$ScreenshotPath,
     [switch]$PerformanceOverlay
 )
@@ -84,6 +86,12 @@ try {
 
     Invoke-RestMethod "$base/input" -Method Post -ContentType 'application/json' `
         -Body (@{ action = 'selectWorld' } | ConvertTo-Json -Compress) -TimeoutSec 15 | Out-Null
+    if ($RenderPump) {
+        # The pump is a pacing probe: compare an unlocked (16.7 ms) run with the compositor's
+        # 33 ms cadence lock. The interval is configurable so sub-16 ms invalidation can be tested.
+        Invoke-RestMethod "$base/input" -Method Post -ContentType 'application/json' `
+            -Body (@{ action = 'renderPump'; enabled = $true; milliseconds = $RenderPumpIntervalMs } | ConvertTo-Json -Compress) -TimeoutSec 15 | Out-Null
+    }
     if ($PerformanceOverlay) {
         Invoke-RestMethod "$base/input" -Method Post -ContentType 'application/json' `
             -Body (@{ action = 'performanceOverlay'; enabled = $true } | ConvertTo-Json -Compress) -TimeoutSec 15 | Out-Null
@@ -100,10 +108,45 @@ try {
     Start-Sleep -Seconds $SampleSeconds
 
     $status = Invoke-RestMethod "$base/status" -TimeoutSec 15
+
+    # The 600-frame percentiles in status can land entirely inside one bistable cadence state. The
+    # per-frame timeline makes the split explicit: fast frames near 16.7 ms vs locked frames near
+    # 33.3 ms, plus the percentage of each and the mean render cost.
+    $frames = Invoke-RestMethod "$base/frames?count=240" -TimeoutSec 15
+    $intervals = @($frames.frames | ForEach-Object { $_.intervalMs })
+    $renders = @($frames.frames | ForEach-Object { $_.renderMs })
+    $sortedIntervals = $intervals | Sort-Object
+    $slowFrames = @($intervals | Where-Object { $_ -gt 20 }).Count
+    $fastFrames = @($intervals | Where-Object { $_ -lt 18 }).Count
+    $p50Interval = $null
+    $meanInterval = $null
+    $slowPercent = $null
+    $fastPercent = $null
+    $renderMean = $null
+    if ($intervals.Count -gt 0) {
+        $p50Interval = [Math]::Round($sortedIntervals[[int]($intervals.Count / 2)], 2)
+        $meanInterval = [Math]::Round(($intervals | Measure-Object -Average).Average, 2)
+        $slowPercent = [Math]::Round(100.0 * $slowFrames / $intervals.Count, 1)
+        $fastPercent = [Math]::Round(100.0 * $fastFrames / $intervals.Count, 1)
+    }
+    if ($renders.Count -gt 0) {
+        $renderMean = [Math]::Round(($renders | Measure-Object -Average).Average, 2)
+    }
+    $frameTimeline = [ordered]@{
+        samples = $intervals.Count
+        p50IntervalMs = $p50Interval
+        meanIntervalMs = $meanInterval
+        slowFramePercent = $slowPercent
+        fastFramePercent = $fastPercent
+        renderMeanMs = $renderMean
+    }
+
     $result = [ordered]@{
         density = $Density
         bounds = $status.renderer.bounds
         frameTiming = $status.renderer.frameTiming
+        frameTimeline = $frameTimeline
+        frameLoop = $status.renderer.frameLoop
         stages = $status.renderer.stages
         gpuStages = $status.renderer.gpuStages
         gpuTiming = $status.renderer.gpuTiming

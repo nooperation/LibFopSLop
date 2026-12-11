@@ -98,6 +98,145 @@ public sealed class WorldViewportShaderTests
     }
 
     [Fact]
+    public void WaterShaderSupportsTheExclusionMask()
+    {
+        var shader = GetShaderSources(GlProfileType.OpenGL)[0].FragmentShader;
+
+        // The main pass writes invisiprim faces into the refraction copy's alpha, and the water
+        // fragment samples that mask at the distorted coordinate to suppress the surface.
+        Assert.Contains("uniform float uWaterExclusionEnabled;", shader, StringComparison.Ordinal);
+        Assert.Contains("uniform float uWaterExclusionMaskPass;", shader, StringComparison.Ordinal);
+        Assert.Contains("uniform float uWaterExclusionDebug;", shader, StringComparison.Ordinal);
+        Assert.Contains("uWaterExclusionDebug > 0.5", shader, StringComparison.Ordinal);
+        Assert.Contains("waterMask = texture(uOcclusionTexture, distortionUv).a;", shader, StringComparison.Ordinal);
+        Assert.Contains("outputAlpha = waterMask;", shader, StringComparison.Ordinal);
+        Assert.Contains("uWaterExclusionMaskPass > 0.5", shader, StringComparison.Ordinal);
+        Assert.Contains("outputAlpha = 0.0;", shader, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WaterShaderFiltersTheRefractionCopy()
+    {
+        var shader = GetShaderSources(GlProfileType.OpenGL)[0].FragmentShader;
+
+        // The half-resolution refraction copy is sampled with a 4-tap cross sized to the copy's
+        // texels; disabling it is the raw-sample A/B for grazing-angle aliasing.
+        Assert.Contains("uniform float uWaterRefractionBlur;", shader, StringComparison.Ordinal);
+        Assert.Contains("vec2 refractionTexel = uWaterScreenTexelSize * 2.0;", shader, StringComparison.Ordinal);
+        Assert.Contains("vec3 refracted = srgbToLinear(refractedSample.rgb);", shader, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WaterShaderSupportsThePlanarReflection()
+    {
+        var shader = GetShaderSources(GlProfileType.OpenGL)[0].FragmentShader;
+
+        // The mirrored-camera reflection rides the water faces' unused specular sampler unit and
+        // is sampled projectively with its own view-projection; the capture pass clips below-water
+        // fragments through uWaterClip.
+        Assert.Contains("uniform int uWaterReflectionEnabled;", shader, StringComparison.Ordinal);
+        Assert.Contains("uniform mat4 uWaterReflectionViewProjection;", shader, StringComparison.Ordinal);
+        Assert.Contains("uniform vec2 uWaterClip;", shader, StringComparison.Ordinal);
+        Assert.Contains("waterReflection = srgbToLinear(texture(uSpecularTexture, reflectionUv).rgb);", shader, StringComparison.Ordinal);
+        Assert.Contains("uWaterClip.y > 0.5 && vPosition.y < uWaterClip.x", shader, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WorldShaderUsesTheOfficialAtmosphericFog()
+    {
+        var shader = GetShaderSources(GlProfileType.OpenGL)[0].FragmentShader;
+
+        // Port of atmosphericsFuncs.glsl calcAtmosphericVars + atmosphericsF.glsl atmosFragLighting:
+        // the haze line integral attenuates the lit colour and adds the sun-ward glow. The old
+        // square-exponential fog stays behind the gate for the fixture and underwater rendering.
+        Assert.Contains("uniform float uAtmosFogEnabled;", shader, StringComparison.Ordinal);
+        Assert.Contains("uniform float uAtmosDistanceMultiplier;", shader, StringComparison.Ordinal);
+        Assert.Contains("vec3 atmosphereFog(vec3 color, vec3 position)", shader, StringComparison.Ordinal);
+        Assert.Contains("vec3 transmittance = exp(-combinedHaze * (relPosLen * uAtmosDensityMultiplier * uAtmosDistanceMultiplier));", shader, StringComparison.Ordinal);
+        Assert.Contains("color += srgbToLinear(additive * 2.0);", shader, StringComparison.Ordinal);
+        Assert.Contains("if (uAtmosFogEnabled > 0.5)", shader, StringComparison.Ordinal);
+        Assert.Contains("rgb = atmosphereFog(rgb, vPosition);", shader, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WorldShaderAppliesTheOfficialWaterFogToSubmergedFragments()
+    {
+        var shader = GetShaderSources(GlProfileType.OpenGL)[0].FragmentShader;
+
+        // waterFogF.glsl getWaterFogViewNoClip: the submerged part of the eye ray tints the fragment
+        // and attenuates it by 0.98^(length·density); above-water fragments and the water surface
+        // (render mode 2) keep the sky fog.
+        Assert.Contains("uniform vec4 uWaterPlane;", shader, StringComparison.Ordinal);
+        Assert.Contains("uniform float uWaterFogDensity;", shader, StringComparison.Ordinal);
+        Assert.Contains("uniform float uWaterFogKS;", shader, StringComparison.Ordinal);
+        Assert.Contains("vec3 applyWaterFog(vec3 color, vec3 position)", shader, StringComparison.Ordinal);
+        Assert.Contains("float transmit = pow(F, pathLength * kd);", shader, StringComparison.Ordinal);
+        Assert.Contains("return color * transmit + srgbToLinear(uWaterFogColor) * fog;", shader, StringComparison.Ordinal);
+        Assert.Contains("uWaterFogEnabled > 0.5 && (uRenderMode != 2 || fogWaterSurface) && !objectAboveWater", shader, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WorldShaderUsesTheOfficialWaterFresnelFactors()
+    {
+        var shader = GetShaderSources(GlProfileType.OpenGL)[0].FragmentShader;
+
+        // waterF.glsl calculateFresnelFactors: three ripple layers, each contributing
+        // clamp01(dot(eye→fragment, wave) * fresnel_scale + fresnel_offset), squared and summed as
+        // the mix weight; the reflected radiance is scaled by the un-squared wavef term.
+        Assert.Contains("uniform float uWaterFresnelModel;", shader, StringComparison.Ordinal);
+        Assert.Contains("uniform float uWaterFresnelScale;", shader, StringComparison.Ordinal);
+        Assert.Contains("uniform float uWaterFresnelOffset;", shader, StringComparison.Ordinal);
+        Assert.Contains("vec3 eyeToFragment = normalize(vPosition - uCameraPosition);", shader, StringComparison.Ordinal);
+        Assert.Contains("fresnelFactors *= fresnelFactors;", shader, StringComparison.Ordinal);
+        Assert.Contains("waterReflectionRadiance *= clamp(", shader, StringComparison.Ordinal);
+        Assert.Contains("normalize((waterWave1 + waterWave2 * 0.4 + waterWave3 * 0.6) * 0.5)", shader, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SsaoShaderPortsTheOfficialAmbientOcclusionKernel()
+    {
+        var shaders = GetSsaoShaderSources(GlProfileType.OpenGL);
+
+        Assert.Equal(4, shaders.Count);
+        Assert.Contains("uniform mat4 uInverseProjection;", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("uniform float uSsaoFactorInv;", shaders[0].FragmentShader, StringComparison.Ordinal);
+        // aoUtil.glsl:60-74 kernel and 81-116 accumulation, with depth-reconstructed normals.
+        Assert.Contains("return vec2(0.7071, -0.7071) * 1.000 * 1.000 / uScreenSize;", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("reflect(getKern(i), noise)", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("vec3 norm = cross(dx, dy);", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("texture2D", shaders[3].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("gl_FragColor", shaders[3].FragmentShader, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PostShaderAppliesTheAmbientOcclusionFactor()
+    {
+        var shader = GetPostShaderSources(GlProfileType.OpenGL)[0].FragmentShader;
+
+        // The AO factor is a separate half-resolution texture sampled after FXAA; bloom stays additive.
+        Assert.Contains("uniform sampler2D uSsaoTexture;", shader, StringComparison.Ordinal);
+        Assert.Contains("uniform float uSsaoStrength;", shader, StringComparison.Ordinal);
+        Assert.Contains("uniform float uSsaoDebug;", shader, StringComparison.Ordinal);
+        Assert.Contains("float ao = mix(1.0, texture(uSsaoTexture, vUv).r, uSsaoStrength);", shader, StringComparison.Ordinal);
+        Assert.Contains("outputColor = vec4(vec3(texture(uSsaoTexture, vUv).r), 1.0);", shader, StringComparison.Ordinal);
+        Assert.Contains("outputColor = vec4(rgbM * ao + bloom, 1.0);", shader, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WorldShaderRendersTheUnderwaterSurfaceLikeUnderWaterF()
+    {
+        var shader = GetShaderSources(GlProfileType.OpenGL)[0].FragmentShader;
+
+        // underWaterF.glsl: the surface seen from below is the wave-distorted screen image with
+        // water fog applied over the distance to the surface, and no reflection mix.
+        Assert.Contains("float waterSurfacePlaneW = dot(uCameraPosition, uWaterPlane.xyz) + uWaterPlane.w;", shader, StringComparison.Ordinal);
+        Assert.Contains("bool underwaterCamera = waterSurfacePlaneW < 0.0;", shader, StringComparison.Ordinal);
+        Assert.Contains("bool fogWaterSurface = uRenderMode == 2 && waterPlaneW < 0.0;", shader, StringComparison.Ordinal);
+        Assert.Contains("(uRenderMode != 2 || fogWaterSurface)", shader, StringComparison.Ordinal);
+        Assert.Contains("underwaterCamera", shader, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void PostProcessShaderProvidesFxaaCompatibilityVariants()
     {
         var shaders = GetPostShaderSources(GlProfileType.OpenGL);
@@ -235,6 +374,14 @@ public sealed class WorldViewportShaderTests
     private static IReadOnlyList<(string Name, string VertexShader, string FragmentShader)> GetSelectionShaderSources(GlProfileType profileType)
     {
         var method = typeof(WorldViewport).GetMethod("GetSelectionShaderSources", BindingFlags.NonPublic | BindingFlags.Static);
+        Assert.NotNull(method);
+        return Assert.IsAssignableFrom<IReadOnlyList<(string Name, string VertexShader, string FragmentShader)>>(
+            method.Invoke(null, [profileType]));
+    }
+
+    private static IReadOnlyList<(string Name, string VertexShader, string FragmentShader)> GetSsaoShaderSources(GlProfileType profileType)
+    {
+        var method = typeof(WorldViewport).GetMethod("GetSsaoShaderSources", BindingFlags.NonPublic | BindingFlags.Static);
         Assert.NotNull(method);
         return Assert.IsAssignableFrom<IReadOnlyList<(string Name, string VertexShader, string FragmentShader)>>(
             method.Invoke(null, [profileType]));

@@ -20,7 +20,32 @@ namespace LibFopSLop.Avalonia.World
         public float MoonBrightness { get; init; } = 0.5f;
         public float StarBrightness { get; init; }
         public Vector3 WaterColor { get; init; } = new(0.016f, 0.149f, 0.251f);
-        public float WaterFogDensity { get; init; } = 10f;
+        public float WaterFogDensity { get; init; } = 2f;
+        /// <summary>
+        /// The water track's <c>underwater_fog_mod</c> (default 0.25, LLSettingsWater::defaults). Under
+        /// water the effective fog density is <c>pow(density, mod)</c>, so authored densities are damped
+        /// while the surface stays dense (LLSettingsWater::getModifiedWaterFogDensity,
+        /// llinventory/llsettingswater.cpp:378-401).
+        /// </summary>
+        public float WaterFogMod { get; init; } = 0.25f;
+        /// <summary>
+        /// The water track's <c>fresnel_scale</c>/<c>fresnel_offset</c> (defaults 0.3999 and 0.5,
+        /// LLSettingsWater::defaults), used by the official waterF.glsl Fresnel factors: each wave
+        /// layer contributes <c>clamp01(dot(view, wave) * scale + offset)</c>.
+        /// </summary>
+        public float WaterFresnelScale { get; init; } = 0.3999f;
+        public float WaterFresnelOffset { get; init; } = 0.5f;
+        /// <summary>
+        /// The water track's <c>scale_above</c> refraction distortion (default 0.0299, matching
+        /// LLSettingsWater::defaults), used to offset the screen-space refraction sample by the wave normal.
+        /// </summary>
+        public float WaterRefractionScale { get; init; } = 0.0299f;
+        /// <summary>
+        /// The water track's <c>scale_below</c> (default 0.2). The official water pool switches refScale to
+        /// this when the camera is underwater (lldrawpoolwater.cpp:283-290), producing the stronger
+        /// wave distortion seen from below the surface.
+        /// </summary>
+        public float WaterRefractionScaleBelow { get; init; } = 0.2f;
         public Guid CloudTextureId { get; init; }
         public Guid MoonTextureId { get; init; }
         public Guid SunTextureId { get; init; }
@@ -49,6 +74,21 @@ namespace LibFopSLop.Avalonia.World
         public Vector3 AtmosphericHorizonColor { get; init; }
         public Vector3 AtmosphericSunHorizonColor { get; init; }
         public Vector3 AtmosphericZenithColor { get; init; }
+        // Raw legacy_haze coefficients for the per-pixel skyF.glsl atmosphere in the sky shader.
+        public Vector3 AtmosphereBlueDensity { get; init; }
+        public Vector3 AtmosphereBlueHorizon { get; init; }
+        public float AtmosphereHazeDensity { get; init; }
+        public float AtmosphereHazeHorizon { get; init; }
+        public float AtmosphereDensityMultiplier { get; init; }
+        // Scales the distance the atmospheric line integral covers; LLSettingsSky defaults it to
+        // 0.8 (llsettingssky.cpp:1226) and calcAtmosphericVars multiplies it into the haze exponent.
+        public float AtmosphereDistanceMultiplier { get; init; } = 0.8f;
+        public float AtmosphereMaxY { get; init; } = 4000f;
+        public Vector3 AtmosphereGlow { get; init; }
+        public Vector3 AtmosphereAmbient { get; init; }
+        public Vector3 AtmosphereSunlight { get; init; }
+        public float AtmosphereSunGlowFactor { get; init; }
+        public float AtmosphereCloudShadow { get; init; }
 
         public bool SunIsUp => SunDirection.Z >= 0f;
         public bool MoonIsUp => MoonDirection.Z >= 0f;
@@ -193,7 +233,7 @@ namespace LibFopSLop.Avalonia.World
                 moonDirection = Vector3.Normalize(moonDirection);
             }
 
-            TryReadWater(settings, out var waterColor, out var waterFogDensity, out var waterNormalTextureId);
+            TryReadWater(settings, position, out var waterColor, out var waterFogDensity, out var waterFogMod, out var waterFresnelScale, out var waterFresnelOffset, out var waterNormalTextureId, out var waterRefractionScale, out var waterRefractionScaleBelow);
             var horizontalSun = new Vector2(direction.X, direction.Y);
             if (horizontalSun.LengthSquared() < 0.000001f)
             {
@@ -231,10 +271,27 @@ namespace LibFopSLop.Avalonia.World
                 StarBrightness = MathF.Max(0, Lerp(firstValues.StarBrightness, secondValues.StarBrightness, blend)),
                 WaterColor = waterColor,
                 WaterFogDensity = waterFogDensity,
+                WaterFogMod = waterFogMod,
+                WaterFresnelScale = waterFresnelScale,
+                WaterFresnelOffset = waterFresnelOffset,
+                WaterRefractionScale = waterRefractionScale,
+                WaterRefractionScaleBelow = waterRefractionScaleBelow,
                 WaterNormalTextureId = waterNormalTextureId,
                 AtmosphericHorizonColor = atmosphericHorizon,
                 AtmosphericSunHorizonColor = atmosphericSunHorizon,
                 AtmosphericZenithColor = atmosphericZenith,
+                AtmosphereBlueDensity = atmosphere.BlueDensity,
+                AtmosphereBlueHorizon = atmosphere.BlueHorizon,
+                AtmosphereHazeDensity = atmosphere.HazeDensity,
+                AtmosphereHazeHorizon = atmosphere.HazeHorizon,
+                AtmosphereDensityMultiplier = atmosphere.DensityMultiplier,
+                AtmosphereDistanceMultiplier = atmosphere.DistanceMultiplier,
+                AtmosphereMaxY = atmosphere.MaxY,
+                AtmosphereGlow = atmosphere.Glow,
+                AtmosphereAmbient = atmosphere.Ambient,
+                AtmosphereSunlight = atmosphere.Sunlight,
+                AtmosphereSunGlowFactor = atmosphere.SunGlowFactor,
+                AtmosphereCloudShadow = atmosphere.CloudShadow,
                 CloudTextureId = firstValues.CloudTextureId != Guid.Empty
                     ? firstValues.CloudTextureId
                     : secondValues.CloudTextureId,
@@ -275,6 +332,7 @@ namespace LibFopSLop.Avalonia.World
                 Lerp(first.HazeDensity, second.HazeDensity, blend),
                 Lerp(first.HazeHorizon, second.HazeHorizon, blend),
                 Lerp(first.DensityMultiplier, second.DensityMultiplier, blend),
+                Lerp(first.DistanceMultiplier, second.DistanceMultiplier, blend),
                 Vector3.Lerp(first.Ambient, second.Ambient, blend),
                 Lerp(first.MaxY, second.MaxY, blend),
                 Vector3.Lerp(first.Glow, second.Glow, blend),
@@ -346,12 +404,61 @@ namespace LibFopSLop.Avalonia.World
             return new Vector3(MathF.Exp(value.X), MathF.Exp(value.Y), MathF.Exp(value.Z));
         }
 
+        /// <summary>
+        /// Khronos Neutral tonemap from the viewer's <c>tonemapUtilF.glsl</c> (the deferred pipeline's
+        /// default), applied to the EEP atmospheric radiance so the official sky color fits the LDR
+        /// pipeline instead of washing out when it replaces the authored gradient.
+        /// </summary>
+        public static Vector3 TonemapNeutral(Vector3 color, float exposure)
+        {
+            var exposed = Vector3.Clamp(color * MathF.Max(0f, exposure), Vector3.Zero, new Vector3(float.MaxValue));
+            var minimum = MathF.Min(exposed.X, MathF.Min(exposed.Y, exposed.Z));
+            var offset = minimum < 0.08f ? minimum - (6.25f * minimum * minimum) : 0.04f;
+            exposed -= new Vector3(offset);
+
+            const float StartCompression = 0.8f - 0.04f;
+            const float Desaturation = 0.15f;
+            var peak = MathF.Max(exposed.X, MathF.Max(exposed.Y, exposed.Z));
+            if (peak < StartCompression)
+            {
+                return Vector3.Clamp(exposed, Vector3.Zero, Vector3.One);
+            }
+
+            var d = 1f - StartCompression;
+            var newPeak = 1f - (d * d / (peak + d - StartCompression));
+            exposed *= newPeak / MathF.Max(peak, 0.00001f);
+            var blend = 1f - (1f / ((Desaturation * (peak - newPeak)) + 1f));
+            return Vector3.Clamp(Vector3.Lerp(exposed, new Vector3(newPeak), blend), Vector3.Zero, Vector3.One);
+        }
+
+        /// <summary>
+        /// LLSettingsWater::getModifiedWaterFogDensity (llsettingswater.cpp:378-401): under water the
+        /// authored fog density is raised to <paramref name="fogMod"/> (clamped 0..10); a negative density
+        /// with a non-integral exponent falls back to 1 so the result cannot become NaN or black.
+        /// </summary>
+        public static float GetModifiedWaterFogDensity(float density, float fogMod, bool underwater)
+        {
+            if (underwater == false || fogMod <= 0f)
+            {
+                return density;
+            }
+
+            fogMod = Math.Clamp(fogMod, 0f, 10f);
+            if (density < 0f && fogMod != MathF.Round(fogMod))
+            {
+                density = 1f;
+            }
+
+            return MathF.Pow(density, fogMod);
+        }
+
         private sealed record Atmosphere(
             Vector3 BlueDensity,
             Vector3 BlueHorizon,
             float HazeDensity,
             float HazeHorizon,
             float DensityMultiplier,
+            float DistanceMultiplier,
             Vector3 Ambient,
             float MaxY,
             Vector3 Glow,
@@ -360,15 +467,32 @@ namespace LibFopSLop.Avalonia.World
             float SunGlowFactor);
 
         /// <summary>
-        /// Reads the region water track's <c>water_fog_color</c>, <c>water_fog_density</c> and
-        /// <c>normal_map</c>. Water uses track 0 in LLSettingsDay; the values drive the base water color,
-        /// the underwater fog and the water surface normal texture.
+        /// Reads the region water track's <c>water_fog_color</c>, <c>water_fog_density</c>,
+        /// <c>underwater_fog_mod</c>, <c>fresnel_scale/offset</c>, <c>normal_map</c> and
+        /// <c>scale_above/below</c>, blended between the track's bounding keyframes at <paramref name="position"/>
+        /// exactly as LLSettingsWater::blend does (llsettingswater.cpp:235-266). The values drive the base water
+        /// color, the water fog, the surface Fresnel/distortion and the normal texture.
         /// </summary>
-        private static bool TryReadWater(EnvironmentSettings settings, out Vector3 color, out float density, out Guid normalMapId)
+        private static bool TryReadWater(
+            EnvironmentSettings settings,
+            double position,
+            out Vector3 color,
+            out float density,
+            out float fogMod,
+            out float fresnelScale,
+            out float fresnelOffset,
+            out Guid normalMapId,
+            out float refractionScale,
+            out float refractionScaleBelow)
         {
-            color = new Vector3(0.016f, 0.149f, 0.251f);
-            density = 10f;
+            color = new Vector3(0.0156f, 0.1490f, 0.2509f);
+            density = 2f;
+            fogMod = 0.25f;
+            fresnelScale = 0.3999f;
+            fresnelOffset = 0.5f;
             normalMapId = Guid.Empty;
+            refractionScale = 0.0299f;
+            refractionScaleBelow = 0.2f;
             var track = settings.Tracks.FirstOrDefault(track =>
                 track.Keyframes.Any(keyframe => string.Equals(keyframe.Type, "water", StringComparison.OrdinalIgnoreCase)));
             if (track is null)
@@ -376,41 +500,127 @@ namespace LibFopSLop.Avalonia.World
                 return false;
             }
 
-            var found = false;
-            foreach (var keyframe in track.Keyframes)
+            var keyframes = track.Keyframes
+                .Where(keyframe => string.Equals(keyframe.Type, "water", StringComparison.OrdinalIgnoreCase))
+                .OrderBy(keyframe => keyframe.Position)
+                .ToArray();
+            if (keyframes.Length == 0)
             {
-                if (settings.Frames.TryGetValue(keyframe.KeyName, out var value) == false
-                    || value is not LlsdXml.Map frame)
-                {
-                    continue;
-                }
-
-                if (TryReadFloats(frame, "water_fog_color", out var values) && values.Length >= 3)
-                {
-                    color = new Vector3(values[0], values[1], values[2]);
-                    found = true;
-                }
-
-                if (TryReadFloat(frame, "water_fog_density", out var densityValue))
-                {
-                    density = MathF.Max(0, densityValue);
-                    found = true;
-                }
-
-                if (TryReadGuid(frame, "normal_map", out var normalMap))
-                {
-                    normalMapId = normalMap;
-                    found = true;
-                }
-
-                if (found)
-                {
-                    break;
-                }
+                return false;
             }
 
-            return found;
+            var (first, second, blend) = BoundingKeyframes(keyframes, position);
+            var firstValues = ReadWaterFrame(settings, first.KeyName);
+            var secondValues = ReadWaterFrame(settings, second.KeyName);
+            if (firstValues.Found == false && secondValues.Found == false)
+            {
+                return false;
+            }
+
+            if (firstValues.Found == false)
+            {
+                firstValues = secondValues;
+                blend = 0;
+            }
+            else if (secondValues.Found == false)
+            {
+                secondValues = firstValues;
+                blend = 0;
+            }
+
+            color = Vector3.Lerp(firstValues.Color, secondValues.Color, blend);
+            density = Lerp(firstValues.Density, secondValues.Density, blend);
+            fogMod = Lerp(firstValues.FogMod, secondValues.FogMod, blend);
+            fresnelScale = Lerp(firstValues.FresnelScale, secondValues.FresnelScale, blend);
+            fresnelOffset = Lerp(firstValues.FresnelOffset, secondValues.FresnelOffset, blend);
+            // Texture ids cannot blend; take the dominant keyframe's map, falling back to the other.
+            var dominant = blend < 0.5f ? firstValues : secondValues;
+            var fallback = blend < 0.5f ? secondValues : firstValues;
+            normalMapId = dominant.NormalMapId != Guid.Empty ? dominant.NormalMapId : fallback.NormalMapId;
+            refractionScale = MathF.Max(0, Lerp(firstValues.ScaleAbove, secondValues.ScaleAbove, blend));
+            refractionScaleBelow = MathF.Max(0, Lerp(firstValues.ScaleBelow, secondValues.ScaleBelow, blend));
+            return true;
         }
+
+        private static WaterFrameValues ReadWaterFrame(EnvironmentSettings settings, string keyName)
+        {
+            var values = new WaterFrameValues(
+                new Vector3(0.0156f, 0.1490f, 0.2509f),
+                2f,
+                0.25f,
+                0.3999f,
+                0.5f,
+                Guid.Empty,
+                0.0299f,
+                0.2f,
+                false);
+            if (settings.Frames.TryGetValue(keyName, out var stored) == false || stored is not LlsdXml.Map frame)
+            {
+                return values;
+            }
+
+            var found = false;
+            if (TryReadFloats(frame, "water_fog_color", out var colorValues) && colorValues.Length >= 3)
+            {
+                values = values with { Color = new Vector3(colorValues[0], colorValues[1], colorValues[2]) };
+                found = true;
+            }
+
+            if (TryReadFloat(frame, "water_fog_density", out var densityValue))
+            {
+                values = values with { Density = MathF.Max(0, densityValue) };
+                found = true;
+            }
+
+            if (TryReadFloat(frame, "underwater_fog_mod", out var fogModValue))
+            {
+                values = values with { FogMod = fogModValue };
+                found = true;
+            }
+
+            if (TryReadFloat(frame, "fresnel_scale", out var fresnelScaleValue))
+            {
+                values = values with { FresnelScale = fresnelScaleValue };
+                found = true;
+            }
+
+            if (TryReadFloat(frame, "fresnel_offset", out var fresnelOffsetValue))
+            {
+                values = values with { FresnelOffset = fresnelOffsetValue };
+                found = true;
+            }
+
+            if (TryReadGuid(frame, "normal_map", out var normalMap))
+            {
+                values = values with { NormalMapId = normalMap };
+                found = true;
+            }
+
+            if (TryReadFloat(frame, "scale_above", out var scaleValue))
+            {
+                values = values with { ScaleAbove = MathF.Max(0, scaleValue) };
+                found = true;
+            }
+
+            if (TryReadFloat(frame, "scale_below", out var scaleBelowValue))
+            {
+                values = values with { ScaleBelow = MathF.Max(0, scaleBelowValue) };
+                found = true;
+            }
+
+            return found ? values with { Found = true } : values;
+        }
+
+        private sealed record WaterFrameValues(
+            Vector3 Color,
+            float Density,
+            float FogMod,
+            float FresnelScale,
+            float FresnelOffset,
+            Guid NormalMapId,
+            float ScaleAbove,
+            float ScaleBelow,
+            bool Found);
 
         private static float Lerp(float first, float second, float blend)
         {
@@ -513,6 +723,7 @@ namespace LibFopSLop.Avalonia.World
             var hazeDensity = ReadAtmosphereFloat(frame, hazeMap, "haze_density", 0.7f);
             var hazeHorizon = ReadAtmosphereFloat(frame, hazeMap, "haze_horizon", 0.19f);
             var densityMultiplier = ReadAtmosphereFloat(frame, hazeMap, "density_multiplier", 0.0001f);
+            var distanceMultiplier = ReadAtmosphereFloat(frame, hazeMap, "distance_multiplier", 0.8f);
             var ambient = ReadAtmosphereColor(frame, hazeMap, "ambient", new Vector3(0.25f));
             var maxY = TryReadFloat(frame, "max_y", out var maxYValue) ? maxYValue : 1605f;
             var glow = ReadAtmosphereColor(frame, null, "glow", new Vector3(5f, 0.001f, -0.4799f));
@@ -549,6 +760,7 @@ namespace LibFopSLop.Avalonia.World
                 hazeDensity,
                 hazeHorizon,
                 densityMultiplier,
+                distanceMultiplier,
                 ambient,
                 maxY,
                 glow,
@@ -693,6 +905,7 @@ namespace LibFopSLop.Avalonia.World
             float HazeDensity,
             float HazeHorizon,
             float DensityMultiplier,
+            float DistanceMultiplier,
             Vector3 Ambient,
             float MaxY,
             Vector3 Glow,

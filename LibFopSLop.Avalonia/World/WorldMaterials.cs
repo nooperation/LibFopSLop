@@ -179,6 +179,12 @@ namespace LibFopSLop.Avalonia.World
 
         public bool PlanarMapping { get; init; }
 
+        /// <summary>
+        /// True for an invisiprim face (the IMG_INVISIBLE texture sentinel, also used as a legacy water
+        /// exclusion surface). The face is not drawn; the renderer may later use it to mask water.
+        /// </summary>
+        public bool WaterExclusion { get; init; }
+
         /// <summary>The prim's TextureAnim block, applied only to legacy texture-entry transforms.</summary>
         public WorldTextureAnimation? TextureAnimation { get; init; }
 
@@ -229,6 +235,19 @@ namespace LibFopSLop.Avalonia.World
         public Vector3 SpecularColor { get; init; } = Vector3.One;
 
         public float SpecularStrength { get; init; }
+
+        /// <summary>
+        /// Legacy LLMaterial specular exponent as glossiness (SpecularLightExponent / 255), the value the
+        /// official shader takes from specular_color.a and multiplies by the normal map's alpha
+        /// (materialF.glsl:307-308). Zero for non-legacy materials.
+        /// </summary>
+        public float SpecularGlossiness { get; init; }
+
+        /// <summary>
+        /// Legacy LLMaterial environment-map intensity (EnvironmentIntensity / 255), multiplied by the
+        /// specular map's alpha for the environment reflection (llvovolume.cpp:5583).
+        /// </summary>
+        public float EnvironmentIntensity { get; init; }
 
         public float Metallic { get; init; }
 
@@ -391,6 +410,13 @@ namespace LibFopSLop.Avalonia.World
 
     public sealed record WorldTextureAsset(Guid Id, int Width, int Height, byte[] Rgba, bool HasAlpha)
     {
+        /// <summary>
+        /// True when the pixels came from a progressive J2K prefix rather than the whole asset. The asset
+        /// service uses this to schedule a background full/download refinement for demanded textures and
+        /// the state is exposed in texture diagnostics.
+        /// </summary>
+        public bool Preview { get; init; }
+
         public long ByteCount => Rgba.LongLength + (MipLevels?.Sum(level => (long)level.Length) ?? 0);
 
         /// <summary>

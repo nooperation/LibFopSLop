@@ -201,6 +201,39 @@ public sealed class WorldParticleTests
     }
 
     [Fact]
+    public void CapturedParticlesAreOrderedFarthestFirst()
+    {
+        var texture = Guid.NewGuid();
+        var nearSystem = CreateSystem() with { TextureId = texture, BurstPartCount = 1 };
+        var farSystem = CreateSystem() with { TextureId = texture, BurstPartCount = 1 };
+        var simulator = new WorldParticleSimulator();
+        simulator.SyncEmitters(
+        [
+            new WorldParticleEmitter(
+                new Guid("00000000-0000-0000-0000-000000000001"),
+                Vector3.Zero,
+                Quaternion.Identity,
+                nearSystem,
+                Vector3.Zero),
+            new WorldParticleEmitter(
+                new Guid("00000000-0000-0000-0000-000000000002"),
+                new Vector3(0, 0, -10),
+                Quaternion.Identity,
+                farSystem,
+                Vector3.Zero),
+        ], generation: 1);
+        simulator.Update(0.01f, Vector3.Zero);
+
+        var batch = Assert.Single(simulator.CaptureBatches(new Vector3(0, 0, 10), 64));
+        Assert.Equal(12, batch.VertexCount);
+        var vertices = batch.Vertices;
+        var firstQuadCenter = (vertices[0].Position + vertices[1].Position + vertices[2].Position
+            + vertices[3].Position + vertices[4].Position + vertices[5].Position) / 6f;
+        var expectedFar = SecondLifeCoordinates.ToRenderPosition(new Vector3(0, 0, -10));
+        Assert.InRange(Vector3.Distance(firstQuadCenter, expectedFar), 0f, 0.01f);
+    }
+
+    [Fact]
     public void ParticleBlendFunctionsMapToOpenGlEnums()
     {
         Assert.Equal(0x0001u, MapBlend(0));

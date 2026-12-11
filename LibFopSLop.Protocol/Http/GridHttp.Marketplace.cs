@@ -40,6 +40,7 @@ namespace LibFopSLop.Protocol.Http
                     response = new CapabilityResponse(next.Status, next.MediaType, next.Body)
                     {
                         Location = next.Location,
+                        ContentRange = next.ContentRange,
                     };
                 }
 
