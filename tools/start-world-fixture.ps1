@@ -28,6 +28,10 @@
 .PARAMETER Edit
   Sets LIBFOPSLOP_WORLD_FIXTURE_EDIT=1.
 
+.PARAMETER Foliage
+  Sets LIBFOPSLOP_WORLD_FIXTURE_FOLIAGE=1: one species-textured grass object is planted behind the
+  default regression camera so the foliage path can be inspected without changing the five standard views.
+
 .EXAMPLE
   tools/start-world-fixture.ps1
   tools/start-world-fixture.ps1 -Port 18766 -Density 24 -Avatars 16
@@ -38,7 +42,8 @@ param(
     [int]$Avatars = 0,
     [int]$Particles = 0,
     [switch]$Moving,
-    [switch]$Edit
+    [switch]$Edit,
+    [switch]$Foliage
 )
 
 $ErrorActionPreference = 'Stop'
@@ -58,6 +63,7 @@ if ($Avatars -gt 0) { $env:LIBFOPSLOP_WORLD_FIXTURE_AVATARS = [string]$Avatars }
 if ($Particles -gt 0) { $env:LIBFOPSLOP_WORLD_FIXTURE_PARTICLES = [string]$Particles }
 if ($Moving) { $env:LIBFOPSLOP_WORLD_FIXTURE_MOVING = '1' }
 if ($Edit) { $env:LIBFOPSLOP_WORLD_FIXTURE_EDIT = '1' }
+if ($Foliage) { $env:LIBFOPSLOP_WORLD_FIXTURE_FOLIAGE = '1' }
 
 $process = Start-Process -FilePath $exe -PassThru
 "pid=$($process.Id) port=$Port settings=$settingsPath"

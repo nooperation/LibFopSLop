@@ -483,31 +483,28 @@ namespace LibFopSLop.Avalonia.World
                 var firstIndex = indices[index];
                 var secondIndex = indices[index + 1];
                 var thirdIndex = indices[index + 2];
-                if (firstIndex >= cell.Vertices.Length
-                    || secondIndex >= cell.Vertices.Length
-                    || thirdIndex >= cell.Vertices.Length)
+                if (cell.TryReadPickVertex(firstIndex, out var firstPosition, out _, out var firstObjectId, out _) == false
+                    || cell.TryReadPickVertex(secondIndex, out var secondPosition, out _, out var secondObjectId, out _) == false
+                    || cell.TryReadPickVertex(thirdIndex, out var thirdPosition, out _, out var thirdObjectId, out _) == false)
                 {
                     return;
                 }
 
-                ref readonly var first = ref cell.Vertices[firstIndex];
-                ref readonly var second = ref cell.Vertices[secondIndex];
-                ref readonly var third = ref cell.Vertices[thirdIndex];
-                if ((first.ObjectId == Guid.Empty && includeTerrain == false)
-                    || first.ObjectId != second.ObjectId
-                    || first.ObjectId != third.ObjectId)
+                if ((firstObjectId == Guid.Empty && includeTerrain == false)
+                    || firstObjectId != secondObjectId
+                    || firstObjectId != thirdObjectId)
                 {
                     return;
                 }
 
-                if (TryIntersectTriangle(ray, first.Position, second.Position, third.Position, out var hitDistance) == false
+                if (TryIntersectTriangle(ray, firstPosition, secondPosition, thirdPosition, out var hitDistance) == false
                     || hitDistance >= nearestDistance)
                 {
                     return;
                 }
 
                 nearestDistance = hitDistance;
-                pickedObjectId = first.ObjectId;
+                pickedObjectId = firstObjectId;
                 found = true;
             }
         }
@@ -580,11 +577,10 @@ namespace LibFopSLop.Avalonia.World
                             trianglesTested += Math.Max(0, end - start) / 3;
                             for (var index = start; index + 2 < end; index += 3)
                             {
-                                ConsiderTriangle(
-                                    cell.Vertices,
+                                ConsiderCellSurfaceTriangle(
+                                    cell,
                                     pickTable.Indices,
                                     index,
-                                    Matrix4x4.Identity,
                                     null,
                                     cell.Materials);
                             }
@@ -607,11 +603,10 @@ namespace LibFopSLop.Avalonia.World
                         trianglesTested += Math.Max(0, end - start) / 3;
                         for (var index = start; index + 2 < end; index += 3)
                         {
-                            ConsiderTriangle(
-                                cell.Vertices,
+                            ConsiderCellSurfaceTriangle(
+                                cell,
                                 cell.LocalIndices,
                                 index,
-                                Matrix4x4.Identity,
                                 batch.Material,
                                 null);
                         }
@@ -743,6 +738,61 @@ namespace LibFopSLop.Avalonia.World
                     + third.TextureCoordinate * barycentricV;
                 var uv = material?.SurfaceToTexture(st) ?? st;
                 best = new WorldSurfacePick(first.ObjectId, hitDistance, first.MaterialSlot, st, uv);
+                found = true;
+            }
+
+            void ConsiderCellSurfaceTriangle(
+                WorldStaticCellLayout cell,
+                uint[] indices,
+                int index,
+                WorldSurfaceMaterial? material,
+                IReadOnlyList<WorldSurfaceMaterial>? cellMaterials)
+            {
+                var firstIndex = indices[index];
+                var secondIndex = indices[index + 1];
+                var thirdIndex = indices[index + 2];
+                if (cell.TryReadPickVertex(firstIndex, out var firstPosition, out var firstUv, out var firstObjectId, out var firstSlot) == false
+                    || cell.TryReadPickVertex(secondIndex, out var secondPosition, out var secondUv, out var secondObjectId, out _) == false
+                    || cell.TryReadPickVertex(thirdIndex, out var thirdPosition, out var thirdUv, out var thirdObjectId, out _) == false)
+                {
+                    return;
+                }
+
+                if ((firstObjectId == Guid.Empty && includeTerrain == false)
+                    || firstObjectId != secondObjectId
+                    || firstObjectId != thirdObjectId)
+                {
+                    return;
+                }
+
+                if (TryIntersectTriangle(
+                        ray,
+                        firstPosition,
+                        secondPosition,
+                        thirdPosition,
+                        out var hitDistance,
+                        out var barycentricU,
+                        out var barycentricV) == false
+                    || hitDistance >= nearestDistance)
+                {
+                    return;
+                }
+
+                nearestDistance = hitDistance;
+                if (cellMaterials is not null
+                    && firstSlot >= 0
+                    && firstSlot < cellMaterials.Count)
+                {
+                    // Table picks read the face material from the vertex's tag-resolved slot; the
+                    // pre-batch index order does not correspond to a single draw batch.
+                    material = cellMaterials[firstSlot];
+                }
+
+                var st = firstUv * (1 - barycentricU - barycentricV)
+                    + secondUv * barycentricU
+                    + thirdUv * barycentricV;
+                var uv = material?.SurfaceToTexture(st) ?? st;
+                best = new WorldSurfacePick(firstObjectId, hitDistance, firstSlot, st, uv);
                 found = true;
             }
         }

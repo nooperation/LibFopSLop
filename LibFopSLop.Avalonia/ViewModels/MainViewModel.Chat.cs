@@ -1,5 +1,7 @@
+using Avalonia.Threading;
 using LibFopSLop.Avalonia.Models;
 using LibFopSLop.Avalonia.Services;
+using LibFopSLop.Avalonia.World;
 using LibFopSLop.Client;
 using LibFopSLop.Protocol.Http;
 
@@ -13,6 +15,155 @@ namespace LibFopSLop.Avalonia.ViewModels
         private ConversationViewModel? _typingConversation;
         private readonly Dictionary<Guid, string> _conferenceTitles = new();
         private readonly Dictionary<Guid, Guid> _groupChatSessionIds = [];
+
+        private sealed class ChatBubbleState
+        {
+            public string Text = string.Empty;
+            public DateTimeOffset UpdatedAt;
+            public DateTimeOffset TypingUntil;
+        }
+
+        private readonly Dictionary<Guid, ChatBubbleState> _chatBubbles = [];
+        private readonly List<Guid> _chatBubblePruneIds = [];
+        private WorldAvatarChatBubbleDirectory _chatBubbleDirectory = WorldAvatarChatBubbleDirectory.Empty;
+        private DispatcherTimer? _chatBubbleTimer;
+
+        /// <summary>Immutable nearby-chat bubble snapshot the 3D viewport draws under name tags.</summary>
+        public WorldAvatarChatBubbleDirectory ChatBubbleDirectory => _chatBubbleDirectory;
+
+        /// <summary>
+        /// Appends a nearby-chat utterance to an avatar's bubble (LLVOAvatar::addChat). Public so the
+        /// diagnostics <c>chatBubble</c> action can inject one for a live A/B capture.
+        /// </summary>
+        public void AddChatBubble(Guid avatarId, string text, bool whisper = false, bool shout = false)
+        {
+            if (avatarId == Guid.Empty || string.IsNullOrWhiteSpace(text))
+            {
+                return;
+            }
+
+            EnsureChatBubbleTimer();
+            var now = DateTimeOffset.UtcNow;
+            if (_chatBubbles.TryGetValue(avatarId, out var state) == false)
+            {
+                state = new ChatBubbleState();
+                _chatBubbles[avatarId] = state;
+            }
+
+            state.Text = WorldAvatarChatBubbleText.Append(state.Text, WorldAvatarChatBubbleText.FormatLine(text, whisper, shout));
+            state.UpdatedAt = now;
+            RefreshChatBubbleDirectory();
+        }
+
+        private void SetChatBubbleTyping(Guid avatarId, bool typing)
+        {
+            if (avatarId == Guid.Empty)
+            {
+                return;
+            }
+
+            if (typing)
+            {
+                EnsureChatBubbleTimer();
+                var now = DateTimeOffset.UtcNow;
+                if (_chatBubbles.TryGetValue(avatarId, out var state) == false)
+                {
+                    state = new ChatBubbleState { UpdatedAt = now };
+                    _chatBubbles[avatarId] = state;
+                }
+
+                state.TypingUntil = now.AddSeconds(WorldAvatarChatBubbleText.TypingSeconds);
+                RefreshChatBubbleDirectory();
+                return;
+            }
+
+            if (_chatBubbles.TryGetValue(avatarId, out var existing) && existing.TypingUntil != default)
+            {
+                existing.TypingUntil = default;
+                RefreshChatBubbleDirectory();
+            }
+        }
+
+        private void EnsureChatBubbleTimer()
+        {
+            if (_chatBubbleTimer is not null)
+            {
+                return;
+            }
+
+            _chatBubbleTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };
+            _chatBubbleTimer.Tick += (_, _) => PruneChatBubbles();
+            _chatBubbleTimer.Start();
+        }
+
+        private void PruneChatBubbles()
+        {
+            var now = DateTimeOffset.UtcNow;
+            _chatBubblePruneIds.Clear();
+            var changed = false;
+            foreach (var pair in _chatBubbles)
+            {
+                var expired = now - pair.Value.UpdatedAt > TimeSpan.FromSeconds(WorldAvatarChatBubbleText.BubbleChatSeconds);
+                var typingExpired = pair.Value.TypingUntil != default && pair.Value.TypingUntil <= now;
+                if (expired && typingExpired == true)
+                {
+                    _chatBubblePruneIds.Add(pair.Key);
+                }
+                else if (typingExpired)
+                {
+                    pair.Value.TypingUntil = default;
+                    changed = true;
+                }
+            }
+
+            foreach (var avatarId in _chatBubblePruneIds)
+            {
+                _chatBubbles.Remove(avatarId);
+                changed = true;
+            }
+
+            if (_chatBubbles.Count == 0 && _chatBubbleTimer is not null)
+            {
+                _chatBubbleTimer.Stop();
+                _chatBubbleTimer = null;
+            }
+
+            if (changed)
+            {
+                RefreshChatBubbleDirectory();
+            }
+        }
+
+        private void RefreshChatBubbleDirectory()
+        {
+            var now = DateTimeOffset.UtcNow;
+            var entries = new List<KeyValuePair<Guid, WorldAvatarChatBubble>>(_chatBubbles.Count);
+            foreach (var pair in _chatBubbles)
+            {
+                var typing = pair.Value.TypingUntil > now;
+                var text = pair.Value.Text;
+                if (typing)
+                {
+                    text = text.Length == 0 ? "..." : text + "\n...";
+                }
+
+                if (text.Length > 0)
+                {
+                    entries.Add(new KeyValuePair<Guid, WorldAvatarChatBubble>(
+                        pair.Key,
+                        new WorldAvatarChatBubble(text, pair.Value.UpdatedAt, typing)));
+                }
+            }
+
+            var next = WorldAvatarChatBubbleDirectory.Create(_chatBubbleDirectory, entries);
+            if (ReferenceEquals(next, _chatBubbleDirectory))
+            {
+                return;
+            }
+
+            _chatBubbleDirectory = next;
+            OnPropertyChanged(nameof(ChatBubbleDirectory));
+        }
 
         private async Task SendCurrentAsync()
         {
@@ -585,6 +736,17 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 AnnounceChatMessage(_nearbyConversation, sender, chat.SourceId, chat.Text, kind, senderKind, ownerId);
             }
+
+            // Nearby-chat bubbles sit above the speaking avatar (LLVOAvatar::addChat); object and
+            // system chat stay in the chat history only.
+            if (chat.Source == ChatSource.Agent)
+            {
+                AddChatBubble(
+                    chat.SourceId,
+                    chat.Text,
+                    chat.Kind == NearbyChatKind.Whisper,
+                    chat.Kind == NearbyChatKind.Shout);
+            }
         }
 
         private void AnnounceChatMessage(
@@ -778,6 +940,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 return;
             }
+
+            // The chat bubble shows the official "..." line while the resident is typing.
+            SetChatBubbleTyping(typing.SourceId, typing.Typing);
 
             // Typing in nearby chat is only meaningful while the nearby tab is active.
             if (typing.Typing && _settings.AnnounceTypingIndicators && ReferenceEquals(SelectedConversation, _nearbyConversation))

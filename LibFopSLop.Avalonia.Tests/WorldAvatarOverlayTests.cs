@@ -864,6 +864,152 @@ namespace LibFopSLop.Avalonia.Tests
             Assert.Empty(overlay.Batches);
         }
 
+        [Fact]
+        public void JellyAvatarsHideAttachmentsAndDrawAFlatBody()
+        {
+            var scene = new WorldScene();
+            var avatarId = new Guid("9b9b9b9b-9b9b-9b9b-9b9b-9b9b9b9b9b9b");
+            var attachmentId = new Guid("9c9c9c9c-9c9c-9c9c-9c9c-9c9c9c9c9c9c");
+            scene.AddOrUpdate(CreateAvatar(avatarId));
+            scene.AddOrUpdate(CreateAttachment(attachmentId, 2) with
+            {
+                Geometry = new WorldObjectMesh(
+                    [Vector3.Zero, Vector3.UnitX, Vector3.UnitY],
+                    [Vector3.UnitZ, Vector3.UnitZ, Vector3.UnitZ],
+                    [Vector2.Zero, Vector2.UnitX, Vector2.UnitY],
+                    [0u, 1u, 2u]),
+            });
+            scene.SetAvatarGeometry(avatarId, CreateGeometry());
+
+            var normal = WorldAvatarOverlayBuilder.Build(
+                scene.Capture(),
+                scene.CaptureAvatarGeometry(),
+                Vector3.Zero,
+                64,
+                maximumRemoteAvatars: 8);
+            // Body (2 triangles) plus the attachment triangle merge into one white batch.
+            Assert.Equal(9, normal.Indices.Length);
+
+            var tint = new Vector4(0.28f, 0f, 0f, 1f);
+            var jelly = WorldAvatarOverlayBuilder.Build(
+                scene.Capture(),
+                scene.CaptureAvatarGeometry(),
+                Vector3.Zero,
+                64,
+                maximumRemoteAvatars: 8,
+                jellyAvatars: new Dictionary<Guid, Vector4> { [avatarId] = tint },
+                jellyRevision: 1);
+
+            // The attachment is gone and the system body is drawn flat/unlit in the muted colour.
+            Assert.Equal(6, jelly.Indices.Length);
+            var batch = Assert.Single(jelly.Batches);
+            Assert.True(batch.Material.Fullbright);
+            Assert.Equal(tint.X, batch.Material.Color.X, 4);
+            Assert.Equal(tint.Y, batch.Material.Color.Y, 4);
+            Assert.Equal(tint.Z, batch.Material.Color.Z, 4);
+        }
+
+        [Fact]
+        public void HiddenAvatarsProduceNoBodyOrAttachmentsButSelfIsExempt()
+        {
+            var scene = new WorldScene();
+            var remoteId = new Guid("9d9d9d9d-9d9d-9d9d-9d9d-9d9d9d9d9d9d");
+            var selfId = new Guid("9e9e9e9e-9e9e-9e9e-9e9e-9e9e9e9e9e9e");
+            var attachmentId = new Guid("9f9f9f9f-9f9f-9f9f-9f9f-9f9f9f9f9f9f");
+            scene.AddOrUpdate(CreateAvatar(remoteId));
+            scene.AddOrUpdate(CreateAvatar(selfId) with
+            {
+                LocalId = 44,
+                Position = new Vector3(12, 10, 20),
+            });
+            scene.AddOrUpdate(CreateAttachment(attachmentId, 2));
+            scene.SetAvatarGeometry(remoteId, CreateGeometry());
+            scene.SetAvatarGeometry(selfId, CreateGeometry());
+
+            var normal = WorldAvatarOverlayBuilder.Build(
+                scene.Capture(),
+                scene.CaptureAvatarGeometry(),
+                Vector3.Zero,
+                64,
+                selfAvatarId: selfId,
+                filter: AvatarOverlayFilter.RemoteOnly,
+                maximumRemoteAvatars: 8);
+            Assert.NotEmpty(normal.Indices);
+
+            var hidden = WorldAvatarOverlayBuilder.Build(
+                scene.Capture(),
+                scene.CaptureAvatarGeometry(),
+                Vector3.Zero,
+                64,
+                selfAvatarId: selfId,
+                filter: AvatarOverlayFilter.RemoteOnly,
+                maximumRemoteAvatars: 8,
+                hiddenAvatars: new HashSet<Guid> { remoteId });
+            // Body and its attachment both disappear (official AOA_INVISIBLE parity).
+            Assert.Empty(hidden.Vertices);
+            Assert.Empty(hidden.Indices);
+            Assert.Empty(hidden.Batches);
+
+            // The self avatar is never blocked out of its own view.
+            var self = WorldAvatarOverlayBuilder.Build(
+                scene.Capture(),
+                scene.CaptureAvatarGeometry(),
+                Vector3.Zero,
+                64,
+                selfAvatarId: selfId,
+                filter: AvatarOverlayFilter.SelfOnly,
+                hiddenAvatars: new HashSet<Guid> { selfId });
+            Assert.NotEmpty(self.Indices);
+        }
+
+        [Fact]
+        public void HiddenAvatarsDoNotConsumeFullOverlaySlotsOrGetProxies()
+        {
+            var scene = new WorldScene();
+            var hiddenId = new Guid("a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1");
+            var nearId = new Guid("a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2");
+            var farId = new Guid("a3a3a3a3-a3a3-a3a3-a3a3-a3a3a3a3a3a3");
+            scene.AddOrUpdate(CreateAvatar(hiddenId));
+            scene.AddOrUpdate(CreateAvatar(nearId) with
+            {
+                LocalId = 43,
+                Position = new Vector3(20, 10, 20),
+            });
+            scene.AddOrUpdate(CreateAvatar(farId) with
+            {
+                LocalId = 44,
+                Position = new Vector3(40, 10, 20),
+            });
+            scene.SetAvatarGeometry(hiddenId, CreateGeometry());
+            scene.SetAvatarGeometry(nearId, CreateGeometry());
+            scene.SetAvatarGeometry(farId, CreateGeometry());
+            var hidden = new HashSet<Guid> { hiddenId };
+
+            var selection = WorldAvatarLodSelector.Select(
+                scene.Capture(),
+                Vector3.Zero,
+                64,
+                selfAvatarId: Guid.Empty,
+                maximumFullRemoteAvatars: 1,
+                hiddenAvatars: hidden);
+            Assert.DoesNotContain(hiddenId, selection.FullAvatars);
+            Assert.DoesNotContain(hiddenId, selection.ProxyAvatars);
+            Assert.Contains(nearId, selection.FullAvatars);
+            Assert.Contains(farId, selection.ProxyAvatars);
+
+            var proxies = WorldAvatarProxyBuilder.Build(
+                scene.Capture(),
+                Vector3.Zero,
+                64,
+                selfAvatarId: Guid.Empty,
+                maximumFullRemoteAvatars: 1,
+                hiddenAvatars: hidden);
+            Assert.NotNull(proxies);
+            Assert.Contains(proxies.Vertices, vertex => vertex.ObjectId == farId);
+            Assert.DoesNotContain(proxies.Vertices, vertex => vertex.ObjectId == hiddenId);
+            Assert.DoesNotContain(proxies.Vertices, vertex => vertex.ObjectId == nearId);
+        }
+
         /// <summary>
         /// Applies the overlay's build-time palette (avatar root plus fallback slot matrices) so tests
         /// can assert on world positions. The runtime skips this CPU pass and skins in the vertex

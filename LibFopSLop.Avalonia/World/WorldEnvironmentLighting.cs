@@ -399,6 +399,26 @@ namespace LibFopSLop.Avalonia.World
             return Vector3.Clamp(color * 2f, Vector3.Zero, new Vector3(5f));
         }
 
+        /// <summary>
+        /// Applies the atmosphere's zenith-path extinction to a direct-light colour
+        /// (atmosphericsFuncs.glsl:62-76): <c>sunlight *= exp(-(blue_density + haze_density·0.25) ·
+        /// (density_multiplier·max_y) / max(1e-6, elevation))</c>. The blue channel is absorbed most, so
+        /// the direct light warms and dims as the sun (or moon) approaches the horizon — the official
+        /// object lighting receives the same attenuated <c>sunlit</c> colour.
+        /// </summary>
+        public static Vector3 AttenuateSunlight(Vector3 sunlight, WorldEnvironmentLighting lighting)
+        {
+            // LightDirection is in region coordinates (z up); its z component is the elevation.
+            var elevation = MathF.Max(lighting.LightDirection.Z, 1e-6f);
+            var attenuation = (lighting.AtmosphereBlueDensity + new Vector3(lighting.AtmosphereHazeDensity * 0.25f))
+                * (lighting.AtmosphereDensityMultiplier * lighting.AtmosphereMaxY);
+            var inverseElevation = 1f / elevation;
+            return new Vector3(
+                sunlight.X * MathF.Exp(-attenuation.X * inverseElevation),
+                sunlight.Y * MathF.Exp(-attenuation.Y * inverseElevation),
+                sunlight.Z * MathF.Exp(-attenuation.Z * inverseElevation));
+        }
+
         private static Vector3 ComponentExp(Vector3 value)
         {
             return new Vector3(MathF.Exp(value.X), MathF.Exp(value.Y), MathF.Exp(value.Z));

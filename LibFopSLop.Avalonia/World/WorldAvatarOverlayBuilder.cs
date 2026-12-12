@@ -154,14 +154,21 @@ namespace LibFopSLop.Avalonia.World
             AvatarOverlayFilter filter = AvatarOverlayFilter.All,
             int maximumRemoteAvatars = int.MaxValue,
             WorldAvatarRevisionSet? avatarRevisions = null,
-            AvatarFragmentCache? fragmentCache = null)
+            AvatarFragmentCache? fragmentCache = null,
+            IReadOnlyDictionary<Guid, Vector4>? jellyAvatars = null,
+            long jellyRevision = 0,
+            IReadOnlySet<Guid>? hiddenAvatars = null)
         {
             ArgumentNullException.ThrowIfNull(scene);
             ArgumentNullException.ThrowIfNull(geometries);
 
             if (fragmentCache is not null)
             {
-                fragmentCache.Prepare(avatarRevisions?.Epoch ?? 0, DebugFilterRevision);
+                // A change in the jelly-doll set changes the fragments themselves (attachments hidden,
+                // flat body colour), so the debug/filter revision folds it in.
+                fragmentCache.Prepare(
+                    avatarRevisions?.Epoch ?? 0,
+                    HashCode.Combine(DebugFilterRevision, jellyRevision));
             }
 
             var objectsByLocalId = WorldSnapshotIndex.ObjectsByLocalId(scene);
@@ -218,6 +225,19 @@ namespace LibFopSLop.Avalonia.World
                 if (WorldAttachmentHierarchy.TryFindAvatarAncestor(worldObject, objectsByLocalId, out var owner) == false)
                 {
                     ownerless.Add(worldObject);
+                    continue;
+                }
+
+                if (jellyAvatars is not null && jellyAvatars.ContainsKey(owner.Id))
+                {
+                    // Jelly-dolled avatars hide every attachment and draw only the system body as a flat
+                    // silhouette (LLVOAvatar::updateMeshVisibility / calcMutedAVColor).
+                    continue;
+                }
+
+                if (hiddenAvatars is not null && hiddenAvatars.Contains(owner.Id))
+                {
+                    // Blocked residents are fully invisible (AOA_INVISIBLE), attachments included.
                     continue;
                 }
 
@@ -347,7 +367,8 @@ namespace LibFopSLop.Avalonia.World
                     drawDistance,
                     selfAvatarId,
                     maximumRemoteAvatars,
-                    objectsByLocalId);
+                    objectsByLocalId,
+                    hiddenAvatars);
                 if (selection.ProxyAvatars.Count > 0)
                 {
                     visibleRemoteAvatars = selection.FullAvatars.ToHashSet();
@@ -364,6 +385,12 @@ namespace LibFopSLop.Avalonia.World
                 var isSelfAvatar = selfAvatarId != Guid.Empty && avatar.Id == selfAvatarId;
                 if (filter != AvatarOverlayFilter.All && (filter == AvatarOverlayFilter.SelfOnly) != isSelfAvatar)
                 {
+                    continue;
+                }
+
+                if (isSelfAvatar == false && hiddenAvatars is not null && hiddenAvatars.Contains(avatar.Id))
+                {
+                    // Blocked residents render as AOA_INVISIBLE: no body, attachments, name tag or card.
                     continue;
                 }
 
@@ -408,15 +435,37 @@ namespace LibFopSLop.Avalonia.World
                 var animatedBefore = build.HasAnimatedObjects;
                 var nearestAnimatedBefore = build.NearestAnimatedDistance;
 
-                if (HidesClassicBody(avatar.Id) == false
-                    && geometries.TryGetValue(avatar.Id, out var geometry) == true
+                var jellyColor = Vector4.One;
+                var jelly = jellyAvatars is not null && jellyAvatars.TryGetValue(avatar.Id, out jellyColor);
+                if (geometries.TryGetValue(avatar.Id, out var geometry) == true
                     && geometry.VertexCount > 0
-                    && geometry.Indices.Length > 0)
+                    && geometry.Indices.Length > 0
+                    && (jelly || HidesClassicBody(avatar.Id) == false))
                 {
-                    AddBody(build, context, avatar, geometry);
+                    // Jelly dolls always show the system body, flat-coloured and unlit; their worn
+                    // attachments were skipped when the groups were collected.
+                    AddBody(
+                        build,
+                        context,
+                        jelly
+                            ? avatar with
+                            {
+                                FaceMaterials =
+                                [
+                                    new WorldSurfaceMaterial
+                                    {
+                                        Color = jellyColor,
+                                        AlphaMode = WorldAlphaMode.Opaque,
+                                        AutoDetectAlpha = false,
+                                        Fullbright = true,
+                                    },
+                                ],
+                            }
+                            : avatar,
+                        geometry);
                 }
 
-                if (wornByAvatar.TryGetValue(avatar.Id, out var worn) == true)
+                if (jelly == false && wornByAvatar.TryGetValue(avatar.Id, out var worn) == true)
                 {
                     foreach (var attachment in worn)
                     {

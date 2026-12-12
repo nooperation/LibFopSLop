@@ -19,8 +19,7 @@ namespace LibFopSLop.Avalonia.Controls
 
         // The bitmap already carries the bubble and text, so the tag pass needs one texture, one
         // program and a small dynamic buffer of screen-space quads.
-        private uint _nameTagProgram;
-        private int _nameTagViewportLocation = -1;
+        private uint _nameTagProgram;        private int _nameTagViewportLocation = -1;
         private int _nameTagTextureLocation = -1;
         private int _nameTagAlphaLocation = -1;
         private uint _nameTagVertexArray;
@@ -35,6 +34,55 @@ namespace LibFopSLop.Avalonia.Controls
         private readonly Dictionary<Guid, int> _nameTagRigidSlots = [];
         private readonly Dictionary<Guid, float> _nameTagHeadHeights = [];
         private WorldSkinLayout? _nameTagRigidSlotLayout;
+        // llSetText hover text shares the tag program, VAO and draw list. The object list is rebuilt
+        // only when the scene revision/generation changes; the textures are keyed by text + color.
+        private readonly Dictionary<(string Text, uint Color), NameTagTexture> _hoverTextTextures = [];
+        private readonly List<WorldSceneObject> _hoverTextObjects = [];
+        private long _hoverTextRevision = -1;
+        private long _hoverTextGeneration = -1;
+        private bool _hoverTextVisible = true;
+
+        /// <summary>
+        /// Draws llSetText hover text above objects (LLViewerObject::updateText anchor: render
+        /// position + scale.z * 0.6, LLHUDText's 8 m fade distance and 4 m fade range). Toggled by the
+        /// diagnostics <c>hoverText</c> action; HUD/worn attachments are skipped.
+        /// </summary>
+        public bool ShowHoverText
+        {
+            get => _hoverTextVisible;
+            set
+            {
+                if (_hoverTextVisible == value)
+                {
+                    return;
+                }
+
+                _hoverTextVisible = value;
+                RequestNextFrameRendering();
+            }
+        }
+
+        private bool _chatBubblesVisible = true;
+
+        /// <summary>
+        /// Draws nearby-chat bubble lines below the name tags (LLVOAvatar's mChats). Toggled by the
+        /// diagnostics <c>chatBubbles</c> action; bubbles and the typing "..." come from the chat
+        /// view model's <see cref="ChatBubbleDirectory"/>.
+        /// </summary>
+        public bool ShowChatBubbles
+        {
+            get => _chatBubblesVisible;
+            set
+            {
+                if (_chatBubblesVisible == value)
+                {
+                    return;
+                }
+
+                _chatBubblesVisible = value;
+                RequestNextFrameRendering();
+            }
+        }
 
         public bool ShowNameTags
         {
@@ -46,6 +94,16 @@ namespace LibFopSLop.Avalonia.Controls
         {
             get => GetValue(NameTagDirectoryProperty);
             set => SetValue(NameTagDirectoryProperty, value);
+        }
+
+        /// <summary>Nearby-chat bubbles to draw below the name tags; supplied by the chat view model.</summary>
+        public static readonly StyledProperty<WorldAvatarChatBubbleDirectory?> ChatBubbleDirectoryProperty =
+            AvaloniaProperty.Register<WorldViewport, WorldAvatarChatBubbleDirectory?>(nameof(ChatBubbleDirectory));
+
+        public WorldAvatarChatBubbleDirectory? ChatBubbleDirectory
+        {
+            get => GetValue(ChatBubbleDirectoryProperty);
+            set => SetValue(ChatBubbleDirectoryProperty, value);
         }
 
         private sealed class NameTagTexture
@@ -153,17 +211,16 @@ namespace LibFopSLop.Avalonia.Controls
         /// </summary>
         private void DrawNameTags(OpenGlApi api, int framebuffer, int pixelWidth, int pixelHeight)
         {
-            if (ShowNameTags == false || pixelWidth <= 0 || pixelHeight <= 0)
+            if ((ShowNameTags == false && ShowHoverText == false) || pixelWidth <= 0 || pixelHeight <= 0)
             {
                 return;
             }
 
             var directory = NameTagDirectory;
+            var hiddenAvatars = HiddenAvatars;
             var scene = Scene;
             var camera = Camera;
-            if (directory is null
-                || directory.Count == 0
-                || scene is null
+            if (scene is null
                 || camera is null
                 || _renderedViewProjection is not { } viewProjection)
             {
@@ -203,70 +260,112 @@ namespace LibFopSLop.Avalonia.Controls
 
             var items = _nameTagDrawItems;
             items.Clear();
-            foreach (var avatar in avatars)
+            if (ShowNameTags && directory is { Count: > 0 } tags)
             {
-                if (avatar.Shape != WorldPrimitiveShape.Avatar
-                    || avatar.Id == selfId
-                    || directory.TryGet(avatar.Id, out var tag) == false
-                    || tag.IsEmpty)
+                foreach (var avatar in avatars)
                 {
-                    continue;
-                }
+                    if (avatar.Shape != WorldPrimitiveShape.Avatar
+                        || avatar.Id == selfId
+                        || (hiddenAvatars is not null && hiddenAvatars.Contains(avatar.Id))
+                        || tags.TryGet(avatar.Id, out var tag) == false
+                        || tag.IsEmpty)
+                    {
+                        continue;
+                    }
 
-                // Use the presented root when the skinned overlay has one, so the tag follows the
-                // dead-reckoned body between simulator updates instead of lagging at the raw sample.
-                var rootPosition = avatar.Position;
-                if (_remoteSkin.State.TryGetRootMatrix(avatar.Id, out var rootMatrix))
-                {
-                    rootPosition = rootMatrix.Translation;
-                }
+                    // Use the presented root when the skinned overlay has one, so the tag follows the
+                    // dead-reckoned body between simulator updates instead of lagging at the raw sample.
+                    var rootPosition = avatar.Position;
+                    if (_remoteSkin.State.TryGetRootMatrix(avatar.Id, out var rootMatrix))
+                    {
+                        rootPosition = rootMatrix.Translation;
+                    }
 
-                // Prefer the measured head attachment height (the furry's mesh head sits far below a
-                // classic human's fixed height); the fixed estimate remains the fallback for avatars
-                // whose only head geometry is a rigged mesh with no rigid head attachment.
-                var headHeight = _nameTagHeadHeights.TryGetValue(avatar.Id, out var measuredHeadHeight)
-                    && measuredHeadHeight > 0.1f
-                    ? WorldAvatarNameTagLayout.WithHeadClearance(measuredHeadHeight)
-                    : WorldAvatarNameTagLayout.EstimateHeadHeight(avatar);
-                var headPosition = SecondLifeCoordinates.ToRenderPosition(
-                    rootPosition + new Vector3(0, 0, headHeight));
-                var distance = Vector3.Distance(headPosition, cameraRender);
-                var alpha = WorldAvatarNameTagLayout.FadeAlpha(distance, drawDistance);
-                if (alpha <= 0.01f
-                    || WorldAvatarNameTagLayout.TryProjectToScreen(
-                        headPosition,
-                        viewProjection,
-                        pixelWidth,
-                        pixelHeight,
-                        out var screen) == false)
-                {
-                    continue;
-                }
+                    // Prefer the measured head attachment height (the furry's mesh head sits far below a
+                    // classic human's fixed height); the fixed estimate remains the fallback for avatars
+                    // whose only head geometry is a rigged mesh with no rigid head attachment.
+                    var headHeight = _nameTagHeadHeights.TryGetValue(avatar.Id, out var measuredHeadHeight)
+                        && measuredHeadHeight > 0.1f
+                        ? WorldAvatarNameTagLayout.WithHeadClearance(measuredHeadHeight)
+                        : WorldAvatarNameTagLayout.EstimateHeadHeight(avatar);
+                    var headPosition = SecondLifeCoordinates.ToRenderPosition(
+                        rootPosition + new Vector3(0, 0, headHeight));
+                    var distance = Vector3.Distance(headPosition, cameraRender);
+                    var alpha = WorldAvatarNameTagLayout.FadeAlpha(distance, drawDistance);
+                    if (alpha <= 0.01f
+                        || WorldAvatarNameTagLayout.TryProjectToScreen(
+                            headPosition,
+                            viewProjection,
+                            pixelWidth,
+                            pixelHeight,
+                            out var screen) == false)
+                    {
+                        continue;
+                    }
 
-                var height = WorldAvatarNameTagLayout.HeightPixelsForDistance(distance, pixelHeight, pixelScale);
-                if (GetOrCreateNameTagTexture(api, avatar.Id, tag, pixelScale, now) is not { } texture)
-                {
-                    continue;
-                }
+                    var height = WorldAvatarNameTagLayout.HeightPixelsForDistance(distance, pixelHeight, pixelScale);
+                    if (GetOrCreateNameTagTexture(api, avatar.Id, tag, pixelScale, now) is not { } texture)
+                    {
+                        continue;
+                    }
 
-                var width = height * texture.Width / Math.Max(1, texture.Height);
-                if (screen.X + width * 0.5f < 0
-                    || screen.X - width * 0.5f > pixelWidth
-                    || screen.Y < 0
-                    || screen.Y - height > pixelHeight)
-                {
-                    continue;
-                }
+                    var width = height * texture.Width / Math.Max(1, texture.Height);
+                    if (screen.X + width * 0.5f < 0
+                        || screen.X - width * 0.5f > pixelWidth
+                        || screen.Y < 0
+                        || screen.Y - height > pixelHeight)
+                    {
+                        continue;
+                    }
 
-                items.Add(new NameTagDrawItem(
-                    avatar.Id,
-                    texture.Handle,
-                    screen.X - width * 0.5f,
-                    screen.Y - height - WorldAvatarNameTagLayout.VerticalScreenOffsetPixels,
-                    width,
-                    height,
-                    alpha,
-                    distance));
+                    var tagLeft = screen.X - width * 0.5f;
+                    var tagTop = screen.Y - height - WorldAvatarNameTagLayout.VerticalScreenOffsetPixels;
+                    items.Add(new NameTagDrawItem(
+                        avatar.Id,
+                        texture.Handle,
+                        tagLeft,
+                        tagTop,
+                        width,
+                        height,
+                        alpha,
+                        distance));
+
+                    // Nearby-chat bubble lines sit just below the name tag, like LLVOAvatar's chat
+                    // lines under the name text. The line fades in three steps over BUBBLE_CHAT_TIME
+                    // as the official color ramp does (new -> normal -> old).
+                    if (ShowChatBubbles
+                        && ChatBubbleDirectory is { Count: > 0 } chatDirectory
+                        && chatDirectory.TryGet(avatar.Id, out var bubble)
+                        && bubble.Text.Length > 0)
+                    {
+                        var age = (DateTimeOffset.UtcNow - bubble.UpdatedAt).TotalSeconds;
+                        var chatFade = age < 8 ? 1f : age < 16 ? 0.78f : 0.55f;
+                        var chatColor = new Vector4(0.86f, 0.9f, 1f, 1f);
+                        var chatColorKey = (PackColorByte(chatColor.X) << 24)
+                            | (PackColorByte(chatColor.Y) << 16)
+                            | (PackColorByte(chatColor.Z) << 8)
+                            | PackColorByte(chatColor.W);
+                        if (GetOrCreateHoverTextTexture(api, bubble.Text, chatColor, chatColorKey, pixelScale, now) is { } bubbleTexture)
+                        {
+                            var bubbleHeight = (float)Math.Max(1, bubbleTexture.Height);
+                            var bubbleWidth = bubbleHeight * bubbleTexture.Width / Math.Max(1, bubbleTexture.Height);
+                            items.Add(new NameTagDrawItem(
+                                avatar.Id,
+                                bubbleTexture.Handle,
+                                tagLeft + ((width - bubbleWidth) * 0.5f),
+                                tagTop + height + 2f,
+                                bubbleWidth,
+                                bubbleHeight,
+                                alpha * chatFade,
+                                distance + 0.001f));
+                        }
+                    }
+                }
+            }
+
+            if (ShowHoverText)
+            {
+                CollectHoverTextItems(api, scene, cameraRender, viewProjection, pixelWidth, pixelHeight, pixelScale, now, items);
             }
 
             if (items.Count == 0)
@@ -401,6 +500,21 @@ namespace LibFopSLop.Avalonia.Controls
                 }
             }
 
+            var texture = CreateTextTexture(api, data.Width, data.Height, data.Rgba, tag.PrimaryLine, tag.SecondaryLine, pixelScale, now);
+            _nameTagTextures[avatarId] = texture;
+            return texture;
+        }
+
+        private static NameTagTexture CreateTextTexture(
+            OpenGlApi api,
+            int width,
+            int height,
+            byte[] rgba,
+            string primaryLine,
+            string secondaryLine,
+            double pixelScale,
+            long now)
+        {
             api.ActiveTexture(OpenGlApi.Texture0);
             api.GenTextures(1, out var handle);
             api.BindTexture(OpenGlApi.Texture2D, handle);
@@ -408,15 +522,15 @@ namespace LibFopSLop.Avalonia.Controls
             api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMagFilter, OpenGlApi.Linear);
             api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureWrapS, (int)OpenGlApi.ClampToEdge);
             api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureWrapT, (int)OpenGlApi.ClampToEdge);
-            var pixels = GCHandle.Alloc(data.Rgba, GCHandleType.Pinned);
+            var pixels = GCHandle.Alloc(rgba, GCHandleType.Pinned);
             try
             {
                 api.TexImage2D(
                     OpenGlApi.Texture2D,
                     0,
                     OpenGlApi.Rgba,
-                    data.Width,
-                    data.Height,
+                    width,
+                    height,
                     0,
                     OpenGlApi.Rgba,
                     OpenGlApi.UnsignedByte,
@@ -427,17 +541,154 @@ namespace LibFopSLop.Avalonia.Controls
                 pixels.Free();
             }
 
-            var texture = new NameTagTexture
+            return new NameTagTexture
             {
                 Handle = handle,
-                Width = data.Width,
-                Height = data.Height,
-                PrimaryLine = tag.PrimaryLine,
-                SecondaryLine = tag.SecondaryLine,
+                Width = width,
+                Height = height,
+                PrimaryLine = primaryLine,
+                SecondaryLine = secondaryLine,
                 PixelScale = pixelScale,
                 LastUsed = now,
             };
-            _nameTagTextures[avatarId] = texture;
+        }
+
+        /// <summary>
+        /// Collects the llSetText quads. The anchor and fade follow the official viewer: render
+        /// position + scale.z * 0.6 (LLViewerObject::updateText) and LLHUDText's 8 m fade distance with
+        /// a 4 m range. The list of objects with text is rebuilt only when the scene revision changes.
+        /// </summary>
+        private void CollectHoverTextItems(
+            OpenGlApi api,
+            WorldScene scene,
+            Vector3 cameraRender,
+            Matrix4x4 viewProjection,
+            int pixelWidth,
+            int pixelHeight,
+            float pixelScale,
+            long now,
+            List<NameTagDrawItem> items)
+        {
+            var version = scene.CaptureVersion();
+            if (version.Revision != _hoverTextRevision || version.Generation != _hoverTextGeneration)
+            {
+                _hoverTextRevision = version.Revision;
+                _hoverTextGeneration = version.Generation;
+                _hoverTextObjects.Clear();
+                var snapshot = scene.Capture(includeAttachmentState: false);
+                foreach (var worldObject in snapshot.Objects)
+                {
+                    if (worldObject.HoverText is { Length: > 0 }
+                        && worldObject.Shape != WorldPrimitiveShape.Avatar
+                        && worldObject.AttachmentPoint == 0)
+                    {
+                        _hoverTextObjects.Add(worldObject);
+                    }
+                }
+            }
+
+            foreach (var worldObject in _hoverTextObjects)
+            {
+                var text = worldObject.HoverText;
+                if (string.IsNullOrEmpty(text))
+                {
+                    continue;
+                }
+
+                var anchor = SecondLifeCoordinates.ToRenderPosition(
+                    worldObject.Position + new Vector3(0, 0, worldObject.Scale.Z * 0.6f));
+                var distance = Vector3.Distance(anchor, cameraRender);
+                var alpha = Math.Clamp(1f - ((distance - 8f) / 4f), 0f, 1f);
+                if (alpha <= 0.01f
+                    || WorldAvatarNameTagLayout.TryProjectToScreen(
+                        anchor,
+                        viewProjection,
+                        pixelWidth,
+                        pixelHeight,
+                        out var screen) == false)
+                {
+                    continue;
+                }
+
+                var color = worldObject.HoverTextColor;
+                var colorKey = (PackColorByte(color.X) << 24)
+                    | (PackColorByte(color.Y) << 16)
+                    | (PackColorByte(color.Z) << 8)
+                    | PackColorByte(color.W);
+                if (GetOrCreateHoverTextTexture(api, text, color, colorKey, pixelScale, now) is not { } texture)
+                {
+                    continue;
+                }
+
+                // LLHUDText draws at a fixed font size; keep the bitmap's native device-pixel size.
+                var height = (float)Math.Max(1, texture.Height);
+                var width = height * texture.Width / Math.Max(1, texture.Height);
+                if (screen.X + width * 0.5f < 0
+                    || screen.X - width * 0.5f > pixelWidth
+                    || screen.Y - height > pixelHeight)
+                {
+                    continue;
+                }
+
+                items.Add(new NameTagDrawItem(
+                    worldObject.Id,
+                    texture.Handle,
+                    screen.X - width * 0.5f,
+                    screen.Y - height - 2f,
+                    width,
+                    height,
+                    alpha,
+                    distance));
+            }
+        }
+
+        private static uint PackColorByte(float value)
+        {
+            return (uint)Math.Clamp((int)MathF.Round(value * 255f), 0, 255);
+        }
+
+        private NameTagTexture? GetOrCreateHoverTextTexture(
+            OpenGlApi api,
+            string text,
+            Vector4 color,
+            uint colorKey,
+            double pixelScale,
+            long now)
+        {
+            var key = (text, colorKey);
+            if (_hoverTextTextures.TryGetValue(key, out var cached)
+                && Math.Abs(cached.PixelScale - pixelScale) < 0.01)
+            {
+                cached.LastUsed = now;
+                return cached;
+            }
+
+            WorldHoverTextTextureData? data;
+            try
+            {
+                data = WorldHoverTextTextureFactory.Create(text, color, pixelScale);
+            }
+            catch (Exception exception)
+            {
+                // Retry soon without rasterizing (and logging) for every object on every frame.
+                _nameTagRasterRetryAfter = now + Stopwatch.Frequency * 5;
+                Trace.TraceWarning($"Could not rasterize hover text: {exception.Message}");
+                return null;
+            }
+
+            if (data is null)
+            {
+                return null;
+            }
+
+            if (cached is not null && cached.Handle != 0)
+            {
+                var previousHandle = cached.Handle;
+                api.DeleteTextures(1, ref previousHandle);
+            }
+
+            var texture = CreateTextTexture(api, data.Width, data.Height, data.Rgba, text, string.Empty, pixelScale, now);
+            _hoverTextTextures[key] = texture;
             return texture;
         }
 
@@ -509,17 +760,36 @@ namespace LibFopSLop.Avalonia.Controls
                 }
             }
 
-            if (stale is null)
+            if (stale is not null)
             {
-                return;
+                foreach (var avatarId in stale)
+                {
+                    if (_nameTagTextures.Remove(avatarId, out var texture) && texture.Handle != 0)
+                    {
+                        var handle = texture.Handle;
+                        api.DeleteTextures(1, ref handle);
+                    }
+                }
             }
 
-            foreach (var avatarId in stale)
+            List<(string Text, uint Color)>? staleHover = null;
+            foreach (var pair in _hoverTextTextures)
             {
-                if (_nameTagTextures.Remove(avatarId, out var texture) && texture.Handle != 0)
+                if (now - pair.Value.LastUsed > Stopwatch.Frequency * 60)
                 {
-                    var handle = texture.Handle;
-                    api.DeleteTextures(1, ref handle);
+                    (staleHover ??= []).Add(pair.Key);
+                }
+            }
+
+            if (staleHover is not null)
+            {
+                foreach (var key in staleHover)
+                {
+                    if (_hoverTextTextures.Remove(key, out var texture) && texture.Handle != 0)
+                    {
+                        var handle = texture.Handle;
+                        api.DeleteTextures(1, ref handle);
+                    }
                 }
             }
         }
@@ -537,6 +807,16 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             _nameTagTextures.Clear();
+            foreach (var texture in _hoverTextTextures.Values)
+            {
+                if (texture.Handle != 0)
+                {
+                    var handle = texture.Handle;
+                    api.DeleteTextures(1, ref handle);
+                }
+            }
+
+            _hoverTextTextures.Clear();
             if (_nameTagVertexBuffer != 0)
             {
                 api.DeleteBuffers(1, ref _nameTagVertexBuffer);
@@ -574,6 +854,10 @@ namespace LibFopSLop.Avalonia.Controls
             _nameTagRigidSlots.Clear();
             _nameTagHeadHeights.Clear();
             _nameTagRigidSlotLayout = null;
+            _hoverTextTextures.Clear();
+            _hoverTextObjects.Clear();
+            _hoverTextRevision = -1;
+            _hoverTextGeneration = -1;
         }
     }
 }

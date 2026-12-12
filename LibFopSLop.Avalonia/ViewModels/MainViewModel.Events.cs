@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Numerics;
 using LibFopSLop.Avalonia.Models;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Client;
@@ -97,6 +98,16 @@ namespace LibFopSLop.Avalonia.ViewModels
                     break;
                 case CoarseLocationsUpdatedEvent coarse:
                     HandleCoarseLocations(coarse);
+                    break;
+                case MuteListEntryUpdatedEvent muteUpdated:
+                    HandleMuteListEntryUpdated(muteUpdated.Entry);
+                    break;
+                case MuteListEntryRemovedEvent:
+                case MuteListDownloadedEvent:
+                case MuteListCacheLoadedEvent:
+                case MuteListClearedEvent:
+                    // Blocked residents are hidden from the 3D view (official AOA_INVISIBLE).
+                    RefreshHiddenAvatars();
                     break;
                 case SceneClearedEvent:
                     // A region crossing can deliver this after the new region's avatar updates. The
@@ -351,6 +362,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     break;
 
                 case AvatarAppearanceReceivedEvent avatarAppearance:
+                    ApplyAvatarHoverHeight(avatarAppearance.AvatarId, avatarAppearance.Appearance.HoverHeight);
                     ApplyAvatarAppearance(
                         avatarAppearance.AvatarId,
                         avatarAppearance.Appearance.TextureEntry,
@@ -379,6 +391,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     });
                     var cofChanged = _selfCofVersion != selfAppearance.Appearance.CofVersion;
                     _selfCofVersion = selfAppearance.Appearance.CofVersion;
+                    ApplyAvatarHoverHeight(selfAppearanceId, selfAppearance.Appearance.HoverHeight);
                     ApplyAvatarAppearance(
                         selfAppearanceId,
                         selfAppearance.Appearance.TextureEntry,
@@ -388,6 +401,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                     break;
                 case HomeLocationUpdatedEvent home:
                     HandleHomeLocationUpdated(home);
+                    break;
+                case HoverHeightUpdatedEvent hover:
+                    ApplySelfHoverPreference(hover.HoverHeight);
                     break;
             }
         }

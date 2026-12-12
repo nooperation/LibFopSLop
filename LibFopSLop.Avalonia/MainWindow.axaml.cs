@@ -1477,7 +1477,10 @@ public partial class MainWindow : Window
             ClickAction: interaction.ClickAction,
             IsSittable: interaction.IsSittable,
             IsSeatedOnSelection: interaction.IsSeatedOnSelection,
-            CanFocus: request.FocusPosition is not null));
+            CanFocus: request.FocusPosition is not null,
+            AvatarRenderMode: hasObject && isAvatar
+                ? _viewModel.AvatarRenderModeFor(request.ObjectId)
+                : WorldAvatarRenderMode.Normal));
 
         // AI-first observability: the built menu is otherwise only reachable through UI Automation.
         // Agents use this to verify object/ground/sky right-click behaviour from /events.
@@ -1509,6 +1512,12 @@ public partial class MainWindow : Window
                 Header = entry.Label,
                 IsEnabled = entry.IsEnabled,
             };
+            if (entry.IsChecked == true)
+            {
+                item.ToggleType = MenuItemToggleType.Radio;
+                item.IsChecked = true;
+            }
+
             item.Click += (_, _) => ExecuteWorldContextAction(sender, request, entry.Action, objectName);
             menu.Items.Add(item);
         }
@@ -1575,6 +1584,15 @@ public partial class MainWindow : Window
                 break;
             case WorldContextMenuAction.Profile:
                 _viewModel.RequestResidentProfile(request.ObjectId, objectName);
+                break;
+            case WorldContextMenuAction.RenderNormal:
+                _viewModel.SetAvatarRenderMode(request.ObjectId, WorldAvatarRenderMode.Normal);
+                break;
+            case WorldContextMenuAction.RenderAlways:
+                _viewModel.SetAvatarRenderMode(request.ObjectId, WorldAvatarRenderMode.AlwaysRender);
+                break;
+            case WorldContextMenuAction.RenderNever:
+                _viewModel.SetAvatarRenderMode(request.ObjectId, WorldAvatarRenderMode.NeverRender);
                 break;
         }
     }

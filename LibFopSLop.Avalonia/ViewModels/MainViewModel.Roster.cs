@@ -245,6 +245,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             var seen = new HashSet<Guid>();
             var unresolved = new List<Guid>();
+            var friendsChanged = false;
             foreach (var buddy in buddies)
             {
                 seen.Add(buddy.AgentId);
@@ -265,6 +266,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                         buddy.RightsFrom);
                     _friendMap.Add(buddy.AgentId, friend);
                     Friends.Add(friend);
+                    friendsChanged = true;
                 }
                 else
                 {
@@ -278,6 +280,13 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var friend = _friendMap[stale];
                 _friendMap.Remove(stale);
                 Friends.Remove(friend);
+                friendsChanged = true;
+            }
+
+            if (friendsChanged)
+            {
+                // RenderAvatarComplexityMode's friend exemption depends on this list.
+                InvalidateJellyScan();
             }
 
             SortFriends();
@@ -1270,11 +1279,11 @@ namespace LibFopSLop.Avalonia.ViewModels
             });
         }
 
-        public async Task RemoveFriendAsync(Guid agentId, string name)
+        public async Task RemoveFriendAsync(Guid agentId, string name, bool confirm = true)
         {
             if (_friendMap.TryGetValue(agentId, out var friend))
             {
-                await TerminateFriendshipAsync(friend).ConfigureAwait(true);
+                await TerminateFriendshipAsync(friend, confirm).ConfigureAwait(true);
             }
         }
 
@@ -1298,20 +1307,28 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        public async Task TerminateFriendshipAsync(FriendViewModel friend)
+        public async Task TerminateFriendshipAsync(FriendViewModel friend, bool confirm = true)
         {
             var client = _session.Client;
-            if (client is null || ConfirmAsync is null)
+            if (client is null)
             {
                 return;
             }
 
-            var confirmed = await ConfirmAsync(
-                $"Remove {friend.Name}?",
-                $"This ends the friendship for both of you. {friend.Name} will be removed from your friends list.").ConfigureAwait(true);
-            if (!confirmed)
+            if (confirm)
             {
-                return;
+                if (ConfirmAsync is null)
+                {
+                    return;
+                }
+
+                var confirmed = await ConfirmAsync(
+                    $"Remove {friend.Name}?",
+                    $"This ends the friendship for both of you. {friend.Name} will be removed from your friends list.").ConfigureAwait(true);
+                if (!confirmed)
+                {
+                    return;
+                }
             }
 
             try
@@ -1815,6 +1832,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void HandleFriendshipOffer(FriendshipOfferEvent offer)
         {
+            TrackFriendshipOffer(offer);
             var text = $"{offer.SenderName} wants to be your friend: {offer.Text}";
             AddSystemMessage(text, ChatMessageKind.Notice);
             Announcer.Announce($"{offer.SenderName} sent a friendship offer.", AnnouncementPriority.Polite);
@@ -1903,6 +1921,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void HandleInventoryOffer(InventoryOfferEvent offer)
         {
+            TrackInventoryOffer(offer);
             var text = $"{offer.SenderName} offered you an inventory item: {offer.Text}";
             AddSystemMessage(text, ChatMessageKind.Notice);
             Announcer.Announce(text, AnnouncementPriority.Polite);

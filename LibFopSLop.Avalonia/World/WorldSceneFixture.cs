@@ -19,6 +19,11 @@ namespace LibFopSLop.Avalonia.World
         /// </summary>
         public const string ParticleStressEnvironmentVariable = "LIBFOPSLOP_WORLD_FIXTURE_PARTICLES";
 
+        /// <summary>
+        /// Adds one grass object with the official species texture behind the default regression camera,
+        /// so the foliage species/blade path can be inspected without changing the five standard views.
+        /// </summary>
+        public const string FoliageEnvironmentVariable = "LIBFOPSLOP_WORLD_FIXTURE_FOLIAGE";
         /// <summary>The fixture's local avatar; the HUD panel is worn by it and drawn in the screen-space pass.</summary>
         public static readonly Guid SelfAvatarId = new("10101010-2020-3030-4040-505050505050");
 
@@ -364,6 +369,57 @@ namespace LibFopSLop.Avalonia.World
                 scene.ApplyTexture(generation, texture);
             }
 
+            if (Environment.GetEnvironmentVariable(FoliageEnvironmentVariable) == "1")
+            {
+                var grassMaterial = WorldFoliageSpecies.FaceMaterial(WorldPrimitiveShape.Grass, 0)!;
+                scene.ApplyTexture(generation, CreateGrassTexture(grassMaterial.TextureId));
+                var grassPosition = new Vector3(122, 120, 22);
+                if (scene.TryGetLandHeight(grassPosition.X, grassPosition.Y, out var land) == true)
+                {
+                    grassPosition.Z = land + 1f;
+                }
+
+                scene.AddOrUpdate(new WorldSceneObject(
+                    new Guid("44444444-4444-4444-4444-444444444444"),
+                    160,
+                    0,
+                    grassPosition,
+                    Quaternion.Identity,
+                    new Vector3(3, 3, 2),
+                    WorldPrimitiveShape.Grass,
+                    Vector4.One)
+                {
+                    Variant = 0,
+                    FaceMaterials = [grassMaterial],
+                });
+
+                var treeMaterial = WorldFoliageSpecies.FaceMaterial(WorldPrimitiveShape.Tree, 1)!;
+                scene.ApplyTexture(generation, CreateTreeTexture(treeMaterial.TextureId));
+                var treePosition = new Vector3(126, 118, 22);
+                if (scene.TryGetLandHeight(treePosition.X, treePosition.Y, out var treeLand) == true)
+                {
+                    treePosition.Z = treeLand;
+                }
+
+                scene.AddOrUpdate(new WorldSceneObject(
+                    new Guid("45454545-4545-4545-4545-454545454545"),
+                    161,
+                    0,
+                    treePosition,
+                    Quaternion.Identity,
+                    new Vector3(16, 16, 16),
+                    WorldPrimitiveShape.Tree,
+                    Vector4.One)
+                {
+                    Variant = 1, // Oak
+                    FaceMaterials = [treeMaterial],
+                    // Exercise llSetText rendering without changing the five standard regression
+                    // views (the foliage objects only exist with the opt-in switch).
+                    HoverText = "Fixture Oak",
+                    HoverTextColor = new Vector4(0.45f, 1f, 0.7f, 1f),
+                });
+            }
+
             return scene;
         }
 
@@ -640,6 +696,78 @@ namespace LibFopSLop.Avalonia.World
             {
                 Compressed = WorldTextureCompressor.Compress(size, size, pixels, HasAlpha, mipLevels: null),
             };
+        }
+
+        /// <summary>
+        /// A tapered alpha blade shaped like the official grass species maps (one blade per texture,
+        /// transparent outside the silhouette), used by the opt-in fixture foliage object.
+        /// </summary>
+        /// <summary>
+        /// A species-map stand-in for the opt-in fixture tree: bark fills the left texture half the trunk
+        /// samples, and the right half (0.52..0.98, 0.52..1) is a green leaf cluster with transparent gaps.
+        /// Rows are stored top-down and the upload flips V, so the leaf V range samples the top rows.
+        /// </summary>
+        private static WorldTextureAsset CreateTreeTexture(Guid id)
+        {
+            const int size = 64;
+            var pixels = new byte[size * size * 4];
+            for (var y = 0; y < size; y++)
+            {
+                for (var x = 0; x < size; x++)
+                {
+                    var offset = (y * size + x) * 4;
+                    if (x < size * 0.5f)
+                    {
+                        var bark = 0.55f + 0.35f * ((x / 3 + y / 7) % 2);
+                        pixels[offset] = (byte)(90 * bark);
+                        pixels[offset + 1] = (byte)(62 * bark);
+                        pixels[offset + 2] = (byte)(38 * bark);
+                        pixels[offset + 3] = byte.MaxValue;
+                        continue;
+                    }
+
+                    if (x >= size * 0.52f && y <= size * 0.48f && (x * 7 + y * 13) % 11 < 8)
+                    {
+                        var leaf = 0.6f + 0.4f * (((x * 5 + y) % 7) / 6f);
+                        pixels[offset] = (byte)(40 * leaf);
+                        pixels[offset + 1] = (byte)(150 * leaf);
+                        pixels[offset + 2] = (byte)(50 * leaf);
+                        pixels[offset + 3] = byte.MaxValue;
+                    }
+                }
+            }
+
+            return CreateFixtureTexture(id, size, pixels, HasAlpha: true);
+        }
+
+        private static WorldTextureAsset CreateGrassTexture(Guid id)
+        {
+            const int size = 64;
+            var pixels = new byte[size * size * 4];
+            for (var y = 0; y < size; y++)
+            {
+                // Rows are stored top-down; the blade widens toward the bottom of the image.
+                var down = y / (float)(size - 1);
+                var halfWidth = 0.04f + 0.3f * down;
+                var center = 0.5f + 0.06f * MathF.Sin(down * MathF.PI * 1.5f);
+                for (var x = 0; x < size; x++)
+                {
+                    var offset = (y * size + x) * 4;
+                    var dx = MathF.Abs(x / (float)(size - 1) - center);
+                    if (dx > halfWidth)
+                    {
+                        continue;
+                    }
+
+                    var shade = 0.55f + 0.45f * (1 - down);
+                    pixels[offset] = (byte)(40 * shade);
+                    pixels[offset + 1] = (byte)(150 * shade);
+                    pixels[offset + 2] = (byte)(45 * shade);
+                    pixels[offset + 3] = byte.MaxValue;
+                }
+            }
+
+            return CreateFixtureTexture(id, size, pixels, HasAlpha: true);
         }
 
         private static WorldTextureAsset CreateHudTexture()

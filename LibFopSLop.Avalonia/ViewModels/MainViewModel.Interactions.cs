@@ -23,6 +23,155 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public string ScriptControlsStatus { get; private set; } = string.Empty;
 
+        // Open script prompts, so the diagnostics server can list and answer the modal windows on
+        // behalf of an AI agent. Entries are removed when the server closes the prompt or the viewer
+        // answers it; expired entries are pruned when a new prompt arrives.
+        private readonly Dictionary<Guid, ScriptDialogRequest> _pendingScriptDialogs = [];
+        private readonly Dictionary<Guid, ScriptPermissionRequest> _pendingScriptPermissions = [];
+
+        /// <summary>Script dialogs currently waiting for a reply (diagnostics `/scriptprompts`).</summary>
+        public IReadOnlyCollection<ScriptDialogRequest> PendingScriptDialogs => _pendingScriptDialogs.Values;
+
+        /// <summary>Script permission prompts currently waiting for an answer.</summary>
+        public IReadOnlyCollection<ScriptPermissionRequest> PendingScriptPermissions => _pendingScriptPermissions.Values;
+
+        internal bool TryGetPendingScriptDialog(Guid requestId, out ScriptDialogRequest request)
+        {
+            return _pendingScriptDialogs.TryGetValue(requestId, out request!);
+        }
+
+        internal bool TryGetPendingScriptPermission(Guid requestId, out ScriptPermissionRequest request)
+        {
+            return _pendingScriptPermissions.TryGetValue(requestId, out request!);
+        }
+
+        private void PruneExpiredScriptPrompts()
+        {
+            var now = DateTimeOffset.UtcNow;
+            foreach (var id in _pendingScriptDialogs.Where(entry => entry.Value.ExpiresAt <= now).Select(entry => entry.Key).ToArray())
+            {
+                _pendingScriptDialogs.Remove(id);
+            }
+
+            foreach (var id in _pendingScriptPermissions.Where(entry => entry.Value.ExpiresAt <= now).Select(entry => entry.Key).ToArray())
+            {
+                _pendingScriptPermissions.Remove(id);
+            }
+        }
+
+        // Friendship offers waiting for an answer. Offers carry no expiry event, so they age out and
+        // are keyed by sender (one pending offer per resident) for the diagnostics /offers endpoint.
+        private static readonly TimeSpan FriendshipOfferLifetime = TimeSpan.FromMinutes(10);
+        private readonly Dictionary<Guid, (FriendshipOfferEvent Offer, DateTimeOffset ReceivedAt)> _pendingFriendshipOffers = [];
+
+        /// <summary>Friendship offers currently waiting for an answer.</summary>
+        public IReadOnlyCollection<FriendshipOfferEvent> PendingFriendshipOffers => _pendingFriendshipOffers.Values
+            .Select(entry => entry.Offer)
+            .ToArray();
+
+        internal bool TryGetPendingFriendshipOffer(Guid senderId, out FriendshipOfferEvent offer)
+        {
+            if (_pendingFriendshipOffers.TryGetValue(senderId, out var entry))
+            {
+                offer = entry.Offer;
+                return true;
+            }
+
+            offer = null!;
+            return false;
+        }
+
+        private void TrackFriendshipOffer(FriendshipOfferEvent offer)
+        {
+            var now = DateTimeOffset.UtcNow;
+            foreach (var id in _pendingFriendshipOffers
+                .Where(entry => now - entry.Value.ReceivedAt > FriendshipOfferLifetime)
+                .Select(entry => entry.Key)
+                .ToArray())
+            {
+                _pendingFriendshipOffers.Remove(id);
+            }
+
+            _pendingFriendshipOffers[offer.SenderId] = (offer, now);
+        }
+
+        // Inventory and teleport offers waiting for an answer, keyed by transaction id. Their modal
+        // windows block an agent, so the diagnostics /offers endpoint lists them and the
+        // inventoryRespond/teleportRespond actions answer them through the same view-model methods.
+        private readonly Dictionary<Guid, (InventoryOfferEvent Offer, DateTimeOffset ReceivedAt)> _pendingInventoryOffers = [];
+        private readonly Dictionary<Guid, (TeleportMessageEvent Offer, DateTimeOffset ReceivedAt)> _pendingTeleportOffers = [];
+
+        /// <summary>Inventory offers currently waiting for an answer.</summary>
+        public IReadOnlyCollection<InventoryOfferEvent> PendingInventoryOffers => _pendingInventoryOffers.Values
+            .Select(entry => entry.Offer)
+            .ToArray();
+
+        /// <summary>Teleport offers currently waiting for an answer.</summary>
+        public IReadOnlyCollection<TeleportMessageEvent> PendingTeleportOffers => _pendingTeleportOffers.Values
+            .Select(entry => entry.Offer)
+            .ToArray();
+
+        internal bool TryGetPendingInventoryOffer(Guid transactionId, out InventoryOfferEvent offer)
+        {
+            if (_pendingInventoryOffers.TryGetValue(transactionId, out var entry))
+            {
+                offer = entry.Offer;
+                return true;
+            }
+
+            offer = null!;
+            return false;
+        }
+
+        internal bool TryGetPendingTeleportOffer(Guid transactionId, out TeleportMessageEvent offer)
+        {
+            if (_pendingTeleportOffers.TryGetValue(transactionId, out var entry))
+            {
+                offer = entry.Offer;
+                return true;
+            }
+
+            offer = null!;
+            return false;
+        }
+
+        private void TrackInventoryOffer(InventoryOfferEvent offer)
+        {
+            var now = DateTimeOffset.UtcNow;
+            foreach (var id in _pendingInventoryOffers
+                .Where(entry => now - entry.Value.ReceivedAt > FriendshipOfferLifetime)
+                .Select(entry => entry.Key)
+                .ToArray())
+            {
+                _pendingInventoryOffers.Remove(id);
+            }
+
+            if (offer.TransactionId != Guid.Empty)
+            {
+                _pendingInventoryOffers[offer.TransactionId] = (offer, now);
+            }
+        }
+
+        private void TrackTeleportOffer(TeleportMessageEvent offer)
+        {
+            if (offer.Kind != TeleportMessageKind.Offer || offer.TransactionId == Guid.Empty)
+            {
+                // Requests and status messages have no accept/decline decision of their own here.
+                return;
+            }
+
+            var now = DateTimeOffset.UtcNow;
+            foreach (var id in _pendingTeleportOffers
+                .Where(entry => now - entry.Value.ReceivedAt > FriendshipOfferLifetime)
+                .Select(entry => entry.Key)
+                .ToArray())
+            {
+                _pendingTeleportOffers.Remove(id);
+            }
+
+            _pendingTeleportOffers[offer.TransactionId] = (offer, now);
+        }
+
         /// <summary>
         /// Shows the offer dialog for a group notice attachment only when the reader asks for it.
         /// Opening the notice itself must never consume or accept its attachment.
@@ -56,6 +205,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             try
             {
                 await client.Scripts.ReplyDialogAsync(request.Id, buttonIndex, _sessionLifetime.Token).ConfigureAwait(true);
+                _pendingScriptDialogs.Remove(request.Id);
                 AddSystemMessage($"Answered \"{request.ObjectName}\" with button {request.Buttons[buttonIndex]}.", ChatMessageKind.System);
             }
             catch (Exception exception)
@@ -75,6 +225,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             try
             {
                 await client.Scripts.SubmitTextAsync(request.Id, text, _sessionLifetime.Token).ConfigureAwait(true);
+                _pendingScriptDialogs.Remove(request.Id);
                 AddSystemMessage($"Submitted text to \"{request.ObjectName}\".", ChatMessageKind.System);
             }
             catch (Exception exception)
@@ -94,6 +245,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             try
             {
                 await client.Scripts.MuteDialogAsync(request.Id, _sessionLifetime.Token).ConfigureAwait(true);
+                _pendingScriptDialogs.Remove(request.Id);
                 AddSystemMessage($"Muted dialogs from \"{request.ObjectName}\".", ChatMessageKind.Notice);
             }
             catch (Exception exception)
@@ -113,6 +265,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             try
             {
                 await client.Scripts.DismissDialogAsync(request.Id, _sessionLifetime.Token).ConfigureAwait(true);
+                _pendingScriptDialogs.Remove(request.Id);
                 AddSystemMessage($"Dismissed the dialog from \"{request.ObjectName}\".", ChatMessageKind.System);
             }
             catch (Exception exception)
@@ -138,6 +291,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                         new ScriptPermissionAnswerOptions(MuteObject: muteObject),
                         _sessionLifetime.Token)
                     .ConfigureAwait(true);
+                _pendingScriptPermissions.Remove(request.Id);
                 var answer = granted == ScriptPermissions.None ? "denied" : $"granted {DescribePermissions(granted)}";
                 AddSystemMessage($"You {answer} for \"{request.ObjectName}\".", ChatMessageKind.System);
             }
@@ -158,6 +312,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             try
             {
                 await client.Scripts.MuteRequestAsync(request.Id, _sessionLifetime.Token).ConfigureAwait(true);
+                _pendingScriptPermissions.Remove(request.Id);
                 AddSystemMessage($"Muted permission requests from \"{request.ObjectName}\".", ChatMessageKind.Notice);
             }
             catch (Exception exception)
@@ -276,6 +431,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     await client.Friends.RespondToOfferAsync(offer.TransactionId, accept, _sessionLifetime.Token).ConfigureAwait(true);
                 }
 
+                _pendingFriendshipOffers.Remove(offer.SenderId);
                 AddSystemMessage(
                     accept ? $"You accepted {offer.SenderName}'s friendship offer." : $"You declined {offer.SenderName}'s friendship offer.",
                     ChatMessageKind.Notice);
@@ -342,6 +498,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
 
                 await client.Inventory.RespondToOfferAsync(offer.TransactionId, folder, _sessionLifetime.Token).ConfigureAwait(true);
+                _pendingInventoryOffers.Remove(offer.TransactionId);
                 AddSystemMessage(
                     accept ? $"Accepted the inventory offer from {offer.SenderName}." : $"Declined the inventory offer from {offer.SenderName}.",
                     ChatMessageKind.Notice);
@@ -417,6 +574,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     await client.Teleport.ToLureAsync(offer.TransactionId, _sessionLifetime.Token).ConfigureAwait(true);
                 }
 
+                _pendingTeleportOffers.Remove(offer.TransactionId);
                 Announcer.Announce("Teleport completed.", AnnouncementPriority.Polite);
             }
             catch (Exception exception)
@@ -436,6 +594,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             try
             {
                 await client.Teleport.DeclineOfferAsync(offer.TransactionId, _sessionLifetime.Token).ConfigureAwait(true);
+                _pendingTeleportOffers.Remove(offer.TransactionId);
                 AddSystemMessage($"Teleport offer from {offer.SenderName} declined.", ChatMessageKind.System);
             }
             catch (Exception exception)
@@ -447,6 +606,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void HandleScriptDialog(ScriptDialogRequestEvent dialog)
         {
             var request = dialog.Request;
+            PruneExpiredScriptPrompts();
+            _pendingScriptDialogs[request.Id] = request;
             var buttons = string.Join(", ", request.Buttons.Where(button => button != SimMessages.ScriptTextBoxMarker));
             var text = $"Script dialog from \"{request.ObjectName}\" by {request.OwnerFirstName} {request.OwnerLastName}: {request.Message}"
                 + (string.IsNullOrEmpty(buttons) ? string.Empty : $" Buttons: {buttons}.");
@@ -456,6 +617,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void HandleScriptDialogClosed(ScriptDialogRequestClosedEvent closed)
         {
+            _pendingScriptDialogs.Remove(closed.RequestId);
             ScriptDialogClosed?.Invoke(this, closed.RequestId);
             if (closed.Code is not ("answered" or "dismissed" or "muted"))
             {
@@ -466,6 +628,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void HandleScriptPermissionRequest(ScriptPermissionRequestEvent permission)
         {
             var request = permission.Request;
+            PruneExpiredScriptPrompts();
+            _pendingScriptPermissions[request.Id] = request;
             var text = $"\"{request.ObjectName}\" owned by {request.OwnerName} requests: {DescribePermissions(request.Requested)}.";
             AddSystemMessage(text, ChatMessageKind.Notice);
             Announcer.Announce($"A script named {request.ObjectName} requests {DescribePermissions(request.Requested)}.", AnnouncementPriority.Assertive);
@@ -474,6 +638,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void HandleScriptPermissionClosed(ScriptPermissionRequestClosedEvent closed)
         {
+            _pendingScriptPermissions.Remove(closed.RequestId);
             ScriptPermissionClosed?.Invoke(this, closed.RequestId);
         }
 

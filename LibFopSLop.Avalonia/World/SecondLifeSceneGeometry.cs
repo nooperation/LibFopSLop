@@ -97,7 +97,7 @@ namespace LibFopSLop.Avalonia.World
         /// <summary>Vertices across <see cref="StaticCells"/>, or <see cref="Vertices"/> for a flat mesh.</summary>
         public int EffectiveVertexCount => StaticCells.Count == 0
             ? Vertices.Length
-            : StaticCells.Sum(cell => cell.Vertices.Length);
+            : StaticCells.Sum(cell => cell.VertexCount);
 
         /// <summary>Indices across <see cref="StaticCells"/>, or <see cref="Indices"/> for a flat mesh.</summary>
         public int EffectiveIndexCount => StaticCells.Count == 0
@@ -143,9 +143,20 @@ namespace LibFopSLop.Avalonia.World
     }
 
     /// <summary>
-    /// One drawable static cell with its own vertex array, already-batched local indices and batch runs.
-    /// <see cref="Reused"/> marks a cell whose geometry was replayed from the cell cache, so its GPU buffers
-    /// can be kept.
+    /// One object referenced by a packed cell's per-vertex pick tags, with the cell-local material slot
+    /// its first face occupies. A vertex tag's low 24 bits index this table (+1, 0 = no object) and its
+    /// high 8 bits hold the face's slot relative to <see cref="FirstMaterialSlot"/>.
+    /// </summary>
+    public readonly record struct WorldPickVertexObject(Guid Id, int FirstMaterialSlot);
+
+    /// <summary>
+    /// One drawable static cell with its own vertex storage, already-batched local indices and batch runs.
+    /// Static builder cells keep their vertices GPU-packed (<see cref="PackedVertices"/>, 44 bytes each)
+    /// plus a per-vertex <see cref="PickTags"/> entry and the small <see cref="PickVertexObjects"/> table,
+    /// so the 112-byte <see cref="WorldVertex"/> array is not retained after the build and the upload
+    /// copies the packed bytes directly. Hand-built/legacy cells may still carry <see cref="Vertices"/>.
+    /// <see cref="Reused"/> marks a cell whose geometry was replayed from the cell cache, so its GPU
+    /// buffers can be kept.
     /// </summary>
     public sealed record WorldStaticCellLayout(
         int CellIndex,
@@ -166,7 +177,99 @@ namespace LibFopSLop.Avalonia.World
         /// <summary>Face materials the cell's vertices index through <see cref="WorldVertex.MaterialSlot"/>.</summary>
         public IReadOnlyList<WorldSurfaceMaterial>? Materials { get; init; }
 
+        /// <summary>GPU-format vertices (WorldVertexPacker.Stride bytes each) for static-builder cells.</summary>
+        public byte[]? PackedVertices { get; init; }
+
+        /// <summary>Per-vertex pick tag: 0 = untracked (terrain/water), else (objectIndex+1) &lt;&lt; 8 | faceSlot.</summary>
+        public uint[]? PickTags { get; init; }
+
+        /// <summary>The object table <see cref="PickTags"/> indexes.</summary>
+        public IReadOnlyList<WorldPickVertexObject>? PickVertexObjects { get; init; }
+
         public int BatchCount => LocalBatches.Count;
+
+        /// <summary>Vertices in the cell, whether stored packed or as full vertices.</summary>
+        public int VertexCount => PackedVertices is { Length: > 0 } packed
+            ? packed.Length / WorldVertexPacker.Stride
+            : Vertices.Length;
+
+        /// <summary>True when the cell contains geometry for the object (cache-reuse tests use this).</summary>
+        public bool ContainsObject(Guid objectId)
+        {
+            if (PickVertexObjects is { } objects)
+            {
+                foreach (var entry in objects)
+                {
+                    if (entry.Id == objectId)
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+
+            foreach (var vertex in Vertices)
+            {
+                if (vertex.ObjectId == objectId)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Reads the fields picking needs (position, UV0, object id, cell-local material slot) from either
+        /// the packed cell storage or a legacy vertex array.
+        /// </summary>
+        public bool TryReadPickVertex(uint vertexIndex, out Vector3 position, out Vector2 textureCoordinate, out Guid objectId, out int materialSlot)
+        {
+            if (PackedVertices is { Length: > 0 } packed && PickTags is { } tags)
+            {
+                if (vertexIndex >= (uint)tags.Length)
+                {
+                    position = Vector3.Zero;
+                    textureCoordinate = Vector2.Zero;
+                    objectId = Guid.Empty;
+                    materialSlot = -1;
+                    return false;
+                }
+
+                position = WorldVertexPacker.ReadPosition(packed, (int)vertexIndex);
+                textureCoordinate = WorldVertexPacker.ReadTextureCoordinate(packed, (int)vertexIndex);
+                var tag = tags[vertexIndex];
+                var objectIndex = (int)(tag >> 8) - 1;
+                if (tag == 0 || PickVertexObjects is not { } objects || objectIndex < 0 || objectIndex >= objects.Count)
+                {
+                    objectId = Guid.Empty;
+                    materialSlot = -1;
+                    return true;
+                }
+
+                var entry = objects[objectIndex];
+                objectId = entry.Id;
+                materialSlot = entry.FirstMaterialSlot + (int)(tag & 0xFF);
+                return true;
+            }
+
+            if (vertexIndex >= (uint)Vertices.Length)
+            {
+                position = Vector3.Zero;
+                textureCoordinate = Vector2.Zero;
+                objectId = Guid.Empty;
+                materialSlot = -1;
+                return false;
+            }
+
+            ref readonly var vertex = ref Vertices[vertexIndex];
+            position = vertex.Position;
+            textureCoordinate = vertex.TextureCoordinate;
+            objectId = vertex.ObjectId;
+            materialSlot = vertex.MaterialSlot;
+            return true;
+        }
     }
 
     /// <summary>A Second Life region-space position and rotation without scale.</summary>
@@ -424,6 +527,89 @@ namespace LibFopSLop.Avalonia.World
         }
 
         /// <summary>
+        /// Tree LOD by apparent angle and projected size, matching the official
+        /// <c>LLVOTree::idleUpdate</c> (llvotree.cpp:345-405). The tree's angular radius picks the first
+        /// of `sLODAngles` {30°, 20°, 15°, ~0°}; the projected billboard size (billboard_scale ×
+        /// billboard_ratio × diameter, 64 px, π/3 distance) then clamps it to the volume detail implied
+        /// by `getDetailFromTan`. LOD 0 is the 10-slice branch cylinder, 3 the 3-slice one; leaves keep
+        /// full detail at every LOD because the official `calcNumVerts` always passes stop_level 0.
+        /// </summary>
+        public static int SelectTreeLod(WorldSceneObject worldObject, Vector3 cameraPosition)
+        {
+            ArgumentNullException.ThrowIfNull(worldObject);
+            var maxScale = MathF.Max(
+                MathF.Abs(worldObject.Scale.X),
+                MathF.Max(MathF.Abs(worldObject.Scale.Y), MathF.Abs(worldObject.Scale.Z)));
+            var diameter = worldObject.Scale.Length();
+            var distance = Vector3.Distance(cameraPosition, worldObject.Position);
+            if (float.IsFinite(distance) == false || distance <= 1e-4f || maxScale <= 1e-4f)
+            {
+                return 0;
+            }
+
+            var range = distance - (diameter * 0.5f);
+            var appAngle = range < 1e-6f
+                ? 180f
+                : MathF.Atan2(maxScale, range) * (180f / MathF.PI);
+            var lod = 3;
+            if (appAngle > 30f)
+            {
+                lod = 0;
+            }
+            else if (appAngle > 20f)
+            {
+                lod = 1;
+            }
+            else if (appAngle > 15f)
+            {
+                lod = 2;
+            }
+
+            var species = WorldFoliageSpecies.GetTree(worldObject.Variant);
+            var projectedSize = species.BillboardScale * species.BillboardRatio * diameter;
+            var distanceFactor = distance * (MathF.PI / 3f);
+            var tangent = distanceFactor > 1e-6f
+                ? (64f * projectedSize) / distanceFactor
+                : float.MaxValue;
+            tangent = MathF.Round(tangent / 0.01f) * 0.01f;
+            var detail = tangent <= 0.03f ? 0 : tangent <= 0.06f ? 1 : tangent <= 0.24f ? 2 : 3;
+            return Math.Clamp(Math.Max(lod, 3 - detail), 0, 3);
+        }
+
+        /// <summary>
+        /// Grass blade count by projected size, matching <c>LLVOGrass::updateLOD</c>
+        /// (llvograss.cpp:339-392): the ideal count is
+        /// <c>clamp(trunc(scale.x * scale.y / distance * 5), 1, 32)</c>, and the shipped object keeps a
+        /// power-of-two count. Starting from the constructor's 32 blades the official halving loop
+        /// settles on the highest power of two at most the ideal up to 16, and stays at 32 above 16
+        /// (the grow rule needs double the current count).
+        /// </summary>
+        public static int SelectGrassBladeCount(WorldSceneObject worldObject, Vector3 cameraPosition, Vector3 worldPosition)
+        {
+            ArgumentNullException.ThrowIfNull(worldObject);
+            var distance = Vector3.Distance(cameraPosition, worldPosition);
+            if (float.IsFinite(distance) == false || distance <= 1e-4f)
+            {
+                return 32;
+            }
+
+            var projected = MathF.Abs(worldObject.Scale.X * worldObject.Scale.Y) / distance;
+            var ideal = Math.Clamp((int)(projected * 5f), 1, 32);
+            if (ideal >= 17)
+            {
+                return 32;
+            }
+
+            var blades = 1;
+            while (blades * 2 <= ideal)
+            {
+                blades *= 2;
+            }
+
+            return blades;
+        }
+
+        /// <summary>
         /// Identifies static prims whose geometry and world transform are exactly interchangeable.
         /// Regions occasionally contain thousands of coincident copies of one prim (object spam);
         /// drawing each copy multiplies the vertex count and fill cost without adding any detail.
@@ -659,6 +845,13 @@ namespace LibFopSLop.Avalonia.World
         private static long s_lastCellPartitionAllocBytes;
         private static long s_lastCellTessellationAllocBytes;
         private static long s_lastCellBatchAllocBytes;
+        // Trees built per LOD in the last static build (0 = 10-slice, 3 = 3-slice). A diagnostics
+        // counter so the apparent-angle/projected-size selection can be verified offline.
+        private static readonly long[] s_lastTreeLodCounts = new long[4];
+        // Grass objects tessellated in the last static build and the total blades they emitted, so the
+        // LLVOGrass::updateLOD blade reduction can be verified from /status.
+        private static long s_lastGrassObjectCount;
+        private static long s_lastGrassBladeCount;
 
         /// <summary>Wall time spent building terrain and water in the most recent static build.</summary>
         public static long LastTerrainPhaseMilliseconds => Interlocked.Read(ref s_lastTerrainPhaseMilliseconds);
@@ -675,6 +868,15 @@ namespace LibFopSLop.Avalonia.World
 
         public static long LastCellBatchAllocBytes => Interlocked.Read(ref s_lastCellBatchAllocBytes);
 
+        /// <summary>Trees tessellated at one LOD (0 = 10 slices … 3 = 3 slices) in the last static build.</summary>
+        public static long GetLastTreeLodCount(int lod) => Interlocked.Read(ref s_lastTreeLodCounts[Math.Clamp(lod, 0, 3)]);
+
+        /// <summary>Grass objects tessellated in the last static build.</summary>
+        public static long LastGrassObjectCount => Interlocked.Read(ref s_lastGrassObjectCount);
+
+        /// <summary>Grass blades emitted by the objects tessellated in the last static build.</summary>
+        public static long LastGrassBladeCount => Interlocked.Read(ref s_lastGrassBladeCount);
+
         public static WorldMesh Build(
             WorldSceneSnapshot scene,
             Vector3 cameraPosition,
@@ -688,9 +890,18 @@ namespace LibFopSLop.Avalonia.World
             long publishedStaticRevision = -1,
             WorldStaticCellCache? staticCellCache = null,
             bool reuseStaticCells = true,
-            float volumeLodFactor = 1f)
+            float volumeLodFactor = 1f,
+            IReadOnlyDictionary<Guid, Vector4>? jellyAvatars = null,
+            IReadOnlySet<Guid>? hiddenAvatars = null)
         {
             ArgumentNullException.ThrowIfNull(scene);
+            if (geometryFilter != WorldGeometryFilter.Flexible)
+            {
+                Array.Clear(s_lastTreeLodCounts);
+                Interlocked.Exchange(ref s_lastGrassObjectCount, 0);
+                Interlocked.Exchange(ref s_lastGrassBladeCount, 0);
+            }
+
             var vertices = RentVertexList();
             var indices = RentIndexList();
             try
@@ -710,7 +921,9 @@ namespace LibFopSLop.Avalonia.World
                     reuseStaticCells,
                     volumeLodFactor,
                     vertices,
-                    indices);
+                    indices,
+                    jellyAvatars,
+                    hiddenAvatars);
             }
             finally
             {
@@ -734,7 +947,9 @@ namespace LibFopSLop.Avalonia.World
             bool reuseStaticCells,
             float volumeLodFactor,
             List<WorldVertex> vertices,
-            List<uint> indices)
+            List<uint> indices,
+            IReadOnlyDictionary<Guid, Vector4>? jellyAvatars = null,
+            IReadOnlySet<Guid>? hiddenAvatars = null)
         {
             var buildStarted = Stopwatch.GetTimestamp();
             var slots = new List<MaterialSlot>();
@@ -952,7 +1167,8 @@ namespace LibFopSLop.Avalonia.World
                     spotLights,
                     reflectionProbes,
                     out hasAnimatedObjects,
-                    out hasDynamicPrims);
+                    out hasDynamicPrims,
+                    hiddenAvatars);
 
                 if (cachedBaseEntry is null)
                 {
@@ -975,6 +1191,9 @@ namespace LibFopSLop.Avalonia.World
             {
             t_movingPrimCount = 0;
             t_dormantMovingPrimCount = 0;
+            // Grass blades sample the terrain height (LLVOGrass::plantBlades). The lookup table is
+            // built lazily so scenes without grass pay nothing.
+            IReadOnlyDictionary<(int X, int Y), WorldTerrainPatch>? grassTerrain = null;
             foreach (var worldObject in scene.Objects)
             {
                 if (includeAvatars == false && worldObject.Shape == WorldPrimitiveShape.Avatar)
@@ -982,9 +1201,28 @@ namespace LibFopSLop.Avalonia.World
                     continue;
                 }
 
+                if (hiddenAvatars is { Count: > 0 }
+                    && worldObject.Shape == WorldPrimitiveShape.Avatar
+                    && hiddenAvatars.Contains(worldObject.Id))
+                {
+                    // A blocked resident's root is AOA_INVISIBLE; their worn prims follow via the
+                    // attachment-owner check below.
+                    continue;
+                }
+
                 var worldPosition = ResolveWorldPosition(worldObject, objectsByLocalId);
                 if (HorizontalDistanceSquared(cameraPosition, worldPosition) > maximumDistanceSquared)
                 {
+                    continue;
+                }
+
+                if (WorldAttachmentHierarchy.IsWorn(worldObject, objectsByLocalId) == true
+                    && WorldAttachmentHierarchy.TryFindAvatarAncestor(worldObject, objectsByLocalId, out var attachmentOwner) == true
+                    && ((jellyAvatars is { Count: > 0 } && jellyAvatars.ContainsKey(attachmentOwner.Id))
+                        || (hiddenAvatars is { Count: > 0 } && hiddenAvatars.Contains(attachmentOwner.Id))))
+                {
+                    // Jelly-dolled and blocked avatars hide their dynamic (flexible/glTF-animated)
+                    // attachments too.
                     continue;
                 }
 
@@ -1273,7 +1511,24 @@ namespace LibFopSLop.Avalonia.World
                 }
                 else if (worldObject.Shape is WorldPrimitiveShape.Tree or WorldPrimitiveShape.Grass)
                 {
-                    WorldFoliageMeshBuilder.Add(vertices, indices, worldObject, transform);
+                    var treeLod = worldObject.Shape == WorldPrimitiveShape.Tree
+                        ? SelectTreeLod(worldObject, cameraPosition)
+                        : 0;
+                    var grassBlades = worldObject.Shape == WorldPrimitiveShape.Grass
+                        ? SelectGrassBladeCount(worldObject, cameraPosition, worldPosition)
+                        : 0;
+                    grassTerrain ??= WorldSnapshotIndex.TerrainByCoordinate(scene);
+                    WorldFoliageMeshBuilder.Add(vertices, indices, worldObject, transform, treeLod, grassTerrain, grassBlades);
+                    if (worldObject.Shape == WorldPrimitiveShape.Tree)
+                    {
+                        Interlocked.Increment(ref s_lastTreeLodCounts[treeLod]);
+                    }
+                    else
+                    {
+                        Interlocked.Increment(ref s_lastGrassObjectCount);
+                        Interlocked.Add(ref s_lastGrassBladeCount, grassBlades);
+                    }
+
                     SetMaterialSlot(vertices, firstVertex, firstMaterialSlot);
                 }
                 else
@@ -1389,7 +1644,8 @@ namespace LibFopSLop.Avalonia.World
             List<WorldSpotLightCandidate> spotLights,
             List<WorldReflectionProbeCandidate> reflectionProbes,
             out bool hasAnimatedObjects,
-            out bool hasDynamicPrims)
+            out bool hasDynamicPrims,
+            IReadOnlySet<Guid>? hiddenAvatars = null)
         {
             hasAnimatedObjects = false;
             hasDynamicPrims = false;
@@ -1422,6 +1678,9 @@ namespace LibFopSLop.Avalonia.World
             var cellUncacheable = new bool[WorldScene.StaticCellCount];
             Dictionary<Guid, WorldSceneObject>? objectsById = null;
             var partitionAllocStarted = GC.GetAllocatedBytesForCurrentThread();
+            // Grass blades sample the terrain height (LLVOGrass::plantBlades); build the patch table
+            // only when a grass object is actually tessellated.
+            IReadOnlyDictionary<(int X, int Y), WorldTerrainPatch>? grassTerrain = null;
 
             // First pass collects scene metadata (which cached cells still need) and partitions the
             // geometry-buildable objects by cell.
@@ -1429,6 +1688,15 @@ namespace LibFopSLop.Avalonia.World
             {
                 if (includeAvatars == false && worldObject.Shape == WorldPrimitiveShape.Avatar)
                 {
+                    continue;
+                }
+
+                if (hiddenAvatars is { Count: > 0 }
+                    && worldObject.Shape == WorldPrimitiveShape.Avatar
+                    && hiddenAvatars.Contains(worldObject.Id))
+                {
+                    // A blocked resident's root is AOA_INVISIBLE; their worn prims follow via the
+                    // attachment-owner check below.
                     continue;
                 }
 
@@ -1574,6 +1842,9 @@ namespace LibFopSLop.Avalonia.World
             var cellIndices = new List<uint>();
             var cellMaterials = new List<WorldSurfaceMaterial>();
             var cellPickObjects = new List<WorldPickObject>();
+            // Object id -> its first cell-local material slot, collected while tessellating so the
+            // packed pick tags can store the face-relative slot of each vertex exactly.
+            var cellFirstSlots = new Dictionary<Guid, int>();
             for (var cell = 0; cell < WorldScene.StaticCellCount; cell++)
             {
                 var cellSerial = scene.StaticCellSerials[cell];
@@ -1610,7 +1881,10 @@ namespace LibFopSLop.Avalonia.World
                         cached.Center,
                         cached.BoundsRadius,
                         cached.PickTable,
-                        cached.Materials);
+                        cached.Materials,
+                        cached.PackedVertices,
+                        cached.PickTags,
+                        cached.PickVertexObjects);
                     continue;
                 }
 
@@ -1618,6 +1892,7 @@ namespace LibFopSLop.Avalonia.World
                 cellIndices.Clear();
                 cellMaterials.Clear();
                 cellPickObjects.Clear();
+                cellFirstSlots.Clear();
                 var tessellationAllocStarted = GC.GetAllocatedBytesForCurrentThread();
                 HashSet<DuplicatePrimKey>? builtDuplicates = cellUncacheable[cell] == true && duplicateCounts.Count > 0 ? [] : null;
                 var cellObjectsForCell = cellObjects[cell];
@@ -1647,6 +1922,7 @@ namespace LibFopSLop.Avalonia.World
                             cellMaterials.Add(material);
                         }
 
+                        cellFirstSlots[worldObject.Id] = firstMaterialSlot;
                         var firstVertex = cellVertices.Count;
                         var firstIndex = cellIndices.Count;
                         var transform = SecondLifeCoordinates.ResolveObjectTransform(worldObject, objectsByLocalId);
@@ -1672,7 +1948,24 @@ namespace LibFopSLop.Avalonia.World
                         }
                         else if (worldObject.Shape is WorldPrimitiveShape.Tree or WorldPrimitiveShape.Grass)
                         {
-                            WorldFoliageMeshBuilder.Add(cellVertices, cellIndices, worldObject, transform);
+                            var treeLod = worldObject.Shape == WorldPrimitiveShape.Tree
+                                ? SelectTreeLod(worldObject, cameraPosition)
+                                : 0;
+                            var grassBlades = worldObject.Shape == WorldPrimitiveShape.Grass
+                                ? SelectGrassBladeCount(worldObject, cameraPosition, Vector3.Transform(Vector3.Zero, transform))
+                                : 0;
+                            grassTerrain ??= WorldSnapshotIndex.TerrainByCoordinate(scene);
+                            WorldFoliageMeshBuilder.Add(cellVertices, cellIndices, worldObject, transform, treeLod, grassTerrain, grassBlades);
+                            if (worldObject.Shape == WorldPrimitiveShape.Tree)
+                            {
+                                Interlocked.Increment(ref s_lastTreeLodCounts[treeLod]);
+                            }
+                            else
+                            {
+                                Interlocked.Increment(ref s_lastGrassObjectCount);
+                                Interlocked.Add(ref s_lastGrassBladeCount, grassBlades);
+                            }
+
                             SetMaterialSlot(cellVertices, firstVertex, firstMaterialSlot);
                         }
                         else
@@ -1737,45 +2030,44 @@ namespace LibFopSLop.Avalonia.World
 
                 var (cellCenter, cellRadius) = ComputeBounds(cellVertices, 0, cellVertices.Count);
                 var cellMaterialsArray = cellMaterials.ToArray();
+                // Retain the cell in the GPU layout plus a 4-byte pick tag per vertex instead of the
+                // 112-byte WorldVertex array: the upload copies the packed bytes directly and picking
+                // reads positions/UVs/object ids out of them (see WorldStaticCellLayout).
+                var (packedVertices, pickTags, pickVertexObjects) = PackCellVertices(cellVertices, cellFirstSlots);
+                var storedIndices = cellBatchSet.Indices as uint[] ?? cellBatchSet.Indices.ToArray();
+                var storedBatches = cellBatchSet.Batches as WorldDrawBatch[] ?? cellBatchSet.Batches.ToArray();
                 if (cacheable == true)
                 {
-                    var storedVertices = cellVertices.ToArray();
-                    var storedIndices = cellBatchSet.Indices as uint[] ?? cellBatchSet.Indices.ToArray();
-                    var storedBatches = cellBatchSet.Batches as WorldDrawBatch[] ?? cellBatchSet.Batches.ToArray();
                     cache.Store(
                         cell,
                         cellSerial,
                         new WorldStaticCellGeometry(
-                            storedVertices,
+                            Array.Empty<WorldVertex>(),
                             storedIndices,
                             cellMaterialsArray,
                             storedBatches,
                             cellCenter,
                             cellRadius,
                             renderCameraPosition,
-                            cellPickTable));
-                    cellEntries[cell] = new StaticCellEntry(
-                        storedVertices,
-                        new BatchSet(storedIndices, storedBatches),
-                        false,
-                        cellCenter,
-                        cellRadius,
-                        cellPickTable,
-                        cellMaterialsArray);
+                            cellPickTable)
+                        {
+                            PackedVertices = packedVertices,
+                            PickTags = pickTags,
+                            PickVertexObjects = pickVertexObjects,
+                        });
                 }
-                else
-                {
-                    cellEntries[cell] = new StaticCellEntry(
-                        cellVertices.ToArray(),
-                        new BatchSet(
-                            cellBatchSet.Indices as uint[] ?? cellBatchSet.Indices.ToArray(),
-                            cellBatchSet.Batches as WorldDrawBatch[] ?? cellBatchSet.Batches.ToArray()),
-                        false,
-                        cellCenter,
-                        cellRadius,
-                        cellPickTable,
-                        cellMaterialsArray);
-                }
+
+                cellEntries[cell] = new StaticCellEntry(
+                    Array.Empty<WorldVertex>(),
+                    new BatchSet(storedIndices, storedBatches),
+                    false,
+                    cellCenter,
+                    cellRadius,
+                    cellPickTable,
+                    cellMaterialsArray,
+                    packedVertices,
+                    pickTags,
+                    pickVertexObjects);
 
                 batchAllocBytes += GC.GetAllocatedBytesForCurrentThread() - batchAllocStarted;
             }
@@ -2177,9 +2469,64 @@ namespace LibFopSLop.Avalonia.World
             Vector3 Center,
             float BoundsRadius,
             WorldPickTable? PickTable = null,
-            IReadOnlyList<WorldSurfaceMaterial>? Materials = null);
+            IReadOnlyList<WorldSurfaceMaterial>? Materials = null,
+            byte[]? PackedVertices = null,
+            uint[]? PickTags = null,
+            IReadOnlyList<WorldPickVertexObject>? PickVertexObjects = null)
+        {
+            public int VertexCount => PackedVertices is { Length: > 0 } packed
+                ? packed.Length / WorldVertexPacker.Stride
+                : Vertices.Length;
+        }
 
         private sealed record StaticCellBatchResult(StaticCellEntry BaseCell, StaticCellEntry?[] Cells);
+
+        /// <summary>
+        /// Packs one cell's vertices into the GPU layout and builds its per-vertex pick tags. The tag's
+        /// low 24 bits index the object table (+1, 0 = terrain/water) and its high 8 bits hold the face's
+        /// material slot relative to the object's first slot, so picking can resolve the touch face
+        /// without retaining the full vertex structs.
+        /// </summary>
+        private static (byte[] Packed, uint[] Tags, WorldPickVertexObject[] Objects) PackCellVertices(
+            List<WorldVertex> vertices,
+            IReadOnlyDictionary<Guid, int> firstMaterialSlots)
+        {
+            var packed = new byte[checked(vertices.Count * WorldVertexPacker.Stride)];
+            var tags = new uint[vertices.Count];
+            var objectLookup = new Dictionary<Guid, int>();
+            var objects = new List<WorldPickVertexObject>();
+            var span = CollectionsMarshal.AsSpan(vertices);
+            for (var index = 0; index < span.Length; index++)
+            {
+                ref readonly var vertex = ref span[index];
+                WorldVertexPacker.Write(packed, index * WorldVertexPacker.Stride, in vertex);
+                if (vertex.ObjectId == Guid.Empty)
+                {
+                    continue;
+                }
+
+                if (objectLookup.TryGetValue(vertex.ObjectId, out var objectIndex) == false)
+                {
+                    if (objects.Count >= 0xFFFFFF)
+                    {
+                        continue;
+                    }
+
+                    objectIndex = objects.Count;
+                    objectLookup[vertex.ObjectId] = objectIndex;
+                    var firstSlot = firstMaterialSlots.TryGetValue(vertex.ObjectId, out var slot)
+                        ? slot
+                        : vertex.MaterialSlot;
+                    objects.Add(new WorldPickVertexObject(vertex.ObjectId, firstSlot));
+                }
+
+                var first = objects[objectIndex].FirstMaterialSlot;
+                var faceSlot = Math.Clamp(vertex.MaterialSlot - first, 0, 255);
+                tags[index] = ((uint)(objectIndex + 1) << 8) | (uint)faceSlot;
+            }
+
+            return (packed, tags, objects.ToArray());
+        }
 
         /// <summary>
         /// Groups one geometry set (the base terrain/water or a single cell) into its final batch order.
@@ -2331,7 +2678,7 @@ namespace LibFopSLop.Avalonia.World
 
             void Append(int cell, StaticCellEntry? entry)
             {
-                if (entry is null || entry.Vertices.Length == 0 || entry.Batches.Indices.Count == 0)
+                if (entry is null || entry.VertexCount == 0 || entry.Batches.Indices.Count == 0)
                 {
                     return;
                 }
@@ -2358,6 +2705,9 @@ namespace LibFopSLop.Avalonia.World
                 {
                     PickTable = entry.PickTable,
                     Materials = entry.Materials,
+                    PackedVertices = entry.PackedVertices,
+                    PickTags = entry.PickTags,
+                    PickVertexObjects = entry.PickVertexObjects,
                 });
                 indexBase += localIndices.Length;
             }

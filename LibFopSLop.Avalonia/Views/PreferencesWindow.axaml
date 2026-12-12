@@ -237,6 +237,26 @@
                       IsChecked="{Binding AvatarImpostors}"
                       AutomationProperties.Name="Distant avatar impostors"
                       AutomationProperties.HelpText="Renders the farthest residents beyond 18 metres as cached pictures instead of fully animated avatars. Saves rendering work in crowds; turn off to keep every resident fully animated at any distance." />
+            <TextBlock Text="Maximum avatar complexity" FontWeight="SemiBold" />
+            <TextBlock Text="Residents whose estimated render cost exceeds this limit appear as flat-coloured jelly dolls with their attachments hidden, as in the official viewer. Unlimited is the official default."
+                       Classes="muted"
+                       TextWrapping="Wrap" />
+            <ComboBox ItemsSource="{Binding AvatarComplexityOptions}"
+                      SelectedIndex="{Binding AvatarComplexityIndex}"
+                      AutomationProperties.Name="Maximum avatar complexity"
+                      AutomationProperties.HelpText="Chooses the complexity limit above which remote avatars render as jelly dolls. Unlimited never simplifies any resident." />
+            <CheckBox Content="Colour jelly dolls with the muted-avatar spectrum"
+                      IsChecked="{Binding ColorizeJellyDolls}"
+                      AutomationProperties.Name="Colour jelly dolls"
+                      AutomationProperties.HelpText="Uses the UUID-derived muted-avatar colour for jelly dolls instead of the official grey. The official viewer only enables this in special colourised builds." />
+            <TextBlock Text="Complexity limit applies to" FontWeight="SemiBold" />
+            <TextBlock Text="The official RenderAvatarComplexityMode. “Always show friends” spares friends from the complexity and attachment-area limits; “Only show friends” also draws every other resident as a jelly doll."
+                       Classes="muted"
+                       TextWrapping="Wrap" />
+            <ComboBox ItemsSource="{Binding AvatarComplexityModeOptions}"
+                      SelectedIndex="{Binding AvatarComplexityModeIndex}"
+                      AutomationProperties.Name="Complexity limit applies to"
+                      AutomationProperties.HelpText="Choose whether the avatar complexity limits apply to everyone, spare friends, or apply only to friends." />
             <TextBlock Text="Volume detail" FontWeight="SemiBold" />
             <TextBlock Text="Biases how much tessellation prims receive at a given distance. Lower values cut triangles without changing the draw distance."
                        Classes="muted"

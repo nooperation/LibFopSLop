@@ -263,6 +263,35 @@ namespace LibFopSLop.Avalonia.Tests
         }
 
         [Fact]
+        public void AttenuateSunlightWarmsTheLightTowardTheHorizon()
+        {
+            // atmosphericsFuncs.glsl:62-76: the zenith-path optical depth is divided by the light
+            // elevation, so a low sun is strongly extincted and the blue channel is absorbed most.
+            var noon = new WorldEnvironmentLighting(
+                0.5,
+                new Vector3(0, 0, 1),
+                new Vector3(1, 1, 1),
+                new Vector3(0.5f),
+                new Vector3(0.5f),
+                1)
+            {
+                AtmosphereBlueDensity = new Vector3(0.2447f, 0.4487f, 0.7599f),
+                AtmosphereHazeDensity = 0.7f,
+                AtmosphereDensityMultiplier = 0.00018f,
+                AtmosphereMaxY = 1605f,
+            };
+
+            var overhead = WorldEnvironment.AttenuateSunlight(new Vector3(1, 1, 1), noon);
+            Assert.InRange(overhead.X, 0.8f, 1f);
+            Assert.True(overhead.Z < overhead.X, $"Overhead blue ({overhead.Z}) should be attenuated more than red ({overhead.X}).");
+
+            var lowSun = noon with { SunDirection = new Vector3(1, 0, 0.05f) };
+            var horizon = WorldEnvironment.AttenuateSunlight(new Vector3(1, 1, 1), lowSun);
+            Assert.True(horizon.X < overhead.X);
+            Assert.True(horizon.Z < horizon.X * 0.7f, $"Horizon light should be strongly blue-starved ({horizon}).");
+        }
+
+        [Fact]
         public void GetModifiedWaterFogDensityFollowsTheOfficialWaterModifier()
         {
             // LLSettingsWater::getModifiedWaterFogDensity raises the authored density to the fog

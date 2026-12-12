@@ -256,10 +256,32 @@ preview flag and byte counts, plus totals and a demand-bucket histogram; use `?p
 previews awaiting refinement and `?sort=demand` to see what the loader considers on-screen; buckets for textures
 whose geometry was actually submitted last second come from the drawn projected size, and
 `/status.loadTimeline.textureDemandDrawn` counts them),
-`/avatars?limit=N&worn=1` (avatar render-state inspector: every scene avatar's tier — `self`/`full`/`impostor`/`proxy`/`none`,
+`/avatars?limit=N&worn=1&complexity=1` (avatar render-state inspector: every scene avatar's tier — `self`/`full`/`impostor`/`proxy`/`none`,
 nearest first — with full-overlay batches/indices, impostor bake count and age, proxy vertices, worn-object count,
 name, position and camera distance; `worn=1` adds each avatar's worn objects with their composed face texture slots,
-which is how a Bakes-on-Mesh sentinel or a PBR material face is traced to its attachment), `/object?id=<uuid>` or `/object?localId=<n>` (one object's full observed wire state plus its
+which is how a Bakes-on-Mesh sentinel or a PBR material face is traced to its attachment; `complexity=1` adds an
+ARC-style estimated render cost per avatar — total, body-part share, drawn triangles, scaled surface area and the
+per-attachment costs sorted highest first, following `LLVOVolume::getRenderCost`'s multipliers/additive costs and
+texture formula on our decoded geometry, plus `attachmentSurfaceArea`, the official
+`recursiveGetScaledSurfaceArea` estimate the `RenderAutoMuteSurfaceAreaLimit` rule compares (sculpt volumes
+use the generated map mesh's measured area, other prims and meshes the official unit volume × largest axis);
+use it to find which
+outfit or attachment makes an avatar heavy, and as
+the basis for a jelly-doll limit; each row also carries `hidden`, which is true when the resident is blocked
+through the grid mute list and therefore not drawn, `renderMode`, the saved per-resident visual-mute
+setting, `hoverHeight` (the rendered AppearanceHover offset in metres), and `renderRoot`/`frameRoot`, the
+presented and last-published render-space avatar roots — comparing them with the simulator `position` shows
+exactly what hover, dead reckoning and the self presentation moved), `/scriptprompts` (the script dialogs and script-permission prompts currently waiting for an
+answer, with request id, object, visible buttons or requested permission flags, channel and expiry; the
+`scriptDialog`/`scriptPermission` input actions answer them, so an agent can drive `llDialog` and
+`llRequestPermissions` content without clicking a modal window), `/offers` (friendship, inventory and teleport
+offers waiting for an answer: friendship sender/transaction/message/offline, inventory transaction/sender/
+source/asset/item, and teleport transaction/sender/region/position/maturity flags; the `friendRespond`,
+`inventoryRespond` and `teleportRespond` actions answer them, `friendOffer`/`teleportOffer` send them, and
+`friendRemove` ends an existing friendship without the UI confirmation), `/inventory` (one inventory folder's
+folders, items and links with their UUIDs, asset/inventory types, descriptions, flags and asset ids; the root
+is the default, `?folder=<uuid>&limit=<n>` pages any folder and `?tree=1` adds every skeleton folder, so an
+agent can find the item ids the inventory actions need), `/object?id=<uuid>` or `/object?localId=<n>` (one object's full observed wire state plus its
 scene state: decoded path/profile volume parameters, a `shapeIsDefault` flag, the sculpt extra
 parameter with topology/mirror/invert, flags, click action, attachment/owner ids, transform, decoded
 TextureEntry faces, the parsed glTF material override faces, and whether the renderer has geometry/skin — with
@@ -279,6 +301,9 @@ point with its face, surface coordinate ST, texture coordinate UV, and front/bac
 overlays and flexible prims — with material identity, triangle/index counts, bounds and object ids, plus totals for
 batch count, distinct and shared materials, tiny batches and batches without an object id, broken down per kind;
 `smallest` lists the tiny batches first. Use it to explain draw-call counts and find merge candidates),
+`/cells` (the active static mesh's per-cell storage: vertex/index/batch counts, packed-GPU vertex bytes,
+4-byte pick tags, pick-object counts, legacy vertex arrays for the terrain base, and camera-tolerance
+reuse state, with totals — the quickest audit of the packed-cell memory floor and cache reuse),
 `/pick?x=<pixels>&y=<pixels>` (the nearest world or HUD hit at a viewport point without changing
 selection: object id, region-space hit position, ray distance, face/ST/UV, the observed object's
 local id/flags/name values, and each candidate mesh's own pick — static, avatar surface and hull,
@@ -323,7 +348,14 @@ smoothing — use it for repeatable captures from viewpoints the UI cannot reach
 composed linkset position and focuses the camera there; avatars aim 1.4 m above their root, so an agent
 can frame any object or avatar in one call), `teleport`, `turn`,
 `walk`, `stopWalking`, `stand`, `pickAvatar`, `pointShadows`, `spotShadows`, `directionalShadows`, `terrainDebug`,
-`bloom`, `ssao` (with `enabled`, default true; A/B toggles screen-space ambient occlusion, active on the
+`bloom`, `hud` (with `enabled`; hides the worn HUD overlay so world captures are not covered by HUD
+panels — the fixture's checker HUD otherwise sits across the view centre), `hoverText` (with
+`enabled`; A/Bs the llSetText hover-text pass, which draws each object's Text in its TextColor above
+the object using LLViewerObject::updateText's scale.z*0.6 anchor and LLHUDText's 8 m/4 m fade),
+`debugView` (with `mode`:
+1 renders world-space vertex normals as RGB, 2 renders the unlit base texture colour, 0 restores
+normal shading; `meshBuilds.debugView` reports the active mode — use it to audit windings, normal
+maps and material tints), `ssao` (with `enabled`, default true; A/B toggles screen-space ambient occlusion, active on the
 scene-target tiers; `meshBuilds.ssao` reports enabled/debug/active/size/lastMs), `ssaoDebug` (with `enabled`;
 shows the raw occlusion factor in grayscale, white = unoccluded, so contact shading and silhouette halos can be
 inspected directly), `gpuTiming` (enables/disables the per-stage `EXT_disjoint_timer_query` timers at runtime with
@@ -341,6 +373,20 @@ cards are rebaked about every 2 s from
 the current camera eye, and the farthest `limit` candidates form the active set with ±2-rank hysteresis so small
 distance changes do not flap; a baked card that leaves the active set stays pooled but is neither drawn nor hidden,
 and `meshBuilds.impostors` reports cards, active cards, bakes, skipped batches and drawn cards),
+`avatarComplexity` (with `limit`; sets the jelly-doll complexity limit — 0 = unlimited — for A/B runs;
+`/status.renderer.avatarComplexityLimit`/`jellyAvatars` report it and each `/avatars` row carries `jelly`),
+`avatarSurfaceArea` (with `limit`; sets `RenderAutoMuteSurfaceAreaLimit` in square metres — default 1000,
+0 disables, ignored while the complexity limit is 0; `/status.renderer.avatarSurfaceAreaLimit` reports it),
+`avatarComplexityMode` (with `mode` = 0 everyone, 1 always show friends, 2 only show friends; ports
+`RenderAvatarComplexityMode`, and mode 2 jelly-dolls every non-friend even with an unlimited complexity
+limit; `/status.renderer.avatarComplexityMode` and each `/avatars` row's `friend` flag report the inputs),
+`avatarRenderMode` (with `agent` and `mode` = `normal`/`always`/`never`; sets the official per-resident
+visual-mute setting — Always render exempts the resident from the complexity limit, Never render always draws
+a jelly doll — persisted across runs; `/avatars` rows carry `renderMode`),
+`jellyColorize` (with `enabled`; A/Bs the optional COLORIZE_JELLYDOLLS spectrum against the official grey4),
+`blockAvatar` (with `agent` and optional `name`/`block`; blocks the resident through the real grid mute list —
+or unblocks with `"block": false` — so the official blocked-resident invisibility path can be A/B captured;
+`/status.renderer.hiddenAvatars` and each `/avatars` row's `hidden` flag report the result),
 `materialChannels` (each of `normal`, `specular`, `emissive`, `occlusion` set to true
 disables that material texture channel by binding the flat fallback, for channel-isolation A/B captures;
 absent flags stay enabled and `meshBuilds.materialChannels` reports the state),
@@ -367,7 +413,24 @@ surface is suppressed, cyan where it draws, so the mask's landing position after
 mirrored across the water plane),
 `waterReflectionDebug` (with `enabled`; shows the raw planar reflection texture on the water surface instead of the
 Fresnel-weighted mix, so its content and alignment are directly visible),
-`attachmentBones`, `physicsTest`, `touchHud`, `touchObject`, `environmentPosition` (forces a
+`attachmentBones`, `physicsTest`, `touchHud`, `touchObject`,
+`scriptDialog` (answers a pending script dialog by `id`: a `button` label or `buttonIndex`, `text` for a
+text-box dialog, or `dismiss:true`/`mute:true`; GET `/scriptprompts` lists the open prompts),
+`scriptPermission` (answers a pending permission prompt by `id`: `granted` names/aliases such as
+`["animation","attach"]` or `deny:true`, with optional `mute:true`; the answer is clamped to what the
+script requested), `friendOffer` (sends a friendship offer to `agent`, optional `message`/`name`),
+`friendRespond` (accepts or declines a pending offer by `agent` with `accept` true/false; GET `/offers`
+lists them), `friendRemove` (ends an existing friendship by `agent` without the UI confirmation, for
+relationship-test cleanup), `inventoryRespond` (accepts into the inventory root or declines a pending
+inventory offer by `transactionId` with `accept` true/false), `inventoryOffer` (offers the inventory item
+`item` to `agent`, so the shipping helper and the offer flow can be exercised end to end),
+`inventoryTrash` (moves item `item` to Trash; `purge:true` deletes it, for cleaning up test items),
+`teleportRespond` (accepts — teleports to the
+lure — or declines a pending teleport offer by `transactionId`), `teleportOffer` (offers the current
+location to `agent`, optional `message`), `hoverHeight` (with `height`; posts the local avatar's hover
+offset through AgentPreferences, clamped to the official −3..3 m, and the effect can be read from every
+`/avatars` row's `hoverHeight`/`renderRoot`), `sitGround` (sits the local avatar on the ground),
+`stand` (stands it up through the view-model command so the seated state updates), `environmentPosition` (forces a
 day-cycle position 0..1 for sky/lighting captures; omit or send null to resume the region clock),
 `freezeTime` (with `enabled`, optional `time` seconds; freezes the render clock so water ripples, cloud drift,
 texture animation and the particle step stop advancing, making A/B captures pixel-stable; the sky shares the
@@ -401,8 +464,9 @@ benchmark for agents),
 take `{"enabled":false}` for A/B captures. `avatarAnimation` pauses or resumes the 30 Hz avatar pose
 tick (with `enabled`) while the 3D view keeps rendering, so frame pacing can be compared with and
 without posing; `/status.timers` reports `worldViewVisible`, `windowActive` and
-`avatarAnimationPaused`. `/world` also reports each avatar's driven physics morph
-weights.
+`avatarAnimationPaused`, and `animationJellySkipped` counts the jelly dolls whose animations the
+tick shelved this pass (official non-normal appearances play no animations). `/world` also reports
+each avatar's driven physics morph weights.
 `touchHud` touches the front-facing HUD surface under `x`/`y` with the same face and
 llDetectedTouchST/UV values a real click sends. Diagnostics callers can vary the convention with
 `stFlipU`, `stFlipV`, `uvFlipU`, `uvFlipV`, explicit `stU`/`stV`/`uvU`/`uvV`, a `face` filter,
@@ -556,8 +620,8 @@ the diagnostics URL.
   submissions that survived the per-slot uniform and per-unit bind caches, which is the evidence for whether a
   batching or UBO change would remove real work. Shadow work is separate: `meshBuilds.shadowDrawStats` reports
   the most recent capture pass (`pass` = directional/spot/point), submitted batches/triangles, and skipped
-  casters by reason (blended, sub-texel, frustum/cone-culled, impostor card). Shadow maps are cached, so these
-  counters describe the last capture, not the last frame.
+  casters by reason (blended, sub-texel, frustum/cone-culled, impostor card, jelly doll, invisiprim). Shadow maps
+  are cached, so these counters describe the last capture, not the last frame.
 
 Pitfalls: the status line's FPS is a 600-frame mean, not an instantaneous counter; `drawStats` describes the last
 main-view pass (not shadow, probe or mirror passes); `renderer.stages` is the last frame while `stagesAverage` is the
@@ -645,6 +709,34 @@ Grid HTTP uses a bounded connection pool (32 per server, HTTP/2 preferred with a
   impostors on a roughly 2 s rebake cadence, replacing their skinned draw calls with one camera-facing
   card each. The tier is on by default and can be turned off in Preferences > World or overridden by
   the diagnostics `impostors` action; a candidate keeps its full geometry until its first bake lands.
+  Preferences > World also has a **Maximum avatar complexity** selector (Unlimited by default, matching the
+  official `RenderAvatarMaxComplexity` 0): residents whose estimated ARC-style cost exceeds the limit render as
+  flat-coloured jelly dolls with every attachment hidden, in the official `LLColor4::grey4` that
+  `calcMutedAVColor` produces (the released viewer is built without `COLORIZE_JELLYDOLLS`); the optional
+  **Colour jelly dolls** checkbox draws the UUID-derived muted spectrum instead. The official
+  `RenderAutoMuteSurfaceAreaLimit` rule is also ported (default 1000 m², 0 disables, ignored entirely while
+  the complexity limit is Unlimited): a resident whose worn linksets exceed that summed primitive area turns
+  into a jelly doll even when the render cost is under the limit. A **Complexity limit applies to** selector
+  ports `RenderAvatarComplexityMode`: Everyone (default), Always show friends (friends exempt from both
+  limits), or Only show friends (friends exempt, everyone else a jelly doll even below the limits). The self
+  avatar is never muted.
+  Right-clicking a resident in the 3D view offers the official per-resident render setting — Render
+  normally, Always render (exempt from both limits) and Never render (always a jelly doll) — persisted
+  like `LLRenderMuteList`; blocking still hides the avatar regardless, matching `getOverallAppearance`'s
+  priority order. The `avatarComplexity` action sets the limit, `avatarSurfaceArea` the area limit,
+  `avatarComplexityMode` the friends mode and `avatarRenderMode` one resident's mode for A/B runs.
+  Residents blocked through the grid mute list render as the official `AOA_INVISIBLE`: their body,
+  attachments, name tag and impostor card disappear entirely (Agent-id mutes only, matching
+  `LLMuteList::isMuted`; the self avatar is exempt). The hidden set is rebuilt from
+  `MuteListEntryUpdated`/`Removed`/`Downloaded`/`CacheLoaded`/`Cleared` events and includes mutes applied this
+  session; the `blockAvatar` diagnostics action blocks or unblocks a resident by UUID for live A/B runs.
+  Avatar hover height is rendered: the AppearanceHover block and the local AgentPreferences offset raise
+  the render root of remote and local avatars (body, attachments, name tag and impostor card) by up to the
+  official ±3 m while the simulator position used for movement, picking and radar stays unchanged
+  (llvoavatar.cpp:4803, 4829, 4897). The self hover is folded into the published self presentation and the
+  camera position (matching the default `HoverHeightAffectsCamera`). Seated avatars skip the offset like the
+  official `!isSitting()` gate. A hover jump presents as a fresh motion sample so the root predictor adopts
+  it immediately.
   Static GLTF materials load UUID-based base-color, normal, metallic-roughness, emissive, and occlusion
   textures, including texture transforms, occlusion strength, alpha mode, double-sided state, and
   independent UV0–UV3 selection per texture channel. GLTF `COLOR_0` values are decoded as linear
@@ -768,7 +860,10 @@ Grid HTTP uses a bounded connection pool (32 per server, HTTP/2 preferred with a
   directional-shadow passes; the direct light switches to a dim moonlight fill when the sun is down
   (`LLSettingsSky::getLightDirection`/`calculateLightSettings`), and the directional shadow follows the
   same active light, so moon shadows render while the moon is above the horizon instead of switching off
-  at sunset. The haze colors become the sky gradient dimmed toward a moonlit floor at night. The sky also evaluates the
+  at sunset. The direct-light hue also follows `calcAtmosphericVars`' zenith-path extinction
+  (`exp(-(blue_density + haze_density·0.25)·density_multiplier·max_y / light elevation)`), so a low sun
+  reddens and dims the light; `/status.renderer.environmentLightColor` reports the effective colour. The haze
+  colors become the sky gradient dimmed toward a moonlit floor at night. The sky also evaluates the
   EEP atmospheric haze color for the active frame (`skyF.glsl`'s transmittance, sun-elevation attenuation and
   azimuthal glow) and blends it into the horizon near the sun, so the glow follows the sun's position while the
   base gradient keeps the authored palette. The `atmosphereGradient` action additionally evaluates the full
@@ -823,11 +918,26 @@ Grid HTTP uses a bounded connection pool (32 per server, HTTP/2 preferred with a
   halves, which separate scheduler stalls, GC churn and render cost. `renderer.timers` attributes allocation
   per periodic task (`worldTickAllocatedBytes`, `lodScanAllocatedBytes`, `radarTickAllocatedBytes`,
   `animationTickAllocatedBytes`); a settled Shermerville window measured world 24 KB/s, LOD 0, radar 82 KB/s and
-  the 30 Hz avatar pose tick 6.1 MB/s of a 7.3 MB/s process total, with 0 hitches. The World tab's **Perf** toggle opens an overlay
+  the 30 Hz avatar pose tick 6.1 MB/s of a 7.3 MB/s process total, with 0 hitches. Object updates are attributed
+  separately: `objectUpdates` counts the window and `objectDecodeMs`/`objectDecodeAllocatedBytes`,
+  `objectApplyMs`/`objectApplyAllocatedBytes` and `objectAssetQueueMs`/`objectAssetQueueAllocatedBytes` report
+  per-update averages for material decode, scene apply and asset queueing since the last `resetPerformance`.
+  A live Sandbox Island window measured decode 0.008 ms/392 B, apply 0.022 ms/2.2 KB and asset queue
+  0.015–0.024 ms/776 B per update (the queue phase spikes during region entry while genuinely new textures are
+  fetched; the 576 B steady-state figure below includes the material-queue dedupe). The window also keeps the
+  largest asset-queue update with its object: `objectAssetQueueMaxMs`, `objectAssetQueueMaxAllocatedBytes`,
+  `objectAssetQueueMaxObjectId`, `objectAssetQueueMaxLocalId`, `objectAssetQueueMaxShape` and
+  `objectAssetQueueMaxFaces`, which exposed a 45-face Box bursting at 818 KB/update before cached PBR
+  documents and duplicate legacy material ids stopped being re-requested per face (now 144 KB once, then
+  576 B steady). The World tab's **Perf** toggle opens an overlay
   with frame p50/p95, CPU and GPU stage costs, draw counts, resident textures and GC counts (`renderer.performanceText`
   in `/status`; the `performanceOverlay` input action toggles it). Preferences > World can pick Low/Balanced/High
   automatically from the reported `GL_RENDERER` (opt-in; software and Intel HD/UHD parts get Low, other integrated
-  GPUs Balanced, NVIDIA/AMD discrete parts High), and exposes a 0.5×–2× volume-detail bias (the viewer's
+  GPUs Balanced, NVIDIA/AMD discrete parts High, with a discrete part under 2 GB VRAM dropping to Balanced). GLES
+  exposes no VRAM total, so on Windows `GraphicsMemoryQuery` reads the adapter memory from DXGI and estimates the
+  budget like the official viewer (Intel shared-memory parts cap at 25% of physical memory); `/status`
+  `renderer.qualityResources` reports the adapter name, vendor, dedicated/shared/budget/physical megabytes and a
+  `vramQuery` result string, and the preference exposes a 0.5×–2× volume-detail bias (the viewer's
   `RenderVolumeLODFactor`) that changes prim tessellation without moving the draw distance. `renderer.loadTimeline`
   records region-entry milestones (first terrain, objects, 90% of the settled object count, texture decode, texture
   upload) and live pending/decoded/uploaded counts. The viewer sends the effective world draw distance in the
@@ -847,7 +957,11 @@ Grid HTTP uses a bounded connection pool (32 per server, HTTP/2 preferred with a
   `gpuTextureResolutionReductions`, `deferredUploads` and `gpuTextureUploadFailures` in `/status`.
   Static geometry is split into
   32 m region cells with per-cell VAO/VBO/IBO buffers; a static object edit re-tessellates and re-uploads only
-  its cell while the rest keep drawing (`renderer.meshBuilds.activeStaticCells`/`staticCellsReused`).
+  its cell while the rest keep drawing (`renderer.meshBuilds.activeStaticCells`/`staticCellsReused`). Each built
+  cell retains its vertices in the 44-byte GPU layout plus one 4-byte pick tag per vertex (object index and
+  face-relative material slot) instead of the 112-byte `WorldVertex` array, so the upload copies the retained
+  bytes directly and picking reads positions/UVs from them; this halved the density-128 build allocation
+  (1,464 → 716 MB) and cut the working set from 1,697 to 1,042 MB.
   `renderer.meshBuilds.drawStats` breaks the last main-view pass's submissions down by kind (static/cell,
   self avatar, remote avatar, flexible) with drawn batches and triangles, opaque versus transparent totals,
   and how many draw calls use normal maps, PBR materials, emissive maps, glow, bump, fullbright or terrain
@@ -888,6 +1002,22 @@ Grid HTTP uses a bounded connection pool (32 per server, HTTP/2 preferred with a
   `uModel` path, and `LIBFOPSLOP_WORLD_FIXTURE_EDIT=1` retints a static prim every five seconds so
   stationary-camera rebuilds exercise the per-cell static geometry cache (see
   `renderer.meshBuilds.staticCellCacheHits/Misses/Cells` in `/status`).
+  `LIBFOPSLOP_WORLD_FIXTURE_FOLIAGE=1` (the launcher's `-Foliage` switch) plants one grass object with
+  the official species texture, 32 alpha blades and a synthetic tapered blade image at (122, 120), plus
+  an Oak (tree species 1) with the official recursive branch generator and a synthetic bark/leaf species
+  map at (126, 118), so the species/foliage paths can be inspected offline without changing the five
+  regression views. The grass and tree meshes follow the official `LLVOGrass`/`LLVOTree` generators:
+  32 blades per grass object from `grass.xml` with the official gaussian spread (σ 0.15 × object
+  scale), positive lean, width/height mod and per-corner terrain-height sampling (blades plant on the
+  ground instead of the prim box), the official blade-count LOD (32 down to 1 by projected size;
+  `meshBuilds.grassObjects`/`grassBlades` report the last build), and the tree branch recursion (tapered cylinders
+  with Perlin-noise radii from `trees.xml` `noise_mag`/`noise_scale`, droop/twist/taper, and 16-vertex
+  crossed leaf quads with the official slanted normals). Both foliage types use the official alpha-mask
+  path (0.5 cutoff, back-face culling, depth writes), so they render as opaque cutout batches and cast
+  cutout shadows; the species-quad windings already provide both faces. Trees pick their branch-cylinder LOD from the
+  official apparent-angle and projected-size rule (10/5/4/3 slices); `meshBuilds.treeLods` reports how
+  many trees were tessellated at each LOD in the last static build, and the fixture Oak drops from
+  4,920 to ~3,000 whole-scene vertices at 65–80 m with the same crown.
 - No voice. Some region assets and visual effects remain unsupported as listed above.
 - No MFA or terms-acceptance flow. Those logins are reported with an explanation.
 - Uploads accept caller-encoded assets only: JPEG2000 for textures and snapshots, Ogg Vorbis for

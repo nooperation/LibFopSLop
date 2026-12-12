@@ -15,7 +15,8 @@ namespace LibFopSLop.Avalonia.World
             Vector3 cameraPosition,
             float drawDistance,
             Guid selfAvatarId,
-            int maximumFullRemoteAvatars)
+            int maximumFullRemoteAvatars,
+            IReadOnlySet<Guid>? hiddenAvatars = null)
         {
             ArgumentNullException.ThrowIfNull(scene);
             if (maximumFullRemoteAvatars < 0)
@@ -30,7 +31,8 @@ namespace LibFopSLop.Avalonia.World
                 drawDistance,
                 selfAvatarId,
                 maximumFullRemoteAvatars,
-                objectsByLocalId);
+                objectsByLocalId,
+                hiddenAvatars);
             if (selection.ProxyAvatars.Count == 0)
             {
                 return null;
@@ -44,6 +46,12 @@ namespace LibFopSLop.Avalonia.World
             {
                 if (avatar.Shape != WorldPrimitiveShape.Avatar || selection.ProxyAvatars.Contains(avatar.Id) == false)
                 {
+                    continue;
+                }
+
+                if (hiddenAvatars is not null && hiddenAvatars.Contains(avatar.Id))
+                {
+                    // Blocked residents are AOA_INVISIBLE on the official viewer; no proxy either.
                     continue;
                 }
 

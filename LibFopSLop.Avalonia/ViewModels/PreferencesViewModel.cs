@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using LibFopSLop.Avalonia.Services;
+using LibFopSLop.Avalonia.World;
 
 namespace LibFopSLop.Avalonia.ViewModels
 {
@@ -41,12 +42,16 @@ namespace LibFopSLop.Avalonia.ViewModels
         private bool _qualityAuto;
         private bool _showNameTags;
         private bool _avatarImpostors;
+        private int _avatarComplexityIndex;
+        private int _avatarComplexityModeIndex;
+        private bool _colorizeJellyDolls;
         private int _volumeLodIndex;
 
         private static readonly double[] ScaleValues = [1.0, 1.25, 1.5, 1.75, 2.0];
         private static readonly int[] NeighborRegionValues = [0, 1, 2, 3, 4, 5, 6, 7, 8];
         private static readonly int[] NetworkBandwidthValues = [500, 1000, 1500, 2000, 3000, 5000, 7500, 10000];
         private static readonly double[] VolumeLodValues = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+        private static readonly uint[] AvatarComplexityValues = [0u, 50_000u, 100_000u, 150_000u, 250_000u, 500_000u];
 
         public PreferencesViewModel(MainViewModel owner)
         {
@@ -78,6 +83,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             _qualityAuto = settings.WorldQualityAuto;
             _showNameTags = settings.WorldShowNameTags;
             _avatarImpostors = settings.WorldAvatarImpostors;
+            _avatarComplexityIndex = NearestAvatarComplexityIndex(settings.WorldAvatarMaxComplexity);
+            _avatarComplexityModeIndex = Math.Clamp((int)settings.WorldAvatarComplexityMode, 0, 2);
+            _colorizeJellyDolls = settings.WorldAvatarColorizeJellyDolls;
             _volumeLodIndex = NearestVolumeLodIndex(settings.WorldVolumeLodBias);
 
             var voices = new List<string> { "(System default voice)" };
@@ -101,6 +109,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             NeighborRegionOptions = ["None (current region only)", "1 region", "2 regions", "3 regions", "4 regions", "5 regions", "6 regions", "7 regions", "8 regions"];
             NetworkBandwidthOptions = ["500 Kbps", "1000 Kbps", "1500 Kbps", "2000 Kbps", "3000 Kbps (default)", "5000 Kbps", "7500 Kbps", "10000 Kbps"];
             VolumeLodOptions = ["0.5× (lowest detail)", "0.75× (reduced)", "1× (default)", "1.25× (higher)", "1.5× (high)", "2× (highest)"];
+            AvatarComplexityOptions = ["Unlimited (default)", "50,000", "100,000", "150,000", "250,000", "500,000"];
+            AvatarComplexityModeOptions = ["Everyone", "Always show friends", "Only show friends"];
             TestAnnouncementCommand = new RelayCommand(TestAnnouncement);
             ResetColorPaletteCommand = new RelayCommand(ResetColorPalette);
             LoadColorRows();
@@ -113,6 +123,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         public IReadOnlyList<string> NeighborRegionOptions { get; }
         public IReadOnlyList<string> NetworkBandwidthOptions { get; }
         public IReadOnlyList<string> VolumeLodOptions { get; }
+        public IReadOnlyList<string> AvatarComplexityOptions { get; }
+        public IReadOnlyList<string> AvatarComplexityModeOptions { get; }
         public IReadOnlyList<string> Voices { get; }
         public RelayCommand TestAnnouncementCommand { get; }
         public RelayCommand ResetColorPaletteCommand { get; }
@@ -220,6 +232,27 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             get => _avatarImpostors;
             set => SetProperty(ref _avatarImpostors, value);
+        }
+
+        /// <summary>Complexity limit above which remote avatars render as jelly dolls (0 = unlimited).</summary>
+        public int AvatarComplexityIndex
+        {
+            get => _avatarComplexityIndex;
+            set => SetProperty(ref _avatarComplexityIndex, Math.Clamp(value, 0, AvatarComplexityValues.Length - 1));
+        }
+
+        /// <summary>Opt-in COLORIZE_JELLYDOLLS look: UUID spectrum instead of the official grey.</summary>
+        public bool ColorizeJellyDolls
+        {
+            get => _colorizeJellyDolls;
+            set => SetProperty(ref _colorizeJellyDolls, value);
+        }
+
+        /// <summary>RenderAvatarComplexityMode: 0 everyone, 1 always show friends, 2 only show friends.</summary>
+        public int AvatarComplexityModeIndex
+        {
+            get => _avatarComplexityModeIndex;
+            set => SetProperty(ref _avatarComplexityModeIndex, Math.Clamp(value, 0, 2));
         }
 
         public int VolumeLodIndex
@@ -362,6 +395,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             settings.WorldQualityAuto = QualityAuto;
             settings.WorldShowNameTags = ShowNameTags;
             settings.WorldAvatarImpostors = AvatarImpostors;
+            settings.WorldAvatarMaxComplexity = AvatarComplexityValues[Math.Clamp(AvatarComplexityIndex, 0, AvatarComplexityValues.Length - 1)];
+            settings.WorldAvatarColorizeJellyDolls = ColorizeJellyDolls;
+            settings.WorldAvatarComplexityMode = (WorldAvatarComplexityMode)Math.Clamp(AvatarComplexityModeIndex, 0, 2);
             settings.WorldVolumeLodBias = VolumeLodValues[VolumeLodIndex];
             settings.AnnounceChat = AnnounceChat;
             settings.AnnounceInstantMessages = AnnounceInstantMessages;
@@ -409,6 +445,20 @@ namespace LibFopSLop.Avalonia.ViewModels
             for (var index = 1; index < VolumeLodValues.Length; index++)
             {
                 if (Math.Abs(VolumeLodValues[index] - bias) < Math.Abs(VolumeLodValues[best] - bias))
+                {
+                    best = index;
+                }
+            }
+
+            return best;
+        }
+
+        private static int NearestAvatarComplexityIndex(uint limit)
+        {
+            var best = 0;
+            for (var index = 1; index < AvatarComplexityValues.Length; index++)
+            {
+                if (Math.Abs((long)AvatarComplexityValues[index] - limit) < Math.Abs((long)AvatarComplexityValues[best] - limit))
                 {
                     best = index;
                 }

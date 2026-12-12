@@ -67,16 +67,46 @@ namespace LibFopSLop.Avalonia.World
 
             if (avatar.ParentLocalId == 0 || objectsByLocalId.ContainsKey(avatar.ParentLocalId) == false)
             {
-                return new WorldAvatarRoot(avatar.Position, avatar.Rotation, avatar.Scale, avatar.Velocity, avatar.Acceleration, avatar.MotionTimestamp, false);
+                return new WorldAvatarRoot(
+                    ApplyHover(avatar.Position, avatar.AvatarHoverHeight),
+                    avatar.Rotation,
+                    avatar.Scale,
+                    avatar.Velocity,
+                    avatar.Acceleration,
+                    avatar.MotionTimestamp,
+                    false);
             }
 
             var transform = SecondLifeCoordinates.ResolveObjectTransform(avatar, objectsByLocalId);
             if (Matrix4x4.Decompose(transform, out var scale, out var rotation, out var translation) == false)
             {
-                return new WorldAvatarRoot(transform.Translation, avatar.Rotation, avatar.Scale, Vector3.Zero, Vector3.Zero, 0, true);
+                return new WorldAvatarRoot(
+                    ApplyHover(transform.Translation, avatar.AvatarHoverHeight),
+                    avatar.Rotation,
+                    avatar.Scale,
+                    Vector3.Zero,
+                    Vector3.Zero,
+                    0,
+                    true);
             }
 
-            return new WorldAvatarRoot(translation, rotation, scale, Vector3.Zero, Vector3.Zero, 0, true);
+            return new WorldAvatarRoot(
+                ApplyHover(translation, avatar.AvatarHoverHeight),
+                rotation,
+                scale,
+                Vector3.Zero,
+                Vector3.Zero,
+                0,
+                true);
+        }
+
+        /// <summary>
+        /// LLVOAvatar adds the hover offset to the rendered root without changing the position the
+        /// simulator or picking uses (llvoavatar.cpp:4803, 4829, 4897). Region Z is up.
+        /// </summary>
+        private static Vector3 ApplyHover(Vector3 position, float hoverHeight)
+        {
+            return hoverHeight == 0f ? position : position + new Vector3(0f, 0f, hoverHeight);
         }
     }
 

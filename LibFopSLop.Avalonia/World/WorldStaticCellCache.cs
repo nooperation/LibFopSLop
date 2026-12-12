@@ -33,6 +33,20 @@ namespace LibFopSLop.Avalonia.World
 
         public WorldVertex[] Vertices { get; }
 
+        /// <summary>GPU-packed vertices retained from the build (44 bytes each), or null for legacy cells.</summary>
+        public byte[]? PackedVertices { get; init; }
+
+        /// <summary>Per-vertex pick tags matching <see cref="PackedVertices"/>.</summary>
+        public uint[]? PickTags { get; init; }
+
+        /// <summary>The object table <see cref="PickTags"/> indexes.</summary>
+        public IReadOnlyList<WorldPickVertexObject>? PickVertexObjects { get; init; }
+
+        /// <summary>Vertices in the cached cell, whichever storage it uses.</summary>
+        public int VertexCount => PackedVertices is { Length: > 0 } packed
+            ? packed.Length / WorldVertexPacker.Stride
+            : Vertices.Length;
+
         /// <summary>Batched vertex indices local to <see cref="Vertices"/>.</summary>
         public uint[] LocalIndices { get; }
 
@@ -187,7 +201,7 @@ namespace LibFopSLop.Avalonia.World
             if ((uint)cell < (uint)_cells.Length
                 && _cells[cell] is { } entry
                 && entry.Serial == serial
-                && (entry.Geometry.Vertices.Length == 0 || IsCameraCloseEnough(entry.Geometry, cameraPosition) == true))
+                && (entry.Geometry.VertexCount == 0 || IsCameraCloseEnough(entry.Geometry, cameraPosition) == true))
             {
                 Interlocked.Increment(ref _hits);
                 geometry = entry.Geometry;

@@ -18,13 +18,36 @@ public sealed class WorldObjectContextMenuTests
     }
 
     [Fact]
-    public void AvatarMenuOffersProfileAndZoomOnly()
+    public void AvatarMenuOffersProfileZoomAndRenderModes()
     {
         var items = WorldObjectContextMenu.Build(Info(isAvatar: true, handlesTouch: true, isSittable: true, seated: true));
 
         Assert.Equal(
-            new[] { WorldContextMenuAction.Profile, WorldContextMenuAction.ZoomIn },
+            new[]
+            {
+                WorldContextMenuAction.Profile,
+                WorldContextMenuAction.ZoomIn,
+                WorldContextMenuAction.Separator,
+                WorldContextMenuAction.RenderNormal,
+                WorldContextMenuAction.RenderAlways,
+                WorldContextMenuAction.RenderNever,
+            },
             items.Select(item => item.Action));
+        Assert.True(items[3].IsChecked);
+        Assert.False(items[4].IsChecked);
+        Assert.False(items[5].IsChecked);
+    }
+
+    [Fact]
+    public void AvatarRenderMenuChecksTheSavedVisualMuteSetting()
+    {
+        var items = WorldObjectContextMenu.Build(Info(
+            isAvatar: true,
+            renderMode: WorldAvatarRenderMode.NeverRender));
+
+        Assert.False(items.Single(item => item.Action == WorldContextMenuAction.RenderNormal).IsChecked);
+        Assert.False(items.Single(item => item.Action == WorldContextMenuAction.RenderAlways).IsChecked);
+        Assert.True(items.Single(item => item.Action == WorldContextMenuAction.RenderNever).IsChecked);
     }
 
     [Fact]
@@ -111,7 +134,8 @@ public sealed class WorldObjectContextMenuTests
         ObjectClickAction? clickAction = null,
         bool isSittable = false,
         bool seated = false,
-        bool canFocus = true)
+        bool canFocus = true,
+        WorldAvatarRenderMode renderMode = WorldAvatarRenderMode.Normal)
     {
         return new WorldObjectContextMenuInfo(
             hasObject,
@@ -121,6 +145,7 @@ public sealed class WorldObjectContextMenuTests
             clickAction,
             isSittable,
             seated,
-            canFocus);
+            canFocus,
+            renderMode);
     }
 }

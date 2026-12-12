@@ -38,6 +38,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         private WorldSceneSnapshot? _renderObjectLodScanScene;
         private readonly Dictionary<uint, WorldSceneObject> _renderObjectLodScanObjects = [];
         private int _renderObjectLodScanCursor;
+        // Scratch set for one object's texture queues; the object-update path is UI-thread only, so the
+        // set is cleared and reused instead of allocating a Distinct/HashSet per update.
+        private readonly HashSet<Guid> _queuedTextureScratch = [];
         // Resolved world positions for texture demand, keyed by object id and reused while the same
         // scene object instance remains. Linked prims resolve their parent chain every pass otherwise.
         private readonly Dictionary<Guid, TextureDemandPosition> _textureDemandPositions = [];
@@ -71,6 +74,11 @@ namespace LibFopSLop.Avalonia.ViewModels
         private readonly Dictionary<Guid, IReadOnlyDictionary<int, WorldSurfaceMaterial>> _avatarCompositionMaterials = new();
         private readonly Dictionary<Guid, int> _avatarAppearanceCompositionVersions = [];
         private int? _selfCofVersion;
+        // The local agent's hover height; the self appearance and AgentPreferences events update it.
+        private float _selfHoverHeight;
+        // The last dead-reckoned self position (without hover); the tick re-publishes it with the
+        // current hover/seat state so a hover change applies without another movement event.
+        private Vector3? _selfPresentedBasePosition;
         private readonly Dictionary<string, int> _selfCompositionTextureFaces = new(StringComparer.Ordinal)
         {
             ["head"] = SecondLifeAvatarGeometryBuilder.HeadMaterialFace,
@@ -118,6 +126,10 @@ namespace LibFopSLop.Avalonia.ViewModels
         private readonly Dictionary<Guid, SecondLifeAnimationSample> _avatarBlendedSamples = new();
         /// <summary>The worn-mesh joint overrides last applied to each posed avatar, for live diagnostics.</summary>
         private readonly Dictionary<Guid, SecondLifeJointOverrides> _avatarJointOverrides = new();
+        // Signature of the worn rigged-mesh inputs the overrides were built from. The overrides depend
+        // only on those skins and the static skeleton definition, so an unchanged signature reuses the
+        // previous instance instead of rebuilding two arrays and a dictionary 30 times a second.
+        private readonly Dictionary<Guid, ulong> _avatarJointOverrideSignatures = new();
         private readonly Dictionary<Guid, SecondLifeAvatarPhysicsController> _avatarPhysics = new();
         private readonly Dictionary<Guid, Matrix4x4[]> _avatarBodyPalettes = [];
         private readonly HashSet<Guid> _avatarPhysicsGeometryPending = [];
@@ -142,6 +154,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private long _avatarAnimationTickCounter;
         private long _animationPrepMilliseconds;
         private long _animationAvatarMilliseconds;
+        private int _animationJellySkipped;
         private long _animationPublishMilliseconds;
         // Region-entry load milestones; -1 means the milestone has not been observed for the current region.
         private long _loadTimelineStartedTimestamp;
@@ -708,6 +721,362 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        private static readonly IReadOnlyDictionary<Guid, Vector4> s_noJellyAvatars = new Dictionary<Guid, Vector4>();
+        private IReadOnlyDictionary<Guid, Vector4> _jellyAvatarColors = s_noJellyAvatars;
+
+        /// <summary>Everything the jelly scan depends on; the scan is skipped while this is unchanged.</summary>
+        private readonly record struct JellyScanKey(
+            long Revision,
+            long TextureRevision,
+            long AvatarGeometryVersion,
+            uint Limit,
+            long RenderModeRevision,
+            bool Colorize,
+            float AreaLimit,
+            WorldAvatarComplexityMode ComplexityMode);
+
+        private static readonly JellyScanKey InvalidJellyScanKey = new(
+            -1, -1, -1, 0, -1, false, -1f, WorldAvatarComplexityMode.LimitByComplexity);
+
+        private JellyScanKey _jellyScanKey = InvalidJellyScanKey;
+        private long _avatarRenderModeRevision;
+
+        private static readonly HashSet<Guid> s_noHiddenAvatars = [];
+        private IReadOnlySet<Guid> _hiddenAvatars = s_noHiddenAvatars;
+
+        /// <summary>
+        /// Residents blocked through the grid mute list. The renderer hides their avatars entirely, the
+        /// official AOA_INVISIBLE path (LLVOAvatar::getOverallAppearance, llvoavatar.cpp:12094-12097).
+        /// Bound to the viewport; names and attachments disappear with the avatar.
+        /// </summary>
+        public IReadOnlySet<Guid> HiddenAvatars => _hiddenAvatars;
+
+        internal void HandleMuteListEntryUpdated(ObjectMuteEntry entry)
+        {
+            if (entry.Type == ObjectMuteType.Agent && entry.Id != Guid.Empty)
+            {
+                if (_hiddenAvatars.Contains(entry.Id) == false)
+                {
+                    var next = new HashSet<Guid>(_hiddenAvatars) { entry.Id };
+                    _hiddenAvatars = next;
+                    RefreshNameTagDirectory();
+                    InvalidateJellyScan();
+                    OnPropertyChanged(nameof(HiddenAvatars));
+                }
+
+                return;
+            }
+
+            RefreshHiddenAvatars();
+        }
+
+        /// <summary>Rebuilds the hidden set from the grid mute list plus mutes applied this session.</summary>
+        internal void RefreshHiddenAvatars()
+        {
+            var ids = new HashSet<Guid>();
+            if (_session.Client?.Chat is { } chat)
+            {
+                foreach (var entry in chat.ServerMutes)
+                {
+                    AddBlockedAgent(ids, entry);
+                }
+
+                foreach (var entry in chat.AppliedServerMutes)
+                {
+                    AddBlockedAgent(ids, entry);
+                }
+            }
+
+            var changed = ids.Count != _hiddenAvatars.Count || ids.Except(_hiddenAvatars).Any();
+            _hiddenAvatars = ids.Count == 0 ? s_noHiddenAvatars : ids;
+            if (changed)
+            {
+                RefreshNameTagDirectory();
+                InvalidateJellyScan();
+            }
+
+            OnPropertyChanged(nameof(HiddenAvatars));
+        }
+
+        /// <summary>Forces the next jelly scan to see a changed render override or blocked set.</summary>
+        private void InvalidateJellyScan()
+        {
+            _jellyScanKey = InvalidJellyScanKey;
+            RefreshJellyAvatars();
+        }
+
+        private static void AddBlockedAgent(HashSet<Guid> ids, ObjectMuteEntry entry)
+        {
+            if (entry.Type == ObjectMuteType.Agent && entry.Id != Guid.Empty)
+            {
+                ids.Add(entry.Id);
+            }
+        }
+
+        /// <summary>
+        /// Remote avatars above the complexity limit, mapped to their official jelly-doll tint. Bound to
+        /// the viewport; empty when the limit is 0 (the official default = unlimited).
+        /// </summary>
+        public IReadOnlyDictionary<Guid, Vector4> JellyAvatarColors
+        {
+            get => _jellyAvatarColors;
+            private set
+            {
+                if (ReferenceEquals(_jellyAvatarColors, value))
+                {
+                    return;
+                }
+
+                _jellyAvatarColors = value;
+                OnPropertyChanged();
+            }
+        }
+
+        /// <summary>
+        /// ARC-style complexity limit for remote avatars (RenderAvatarMaxComplexity): avatars above it
+        /// render as flat-coloured jelly dolls with their attachments hidden. 0 = unlimited.
+        /// </summary>
+        public int WorldAvatarMaxComplexity
+        {
+            get => (int)Math.Min(_settings.WorldAvatarMaxComplexity, 1_000_000u);
+            set
+            {
+                var clamped = (uint)Math.Clamp(value, 0, 1_000_000);
+                if (_settings.WorldAvatarMaxComplexity == clamped)
+                {
+                    return;
+                }
+
+                _settings.WorldAvatarMaxComplexity = clamped;
+                _settings.Save();
+                _jellyScanKey = InvalidJellyScanKey;
+                RefreshJellyAvatars();
+                OnPropertyChanged();
+            }
+        }
+
+        /// <summary>
+        /// Official RenderAutoMuteSurfaceAreaLimit: with a non-zero complexity limit, worn linksets
+        /// whose summed largest primitive axis exceeds this area turn the resident into a jelly doll.
+        /// 0 disables the rule; it is ignored while the complexity limit is 0.
+        /// </summary>
+        public double WorldAvatarMaxAttachmentArea
+        {
+            get => _settings.WorldAvatarMaxAttachmentArea;
+            set
+            {
+                var clamped = Math.Clamp(value, 0.0, 1_000_000.0);
+                if (Math.Abs(_settings.WorldAvatarMaxAttachmentArea - clamped) < 1e-9)
+                {
+                    return;
+                }
+
+                _settings.WorldAvatarMaxAttachmentArea = clamped;
+                _settings.Save();
+                _jellyScanKey = InvalidJellyScanKey;
+                RefreshJellyAvatars();
+                OnPropertyChanged();
+            }
+        }
+
+        /// <summary>
+        /// Official RenderAvatarComplexityMode: the complexity/area limits apply to everyone
+        /// (default), spare friends, or apply only to friends.
+        /// </summary>
+        public WorldAvatarComplexityMode WorldAvatarComplexityMode
+        {
+            get => _settings.WorldAvatarComplexityMode;
+            set
+            {
+                if (_settings.WorldAvatarComplexityMode == value)
+                {
+                    return;
+                }
+
+                _settings.WorldAvatarComplexityMode = value;
+                _settings.Save();
+                _jellyScanKey = InvalidJellyScanKey;
+                RefreshJellyAvatars();
+                OnPropertyChanged();
+            }
+        }
+
+        /// <summary>
+        /// Per-avatar render overrides (the official LLRenderMuteList visual-mute setting). The
+        /// resolved jelly colours already carry the rendering effect; this map feeds the context
+        /// menu and diagnostics.
+        /// </summary>
+        public IReadOnlyDictionary<Guid, WorldAvatarRenderMode> AvatarRenderModes => _settings.WorldAvatarRenderModes;
+
+        public WorldAvatarRenderMode AvatarRenderModeFor(Guid avatarId)
+        {
+            return _settings.WorldAvatarRenderModes.TryGetValue(avatarId, out var mode)
+                ? mode
+                : WorldAvatarRenderMode.Normal;
+        }
+
+        /// <summary>
+        /// Sets the per-avatar render override and persists it, then recomputes the jelly-doll set.
+        /// Matching the official priority, NeverRender always draws a jelly doll and AlwaysRender
+        /// exempts the resident from the complexity limit; a blocked resident stays invisible.
+        /// </summary>
+        public void SetAvatarRenderMode(Guid avatarId, WorldAvatarRenderMode mode)
+        {
+            if (avatarId == Guid.Empty)
+            {
+                return;
+            }
+
+            var modes = _settings.WorldAvatarRenderModes;
+            if (mode == WorldAvatarRenderMode.Normal)
+            {
+                if (modes.Remove(avatarId) == false)
+                {
+                    return;
+                }
+            }
+            else
+            {
+                if (modes.TryGetValue(avatarId, out var existing) && existing == mode)
+                {
+                    return;
+                }
+
+                modes[avatarId] = mode;
+            }
+
+            _settings.Save();
+            _avatarRenderModeRevision++;
+            _jellyScanKey = InvalidJellyScanKey;
+            RefreshJellyAvatars();
+            OnPropertyChanged(nameof(AvatarRenderModes));
+        }
+
+        /// <summary>
+        /// Draw jelly dolls with calcMutedAVColor's UUID spectrum instead of grey. This mirrors the
+        /// official COLORIZE_JELLYDOLLS compile option, which the released source does not define.
+        /// </summary>
+        public bool ColorizeJellyDolls
+        {
+            get => _settings.WorldAvatarColorizeJellyDolls;
+            set
+            {
+                if (_settings.WorldAvatarColorizeJellyDolls == value)
+                {
+                    return;
+                }
+
+                _settings.WorldAvatarColorizeJellyDolls = value;
+                _settings.Save();
+                _jellyScanKey = InvalidJellyScanKey;
+                RefreshJellyAvatars();
+                OnPropertyChanged();
+            }
+        }
+
+        /// <summary>
+        /// Recomputes the jelly-doll set from the current scene, the per-avatar render overrides and
+        /// the complexity limit. Skipped when there is nothing to resolve (no limit, no NeverRender
+        /// override and no OnlyShowFriends mode) or when the scene revisions and inputs are unchanged
+        /// since the last scan. Blocked residents are skipped: invisibility outranks every
+        /// visual-mute setting.
+        /// </summary>
+        internal void RefreshJellyAvatars()
+        {
+            var limit = _settings.WorldAvatarMaxComplexity;
+            var areaLimit = (float)_settings.WorldAvatarMaxAttachmentArea;
+            var modes = _settings.WorldAvatarRenderModes;
+            var colorize = _settings.WorldAvatarColorizeJellyDolls;
+            var complexityMode = _settings.WorldAvatarComplexityMode;
+            var hasNeverRender = false;
+            foreach (var mode in modes.Values)
+            {
+                if (mode == WorldAvatarRenderMode.NeverRender)
+                {
+                    hasNeverRender = true;
+                    break;
+                }
+            }
+
+            if (limit == 0
+                && hasNeverRender == false
+                && complexityMode != WorldAvatarComplexityMode.OnlyShowFriends)
+            {
+                JellyAvatarColors = s_noJellyAvatars;
+                return;
+            }
+
+            var version = RenderScene.CaptureVersion();
+            var modeRevision = Volatile.Read(ref _avatarRenderModeRevision);
+            var key = new JellyScanKey(
+                version.Revision,
+                version.TextureRevision,
+                version.AvatarGeometryVersion,
+                limit,
+                modeRevision,
+                colorize,
+                areaLimit,
+                complexityMode);
+            if (key == _jellyScanKey)
+            {
+                return;
+            }
+
+            _jellyScanKey = key;
+            var snapshot = RenderScene.Capture(includeAttachmentState: false);
+            var wornByAvatar = WorldAvatarComplexityEstimator.CollectWornByAvatar(snapshot);
+            var selfId = SelfId;
+            var hidden = HiddenAvatars;
+            var colors = new Dictionary<Guid, Vector4>();
+            foreach (var avatar in snapshot.Objects)
+            {
+                if (avatar.Shape != WorldPrimitiveShape.Avatar || avatar.Id == selfId)
+                {
+                    continue;
+                }
+
+                if (hidden.Contains(avatar.Id))
+                {
+                    // isInMuteList() outranks every visual-mute setting in getOverallAppearance.
+                    continue;
+                }
+
+                var mode = modes.TryGetValue(avatar.Id, out var renderMode)
+                    ? renderMode
+                    : WorldAvatarRenderMode.Normal;
+                if (mode == WorldAvatarRenderMode.AlwaysRender)
+                {
+                    continue;
+                }
+
+                var overLimit = false;
+                var overArea = false;
+                if (limit > 0)
+                {
+                    wornByAvatar.TryGetValue(avatar.Id, out var worn);
+                    var estimate = WorldAvatarComplexityEstimator.Estimate(
+                        worn ?? s_noWornObjects,
+                        snapshot.Textures);
+                    overLimit = estimate.Total > limit;
+                    // RenderAutoMuteSurfaceAreaLimit applies only alongside a non-zero complexity
+                    // limit (LLVOAvatar::isTooComplex, llvoavatar.cpp:8823-8845).
+                    overArea = areaLimit > 0
+                        && WorldAvatarComplexityEstimator.AttachmentSurfaceArea(worn ?? s_noWornObjects) > areaLimit;
+                }
+
+                var isFriend = complexityMode != WorldAvatarComplexityMode.LimitByComplexity
+                    && IsFriend(avatar.Id);
+                if (WorldAvatarMuting.IsJellyDoll(mode, overLimit, overArea, isFriend, complexityMode))
+                {
+                    colors[avatar.Id] = WorldAvatarMuting.JellyColor(avatar.Id, mode, colorize);
+                }
+            }
+
+            JellyAvatarColors = colors.Count == 0 ? s_noJellyAvatars : colors;
+        }
+
+        private static readonly List<WorldSceneObject> s_noWornObjects = [];
+
         private float EffectiveWorldDrawDistance => WorldDrawDistance > 0
             ? WorldDrawDistance : WorldViewport.SelectQualityDrawDistance(WorldQualityLevel);
 
@@ -831,7 +1200,13 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
 
                 var presented = PresentSelfAvatar(client, location);
-                RenderCamera.Update(presented ?? location.Position, client.Avatar.Heading);
+                _selfPresentedBasePosition = presented;
+                // HoverHeightAffectsCamera defaults to true (settings.xml:16388-16398): the camera
+                // follows the hover-raised self root, so the same offset feeds the camera position.
+                var cameraPosition = presented is { } cameraBase
+                    ? cameraBase + new Vector3(0f, 0f, IsSeated ? 0f : _selfHoverHeight)
+                    : location.Position;
+                RenderCamera.Update(cameraPosition, client.Avatar.Heading);
                 var distance = EffectiveWorldDrawDistance;
                 _session.UpdateObjectView(location.RegionHandle, RenderCamera.CapturePose().Eye, distance);
                 SyncSelfAvatarRenderTransform(client, location, presented);
@@ -908,9 +1283,24 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             var rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.Atan2(heading.Y, heading.X));
             RenderScene.SetAvatarTransform(_selfId, location.Position, rotation);
-            if (presented is { } presentedPosition)
+            // Official skips the hover offset while seated (llvoavatar.cpp:4827-4829): the seat
+            // places the body, so a hovered resident must not float above it. Reapply the hover
+            // each tick because the self scene entity can arrive after the appearance event.
+            var renderHover = IsSeated ? 0f : _selfHoverHeight;
+            RenderScene.SetAvatarHoverHeight(_selfId, renderHover);
+            if (presented is { } presentedBase)
             {
-                RenderScene.SetSelfAvatarPresentation(_selfId, new WorldRigidPose(presentedPosition, rotation));
+                _selfPresentedBasePosition = presentedBase;
+            }
+
+            // The self skin presenter draws the avatar at this pose directly (no dead reckoning), so
+            // the hover must be folded into the presentation; the tick path reuses the last presented
+            // base to apply a hover or sit change without waiting for another movement event.
+            if ((presented ?? _selfPresentedBasePosition) is { } presentationBase)
+            {
+                RenderScene.SetSelfAvatarPresentation(
+                    _selfId,
+                    new WorldRigidPose(presentationBase + new Vector3(0f, 0f, renderHover), rotation));
             }
         }
 
@@ -992,6 +1382,51 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 QueueRenderAssets(client, avatar);
             }
+        }
+
+        /// <summary>
+        /// Applies the AppearanceHover block (or the local AgentPreferences hover) to an avatar's
+        /// render root. The simulator position used for movement, picking and radar is untouched,
+        /// matching LLVOAvatar's hover offset.
+        /// </summary>
+        private void ApplyAvatarHoverHeight(Guid avatarId, Vector3? hoverHeight)
+        {
+            if (avatarId == Guid.Empty)
+            {
+                return;
+            }
+
+            var isSelf = avatarId == _selfId || avatarId == _session.SelfId;
+            if (isSelf == true)
+            {
+                // The self hover is owned by AgentPreferences. The sim can echo an appearance
+                // hover of zero after sit/stand even while the saved preference is non-zero, so
+                // only a non-zero appearance value updates the preference; explicit preference
+                // changes (including zero) go through ApplySelfHoverPreference.
+                if (hoverHeight is { } selfHover && selfHover.Z != 0f)
+                {
+                    _selfHoverHeight = Math.Clamp(selfHover.Z, -3f, 3f);
+                }
+
+                RenderScene.SetAvatarHoverHeight(avatarId, IsSeated ? 0f : _selfHoverHeight);
+                return;
+            }
+
+            var height = Math.Clamp(hoverHeight?.Z ?? 0f, -3f, 3f);
+            RenderScene.SetAvatarHoverHeight(avatarId, height);
+        }
+
+        /// <summary>Applies an AgentPreferences hover change (the authoritative self value, zero included).</summary>
+        private void ApplySelfHoverPreference(float height)
+        {
+            var avatarId = _selfId == Guid.Empty ? _session.SelfId : _selfId;
+            if (avatarId == Guid.Empty)
+            {
+                return;
+            }
+
+            _selfHoverHeight = Math.Clamp(height, -3f, 3f);
+            RenderScene.SetAvatarHoverHeight(avatarId, IsSeated ? 0f : _selfHoverHeight);
         }
 
         private void ApplyAvatarAppearance(
@@ -1785,6 +2220,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
             }
 
+            var jellyAvatars = JellyAvatarColors;
+            var jellySkipped = 0;
             foreach (var avatar in objects)
             {
                 if (avatar.Shape != WorldPrimitiveShape.Avatar)
@@ -1806,6 +2243,18 @@ namespace LibFopSLop.Avalonia.ViewModels
                 // staggered fraction of ticks; the self avatar and anyone nearby pose every tick. Skipped avatars keep
                 // their last palette and attachment frame, while their root still moves every rendered frame.
                 var isSelfForStride = avatar.Id == _selfId;
+                if (isSelfForStride == false
+                    && jellyAvatars.ContainsKey(avatar.Id)
+                    && _avatarAttachmentFrames.ContainsKey(avatar.Id))
+                {
+                    // LLVOAvatar::processAnimationStateChanges clears every playing animation for a
+                    // non-normal overall appearance (llvoavatar.cpp:6233-6241). A jelly doll is a
+                    // static silhouette, so keep the last published pose and skip the 30 Hz skeleton,
+                    // physics and attachment work; the hidden attachments need no fresh frame.
+                    jellySkipped++;
+                    continue;
+                }
+
                 var distanceSquared = isSelfForStride ? 0f : Vector3.DistanceSquared(avatar.Position, cameraPosition);
                 if (isSelfForStride == false)
                 {
@@ -1906,21 +2355,32 @@ namespace LibFopSLop.Avalonia.ViewModels
                     ? avatarWornList
                     : Array.Empty<WorldSceneObject>();
                 SecondLifeJointOverrides jointOverrides;
-                try
+                var jointOverrideSignature = JointOverrideSignature(avatarWorn);
+                if (_avatarJointOverrides.TryGetValue(avatar.Id, out var cachedJointOverrides) == true
+                    && _avatarJointOverrideSignatures.TryGetValue(avatar.Id, out var cachedJointOverrideSignature) == true
+                    && cachedJointOverrideSignature == jointOverrideSignature)
                 {
-                    jointOverrides = CollectAvatarJointOverrides(avatarWorn);
-                    _avatarJointOverrides[avatar.Id] = jointOverrides;
+                    jointOverrides = cachedJointOverrides;
                 }
-                catch (Exception exception)
+                else
                 {
-                    DiagnosticsHub.Record("avatar-animation", "Avatar joint overrides could not be built.", new
+                    try
                     {
-                        avatarId = avatar.Id,
-                        type = exception.GetType().Name,
-                        message = exception.Message,
-                    });
-                    MergeAvatarAttachmentFrame(avatar.Id, attachmentTransforms, attachmentLocalTransforms, attachmentSkins);
-                    continue;
+                        jointOverrides = CollectAvatarJointOverrides(avatarWorn);
+                        _avatarJointOverrides[avatar.Id] = jointOverrides;
+                        _avatarJointOverrideSignatures[avatar.Id] = jointOverrideSignature;
+                    }
+                    catch (Exception exception)
+                    {
+                        DiagnosticsHub.Record("avatar-animation", "Avatar joint overrides could not be built.", new
+                        {
+                            avatarId = avatar.Id,
+                            type = exception.GetType().Name,
+                            message = exception.Message,
+                        });
+                        MergeAvatarAttachmentFrame(avatar.Id, attachmentTransforms, attachmentLocalTransforms, attachmentSkins);
+                        continue;
+                    }
                 }
                 SecondLifeSkeletonPose? pose = null;
                 try
@@ -1937,8 +2397,16 @@ namespace LibFopSLop.Avalonia.ViewModels
                         jointOverrides: jointOverrides);
 
                     // The body, its attachments and rigged meshes are all skinned on the GPU from this one pose, so held
-                    // items and the hand can no longer drift apart while a geometry rebuild catches up.
-                    var frame = new AvatarAttachmentFrame([], [], []);
+                    // items and the hand can no longer drift apart while a geometry rebuild catches up. The frame's
+                    // dictionaries are reused per avatar: they are only merged into the fresh per-tick published
+                    // dictionaries, so clearing and refilling them removes three dictionary allocations per avatar
+                    // per 30 Hz tick without exposing mutable state to the renderer.
+                    var frame = _avatarAttachmentFrames.TryGetValue(avatar.Id, out var cachedFrame) == true
+                        ? cachedFrame
+                        : new AvatarAttachmentFrame([], [], []);
+                    frame.Transforms.Clear();
+                    frame.LocalTransforms.Clear();
+                    frame.Skins.Clear();
                     CollectAttachmentTransforms(objectsByLocalId, avatar, pose, jointOverrides, frame.Transforms, frame.LocalTransforms, avatarWorn);
                     CollectAttachmentSkinPalettes(pose, avatarWorn, frame.Skins);
                     if (_avatarAppearanceGeometry.TryGetValue(avatar.Id, out var bodyGeometry) == true && bodyGeometry.Palette is { } recipe)
@@ -2056,6 +2524,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             Interlocked.Exchange(ref _animationAvatarMilliseconds, (long)Stopwatch.GetElapsedTime(stageStarted).TotalMilliseconds);
+            Interlocked.Exchange(ref _animationJellySkipped, jellySkipped);
             stageStarted = Stopwatch.GetTimestamp();
 
             foreach (var avatarId in _avatarPhysics.Keys.ToArray())
@@ -2085,6 +2554,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 if (activeAvatars.Contains(avatarId) == false)
                 {
                     _avatarJointOverrides.Remove(avatarId);
+                    _avatarJointOverrideSignatures.Remove(avatarId);
                 }
             }
             foreach (var avatarId in _avatarAttachmentFrames.Keys.ToArray())
@@ -2343,6 +2813,28 @@ namespace LibFopSLop.Avalonia.ViewModels
             return SecondLifeJointOverrides.Build(SecondLifeAvatarGeometryBuilder.Definition, meshes);
         }
 
+        /// <summary>
+        /// FNV-1a over the worn rigged-mesh inputs (asset id and skin reference) the joint overrides are
+        /// built from. An unchanged signature means the previous override instance is still exact.
+        /// </summary>
+        private static ulong JointOverrideSignature(IReadOnlyList<WorldSceneObject> wornObjects)
+        {
+            var hash = 14695981039346656037UL;
+            foreach (var worldObject in wornObjects)
+            {
+                if (worldObject.Geometry?.Skin is not { } skin
+                    || worldObject.GeometryAssetId == Guid.Empty)
+                {
+                    continue;
+                }
+
+                hash = (hash ^ (ulong)worldObject.GeometryAssetId.GetHashCode()) * 1099511628211UL;
+                hash = (hash ^ (ulong)System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(skin)) * 1099511628211UL;
+            }
+
+            return hash;
+        }
+
         private static void CollectAttachmentSkinPalettes(
             SecondLifeSkeletonPose pose,
             IReadOnlyList<WorldSceneObject> wornObjects,
@@ -2470,21 +2962,57 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
+            // Cost attribution for the login/streaming object flood: material decode, scene apply and
+            // asset queueing are separate phases with their own time/allocations, accumulated into
+            // /status timers until resetPerformance.
+            var decodeStarted = Stopwatch.GetTimestamp();
+            var decodeAllocated = GC.GetAllocatedBytesForCurrentThread();
             var materialOverride = _session.Client?.Objects.GetMaterialOverride(changed.Object.RegionHandle, changed.Object.LocalId);
             var renderObject = ToRenderObject(changed.Object, materialOverride);
+            var decodeMicroseconds = (long)Stopwatch.GetElapsedTime(decodeStarted).TotalMicroseconds;
+            var decodeBytes = GC.GetAllocatedBytesForCurrentThread() - decodeAllocated;
             if (renderObject is null)
             {
                 RenderScene.Remove(changed.Object.Id);
                 return;
             }
 
+            var applyStarted = Stopwatch.GetTimestamp();
+            var applyAllocated = GC.GetAllocatedBytesForCurrentThread();
             // Terse movement updates arrive tens of times per second per object. Geometry and textures do
             // not change with a transform, so skip the asset queues entirely for those updates.
             var motionOnly = RenderScene.IsMotionOnlyUpdate(renderObject.Id, renderObject);
             RenderScene.AddOrUpdate(renderObject, preserveGeometry: true);
+            var applyMicroseconds = (long)Stopwatch.GetElapsedTime(applyStarted).TotalMicroseconds;
+            var applyBytes = GC.GetAllocatedBytesForCurrentThread() - applyAllocated;
+
+            var queueStarted = Stopwatch.GetTimestamp();
+            var queueAllocated = GC.GetAllocatedBytesForCurrentThread();
             if (motionOnly == false && _session.Client is { } client)
             {
                 QueueRenderAssets(client, renderObject);
+            }
+            var queueMicroseconds = (long)Stopwatch.GetElapsedTime(queueStarted).TotalMicroseconds;
+            var queueBytes = GC.GetAllocatedBytesForCurrentThread() - queueAllocated;
+
+            Interlocked.Add(ref _objectDecodeMicroseconds, decodeMicroseconds);
+            Interlocked.Add(ref _objectDecodeAllocatedBytes, decodeBytes);
+            Interlocked.Add(ref _objectApplyMicroseconds, applyMicroseconds);
+            Interlocked.Add(ref _objectApplyAllocatedBytes, applyBytes);
+            Interlocked.Add(ref _objectAssetQueueMicroseconds, queueMicroseconds);
+            Interlocked.Add(ref _objectAssetQueueAllocatedBytes, queueBytes);
+            Interlocked.Increment(ref _objectUpdateCount);
+            if (queueBytes > Interlocked.Read(ref _objectAssetQueueMaxAllocatedBytes))
+            {
+                // Keep the single most expensive update of the window with its object, so a burst the
+                // per-update average hides (avatar baked-texture fetches vs a prim's faces) is
+                // identifiable from /status after resetPerformance.
+                _objectAssetQueueMaxObjectId = renderObject.Id;
+                _objectAssetQueueMaxLocalId = renderObject.LocalId;
+                _objectAssetQueueMaxShape = renderObject.Shape.ToString();
+                _objectAssetQueueMaxFaces = renderObject.FaceMaterials.Count;
+                Interlocked.Exchange(ref _objectAssetQueueMaxMicroseconds, queueMicroseconds);
+                Interlocked.Exchange(ref _objectAssetQueueMaxAllocatedBytes, queueBytes);
             }
         }
 
@@ -2547,16 +3075,41 @@ namespace LibFopSLop.Avalonia.ViewModels
                 QueueRenderTexture(client, lightImageTextureId);
             }
 
-            foreach (var materialId in worldObject.FaceMaterials.Select(material => material.PbrMaterialId).Where(id => id != Guid.Empty).Distinct())
-            {
-                _ = LoadRenderPbrMaterialAsync(client, worldObject.Id, materialId, _sessionLifetime.Token);
-            }
+            var pbrQueued = _queuedTextureScratch;
+            pbrQueued.Clear();
             foreach (var material in worldObject.FaceMaterials)
             {
-                if (material.LegacyMaterialId != Guid.Empty)
+                var materialId = material.PbrMaterialId;
+                if (materialId == Guid.Empty || pbrQueued.Add(materialId) == false)
                 {
-                    _ = LoadRenderMaterialAsync(client, worldObject.Id, material.LegacyMaterialId, _sessionLifetime.Token);
+                    continue;
                 }
+
+                // A cached PBR material document is already applied synchronously during object decode
+                // (ToRenderObject assigns GetCached results to the faces), so only missing documents
+                // need the async fetch. Previously every update started one request per material id.
+                if (_worldPbrMaterialAssets.GetCached(materialId) is not null)
+                {
+                    continue;
+                }
+
+                _ = LoadRenderPbrMaterialAsync(client, worldObject.Id, materialId, _sessionLifetime.Token);
+            }
+
+            // Legacy material documents must still be fetched/applied for a changed object, but a mesh
+            // with many faces often references one document on every face. Dedupe per update so the
+            // 45-face sandbox content starts one async task instead of 45 (the burst path measured at
+            // ~818 KB and 1-2.6 ms per such update).
+            pbrQueued.Clear();
+            foreach (var material in worldObject.FaceMaterials)
+            {
+                var materialId = material.LegacyMaterialId;
+                if (materialId == Guid.Empty || pbrQueued.Add(materialId) == false)
+                {
+                    continue;
+                }
+
+                _ = LoadRenderMaterialAsync(client, worldObject.Id, materialId, _sessionLifetime.Token);
             }
         }
 
@@ -2633,25 +3186,37 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void QueueRenderTextures(SecondLifeClient client, IReadOnlyList<WorldSurfaceMaterial> materials, bool prioritize = false)
         {
-            var textureIds = materials
-                .SelectMany(material => new[]
-                {
-                    material.TextureId,
-                    material.NormalTextureId,
-                    material.SpecularTextureId,
-                    material.PbrMetallicRoughnessTextureId,
-                    material.PbrEmissiveTextureId,
-                    material.OcclusionTextureId,
-                })
-                // Bakes-on-Mesh sentinels resolve to the avatar's bake in the overlay; downloading
-                // them returns the "BAKED" placeholder asset instead of an image.
-                .Where(textureId => textureId != Guid.Empty
-                    && SecondLifeAvatarTextureIds.TryGetBakedFaceIndex(textureId, out _) == false)
-                .Distinct();
-            foreach (var textureId in textureIds)
+            // Allocation-free per-update path: walk the material texture slots directly instead of
+            // SelectMany/Where/Distinct (which allocated a six-Guid array and two iterators per
+            // material), dedupe with a reusable set, and skip textures the scene already holds. A
+            // streamed region re-references the same textures on every update; re-queueing them
+            // started an async download task per texture per update for no effect.
+            var queued = _queuedTextureScratch;
+            queued.Clear();
+            foreach (var material in materials)
             {
-                QueueRenderTexture(client, textureId, prioritize);
+                QueueMaterialTexture(client, material.TextureId, prioritize, queued);
+                QueueMaterialTexture(client, material.NormalTextureId, prioritize, queued);
+                QueueMaterialTexture(client, material.SpecularTextureId, prioritize, queued);
+                QueueMaterialTexture(client, material.PbrMetallicRoughnessTextureId, prioritize, queued);
+                QueueMaterialTexture(client, material.PbrEmissiveTextureId, prioritize, queued);
+                QueueMaterialTexture(client, material.OcclusionTextureId, prioritize, queued);
             }
+        }
+
+        private void QueueMaterialTexture(SecondLifeClient client, Guid textureId, bool prioritize, HashSet<Guid> queued)
+        {
+            if (textureId == Guid.Empty
+                // Bakes-on-Mesh sentinels resolve to the avatar's bake in the overlay; downloading them
+                // returns the "BAKED" placeholder asset instead of an image.
+                || SecondLifeAvatarTextureIds.TryGetBakedFaceIndex(textureId, out _)
+                || queued.Add(textureId) == false
+                || RenderScene.TryGetTexture(textureId, out _))
+            {
+                return;
+            }
+
+            QueueRenderTexture(client, textureId, prioritize);
         }
 
         private void QueueRenderGeometry(SecondLifeClient client, WorldSceneObject worldObject)
@@ -3725,6 +4290,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             };
 
             var sculpt = worldObject.ExtraParams?.Sculpt;
+            var variant = worldObject.GenericData.Span.Length > 0 ? worldObject.GenericData.Span[0] : (byte)0;
             return new WorldSceneObject(
                 worldObject.Id,
                 worldObject.LocalId,
@@ -3736,11 +4302,16 @@ namespace LibFopSLop.Avalonia.ViewModels
                 color)
             {
                 Parameters = ToRenderParameters(worldObject.Shape),
-                Variant = worldObject.GenericData.Span.Length > 0 ? worldObject.GenericData.Span[0] : (byte)0,
+                Variant = variant,
                 GeometryAssetId = sculpt?.TextureId ?? Guid.Empty,
                 GeometryType = sculpt?.SculptType ?? 0,
                 SculptType = sculpt?.SculptType ?? 0,
-                FaceMaterials = DecodeFaceMaterials(worldObject, color, materialOverride),
+                // Grass uses the official species texture instead of its texture entry; the face is
+                // alpha-blended and double-sided (LLVOGrass::getGeometry). Unknown shapes keep the
+                // decoded texture entries.
+                FaceMaterials = WorldFoliageSpecies.FaceMaterial(shape, variant) is { } foliageMaterial
+                    ? new[] { foliageMaterial }
+                    : DecodeFaceMaterials(worldObject, color, materialOverride),
                 Particles = worldObject.ParticleSystem is { } particleSystem ? ToRenderParticles(particleSystem) : null,
                 Light = worldObject.ExtraParams?.Light is { } light ? ToRenderLight(light) : null,
                 Flexible = worldObject.ExtraParams?.Flexible is { } flexible ? ToRenderFlexible(flexible) : null,
@@ -3753,7 +4324,21 @@ namespace LibFopSLop.Avalonia.ViewModels
                 AttachmentPoint = worldObject.AttachmentState is { } attachmentState && attachmentState != 0
                     ? AttachmentStateCodec.DecodePoint(attachmentState)
                     : (byte)0,
+                // llSetText: the ObjectUpdate Text/TextColor block. The client already un-flips the
+                // wire alpha (LLViewerObject does 255 - wireAlpha so zero compresses better).
+                HoverText = string.IsNullOrWhiteSpace(worldObject.Text) ? null : worldObject.Text,
+                HoverTextColor = ToHoverTextColor(worldObject.TextColor),
             };
+        }
+
+        private static Vector4 ToHoverTextColor(byte[]? color)
+        {
+            if (color is not { Length: >= 4 })
+            {
+                return Vector4.One;
+            }
+
+            return new Vector4(color[0], color[1], color[2], color[3]) / byte.MaxValue;
         }
 
         private static WorldFlexibleParameters ToRenderFlexible(SimFlexibleParams flexible)

@@ -380,6 +380,11 @@ namespace LibFopSLop.Avalonia.Services
             Subscribe<GroupChatMessageEvent>(client, token, capacity: 2048);
 
             // People, groups, offers.
+            Subscribe<MuteListEntryUpdatedEvent>(client, token);
+            Subscribe<MuteListEntryRemovedEvent>(client, token);
+            Subscribe<MuteListDownloadedEvent>(client, token);
+            Subscribe<MuteListCacheLoadedEvent>(client, token);
+            Subscribe<MuteListClearedEvent>(client, token);
             Subscribe<GroupNoticeEvent>(client, token);
             Subscribe<GroupNoticePageEvent>(client, token);
             Subscribe<RequestedGroupNoticeEvent>(client, token);
@@ -441,6 +446,7 @@ namespace LibFopSLop.Avalonia.Services
             // Appearance and seating feedback.
             Subscribe<SelfAppearanceReceivedEvent>(client, token);
             Subscribe<AvatarAppearanceReceivedEvent>(client, token);
+            Subscribe<HoverHeightUpdatedEvent>(client, token);
             Subscribe<AvatarSeatedEvent>(client, token);
             Subscribe<AvatarSitResponseEvent>(client, token);
             Subscribe<AvatarSeatingUnconfirmedEvent>(client, token);

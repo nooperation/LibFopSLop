@@ -148,12 +148,13 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             var now = Stopwatch.GetTimestamp();
+            var hiddenAvatars = HiddenAvatars;
             var candidates = _impostorCandidates;
             candidates.Clear();
             for (var index = 0; index < layout.Roots.Count; index++)
             {
                 var id = layout.Roots[index];
-                if (id == Guid.Empty)
+                if (id == Guid.Empty || (hiddenAvatars is not null && hiddenAvatars.Contains(id)))
                 {
                     continue;
                 }
@@ -284,9 +285,11 @@ namespace LibFopSLop.Avalonia.Controls
         {
             var stale = _impostorStaleIds;
             stale.Clear();
+            var hiddenAvatars = HiddenAvatars;
             foreach (var (id, _) in _impostorCards)
             {
-                if (layout.Roots.Contains(id) == false)
+                if (layout.Roots.Contains(id) == false
+                    || (hiddenAvatars is not null && hiddenAvatars.Contains(id)))
                 {
                     stale.Add(id);
                 }
@@ -404,6 +407,24 @@ namespace LibFopSLop.Avalonia.Controls
             return rank < limit || (wasActive && rank < limit + hysteresis);
         }
         /// <summary>
+        /// True when the batch belongs to a jelly-dolled remote avatar. LLDrawPoolAvatar::renderShadow
+        /// returns for every non-normal overall appearance, so jelly dolls cast no shadow at all
+        /// (lldrawpoolavatar.cpp:372-385).
+        /// </summary>
+        private bool IsJellyShadowBatch(WorldDrawBatch batch)
+        {
+            if (JellyAvatars is not { Count: > 0 } jelly
+                || _remoteSkin.State.Layout is not { } layout
+                || batch.SkinRoot < 0
+                || batch.SkinRoot >= layout.Roots.Count)
+            {
+                return false;
+            }
+
+            return jelly.ContainsKey(layout.Roots[batch.SkinRoot]);
+        }
+
+        /// <summary>
         /// Draws one camera-facing card per baked impersonated avatar after the scene pass. The card
         /// spans the same 3 m vertical/horizontal window the bake framed, is alpha-blended without depth
         /// writes, and tests against the scene depth buffer, so nearer geometry still occludes it.
@@ -445,10 +466,12 @@ namespace LibFopSLop.Avalonia.Controls
             api.BlendFunc(OpenGlApi.SourceAlpha, OpenGlApi.OneMinusSourceAlpha);
             api.DepthMask(false);
             api.Disable(OpenGlApi.CullFaceCapability);
+            var hiddenAvatars = HiddenAvatars;
             for (var index = 0; index < layout.Roots.Count; index++)
             {
                 var id = layout.Roots[index];
                 if (id == Guid.Empty
+                    || (hiddenAvatars is not null && hiddenAvatars.Contains(id))
                     || _impostorActive.Contains(id) == false
                     || _impostorCards.TryGetValue(id, out var card) == false
                     || card.LastBakeTimestamp == 0)

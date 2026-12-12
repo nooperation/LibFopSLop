@@ -108,6 +108,16 @@ namespace LibFopSLop.Avalonia.World
 
         public byte Variant { get; init; }
 
+        /// <summary>
+        /// llSetText hover text from the ObjectUpdate Text block, or null. Drawn above the object's
+        /// render position by the screen-space hover-text pass (LLViewerObject::updateText places it
+        /// at render position + scale.z * 0.6).
+        /// </summary>
+        public string? HoverText { get; init; }
+
+        /// <summary>Hover text RGBA (alpha included) from the ObjectUpdate TextColor block.</summary>
+        public Vector4 HoverTextColor { get; init; } = Vector4.One;
+
         public Guid GeometryAssetId { get; init; }
 
         public byte GeometryType { get; init; }
@@ -132,6 +142,13 @@ namespace LibFopSLop.Avalonia.World
 
         /// <summary>True avatar body geometry built from the viewer character assets; null uses the low-poly proxy.</summary>
         public WorldAvatarGeometry? AvatarGeometry { get; init; }
+
+        /// <summary>
+        /// The avatar hover height from its AppearanceHover block (or the local AgentPreferences
+        /// hover), in region-space metres. Rendering roots add it to the body; the simulator
+        /// position used for movement, picking and radar is unchanged. Zero unless set.
+        /// </summary>
+        public float AvatarHoverHeight { get; init; }
 
         /// <summary>Scripted flexible-path parameters; null for rigid prims.</summary>
         public WorldFlexibleParameters? Flexible { get; init; }
@@ -1406,6 +1423,39 @@ namespace LibFopSLop.Avalonia.World
                 _objects[avatarId] = current with { Position = position, Rotation = rotation };
                 _objectTransformVersion++;
                 // The renderer places avatars from per-frame roots, so moving one never rebuilds the overlay.
+            }
+        }
+
+        /// <summary>
+        /// Sets one avatar's rendered hover offset without advancing the object revision. The body
+        /// and every root-derived placement (overlay, name tag head, impostor card) move; the
+        /// simulator position and picking stay put, like LLVOAvatar's hover offset.
+        /// </summary>
+        public void SetAvatarHoverHeight(Guid avatarId, float hoverHeight)
+        {
+            if (avatarId == Guid.Empty)
+            {
+                return;
+            }
+
+            hoverHeight = Math.Clamp(hoverHeight, -3f, 3f);
+            lock (_gate)
+            {
+                if (_objects.TryGetValue(avatarId, out var current) == false
+                    || current.AvatarHoverHeight == hoverHeight)
+                {
+                    return;
+                }
+
+                _objects[avatarId] = current with
+                {
+                    AvatarHoverHeight = hoverHeight,
+                    // The skin-frame motion predictor only adopts a new root position when its
+                    // version (the motion timestamp) changes, so a hover jump must present as a
+                    // fresh sample; otherwise the avatar stays grounded until its next sim update.
+                    MotionTimestamp = Stopwatch.GetTimestamp(),
+                };
+                _objectTransformVersion++;
             }
         }
 

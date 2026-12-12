@@ -1,5 +1,303 @@
 # World renderer TODO
 
+## Grass and tree species rendering (2026-12-11)
+
+- [x] Replace the placeholder grass crossed-planes with the official species path. The official grass
+  pool plants `GRASS_MAX_BLADES` (32) blades per object from `grass.xml` species data — each blade is a
+  single quad with UVs (0,0)-(1,0.98), width `GRASS_BLADE_BASE` (0.25) × `blade_size_x` × a random
+  width mod, height `GRASS_BLADE_HEIGHT` (0.5) × `blade_size_y` × the same mod, spread by the object's
+  scale, drawn from both sides with the geometric normal's Z forced to 0.75
+  (llvograss.cpp:430-575). `WorldFoliageSpecies` carries the six official species (texture UUID and
+  blade sizes); `ToRenderObject` now gives grass objects the species texture as an alpha-blended,
+  double-sided face material instead of their texture entry, and `WorldFoliageMeshBuilder.AddGrass`
+  plants the 32 blades with a deterministic per-object xorshift so rebuilds and captures are stable.
+- [x] Grass generator now matches `LLVOGrass::initClass`/`plantBlades` exactly (2026-12-11). The blade
+  spread is Box-Muller gaussian with `GRASS_DISTRIBUTION_SD` (0.15) times the object X/Y scale (was a
+  uniform unit-prim fill), the lean is a positive 0..`GRASS_BLADE_BASE * 0.25` offset (was ±0.125),
+  and each blade base corner samples the terrain height with bilinear interpolation (like
+  `LLSurface::resolveHeightRegion`) from the scene's terrain patches instead of the prim box — grass
+  objects placed above the ground now plant on the surface. The blade edge, UVs and winding follow
+  the shipped source, including its `y - xf` second-corner quirk, the duplicated front/back vertices
+  and the (0,2,4)/(2,6,4)/(1,5,3)/(3,5,7) index order. The object rotation and Z are ignored, as in
+  the official generator. The terrain lookup is built lazily only when a grass object is tessellated
+  (both static build paths); worn HUD/avatar grass falls back to the object Z. Tests: grass blades at
+  a 50 m-high object over flat 5 m terrain have all bases at 5 m and tops below 6.02 m, and all
+  vertices stay within a metre of the object origin. 649 Avalonia tests pass; the foliage capture
+  `agent-temp/grass-terrain.png` shows a planted gaussian tuft, and the five render-regression views
+  still pass (default 0.027, water 0.025, mask 0.027, hud 0.027, reflection 0.002, 0.0000 changed).
+- [x] Grass blade LOD (2026-12-11). `WorldMeshBuilder.SelectGrassBladeCount` ports
+  `LLVOGrass::updateLOD` (llvograss.cpp:339-392): the ideal count is
+  `clamp(trunc(scale.x * scale.y / distance * 5), 1, 32)` and the shipped object keeps a power-of-two
+  count — starting from the constructor's 32 blades, the official halving loop settles on the highest
+  power of two at most the ideal up to 16 and stays at 32 above that (the grow rule needs double the
+  current count). Both static build paths pass the selected count to the grass generator, which emits
+  a prefix of the same deterministic blade sequence, so LOD changes never reshuffle the visible
+  blades. `meshBuilds.grassObjects` and `meshBuilds.grassBlades` report what the last static build
+  tessellated (reused cells are not counted). Tests: selection at 2/5/11/45/100 m for a 3×3 object
+  gives 32/8/4/1/1, and the builder emits 8 vertices / 12 indices per blade (32 → 256/384,
+  4 → 32/48). The legacy species-geometry test now scales its grass patch so the near-camera LOD
+  keeps all 32 blades, since a unit-scale patch at 2 m now correctly emits 2. Live foliage fixture:
+  the grass object at (122,120,20.4) reports 8 blades at 3.6 m (4,728 whole-scene vertices), 4 at
+  5.9 m (4,696), and 1 at 60 m (3,097); moving back near from far restores 8. 655 Avalonia tests and
+  all five render-regression views pass (default 0.027, water 0.024, mask 0.027, hud 0.027,
+  reflection 0.003, 0.0000 changed).
+- [x] Foliage uses the official alpha-mask path (2026-12-11). `WorldFoliageSpecies.FaceMaterial` now
+  returns `WorldAlphaMode.Mask` with `AlphaCutoff` 0.5 and back-face culling for both grass and
+  trees, matching the deferred pools: the grass pool binds the alpha-mask diffuse shader with a 0.5
+  minimum alpha (lldrawpoolsimple.cpp:135-147) and `treeF.glsl` discards below `minimum_alpha` and
+  writes the GBuffer. Previously the species textures were alpha blended and double sided, which
+  could not write depth, made the foliage a transparent batch, and double-blended the already
+  duplicated front/back leaf and blade quads. Masked foliage is now an opaque batch with depth
+  writes, back-face culling relies on the duplicated official windings, and the shadow passes draw
+  cutout foliage instead of skipping it as blended. Live foliage fixture: the tree crown renders as a
+  solid masked canopy, the spot-shadow pass reports 4,714 triangles with only the one remaining
+  blended prim in `skippedBlend`, and the opaque batch count absorbs the foliage
+  (`agent-temp/tree-mask.png`). 655 Avalonia tests and all five render-regression views pass
+  (default 0.027, water 0.025, mask 0.027, hud 0.027, reflection 0.003, 0.0000 changed).
+- [x] Debug render views for AI inspection (2026-12-11). The diagnostics `debugView` action
+  (`{"mode":N}`) sets a global `uDebugView` uniform on the main scene program: 1 outputs the
+  world-space vertex normal as RGB (n·0.5+0.5, so inverted windings, mismatched normals or an
+  unflipped normal map are unmistakable) and 2 outputs the unlit base texture colour without
+  lighting, fog or emissive. 0 restores normal shading; `meshBuilds.debugView` in `/status` reports
+  the active mode. The uniform is set once per frame by the main scene setup, so it applies to every
+  static/avatar/flexible/terrain/water batch and does not interact with the per-material uniform
+  cache. Captures `agent-temp/debug-normals.png` (ground green = up-facing, leaf crown multi-coloured)
+  and `debug-albedo.png`/`debug-albedo-ground.png` (base textures only) verify both modes; with mode 0
+  the five render-regression views are unchanged (default 0.028, water 0.024, mask 0.028, hud 0.028,
+  reflection 0.003, 0.0000 changed). 655 Avalonia tests pass.
+- [x] llSetText hover text rendering (2026-12-11). The library already parsed the ObjectUpdate Text
+  and TextColor blocks (with the official un-flipped alpha); `WorldSceneObject` now carries
+  `HoverText`/`HoverTextColor`, `ToRenderObject` maps them, and the screen-space name-tag pass draws
+  them without a second GL program. Placement follows the official viewer:
+  `LLViewerObject::updateText` anchors at the render position + `scale.z * 0.6`, and LLHUDText's
+  default fade distance/range (8 m / 4 m) drives the alpha, so text fades out by 12 m like the
+  shipped viewer. `WorldHoverTextTextureFactory` rasterizes the colored text with a black drop
+  shadow into a premultiplied bitmap; textures are keyed by (text, RGBA), pruned after 60 s idle and
+  released on context teardown. Avatars, HUD and worn attachments are excluded; the object list is
+  rebuilt only when the scene revision/generation changes. Diagnostics: the `hoverText` input action
+  toggles the pass, and `/world` rows report `hoverText`/`hoverTextColor`. Verified with the foliage
+  fixture's Oak (`HoverText = "Fixture Oak"`, pale green): `agent-temp/hovertext-on.png` vs
+  `hovertext-off.png` show the text appear/disappear, and the five render-regression views are
+  unchanged (default 0.028, water 0.024, mask 0.028, hud 0.028, reflection 0.003, 0.0000 changed).
+  655 Avalonia tests pass.
+- [x] Port the official `LLVOTree` generator (llvotree.cpp:880-1115). All 21 `trees.xml` species now
+  carry droop/twist/branches/depth/scale_step/trunk_depth/branch_length/trunk_length/leaf_scale/
+  trunk_aspect/branch_aspect/taper/repeat_z/noise_mag/noise_scale. The mesh starts from
+  `getScale().magVec() * 0.05`, rotates 90° about local Z and then by the object rotation, and plants
+  the tree 0.1 m into the ground. Each recursion emits the nearest-LOD (10-slice) tapered cylinder with
+  peaking caps, the z=0.66 bulge, trunk UVs in the left texture half with `repeat_z`, and then either
+  `(S32)branches` child branches (20° pitch, droop, alternating twist, `constant_twist` still computed
+  from the unrounded XML value) plus the 70.5° trunk continuation, or the official 16-vertex leaf mesh
+  at depth 0: two perpendicular double-sided quads with the official slanted normals sampling the
+  0.52..0.98 / 0.52..1.0 leaf region. `WorldFoliageNoise` ports `noise.cpp`'s `noise3`/`turbulence3`
+  including the MSVC `rand()` gradient tables seeded with `srand(42)`, so branch radii carry the species
+  turbulence exactly like the reference mesh. Trees also use the species texture as their face
+  material. Tests cover noise determinism/bounds and the perturbed trunk ring, and the foliage test
+  asserts the official geometry counts (Palm 1: 486 trunk indices + 3×24 leaf indices + 384 grass
+  blade indices).
+- [x] Fixture foliage: the opt-in `LIBFOPSLOP_WORLD_FIXTURE_FOLIAGE=1` / `-Foliage` switch adds a grass
+  object (synthetic tapered alpha blade) and an Oak (species 1, scale 16) with a synthetic bark/leaf
+  species map. The leaf mask had to move to the source image's top rows: the upload flips V, so the
+  official leaf V range samples the top half, not the bottom. Captures now show a dense green crown of
+  crossed leaf quads above the trunk (`agent-temp/tree-noise-wide.png`, `tree-noise-south.png`).
+  Verification: the five `tools/render-regression.ps1` views pass against the existing baselines with
+  foliage disabled (default mean 0.027, water 0.024, mask 0.027, hud 0.027, reflection 0.002, 0.0000
+  changed fraction). The fixture view is cluttered by nearby prims, so the live-species look still
+  needs a real foliage region for final judgement. 636 Avalonia tests pass.
+- [x] Tree LOD selection (2026-12-11). `WorldMeshBuilder.SelectTreeLod` ports
+  `LLVOTree::idleUpdate` (llvotree.cpp:345-405): the angular radius from `getMaxScale`/range picks the
+  first `sLODAngles` threshold {30°, 20°, 15°, ~0°}, then the projected billboard size
+  (`billboard_scale * billboard_ratio * diameter`, the 64 px factor, π/3 distance) clamps it through
+  `getDetailFromTan`'s thresholds {0.03, 0.06, 0.24, 3.0}. The species table now carries
+  `billboard_scale`/`billboard_ratio`, and the shared cylinder generator emits the official
+  `sLODSlices = {10, 5, 4, 3}` grids (the 3-slice LOD keeps the official `z_inc = 1` quirk); leaves
+  stay full-detail at every LOD because `calcNumVerts` always passes stop_level 0. Both static build
+  paths select the LOD from the build camera, and the level is recorded in the cell cache's existing
+  camera-tolerance reuse, so moving far enough rebuilds the tree's cell once. `meshBuilds.treeLods`
+  in `/status` reports trees tessellated per LOD in the last static build. Tests: `SelectTreeLod`
+  at 2/55/200 m returns 0/1/3, and Cypress 1's exact geometry is asserted per LOD (40 cylinders:
+  (40 × 100 + 81 × 16) vertices at LOD0 vs (40 × 9 + 81 × 16) at LOD3; 21,384 vs 2,904 indices).
+  Live foliage fixture: the Oak near the camera reports treeLods [1,0,0,0] and 4,920 whole-scene
+  vertices; at 65 m (LOD2) the counts become [0,0,1,0] / 3,156; at 80 m (LOD3) [0,0,0,1] / 3,009;
+  moving back restores [1,0,0,0] / 4,920. The diagnostics `hud` action was added meanwhile to hide the
+  fixture's checker HUD, which otherwise covers the view centre in distant captures. 648 Avalonia
+  tests and all five render-regression views pass (default 0.026, water 0.023, mask 0.026, hud 0.026,
+  reflection 0.004, 0.0000 changed). `mTrunkBend` is described as accumulated wind, but this source
+  tree never assigns it, so the official trees do not sway either.
+
+## Verification sweep (2026-12-11)
+
+- [x] Full-solution verification after the avatar-appearance rounds (blocked residents, per-avatar render
+  settings, complexity-mode friends gating, jelly shadows/animations, hover height, sculpt areas, and the
+  AI prompt/offer/inventory diagnostics): `dotnet build` of `LibFopSLop.slnx` is clean, `dotnet test` passes
+  **1,162 core tests + 634 Avalonia tests**, and the deterministic `tools/render-regression.ps1` fixture
+  passes all five views against the existing baselines — default mean 0.018 / max 9, water 0.016 / max 13,
+  mask 0.018 / max 9, hud 0.018 / max 9, reflection 0.002 / max 2, with 0.0000 changed-pixel fraction in
+  every view. No baseline update was needed; the script-reported status confirms the renderer's output did
+  not drift through these changes.
+
+## Avatar hover height (2026-12-11)
+
+- [x] Render the official avatar hover offset. The library already parsed the AppearanceHover block for
+  every avatar (`SimMessages.TryReadAvatarAppearance` → `SimSelfAppearance.HoverHeight`) and exposed the
+  local AgentPreferences hover, but the renderer dropped both. `LLVOAvatar` adds the hover to the rendered
+  root without changing the simulator position (llvoavatar.cpp:4803 `root_pos += AVATAR_HOVER`, 4829
+  `root_pos += getHoverOffset()`, 4897 the drawable position), clamped to `MIN_HOVER_Z..MAX_HOVER_Z`
+  (−3..3 m; llvoavatar.cpp:128-129). `WorldSceneObject.AvatarHoverHeight` now carries it,
+  `WorldScene.SetAvatarHoverHeight` stores it without touching the simulator position,
+  `WorldAvatarRoot.FromObject` offsets the render root (so the overlay, skin palette, name-tag head anchor,
+  impostor card and worn particle roots all move together), and the view model applies the remote
+  AppearanceHover, the self appearance and `HoverHeightUpdatedEvent`; the self hover is re-applied each
+  tick so a late-arriving self entity still picks it up. A hover jump also bumps the object's
+  `MotionTimestamp`: the skin-frame motion predictor only adopts a new root position when its version
+  (that timestamp) changes, which the first live run exposed as a hovered frame root but a grounded
+  presented root. Diagnostics: the `hoverHeight` action posts AgentPreferences (official
+  `AvatarHoverOffsetZ`), and each `/avatars` row now carries `hoverHeight`, `frameRoot` (last published
+  skin-frame root) and `renderRoot` (presented root) in render space. Tests:
+  `AvatarHoverHeightRaisesTheRenderRootWithoutMovingTheSimulatorPosition` (offset + clamp); 633 Avalonia
+  tests pass. Live Sandbox Island with nopbot posting hover 1.5: badcoder's row went 0 → 1.5, `frameRoot`
+  and `renderRoot` vertical components both rose 26.82 → 28.32 while the simulator `position` z stayed
+  26.82, and the day capture showed nopbot floating above the self avatar; resetting to 0 grounded it
+  again. Note: the simulator delivers the appearance hover to observers asynchronously (the first change
+  did not arrive until a second change was posted), so a live A/B should re-post the height if the row
+  still reads the old value.
+- [x] Skip hover while seated and harden the self hover source. Official only adds the hover when
+  `!isSitting()` (llvoavatar.cpp:4827-4829), so a hovered resident must not float above a seat. The self
+  root sync now applies `IsSeated ? 0 : hover` every tick. The self hover is owned by AgentPreferences:
+  the sim can echo a self appearance with hover 0 after sit/stand even while the saved preference is
+  nonzero, so only a non-zero appearance value updates the self preference; explicit preference changes
+  (including 0) go through the `HoverHeightUpdatedEvent` path. The diagnostics `stand` action predated the
+  main input switch and called `client.Movement.StandAsync` directly, leaving the view model's `IsSeated`
+  stuck true forever; it now runs the view-model `StandCommand` on the dispatcher, and a new `sitGround`
+  action exercises the sit path. Live Sandbox Island (nopbot, World tab visible, hover 1.5):
+  standing hover 1.5 → seated `seated=True` with hover 0 (suppressed) → `stand` returned `Stood up.`,
+  `seated=False` and hover restored to 1.5; the hover was then reset to 0. 634 Avalonia tests pass.
+- [x] Apply hover to the self presentation and expose the self render root. The self skin presenter draws
+  the avatar directly at `WorldScene.CaptureSelfAvatarPresentation()`, so the scene root's hover was never
+  seen on the local body (the remote presenter reads the skin frame instead). `SyncSelfAvatarRenderTransform`
+  now folds `IsSeated ? 0 : hover` into the published presentation, remembers the un-hovered presented
+  position so the 30 Hz tick can re-publish it when only the hover or seat state changed, and the movement
+  path adds the same offset to the camera position — matching `HoverHeightAffectsCamera`, whose default is
+  1 (settings.xml:16388-16398; `LLAgentCamera::getAvatarRootPosition`). `/avatars` `renderRoot` now covers
+  the self skin layout as well as the remote one. Live (badcoder, World visible, posZ 26.76): standing
+  hover 1.5 gave `renderRoot` Y 28.26; sitting suppressed it to 26.76; standing restored 28.26; hover 0
+  returned 26.76. 634 Avalonia tests pass.
+
+## Per-avatar render settings and the official jelly grey (2026-12-11)
+
+- [x] Add the official per-avatar visual-mute setting and correct the jelly-doll colour. The official
+  viewer stores an `LLRenderMuteList` visual-mute setting per resident and resolves the overall appearance in
+  priority order (`LLVOAvatar::getOverallAppearance`, llvoavatar.cpp:12077-12110): self is normal, a blocked
+  resident is `AOA_INVISIBLE`, `AV_ALWAYS_RENDER` is normal, `AV_DO_NOT_RENDER` is `AOA_JELLYDOLL`, and only
+  then `isTooComplex()`/`isTooSlow()` decide. The enum values are `AV_RENDER_NORMALLY=0`,
+  `AV_DO_NOT_RENDER=1`, `AV_ALWAYS_RENDER=2` (llvoavatar.h:517-522) and the setting is persisted per agent
+  (llmutelist.cpp:1134-1162). The viewer now has the matching `WorldAvatarRenderMode`; the 3D avatar
+  right-click menu offers Render normally / Always render / Never render as radio entries (fed into
+  `WorldObjectContextMenu`), and `SetAvatarRenderMode` persists the map in `ViewerSettings`.
+  `RefreshJellyAvatars` applies the official priority (blocked skipped first, AlwaysRender exempt, NeverRender
+  always jelly, then the complexity limit) and now runs even when the global limit is 0 so a NeverRender
+  resident is still flattened. A source check found our previous jelly tint was wrong: `calcMutedAVColor`
+  only uses the UUID spectrum under `#ifdef COLORIZE_JELLYDOLLS`, and the released source tree never defines
+  it — the official look is `LLColor4::grey4` (0.3, 0.3, 0.3, v4color.cpp:61), and the AV_DO_NOT_RENDER
+  branch forces grey4 even in a colourised build. Jelly dolls are now grey by default; the spectrum is an
+  opt-in Preferences checkbox ("Colour jelly dolls with the muted-avatar spectrum") and the `jellyColorize`
+  diagnostics A/B. `/avatars` rows carry `renderMode`, `/status.renderer` reports `avatarRenderModes` and
+  `colorizeJellyDolls`, and `avatarRenderMode` (with `agent`, `mode` = normal/always/never) drives the
+  setting from diagnostics. Tests: `WorldAvatarMutingTests` (priority and both colour paths) and the updated
+  context-menu tests; 624 Avalonia tests pass. Live Sandbox Island with badcoder + nopbot (524,512 estimated
+  cost): NeverRender turned nopbot into a flat grey body with a name tag and no attachments/hair; enabling
+  colourise kept that NeverRender body grey (official first branch) while a 50,000 complexity limit drew
+  nopbot's over-limit Normal-mode body in its UUID magenta; colourise off returned the official grey, and
+  AlwaysRender kept nopbot full while a 173k resident stayed jelly. The saved settings JSON round-tripped
+  `worldAvatarRenderModes` and the mode count (0 after restoring).
+- [x] Add the official attachment surface-area mute limit. `LLVOAvatar::isTooComplex`
+  (llvoavatar.cpp:8823-8845) treats an avatar as too complex when `RenderAvatarMaxComplexity > 0` and
+  either the render cost exceeds it **or** `RenderAutoMuteSurfaceAreaLimit > 0` and the attachment
+  surface area exceeds that limit (settings.xml:10194-10206, default 1000 m²); with the complexity limit
+  0 the whole test is skipped, matching the official "unlimited disables the area rule too" comment.
+  `WorldAvatarComplexityEstimator.AttachmentSurfaceArea` ports
+  `LLViewerObject::recursiveGetScaledSurfaceArea` (llviewerobject.cpp:4235-4258): every worn linkset
+  primitive contributes `LLVolume::getSurfaceArea() * max(scale axis)`, and `mSurfaceArea` is 1 for every
+  prim and mesh (llvolume.cpp:1969), while sculpts carry the measured unscaled map area
+  (llvolume.cpp:3360-3368) — `SculptSurfaceArea` generates the sculpt mesh from the object's own map and
+  sums its triangle areas, so the sculpt term is no longer approximated by the unit factor.
+  The jelly scan checks cost first and then area only when the cost limit is set and area limit is
+  non-zero; `ViewerSettings.WorldAvatarMaxAttachmentArea` defaults to the official 1000 (0 disables),
+  `avatarSurfaceArea` sets it for A/B runs, `/status.renderer.avatarSurfaceAreaLimit` reports it, and
+  `/avatars?complexity=1` rows now carry `attachmentSurfaceArea` (official-style area) alongside the
+  existing bounding-box `surfaceArea`. Tests: `AttachmentSurfaceAreaFollowsTheOfficialScaledVolumeSum`,
+  `SculptSurfaceAreaUsesTheGeneratedMapAreaScaledByTheLargestAxis` (gradient sculpt map; the scaled
+  contribution is the largest axis times the generated map area) and
+  `SurfaceAreaLimitMutesNormalAndSparesAlwaysRender`; 634 Avalonia tests pass. Live Sandbox Island
+  after the sculpt term: self cost 390,755 / attachment area 7.29 m² over 16 worn objects, the other
+  resident 15,336 / 3.43 m² over 14 — finite and sane at the default 1000 m² limit. Live Sandbox Island:
+  nopbot cost 524,512 / attachment area 7.0 m², peanut 57.5 m²; with the complexity limit at 1,000,000
+  (nobody over cost) an area limit of 1.0 made all three in-range remote avatars jelly, area limit 0
+  disabled the rule (0 jelly), the official 1000 muted nobody, and a complexity limit of 0 with area 1000
+  also muted nobody (area ignored when the limit is unlimited).
+- [x] Add the official `RenderAvatarComplexityMode` friends gating. `LLVOAvatar::isTooComplex`
+  (llvoavatar.cpp:8823-8845) and `isTooSlow` (8848-8872) exempt a buddy when the mode is
+  `AV_RENDER_ALWAYS_SHOW_FRIENDS` (1) or `AV_RENDER_ONLY_SHOW_FRIENDS` (2); mode 2 additionally marks
+  every non-friend too complex even when the cost is below the limit (llvoavatar.h:506-513). The viewer
+  now has the matching `WorldAvatarComplexityMode` enum and a Preferences > World "Complexity limit
+  applies to" selector (Everyone / Always show friends / Only show friends, persisted as
+  `WorldAvatarComplexityMode`). `WorldAvatarMuting.IsJellyDoll` takes `isFriend` + `complexityMode` with
+  the official priority: AlwaysRender exempts, NeverRender always jellies, mode 2 jellies non-friends
+  regardless of limits, mode ≥1 exempts friends from both the cost and the area rule. The jelly scan
+  reads `MainViewModel.IsFriend` (the buddy map), runs even at an unlimited complexity limit for mode 2,
+  folds the mode into the scan key, and resets the scan when the friends list gains or loses an entry.
+  The separate legacy `RenderAvatarFriendsOnly` setting is unpersisted and has no UI in the official
+  source, so it is not exposed. Diagnostics: `avatarComplexityMode` (mode 0/1/2),
+  `/status.renderer.avatarComplexityMode`, and every `/avatars` row carries `friend`. Tests:
+  `AlwaysShowFriendsExemptsAFriendFromBothLimits` and `OnlyShowFriendsJelliesNonFriendsEvenBelowBothLimits`
+  (628 Avalonia tests pass). Live Sandbox Island with three remote non-friends and an unlimited complexity
+  limit: mode 2 turned all three into jelly dolls while the self avatar stayed normal; mode 1 at the
+  50,000 limit jellied the 524k and 232k non-friends but not the 12k resident, and mode 1 at unlimited
+  cleared the set — matching the official gate that only mode 2 mutes without a cost limit.
+- [x] Jelly dolls cast no shadow. `LLDrawPoolAvatar::renderShadow` (lldrawpoolavatar.cpp:372-385) returns for
+  any avatar whose overall appearance is not `AOA_NORMAL` — jelly dolls and invisible avatars included — and
+  also for too-slow and impostored avatars. Our shadow passes already skipped impostor cards and blocked
+  residents (whose overlay geometry is absent), but a jelly-dolled avatar's flat body still cast shadow
+  batches. The remote shadow loop now tests each batch's skin root against the jelly-colour set and drops it,
+  with a new `meshBuilds.shadowDrawStats.skippedJelly` counter. Live Sandbox Island at sunset with nopbot
+  forced NeverRender: `skippedJelly` went 0 → 1 while the flat grey body and its name tag still drew in the
+  main view, and returned to 0 when the mode was restored. The official `isTooSlow()` shadow skip is not
+  ported because the renderer does not measure per-avatar GPU render time (avatars share merged material
+  batches, so a per-avatar ART budget would need per-avatar draw splits and timer queries).
+- [x] Jelly dolls shelve their animations. `LLVOAvatar::processAnimationStateChanges`
+  (llvoavatar.cpp:6233-6241) clears every playing animation for an avatar whose overall appearance is
+  not `AOA_NORMAL`, and the impostor bake represents the body without further posing. The 30 Hz
+  `AdvanceAvatarAnimations` tick now skips a remote avatar that is in the jelly-colour set once it has
+  a published attachment frame: the flat body and root keep their last pose and root updates, physics
+  and attachment-frame work stop, and no new animation requests start. `timers.animationJellySkipped`
+  counts the skips in each pass. Live Sandbox Island with mode 2 making two of the three in-range
+  remotes jelly: `animationJellySkipped` read 2 every tick, the avatar stage stayed at
+  `animationAvatarMs` 1–2 ms versus 2–3 ms with the same two posing, and the frozen grey bodies still
+  rendered with their name tags in a capture. The first pass still poses each avatar so its body
+  palette exists before the freeze; exiting jelly resumes normal posing on the next tick.
+
+## Blocked-resident invisibility (2026-12-11)
+
+- [x] Render grid-muted residents as the official `AOA_INVISIBLE`. The official viewer's
+  `LLVOAvatar::getOverallAppearance` returns `AOA_INVISIBLE` when `isInMuteList()` is true
+  (`llvoavatar.cpp:12094-12097`), and `LLMuteList::isMuted` matches Agent-id entries only — legacy
+  by-name mutes do not hide avatars (`llmutelist.cpp:787-813`). The view model now derives a
+  `HiddenAvatars` set from `ChatClient.ServerMutes` plus `AppliedServerMutes` (Agent entries), refreshed on
+  `MuteListEntryUpdated`/`Removed`/`Downloaded`/`CacheLoaded`/`Cleared`, and the viewport filters that set
+  everywhere an avatar is drawn: the remote avatar overlay skips the body and its worn attachments (the
+  fragment cache shares the jelly filter revision so cached fragments drop), the LOD selector excludes them
+  before ranking (a blocked resident does not consume one of the 12 full-body slots), the proxy builder
+  emits no stand-in, the dynamic `WorldMeshBuilder` pass skips their flexible/glTF-animated attachments and
+  any avatar root, the name-tag pass skips the tag, and the impostor candidate/card sets prune them. The self
+  avatar is always exempt (a client never blocks itself, and the self overlay must keep drawing). Diagnostics: the `blockAvatar` input action
+  (with `agent`, optional `name`, `block:false` to unblock) drives the real mute list for A/B runs,
+  `/status.renderer.hiddenAvatars` counts the set, and every `/avatars` row carries `hidden`. Tests cover the
+  overlay body+attachment skip with self exemption, the LOD/proxy slot behaviour, and the world-mesh avatar
+  skip (618 Avalonia tests pass). Live Sandbox Island with two logged-in smoke accounts 3.7 m apart:
+  `blockAvatar` moved `hiddenAvatars` 0 → 1, the `/avatars` row flipped to `hidden=true` and the capture
+  lost both the resident's body and the "Beep Boop" name tag; `block:false` restored `hiddenAvatars` 0 and
+  the body, tag and tier all returned.
+
 ## Screen-space ambient occlusion (2026-12-11)
 
 - [x] Add the official deferred SSAO kernel to the forward pipeline. The scene depth texture is
@@ -51,6 +349,17 @@
   all five `tools/render-regression.ps1` views still match their baselines (fixture keeps the legacy path,
   shader compiles on ANGLE). 599 Avalonia tests pass, including the new shader-port and
   `distance_multiplier`-parse tests.
+- [x] Attenuate direct sunlight through the atmosphere's zenith path. `calcAtmosphericVars`
+  (`atmosphericsFuncs.glsl:62-76`) multiplies `sunlight` by
+  `exp(-(blue_density + haze_density·0.25)·(density_multiplier·max_y)/max(1e-6, light elevation))`, so the direct
+  light reddens and dims as the sun or moon approaches the horizon (the blue channel is absorbed most). The
+  viewport now feeds `WorldEnvironment.AttenuateSunlight(lighting.LightColor, lighting)` into the direct-light hue
+  before the existing LDR intensity scaling; the sky/ambient/fog models already used the same coefficients. The
+  effective colour is exposed as `renderer.environmentLightColor` in `/status`. Unit test
+  `AttenuateSunlightWarmsTheLightTowardTheHorizon` covers overhead versus low-sun extinction. Live Sandbox Island:
+  day position 0.5 gives a near-neutral (0.894, 0.897, 0.900), sunrise 0.24 gives a strongly warm
+  (0.523, 0.114, 0.001) and sunset 0.75 a warm (0.785, 0.632, 0.160); the dawn capture shows warm direct
+  highlights over cool blue ambient. 607 Avalonia tests pass.
 
 ## Streaming-performance round (2026-12-08, later)
 

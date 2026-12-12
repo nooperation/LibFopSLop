@@ -392,6 +392,7 @@ namespace LibFopSLop.Client
                 ObserveInventoryCopyEvent(message);
                 ObserveObjectScriptState(message);
                 ObserveObjectPhysics(message, input.Context);
+                ObserveRequiredVoiceVersion(message);
                 HandleConversationEvent(message);
                 HandleLlsdEvent(message, input.Context);
                 if (_services.EnableDisplayNames || message.Name == "DisplayNameUpdate")

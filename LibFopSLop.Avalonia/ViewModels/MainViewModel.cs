@@ -50,6 +50,24 @@ namespace LibFopSLop.Avalonia.ViewModels
         private long _lastClientEventMilliseconds;
         private long _clientEventMilliseconds;
         private long _clientEventCount;
+        // Per-object-update cost attribution (decode / scene apply / asset queue), accumulated for
+        // /status timers since the last resetPerformance. Microseconds keep sub-millisecond updates
+        // measurable; averages are computed on read.
+        private long _objectUpdateCount;
+        private long _objectDecodeMicroseconds;
+        private long _objectDecodeAllocatedBytes;
+        private long _objectApplyMicroseconds;
+        private long _objectApplyAllocatedBytes;
+        private long _objectAssetQueueMicroseconds;
+        private long _objectAssetQueueAllocatedBytes;
+        // The single most expensive asset-queue update in the window, with object attribution, so a
+        // burst hidden by the average can be identified (avatar baked-texture fetches vs prim faces).
+        private long _objectAssetQueueMaxAllocatedBytes;
+        private long _objectAssetQueueMaxMicroseconds;
+        private Guid _objectAssetQueueMaxObjectId;
+        private uint _objectAssetQueueMaxLocalId;
+        private string _objectAssetQueueMaxShape = string.Empty;
+        private int _objectAssetQueueMaxFaces;
         private bool _isWorldSettling;
         private bool _nextRegionEntryIsTeleport;
         private string _worldSettlingText = "Loading region…";
@@ -150,6 +168,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     // Only schedules the sliced scan; the scan itself records worldLodMs when a
                     // complete pass finishes on the 100 ms timer.
                     RefreshRenderObjectLods();
+                    // Jelly-doll set: no-op while the complexity limit is 0 or the scene is unchanged.
+                    RefreshJellyAvatars();
                     if (_session.Client is { } worldClient)
                     {
                         RefreshEnvironmentLighting();
@@ -248,6 +268,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             radarTickAllocatedBytes = Interlocked.Read(ref _lastRadarTickAllocatedBytes),
             animationPrepMs = Interlocked.Read(ref _animationPrepMilliseconds),
             animationAvatarMs = Interlocked.Read(ref _animationAvatarMilliseconds),
+            animationJellySkipped = Volatile.Read(ref _animationJellySkipped),
             animationPublishMs = Interlocked.Read(ref _animationPublishMilliseconds),
             worldTicks = Interlocked.Read(ref _worldTickCount),
             animationTicks = Interlocked.Read(ref _animationTickCount),
@@ -258,7 +279,47 @@ namespace LibFopSLop.Avalonia.ViewModels
             worldViewVisible = IsWorldViewVisible,
             windowActive = IsViewerWindowActive,
             avatarAnimationPaused = PauseAvatarAnimation,
+            objectUpdates = Interlocked.Read(ref _objectUpdateCount),
+            objectDecodeMs = AverageObjectUpdateMetric(_objectDecodeMicroseconds, 1000.0),
+            objectDecodeAllocatedBytes = AverageObjectUpdateMetric(_objectDecodeAllocatedBytes, 1.0),
+            objectApplyMs = AverageObjectUpdateMetric(_objectApplyMicroseconds, 1000.0),
+            objectApplyAllocatedBytes = AverageObjectUpdateMetric(_objectApplyAllocatedBytes, 1.0),
+            objectAssetQueueMs = AverageObjectUpdateMetric(_objectAssetQueueMicroseconds, 1000.0),
+            objectAssetQueueAllocatedBytes = AverageObjectUpdateMetric(_objectAssetQueueAllocatedBytes, 1.0),
+            objectAssetQueueMaxMs = Math.Round(Interlocked.Read(ref _objectAssetQueueMaxMicroseconds) / 1000.0, 4),
+            objectAssetQueueMaxAllocatedBytes = Interlocked.Read(ref _objectAssetQueueMaxAllocatedBytes),
+            objectAssetQueueMaxObjectId = _objectAssetQueueMaxObjectId == Guid.Empty ? (Guid?)null : _objectAssetQueueMaxObjectId,
+            objectAssetQueueMaxLocalId = _objectAssetQueueMaxLocalId,
+            objectAssetQueueMaxShape = _objectAssetQueueMaxShape,
+            objectAssetQueueMaxFaces = _objectAssetQueueMaxFaces,
         };
+
+        /// <summary>
+        /// Clears the object-update attribution window. Called by the diagnostics resetPerformance action
+        /// so a login flood or teleport can be measured from a fresh baseline.
+        /// </summary>
+        public void ResetObjectUpdateMetrics()
+        {
+            Interlocked.Exchange(ref _objectUpdateCount, 0);
+            Interlocked.Exchange(ref _objectDecodeMicroseconds, 0);
+            Interlocked.Exchange(ref _objectDecodeAllocatedBytes, 0);
+            Interlocked.Exchange(ref _objectApplyMicroseconds, 0);
+            Interlocked.Exchange(ref _objectApplyAllocatedBytes, 0);
+            Interlocked.Exchange(ref _objectAssetQueueMicroseconds, 0);
+            Interlocked.Exchange(ref _objectAssetQueueAllocatedBytes, 0);
+            Interlocked.Exchange(ref _objectAssetQueueMaxAllocatedBytes, 0);
+            Interlocked.Exchange(ref _objectAssetQueueMaxMicroseconds, 0);
+            _objectAssetQueueMaxObjectId = Guid.Empty;
+            _objectAssetQueueMaxLocalId = 0;
+            _objectAssetQueueMaxShape = string.Empty;
+            _objectAssetQueueMaxFaces = 0;
+        }
+
+        private double AverageObjectUpdateMetric(long total, double divisor)
+        {
+            var count = Interlocked.Read(ref _objectUpdateCount);
+            return count > 0 ? Math.Round(Interlocked.Read(ref total) / (double)count / divisor, 4) : 0;
+        }
 
         public LoginViewModel Login { get; }
 
@@ -1404,6 +1465,13 @@ namespace LibFopSLop.Avalonia.ViewModels
             OnPropertyChanged(nameof(WorldVolumeLodBias));
             OnPropertyChanged(nameof(WorldShowNameTags));
             OnPropertyChanged(nameof(WorldAvatarImpostors));
+            OnPropertyChanged(nameof(WorldAvatarMaxComplexity));
+            OnPropertyChanged(nameof(WorldAvatarMaxAttachmentArea));
+            OnPropertyChanged(nameof(WorldAvatarComplexityMode));
+            OnPropertyChanged(nameof(ColorizeJellyDolls));
+            OnPropertyChanged(nameof(AvatarRenderModes));
+            _jellyScanKey = InvalidJellyScanKey;
+            RefreshJellyAvatars();
             RefreshNameFormatting();
             if (_session.Client is { } client)
             {

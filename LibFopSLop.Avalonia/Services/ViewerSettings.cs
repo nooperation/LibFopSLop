@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using LibFopSLop.Avalonia.World;
 
 namespace LibFopSLop.Avalonia.Services
 {
@@ -102,6 +103,40 @@ namespace LibFopSLop.Avalonia.Services
         /// fully skinned geometry, matching the official viewer's avatar impostor tier.
         /// </summary>
         public bool WorldAvatarImpostors { get; set; } = true;
+
+        /// <summary>
+        /// ARC-style complexity limit for remote avatars. Avatars above it render as flat-coloured jelly
+        /// dolls with their attachments hidden, as the official RenderAvatarMaxComplexity does; 0 keeps
+        /// the official default of unlimited (never jelly).
+        /// </summary>
+        public uint WorldAvatarMaxComplexity { get; set; }
+
+        /// <summary>
+        /// Official RenderAutoMuteSurfaceAreaLimit: with a non-zero complexity limit, a remote avatar
+        /// whose worn linksets exceed this estimated surface area (sum of each prim's largest axis) is
+        /// drawn as a jelly doll. 0 disables the rule; it is ignored entirely while the complexity
+        /// limit itself is 0, matching LLVOAvatar::isTooComplex (llvoavatar.cpp:8823-8845).
+        /// </summary>
+        public double WorldAvatarMaxAttachmentArea { get; set; } = 1000.0;
+
+        /// <summary>
+        /// Official RenderAvatarComplexityMode: whether the complexity/area limits apply to everyone
+        /// (default), spare friends, or apply only to friends (everyone else is a jelly doll).
+        /// </summary>
+        public WorldAvatarComplexityMode WorldAvatarComplexityMode { get; set; }
+
+        /// <summary>
+        /// Per-avatar render overrides, matching the official LLRenderMuteList visual-mute setting:
+        /// NeverRender always jelly-dolls the resident, AlwaysRender exempts them from the complexity
+        /// limit, and blocking still hides the avatar either way.
+        /// </summary>
+        public Dictionary<Guid, WorldAvatarRenderMode> WorldAvatarRenderModes { get; set; } = [];
+
+        /// <summary>
+        /// Draw jelly dolls with the UUID-derived calcMutedAVColor spectrum instead of the official
+        /// grey. The released viewer compiles without COLORIZE_JELLYDOLLS, so grey is the default.
+        /// </summary>
+        public bool WorldAvatarColorizeJellyDolls { get; set; }
 
         /// <summary>
         /// Environment time override: 0 follows the estate/region clock, 1 sunrise, 2 day, 3 sunset,
@@ -242,6 +277,9 @@ namespace LibFopSLop.Avalonia.Services
             }
             settings.WorldRenderScale = Math.Clamp(settings.WorldRenderScale, 0.5, 1.0);
             settings.WorldVolumeLodBias = Math.Clamp(settings.WorldVolumeLodBias, 0.5, 2.0);
+            settings.WorldAvatarRenderModes ??= [];
+            settings.WorldAvatarMaxAttachmentArea = Math.Clamp(settings.WorldAvatarMaxAttachmentArea, 0.0, 1_000_000.0);
+            settings.WorldAvatarComplexityMode = (WorldAvatarComplexityMode)Math.Clamp((int)settings.WorldAvatarComplexityMode, 0, 2);
             settings.WorldEnvironmentTime = Math.Clamp(settings.WorldEnvironmentTime, 0, 4);
             settings.NetworkBandwidthKbps = Math.Clamp(settings.NetworkBandwidthKbps, 50, 10000);
             settings.WindowWidth = Math.Clamp(settings.WindowWidth, 800, 10000);

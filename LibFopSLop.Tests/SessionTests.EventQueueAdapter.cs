@@ -67,6 +67,35 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task EventQueueRequiredVoiceVersionPublishesTheServerRequirement()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var required = client.Subscribe<RequiredVoiceVersionEvent>();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                (await grid.Polls.Reader.ReadAsync(token)).Batch.SetResult(Batch(1));
+                var poll = await grid.Polls.Reader.ReadAsync(token);
+                poll.Batch.SetResult(Batch(2, """
+                    <map><key>message</key><string>RequiredVoiceVersion</string><key>body</key><map>
+                    <key>voice_server_type</key><string>webrtc</string>
+                    <key>major_version</key><integer>3</integer></map></map>
+                    """));
+                await using var reader = required.ReadAllAsync(token).GetAsyncEnumerator(token);
+                Assert.True(await reader.MoveNextAsync());
+                Assert.Equal(("webrtc", 3), (reader.Current.VoiceServerType, reader.Current.MajorVersion));
+                await grid.Polls.Reader.ReadAsync(token);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task EventQueueParcelPropertiesReachesTheParcelState()
         {
             using var deadline = Watchdog();

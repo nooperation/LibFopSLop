@@ -1,0 +1,82 @@
+using System.Buffers.Binary;
+using System.Numerics;
+
+namespace LibFopSLop.Avalonia.World
+{
+    /// <summary>
+    /// The compact GPU vertex layout used by every world draw: position (3 floats), normal (3
+    /// normalized signed bytes + pad), UV0 (2 floats; terrain uses large UVs where half precision is
+    /// visible), UV1..UV3 (half floats), color (4 normalized unsigned bytes). Skinned meshes append four
+    /// float skin influences after <see cref="Stride"/>. Static cells retain their vertices in this
+    /// layout, so the GPU upload copies the packed bytes directly and picking reads positions/UVs from
+    /// them instead of keeping a 112-byte <see cref="WorldVertex"/> per vertex.
+    /// </summary>
+    public static class WorldVertexPacker
+    {
+        public const int Stride = 44;
+        public const int NormalByteOffset = 12;
+        public const int TextureCoordinateByteOffset = 16;
+        public const int TextureCoordinate1ByteOffset = 24;
+        public const int TextureCoordinate2ByteOffset = 28;
+        public const int TextureCoordinate3ByteOffset = 32;
+        public const int ColorByteOffset = 36;
+
+        public static void Write(Span<byte> destination, int offset, in WorldVertex vertex)
+        {
+            BinaryPrimitives.WriteSingleLittleEndian(destination.Slice(offset, sizeof(float)), vertex.Position.X);
+            BinaryPrimitives.WriteSingleLittleEndian(destination.Slice(offset + 4, sizeof(float)), vertex.Position.Y);
+            BinaryPrimitives.WriteSingleLittleEndian(destination.Slice(offset + 8, sizeof(float)), vertex.Position.Z);
+            destination[offset + NormalByteOffset] = PackNormalComponent(vertex.Normal.X);
+            destination[offset + NormalByteOffset + 1] = PackNormalComponent(vertex.Normal.Y);
+            destination[offset + NormalByteOffset + 2] = PackNormalComponent(vertex.Normal.Z);
+            destination[offset + NormalByteOffset + 3] = 0;
+            BinaryPrimitives.WriteSingleLittleEndian(destination.Slice(offset + TextureCoordinateByteOffset, sizeof(float)), vertex.TextureCoordinate.X);
+            BinaryPrimitives.WriteSingleLittleEndian(destination.Slice(offset + TextureCoordinateByteOffset + 4, sizeof(float)), vertex.TextureCoordinate.Y);
+            WriteHalf(destination, offset + TextureCoordinate1ByteOffset, vertex.TextureCoordinate1.X);
+            WriteHalf(destination, offset + TextureCoordinate1ByteOffset + 2, vertex.TextureCoordinate1.Y);
+            WriteHalf(destination, offset + TextureCoordinate2ByteOffset, vertex.TextureCoordinate2.X);
+            WriteHalf(destination, offset + TextureCoordinate2ByteOffset + 2, vertex.TextureCoordinate2.Y);
+            WriteHalf(destination, offset + TextureCoordinate3ByteOffset, vertex.TextureCoordinate3.X);
+            WriteHalf(destination, offset + TextureCoordinate3ByteOffset + 2, vertex.TextureCoordinate3.Y);
+            destination[offset + ColorByteOffset] = PackColorComponent(vertex.Color.X);
+            destination[offset + ColorByteOffset + 1] = PackColorComponent(vertex.Color.Y);
+            destination[offset + ColorByteOffset + 2] = PackColorComponent(vertex.Color.Z);
+            destination[offset + ColorByteOffset + 3] = PackColorComponent(vertex.Color.W);
+        }
+
+        /// <summary>Reads a vertex position back out of a packed cell (picking without the full vertex).</summary>
+        public static Vector3 ReadPosition(ReadOnlySpan<byte> packed, int vertexIndex)
+        {
+            var offset = vertexIndex * Stride;
+            return new Vector3(
+                BinaryPrimitives.ReadSingleLittleEndian(packed.Slice(offset, sizeof(float))),
+                BinaryPrimitives.ReadSingleLittleEndian(packed.Slice(offset + 4, sizeof(float))),
+                BinaryPrimitives.ReadSingleLittleEndian(packed.Slice(offset + 8, sizeof(float))));
+        }
+
+        /// <summary>Reads the primary texture coordinate (UV0) back out of a packed cell.</summary>
+        public static Vector2 ReadTextureCoordinate(ReadOnlySpan<byte> packed, int vertexIndex)
+        {
+            var offset = (vertexIndex * Stride) + TextureCoordinateByteOffset;
+            return new Vector2(
+                BinaryPrimitives.ReadSingleLittleEndian(packed.Slice(offset, sizeof(float))),
+                BinaryPrimitives.ReadSingleLittleEndian(packed.Slice(offset + 4, sizeof(float))));
+        }
+
+        private static void WriteHalf(Span<byte> destination, int offset, float value)
+        {
+            BinaryPrimitives.WriteUInt16LittleEndian(destination.Slice(offset, sizeof(ushort)), BitConverter.HalfToUInt16Bits((Half)value));
+        }
+
+        private static byte PackNormalComponent(float value)
+        {
+            var packed = Math.Clamp((int)MathF.Round(value * 127f), -127, 127);
+            return unchecked((byte)(sbyte)packed);
+        }
+
+        private static byte PackColorComponent(float value)
+        {
+            return (byte)Math.Clamp((int)MathF.Round(value * 255f), 0, 255);
+        }
+    }
+}

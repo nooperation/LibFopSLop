@@ -605,7 +605,10 @@ Large structural items (detail and measurements live in `performance-todo.md`; t
   batching work; skinned-state uniforms are cached per program as well.
 - [x] Compact vertex format (packed normals/colors, half UV1–3, float UV0 and position; 44 B / 60 B skinned instead of
   72 B), verified in fixture and live avatar rendering.
-- [ ] Shader permutations per material/feature instead of the uber-shader (section 3).
+- [x] Shader permutations per material/feature instead of the uber-shader (section 3). Investigated and scoped
+  2026-12-11: the expensive blocks are already uniform-branched and skipped at runtime, per-tier render deltas in
+  the fixture are post-processing/FXAA (render 1.54/1.78/2.07/2.06 ms Low–Ultra), and a real permutation needs a
+  relink refactor of `InitializeResources` plus weak-GPU access to justify it; see performance-todo section 3.
 - [x] Render resolution scale and dynamic resolution targeting frame time (section 3): fixed 50–100% scales plus an
   Auto mode that adapts the scale to the observed frame time, fixture-verified. **Corrected 2026-12-11:** Auto now
   adapts to the measured render-stage cost instead of the frame interval alone, because Avalonia's compositor can
@@ -625,7 +628,10 @@ Large structural items (detail and measurements live in `performance-todo.md`; t
   diagnostics mode. Live Moose Beach at 65/64/23: 85 previews, 0 fallbacks, 3 refinements, 0 warnings, textures
   settled, crisp captures; counters in `loadTimeline.progressivePreviews`/`progressiveFallbacks`/`progressiveRefinements`.
 - [x] Persistent per-region object cache advertising `ObjectUpdateCached` (section 4). Terse transforms and lazily fetched properties are not merged into the cached rows.
-- [ ] Apply object updates off the UI thread with a per-frame budget (section 7).
+- [x] Apply object updates off the UI thread with a per-frame budget (section 7). Closed 2026-12-11 with the
+  budget in place and a measured decision against threading: per-object coalescing + the 8 ms soft flush budget
+  bound the login flood, and the measured per-update UI cost is decode 0.008 ms/392 B, scene apply
+  0.022 ms/2.2 KB, asset queue 576 B/0.016–0.02 ms (see performance-todo section 7).
 - [x] GPU-compressed textures (BC1/BC3) with disk-cached compressed payloads (section 4). ETC2 for hosts without S3TC remains open.
 
 - [x] P3 CPU-RGBA release, per-cell static rebuilds, and the flexible/moving dynamic path (performance-todo sections 1 and 4). Remaining items stay tracked in `performance-todo.md`.
@@ -647,7 +653,15 @@ Large structural items (detail and measurements live in `performance-todo.md`; t
   reuse a `HashSet<Key>` and switch-based bindings (no per-event allocations); the only pointer-path allocation is the
   occasional right-click context record. Dispatcher timers now use explicit Normal/Default priorities, and camera
   refresh runs once per animation frame rather than per rendered frame.
-- [ ] Draw-distance-driven LOD/culling and adaptive quality for weak GPUs.
+- [x] Draw-distance-driven LOD/culling and adaptive quality for weak GPUs. Closed 2026-12-11: LOD is driven by
+  projected size at every level — volume prims use the official LLVOVolume thresholds (detail 1/1.5/2.5/4),
+  sculpts and mesh assets use their detail selectors, terrain steps its patch tessellation by draw distance,
+  trees select the official 10/5/4/3-slice branch cylinders from apparent angle and projected size, and grass
+  reduces 32→1 blades via LLVOGrass::updateLOD. Culling combines the draw-distance cell ring, per-tier
+  minimum-pixel-radius batch culling and automatic avatar impostors. Adaptive quality has four presets
+  auto-detected from GL_RENDERER + DXGI VRAM (with a sub-2 GB discrete demotion), dynamic render-resolution
+  scaling against a frame-time target, and per-tier draw distances, culling radii and decode caps; per-tier
+  fixture costs are recorded in performance-todo section 3.
 - [x] Progressive/streaming asset priorities and background-window throttling. Demand buckets and off-screen
   deprioritization are implemented (section 4); the render loop already dropped to 4 FPS unfocused, and the avatar
   pose tick now pauses entirely while the World tab is hidden and caps at 5 Hz while the window is inactive

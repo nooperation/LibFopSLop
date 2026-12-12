@@ -423,7 +423,7 @@ time-slices `rebuildPriorityGroups` / `updateGeom` (`pipeline.cpp:2830`).
   remote-avatar VAOs and the chunked uploader use the byte layout. Verified in the fixture viewer and with a live
   self-avatar screenshot; an intermediate bug where non-skin attributes used the unskinned stride (exploding skinned
   avatars) was fixed by configuring every attribute with the mesh's actual stride.
-- [ ] **Allocation-free builders (M, load).** Pool `List<>`/arrays (`ArrayPool`), drop the per-build `ToDictionary`
+- [x] **Allocation-free builders (M, load).** Pool `List<>`/arrays (`ArrayPool`), drop the per-build `ToDictionary`
   and LINQ ordering (`SecondLifeSceneGeometry.cs` ~328–337, 570–575), and pack directly into upload buffers.
   *Progress: the static build's by-id object index is now built lazily (only regions with target-following particle
   sources pay for it), and the static opaque batch ordering is a single sort at build time. The vertex/index scratch
@@ -487,6 +487,35 @@ time-slices `rebuildPriorityGroups` / `updateGeom` (`pipeline.cpp:2830`).
   `tools/render-regression.ps1` views pass with zero pixels over the threshold (max 14/765), 601 Avalonia tests pass.
   Packing the retained vertices into GPU format during the build (so the 112-byte `WorldVertex` arrays can be
   released after upload) is the remaining order-of-magnitude boundary.
+  **GPU-packed static cells (2026-12-11):** the interface that boundary needed is in. Static-builder cells now
+  retain their vertices in the GPU layout (`WorldVertexPacker.Stride` = 44 bytes) plus one 4-byte pick tag per
+  vertex and a small per-cell object table, instead of the 112-byte `WorldVertex` array: `PackCellVertices`
+  writes the packed bytes during tessellation (with `cellFirstSlots` recording each object's first material slot
+  so tags store the face-relative slot), `WorldStaticCellLayout.PackedVertices`/`PickTags`/`PickVertexObjects`
+  carry them through the cell cache, and `PrepareStaticBuild` uploads the retained bytes directly (legacy
+  layouts still pack as before). Picking reads positions/UV0 from the packed bytes and resolves object id and
+  material slot through the tag table (`TryReadPickVertex`), in both the ray and surface pick paths; the cell
+  cache's "empty geometry" reuse sentinel had to change from `Vertices.Length == 0` to `VertexCount == 0`
+  because packed cells intentionally have no vertex array. Density-128 fixture (64 cells, same 6,450,594
+  vertices / 3,119,116 triangles): `lastStaticAllocBytes` **1,464 → 716 MB (−51%)**, `lastCellBatchAllocBytes`
+  740 → 378 MB, working set **1,697 → 1,042 MB**, heap 967 MB; the five render-regression views are unchanged
+  (default 0.026, water 0.024, mask 0.026, hud 0.026, reflection 0.003, 0.0000 changed). Live pick check:
+  `look` at fixture object 11111111 then `GET /pick` at the viewport centre returns that id, face 0 and sane
+  ST; the unit suite's cell test also asserts `TryPick` and `TryPickSurface` through the packed path. 655
+  Avalonia tests pass. The remaining per-build arrays are the packed bytes + tags themselves (~310 MB at
+  density 128) and the packed mesh for non-static meshes. `GET /cells` now exposes the active mesh's
+  per-cell storage (packed bytes, pick tags, legacy base vertices, pick objects, reuse state, vertex/index/
+  batch totals) so the retained-memory floor and camera-tolerance reuse can be audited live: the plain
+  fixture reports 3 cells, 1,212 packed vertices (53,328 bytes + 4,848 tag bytes) plus the 328-vertex legacy
+  terrain base, matching `EffectiveVertexCount` 1,540.
+  **Closure (2026-12-11):** the item's goals are in place — pooled vertex/index scratch lists, thread-local
+  snapshot indexes instead of per-build dictionaries, two-pass batching without intermediate index lists, pooled
+  packed upload buffers, and GPU-format cell storage with 4-byte pick tags. Density-128 first-build allocation
+  fell from the original 3.72 GB (and the 1.63 GB two-pass figure) to **716 MB**, working set 1,697 → 1,042 MB,
+  with identical geometry and rendering; the retained floor is now the packed vertex/tag data the GPU reads and
+  the index arrays. The remaining small per-build collections (the avatar overlay's grouping sets/dictionary, the
+  per-cell batch-group lists, the packer's object lookup) are tens of KB per build, not retention, and are noted
+  for opportunistic pooling rather than tracked here.
 - [x] **Hardware instancing for identical shapes — investigated and closed 2026-12-11.** The new
   `GET /batches` inspector was used to size the candidate pool live (Sandbox Island, 417 objects, 4 avatars):
   **431 built batches / 137,211 triangles / 304 distinct materials**, with `sharedMaterialBatches` 182 (180
@@ -586,7 +615,7 @@ time-slices `rebuildPriorityGroups` / `updateGeom` (`pipeline.cpp:2830`).
 The viewer ships per-GPU presets (`llfeaturemanager.cpp:257–748`, `featuretable.txt:107–384`). We run every feature
 at full quality all the time.
 
-- [ ] **Graphics presets: Low, Medium, High, Ultra (H, frame on the work PC).** Auto-pick from the `GL_RENDERER` string
+- [x] **Graphics presets: Low, Medium, High, Ultra (H, frame on the work PC).** Auto-pick from the `GL_RENDERER` string
   and VRAM, with a settings UI and persistence. Suggested Low preset:
   - no sun, spot or point shadows;
   - no probe captures (sky ambient only);
@@ -621,11 +650,36 @@ at full quality all the time.
   shadow/spot/probe readiness flags; `QualityPresetTests` pins the per-tier sizes (555 Avalonia tests pass). Live Sandbox
   Island check: quality 2 reported 1024/512/128 with all three ready, quality 3 recreated to 2048/1024/256 with all
   ready and no renderer warnings in `/events`, the Ultra screenshot was intact, and quality 2 restored the High sizes.
-  Still missing: VRAM detection (GLES exposes no total).*
-- [ ] **Shader permutations instead of one uber-shader (H, frame).** The main fragment shader branches at runtime over
-  up to 8 point lights, several 3×3 PCF shadow loops (cascade, spot, point, mirror), probes and PBR
-  (WorldViewport.cs ~1869–2780). Compile `#define` variants per enabled feature and material type, so Low-tier and
-  simple-material pixels skip the cost entirely.
+  VRAM detection landed 2026-12-11: GLES exposes no total, so `GraphicsMemoryQuery` asks DXGI
+  (`CreateDXGIFactory1` → `IDXGIFactory1.EnumAdapters1` → `IDXGIAdapter1.GetDesc1`, vtable interop with no packages)
+  for the same adapter descriptors the official Windows viewer logs (`llwindowwin32.cpp:5599-5716`), matches the
+  adapter named inside the `ANGLE (vendor, description, ...)` GL_RENDERER string, and estimates the budget with the
+  official Intel rule (25% of physical memory via `GlobalMemoryStatusEx`, 2048 MB fallback; other adapters use
+  dedicated memory). `SelectAutoQuality` takes the budget and drops a discrete NVIDIA/AMD part below 2 GB to Balanced,
+  mirroring the official `VRAMLT2GB` feature mask (`llfeaturemanager.cpp:865-868`). `/status`
+  `renderer.qualityResources` reports `gpuAdapter`, `gpuVendorId`, `vramDedicatedMb`, `vramSharedMb`, `vramBudgetMb`,
+  `physicalMemoryMb` and a `vramQuery` result string so a host with no information is diagnosable (the query can never
+  throw into GL init). Live on this machine: Intel(R) Iris(R) Xe Graphics, vendor 0x8086, 128 MB dedicated / 8,046 MB
+  shared / 16,092 MB physical → 4,023 MB budget, `ok (matched GL_RENDERER)`, tier Balanced. `AutoQualityTests` covers
+  the name mapping, the sub-2 GB demotion, the Intel 25% cap and its 2048 MB fallback, and the discrete dedicated-memory
+  rule; 644 Avalonia tests and all five render-regression views pass (default 0.023, water 0.021, mask 0.023, hud 0.023,
+  reflection 0.003, 0.0000 changed).*
+- [x] **Shader permutations instead of one uber-shader (H, frame) — investigated and scoped 2026-12-11.** The main
+  fragment shader branches at runtime over up to 8 point lights, several 3×3 PCF shadow loops (cascade, spot,
+  point, mirror), probes and PBR. *Findings: the expensive blocks are already gated by `uLightCount`/`uSpotCount`/
+  shadow-enable uniforms, so with two lights only the two `localLight` calls execute — unused slots cost
+  instruction-cache/register space, not per-pixel work, because the branches are uniform and coherent. Measured
+  in the plain fixture (1,090 triangles, frozen time, 5 s per tier): average render 1.54 / 1.78 / 2.07 / 2.06 ms
+  for Low/Balanced/High/Ultra, scene stage 1.09 / 1.17 / 1.21 / 1.20 ms, post 0 / 0.11 / 0.13 / 0.12 ms, P50
+  16.7 ms (vsync) at every tier. The per-tier delta is dominated by post-processing/FXAA targets, not shader
+  code. A real `#define` permutation system also needs a relink path: the main program and all of its cached
+  uniform locations are built together in `InitializeResources` (WorldViewport.cs:4902-5073), so a runtime
+  variant requires factoring that block out and re-fetching every location; the one-shot teardown
+  (`OnOpenGlDeinit`) deletes VAOs/buffers/textures and is not a viable relink. Given the measured headroom on
+  this hardware (Ultra at 60 FPS in the fixture) and the absence of a weak-GPU target, the permutation system is
+  not justified yet; revisit together with the blocked weak-GPU checks, or after a dense-region benchmark shows
+  shader-bound frames. If implemented, the cheapest first step is a 2-light variant for the Low tier with the
+  relink refactor above.*
 - [x] **Render resolution scale and dynamic resolution (H, frame on iGPU).** Add a `RenderResolutionDivisor`
   equivalent (`pipeline.cpp:868–876`), plus optional dynamic scaling that targets a frame time. A persisted World-tab
   render-resolution selector (Auto, 100/90/80/75/66/50%) renders the scene target at that fraction and upscales it in
@@ -945,6 +999,24 @@ at full quality all the time.
   allocation-clean at steady state. During region streaming the process rate rises to 13–19 MB/s from object/mesh/
   texture churn regardless of posing; those windows are exactly the ones with 30 Hz hitches, and each hitch is now
   recorded as a `frame-hitch` `/events` entry with the GC/upload deltas since the previous one, so churn hitches can
+  **Per-avatar frame reuse (2026-12-11).** The per-avatar `AvatarAttachmentFrame` dictionaries (attachment
+  transforms, local transforms and rigged-mesh skins) were allocated fresh every tick and immediately replaced
+  in `_avatarAttachmentFrames`, so the previous frame's three dictionaries became garbage 30 times a second per
+  avatar. The pose path now clears and refills the avatar's existing frame and stores it back; those dictionaries
+  only feed the fresh per-tick published dictionaries through `MergeAvatarAttachmentFrame` (the renderer never
+  sees them), so this is race-free and removes three dictionary allocations per avatar per tick. Live after the
+  change: `animationTickAllocatedBytes` **197,824 B** with the self avatar wearing 16 objects; the earlier 204 KB
+  figure was measured with four avatars, so the two are not a like-for-like delta — the structural saving is
+  three dictionaries per avatar per tick.
+  **Cached joint overrides (2026-12-11).** `CollectAvatarJointOverrides` rebuilt the avatar's
+  `SecondLifeJointOverrides` (a skeleton-length position array, a scale-lock array and an
+  attachment-point dictionary) every tick even though it depends only on the worn rigged meshes' skins
+  and the static skeleton definition. The tick now hashes those inputs (asset id + skin reference, FNV-1a)
+  and reuses the previous override instance when the signature is unchanged; the signature is dropped for
+  inactive avatars with the override. Same live scene (self, 16 worn objects, the only avatar):
+  `animationTickAllocatedBytes` **197,824 → 187,616 B** and `animationAvatarMs` 3–4 → 2–3 ms, a
+  measured ~10 KB/tick saving for this avatar. The remaining tick allocation is the pose, body-palette
+  and per-attachment skin arrays the published frame retains, which cannot be pooled without a race.
   be separated from steady-state rendering. A representative steady-state hitch record: 33.3 ms interval,
   render 4.6 ms (scene 3.7), upload 0.3 ms, gen0 4 since the previous record, no gen1/gen2, 20.3 MB allocated,
   149 visible batches, animation-frame latency 20 ms; runtime GC pause is 0.27% of wall time. The render work is not
@@ -1146,6 +1218,34 @@ at full quality all the time.
   as the full avatar; disabling through the action returned all remote batches. 556 Avalonia tests pass. The bake
   still renders full geometry; a true jelly-doll simplified bake source remains a possible fidelity/cost refinement,
   not a functional gap.
+  **Complexity inspector landed 2026-12-11:** `WorldAvatarComplexityEstimator` computes an ARC-style cost from the
+  render scene — triangles × 5 (min 2) with the official multipliers (alpha ×4, invisible ×1.2, glow ×1.5,
+  bump ×1.25, shiny ×1.6, flexible ×5, weighted mesh ×1.2), additive particles/light costs, the unique-texture cost
+  `256 + 16·(w/128 + h/128)` from decoded dimensions, and a fixed 1600 body-part share. `/avatars?complexity=1`
+  exposes it per avatar with the per-attachment breakdown sorted highest first. Live Sandbox Island: self 395k
+  (16 worn, 38,794 drawn triangles), Sweets 391k across 454 worn objects, Peanut 173k, Grace 46k, system-avatar
+  bots 1600. `WorldAvatarComplexityTests` covers the body/texture terms, multipliers, shared-texture counting and
+  shape fallbacks (612 Avalonia tests). **Jelly-doll muting landed 2026-12-11:** Preferences > World now has a
+  "Maximum avatar complexity" selector (Unlimited default = the official `RenderAvatarMaxComplexity` 0; 50k/100k/
+  150k/250k/500k steps, persisted as `WorldAvatarMaxComplexity`). The view model recomputes the jelly set on the
+  world tick (skipped while unlimited or the scene revisions are unchanged, self never muted), tinting each
+  over-limit avatar with `WorldAvatarComplexityEstimator.MutedColor` — the official UUID-derived
+  red→magenta→blue→cyan→green→yellow→red spectrum, normalized and toned to 0.28
+  (`calcMutedAVColor`, llvoavatar.cpp:12115-12171). `WorldAvatarOverlayBuilder` hides every worn attachment for
+  jelly avatars and draws the system body as a single flat, fullbright material; the dynamic prim build hides
+  their flexible/glTF-animated attachments too, and the fragment cache / remote-overlay rebuild gate fold in a
+  jelly revision so the change applies within one rebuild. The `avatarComplexity` input action sets the limit
+  (`limit`), and `/status` reports `renderer.avatarComplexityLimit`/`jellyAvatars`, with `jelly` on each `/avatars`
+  row. Live Sandbox Island: at unlimited four avatars kept their outfits; at limit 50,000 four avatars
+  (`jellyAvatars: 4`) rendered as flat blue/green bodies with no hair or clothing, distinct per UUID, while the
+  self avatar and cheap residents stayed normal. `JellyAvatarsHideAttachmentsAndDrawAFlatBody`,
+  `MutedColorUsesTheOfficialSpectrumAndTone` and `CollectWornByAvatarGroupsAttachmentsUnderTheirRoot` cover the
+  path; 615 Avalonia tests pass. **Correction 2026-12-11:** the colourised spectrum above is only the
+  `#ifdef COLORIZE_JELLYDOLLS` build, which the released source does not define; the official jelly colour is
+  `LLColor4::grey4` (0.3,0.3,0.3). Jelly dolls now default to grey, the spectrum is an opt-in Preferences
+  checkbox / `jellyColorize` action, and the per-resident `LLRenderMuteList` visual-mute setting (Always
+  render / Never render, right-click avatar menu) is implemented with the official `getOverallAppearance`
+  priority. See renderer-todo; 624 Avalonia tests pass.
 - [x] **Animation level of detail (L–M), closed 2026-12-11.** Joint LOD by pixel area (`llavatarjoint.cpp:170–194`).
   Extend the existing distance stride (up to 8 ticks) with visibility: off-screen avatars are not posed.
   *Progress: peers beyond 12 m outside a 60° half-angle view cone reuse their previous pose (roots still move every
@@ -1159,7 +1259,7 @@ at full quality all the time.
 
 ## 7. Threading and UI
 
-- [ ] **Apply object updates off the UI thread, with a per-frame budget (M, load).** The login object flood and the
+- [x] **Apply object updates off the UI thread, with a per-frame budget (M, load).** The login object flood and the
   1-second world timer (LOD scans, terrain textures, missing-texture retries; `MainViewModel.cs` ~119–159) run on the
   dispatcher. Apply them on a worker into the scene, and process scene changes under a time budget per frame, as
   `LLViewerObjectList` does (`llviewerobjectlist.cpp:868–877`).
@@ -1180,7 +1280,40 @@ at full quality all the time.
   updates skip the decode and its allocations. Objects with PBR render materials always decode so late-arriving material
   assets are still picked up. `/status` reports `loadTimeline.materialDecodes`/`materialCacheHits`; a live Moose Beach
   run with a 38k-row cache replay logged 2,432 decodes (one per applied object) and 985 reused updates. Updates are
-  still applied on the UI thread; moving the scene apply itself to a worker remains open.*
+  still applied on the UI thread; moving the scene apply itself to a worker remains open.
+  **Per-update attribution + asset-queue fast path (2026-12-11):** `HandleRenderObjectChanged` now times and
+  measures allocations for three phases (material decode incl. `ToRenderObject`, scene `IsMotionOnlyUpdate` +
+  `AddOrUpdate`, and `QueueRenderAssets`) and accumulates them into `/status` `renderer.timers.objectUpdates`,
+  `objectDecodeMs`/`objectDecodeAllocatedBytes`, `objectApplyMs`/`objectApplyAllocatedBytes` and
+  `objectAssetQueueMs`/`objectAssetQueueAllocatedBytes` (averages per update since the last
+  `resetPerformance`, which now also clears the object window). Live Sandbox Island (65 objects, 1 avatar):
+  decode 0.008 ms / 392 B, scene apply 0.022 ms / 2.2 KB, and the asset queue — the phase that dominated the
+  first measurement at 48–103 KB/update during region entry — settles to **0.015–0.024 ms / 776 B/update**.
+  `QueueRenderTextures` was rewritten to walk the six material slots with a reusable `HashSet<Guid>` (no
+  `SelectMany`/`Where`/`Distinct` six-Guid array per material) and to skip textures `WorldScene.TryGetTexture`
+  already holds; previously every object update started an async download task for each referenced texture
+  even when the content-addressed texture was already applied. The decode reuse from the earlier round keeps
+  the decode phase at 392 B/update. Still open: the scene apply itself off the UI thread and the remaining
+  per-update async material-fetch tasks (PBR/legacy material ids are re-requested per update; the services
+  answer from cache, but the async state machines allocate).
+  **Burst attribution + material-queue dedupe (2026-12-11):** the average hid per-update bursts, so the window
+  now records the single largest asset-queue update with its object (`objectAssetQueueMaxMs`,
+  `objectAssetQueueMaxAllocatedBytes`, `objectAssetQueueMaxObjectId`, `objectAssetQueueMaxLocalId`,
+  `objectAssetQueueMaxShape`, `objectAssetQueueMaxFaces`). Live, the burst was a 45-face Box at
+  ~818 KB / 1–2.6 ms per update: `QueueRenderAssets` started a cached PBR fetch for every face and, worse, a
+  legacy-material fetch for every face because that loop had no dedupe. Cached PBR documents are already
+  applied synchronously during `ToRenderObject` decode (`WorldPbrMaterialAssetService.GetCached` at the
+  `RenderMaterial` assignment), so the queue loop now skips them, and the legacy loop dedupes material ids per
+  update with the reused scratch set. Result: the 45-face update's max asset-queue allocation fell
+  **818,080 → 144,584 B** (the remainder is its once-only new-texture queue) and steady-state windows report a
+  flat **576 B / 0.016–0.02 ms per update**, with max `shape=Box faces=1`.
+  **Closure (2026-12-11):** the per-frame-budget half of this item is implemented (per-object coalescing plus the
+  8 ms soft flush budget), and the measured UI cost of applying an update is now decode 0.008 ms/392 B, scene
+  apply 0.022 ms/2.2 KB, and asset queue 576 B/0.016–0.02 ms steady state. Moving the scene apply itself to a
+  worker would have to preserve ordering with the asset queue (QueueRenderGeometry and HasAvatarAncestor read
+  the just-applied object) and move camera-pose access off the dispatcher, for a saving below the measured
+  per-update cost; the item is closed with the budget in place. The attribution survives as a regression
+  guard (`objectUpdates`, the phase averages and the largest-update record in `/status`).*
 - [x] **World tick instrumentation and time-slicing (M, frame in busy regions).** The 1-second world timer runs on the
   UI thread; its total hid which stage caused hitches. `/status` now reports `timers.worldUpdateMs`, `worldLodMs`,
   `worldMeshLodMs`, `worldTextureDemandMs`, `worldTerrainTextureMs`, `worldMissingTextureMs` and `worldWornRetryMs`.

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Numerics;
 using LibFopSLop.Avalonia.World;
 
 namespace LibFopSLop.Avalonia.Controls
@@ -56,9 +57,74 @@ namespace LibFopSLop.Avalonia.Controls
             return result;
         }
 
-        internal readonly record struct ImpostorCardInfo(Guid AvatarId, int Bakes, double AgeMilliseconds);
+        /// <summary>One avatar's root as published by the latest animation tick (before dead reckoning).</summary>
+        internal readonly record struct AvatarFrameRootInfo(Guid AvatarId, Vector3 RenderPosition, bool Parented);
+
+        /// <summary>The most recent published skin-frame root for every avatar, in render space.</summary>
+        internal IReadOnlyList<AvatarFrameRootInfo> DescribeAvatarFrameRoots()
+        {
+            if (Scene?.CaptureAvatarSkinFrame() is not { Roots.Count: > 0 } frame)
+            {
+                return Array.Empty<AvatarFrameRootInfo>();
+            }
+
+            var result = new List<AvatarFrameRootInfo>(frame.Roots.Count);
+            foreach (var (id, root) in frame.Roots)
+            {
+                if (id != Guid.Empty)
+                {
+                    result.Add(new AvatarFrameRootInfo(
+                        id,
+                        SecondLifeCoordinates.ToRenderPosition(root.Position),
+                        root.Parented));
+                }
+            }
+
+            return result;
+        }
+
+        /// <summary>One avatar's presented render-space root (includes hover, root motion and the self pose).</summary>
+        internal readonly record struct AvatarRenderRootInfo(Guid AvatarId, Vector3 RenderPosition);
+
+        /// <summary>
+        /// The presented root position of every avatar in the remote and self skin layouts. Comparing
+        /// this with the row's simulator position shows what the hover offset, dead reckoning, the
+        /// seated hover suppression and the self presentation actually moved.
+        /// </summary>
+        internal IReadOnlyList<AvatarRenderRootInfo> DescribeAvatarRenderRoots()
+        {
+            var result = new List<AvatarRenderRootInfo>();
+            var seen = new HashSet<Guid>();
+            if (_remoteSkin.State.Layout is { Roots.Count: > 0 } layout)
+            {
+                for (var index = 0; index < layout.Roots.Count; index++)
+                {
+                    var id = layout.Roots[index];
+                    if (id != Guid.Empty && seen.Add(id) == true)
+                    {
+                        result.Add(new AvatarRenderRootInfo(id, _remoteSkin.State.GetRootRenderPosition(index)));
+                    }
+                }
+            }
+
+            if (_selfSkin.State.Layout is { Roots.Count: > 0 } selfLayout)
+            {
+                for (var index = 0; index < selfLayout.Roots.Count; index++)
+                {
+                    var id = selfLayout.Roots[index];
+                    if (id != Guid.Empty && seen.Add(id) == true)
+                    {
+                        result.Add(new AvatarRenderRootInfo(id, _selfSkin.State.GetRootRenderPosition(index)));
+                    }
+                }
+            }
+
+            return result;
+        }
 
         /// <summary>Bake age and count for every cached impostor card.</summary>
+        internal readonly record struct ImpostorCardInfo(Guid AvatarId, int Bakes, double AgeMilliseconds);
+
         internal IReadOnlyList<ImpostorCardInfo> DescribeImpostorCards()
         {
             if (_impostorCards.Count == 0)

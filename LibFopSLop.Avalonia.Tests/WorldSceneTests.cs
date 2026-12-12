@@ -192,6 +192,68 @@ public sealed class WorldSceneTests
     }
 
     [Fact]
+    public void AvatarHoverHeightRaisesTheRenderRootWithoutMovingTheSimulatorPosition()
+    {
+        var id = Guid.NewGuid();
+        var scene = new WorldScene();
+        scene.AddOrUpdate(new WorldSceneObject(
+            id,
+            100,
+            0,
+            new Vector3(128, 128, 24),
+            Quaternion.Identity,
+            Vector3.One,
+            WorldPrimitiveShape.Avatar,
+            Vector4.One));
+
+        scene.SetAvatarHoverHeight(id, 1.5f);
+        var snapshot = scene.Capture();
+        var updated = Assert.Single(snapshot.Objects);
+        Assert.Equal(new Vector3(128, 128, 24), updated.Position);
+        Assert.Equal(1.5f, updated.AvatarHoverHeight);
+
+        var root = WorldAvatarRoot.FromObject(updated, WorldSnapshotIndex.ObjectsByLocalId(snapshot));
+        Assert.Equal(128f, root.Position.X, 4);
+        Assert.Equal(128f, root.Position.Y, 4);
+        Assert.Equal(25.5f, root.Position.Z, 4);
+
+        // LLVOAvatar clamps hover to MIN_HOVER_Z..MAX_HOVER_Z (-3..3, llvoavatar.cpp:128-129).
+        scene.SetAvatarHoverHeight(id, 10f);
+        Assert.Equal(3f, scene.Capture().Objects[0].AvatarHoverHeight);
+        scene.SetAvatarHoverHeight(id, -10f);
+        Assert.Equal(-3f, scene.Capture().Objects[0].AvatarHoverHeight);
+    }
+
+    [Fact]
+    public void HiddenAvatarSceneObjectsAreSkippedByTheWorldMesh()
+    {
+        var id = Guid.NewGuid();
+        var scene = new WorldScene();
+        var avatar = new WorldSceneObject(
+            id,
+            100,
+            0,
+            new Vector3(128, 128, 24),
+            Quaternion.Identity,
+            new Vector3(1, 1, 1.5f),
+            WorldPrimitiveShape.Avatar,
+            Vector4.One);
+        scene.AddOrUpdate(avatar);
+
+        var visible = WorldMeshBuilder.Build(scene.Capture(), avatar.Position, 10);
+        var hidden = WorldMeshBuilder.Build(
+            scene.Capture(),
+            avatar.Position,
+            10,
+            hiddenAvatars: new HashSet<Guid> { id });
+
+        Assert.NotEmpty(visible.Indices);
+        // With nothing else in the scene the builder emits its checkerboard fallback, so assert on the
+        // avatar's own vertices rather than an empty mesh.
+        Assert.DoesNotContain(hidden.Vertices, vertex => vertex.ObjectId == id);
+    }
+
+    [Fact]
     public void AvatarShapeUsesOfficialTransmittedParameterIndicesAndBoundsProxyScale()
     {
         var parameters = new byte[27];
@@ -703,27 +765,36 @@ public sealed class WorldSceneTests
     }
 
     [Fact]
-    public void LegacyFoliageBuildsCheapDoubleSidedGeometry()
+    public void LegacyFoliageBuildsSpeciesTexturedDoubleSidedGeometry()
     {
         var scene = new WorldScene();
         scene.AddOrUpdate(CreateObject(Guid.NewGuid(), Vector3.Zero) with
         {
             Shape = WorldPrimitiveShape.Tree,
-            Variant = 3,
+            Variant = 3, // Palm 1: one trunk level with three branches and leaves
         });
         scene.AddOrUpdate(CreateObject(Guid.NewGuid(), new Vector3(2, 0, 0)) with
         {
             LocalId = 2,
             Shape = WorldPrimitiveShape.Grass,
             Variant = 1,
+            // Large enough that LLVOGrass::updateLOD keeps all 32 blades at 2 m; the grass blade
+            // count is projected-size driven, so a unit-scale patch this close would emit 2.
+            Scale = new Vector3(12f, 12f, 12f),
         });
 
         var mesh = WorldMeshBuilder.Build(scene.Capture(), Vector3.Zero, 10);
 
-        Assert.True(mesh.Indices.Length >= 60);
+        // Palm 1: one nearest-LOD branch cylinder (10-slice grid: 9*9*6 = 486 indices) plus three leaf
+        // clusters (two crossed double-sided quads, 24 indices each); grass: 32 double-sided blades
+        // (12 indices each).
+        Assert.True(mesh.Indices.Length >= 486 + (3 * 24) + (32 * 12));
         Assert.All(mesh.Vertices, vertex => Assert.True(IsFinite(vertex.Position)));
-        Assert.Contains(mesh.Vertices, vertex => vertex.TextureCoordinate == new Vector2(0, 0));
-        Assert.Contains(mesh.Vertices, vertex => vertex.TextureCoordinate == new Vector2(1, 1));
+        // Grass blades sample the whole species map; tree leaves sample the 0.52..0.98 leaf region and
+        // the trunk the left half.
+        Assert.Contains(mesh.Vertices, vertex => vertex.TextureCoordinate == Vector2.Zero);
+        Assert.Contains(mesh.Vertices, vertex => vertex.TextureCoordinate.X is >= 0.52f and <= 0.98f);
+        Assert.Contains(mesh.Vertices, vertex => vertex.TextureCoordinate.X <= 0.49f);
     }
 
     [Fact]
@@ -1518,15 +1589,15 @@ public sealed class WorldSceneTests
         foreach (var coldLayout in cold.StaticCells)
         {
             var warmLayout = warm.StaticCells.Single(layout => layout.CellIndex == coldLayout.CellIndex);
-            Assert.Equal(coldLayout.Vertices, warmLayout.Vertices);
+            Assert.Equal(coldLayout.VertexCount, warmLayout.VertexCount);
             Assert.Equal(coldLayout.LocalIndices, warmLayout.LocalIndices);
             Assert.Equal(coldLayout.BatchCount, warmLayout.BatchCount);
             Assert.Equal(coldLayout.IndexCount, warmLayout.IndexCount);
         }
 
         Assert.Equal(cold.Batches.Count, warm.Batches.Count);
-        Assert.Contains(warm.StaticCells, layout => layout.Vertices.Any(vertex => vertex.ObjectId == firstId));
-        Assert.Contains(warm.StaticCells, layout => layout.Vertices.Any(vertex => vertex.ObjectId == secondId));
+        Assert.Contains(warm.StaticCells, layout => layout.ContainsObject(firstId));
+        Assert.Contains(warm.StaticCells, layout => layout.ContainsObject(secondId));
 
         var hitsBeforeChange = cache.Hits;
         var missesBeforeChange = cache.Misses;
@@ -1544,8 +1615,8 @@ public sealed class WorldSceneTests
         Assert.Equal(hitsBeforeChange + WorldScene.StaticCellCount - 1, cache.Hits);
         Assert.Equal(missesBeforeChange + 1, cache.Misses);
         Assert.Contains(changed.Batches, batch => batch.Material.Color == new Vector4(1, 0, 0, 1));
-        Assert.Contains(changed.StaticCells, layout => layout.Vertices.Any(vertex => vertex.ObjectId == firstId));
-        Assert.Contains(changed.StaticCells, layout => layout.Vertices.Any(vertex => vertex.ObjectId == secondId));
+        Assert.Contains(changed.StaticCells, layout => layout.ContainsObject(firstId));
+        Assert.Contains(changed.StaticCells, layout => layout.ContainsObject(secondId));
 
         var rebuilt = WorldMeshBuilder.Build(
             changedSnapshot,
@@ -1555,7 +1626,7 @@ public sealed class WorldSceneTests
             geometryFilter: WorldGeometryFilter.Static,
             staticCellCache: cache,
             reuseStaticCells: false);
-        Assert.Contains(rebuilt.StaticCells, layout => layout.Vertices.Any(vertex => vertex.ObjectId == firstId));
+        Assert.Contains(rebuilt.StaticCells, layout => layout.ContainsObject(firstId));
     }
 
     [Fact]
@@ -1714,8 +1785,14 @@ public sealed class WorldSceneTests
         Assert.Contains(mesh.StaticCells, layout => layout.CellIndex == -1 && layout.BatchCount > 0);
 
         var firstCell = mesh.StaticCells.Single(layout => layout.CellIndex == 0);
-        Assert.True(firstCell.Vertices.Length > 0);
-        Assert.All(firstCell.Vertices, vertex => Assert.Equal(firstId, vertex.ObjectId));
+        // Static-builder cells retain the GPU-packed vertices plus one pick tag per vertex instead of
+        // the full 112-byte WorldVertex array.
+        Assert.NotNull(firstCell.PackedVertices);
+        Assert.True(firstCell.PackedVertices!.Length > 0);
+        Assert.Equal(firstCell.VertexCount * WorldVertexPacker.Stride, firstCell.PackedVertices.Length);
+        Assert.NotNull(firstCell.PickTags);
+        Assert.Equal(firstCell.VertexCount, firstCell.PickTags!.Length);
+        Assert.True(firstCell.ContainsObject(firstId));
 
         foreach (var layout in mesh.StaticCells)
         {
@@ -1726,10 +1803,12 @@ public sealed class WorldSceneTests
             });
         }
 
-        // Picking must walk each cell's own arrays.
+        // Picking must walk each cell's own arrays (packed tags resolve the object and touch face).
         var ray = new WorldRay(new Vector3(10, 10, -10), -Vector3.UnitY);
         Assert.True(WorldMeshPicker.TryPick(mesh, ray, out var pickedId, out _, includeTerrain: false));
         Assert.Equal(firstId, pickedId);
+        Assert.True(WorldMeshPicker.TryPickSurface(mesh, ray, out var surfacePick, includeTerrain: true));
+        Assert.Equal(firstId, surfacePick.ObjectId);
     }
 
     [Fact]

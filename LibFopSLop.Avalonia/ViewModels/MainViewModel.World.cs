@@ -102,6 +102,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             switch (message.Kind)
             {
                 case TeleportMessageKind.Offer:
+                    TrackTeleportOffer(message);
                     var destination = message.RegionPosition is { } position
                         ? $" at {position.X:0}, {position.Y:0}, {position.Z:0}"
                         : string.Empty;

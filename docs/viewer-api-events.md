@@ -2,7 +2,7 @@
 
 This document is the complete public reference for the events a GUI consumes from `LibFopSLop.Client`, plus the interactive prompt/offer types and the exact calls that answer them. It was generated from the source at commit `4d55829` (working tree).
 
-> Scope: all public types deriving from `ClientEvent` (247 concrete types plus the abstract base), plus the interaction payloads (`ScriptDialogRequest`, `ScriptPermissionRequest`, `ScriptPermissionAnswerOptions`, `MessageOffer`-style events) and the enums they expose.
+> Scope: all public types deriving from `ClientEvent` (248 concrete types plus the abstract base), plus the interaction payloads (`ScriptDialogRequest`, `ScriptPermissionRequest`, `ScriptPermissionAnswerOptions`, `MessageOffer`-style events) and the enums they expose.
 
 ---
 
@@ -152,6 +152,7 @@ Nearby chat is suppressed entirely when the client is constructed with `receiveN
 - **`ChatSessionUpdatedEvent(Guid SessionId, LlsdXml.Value Info)`** — `ChatterBoxSessionUpdate` info map (session/voice state).
 - **`ChatSessionForceClosedEvent(Guid SessionId, string Reason)`** — `ForceCloseChatterBoxSession` for a session this client joined or was invited to.
 - **`ChatSessionParticipantsChangedEvent(Guid SessionId, IReadOnlyList<ChatSessionParticipant> Changes)`** — rows changed by one `ChatterBoxSessionAgentListUpdates`, after applying them (`AgentId`, `InSession`, `IsModerator?`, `MutedText?`). Also use `client.Chat.GetSessionParticipants(sessionId)`.
+- **`RequiredVoiceVersionEvent(string VoiceServerType, int MajorVersion)`** — EventQueueGet `RequiredVoiceVersion`: the voice server type (defaults to `"webrtc"` when absent/empty) and the minimum voice-server major version the region requires (`llvoiceclient.cpp:964-1010`). Informational: this client has no voice transport, so the event lets a consumer detect regions that require a newer voice client.
 - **`GroupChatMessageEvent(Guid GroupId, Guid SenderId, string SenderName, string Text)`** — message in a group chat session. Start with `client.Groups.StartChatAsync(groupId, ct)`, then send with `SendChatAsync(groupId, text, ct)`. A group-chat session invitation arrives as `ConferenceInvitationEvent` with `ConferenceId` equal to the group id; `Groups.GetChatSessionId(groupId)` confirms the open session. Session history is fetched into `ConferenceHistoryReceivedEvent` when `AutoFetchConferenceHistory` is enabled.
 - **`GroupNoticeEvent(Guid GroupId, string SenderName, string Subject, string Text, bool HasAttachment)`** — group notice delivered as an IM. An attached item is kept as a deferred offer on the event (`AttachmentTransactionId`, `AttachmentAssetType`, `AttachmentName`); it is not published as a generic `InventoryOfferEvent` until the reader explicitly decides to receive it. Call `client.Inventory.RespondToOfferAsync(notice.AttachmentTransactionId, folder, ct)` after that decision.
 - **`GroupNoticePageEvent(Guid GroupId, IReadOnlyList<GroupNoticeSummary> Notices)`** — a `GroupNoticesListReply` page.

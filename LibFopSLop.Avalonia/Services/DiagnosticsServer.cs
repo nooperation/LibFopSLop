@@ -232,6 +232,9 @@ namespace LibFopSLop.Avalonia.Services
                     ("GET", "/material") => await MaterialAssetResponse(request.Query, token).ConfigureAwait(false),
                     ("GET", "/textures") => await TexturesResponse(request.Query).ConfigureAwait(false),
                     ("GET", "/avatars") => await AvatarsResponse(request.Query).ConfigureAwait(false),
+                    ("GET", "/scriptprompts") => await ScriptPromptsResponseAsync().ConfigureAwait(false),
+                    ("GET", "/offers") => await OffersResponseAsync().ConfigureAwait(false),
+                    ("GET", "/inventory") => await InventoryResponseAsync(request.Query, token).ConfigureAwait(false),
                     ("GET", "/sculptmap") => SculptMapResponse(request.Query),
                     ("GET", "/object") => ObjectResponse(request.Query),
                     ("GET", "/pose") => AvatarPoseResponse(request.Query),
@@ -244,6 +247,7 @@ namespace LibFopSLop.Avalonia.Services
                     ("GET", "/impostor") => await ImpostorResponse(request).ConfigureAwait(false),
                     ("GET", "/hudmesh") => await HudMeshResponse().ConfigureAwait(false),
                     ("GET", "/batches") => await DrawBatchesResponse(request.Query).ConfigureAwait(false),
+                    ("GET", "/cells") => StaticCellsResponse(),
                     ("POST", "/input") => await HandleInputAsync(request, token).ConfigureAwait(false),
                     ("GET", "/config") => JsonResponse(200, new
                     {
@@ -304,6 +308,17 @@ namespace LibFopSLop.Avalonia.Services
                     environmentTime = _viewModel.WorldEnvironmentTime,
                     environmentPosition = _viewModel.RenderEnvironmentLighting?.Position,
                     environmentDaylight = _viewModel.RenderEnvironmentLighting?.Daylight,
+                    avatarComplexityLimit = _viewModel.WorldAvatarMaxComplexity,
+                    avatarComplexityMode = _viewModel.WorldAvatarComplexityMode.ToString(),
+                    avatarSurfaceAreaLimit = Math.Round(_viewModel.WorldAvatarMaxAttachmentArea, 1),
+                    jellyAvatars = _viewModel.JellyAvatarColors.Count,
+                    avatarRenderModes = _viewModel.AvatarRenderModes.Count,
+                    colorizeJellyDolls = _viewModel.ColorizeJellyDolls,
+                    hiddenAvatars = _viewModel.HiddenAvatars.Count,
+                    // Effective direct-light colour (after daylight scaling and atmospheric extinction).
+                    environmentLightColor = viewport is null
+                        ? null
+                        : new[] { viewport.EnvironmentLightColor.X, viewport.EnvironmentLightColor.Y, viewport.EnvironmentLightColor.Z },
                     cloudModel = viewport?.CloudModelMode,
                     bounds = viewport is null
                         ? null
@@ -721,6 +736,15 @@ namespace LibFopSLop.Avalonia.Services
                         displayPosition = new[] { displayPosition.X, displayPosition.Y, displayPosition.Z },
                         scale = new[] { worldObject.Scale.X, worldObject.Scale.Y, worldObject.Scale.Z },
                         distance = Vector3.Distance(displayPosition, camera),
+                        // llSetText hover text and its RGBA (drawn by the hover-text pass).
+                        hoverText = worldObject.HoverText,
+                        hoverTextColor = new[]
+                        {
+                            worldObject.HoverTextColor.X,
+                            worldObject.HoverTextColor.Y,
+                            worldObject.HoverTextColor.Z,
+                            worldObject.HoverTextColor.W,
+                        },
                         faceMaterials = Enumerable.Range(0, worldObject.FaceMaterials.Count)
                         .Select(face => new
                         {
@@ -1023,6 +1047,212 @@ namespace LibFopSLop.Avalonia.Services
                 bytes = png.Length,
             });
             return new HttpResponse(200, "image/png", png);
+        }
+
+        /// <summary>
+        /// Diagnostics: the script dialogs and permission prompts currently waiting for an answer.
+        /// Modal windows block an agent, so this exposes their ids, buttons and requested permission
+        /// flags; the scriptDialog and scriptPermission input actions answer them.
+        /// </summary>
+        private async Task<HttpResponse> ScriptPromptsResponseAsync()
+        {
+            var payload = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var dialogs = _viewModel.PendingScriptDialogs
+                    .Select(request => new
+                    {
+                        id = request.Id,
+                        objectId = request.ObjectId,
+                        objectName = request.ObjectName,
+                        owner = $"{request.OwnerFirstName} {request.OwnerLastName}".Trim(),
+                        message = request.Message,
+                        channel = request.Channel,
+                        hasTextBox = request.IsTextBox,
+                        buttons = request.Buttons
+                            .Where(button => button != LibFopSLop.Protocol.Wire.SimMessages.ScriptTextBoxMarker)
+                            .ToArray(),
+                        expiresAt = request.ExpiresAt,
+                    })
+                    .ToArray();
+                var permissions = _viewModel.PendingScriptPermissions
+                    .Select(request => new
+                    {
+                        id = request.Id,
+                        objectId = request.ObjectId,
+                        objectName = request.ObjectName,
+                        owner = request.OwnerName,
+                        requested = Enum.GetValues<ScriptPermissions>()
+                            .Where(value => value != ScriptPermissions.None && (request.Requested & value) == value)
+                            .Select(value => value.ToString())
+                            .ToArray(),
+                        requestedMask = (uint)request.Requested,
+                        experienceId = request.ExperienceId,
+                        expiresAt = request.ExpiresAt,
+                    })
+                    .ToArray();
+                return new
+                {
+                    dialogs,
+                    permissions,
+                    hint = "Answer with POST /input {\"action\":\"scriptDialog\",\"id\":…,\"button\":…|\"buttonIndex\":…|\"text\":…|\"dismiss\":true} or {\"action\":\"scriptPermission\",\"id\":…,\"granted\":[names]|\"deny\":true}.",
+                };
+            });
+            return JsonResponse(200, payload);
+        }
+
+        /// <summary>
+        /// Diagnostics: the friendship offers currently waiting for an answer, so an agent can accept
+        /// or decline them without the modal window. The friendRespond input action answers by agent id.
+        /// </summary>
+        private async Task<HttpResponse> OffersResponseAsync()
+        {
+            var payload = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var friendship = _viewModel.PendingFriendshipOffers
+                    .Select(offer => new
+                    {
+                        agentId = offer.SenderId,
+                        name = offer.SenderName,
+                        transactionId = offer.TransactionId,
+                        text = offer.Text,
+                        offline = offer.IsOffline,
+                    })
+                    .ToArray();
+                var inventory = _viewModel.PendingInventoryOffers
+                    .Select(offer => new
+                    {
+                        transactionId = offer.TransactionId,
+                        senderId = offer.SenderId,
+                        senderName = offer.SenderName,
+                        source = offer.Source.ToString(),
+                        assetType = offer.AssetType,
+                        itemId = offer.ItemId,
+                        text = offer.Text,
+                    })
+                    .ToArray();
+                var teleports = _viewModel.PendingTeleportOffers
+                    .Select(offer => new
+                    {
+                        transactionId = offer.TransactionId,
+                        senderId = offer.SenderId,
+                        senderName = offer.SenderName,
+                        text = offer.Text,
+                        regionHandle = offer.RegionHandle,
+                        regionPosition = offer.RegionPosition is { } position
+                            ? new[] { position.X, position.Y, position.Z }
+                            : null,
+                        requiresMaturityIncrease = offer.RequiresMaturityIncrease,
+                        godlike = offer.Godlike,
+                    })
+                    .ToArray();
+                return new
+                {
+                    friendship,
+                    inventory,
+                    teleports,
+                    hint = "Answer with POST /input: friendRespond {agent, accept}; inventoryRespond {transactionId, accept}; teleportRespond {transactionId, accept}. Send offers with friendOffer {agent, message}. Remove friendships with friendRemove {agent}.",
+                };
+            });
+            return JsonResponse(200, payload);
+        }
+
+        /// <summary>
+        /// Diagnostics: one inventory folder's folders, items and links, so an agent can find the item
+        /// ids needed by inventoryOffer and the other inventory flows. The root is the default; pass
+        /// ?folder= to page and ?tree=1 to include every skeleton folder. Fetched through the same
+        /// capability the inventory browser uses.
+        /// </summary>
+        private async Task<HttpResponse> InventoryResponseAsync(
+            IReadOnlyDictionary<string, string> query,
+            CancellationToken token)
+        {
+            var client = _viewModel.Client ?? throw new HttpRequestException(503, "Not connected.");
+            var skeleton = client.Inventory.GetSkeleton();
+            if (skeleton is null)
+            {
+                throw new InvalidOperationException("The inventory skeleton has not loaded yet.");
+            }
+
+            var includeTree = query.TryGetValue("tree", out var treeText) == true && treeText == "1";
+            var limit = 200;
+            if (query.TryGetValue("limit", out var limitText) == true && int.TryParse(limitText, out var parsedLimit))
+            {
+                limit = Math.Clamp(parsedLimit, 1, 1000);
+            }
+
+            var folderId = skeleton.RootId;
+            if (query.TryGetValue("folder", out var folderText) == true
+                && Guid.TryParse(folderText, out var parsedFolder) == true)
+            {
+                folderId = parsedFolder;
+            }
+
+            var contents = await client.Inventory
+                .FetchFolderAsync(folderId, InventorySource.Personal, token)
+                .ConfigureAwait(false);
+            var payload = new
+            {
+                folder = new
+                {
+                    id = contents.Folder.Id,
+                    parentId = contents.Folder.ParentId,
+                    name = contents.Folder.Name,
+                    preferredType = contents.Folder.PreferredType,
+                },
+                folders = contents.Folders
+                    .Take(limit)
+                    .Select(folder => new
+                    {
+                        id = folder.Id,
+                        parentId = folder.ParentId,
+                        name = folder.Name,
+                        preferredType = folder.PreferredType,
+                    })
+                    .ToArray(),
+                items = contents.Items
+                    .Take(limit)
+                    .Select(item => new
+                    {
+                        id = item.Id,
+                        parentId = item.ParentId,
+                        name = item.Name,
+                        description = item.Description,
+                        assetType = item.AssetType,
+                        inventoryType = item.InventoryType,
+                        flags = item.Flags,
+                        assetId = item.AssetId,
+                    })
+                    .ToArray(),
+                links = contents.Links
+                    .Take(limit)
+                    .Select(link => new
+                    {
+                        id = link.Id,
+                        name = link.Name,
+                        targetId = link.TargetId,
+                        isFolderLink = link.IsFolderLink,
+                    })
+                    .ToArray(),
+                totals = new
+                {
+                    folders = contents.Folders.Count,
+                    items = contents.Items.Count,
+                    links = contents.Links.Count,
+                },
+                tree = includeTree
+                    ? skeleton.Folders
+                        .Select(folder => new
+                        {
+                            id = folder.Id,
+                            parentId = folder.ParentId,
+                            name = folder.Name,
+                            preferredType = folder.PreferredType,
+                        })
+                        .ToArray()
+                    : null,
+                hint = "Pass ?folder=<uuid>&limit=<n> to page and ?tree=1 for every skeleton folder. Offer an item with POST /input {\"action\":\"inventoryOffer\",\"agent\":…,\"item\":…}.",
+            };
+            return JsonResponse(200, payload);
         }
 
         /// <summary>Diagnostics: lists every HUD triangle under a viewport point, nearest first.</summary>
@@ -1459,6 +1689,32 @@ namespace LibFopSLop.Avalonia.Services
                     : viewport.DescribeHudMesh();
             });
             return JsonResponse(200, result);
+        }
+
+        /// <summary>
+        /// Diagnostics: the active static mesh's per-cell storage. Static-builder cells keep their
+        /// vertices GPU-packed (44 bytes) plus one 4-byte pick tag per vertex instead of the 112-byte
+        /// WorldVertex struct, so the totals here are the retained-memory floor; per-cell rows expose
+        /// vertex/index/batch counts, pick objects, legacy vertex arrays and camera-tolerance reuse.
+        /// </summary>
+        private HttpResponse StaticCellsResponse()
+        {
+            object diagnostics = _viewportAccessor()?.StaticCellDiagnostics ?? new
+            {
+                available = false,
+                cells = 0,
+                reused = 0,
+                vertices = 0L,
+                indices = 0L,
+                batches = 0L,
+                packedVertexBytes = 0L,
+                pickTagBytes = 0L,
+                legacyVertices = 0L,
+                pickObjects = 0L,
+                effectiveVertexCount = 0,
+                rows = Array.Empty<object>(),
+            };
+            return JsonResponse(200, diagnostics);
         }
 
         /// <summary>
@@ -2090,7 +2346,10 @@ namespace LibFopSLop.Avalonia.Services
             int ImpostorBakes,
             double? LastBakeAgeMs,
             int ProxyVertices,
-            int WornObjects);
+            int WornObjects,
+            float HoverHeight,
+            Vector3? RenderRoot,
+            Vector3? FrameRoot);
 
         /// <summary>
         /// Diagnostics: every avatar in the scene joined with its render tier (self/full/impostor/proxy/none),
@@ -2110,6 +2369,10 @@ namespace LibFopSLop.Avalonia.Services
             // find the mesh body/head and check a Bakes-on-Mesh substitution.
             var includeWorn = query.TryGetValue("worn", out var wornOption) == true
                 && (wornOption == "1" || wornOption.Equals("true", StringComparison.OrdinalIgnoreCase));
+            // ?complexity=1 adds an ARC-style estimated render cost per avatar (see
+            // WorldAvatarComplexityEstimator); the worn grouping is shared with ?worn=1.
+            var includeComplexity = query.TryGetValue("complexity", out var complexityOption) == true
+                && (complexityOption == "1" || complexityOption.Equals("true", StringComparison.OrdinalIgnoreCase));
 
             var payload = await Dispatcher.UIThread.InvokeAsync(() =>
             {
@@ -2155,7 +2418,7 @@ namespace LibFopSLop.Avalonia.Services
                     if (owner != Guid.Empty)
                     {
                         worn[owner] = worn.TryGetValue(owner, out var count) ? count + 1 : 1;
-                        if (includeWorn)
+                        if (includeWorn || includeComplexity)
                         {
                             if (wornByAvatar.TryGetValue(owner, out var wornList) == false)
                             {
@@ -2229,6 +2492,24 @@ namespace LibFopSLop.Avalonia.Services
                     }
                 }
 
+                var renderRoots = new Dictionary<Guid, Vector3>();
+                if (viewport is not null)
+                {
+                    foreach (var info in viewport.DescribeAvatarRenderRoots())
+                    {
+                        renderRoots[info.AvatarId] = info.RenderPosition;
+                    }
+                }
+
+                var frameRoots = new Dictionary<Guid, Vector3>();
+                if (viewport is not null)
+                {
+                    foreach (var info in viewport.DescribeAvatarFrameRoots())
+                    {
+                        frameRoots[info.AvatarId] = info.RenderPosition;
+                    }
+                }
+
                 var directory = viewport?.NameTagDirectory;
                 var cameraEye = cameraPose?.Eye;
                 var rows = new List<AvatarInspectionRow>(avatarObjects.Count);
@@ -2268,7 +2549,10 @@ namespace LibFopSLop.Avalonia.Services
                         hasCard ? card.Bakes : 0,
                         hasCard && double.IsFinite(card.AgeMilliseconds) ? card.AgeMilliseconds : null,
                         proxyVertices,
-                        worn.TryGetValue(avatar.Id, out var wornCount) ? wornCount : 0));
+                        worn.TryGetValue(avatar.Id, out var wornCount) ? wornCount : 0,
+                        avatar.AvatarHoverHeight,
+                        renderRoots.TryGetValue(avatar.Id, out var renderRoot) ? renderRoot : null,
+                        frameRoots.TryGetValue(avatar.Id, out var frameRoot) ? frameRoot : null));
                 }
 
                 rows.Sort(static (left, right) => left.Distance.CompareTo(right.Distance));
@@ -2310,6 +2594,36 @@ namespace LibFopSLop.Avalonia.Services
                         .ToArray();
                 }
 
+                object? DescribeComplexity(Guid avatarId)
+                {
+                    var wornList = wornByAvatar.TryGetValue(avatarId, out var list)
+                        ? list
+                        : (IReadOnlyList<WorldSceneObject>)Array.Empty<WorldSceneObject>();
+                    var estimate = WorldAvatarComplexityEstimator.Estimate(wornList, scene.Textures);
+                    return new
+                    {
+                        total = estimate.Total,
+                        bodyParts = estimate.BodyParts,
+                        visibleTriangles = estimate.VisibleTriangles,
+                        surfaceArea = MathF.Round(estimate.SurfaceArea, 2),
+                        attachmentSurfaceArea = MathF.Round(
+                            WorldAvatarComplexityEstimator.AttachmentSurfaceArea(wornList),
+                            2),
+                        attachments = estimate.Attachments
+                            .Take(includeWorn ? 40 : 8)
+                            .Select(attachment => new
+                            {
+                                id = attachment.ObjectId,
+                                localId = attachment.LocalId,
+                                cost = attachment.Cost,
+                                triangles = attachment.Triangles,
+                                surfaceArea = MathF.Round(attachment.SurfaceArea, 2),
+                                textures = attachment.TextureCount,
+                            })
+                            .ToArray(),
+                    };
+                }
+
                 var page = rows
                     .Take(limit)
                     .Select(row => new
@@ -2329,6 +2643,18 @@ namespace LibFopSLop.Avalonia.Services
                         lastBakeAgeMs = row.LastBakeAgeMs is { } age ? Math.Round(age, 1) : (double?)null,
                         proxyVertices = row.ProxyVertices,
                         wornObjects = row.WornObjects,
+                        jelly = _viewModel.JellyAvatarColors.ContainsKey(row.Id),
+                        hidden = _viewModel.HiddenAvatars.Contains(row.Id),
+                        renderMode = _viewModel.AvatarRenderModeFor(row.Id).ToString(),
+                        friend = _viewModel.IsFriend(row.Id),
+                        hoverHeight = Math.Round(row.HoverHeight, 3),
+                        renderRoot = row.RenderRoot is { } presented
+                            ? new[] { presented.X, presented.Y, presented.Z }
+                            : null,
+                        frameRoot = row.FrameRoot is { } published
+                            ? new[] { published.X, published.Y, published.Z }
+                            : null,
+                        complexity = includeComplexity ? DescribeComplexity(row.Id) : null,
                         worn = includeWorn ? DescribeWorn(row.Id) : null,
                     })
                     .ToArray();
@@ -2416,9 +2742,40 @@ namespace LibFopSLop.Avalonia.Services
             }
             if (string.Equals(action, "stand", StringComparison.Ordinal) == true)
             {
-                var client = _viewModel.Client ?? throw new HttpRequestException(503, "The viewer is not connected.");
-                await client.Movement.StandAsync(token).ConfigureAwait(false);
+                if (_viewModel.Client is null)
+                {
+                    throw new HttpRequestException(503, "The viewer is not connected.");
+                }
+
+                // Go through the view model command so IsSeated and the movement status update;
+                // calling client.Movement.StandAsync directly left the UI state seated forever.
+                await Dispatcher.UIThread.InvokeAsync(() => _viewModel.StandCommand.Execute(null));
                 return JsonResponse(200, new { ok = true, action = "stand" });
+            }
+
+            if (string.Equals(action, "say", StringComparison.Ordinal) == true)
+            {
+                // Nearby chat from the local avatar for AI-driven conversation tests:
+                // {text, kind? = normal|whisper|shout}. The chat client queues it on the session.
+                if (_viewModel.Client is not { } sayClient)
+                {
+                    throw new HttpRequestException(503, "The viewer is not connected.");
+                }
+
+                var sayText = ReadString(root, "text");
+                if (string.IsNullOrWhiteSpace(sayText) == true)
+                {
+                    throw new HttpRequestException(400, "say needs text.");
+                }
+
+                var sayKind = ReadString(root, "kind", "normal") switch
+                {
+                    "whisper" => NearbyChatKind.Whisper,
+                    "shout" => NearbyChatKind.Shout,
+                    _ => NearbyChatKind.Normal,
+                };
+                await sayClient.Chat.SendNearbyAsync(sayText, sayKind, token).ConfigureAwait(false);
+                return JsonResponse(200, new { ok = true, action = "say", kind = sayKind.ToString() });
             }
 
             if (string.Equals(action, "quality", StringComparison.Ordinal) == true)
@@ -2816,7 +3173,11 @@ namespace LibFopSLop.Avalonia.Services
                 // AI-first benchmark window: reset the frame-timing samples, CPU stage averages, GPU
                 // stage smoothing and the managed-allocation baseline, run the scenario, then read
                 // /status.frameTiming/stagesAverage/runtime.window.
-                await Dispatcher.UIThread.InvokeAsync(() => _viewportAccessor()?.ResetFrameTiming());
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    _viewportAccessor()?.ResetFrameTiming();
+                    _viewModel.ResetObjectUpdateMetrics();
+                });
                 ResetPerformanceWindow();
                 return JsonResponse(200, new
                 {
@@ -3066,6 +3427,11 @@ namespace LibFopSLop.Avalonia.Services
                             && terrainDebugProperty.ValueKind == JsonValueKind.True;
                         RequireViewport().SetTerrainDebugEnabled(terrainDebugEnabled);
                         break;
+                    case "debugView":
+                        // Render override for the main shader: 1 = world-space normals, 2 = unlit base
+                        // texture colour, 0 = normal shading. Useful for winding/normal-map/tint audits.
+                        RequireViewport().DebugView = (int)ReadNumber(root, "mode");
+                        break;
                     case "performanceOverlay":
                         var performanceOverlayEnabled = root.TryGetProperty("enabled", out var performanceProperty) == true
                             && performanceProperty.ValueKind == JsonValueKind.True;
@@ -3076,7 +3442,34 @@ namespace LibFopSLop.Avalonia.Services
                             && bloomProperty.ValueKind == JsonValueKind.True;
                         RequireViewport().SetBloomEnabled(bloomEnabled);
                         break;
-                    case "gpuTiming":
+                    case "hud":
+                        // Hide the worn HUD overlay for world captures (the fixture's checker HUD covers
+                        // the screen centre, which blocks distant foliage/geometry checks).
+                        RequireViewport().HudVisible = root.TryGetProperty("enabled", out var hudProperty) == true
+                            && hudProperty.ValueKind == JsonValueKind.True;
+                        break;
+                    case "hoverText":
+                        // A/B the llSetText hover-text pass (enabled=false hides it for captures).
+                        RequireViewport().ShowHoverText = root.TryGetProperty("enabled", out var hoverTextProperty) == true
+                            && hoverTextProperty.ValueKind == JsonValueKind.True;
+                        break;
+                    case "chatBubbles":
+                        // A/B the nearby-chat bubble pass.
+                        RequireViewport().ShowChatBubbles = root.TryGetProperty("enabled", out var chatBubblesProperty) == true
+                            && chatBubblesProperty.ValueKind == JsonValueKind.True;
+                        break;
+                    case "chatBubble":
+                        // Inject one nearby-chat utterance for a live capture: {avatar: guid, text: string}.
+                        if (Guid.TryParse(ReadString(root, "avatar"), out var bubbleAvatarId)
+                            && ReadString(root, "text") is { Length: > 0 } bubbleText)
+                        {
+                            _viewModel.AddChatBubble(bubbleAvatarId, bubbleText);
+                        }
+                        else
+                        {
+                            throw new HttpRequestException(400, "chatBubble needs an avatar GUID and text.");
+                        }
+                        break;                    case "gpuTiming":
                         var gpuTimingEnabled = root.TryGetProperty("enabled", out var gpuTimingProperty) == true
                             && gpuTimingProperty.ValueKind == JsonValueKind.True;
                         RequireViewport().SetGpuTiming(gpuTimingEnabled);
@@ -3096,6 +3489,81 @@ namespace LibFopSLop.Avalonia.Services
                             ReadFlag(root, "enabled"),
                             TryReadNumber(root, "limit", out var impostorLimit) ? (int)impostorLimit : WorldViewport.DefaultImpostorLimit,
                             TryReadNumber(root, "minimumDistance", out var impostorDistance) ? (float)impostorDistance : WorldViewport.DefaultImpostorMinimumDistance);
+                        break;
+                    case "avatarComplexity":
+                        // Jelly-doll complexity limit (RenderAvatarMaxComplexity); 0 = unlimited. Avatars
+                        // above the limit render as flat-coloured bodies with their attachments hidden.
+                        _viewModel.WorldAvatarMaxComplexity = TryReadNumber(root, "limit", out var jellyLimit)
+                            ? (int)jellyLimit
+                            : 0;
+                        break;
+                    case "avatarComplexityMode":
+                        // Official RenderAvatarComplexityMode: 0 = limits apply to everyone, 1 = always
+                        // show friends, 2 = only show friends (everyone else is a jelly doll).
+                        var complexityModeValue = TryReadNumber(root, "mode", out var modeNumber)
+                            ? (int)modeNumber
+                            : 0;
+                        if (complexityModeValue is < 0 or > 2)
+                        {
+                            throw new ArgumentException("Pass \"mode\" as 0 (everyone), 1 (always show friends) or 2 (only show friends).");
+                        }
+
+                        _viewModel.WorldAvatarComplexityMode = (WorldAvatarComplexityMode)complexityModeValue;
+                        break;
+                    case "avatarSurfaceArea":
+                        // Official RenderAutoMuteSurfaceAreaLimit A/B: with a non-zero complexity limit,
+                        // worn linksets above this summed area become jelly dolls; 0 disables the rule.
+                        _viewModel.WorldAvatarMaxAttachmentArea = TryReadNumber(root, "limit", out var areaLimit)
+                            ? areaLimit
+                            : 0;
+                        break;
+                    case "avatarRenderMode":
+                        // Per-avatar visual-mute override (LLRenderMuteList): normal, always or never.
+                        // Never always jelly-dolls the resident; always exempts them from the complexity
+                        // limit; blocking still hides them either way.
+                        if (Guid.TryParse(ReadString(root, "agent", string.Empty), out var muteAgentId) == false)
+                        {
+                            throw new ArgumentException("Pass the resident's agent UUID as \"agent\".");
+                        }
+
+                        var renderMode = ReadString(root, "mode", "normal").ToLowerInvariant() switch
+                        {
+                            "normal" => WorldAvatarRenderMode.Normal,
+                            "always" or "alwaysrender" or "always_render" => WorldAvatarRenderMode.AlwaysRender,
+                            "never" or "neverrender" or "never_render" or "jelly" => WorldAvatarRenderMode.NeverRender,
+                            _ => throw new ArgumentException("Pass \"mode\" as normal, always or never."),
+                        };
+                        _viewModel.SetAvatarRenderMode(muteAgentId, renderMode);
+                        break;
+                    case "jellyColorize":
+                        // Official COLORIZE_JELLYDOLLS compile option A/B: UUID spectrum vs grey4.
+                        _viewModel.ColorizeJellyDolls = ReadFlag(root, "enabled");
+                        break;
+                    case "blockAvatar":
+                        // Live test for the official AOA_INVISIBLE path: blocks (or with block=false,
+                        // unblocks) a resident through the grid mute list so their body, attachments,
+                        // name tag and impostor card disappear immediately.
+                        if (Guid.TryParse(ReadString(root, "agent", string.Empty), out var blockAgentId) == false)
+                        {
+                            throw new ArgumentException("Pass the resident's agent UUID as \"agent\".");
+                        }
+
+                        var blockEnabled = root.TryGetProperty("block", out var blockProperty) == false
+                            || blockProperty.ValueKind == JsonValueKind.True;
+                        if (_viewModel.Client?.Chat is { } blockChat)
+                        {
+                            var blockName = ReadString(root, "name", string.Empty);
+                            if (blockName.Length == 0)
+                            {
+                                blockName = blockChat.ServerMutes.FirstOrDefault(entry => entry.Id == blockAgentId)?.Name
+                                    ?? blockAgentId.ToString();
+                            }
+
+                            _ = blockEnabled
+                                ? _viewModel.BlockResidentAsync(blockAgentId, blockName, confirm: false)
+                                : AwaitIgnoringErrorsAsync(blockChat.RemoveServerMuteAsync(blockAgentId, blockName, CancellationToken.None));
+                        }
+
                         break;
                     case "materialChannels":
                         // Each flag disables one material texture channel for channel-isolation captures;
@@ -3189,6 +3657,275 @@ namespace LibFopSLop.Avalonia.Services
                         WorldAvatarOverlayBuilder.BumpDebugFilters();
                         RequireViewport().RequestImmediateAvatarOverlayRebuild();
                         _viewModel.RenderScene.DebugBumpAvatarGeometry();
+                        break;
+                    case "scriptDialog":
+                        // Answer a pending script dialog by UUID. Pick one of: button label,
+                        // buttonIndex (0-based, counting the hidden text-box marker), text (text-box
+                        // dialogs), dismiss or mute. GET /scriptprompts lists the open prompts.
+                        if (Guid.TryParse(ReadString(root, "id", string.Empty), out var dialogRequestId) == false)
+                        {
+                            throw new ArgumentException("Pass the script dialog UUID as \"id\".");
+                        }
+
+                        if (_viewModel.TryGetPendingScriptDialog(dialogRequestId, out var pendingDialog) == false)
+                        {
+                            throw new ArgumentException("No pending script dialog with that id. GET /scriptprompts lists the open prompts.");
+                        }
+
+                        if (ReadFlag(root, "dismiss") == true)
+                        {
+                            _ = _viewModel.DismissScriptDialogAsync(pendingDialog);
+                        }
+                        else if (ReadFlag(root, "mute") == true)
+                        {
+                            _ = _viewModel.MuteScriptDialogAsync(pendingDialog);
+                        }
+                        else if (root.TryGetProperty("text", out var dialogText) == true)
+                        {
+                            _ = _viewModel.SubmitScriptDialogTextAsync(pendingDialog, dialogText.GetString() ?? string.Empty);
+                        }
+                        else if (TryReadNumber(root, "buttonIndex", out var dialogButtonIndex))
+                        {
+                            if (ScriptPromptParsing.TryResolveDialogButtonIndex(
+                                    pendingDialog.Buttons,
+                                    (int)dialogButtonIndex,
+                                    out var resolvedButtonIndex) == false)
+                            {
+                                throw new ArgumentException("buttonIndex does not name a reply button (0-based, excluding the text-box marker).");
+                            }
+
+                            _ = _viewModel.ReplyScriptDialogAsync(pendingDialog, resolvedButtonIndex);
+                        }
+                        else
+                        {
+                            var dialogButtonLabel = ReadString(root, "button", string.Empty);
+                            if (ScriptPromptParsing.TryResolveDialogButton(
+                                    pendingDialog.Buttons,
+                                    dialogButtonLabel,
+                                    out var labeledButtonIndex) == false)
+                            {
+                                throw new ArgumentException($"No reply button '{dialogButtonLabel}'. GET /scriptprompts lists the buttons.");
+                            }
+
+                            _ = _viewModel.ReplyScriptDialogAsync(pendingDialog, labeledButtonIndex);
+                        }
+
+                        break;
+                    case "scriptPermission":
+                        // Answer a pending script permission prompt. "granted" is an array (or single
+                        // string) of permission names/aliases; deny:true answers none. The answer is
+                        // clamped to what the script actually requested.
+                        if (Guid.TryParse(ReadString(root, "id", string.Empty), out var permissionRequestId) == false)
+                        {
+                            throw new ArgumentException("Pass the permission prompt UUID as \"id\".");
+                        }
+
+                        if (_viewModel.TryGetPendingScriptPermission(permissionRequestId, out var pendingPermission) == false)
+                        {
+                            throw new ArgumentException("No pending script permission prompt with that id. GET /scriptprompts lists the open prompts.");
+                        }
+
+                        var grantedPermissions = ScriptPermissions.None;
+                        if (ReadFlag(root, "deny") == false)
+                        {
+                            var permissionNames = new List<string>();
+                            if (root.TryGetProperty("granted", out var grantedProperty))
+                            {
+                                if (grantedProperty.ValueKind == JsonValueKind.Array)
+                                {
+                                    foreach (var entry in grantedProperty.EnumerateArray())
+                                    {
+                                        if (entry.ValueKind == JsonValueKind.String)
+                                        {
+                                            permissionNames.Add(entry.GetString() ?? string.Empty);
+                                        }
+                                    }
+                                }
+                                else if (grantedProperty.ValueKind == JsonValueKind.String)
+                                {
+                                    permissionNames.Add(grantedProperty.GetString() ?? string.Empty);
+                                }
+                            }
+
+                            if (permissionNames.Count == 0
+                                || ScriptPromptParsing.TryParseScriptPermissions(permissionNames, out grantedPermissions) == false)
+                            {
+                                throw new ArgumentException("Pass \"granted\" as permission names (e.g. [\"animation\",\"attach\"]) or deny:true.");
+                            }
+
+                            grantedPermissions &= pendingPermission.Requested;
+                        }
+
+                        _ = _viewModel.AnswerScriptPermissionsAsync(
+                            pendingPermission,
+                            grantedPermissions,
+                            muteObject: ReadFlag(root, "mute"));
+                        break;
+                    case "friendOffer":
+                        // Send a friendship offer by agent UUID (GET /offers lists incoming ones).
+                        if (Guid.TryParse(ReadString(root, "agent", string.Empty), out var offerAgentId) == false)
+                        {
+                            throw new ArgumentException("Pass the resident's agent UUID as \"agent\".");
+                        }
+
+                        var offerName = ReadString(root, "name", string.Empty);
+                        if (offerName.Length == 0)
+                        {
+                            offerName = _viewModel.DisplayNameFor(offerAgentId, "Resident");
+                        }
+
+                        _ = _viewModel.OfferFriendshipAsync(offerAgentId, offerName, ReadString(root, "message", string.Empty));
+                        break;
+                    case "friendRespond":
+                        // Accept or decline a pending friendship offer from that resident.
+                        if (Guid.TryParse(ReadString(root, "agent", string.Empty), out var friendAgentId) == false)
+                        {
+                            throw new ArgumentException("Pass the resident's agent UUID as \"agent\".");
+                        }
+
+                        if (_viewModel.TryGetPendingFriendshipOffer(friendAgentId, out var pendingFriendOffer) == false)
+                        {
+                            throw new ArgumentException("No pending friendship offer from that resident. GET /offers lists them.");
+                        }
+
+                        if (root.TryGetProperty("accept", out var acceptProperty) == false
+                            || acceptProperty.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                        {
+                            throw new ArgumentException("Pass \"accept\" as true or false.");
+                        }
+
+                        _ = _viewModel.RespondToFriendshipOfferAsync(
+                            pendingFriendOffer,
+                            acceptProperty.ValueKind == JsonValueKind.True);
+                        break;
+                    case "friendRemove":
+                        // Terminate an existing friendship (cleanup after a live relationship test).
+                        if (Guid.TryParse(ReadString(root, "agent", string.Empty), out var removeFriendId) == false)
+                        {
+                            throw new ArgumentException("Pass the resident's agent UUID as \"agent\".");
+                        }
+
+                        var removeFriendName = ReadString(root, "name", string.Empty);
+                        if (removeFriendName.Length == 0)
+                        {
+                            removeFriendName = _viewModel.DisplayNameFor(removeFriendId, "Resident");
+                        }
+
+                        _ = _viewModel.RemoveFriendAsync(removeFriendId, removeFriendName, confirm: false);
+                        break;
+                    case "sitGround":
+                        // Sit the local avatar on the ground (tests the sit/stand pose, hover
+                        // suppression and velocity-zeroing paths without a UI click). "stand" is
+                        // handled earlier because it predates this switch.
+                        _viewModel.SitGroundCommand.Execute(null);
+                        break;
+                    case "inventoryOffer":
+                        // Offer one inventory item by UUID (GET /inventory finds item ids).
+                        if (Guid.TryParse(ReadString(root, "agent", string.Empty), out var inventoryOfferAgent) == false)
+                        {
+                            throw new ArgumentException("Pass the recipient's agent UUID as \"agent\".");
+                        }
+
+                        if (Guid.TryParse(ReadString(root, "item", string.Empty), out var inventoryOfferItem) == false)
+                        {
+                            throw new ArgumentException("Pass the inventory item UUID as \"item\".");
+                        }
+
+                        if (_viewModel.Client is not { } inventoryOfferClient)
+                        {
+                            throw new InvalidOperationException("Not connected.");
+                        }
+
+                        _ = AwaitIgnoringErrorsAsync(
+                            inventoryOfferClient.Inventory.OfferItemAsync(inventoryOfferAgent, inventoryOfferItem));
+                        break;
+                    case "inventoryTrash":
+                        // Move one inventory item to Trash; purge:true deletes it immediately. Used to
+                        // clean up test items received by inventoryRespond.
+                        if (Guid.TryParse(ReadString(root, "item", string.Empty), out var trashItemId) == false)
+                        {
+                            throw new ArgumentException("Pass the inventory item UUID as \"item\".");
+                        }
+
+                        if (_viewModel.Client is not { } trashClient)
+                        {
+                            throw new InvalidOperationException("Not connected.");
+                        }
+
+                        _ = TrashInventoryItemAsync(trashClient, trashItemId, ReadFlag(root, "purge"));
+                        break;
+                    case "inventoryRespond":
+                        // Accept (into the inventory root) or decline a pending inventory offer.
+                        if (Guid.TryParse(ReadString(root, "transactionId", string.Empty), out var inventoryTransactionId) == false)
+                        {
+                            throw new ArgumentException("Pass the offer transaction UUID as \"transactionId\".");
+                        }
+
+                        if (_viewModel.TryGetPendingInventoryOffer(inventoryTransactionId, out var pendingInventoryOffer) == false)
+                        {
+                            throw new ArgumentException("No pending inventory offer with that transaction id. GET /offers lists them.");
+                        }
+
+                        if (root.TryGetProperty("accept", out var inventoryAcceptProperty) == false
+                            || inventoryAcceptProperty.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                        {
+                            throw new ArgumentException("Pass \"accept\" as true or false.");
+                        }
+
+                        _ = _viewModel.RespondToInventoryOfferAsync(
+                            pendingInventoryOffer,
+                            inventoryAcceptProperty.ValueKind == JsonValueKind.True);
+                        break;
+                    case "teleportRespond":
+                        // Accept (teleports to the lure) or decline a pending teleport offer.
+                        if (Guid.TryParse(ReadString(root, "transactionId", string.Empty), out var teleportTransactionId) == false)
+                        {
+                            throw new ArgumentException("Pass the offer transaction UUID as \"transactionId\".");
+                        }
+
+                        if (_viewModel.TryGetPendingTeleportOffer(teleportTransactionId, out var pendingTeleportOffer) == false)
+                        {
+                            throw new ArgumentException("No pending teleport offer with that transaction id. GET /offers lists them.");
+                        }
+
+                        if (root.TryGetProperty("accept", out var teleportAcceptProperty) == false
+                            || teleportAcceptProperty.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                        {
+                            throw new ArgumentException("Pass \"accept\" as true or false.");
+                        }
+
+                        _ = teleportAcceptProperty.ValueKind == JsonValueKind.True
+                            ? _viewModel.AcceptTeleportOfferAsync(pendingTeleportOffer)
+                            : _viewModel.DeclineTeleportOfferAsync(pendingTeleportOffer);
+                        break;
+                    case "hoverHeight":
+                        // Set the local avatar's hover offset through AgentPreferences (official
+                        // AvatarHoverOffsetZ), clamped by the client to -3..3 m. Use /avatars to see
+                        // the rendered hoverHeight on every avatar.
+                        if (_viewModel.Client is not { } hoverClient)
+                        {
+                            throw new InvalidOperationException("Not connected.");
+                        }
+
+                        var hoverHeight = TryReadNumber(root, "height", out var hoverValue)
+                            ? (float)hoverValue
+                            : 0f;
+                        _ = AwaitIgnoringErrorsAsync(hoverClient.Agent.SetHoverHeightAsync(hoverHeight));
+                        break;
+                    case "teleportOffer":
+                        // Offer the current location to a resident (pairs with teleportRespond).
+                        if (Guid.TryParse(ReadString(root, "agent", string.Empty), out var lureAgentId) == false)
+                        {
+                            throw new ArgumentException("Pass the resident's agent UUID as \"agent\".");
+                        }
+
+                        if (_viewModel.Client is not { } lureClient)
+                        {
+                            throw new InvalidOperationException("Not connected.");
+                        }
+
+                        var lureText = ReadString(root, "message", "Teleport offer from the viewer diagnostics.");
+                        _ = AwaitIgnoringErrorsAsync(lureClient.Teleport.OfferAsync(lureAgentId, lureText));
                         break;
                     default:
                         throw new ArgumentException($"Unknown input action '{action}'.");
@@ -3605,6 +4342,37 @@ namespace LibFopSLop.Avalonia.Services
         {
             return element.TryGetProperty(name, out var property) == true
                 && property.ValueKind == JsonValueKind.True;
+        }
+
+        /// <summary>Moves one item to Trash and optionally deletes it, ignoring failures.</summary>
+        private static async Task TrashInventoryItemAsync(SecondLifeClient client, Guid itemId, bool purge)
+        {
+            try
+            {
+                await client.Inventory.TrashItemAsync(itemId).ConfigureAwait(false);
+                if (purge)
+                {
+                    await client.Inventory.DeleteTrashedItemAsync(itemId).ConfigureAwait(false);
+                }
+            }
+            catch
+            {
+                // Diagnostics-only cleanup: a failed trash is visible through GET /inventory.
+            }
+        }
+
+        /// <summary>Awaits a fire-and-forget request so a failed follow-up does not raise TaskScheduler.UnobservedTaskException.</summary>
+        private static async Task AwaitIgnoringErrorsAsync(Task task)
+        {
+            try
+            {
+                await task.ConfigureAwait(false);
+            }
+            catch
+            {
+                // The mute list state is observable through /status hiddenAvatars; a dropped unblock is
+                // not worth crashing the diagnostics response for.
+            }
         }
 
         private static double ReadNumber(JsonElement element, string name)

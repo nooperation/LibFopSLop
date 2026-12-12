@@ -40,7 +40,8 @@ namespace LibFopSLop.Avalonia.World
             float drawDistance,
             Guid selfAvatarId,
             int maximumFullRemoteAvatars,
-            IReadOnlyDictionary<uint, WorldSceneObject>? objectsByLocalId = null)
+            IReadOnlyDictionary<uint, WorldSceneObject>? objectsByLocalId = null,
+            IReadOnlySet<Guid>? hiddenAvatars = null)
         {
             ArgumentNullException.ThrowIfNull(scene);
             var index = objectsByLocalId ?? WorldSnapshotIndex.ObjectsByLocalId(scene);
@@ -50,6 +51,11 @@ namespace LibFopSLop.Avalonia.World
             foreach (var avatar in scene.Objects)
             {
                 if (avatar.Shape != WorldPrimitiveShape.Avatar || avatar.Id == selfAvatarId)
+                {
+                    continue;
+                }
+
+                if (hiddenAvatars is not null && hiddenAvatars.Contains(avatar.Id))
                 {
                     continue;
                 }
