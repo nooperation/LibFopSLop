@@ -5,6 +5,7 @@ using LibFopSLop.Cli;
 using LibFopSLop.Client;
 using LibFopSLop.LiveTests.Features;
 using LibFopSLop.Protocol.Http;
+using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.LiveTests
 {
@@ -62,6 +63,7 @@ namespace LibFopSLop.LiveTests
                 ["--feature", "object-take-copy"] or ["--bots", "2", "--feature", "object-take-copy"] => (2, "object-take-copy"),
                 ["--feature", "object-rez-inventory"] or ["--bots", "2", "--feature", "object-rez-inventory"] => (2, "object-rez-inventory"),
                 ["--feature", "inventory-attach"] or ["--bots", "2", "--feature", "inventory-attach"] => (2, "inventory-attach"),
+                ["--feature", "inventory-detach-inv"] or ["--bots", "2", "--feature", "inventory-detach-inv"] => (2, "inventory-detach-inv"),
                 ["--feature", "task-inventory-insert"] or ["--bots", "2", "--feature", "task-inventory-insert"] => (2, "task-inventory-insert"),
                 ["--feature", "object-inventory-metadata"] or ["--bots", "2", "--feature", "object-inventory-metadata"] => (2, "object-inventory-metadata"),
                 ["--feature", "object-sale-info"] or ["--bots", "2", "--feature", "object-sale-info"] => (2, "object-sale-info"),
@@ -70,6 +72,15 @@ namespace LibFopSLop.LiveTests
                 ["--feature", "object-shape-parameters"] or ["--bots", "2", "--feature", "object-shape-parameters"] => (2, "object-shape-parameters"),
                 ["--feature", "object-extra-params"] or ["--bots", "2", "--feature", "object-extra-params"] => (2, "object-extra-params"),
                 ["--feature", "object-duplicate"] or ["--bots", "2", "--feature", "object-duplicate"] => (2, "object-duplicate"),
+                ["--feature", "object-derez-reject"] or ["--bots", "2", "--feature", "object-derez-reject"] => (2, "object-derez-reject"),
+                ["--feature", "render-materials"] or ["--bots", "2", "--feature", "render-materials"] => (2, "render-materials"),
+                ["--feature", "script-metadata"] or ["--bots", "2", "--feature", "script-metadata"] => (2, "script-metadata"),
+                ["--feature", "attachment-resources"] or ["--bots", "2", "--feature", "attachment-resources"] => (2, "attachment-resources"),
+                ["--feature", "interest-list"] or ["--bots", "2", "--feature", "interest-list"] => (2, "interest-list"),
+                ["--feature", "object-detach"] or ["--bots", "2", "--feature", "object-detach"] => (2, "object-detach"),
+                ["--feature", "object-group"] or ["--bots", "2", "--feature", "object-group"] => (2, "object-group"),
+                ["--feature", "object-duplicate-ray"] or ["--bots", "2", "--feature", "object-duplicate-ray"] => (2, "object-duplicate-ray"),
+                ["--feature", "agent-pause"] or ["--bots", "2", "--feature", "agent-pause"] => (2, "agent-pause"),
                 ["--feature", "object-ownership"] or ["--bots", "2", "--feature", "object-ownership"] => (2, "object-ownership"),
                 ["--feature", "object-properties-family"] or ["--bots", "2", "--feature", "object-properties-family"] => (2, "object-properties-family"),
                 ["--feature", "sound-observation"] or ["--bots", "2", "--feature", "sound-observation"] => (2, "sound-observation"),
@@ -92,6 +103,11 @@ namespace LibFopSLop.LiveTests
                 ["--feature", "library-skirt"] => (1, "library-skirt"),
                 ["--feature", "gui-peer-watch"] => (1, "gui-peer-watch"),
                 ["--feature", "gui-peer-walk"] => (1, "gui-peer-walk"),
+                ["--feature", "gui-peer-away"] => (1, "gui-peer-away"),
+                ["--feature", "gui-peer-title"] => (1, "gui-peer-title"),
+                ["--feature", "gui-peer-pointat"] => (1, "gui-peer-pointat"),
+                ["--feature", "gui-peer-pointat-send"] => (1, "gui-peer-pointat-send"),
+                ["--feature", "gui-peer-reset"] => (1, "gui-peer-reset"),
                 ["--feature", "gui-peer-neighbor"] => (1, "gui-peer-neighbor"),
                 ["--feature", "gui-peer-teleport-request"] => (1, "gui-peer-teleport-request"),
                 ["--feature", "gui-peer-friend-offer"] => (1, "gui-peer-friend-offer"),
@@ -109,6 +125,14 @@ namespace LibFopSLop.LiveTests
                 ["--feature", "money-gift"] or ["--bots", "2", "--feature", "money-gift"] => (2, "money-gift"),
                 ["--feature", "calling-card"] or ["--bots", "2", "--feature", "calling-card"] => (2, "calling-card"),
                 ["--feature", "friendship"] or ["--bots", "2", "--feature", "friendship"] => (2, "friendship"),
+                ["--feature", "friend-tracking"] or ["--bots", "2", "--feature", "friend-tracking"] => (2, "friend-tracking"),
+                ["--feature", "friend-offline"] or ["--bots", "2", "--feature", "friend-offline"] => (2, "friend-offline"),
+                ["--feature", "set-always-run"] or ["--bots", "2", "--feature", "set-always-run"] => (2, "set-always-run"),
+                ["--feature", "teleport-failed"] => (1, "teleport-failed"),
+                ["--feature", "teleport-cancel"] or ["--bots", "2", "--feature", "teleport-cancel"] => (2, "teleport-cancel"),
+                ["--feature", "viewer-effects"] or ["--bots", "2", "--feature", "viewer-effects"] => (2, "viewer-effects"),
+                ["--feature", "teleport-landmark"] or ["--bots", "2", "--feature", "teleport-landmark"] => (2, "teleport-landmark"),
+                ["--feature", "teleport-lure"] or ["--bots", "2", "--feature", "teleport-lure"] => (2, "teleport-lure"),
                 ["--feature", "object-metrics"] or ["--bots", "2", "--feature", "object-metrics"] => (2, "object-metrics"),
                 ["--feature", "persistent-chat"] or ["--bots", "2", "--feature", "persistent-chat"] => (2, "persistent-chat"),
                 ["--feature", "viewer-asset"] or ["--bots", "2", "--feature", "viewer-asset"] => (2, "viewer-asset"),
@@ -116,16 +140,31 @@ namespace LibFopSLop.LiveTests
                 ["--feature", "region-reads"] or ["--bots", "2", "--feature", "region-reads"] => (2, "region-reads"),
                 ["--feature", "task-notecard-save"] or ["--bots", "2", "--feature", "task-notecard-save"] => (2, "task-notecard-save"),
                 ["--feature", "gesture-save"] or ["--bots", "2", "--feature", "gesture-save"] => (2, "gesture-save"),
+                ["--feature", "gesture-trigger"] or ["--bots", "2", "--feature", "gesture-trigger"] => (2, "gesture-trigger"),
                 ["--feature", "material-save"] or ["--bots", "2", "--feature", "material-save"] => (2, "material-save"),
                 ["--feature", "settings-save"] or ["--bots", "2", "--feature", "settings-save"] => (2, "settings-save"),
                 ["--feature", "task-special-save"] or ["--bots", "2", "--feature", "task-special-save"] => (2, "task-special-save"),
                 ["--feature", "material-inspect"] or ["--bots", "2", "--feature", "material-inspect"] => (2, "material-inspect"),
                 ["--feature", "gesture-inspect"] or ["--bots", "2", "--feature", "gesture-inspect"] => (2, "gesture-inspect"),
                 ["--feature", "agent-settings"] or ["--bots", "2", "--feature", "agent-settings"] => (2, "agent-settings"),
+                ["--feature", "pathfinding-reads"] => (1, "pathfinding-reads"),
+                ["--feature", "inventory-thumbnail"] => (1, "inventory-thumbnail"),
+                ["--feature", "library-copy"] => (1, "library-copy"),
+                ["--feature", "environment-legacy"] => (1, "environment-legacy"),
+                ["--feature", "notecard-copy"] => (1, "notecard-copy"),
+                ["--feature", "group-reads"] => (1, "group-reads"),
+                ["--feature", "group-mutations"] => (1, "group-mutations"),
+                ["--feature", "group-role-changes"] or ["--bots", "2", "--feature", "group-role-changes"] => (2, "group-role-changes"),
+                ["--feature", "agent-preferences"] or ["--bots", "2", "--feature", "agent-preferences"] => (2, "agent-preferences"),
                 ["--feature", "experiences"] or ["--bots", "2", "--feature", "experiences"] => (2, "experiences"),
                 ["--feature", "group-invite-offline"] or ["--bots", "2", "--feature", "group-invite-offline"] => (2, "group-invite-offline"),
                 ["--feature", "offline-friendship"] or ["--bots", "2", "--feature", "offline-friendship"] => (2, "offline-friendship"),
                 ["--feature", "offline-friendship-live"] or ["--bots", "2", "--feature", "offline-friendship-live"] => (2, "offline-friendship-live"),
+                ["--feature", "offline-friendship-decline"] or ["--bots", "2", "--feature", "offline-friendship-decline"] => (2, "offline-friendship-decline"),
+                ["--feature", "use-cached-mute-list"] => (1, "use-cached-mute-list"),
+                ["--feature", "xfer-abort"] => (1, "xfer-abort"),
+                ["--feature", "parcel-object-owners"] => (1, "parcel-object-owners"),
+                ["--feature", "camera-constraint"] or ["--bots", "2", "--feature", "camera-constraint"] => (2, "camera-constraint"),
                 ["--feature", "capability-audit"] or ["--bots", "2", "--feature", "capability-audit"] => (2, "capability-audit"),
                 ["--feature", "capability-extras"] or ["--bots", "2", "--feature", "capability-extras"] => (2, "capability-extras"),
                 ["--feature", "object-buy"] or ["--bots", "2", "--feature", "object-buy"] => (2, "object-buy"),
@@ -168,6 +207,8 @@ namespace LibFopSLop.LiveTests
                 ["--feature", "walk-to"] => (1, "walk-to"),
                 ["--feature", "outfit-links"] => (1, "outfit-links"),
                 ["--feature", "inventory-links"] => (1, "inventory-links"),
+                ["--feature", "inventory-flags-folders"] => (1, "inventory-flags-folders"),
+                ["--feature", "outfit-update"] => (1, "outfit-update"),
                 ["--feature", "active-group"] => (1, "active-group"),
                 ["--feature", "group-chat"] or ["--bots", "2", "--feature", "group-chat"] => (2, "group-chat"),
                 ["--feature", "resident-search"] or ["--bots", "2", "--feature", "resident-search"] => (2, "resident-search"),
@@ -186,7 +227,7 @@ namespace LibFopSLop.LiveTests
             {
                 Console.Error.WriteLine("Usage: LibFopSLop.LiveTests [--bots 1|2] | --feature objects|object-editing|object-linking|object-inventory|object-scripts|object-script-upload|object-script-control"
                     + "|object-inventory-removal|object-touch|object-seating|parity-audit|object-seat-approach|resident-search|resident-profile|resident-profile-edit|resident-firstlife-edit|resident-notes"
-                    + "|resident-hide-age|resident-search-visibility|animations|object-script-source|map-region|map-layers|outfit-links|inventory-links|active-group|group-chat|neighbor-observation|script-permissions|script-dialogs|script-permission-revoke|money-balance|inventory-notecards|inventory-scripts|inventory-offers|object-take-copy|object-rez-inventory|inventory-attach|task-inventory-insert|object-inventory-metadata|object-sale-info|object-drag|object-surface|object-shape-parameters|object-extra-params|object-duplicate|object-ownership|object-properties-family|sound-observation|object-attach-drop|simulator-features|profile-image|profile-picks-classifieds|environment-eep|group-account|object-media|pbr-material|teleport-remote|object-buy|object-pay-price|object-camera|object-undo|smoke-simulators|coarse-location|region-diagnostics|region-extras|avatar-legacy-profile|directory-search|money-gift|calling-card|friendship|object-metrics|persistent-chat|viewer-asset|agent-profile|region-reads|task-notecard-save|gesture-save|gesture-inspect|agent-settings|experiences|group-invite-offline|offline-friendship|offline-friendship-live|capability-audit|capability-extras|mute-list|parcel-read|parcel-info|offline-messages|asset-upload|asset-upload-sound|object-physics|object-click-action|task-inventory-copy|personal-script-upload|personal-task-script|personal-task-notecard|script-controls|teleport-local|self-appearance|chat-conference|gui-peer-chat|gui-peer-watch|gui-peer-walk|gui-peer-neighbor|gui-peer-teleport-request|gui-peer-friend-offer|gui-group-chat|flight-movement|walk-to|cross-region-walk|inventory-skeleton"
+                    + "|resident-hide-age|resident-search-visibility|animations|object-script-source|map-region|map-layers|outfit-links|outfit-update|inventory-links|inventory-flags-folders|inventory-detach-inv|active-group|group-chat|neighbor-observation|script-permissions|script-dialogs|script-permission-revoke|money-balance|inventory-notecards|inventory-scripts|inventory-offers|object-take-copy|object-rez-inventory|inventory-attach|task-inventory-insert|object-inventory-metadata|object-sale-info|object-drag|object-surface|object-shape-parameters|object-extra-params|object-duplicate|object-derez-reject|render-materials|script-metadata|attachment-resources|interest-list|object-detach|object-group|object-duplicate-ray|agent-pause|object-ownership|object-properties-family|sound-observation|object-attach-drop|simulator-features|profile-image|profile-picks-classifieds|environment-eep|group-account|object-media|pbr-material|teleport-remote|object-buy|object-pay-price|object-camera|object-undo|smoke-simulators|coarse-location|region-diagnostics|region-extras|avatar-legacy-profile|directory-search|money-gift|calling-card|friendship|friend-tracking|friend-offline|set-always-run|teleport-failed|teleport-cancel|teleport-landmark|teleport-lure|object-metrics|persistent-chat|viewer-effects|viewer-asset|agent-profile|region-reads|task-notecard-save|gesture-save|gesture-inspect|gesture-trigger|agent-settings|agent-preferences|pathfinding-reads|inventory-thumbnail|library-copy|environment-legacy|notecard-copy|group-reads|group-mutations|group-role-changes|experiences|group-invite-offline|offline-friendship|offline-friendship-live|offline-friendship-decline|use-cached-mute-list|xfer-abort|parcel-object-owners|camera-constraint|capability-audit|capability-extras|mute-list|parcel-read|parcel-info|offline-messages|asset-upload|asset-upload-sound|object-physics|object-click-action|task-inventory-copy|personal-script-upload|personal-task-script|personal-task-notecard|script-controls|teleport-local|self-appearance|chat-conference|gui-peer-chat|gui-peer-watch|gui-peer-walk|gui-peer-away|gui-peer-title|gui-peer-pointat|gui-peer-pointat-send|gui-peer-reset|gui-peer-neighbor|gui-peer-teleport-request|gui-peer-friend-offer|gui-group-chat|flight-movement|walk-to|cross-region-walk|inventory-skeleton"
                     + " [--location REGION/X/Y/Z] [--start-profile first|second] [--mute UUID]");
                 return 2;
             }
@@ -196,7 +237,11 @@ namespace LibFopSLop.LiveTests
                 return 2;
             }
 
-            using var shutdown = new CancellationTokenSource(TimeSpan.FromSeconds(65 * botCount + (feature == "baseline" ? 0 : 120)));
+            // Loading the active gesture set downloads every active gesture asset serially, and real
+            // accounts can have dozens (the sandbox account has 22), so that feature needs headroom on
+            // top of the ordinary per-bot budget.
+            using var shutdown = new CancellationTokenSource(TimeSpan.FromSeconds(
+                65 * botCount + (feature == "baseline" ? 0 : 120) + (feature == "gesture-trigger" ? 180 : 0)));
 
             void Cancel(object? sender, ConsoleCancelEventArgs args)
             {
@@ -223,7 +268,7 @@ namespace LibFopSLop.LiveTests
         [SupportedOSPlatform("windows")]
         private static async Task<int> RunAsync(int botCount, string feature, Guid? mutedId, Guid? targetId, bool useSecondStart, string? locationOverride, CancellationToken token)
         {
-            var needsSecondProfile = botCount == 2 || feature is "gui-peer-chat" or "gui-peer-watch" or "gui-peer-walk" or "gui-peer-neighbor" or "gui-peer-teleport-request" or "gui-peer-friend-offer" or "gui-group-chat" or "gui-script-fixture";
+            var needsSecondProfile = botCount == 2 || feature is "gui-peer-chat" or "gui-peer-watch" or "gui-peer-walk" or "gui-peer-away" or "gui-peer-title" or "gui-peer-pointat" or "gui-peer-pointat-send" or "gui-peer-reset" or "gui-peer-neighbor" or "gui-peer-teleport-request" or "gui-peer-friend-offer" or "gui-group-chat" or "gui-script-fixture";
             var settings = await SmokeCredentials.ReadSmokeProfilesAsync(needsSecondProfile, false, token);
             var simulators = settings.Simulators ?? Array.Empty<SmokeSimulatorProfile>();
             if (settings.Error is not null)
@@ -252,7 +297,7 @@ namespace LibFopSLop.LiveTests
             }
 
             SmokeClientProfile[] profiles = second is null ? [first] : [first, second];
-            if (feature is "gui-peer-chat" or "gui-peer-watch" or "gui-peer-walk" or "gui-peer-neighbor" or "gui-peer-teleport-request" or "gui-peer-friend-offer" or "gui-group-chat")
+            if (feature is "gui-peer-chat" or "gui-peer-watch" or "gui-peer-walk" or "gui-peer-away" or "gui-peer-title" or "gui-peer-pointat" or "gui-peer-pointat-send" or "gui-peer-reset" or "gui-peer-neighbor" or "gui-peer-teleport-request" or "gui-peer-friend-offer" or "gui-group-chat")
             {
                 // The GUI window owns the first account; this mode is only the peer that talks to it.
                 profiles = [second!];
@@ -270,7 +315,7 @@ namespace LibFopSLop.LiveTests
             }
 
             // Nearby chat is off by default to keep logs quiet; the chat-sensitive features opt back in.
-            var receiveChat = feature is "baseline" or "nearby-chat" or "mute-list" or "mute-chat" or "parity-audit" or "gui-peer-chat" or "gui-peer-watch";
+            var receiveChat = feature is "baseline" or "nearby-chat" or "mute-list" or "mute-chat" or "parity-audit" or "gui-peer-chat" or "gui-peer-watch" or "gesture-trigger";
             var clients = profiles.Select(_ => new SecondLifeClient(receiveNearbyChat: receiveChat)).ToArray();
             if (mutedId is { } muted)
             {
@@ -304,9 +349,9 @@ namespace LibFopSLop.LiveTests
                 activeBot = 1;
                 if (feature is "objects" or "object-editing" or "object-linking" or "object-inventory" or "object-scripts"
                     or "object-script-upload" or "object-script-source" or "object-script-control" or "object-inventory-removal" or "object-touch" or "object-seating" or "object-seat-approach"
-                    or "script-permissions" or "script-dialogs" or "script-permission-revoke" or "script-controls" or "object-take-copy" or "object-rez-inventory" or "inventory-attach" or "task-inventory-insert" or "object-inventory-metadata"
+                    or "script-permissions" or "script-dialogs" or "script-permission-revoke" or "script-controls" or "object-take-copy" or "object-rez-inventory" or "inventory-attach" or "inventory-detach-inv" or "task-inventory-insert" or "object-inventory-metadata"
                     or "object-physics" or "object-click-action" or "task-inventory-copy" or "personal-script-upload" or "personal-task-script" or "personal-task-notecard" or "object-sale-info" or "object-buy"
-                    or "object-drag" or "object-surface" or "object-shape-parameters" or "object-extra-params" or "object-duplicate" or "object-ownership" or "object-properties-family" or "sound-observation" or "object-attach-drop" or "object-media" or "pbr-material" or "object-pay-price" or "object-camera" or "object-undo" or "object-create-ray")
+                    or "object-drag" or "object-surface" or "object-shape-parameters" or "object-extra-params" or "object-duplicate" or "object-derez-reject" or "render-materials" or "script-metadata" or "attachment-resources" or "interest-list" or "object-detach" or "object-group" or "object-duplicate-ray" or "agent-pause" or "object-ownership" or "object-properties-family" or "sound-observation" or "object-attach-drop" or "object-media" or "pbr-material" or "object-pay-price" or "object-camera" or "object-undo" or "object-create-ray" or "camera-constraint")
                 {
                     if (feature is "object-scripts" or "object-script-upload" or "object-script-control" or "object-touch" or "object-seating" or "script-permissions" or "script-dialogs"
                         or "script-permission-revoke" or "script-controls" or "personal-task-script" or "personal-task-notecard" or "sound-observation" or "object-camera")
@@ -333,6 +378,7 @@ namespace LibFopSLop.LiveTests
                         "object-take-copy" => (id, cancellationToken) => ObjectInventoryCopyChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
                         "object-rez-inventory" => (id, cancellationToken) => InventoryObjectRezChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
                         "inventory-attach" => (id, cancellationToken) => InventoryAttachChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
+                        "inventory-detach-inv" => (id, cancellationToken) => DetachInventoryAttachmentChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
                         "task-inventory-insert" => (id, cancellationToken) => TaskInventoryInsertionChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
                         "object-inventory-metadata" => (id, cancellationToken) => ObjectInventoryMetadataChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
                         "object-sale-info" => (id, cancellationToken) => ObjectSaleInfoChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
@@ -342,10 +388,20 @@ namespace LibFopSLop.LiveTests
                         "object-shape-parameters" => (id, cancellationToken) => ObjectShapeParameterChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
                         "object-extra-params" => (id, cancellationToken) => ObjectExtraParamChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
                         "object-duplicate" => (id, cancellationToken) => ObjectDuplicateChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
+                        "object-derez-reject" => (id, cancellationToken) => ObjectDeRezRejectChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
+                        "render-materials" => (id, cancellationToken) => RenderMaterialsChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
+                        "script-metadata" => (id, cancellationToken) => ScriptMetadataChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
+                        "attachment-resources" => (id, cancellationToken) => AttachmentResourcesChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
+                        "interest-list" => (id, cancellationToken) => InterestListChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
+                        "object-detach" => (id, cancellationToken) => ObjectDetachChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
+                        "object-group" => (id, cancellationToken) => ObjectGroupChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
+                        "object-duplicate-ray" => (id, cancellationToken) => ObjectDuplicateRayChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
+                        "agent-pause" => (id, cancellationToken) => AgentPauseChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
                         "object-media" => (id, cancellationToken) => ObjectMediaChecks.RunAsync(clients[0], id, cancellationToken),
                         "pbr-material" => (id, cancellationToken) => PbrMaterialChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
                         "object-pay-price" => (id, cancellationToken) => ObjectPayPriceChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
                         "object-camera" => (id, cancellationToken) => ObjectCameraChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
+                        "camera-constraint" => (id, cancellationToken) => CameraConstraintChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
                         "object-ownership" => (id, cancellationToken) => ObjectOwnershipChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
                         "object-properties-family" => (id, cancellationToken) => ObjectPropertiesFamilyChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
                         "sound-observation" => (id, cancellationToken) => SoundObservationChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
@@ -370,6 +426,13 @@ namespace LibFopSLop.LiveTests
                         "object-seat-approach" => (id, cancellationToken) => ObjectSeatingChecks.RunAsync(clients[0], clients[1], id, false, cancellationToken),
                         _ => null,
                     };
+                    if (experiment is null && feature != "objects")
+                    {
+                        // A feature in the object-dependent list without an experiment would run the plain
+                        // lifecycle and report Passed without testing anything.
+                        throw new LiveCheckException("FeatureExperimentMissing");
+                    }
+
                     await ObjectLifecycleChecks.RunAsync(clients[0], clients[1], firstPositions, token, experiment);
                 }
                 if (feature == "gui-script-fixture")
@@ -416,6 +479,10 @@ namespace LibFopSLop.LiveTests
                 {
                     earlyLogouts[1] = await OfflineFriendshipLiveChecks.RunAsync(clients[0], clients[1], profiles[1], token);
                 }
+                else if (feature == "offline-friendship-decline")
+                {
+                    earlyLogouts[1] = await OfflineFriendshipDeclineChecks.RunAsync(clients[0], clients[1], profiles[1], token);
+                }
                 else if (feature == "offline-friendship")
                 {
                     await OfflineFriendshipChecks.RunAsync(clients[0], clients[1], token);
@@ -431,6 +498,42 @@ namespace LibFopSLop.LiveTests
                 else if (feature == "agent-settings")
                 {
                     await AgentSettingsChecks.RunAsync(clients[0], token);
+                }
+                else if (feature == "agent-preferences")
+                {
+                    await AgentPreferencesChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "pathfinding-reads")
+                {
+                    await PathfindingReadChecks.RunAsync(clients[0], token);
+                }
+                else if (feature == "inventory-thumbnail")
+                {
+                    await InventoryThumbnailChecks.RunAsync(clients[0], token);
+                }
+                else if (feature == "library-copy")
+                {
+                    await LibraryCopyChecks.RunAsync(clients[0], token);
+                }
+                else if (feature == "environment-legacy")
+                {
+                    await EnvironmentLegacyChecks.RunAsync(clients[0], token);
+                }
+                else if (feature == "notecard-copy")
+                {
+                    await NotecardCopyChecks.RunAsync(clients[0], token);
+                }
+                else if (feature == "group-reads")
+                {
+                    await GroupReadsChecks.RunAsync(clients[0], token);
+                }
+                else if (feature == "group-mutations")
+                {
+                    await GroupMutationsChecks.RunAsync(clients[0], token);
+                }
+                else if (feature == "group-role-changes")
+                {
+                    await GroupRoleChangesChecks.RunAsync(clients[0], clients[1], token);
                 }
                 else if (feature == "gesture-inspect")
                 {
@@ -467,6 +570,38 @@ namespace LibFopSLop.LiveTests
                 else if (feature == "friendship")
                 {
                     await FriendshipChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "friend-tracking")
+                {
+                    await FriendTrackingChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "friend-offline")
+                {
+                    earlyLogouts[1] = await FriendOfflineChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "set-always-run")
+                {
+                    await SetAlwaysRunChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "teleport-failed")
+                {
+                    await TeleportFailedChecks.RunAsync(clients[0], token);
+                }
+                else if (feature == "teleport-cancel")
+                {
+                    await TeleportCancelChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "viewer-effects")
+                {
+                    await ViewerEffectChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "teleport-landmark")
+                {
+                    await TeleportLandmarkChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "teleport-lure")
+                {
+                    await TeleportLureChecks.RunAsync(clients[0], clients[1], token);
                 }
                 else if (feature == "calling-card")
                 {
@@ -628,6 +763,295 @@ namespace LibFopSLop.LiveTests
                         {
                         }
                     }
+                }
+                else if (feature == "gui-peer-away")
+                {
+                    // A player fixture for the name-tag status line: step aside from the GUI session's
+                    // spawn, go AFK (ANIM_AGENT_AWAY + AGENT_CONTROL_AWAY), hold the pose while the GUI
+                    // captures, then come back.
+                    await clients[0].Movement.SetInputAsync(MovementControls.StrafeRight, token).ConfigureAwait(false);
+                    await Task.Delay(TimeSpan.FromSeconds(1.2), token).ConfigureAwait(false);
+                    await clients[0].Movement.StopAsync(token).ConfigureAwait(false);
+                    await clients[0].Movement.SetAwayAsync(true, token).ConfigureAwait(false);
+                    Console.WriteLine(JsonSerializer.Serialize(new
+                    {
+                        kind = "gui-peer-away",
+                        code = "Away",
+                        position = clients[0].Avatar.Location is { } location
+                            ? FormattableString.Invariant($"{location.Position.X:0.0},{location.Position.Y:0.0},{location.Position.Z:0.0}")
+                            : null,
+                    }));
+                    await Task.Delay(TimeSpan.FromSeconds(30), token).ConfigureAwait(false);
+                    await clients[0].Movement.SetAwayAsync(false, token).ConfigureAwait(false);
+                    Console.WriteLine("{\"kind\":\"gui-peer-away\",\"code\":\"Back\"}");
+                }
+                else if (feature == "gui-peer-title")
+                {
+                    // Picks a group with a non-empty role title, selects it and activates the group, then
+                    // steps aside and holds so the GUI can capture the group-title name-tag line. The
+                    // simulator is expected to publish the Title name-value pair for the avatar.
+                    // The login group data arrives through the event queue just after RegionEntered.
+                    using var groupDeadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    groupDeadline.CancelAfter(TimeSpan.FromSeconds(15));
+                    try
+                    {
+                        while (clients[0].Groups.Memberships.Count == 0)
+                        {
+                            await Task.Delay(TimeSpan.FromMilliseconds(500), groupDeadline.Token).ConfigureAwait(false);
+                        }
+                    }
+                    catch (OperationCanceledException) when (groupDeadline.IsCancellationRequested && token.IsCancellationRequested == false)
+                    {
+                    }
+
+                    using var activeGroups = clients[0].Subscribe<ActiveGroupEvent>();
+                    await using var activeReader = activeGroups.ReadAllAsync(token).GetAsyncEnumerator(token);
+                    string? chosenGroup = null;
+                    string? chosenTitle = null;
+                    string? appliedTitle = null;
+                    var diagnosticTitles = new List<string>();
+                    foreach (var membership in clients[0].Groups.Memberships)
+                    {
+                        var titles = await clients[0].Groups.GetTitlesAsync(membership.GroupId, token).ConfigureAwait(false);
+                        diagnosticTitles.AddRange(titles.Select(title => $"{membership.Name}: '{title.Title}' role={title.RoleId}"));
+                        // A title backed by the Everyone role is sent with a null role id; selecting it
+                        // (GroupTitleUpdate with a null TitleRoleID) is exactly what the viewer does.
+                        var candidate = titles.FirstOrDefault(title => string.IsNullOrWhiteSpace(title.Title) == false);
+                        if (candidate is null)
+                        {
+                            continue;
+                        }
+
+                        await clients[0].Groups.SelectTitleAsync(membership.GroupId, candidate.RoleId, token).ConfigureAwait(false);
+                        await clients[0].Groups.ActivateAsync(membership.GroupId, token).ConfigureAwait(false);
+                        chosenGroup = membership.Name;
+                        chosenTitle = candidate.Title;
+                        break;
+                    }
+
+                    using (var activeDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(8)))
+                    using (var activeStop = CancellationTokenSource.CreateLinkedTokenSource(token, activeDeadline.Token))
+                    {
+                        try
+                        {
+                            while (await activeReader.MoveNextAsync() == true)
+                            {
+                                if (activeReader.Current.GroupId != Guid.Empty)
+                                {
+                                    appliedTitle = activeReader.Current.GroupTitle;
+                                    break;
+                                }
+                            }
+                        }
+                        catch (OperationCanceledException) when (activeDeadline.IsCancellationRequested && token.IsCancellationRequested == false)
+                        {
+                        }
+                    }
+
+                    if (chosenGroup is null || chosenTitle is null)
+                    {
+                        Console.WriteLine(JsonSerializer.Serialize(new
+                        {
+                            kind = "gui-peer-title",
+                            code = "Groups",
+                            memberships = clients[0].Groups.Memberships.Count,
+                            names = clients[0].Groups.Memberships.Select(membership => membership.Name).ToArray(),
+                            titles = diagnosticTitles.ToArray(),
+                        }));
+                        throw new LiveCheckException("TitlePeerGroupTitleMissing");
+                    }
+
+                    await clients[0].Movement.SetInputAsync(MovementControls.StrafeRight, token).ConfigureAwait(false);
+                    await Task.Delay(TimeSpan.FromSeconds(1.2), token).ConfigureAwait(false);
+                    await clients[0].Movement.StopAsync(token).ConfigureAwait(false);
+                    Console.WriteLine(JsonSerializer.Serialize(new
+                    {
+                        kind = "gui-peer-title",
+                        code = "Titled",
+                        group = chosenGroup,
+                        title = chosenTitle,
+                        appliedTitle,
+                        memberships = clients[0].Groups.Memberships.Count,
+                        position = clients[0].Avatar.Location is { } titleLocation
+                            ? FormattableString.Invariant($"{titleLocation.Position.X:0.0},{titleLocation.Position.Y:0.0},{titleLocation.Position.Z:0.0}")
+                            : null,
+                    }));
+                    await Task.Delay(TimeSpan.FromSeconds(30), token).ConfigureAwait(false);
+                    Console.WriteLine("{\"kind\":\"gui-peer-title\",\"code\":\"Done\"}");
+                }
+                else if (feature == "gui-peer-pointat")
+                {
+                    // Watches the GUI's selection hint: selecting an object broadcasts
+                    // LL_HUD_EFFECT_POINTAT (type 15, 57-byte TypeData), and clearing sends the NONE row.
+                    // Drive the GUI through its /input pointAt action while this peer waits at spawn.
+                    using var effects = clients[0].Subscribe<ViewerEffectReceivedEvent>();
+                    await using var effectReader = effects.ReadAllAsync(token).GetAsyncEnumerator(token);
+                    Console.WriteLine(JsonSerializer.Serialize(new
+                    {
+                        kind = "gui-peer-pointat",
+                        code = "Watching",
+                        position = clients[0].Avatar.Location is { } watchLocation
+                            ? FormattableString.Invariant($"{watchLocation.Position.X:0.0},{watchLocation.Position.Y:0.0},{watchLocation.Position.Z:0.0}")
+                            : null,
+                    }));
+                    using var effectDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+                    using var effectStop = CancellationTokenSource.CreateLinkedTokenSource(token, effectDeadline.Token);
+                    Guid? selectedTarget = null;
+                    var sawClear = false;
+                    try
+                    {
+                        while (await effectReader.MoveNextAsync() == true)
+                        {
+                            var effect = effectReader.Current.Effect;
+                            if (effect.Type != SimMessages.ViewerEffectPointAt
+                                || SimMessages.TryReadPointAtEffectData(
+                                    effect.TypeData,
+                                    out var pointAtSource,
+                                    out var pointAtTarget,
+                                    out var pointAtX,
+                                    out var pointAtY,
+                                    out var pointAtZ,
+                                    out var pointAtType) == false)
+                            {
+                                continue;
+                            }
+
+                            // Other residents broadcast their own hints in a busy region; --target names
+                            // the GUI avatar whose rows this fixture should assert.
+                            var fromTarget = targetId is null || pointAtSource == targetId.Value;
+                            if (fromTarget)
+                            {
+                                Console.WriteLine(JsonSerializer.Serialize(new
+                                {
+                                    kind = "gui-peer-pointat",
+                                    code = "Effect",
+                                    effectId = effect.EffectId,
+                                    effectType = effect.Type,
+                                    source = pointAtSource,
+                                    target = pointAtTarget,
+                                    targetType = pointAtType,
+                                    offset = new[] { pointAtX, pointAtY, pointAtZ },
+                                    duration = effect.Duration,
+                                }));
+                            }
+
+                            if (fromTarget && pointAtTarget != Guid.Empty)
+                            {
+                                selectedTarget = pointAtTarget;
+                            }
+                            else if (fromTarget && selectedTarget is not null)
+                            {
+                                sawClear = true;
+                                break;
+                            }
+                        }
+                    }
+                    catch (OperationCanceledException) when (effectDeadline.IsCancellationRequested && token.IsCancellationRequested == false)
+                    {
+                    }
+
+                    if (selectedTarget is null)
+                    {
+                        throw new LiveCheckException("PointAtPeerEffectMissing");
+                    }
+
+                    if (sawClear == false)
+                    {
+                        throw new LiveCheckException("PointAtPeerClearMissing");
+                    }
+
+                    Console.WriteLine("{\"kind\":\"gui-peer-pointat\",\"code\":\"Done\"}");
+                }
+                else if (feature == "gui-peer-pointat-send")
+                {
+                    // Points this peer at an object so the GUI can render the incoming editing pose.
+                    // --target is the object UUID; offset selects a point on its surface. Step aside
+                    // first so both avatars are visible in the GUI's follow camera.
+                    if (targetId is null)
+                    {
+                        throw new LiveCheckException("PointAtSendTargetMissing");
+                    }
+
+                    await clients[0].Movement.SetInputAsync(MovementControls.StrafeRight, token).ConfigureAwait(false);
+                    await Task.Delay(TimeSpan.FromSeconds(1.2), token).ConfigureAwait(false);
+                    await clients[0].Movement.StopAsync(token).ConfigureAwait(false);
+                    var pointAtOffset = new Vector3(0.2f, 0.3f, 0.5f);
+                    await clients[0].Effects.PointAtAsync(
+                        targetId.Value,
+                        pointAtOffset,
+                        ViewerEffectPointAtTarget.Select,
+                        token).ConfigureAwait(false);
+                    Console.WriteLine(JsonSerializer.Serialize(new
+                    {
+                        kind = "gui-peer-pointat-send",
+                        code = "Pointing",
+                        target = targetId,
+                        offset = new[] { pointAtOffset.X, pointAtOffset.Y, pointAtOffset.Z },
+                        position = clients[0].Avatar.Location is { } pointAtLocation
+                            ? FormattableString.Invariant($"{pointAtLocation.Position.X:0.0},{pointAtLocation.Position.Y:0.0},{pointAtLocation.Position.Z:0.0}")
+                            : null,
+                    }));
+                    await Task.Delay(TimeSpan.FromSeconds(30), token).ConfigureAwait(false);
+                    await clients[0].Effects.ClearPointAtAsync(token).ConfigureAwait(false);
+                    Console.WriteLine("{\"kind\":\"gui-peer-pointat-send\",\"code\":\"Cleared\"}");
+                    // Stay online briefly so the GUI can observe the clear while the source avatar exists.
+                    await Task.Delay(TimeSpan.FromSeconds(3), token).ConfigureAwait(false);
+                }
+                else if (feature == "gui-peer-reset")
+                {
+                    // Waits for the GUI's LL_HUD_EFFECT_RESET_SKELETON row: the avatar menu's
+                    // Reset Skeleton / Reset Skeleton and Animations broadcast.
+                    using var effects = clients[0].Subscribe<ViewerEffectReceivedEvent>();
+                    await using var effectReader = effects.ReadAllAsync(token).GetAsyncEnumerator(token);
+                    Console.WriteLine(JsonSerializer.Serialize(new
+                    {
+                        kind = "gui-peer-reset",
+                        code = "Watching",
+                        position = clients[0].Avatar.Location is { } watchLocation
+                            ? FormattableString.Invariant($"{watchLocation.Position.X:0.0},{watchLocation.Position.Y:0.0},{watchLocation.Position.Z:0.0}")
+                            : null,
+                    }));
+                    using var resetDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+                    using var resetStop = CancellationTokenSource.CreateLinkedTokenSource(token, resetDeadline.Token);
+                    var sawReset = false;
+                    try
+                    {
+                        while (await effectReader.MoveNextAsync() == true)
+                        {
+                            var effect = effectReader.Current.Effect;
+                            if (effect.Type != SimMessages.ViewerEffectResetSkeleton
+                                || SimMessages.TryReadResetSkeletonEffectData(
+                                    effect.TypeData,
+                                    out var resetTarget,
+                                    out var resetAnimations) == false)
+                            {
+                                continue;
+                            }
+
+                            Console.WriteLine(JsonSerializer.Serialize(new
+                            {
+                                kind = "gui-peer-reset",
+                                code = "Reset",
+                                effectId = effect.EffectId,
+                                agentId = effect.AgentId,
+                                target = resetTarget,
+                                resetAnimations,
+                                duration = effect.Duration,
+                            }));
+                            sawReset = true;
+                            break;
+                        }
+                    }
+                    catch (OperationCanceledException) when (resetDeadline.IsCancellationRequested && token.IsCancellationRequested == false)
+                    {
+                    }
+
+                    if (sawReset == false)
+                    {
+                        throw new LiveCheckException("ResetSkeletonPeerEffectMissing");
+                    }
+
+                    Console.WriteLine("{\"kind\":\"gui-peer-reset\",\"code\":\"Done\"}");
                 }
                 else if (feature == "gui-peer-neighbor")
                 {
@@ -843,6 +1267,18 @@ namespace LibFopSLop.LiveTests
                 {
                     await MuteListChecks.RunAsync(clients[0], clients[1], token);
                 }
+                else if (feature == "use-cached-mute-list")
+                {
+                    earlyLogouts[0] = await UseCachedMuteListChecks.RunAsync(clients[0], first, featureLocation, token);
+                }
+                else if (feature == "xfer-abort")
+                {
+                    await XferAbortChecks.RunAsync(clients[0], token);
+                }
+                else if (feature == "parcel-object-owners")
+                {
+                    await ParcelObjectOwnersChecks.RunAsync(clients[0], token);
+                }
                 else if (feature == "region-diagnostics")
                 {
                     await RegionDiagnosticsChecks.RunAsync(clients[0], clients[1], token);
@@ -925,6 +1361,18 @@ namespace LibFopSLop.LiveTests
                 else if (feature == "inventory-links")
                 {
                     await InventoryLinkChecks.RunAsync(clients[0], token);
+                }
+                else if (feature == "inventory-flags-folders")
+                {
+                    await InventoryFlagsFolderChecks.RunAsync(clients[0], token);
+                }
+                else if (feature == "outfit-update")
+                {
+                    await OutfitUpdateChecks.RunAsync(clients[0], token);
+                }
+                else if (feature == "gesture-trigger")
+                {
+                    await GestureTriggerChecks.RunAsync(clients[0], clients[1], token);
                 }
                 else if (feature == "active-group")
                 {

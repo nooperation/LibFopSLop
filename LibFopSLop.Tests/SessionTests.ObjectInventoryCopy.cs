@@ -58,7 +58,9 @@ namespace LibFopSLop.Tests
             {
                 using var events = client.Subscribe<ObjectChangedEvent>();
                 using var completed = client.Subscribe<ObjectInventoryCopyCreatedEvent>();
+                using var derezAcks = client.Subscribe<ObjectDeRezAcknowledgedEvent>();
                 await using var reader = events.ReadAllAsync(token).GetAsyncEnumerator(token);
+                await using var derezAckReader = derezAcks.ReadAllAsync(token).GetAsyncEnumerator(token);
                 peer.Send(MessageId.ObjectUpdate, 110, ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.CanCopy));
                 await ExpectEventAsync<ObjectChangedEvent>(reader, _ => true);
                 using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -84,6 +86,8 @@ namespace LibFopSLop.Tests
                 peer.Send(MessageId.DeRezAck, 114, ack);
                 peer.Send(MessageId.StartPingCheck, 115, [42, 0, 0, 0, 0], PacketFlags.None);
                 await peer.ExpectAsync(MessageId.CompletePingCheck, token);
+                Assert.Equal(new ObjectDeRezAcknowledgedEvent(transaction, outcome != "reject"),
+                    await ExpectEventAsync<ObjectDeRezAcknowledgedEvent>(derezAckReader, _ => true));
                 if (outcome == "reject")
                 {
                     Assert.Equal("ObjectInventoryCopyRejected", (await Assert.ThrowsAsync<ObjectException>(() => copying)).Code);

@@ -67,6 +67,14 @@ namespace LibFopSLop.Client
                 _regionReadyDeadline = Now + s_startupTimeout;
                 _closing = false;
 
+                // The destination region normally ran as a child agent until this promotion, so its
+                // ExtEnvironment document was already fetched through the child seed. Keep that document
+                // as the active environment so the renderer can start the border sky/water transition
+                // immediately instead of waiting for the agent capability round trip.
+                var destinationEnvironment = _neighbors.TryGetValue(simulator.RegionHandle, out var destinationLink)
+                    ? destinationLink.RegionEnvironment
+                    : null;
+
                 // The old region's capability scope, event queue and neighbour links end here; the new region
                 // seeds its own from its announcement, as LLViewerRegion::setSeedCapability does.
                 CloseCapabilities();
@@ -75,6 +83,7 @@ namespace LibFopSLop.Client
                 _scene.Reset(simulator.RegionHandle);
                 Objects.Reset();
                 ResetRegionScopedSessionState();
+                _activeEnvironment = destinationEnvironment;
 
                 // The region being left becomes a neighbor of the destination. The destination
                 // simulator does not reliably announce it, so cache its root endpoint for the
@@ -154,6 +163,9 @@ namespace LibFopSLop.Client
         /// </summary>
         private void ResetRegionScopedSessionState()
         {
+            // The active ExtEnvironment document belonged to the region being left. A promotion that
+            // captured the destination region's child document restores it right after this reset.
+            _activeEnvironment = null;
             Interlocked.Increment(ref _regionCircuitGeneration);
             _chatInFlight.Clear();
             _pingsInFlight.Clear();
@@ -226,6 +238,9 @@ namespace LibFopSLop.Client
                 Console.Error.WriteLine($"[teleport finish] from={login.RegionHandle:x} to={finish.Simulator.RegionHandle:x} promoting={Volatile.Read(ref _promoting)}");
             }
 
+            // Queue the arrival spiral for the new region's movement confirmation; the departure spiral
+            // would have to go through the old circuit before promotion and is not emitted yet.
+            _teleportArrivalEffectPending = true;
             _ = PromoteRegionAsync("TeleportFinish", finish.Simulator, finish.SeedCapability, _avatarPosition ?? Vector3.Zero, Vector3.Zero);
         }
 

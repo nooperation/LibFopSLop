@@ -1,5 +1,6 @@
-using System.Collections.Specialized;
+﻿using System.Collections.Specialized;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Numerics;
 using Avalonia;
 using Avalonia.Controls;
@@ -35,6 +36,7 @@ public partial class MainWindow : Window
     private readonly Dictionary<Guid, ScriptDialogWindow> _scriptDialogWindows = [];
     private readonly Dictionary<Guid, ScriptPermissionWindow> _scriptPermissionWindows = [];
     private InventoryWindow? _inventoryWindow;
+    private ObjectContentsWindow? _objectContentsWindow;
     private MapWindow? _mapWindow;
     private ObjectsWindow? _objectsWindow;
     private AttachmentsWindow? _attachmentsWindow;
@@ -48,10 +50,19 @@ public partial class MainWindow : Window
     private ConversationViewModel? _renderedConversation;
     private readonly Dictionary<Guid, GroupWindow> _groupWindows = [];
     private readonly Dictionary<Guid, ObjectPropertiesWindow> _objectPropertiesWindows = [];
-    private bool _pageUpHeld;
-    private bool _pageDownHeld;
-    private readonly HashSet<Key> _worldMovementKeys = [];
+    private bool _downHeld;
+    private bool _flyHeld;
+    private readonly Dictionary<Key, MovementControls> _worldMovementKeys = [];
+    private readonly Dictionary<Key, WorldCameraInput> _worldCameraKeys = [];
+    private readonly Dictionary<Key, WorldFlycamInput> _flycamKeys = [];
+    private readonly DispatcherTimer _awayTimer;
+    private bool _flycamMode;
     private bool _jumpHeld;
+    // Official tap-tap-and-hold run (AllowTapTapHoldRun defaults on, NUDGE_TIME 0.25 s).
+    private long _lastMovementTapTimestamp;
+    private MovementControls _lastMovementTapControls;
+    private bool _doubleTapRunActive;
+    private Key _doubleTapRunKey;
 
     private sealed record ChatTranscriptSpan(
         int Start,
@@ -81,9 +92,63 @@ public partial class MainWindow : Window
             }
         };
         WorldViewport.LostFocus += OnWorldViewportLostFocus;
-        WorldViewport.FrameUpdating += (_, _) => _viewModel?.RefreshRenderCamera();
+        WorldViewport.FrameUpdating += (_, _) =>
+        {
+            _viewModel?.RefreshRenderCamera();
+            // The grab tool sends region-local positions; the scene frame is the agent region, and
+            // neighbour objects render at an offset, so only same-region objects may be grabbed.
+            WorldViewport.ActiveRegionHandle = _viewModel?.Client?.Avatar.Location?.RegionHandle ?? 0;
+            if (_viewModel is { } frameViewModel)
+            {
+                WorldViewport.AnimeshPalettes = frameViewModel.AnimeshPalettes;
+                WorldViewport.AnimeshPaletteRevision = frameViewModel.AnimeshPaletteRevision;
+            }
+        };
         WorldViewport.ObjectContextRequested += OnWorldObjectContextRequested;
         WorldViewport.ObjectTouchRequested += OnWorldObjectTouchRequested;
+        WorldViewport.ObjectGrabStarted += OnWorldObjectGrabStarted;
+        WorldViewport.ObjectGrabMoved += (_, move) => _viewModel?.MoveObjectGrab(move.GrabPosition);
+        WorldViewport.ObjectSpinDeltaRequested += (_, delta) => _viewModel?.SpinObjectGrab(delta.DeltaX, delta.DeltaY, delta.PitchAxis);
+        WorldViewport.ObjectGrabEnded += (_, _) => RunInBackground(() => _viewModel?.EndObjectGrabAsync() ?? Task.CompletedTask);
+        // LLSelectMgr::updatePointAt / LLToolGrabBase::handleObjectHit broadcast the selection hint so
+        // nearby viewers see the avatar point at the object; the client throttles and owns the effect id.
+        WorldViewport.PointAtChanged += (_, request) => _viewModel?.UpdatePointAt(request.ObjectId, request.LocalOffset, request.Grab);
+        // A plain click on an object whose click action is Sit/Pay/Zoom runs that action instead of the
+        // grab/touch path, as LLToolPie::handleLeftClickPick does.
+        WorldViewport.IsSelfSeated = () => _viewModel?.IsSeated == true;
+        WorldViewport.ObjectClickActionRequested += OnWorldObjectClickActionRequested;
+        WorldViewport.WorldNavigateRequested += OnWorldNavigateRequested;
+        // Left-drag camera steering turns the body (LLToolPie::steerCameraWithMouse); the local heading must
+        // change synchronously, so this is not posted to the background runner.
+        WorldViewport.CameraSteerRequested += (_, request) => _viewModel?.SteerCameraBy(request.DeltaYaw);
+        WorldViewport.CameraSteerEnded += (_, _) => _viewModel?.EndCameraSteering();
+        WorldViewport.MouselookLookRequested += OnMouselookLookRequested;
+        WorldViewport.FlycamLookRequested += OnFlycamLookRequested;
+        // A script that took the left mouse button receives clicks as AgentUpdate control flags instead of
+        // the world selection (LLAgent::leftButtonGrabbed, script_trigger_lbutton).
+        WorldViewport.ScriptLeftButtonGrabbed = mouselook => _viewModel?.IsLeftButtonGrabbed(mouselook) == true;
+        WorldViewport.ScriptMouseButtonRequested += (_, request) =>
+        {
+            _ = _viewModel?.SendScriptMouseButtonAsync(request.Down);
+        };
+        // AFKTimeout defaults to 300 s (settings.xml): going away when the app stays unfocused.
+        _awayTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(300) };
+        _awayTimer.Tick += async (_, _) =>
+        {
+            _awayTimer.Stop();
+            if (IsActive == false && _viewModel is not null)
+            {
+                await _viewModel.SetAwayAsync(true);
+            }
+        };
+        WorldViewport.MouselookZoomInRequested += (_, _) =>
+        {
+            // Zooming in at the minimum follow distance enters mouselook (official scrollCamera).
+            if (_viewModel?.IsMouselook != true)
+            {
+                ToggleMouselook();
+            }
+        };
     }
 
     /// <summary>The World tab viewport, exposed for the optional diagnostics endpoint.</summary>
@@ -145,6 +210,8 @@ public partial class MainWindow : Window
         viewModel.GroupInfoRequested += OnGroupInfoRequested;
         viewModel.GroupNoticesRequested += OnGroupNoticesRequested;
         viewModel.PayRequested += OnPayRequested;
+        viewModel.BuyRequested += OnBuyRequested;
+        viewModel.ObjectContentsRequested += OnObjectContentsRequested;
         viewModel.ScriptDialogReceived += OnScriptDialogReceived;
         viewModel.ScriptDialogClosed += OnScriptDialogClosed;
         viewModel.ScriptPermissionReceived += OnScriptPermissionReceived;
@@ -283,8 +350,17 @@ public partial class MainWindow : Window
 
     private void OnFocusComposerRequested(object? sender, EventArgs e)
     {
-        Composer.Focus();
-        Composer.CaretIndex = Composer.Text?.Length ?? 0;
+        // The composer lives in the Chat tab; F8 (Focus message box) must bring that tab up first.
+        if (ReferenceEquals(CenterTabs.SelectedItem, WorldTab))
+        {
+            SelectCenterTab("chat");
+        }
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            Composer.Focus();
+            Composer.CaretIndex = Composer.Text?.Length ?? 0;
+        }, DispatcherPriority.Background);
     }
 
     private void OnTranscriptFindRequested(object? sender, EventArgs e)
@@ -1002,16 +1078,37 @@ public partial class MainWindow : Window
     private void OnWindowActivated(object? sender, EventArgs e)
     {
         _viewModel?.SetWindowActive(true);
+        _awayTimer.Stop();
+        if (_viewModel?.IsAway == true)
+        {
+            // Any activity clears the idle AFK state (LLAgent::clearAFK).
+            _ = _viewModel.SetAwayAsync(false);
+        }
     }
 
     private void OnWindowDeactivated(object? sender, EventArgs e)
     {
         _viewModel?.SetWindowActive(false);
+        _awayTimer.Start();
+        ExitMouselook();
+        ExitFlycam();
+        WorldViewport.CancelObjectGrab();
         _worldMovementKeys.Clear();
+        _worldCameraKeys.Clear();
+        WorldViewport.SetCameraInput(WorldCameraInput.None);
         _jumpHeld = false;
+        _downHeld = false;
+        _flyHeld = false;
+        if (_doubleTapRunActive == true)
+        {
+            _doubleTapRunActive = false;
+            if (_viewModel?.IsRunning == true)
+            {
+                _ = _viewModel.SetRunningAsync(false);
+            }
+        }
+
         _viewModel?.ReleaseMovementHolds();
-        _pageUpHeld = false;
-        _pageDownHeld = false;
     }
 
     private void OnCenterTabsSelectionChanged(object? sender, SelectionChangedEventArgs e)
@@ -1025,25 +1122,50 @@ public partial class MainWindow : Window
         if (worldVisible == true)
         {
             // Move focus out of the hidden Chat composer so WASD edits the avatar, not a
-            // transcript that is no longer visible.
+            // transcript that is no longer visible. The tab content can realize after this
+            // notification, so focus again once layout has attached the viewport; otherwise
+            // the first WASD presses after login went to wherever focus was left.
             WorldViewport.Focus();
+            Dispatcher.UIThread.Post(() => WorldViewport.Focus(), DispatcherPriority.Loaded);
             return;
         }
 
+        ExitMouselook();
+        ExitFlycam();
         ReleaseWorldMovementKeys();
     }
 
     private void OnWorldViewportLostFocus(object? sender, RoutedEventArgs e)
     {
         ReleaseWorldMovementKeys();
+        // A grab has no release edge when the viewport loses focus; end it like LLToolGrabBase::
+        // onMouseCaptureLost does.
+        WorldViewport.CancelObjectGrab();
     }
 
     private void ReleaseWorldMovementKeys()
     {
-        var hadMovementKeys = _worldMovementKeys.Count > 0;
+        var hadHolds = _worldMovementKeys.Count > 0 || _downHeld;
         _worldMovementKeys.Clear();
         _jumpHeld = false;
-        if (hadMovementKeys)
+        _downHeld = false;
+        _flyHeld = false;
+        if (_doubleTapRunActive == true)
+        {
+            _doubleTapRunActive = false;
+            if (_viewModel?.IsRunning == true)
+            {
+                _ = _viewModel.SetRunningAsync(false);
+            }
+        }
+
+        if (_worldCameraKeys.Count > 0)
+        {
+            _worldCameraKeys.Clear();
+            WorldViewport.SetCameraInput(WorldCameraInput.None);
+        }
+
+        if (hadHolds)
         {
             _viewModel?.ReleaseMovementHolds();
         }
@@ -1054,15 +1176,188 @@ public partial class MainWindow : Window
         return source is TextBox or SelectableTextBlock or ComboBox;
     }
 
+    /// <summary>
+    /// start_gesture: open the chat entry, pre-filling "/" when the composer is empty so the next token can
+    /// be a gesture trigger (llviewerinput.cpp:720-740).
+    /// </summary>
+    private void StartGestureChat()
+    {
+        SelectCenterTab("chat");
+        Dispatcher.UIThread.Post(() =>
+        {
+            Composer.Focus();
+            if (string.IsNullOrEmpty(Composer.Text))
+            {
+                Composer.Text = "/";
+            }
+
+            Composer.CaretIndex = Composer.Text?.Length ?? 0;
+        }, DispatcherPriority.Background);
+    }
+
     private void OnWindowKeyDown(object? sender, KeyEventArgs e)
     {
         if (ReferenceEquals(CenterTabs.SelectedItem, WorldTab) && IsTextEntrySource(e.Source) == false)
         {
-            if (WorldKeyboardBindings.MovementForKey(e.Key) is { } controls)
+            if (e.Key == Key.Enter && e.KeyModifiers == KeyModifiers.None && e.Source is not Button)
             {
-                // KeyDown repeats while a key is held; only the first event starts the hold.
-                if (_worldMovementKeys.Add(e.Key))
+                // key_bindings.xml start_chat: Enter opens the chat entry from the world.
+                SelectCenterTab("chat");
+                Dispatcher.UIThread.Post(() =>
                 {
+                    Composer.Focus();
+                    Composer.CaretIndex = Composer.Text?.Length ?? 0;
+                }, DispatcherPriority.Background);
+                e.Handled = true;
+                return;
+            }
+
+            if (e.Key == Key.Escape && _flycamMode)
+            {
+                ExitFlycam();
+                e.Handled = true;
+                return;
+            }
+
+            if (e.Key == Key.Escape && _viewModel?.IsMouselook == true)
+            {
+                // Escape leaves mouselook first, as the official AVATAR_ACTION_ESCAPE does.
+                ExitMouselook();
+                e.Handled = true;
+                return;
+            }
+
+            if (e.Key == Key.F && (e.KeyModifiers & (KeyModifiers.Alt | KeyModifiers.Shift)) == (KeyModifiers.Alt | KeyModifiers.Shift))
+            {
+                // The official joystick-flycam shortcut (alt|shift|F) toggles the free camera.
+                ToggleFlycam();
+                e.Handled = true;
+                return;
+            }
+
+            if (_flycamMode && e.Key == Key.Z && e.KeyModifiers == KeyModifiers.None)
+            {
+                // key_bindings.xml flycam: Z is toggle_flycam.
+                ExitFlycam();
+                e.Handled = true;
+                return;
+            }
+
+            if (_flycamMode && e.Key == Key.Home && e.KeyModifiers == KeyModifiers.None)
+            {
+                // key_bindings.xml flycam: Home is flycam_unroll; this free camera has no roll term.
+                e.Handled = true;
+                return;
+            }
+
+            // Gesture keys run after UI/tool handling and before the viewer's key bindings
+            // (LLViewerWindow::handleKey -> LLGestureMgr::triggerGesture, llviewerwindow.cpp:3306-3315).
+            // A matching active gesture consumes the key; otherwise it falls through normally.
+            if (GestureKeyboard.TryGetAssetKey(e.Key, e.KeyModifiers, out var gestureKey, out var gestureMask)
+                && _viewModel?.TriggerGestureKey(gestureKey, gestureMask) == true)
+            {
+                e.Handled = true;
+                return;
+            }
+
+            if (_flycamMode)
+            {
+                var flyInput = WorldKeyboardBindings.FlycamForKey(e.Key, e.KeyModifiers);
+                if (flyInput != WorldFlycamInput.None)
+                {
+                    if (_flycamKeys.TryAdd(e.Key, flyInput))
+                    {
+                        ApplyFlycamInput();
+                    }
+
+                    e.Handled = true;
+                    return;
+                }
+            }
+
+            if (e.Key == Key.M && (e.KeyModifiers & (KeyModifiers.Control | KeyModifiers.Alt)) == 0)
+            {
+                // View.Mouselook's default shortcut (menu_viewer.xml).
+                ToggleMouselook();
+                e.Handled = true;
+                return;
+            }
+
+            // Camera keys come first: Alt+WASD/arrows must not fall through to movement.
+            if (WorldKeyboardBindings.IsRollResetKey(e.Key, e.KeyModifiers))
+            {
+                WorldViewport.Camera?.ResetRoll();
+                e.Handled = true;
+                return;
+            }
+
+            var cameraInput = WorldKeyboardBindings.CameraForKey(e.Key, e.KeyModifiers);
+            if (cameraInput == WorldCameraInput.None)
+            {
+                cameraInput = WorldKeyboardBindings.RollForKey(e.Key, e.KeyModifiers);
+            }
+
+            if (cameraInput != WorldCameraInput.None)
+            {
+                if (_worldCameraKeys.TryAdd(e.Key, cameraInput))
+                {
+                    ApplyWorldCameraInput();
+                }
+
+                e.Handled = true;
+                return;
+            }
+
+            if (_viewModel is { IsSeated: true, IsMouselook: false })
+            {
+                // The official sitting camera: A/D spin around the seated avatar, W/S orbit in/out and
+                // E/C pitch it (key_bindings.xml sitting). A script-grabbed control keeps driving the
+                // avatar instead (llviewerinput.cpp camera_*_sitting checks rotateGrabbed/forwardGrabbed).
+                var sittingInput = WorldKeyboardBindings.SittingCameraForKey(e.Key, e.KeyModifiers);
+                if (sittingInput != WorldCameraInput.None && SittingControlGrabbed(e.Key) == false)
+                {
+                    if (_worldCameraKeys.TryAdd(e.Key, sittingInput))
+                    {
+                        ApplyWorldCameraInput();
+                    }
+
+                    e.Handled = true;
+                    return;
+                }
+            }
+            else if (WorldKeyboardBindings.IsCrouchToggleKey(e.Key, e.KeyModifiers))
+            {
+                // Shift+C is toggle_down (key_bindings.xml first/third person): it toggles the latched
+                // crouch, it is not a push-down hold. The sitting toolset maps Shift+C to the camera
+                // pitch instead, so this is skipped while seated.
+                _ = _viewModel?.ToggleCrouchAsync();
+                e.Handled = true;
+                return;
+            }
+
+            var shift = (e.KeyModifiers & KeyModifiers.Shift) != 0;
+            var mouselook = _viewModel?.IsMouselook == true;
+            if (WorldKeyboardBindings.MovementForKey(e.Key, shift, mouselook) is { } controls)
+            {
+                // KeyDown repeats while a key is held; only the first event starts the hold. Keys are
+                // tracked individually so releasing one of two keys bound to the same control keeps it.
+                if (_worldMovementKeys.TryAdd(e.Key, controls))
+                {
+                    var now = Stopwatch.GetTimestamp();
+                    if (_viewModel is { IsConnected: true, IsRunning: false }
+                        && controls == _lastMovementTapControls
+                        && _lastMovementTapTimestamp != 0
+                        && Stopwatch.GetElapsedTime(_lastMovementTapTimestamp, now).TotalSeconds < 0.25)
+                    {
+                        // Same direction tapped twice quickly: temporary run while the key is held
+                        // (llviewerinput.cpp agent_handle_doubletap_run).
+                        _doubleTapRunActive = true;
+                        _doubleTapRunKey = e.Key;
+                        _ = _viewModel.SetRunningAsync(true);
+                    }
+
+                    _lastMovementTapControls = controls;
+                    _lastMovementTapTimestamp = now;
                     _viewModel?.BeginMovementHold(controls);
                 }
 
@@ -1084,36 +1379,105 @@ public partial class MainWindow : Window
                 e.Handled = true;
                 return;
             }
-        }
 
-        if (e.Key is not (Key.PageUp or Key.PageDown) || IsTextEntrySource(e.Source))
-        {
-            return;
-        }
-
-        if (e.Key == Key.PageUp)
-        {
-            if (_pageUpHeld == false)
+            if (WorldKeyboardBindings.IsDownKey(e.Key))
             {
-                _pageUpHeld = true;
-                _viewModel?.BeginMovementHold(MovementControls.Up);
+                if (_downHeld == false)
+                {
+                    _downHeld = true;
+                    _viewModel?.BeginMovementHold(MovementControls.Down);
+                }
+
+                e.Handled = true;
+                return;
+            }
+
+            if (WorldKeyboardBindings.IsFlyKey(e.Key))
+            {
+                if (_flyHeld == false)
+                {
+                    _flyHeld = true;
+                    if (_viewModel?.FlyCommand.CanExecute(null) == true)
+                    {
+                        _viewModel.FlyCommand.Execute(null);
+                    }
+                }
+
+                e.Handled = true;
+                return;
+            }
+
+            if (WorldKeyboardBindings.IsStopKey(e.Key))
+            {
+                // Third-person SPACE is stop_moving (key_bindings.xml), not jump. A focused button keeps
+                // Space as its activation key so the keyboard-accessible movement D-pad still works.
+                if (e.Source is not Button)
+                {
+                    _viewModel?.ReleaseMovementHolds();
+                    e.Handled = true;
+                }
             }
         }
-        else if (_pageDownHeld == false)
-        {
-            _pageDownHeld = true;
-            _viewModel?.BeginMovementHold(MovementControls.Down);
-        }
-
-        e.Handled = true;
     }
 
     private void OnWindowKeyUp(object? sender, KeyEventArgs e)
     {
-        if (WorldKeyboardBindings.MovementForKey(e.Key) is { } controls
-            && _worldMovementKeys.Remove(e.Key))
+        // Gesture key releases unblock a WAIT_FLAG_KEY_RELEASE step (LLViewerWindow::handleKeyUp ->
+        // LLGestureMgr::triggerGestureRelease, llviewerwindow.cpp:3078-3086); the numpad divide key is
+        // key_bindings.xml start_gesture and opens chat with the slash prefix.
+        if (IsTextEntrySource(e.Source) == false)
         {
-            _viewModel?.EndMovementHold(controls);
+            if (GestureKeyboard.TryGetAssetKey(e.Key, e.KeyModifiers, out var gestureKey, out var gestureMask))
+            {
+                _viewModel?.ReleaseGestureKey(gestureKey, gestureMask);
+            }
+
+            if (ReferenceEquals(CenterTabs.SelectedItem, WorldTab) && e.Key == Key.Divide && e.KeyModifiers == KeyModifiers.None)
+            {
+                StartGestureChat();
+                e.Handled = true;
+                return;
+            }
+        }
+
+        if (_flycamKeys.Remove(e.Key, out _))
+        {
+            ApplyFlycamInput();
+            e.Handled = true;
+            return;
+        }
+
+        if (_worldCameraKeys.Remove(e.Key))
+        {
+            ApplyWorldCameraInput();
+            e.Handled = true;
+            return;
+        }
+
+        if (_worldMovementKeys.Remove(e.Key, out var controls))
+        {
+            var stillHeld = MovementControls.None;
+            foreach (var held in _worldMovementKeys.Values)
+            {
+                stillHeld |= held;
+            }
+
+            var release = controls & ~stillHeld;
+            if (release != MovementControls.None)
+            {
+                _viewModel?.EndMovementHold(release);
+            }
+
+            // Releasing the key that started a tap-tap run returns the avatar to walking.
+            if (_doubleTapRunActive == true && e.Key == _doubleTapRunKey)
+            {
+                _doubleTapRunActive = false;
+                if (_viewModel?.IsRunning == true)
+                {
+                    _ = _viewModel.SetRunningAsync(false);
+                }
+            }
+
             e.Handled = true;
             return;
         }
@@ -1130,26 +1494,147 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (e.Key == Key.PageUp)
+        if (WorldKeyboardBindings.IsDownKey(e.Key) && _downHeld == true)
         {
-            if (_pageUpHeld == true)
-            {
-                _pageUpHeld = false;
-                _viewModel?.EndMovementHold(MovementControls.Up);
-            }
+            _downHeld = false;
+            _viewModel?.EndMovementHold(MovementControls.Down);
+            e.Handled = true;
+            return;
+        }
 
+        if (WorldKeyboardBindings.IsFlyKey(e.Key) && _flyHeld == true)
+        {
+            _flyHeld = false;
             e.Handled = true;
         }
-        else if (e.Key == Key.PageDown)
-        {
-            if (_pageDownHeld == true)
-            {
-                _pageDownHeld = false;
-                _viewModel?.EndMovementHold(MovementControls.Down);
-            }
+    }
 
-            e.Handled = true;
+    private void ApplyWorldCameraInput()
+    {
+        var input = WorldCameraInput.None;
+        foreach (var held in _worldCameraKeys.Values)
+        {
+            input |= held;
         }
+
+        WorldViewport.SetCameraInput(input);
+    }
+
+    private void OnMouselookLookRequested(object? sender, WorldViewport.WorldMouselookLookRequest request)
+    {
+        _viewModel?.LookMouselook(request.DeltaX, request.DeltaY);
+    }
+
+    /// <summary>
+    /// Toggles first-person mouselook (the official View.Mouselook action, shortcut M). The cursor hides
+    /// over the viewport while active.
+    /// </summary>
+    private void ToggleMouselook()
+    {
+        var enabled = _viewModel?.IsMouselook != true;
+        if (enabled && _flycamMode)
+        {
+            ExitFlycam();
+        }
+
+        _viewModel?.SetMouselook(enabled);
+        WorldViewport.MouselookMode = enabled;
+    }
+
+    private void ExitMouselook()
+    {
+        if (_viewModel?.IsMouselook == true)
+        {
+            _viewModel.SetMouselook(false);
+        }
+
+        WorldViewport.MouselookMode = false;
+    }
+
+    /// <summary>
+    /// True when a script took the control a sitting camera key would otherwise move. The sitting spin
+    /// actions send the agent turn when a script grabbed yaw and the move actions send forward/backward
+    /// when at-position/at-neg is grabbed, so vehicle drivers keep steering
+    /// (llviewerinput.cpp:418-575).
+    /// </summary>
+    private bool SittingControlGrabbed(Key key)
+    {
+        if (_viewModel is null)
+        {
+            return false;
+        }
+
+        return key switch
+        {
+            // CONTROL_YAW_POS_INDEX 8 / CONTROL_YAW_NEG_INDEX 9 (indra_constants.h).
+            Key.A or Key.Left or Key.D or Key.Right => _viewModel.IsScriptControlGrabbed(8) || _viewModel.IsScriptControlGrabbed(9),
+            // CONTROL_AT_POS_INDEX 0 / CONTROL_AT_NEG_INDEX 1.
+            Key.W or Key.Up or Key.S or Key.Down => _viewModel.IsScriptControlGrabbed(0) || _viewModel.IsScriptControlGrabbed(1),
+            _ => false,
+        };
+    }
+
+    /// <summary>
+    /// Toggles the free-fly camera (the official joystick-flycam shortcut alt|shift|F). The avatar keeps
+    /// its own position and stays visible; W/S move, A/D truck, E/C rise and sink, the arrows yaw and
+    /// pitch, Alt adds yaw/pitch, the pointer looks, and Z or Escape returns to third person
+    /// (key_bindings.xml flycam).
+    /// </summary>
+    private void ToggleFlycam()
+    {
+        if (_flycamMode)
+        {
+            ExitFlycam();
+        }
+        else
+        {
+            EnterFlycam();
+        }
+    }
+
+    private void EnterFlycam()
+    {
+        if (_flycamMode)
+        {
+            return;
+        }
+
+        ExitMouselook();
+        WorldViewport.Camera?.EnterFlycam();
+        _flycamMode = true;
+        _flycamKeys.Clear();
+        WorldViewport.FlycamMode = true;
+    }
+
+    private void ExitFlycam()
+    {
+        if (_flycamMode == false)
+        {
+            return;
+        }
+
+        _flycamMode = false;
+        _flycamKeys.Clear();
+        WorldViewport.SetFlycamInput(WorldFlycamInput.None);
+        WorldViewport.FlycamMode = false;
+        WorldViewport.Camera?.ExitFlycam();
+        WorldViewport.Camera?.FollowAvatar();
+    }
+
+    private void ApplyFlycamInput()
+    {
+        var input = WorldFlycamInput.None;
+        foreach (var value in _flycamKeys.Values)
+        {
+            input |= value;
+        }
+
+        WorldViewport.SetFlycamInput(input);
+    }
+
+    private void OnFlycamLookRequested(object? sender, WorldViewport.WorldMouselookLookRequest request)
+    {
+        WorldViewport.Camera?.FlycamLook(request.DeltaX, request.DeltaY);
     }
 
     private void OnMovementHoldStarted(object? sender, EventArgs e)
@@ -1480,7 +1965,16 @@ public partial class MainWindow : Window
             CanFocus: request.FocusPosition is not null,
             AvatarRenderMode: hasObject && isAvatar
                 ? _viewModel.AvatarRenderModeFor(request.ObjectId)
-                : WorldAvatarRenderMode.Normal));
+                : WorldAvatarRenderMode.Normal,
+            SaleType: hasObject && isAvatar == false ? interaction.SaleType : ObjectSaleType.NotForSale,
+            SalePrice: interaction.SalePrice,
+            CanOpen: interaction.CanOpen,
+            CanTake: interaction.CanTake && request.IsAttachment == false,
+            CanDelete: interaction.CanDelete && request.IsAttachment == false,
+            IsFriend: hasObject && isAvatar && _viewModel.IsFriend(request.ObjectId),
+            IsSelf: hasObject && isAvatar && request.ObjectId == _viewModel.SelfId,
+            IsSeated: hasObject && isAvatar && _viewModel.IsSeated,
+            IsFlying: hasObject && isAvatar && _viewModel.IsFlying));
 
         // AI-first observability: the built menu is otherwise only reachable through UI Automation.
         // Agents use this to verify object/ground/sky right-click behaviour from /events.
@@ -1518,8 +2012,7 @@ public partial class MainWindow : Window
                 item.IsChecked = true;
             }
 
-            item.Click += (_, _) => ExecuteWorldContextAction(sender, request, entry.Action, objectName);
-            menu.Items.Add(item);
+            item.Click += (_, _) => ExecuteWorldContextAction(sender, request, entry.Action, objectName);            menu.Items.Add(item);
         }
 
         menu.Open(WorldViewport);
@@ -1558,6 +2051,12 @@ public partial class MainWindow : Window
             case WorldContextMenuAction.Pay:
                 _viewModel.RequestPayAsync(request.ObjectId, objectName, isObject: true);
                 break;
+            case WorldContextMenuAction.Buy:
+                _viewModel.RequestBuyAsync(request.ObjectId, objectName);
+                break;
+            case WorldContextMenuAction.OpenContents:
+                _viewModel.RequestOpenObjectContents(request.ObjectId, objectName);
+                break;
             case WorldContextMenuAction.SitHere:
                 if (request.ObjectId == Guid.Empty)
                 {
@@ -1572,10 +2071,20 @@ public partial class MainWindow : Window
             case WorldContextMenuAction.StandUp:
                 _viewModel.StandCommand.Execute(null);
                 break;
+            case WorldContextMenuAction.Take:
+                RunInBackground(() => _viewModel.TakeObjectAsync(request.ObjectId, objectName));
+                break;
+            case WorldContextMenuAction.TakeCopy:
+                RunInBackground(() => _viewModel.TakeObjectCopyAsync(request.ObjectId, objectName));
+                break;
+            case WorldContextMenuAction.Delete:
+                RunInBackground(() => _viewModel.DeleteObjectAsync(request.ObjectId, objectName));
+                break;
             case WorldContextMenuAction.ZoomIn:
                 if (request.FocusPosition is { } focus)
                 {
-                    WorldViewport.FocusCameraAt(focus);
+                    // The pie menu's Zoom In uses the same object framing as the Zoom click action.
+                    WorldViewport.FrameObjectAt(request.ObjectId, focus);
                 }
 
                 break;
@@ -1585,6 +2094,18 @@ public partial class MainWindow : Window
             case WorldContextMenuAction.Profile:
                 _viewModel.RequestResidentProfile(request.ObjectId, objectName);
                 break;
+            case WorldContextMenuAction.InstantMessage:
+                _viewModel.OpenDirectMessage(request.ObjectId, objectName);
+                break;
+            case WorldContextMenuAction.AddFriend:
+                RunInBackground(() => _viewModel.OfferFriendshipAsync(request.ObjectId, objectName));
+                break;
+            case WorldContextMenuAction.Block:
+                RunInBackground(() => _viewModel.BlockResidentAsync(request.ObjectId, objectName));
+                break;
+            case WorldContextMenuAction.Report:
+                _ = ShowAbuseReportAsync(request.ObjectId, objectName);
+                break;
             case WorldContextMenuAction.RenderNormal:
                 _viewModel.SetAvatarRenderMode(request.ObjectId, WorldAvatarRenderMode.Normal);
                 break;
@@ -1593,6 +2114,24 @@ public partial class MainWindow : Window
                 break;
             case WorldContextMenuAction.RenderNever:
                 _viewModel.SetAvatarRenderMode(request.ObjectId, WorldAvatarRenderMode.NeverRender);
+                break;
+            case WorldContextMenuAction.ResetSkeleton:
+                _ = _viewModel.ResetAvatarSkeletonAsync(request.ObjectId, resetAnimations: false);
+                break;
+            case WorldContextMenuAction.ResetSkeletonAndAnimations:
+                _ = _viewModel.ResetAvatarSkeletonAsync(request.ObjectId, resetAnimations: true);
+                break;
+            case WorldContextMenuAction.ReloadAvatar:
+                _viewModel.ReloadAvatar(request.ObjectId);
+                break;
+            case WorldContextMenuAction.SitStand:
+                _viewModel.SitStandCommand.Execute(null);
+                break;
+            case WorldContextMenuAction.FlyLand:
+                _viewModel.FlyCommand.Execute(null);
+                break;
+            case WorldContextMenuAction.StopAnimations:
+                RunInBackground(() => _viewModel.StopSelfAnimationsAsync());
                 break;
         }
     }
@@ -1645,6 +2184,85 @@ public partial class MainWindow : Window
             Vector3.UnitZ,
             Vector3.UnitX);
         RunInBackground(() => _viewModel.TouchObjectAsync(request.ObjectId, name, surface, announce: false));
+    }
+
+    /// <summary>
+    /// A left press began the viewer grab tool on a physical or touchable object (or Ctrl grabbed any
+    /// object). The session streams the pointer through Begin/Update/End; the release is also the touch
+    /// that the object's scripts receive, so a plain click on a scripted object now runs its touch handler
+    /// without going through the context menu.
+    /// </summary>
+    private void OnWorldObjectGrabStarted(object? sender, WorldViewport.WorldObjectGrabStart request)
+    {
+        if (_viewModel is null || request.ObjectId == Guid.Empty)
+        {
+            return;
+        }
+
+        var surface = BuildTouchSurface(request.Surface);
+        RunInBackground(() => _viewModel.BeginObjectGrabAsync(request.ObjectId, surface, request.Spin));
+    }
+
+    /// <summary>
+    /// A plain click resolved an object click action (final_click_action): Sit sits on the object, Pay
+    /// opens the pay flow when it takes money, Buy starts the purchase confirmation, Open asks for the
+    /// contents window when the object allows it and Zoom focuses the camera at the click point. Touch
+    /// and the unimplemented Play/OpenMedia actions never reach here (they fall through to the
+    /// grab/touch path).
+    /// </summary>
+    private void OnWorldObjectClickActionRequested(object? sender, WorldViewport.WorldObjectClickActionRequest request)
+    {
+        if (_viewModel is null || request.ObjectId == Guid.Empty)
+        {
+            return;
+        }
+
+        var name = _viewModel.ResolveObjectDisplayName(request.ObjectId);
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            name = "Object";
+        }
+
+        switch (request.Action)
+        {
+            case ObjectClickAction.Sit:
+                RunInBackground(() => _viewModel.SitOnObjectAsync(request.ObjectId, name));
+                break;
+            case ObjectClickAction.Pay:
+                _viewModel.RequestPayAsync(request.ObjectId, name, isObject: true);
+                break;
+            case ObjectClickAction.Buy:
+                _viewModel.RequestBuyAsync(request.ObjectId, name);
+                break;
+            case ObjectClickAction.Open:
+                _viewModel.RequestOpenObjectContents(request.ObjectId, name);
+                break;
+            case ObjectClickAction.Zoom:
+                // final_click_action's Zoom frames the clicked object (LLToolPie CLICK_ACTION_ZOOM).
+                WorldViewport.FrameObjectAt(request.ObjectId, request.FocusPosition);
+                break;
+        }
+    }
+
+    /// <summary>
+    /// A double click resolved walk_to/teleport_to (the official Move preferences double-click action):
+    /// walk via the client autopilot or teleport within the region to the clicked point.
+    /// </summary>
+    private void OnWorldNavigateRequested(object? sender, WorldViewport.WorldNavigateRequest request)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        if (request.Teleport)
+        {
+            RunInBackground(() => _viewModel.TeleportToWorldPointAsync(request.Position));
+        }
+        else
+        {
+            RunInBackground(() => _viewModel.WalkToWorldPointAsync(request.Position));
+        }
     }
 
     private void OnInventoryRequested(object? sender, EventArgs e)
@@ -1846,13 +2464,79 @@ public partial class MainWindow : Window
         window.Show(this);
     }
 
-    private void OnPayRequested(object? sender, MainViewModel.PayRequest request)
+    /// <summary>
+    /// The viewer's buy flow: read the object's live sale type/price (the observed properties can be
+    /// stale), confirm the purchase, then send ObjectBuy through the session and report the balance.
+    /// </summary>
+    private void OnBuyRequested(object? sender, MainViewModel.BuyRequest request)
     {
         if (_viewModel is null)
         {
             return;
         }
 
+        EnqueueInteraction(async () =>
+        {
+            var sale = await _viewModel.GetObjectSaleInfoAsync(request.ObjectId);
+            if (sale is not { } info || info.SaleType == ObjectSaleType.NotForSale)
+            {
+                _viewModel.Announcer.Announce(
+                    $"{request.ObjectName} is not for sale.",
+                    AnnouncementPriority.Polite);
+                return;
+            }
+
+            var kind = info.SaleType switch
+            {
+                ObjectSaleType.Copy => "copy",
+                ObjectSaleType.Contents => "contents",
+                ObjectSaleType.Original => "original",
+                _ => "object",
+            };
+            var confirmed = await ShowConfirmAsync(
+                "Buy object",
+                $"Buy \"{request.ObjectName}\" ({kind}) for L${info.SalePrice:N0}?");
+            if (confirmed)
+            {
+                await _viewModel.BuyObjectAsync(request.ObjectId, request.ObjectName, info.SaleType, info.SalePrice);
+            }
+        });
+    }
+
+    /// <summary>
+    /// The Open click action / context entry: show the object's task inventory in the contents window
+    /// (the official "openobject" floater). The view model already applied allowOpen before raising
+    /// this; opening again re-targets an existing window instead of stacking a second one.
+    /// </summary>
+    private void OnObjectContentsRequested(object? sender, MainViewModel.ObjectContentsRequest request)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        DiagnosticsHub.Record("object", "Object contents window requested.", new
+        {
+            objectId = request.ObjectId,
+            objectName = request.ObjectName,
+        });
+        if (_objectContentsWindow is not null)
+        {
+            _objectContentsWindow.Activate();
+            _objectContentsWindow.ShowObject(request.ObjectId, request.ObjectName);
+            return;
+        }
+
+        _objectContentsWindow = new ObjectContentsWindow(_viewModel, request.ObjectId, request.ObjectName);
+        _objectContentsWindow.Closed += (_, _) => _objectContentsWindow = null;
+        _objectContentsWindow.Show(this);
+    }
+
+    private void OnPayRequested(object? sender, MainViewModel.PayRequest request)    {
+        if (_viewModel is null)
+        {
+            return;
+        }
         EnqueueInteraction(async () =>
         {
             var suggested = request.SuggestedAmount > 0

@@ -65,6 +65,17 @@ namespace LibFopSLop.Client
 
         /// <summary>Latest script-driven camera collision plane, or null before one arrives.</summary>
         public Vector4? ConstraintPlane => _client.GetConnectedSession().CameraConstraintPlane;
+
+        /// <summary>
+        /// Avatar-relative camera centre reported in AgentUpdate.CameraCenter. The viewer sends its real
+        /// third-person camera here; a headless caller defaults to the avatar position (zero). The simulator
+        /// uses it for camera-collision constraints (CameraConstraint) and spatial priority.
+        /// </summary>
+        public Vector3 CenterOffset
+        {
+            get => _client.GetConnectedSession().CameraCenterOffset;
+            set => _client.GetConnectedSession().CameraCenterOffset = value;
+        }
     }
 
     internal sealed partial class ClientSession
@@ -89,6 +100,25 @@ namespace LibFopSLop.Client
         }
 
         internal Vector4? CameraConstraintPlane => _cameraConstraintPlane;
+
+        private sealed record CameraCenterState(Vector3 Offset);
+
+        private volatile CameraCenterState _cameraCenter = new(Vector3.Zero);
+
+        /// <summary>The avatar-relative AgentUpdate camera centre, read by the movement tick.</summary>
+        internal Vector3 CameraCenterOffset
+        {
+            get => _cameraCenter.Offset;
+            set
+            {
+                if (float.IsFinite(value.X) == false || float.IsFinite(value.Y) == false || float.IsFinite(value.Z) == false)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(value), "The camera centre offset must be finite.");
+                }
+
+                _cameraCenter = new CameraCenterState(value);
+            }
+        }
 
         private static bool IsFollowCameraPropertyType(int type)
         {

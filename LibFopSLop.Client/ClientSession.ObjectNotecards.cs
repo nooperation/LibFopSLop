@@ -67,9 +67,20 @@ namespace LibFopSLop.Client
             var context = GetRegionContext();
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
             Guid assetId;
-            if (context.Grants.Contains("UpdateNotecardAgentInventory") && context.Grants.Contains("UpdateNotecardTaskInventory"))
+            // The task notecard is uploaded through the owning region's capability: the agent region for
+            // a local object (LLPreviewNotecard::saveIfNeeded, llpreviewnotecard.cpp:520-553) and the
+            // object's own region across a border (LLScriptEditorWSServer::saveNotecard,
+            // llscripteditorws.cpp:1862). The local path keeps the viewer's both-grants gate.
+            var owningHandle = Objects.TryGetRegionHandle(objectId, out var objectRegionHandle) ? objectRegionHandle : 0;
+            var localObject = owningHandle == 0 || owningHandle == context.Movement.RegionHandle;
+            var objectGrants = TryGetObjectRegionCapabilities(objectId, out var regionGrants) ? regionGrants : null;
+            var useTaskCapability = objectGrants is not null
+                && objectGrants.Contains("UpdateNotecardTaskInventory")
+                && (localObject == false || objectGrants.Contains("UpdateNotecardAgentInventory"));
+            if (useTaskCapability)
             {
-                assetId = await _services.CapabilitiesHttp!.UploadTaskNotecardAsync(context.Grants, objectId, itemId, asset, stop.Token).ConfigureAwait(false);
+                assetId = await WithObjectRegionCapabilityAsync(objectId, (grants, ct) =>
+                    _services.CapabilitiesHttp!.UploadTaskNotecardAsync(grants, objectId, itemId, asset, ct), stop.Token).ConfigureAwait(false);
             }
             else
             {

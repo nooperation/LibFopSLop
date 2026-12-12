@@ -5,8 +5,19 @@ namespace LibFopSLop.Client
     internal sealed partial class ClientSession
     {
         internal static readonly Guid StandAnimation = new("2408fe9e-df1d-1d7d-f4ff-1384fa7b350f");
-        private static readonly Guid s_doNotDisturbAnimation = new("efcf670c-2d18-8128-973a-034ebc806b67");
+        private static readonly Guid s_doNotDisturbAnimation = AnimationsClient.DoNotDisturbAnimationId;
+        private static readonly Guid s_awayAnimation = AnimationsClient.AwayAnimationId;
         private static readonly Guid s_sitGroundConstrainedAnimation = new("1a2bd58e-87ff-0df8-0b4c-53e047b0bb6e");
+
+        /// <summary>
+        /// LLAgent::AGENT_STATE_TYPING, the AgentUpdate State byte bit set by startTyping (llagent.cpp:107).
+        /// The simulator reads this bit; 0x02 is not a viewer state and does not mark the agent as typing.
+        /// </summary>
+        internal const byte AgentStateTyping = 0x04;
+
+        /// <summary>LLAgent::AGENT_STATE_EDITING, set while a selection exists (llagent.cpp:108).</summary>
+        internal const byte AgentStateEditing = 0x10;
+
         private readonly SemaphoreSlim _animationChanges = new(1, 1);
 
         public AvatarAnimationState? GetObservedAnimations()
@@ -69,6 +80,21 @@ namespace LibFopSLop.Client
             {
                 _animationChanges.Release();
             }
+        }
+
+        /// <summary>
+        /// Queues one AgentAnimation start/stop request without waiting for the simulator's echoed state.
+        /// Gesture playback sends its animation steps this way, as LLGestureMgr::runStep does.
+        /// </summary>
+        internal Task SendAnimationRequestAsync(Guid animationId, bool playing, CancellationToken token)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(animationId, Guid.Empty);
+            if (_ready == false || _closing == true || _login is not { } login)
+            {
+                throw new InvalidOperationException("Sending an animation requires a ready session.");
+            }
+
+            return QueueObjectPacketAsync(MessageId.AgentAnimation, SimMessages.SetAnimation(login.Agent, login.Session, animationId, playing), token);
         }
 
         public async Task<AvatarAnimationState> SetAnimationPlayingAsync(Guid animationId, bool playing, Func<EventSubscription<AvatarAnimationStateEvent>> subscribe, CancellationToken token)

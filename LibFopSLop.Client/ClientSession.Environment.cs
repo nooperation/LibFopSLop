@@ -15,8 +15,37 @@ namespace LibFopSLop.Client
     /// <summary>The legacy environment path produced no usable settings, so the viewer would keep the default day.</summary>
     public sealed record LegacyEnvironmentFallbackEvent(string Code) : ClientEvent;
 
-    /// <summary>An experience or script pushed an environment change; the notation payload is kept unparsed.</summary>
-    public sealed record EnvironmentPushReceivedEvent(Guid ExperienceId, string ObjectName, string ParcelName, IReadOnlyList<string> Parameters) : ClientEvent;
+    /// <summary>
+    /// The action an experience requested through the PushExpEnvironment generic message
+    /// (llenvironment.cpp:85-93,2455-2490).
+    /// </summary>
+    public enum EnvironmentPushAction
+    {
+        /// <summary>The payload could not be parsed; the event still carries the raw parameters.</summary>
+        Unknown = 0,
+        /// <summary>Clear the environment this experience pushed (action_data/transition_time applies).</summary>
+        ClearEnvironment,
+        /// <summary>Load a full settings asset (action_data/asset_id) and inject it.</summary>
+        PushFullEnvironment,
+        /// <summary>Inject the sky/water settings maps carried in action_data/settings.</summary>
+        PushPartialEnvironment,
+    }
+
+    /// <summary>
+    /// An experience pushed or cleared the environment. The viewer parses the first string parameter as
+    /// LLSD notation and dispatches by <c>action</c>; a full push names a settings asset, a partial push
+    /// carries the sky/water overrides inline (llenvironment.cpp:2455-2490,2515-2605). The raw parameters
+    /// are retained for diagnostics.
+    /// </summary>
+    public sealed record EnvironmentPushReceivedEvent(
+        Guid ExperienceId,
+        string ObjectName,
+        string ParcelName,
+        IReadOnlyList<string> Parameters,
+        EnvironmentPushAction Action = EnvironmentPushAction.Unknown,
+        double TransitionSeconds = 0,
+        Guid? AssetId = null,
+        LlsdXml.Value? Settings = null) : ClientEvent;
 
     public sealed class EnvironmentException : Exception
     {
@@ -30,6 +59,11 @@ namespace LibFopSLop.Client
 
     internal sealed partial class ClientSession
     {
+        private volatile EnvironmentSettings? _activeEnvironment;
+
+        /// <summary>The last region-day environment fetched for the agent's region, or null before one loaded.</summary>
+        internal EnvironmentSettings? ActiveEnvironment => _activeEnvironment;
+
         public async Task<EnvironmentSettings> GetRegionEnvironmentAsync(CancellationToken token)
         {
             return await GetEnvironmentAsync(null, token).ConfigureAwait(false);
@@ -72,6 +106,7 @@ namespace LibFopSLop.Client
                 // The renderer consumes the region environment; parcel documents may legitimately
                 // inherit the region cycle, so the external-asset resolution applies to the region only.
                 settings = await ResolveExternalEnvironmentAsync(settings, token).ConfigureAwait(false);
+                _activeEnvironment = settings;
             }
 
             _events.TryWrite(new EnvironmentSettingsReceivedEvent(settings));
@@ -327,7 +362,71 @@ namespace LibFopSLop.Client
 
             var objectName = message.Parameters.Count > 1 ? message.Parameters[1] : string.Empty;
             var parcelName = message.Parameters.Count > 2 ? message.Parameters[2] : string.Empty;
-            _events.TryWrite(new EnvironmentPushReceivedEvent(message.Invoice, objectName, parcelName, message.Parameters));
+            var (action, transitionSeconds, assetId, settings) = ParseEnvironmentPush(message.Parameters.FirstOrDefault());
+            _events.TryWrite(new EnvironmentPushReceivedEvent(message.Invoice, objectName, parcelName, message.Parameters, action, transitionSeconds, assetId, settings));
+        }
+
+        /// <summary>
+        /// Parses the PushExpEnvironment payload: parameter 0 is an LLSD notation map with
+        /// <c>action</c>, <c>action_data.transition_time</c>, <c>action_data.asset_id</c> for a full
+        /// push and <c>action_data.settings</c> for a partial push (llenvironment.cpp:2455-2490).
+        /// </summary>
+        internal static (EnvironmentPushAction Action, double TransitionSeconds, Guid? AssetId, LlsdXml.Value? Settings) ParseEnvironmentPush(string? payload)
+        {
+            if (string.IsNullOrWhiteSpace(payload))
+            {
+                return (EnvironmentPushAction.Unknown, 0, null, null);
+            }
+
+            LlsdXml.Value value;
+            try
+            {
+                if (LlsdNotation.TryRead(payload, out value) == false)
+                {
+                    return (EnvironmentPushAction.Unknown, 0, null, null);
+                }
+            }
+            catch (FormatException)
+            {
+                return (EnvironmentPushAction.Unknown, 0, null, null);
+            }
+
+            if (value is not LlsdXml.Map message)
+            {
+                return (EnvironmentPushAction.Unknown, 0, null, null);
+            }
+
+            var actionText = message.Entries.GetValueOrDefault("action") is LlsdXml.Scalar<string> actionScalar
+                ? actionScalar.Data
+                : string.Empty;
+            var action = actionText switch
+            {
+                "ClearEnvironment" => EnvironmentPushAction.ClearEnvironment,
+                "PushFullEnvironment" => EnvironmentPushAction.PushFullEnvironment,
+                "PushPartialEnvironment" => EnvironmentPushAction.PushPartialEnvironment,
+                _ => EnvironmentPushAction.Unknown,
+            };
+
+            var actionData = message.Entries.GetValueOrDefault("action_data") as LlsdXml.Map;
+            var transitionSeconds = 0.0;
+            if (actionData?.Entries.GetValueOrDefault("transition_time") is LlsdXml.Scalar<double> transition)
+            {
+                transitionSeconds = transition.Data;
+            }
+            else if (actionData?.Entries.GetValueOrDefault("transition_time") is LlsdXml.Scalar<int> transitionInteger)
+            {
+                transitionSeconds = transitionInteger.Data;
+            }
+
+            Guid? assetId = actionData?.Entries.GetValueOrDefault("asset_id") switch
+            {
+                LlsdXml.Scalar<Guid> id => id.Data,
+                LlsdXml.Scalar<string> text when Guid.TryParse(text.Data, out var parsed) => parsed,
+                _ => null,
+            };
+
+            var settings = actionData?.Entries.GetValueOrDefault("settings");
+            return (action, transitionSeconds, assetId, settings);
         }
 
         /// <summary>

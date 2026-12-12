@@ -47,10 +47,12 @@ namespace LibFopSLop.Avalonia.World
 
         /// <summary>
         /// Rasterizes a tag for the given lines at <paramref name="pixelScale"/> device pixels per
-        /// DIP. Returns null when there is no primary line. The bitmap includes the bubble, so the
+        /// DIP. Returns null when there is no primary line. The status line (Away / Do Not Disturb)
+        /// and the group title are drawn above the name in that order, as
+        /// LLVOAvatar::idleUpdateNameTagText adds them. The bitmap includes the bubble, so the
         /// viewport draws it as a single textured screen-space quad.
         /// </summary>
-        public static WorldNameTagTextureData? Create(string primaryLine, string secondaryLine, double pixelScale)
+        public static WorldNameTagTextureData? Create(string primaryLine, string secondaryLine, string statusLine, string titleLine, double pixelScale)
         {
             if (string.IsNullOrWhiteSpace(primaryLine))
             {
@@ -58,16 +60,26 @@ namespace LibFopSLop.Avalonia.World
             }
 
             var scale = Math.Clamp(double.IsFinite(pixelScale) ? pixelScale : 1.0, 0.5, 4.0);
+            var status = string.IsNullOrWhiteSpace(statusLine)
+                ? null
+                : CreateText(statusLine.Trim(), UsernameFontSize * scale, UsernameBrush, scale);
+            var title = string.IsNullOrWhiteSpace(titleLine)
+                ? null
+                : CreateText(titleLine.Trim(), UsernameFontSize * scale, UsernameBrush, scale);
             var primary = CreateText(primaryLine.Trim(), DisplayFontSize * scale, DisplayNameBrush, scale);
             var secondary = string.IsNullOrWhiteSpace(secondaryLine)
                 ? null
                 : CreateText(secondaryLine.Trim(), UsernameFontSize * scale, UsernameBrush, scale);
 
-            var textWidth = Math.Max(primary.Width, secondary?.Width ?? 0);
+            var textWidth = Math.Max(
+                primary.Width,
+                Math.Max(title?.Width ?? 0, Math.Max(status?.Width ?? 0, secondary?.Width ?? 0)));
             var width = Math.Max(1, (int)Math.Ceiling(textWidth + 2 * HorizontalPadding * scale));
             var height = Math.Max(
                 1,
                 (int)Math.Ceiling(2 * VerticalPadding * scale
+                    + (status is null ? 0 : status.Height + LineGap * scale)
+                    + (title is null ? 0 : title.Height + LineGap * scale)
                     + primary.Height
                     + (secondary is null ? 0 : LineGap * scale + secondary.Height)));
             var pixelSize = new PixelSize(width, height);
@@ -84,6 +96,18 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 var y = VerticalPadding * scale;
+                if (status is not null)
+                {
+                    context.DrawText(status, new Point((width - status.Width) / 2, y));
+                    y += status.Height + LineGap * scale;
+                }
+
+                if (title is not null)
+                {
+                    context.DrawText(title, new Point((width - title.Width) / 2, y));
+                    y += title.Height + LineGap * scale;
+                }
+
                 context.DrawText(primary, new Point((width - primary.Width) / 2, y));
                 if (secondary is not null)
                 {

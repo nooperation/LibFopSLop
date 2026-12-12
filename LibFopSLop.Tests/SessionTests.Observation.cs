@@ -219,6 +219,39 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task FullAvatarUpdateCarriesNameValuePairs()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var avatars = client.Subscribe<AvatarChangedEvent>();
+            await using var reader = avatars.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var avatarId = Guid.Parse("aaaa3333-4444-5555-6666-777777777777");
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                // The simulator sends FirstName/LastName/Title in the avatar ObjectUpdate's NameValue
+                // block; the scene snapshot must carry them (the roster reads Title for the name tag).
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(
+                    43,
+                    avatarId,
+                    new Vector3(120, 130, 25),
+                    ObjectFlags.None,
+                    pcode: 47,
+                    nameValues: "FirstName STRING RW S Test\nLastName STRING RW S Avatar\nTitle STRING RW S Bad Coders Member"));
+                var changed = await ExpectEventAsync<AvatarChangedEvent>(reader, item => item.Entity.Id == avatarId);
+                Assert.NotNull(changed.Entity.NameValues);
+                Assert.Equal("Bad Coders Member", changed.Entity.NameValues!["Title"]);
+                Assert.Equal("Test", changed.Entity.NameValues!["FirstName"]);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public void InventoryDiffDistinguishesMovementMetadataAndLeavingTheScope()
         {
             var id = Guid.Parse("01234567-89ab-cdef-0123-456789abcdef");

@@ -156,9 +156,13 @@ namespace LibFopSLop.Client
 
         private void ObserveObjectDerezAck(Packet packet)
         {
-            if (SimMessages.TryReadObjectDerezAck(packet.Body, out var transactionId, out var success) == true
-                && success == false
-                && _objectInventoryCopies.TryGetValue(transactionId, out var pending) == true)
+            if (SimMessages.TryReadObjectDerezAck(packet.Body, out var transactionId, out var success) == false)
+            {
+                return;
+            }
+
+            _events.TryWrite(new ObjectDeRezAcknowledgedEvent(transactionId, success));
+            if (success == false && _objectInventoryCopies.TryGetValue(transactionId, out var pending) == true)
             {
                 pending.Fail(new ObjectException("ObjectInventoryCopyRejected"));
             }

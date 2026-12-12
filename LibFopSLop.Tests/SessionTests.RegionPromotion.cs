@@ -74,6 +74,55 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task TeleportCompletedByACrossedRegionResumesMovement()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+
+                // A cross-region teleport to an adjacent region can be handed off as CrossedRegion
+                // rather than TeleportFinish. TeleportStart sets the movement gate; the handoff must
+                // clear it, or every AgentUpdate after the teleport stays suppressed.
+                var pending = client.Teleport.ToRegionAsync(NeighborHandle, new Vector3(10, 20, 30), Vector3.UnitY, token);
+                await grid.Simulator.ExpectAsync(MessageId.TeleportLocationRequest, token);
+                var startBody = new byte[4];
+                BitConverter.TryWriteBytes(startBody, 0x10u);
+                grid.Simulator.Send(MessageId.TeleportStart, 105, startBody, PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.CrossedRegion, 106, CrossedRegionBody(GridFixture.Seed.AbsoluteUri, NeighborHandle, new Vector3(10, 20, 30)), PacketFlags.Reliable);
+
+                var useCircuit = await grid.Neighbor.ExpectAsync(MessageId.UseCircuitCode, token);
+                grid.Neighbor.Ack(100, useCircuit.Sequence);
+                grid.Neighbor.Send(MessageId.RegionHandshake, 101, HandshakeBody("Neighbor Isle", 0x1000));
+                var reply = await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);
+                grid.Neighbor.Send(MessageId.AgentMovementComplete, 102, MovementBody(GridFixture.Agent, NeighborHandle));
+                grid.Neighbor.Ack(103, reply.Sequence);
+
+                var entered = await pending.WaitAsync(token);
+                Assert.Equal(NeighborHandle, entered.RegionHandle);
+
+                var before = client.Movement.Diagnostics;
+                await client.Movement.SetInputAsync(MovementControls.Forward, token);
+                var after = client.Movement.Diagnostics;
+                Assert.True(
+                    after.AgentUpdatesSent > before.AgentUpdatesSent,
+                    $"AgentUpdates {before.AgentUpdatesSent}->{after.AgentUpdatesSent}, "
+                    + $"held={after.HeldControls}, suppressed={after.TeleportSuppressedUpdates}");
+                Assert.Equal(MovementControls.Forward, after.HeldControls);
+                await client.Movement.StopAsync(token);
+            }
+            finally
+            {
+                grid.Neighbor.ClosePeer();
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task CrossedRegionForAnotherAgentOrBadSeedIsIgnored()
         {
             using var deadline = Watchdog();

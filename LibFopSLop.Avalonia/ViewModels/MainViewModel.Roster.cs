@@ -17,7 +17,11 @@ namespace LibFopSLop.Avalonia.ViewModels
         private readonly Dictionary<Guid, FriendViewModel> _friendMap = [];
         private readonly Dictionary<Guid, GroupViewModel> _groupMap = [];
         private readonly Dictionary<Guid, RadarAvatarViewModel> _avatarMap = [];
+        // The avatar's Title name-value pair (active group title), shown above the name like the
+        // official name tag. Updated from scene avatar updates, which carry FirstName/LastName/Title.
+        private readonly Dictionary<Guid, string> _avatarTitles = [];
         private readonly Dictionary<Guid, SceneEntity> _avatarPositions = [];
+        private IReadOnlyDictionary<string, string>? _selfNameValues;
         private readonly Dictionary<Guid, RadarObjectViewModel> _objectMap = [];
         private DateTimeOffset _lastRadarNameResolution = DateTimeOffset.MinValue;
         private bool _avatarPresenceInitialized;
@@ -88,16 +92,38 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// </summary>
         public WorldAvatarNameTagDirectory NameTagDirectory => _nameTagDirectory;
 
+        /// <summary>
+        /// Name-value pairs tracked for an avatar (FirstName/LastName/Title from the simulator plus script
+        /// pairs), or null when the avatar has not delivered any. Diagnostics and the name tag read this.
+        /// </summary>
+        public IReadOnlyDictionary<string, string>? GetAvatarNameValues(Guid avatarId)
+        {
+            if (avatarId == _selfId)
+            {
+                return _selfNameValues;
+            }
+
+            return _avatarPositions.TryGetValue(avatarId, out var entity) ? entity.NameValues : null;
+        }
+
         private void RefreshNameTagDirectory()
         {
             var entries = new List<WorldAvatarNameTagEntry>(_avatarMap.Count);
             foreach (var avatar in _avatarMap.Values)
             {
+                // LLVOAvatar::idleUpdateNameTagText derives the status line from the signaled
+                // ANIM_AGENT_AWAY / ANIM_AGENT_DO_NOT_DISTURB animations, not from a message flag.
+                var signals = _avatarAnimationSignals.GetValueOrDefault(avatar.AgentId);
+                var away = signals is not null && signals.Any(signal => signal.Id == AnimationsClient.AwayAnimationId);
+                var busy = signals is not null && signals.Any(signal => signal.Id == AnimationsClient.DoNotDisturbAnimationId);
                 entries.Add(new WorldAvatarNameTagEntry(
                     avatar.AgentId,
                     avatar.RawDisplayName,
                     avatar.Username,
-                    avatar.LegacyName));
+                    avatar.LegacyName,
+                    away,
+                    busy,
+                    _avatarTitles.GetValueOrDefault(avatar.AgentId)));
             }
 
             var next = WorldAvatarNameTagDirectory.Create(_nameTagDirectory, entries);
@@ -696,9 +722,15 @@ namespace LibFopSLop.Avalonia.ViewModels
                 {
                     _avatarAppearanceMaterials.Remove(changed.Entity.Id);
                     _avatarAppearanceProportions.Remove(changed.Entity.Id);
+                    _selfNameValues = null;
                     ForgetAvatarAnimationState(changed.Entity.Id);
                     RenderScene.Remove(changed.Entity.Id);
                     return;
+                }
+
+                if (changed.Entity.NameValues is { } selfNameValues)
+                {
+                    _selfNameValues = selfNameValues;
                 }
 
                 UpsertRenderAvatar(changed.Entity, isSelf: true);
@@ -709,6 +741,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 _avatarAppearanceMaterials.Remove(changed.Entity.Id);
                 _avatarAppearanceProportions.Remove(changed.Entity.Id);
+                _avatarTitles.Remove(changed.Entity.Id);
                 ForgetAvatarAnimationState(changed.Entity.Id);
                 var wasTracked = _avatarPositions.Remove(changed.Entity.Id);
                 RenderScene.Remove(changed.Entity.Id);
@@ -730,6 +763,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
 
                 return;
+            }
+
+            if (TryUpdateAvatarTitle(changed.Entity) == true)
+            {
+                RefreshNameTagDirectory();
             }
 
             if (changed.Entity.Position is not null)
@@ -778,6 +816,39 @@ namespace LibFopSLop.Avalonia.ViewModels
                     _ = AnnouncePresenceAsync(changed.Entity.Id, entering: true);
                 }
             }
+        }
+
+        /// <summary>
+        /// Updates the cached Title name-value pair from an avatar update. Returns true when the
+        /// name-tag directory must rebuild (the title appeared, changed or was cleared).
+        /// </summary>
+        private bool TryUpdateAvatarTitle(SceneEntity entity)
+        {
+            if (entity.NameValues is null)
+            {
+                return false;
+            }
+
+            var title = entity.NameValues.TryGetValue("Title", out var value) ? value?.Trim() ?? string.Empty : string.Empty;
+            var hadTitle = _avatarTitles.TryGetValue(entity.Id, out var previous);
+            if (title.Length == 0)
+            {
+                if (hadTitle == false)
+                {
+                    return false;
+                }
+
+                _avatarTitles.Remove(entity.Id);
+                return true;
+            }
+
+            if (hadTitle == true && string.Equals(previous, title, StringComparison.Ordinal) == true)
+            {
+                return false;
+            }
+
+            _avatarTitles[entity.Id] = title;
+            return true;
         }
 
         /// <summary>
@@ -1155,6 +1226,149 @@ namespace LibFopSLop.Avalonia.ViewModels
             if (IsConnected && targetId != Guid.Empty)
             {
                 PayRequested?.Invoke(this, new PayRequest(targetId, targetName, isObject));
+            }
+        }
+
+        /// <summary>Live for-sale state read from the object properties; null when unreadable.</summary>
+        public readonly record struct ObjectSaleInfo(ObjectSaleType SaleType, int SalePrice, string Name);
+
+        /// <summary>A buy confirmation was requested for a for-sale object (the viewer's Buy dialog).</summary>
+        public sealed record BuyRequest(Guid ObjectId, string ObjectName);
+
+        public event EventHandler<BuyRequest>? BuyRequested;
+
+        /// <summary>Requests the buy confirmation flow for an object's sale entry.</summary>
+        public void RequestBuyAsync(Guid objectId, string objectName)
+        {
+            if (IsConnected && objectId != Guid.Empty)
+            {
+                BuyRequested?.Invoke(this, new BuyRequest(objectId, objectName));
+            }
+        }
+
+        /// <summary>An object-contents window was requested for an openable object (the Open click action).</summary>
+        public sealed record ObjectContentsRequest(Guid ObjectId, string ObjectName);
+
+        public event EventHandler<ObjectContentsRequest>? ObjectContentsRequested;
+
+        /// <summary>
+        /// The Open click action (final_click_action): the official consumes the click and opens the
+        /// object-contents floater only when <c>LLViewerObject::allowOpen</c> passes (the object holds
+        /// inventory and the agent owns or may modify it, lltoolpie.cpp:345-356). The gate is
+        /// re-checked here against the observed root because the rendered flags can be one update
+        /// stale.
+        /// </summary>
+        public void RequestOpenObjectContents(Guid objectId, string objectName)
+        {
+            if (objectId == Guid.Empty)
+            {
+                return;
+            }
+
+            var canOpen = CanOpenObject(objectId);
+            DiagnosticsHub.Record("pointer", "Open click action.", new { objectId, objectName, canOpen });
+            if (canOpen == false)
+            {
+                AddSystemMessage($"{objectName} has no contents you can open.", ChatMessageKind.System);
+                return;
+            }
+
+            ObjectContentsRequested?.Invoke(this, new ObjectContentsRequest(objectId, objectName));
+        }
+
+        /// <summary>
+        /// allowOpen for one object: observed root flags when the simulator data is available (a
+        /// connected session), else the rendered object's flags (offline fixture). Only the linkset
+        /// root decides, matching LLViewerObject::allowOpen's isRootEdit walk.
+        /// </summary>
+        public bool CanOpenObject(Guid objectId)
+        {
+            if (objectId == Guid.Empty)
+            {
+                return false;
+            }
+
+            var client = _session.Client;
+            if (client is not null)
+            {
+                var observed = client.Objects.GetObserved();
+                var entity = observed.FirstOrDefault(candidate => candidate.Id == objectId);
+                if (entity is not null)
+                {
+                    return WorldObjectOpenRules.CanOpen(ResolveObservedRoot(entity, observed).Flags);
+                }
+            }
+
+            if (RenderScene.TryGetObject(objectId, out var sceneObject) && sceneObject is not null)
+            {
+                var root = sceneObject;
+                for (var depth = 0; depth < 64 && root.ParentLocalId != 0; depth++)
+                {
+                    if (RenderScene.TryGetObjectByLocalId(root.ParentLocalId, out var parent) == false
+                        || parent is null)
+                    {
+                        break;
+                    }
+
+                    root = parent;
+                }
+
+                return WorldObjectOpenRules.CanOpen(root.Flags);
+            }
+
+            return false;
+        }
+
+        /// <summary>Reads the object's live sale type and price for the buy confirmation.</summary>
+        public async Task<ObjectSaleInfo?> GetObjectSaleInfoAsync(Guid objectId)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return null;
+            }
+
+            try
+            {
+                var properties = await client.Objects.GetPropertiesAsync(objectId, _sessionLifetime.Token).ConfigureAwait(true);
+                var saleType = Enum.IsDefined(typeof(ObjectSaleType), properties.SaleType)
+                    ? (ObjectSaleType)properties.SaleType
+                    : ObjectSaleType.NotForSale;
+                return new ObjectSaleInfo(saleType, properties.SalePrice, properties.Name);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Buys an object for sale with the viewer's ObjectBuy flow and reports the balance carried by the
+        /// MoneyBalanceReply. A null sale type/price asks the object's live properties (ObjectsClient.BuyAsync).
+        /// </summary>
+        public async Task BuyObjectAsync(Guid objectId, string objectName, ObjectSaleType saleType, int salePrice)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            try
+            {
+                var reply = await client.Objects.BuyAsync(
+                    objectId,
+                    saleType == ObjectSaleType.NotForSale ? null : saleType,
+                    salePrice > 0 ? salePrice : null,
+                    cancellationToken: _sessionLifetime.Token).ConfigureAwait(true);
+                var balance = $" Balance: L${reply.Amount:N0}.";
+                AddSystemMessage($"Bought {objectName}.{balance}", ChatMessageKind.Notice);
+                Announcer.Announce($"Bought {objectName}.", AnnouncementPriority.Polite);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
             }
         }
 
@@ -1634,6 +1848,66 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        public async Task TakeObjectCopyAsync(Guid objectId, string displayName)
+        {
+            var client = _session.Client;
+            if (client is null || ConfirmAsync is null)
+            {
+                return;
+            }
+
+            var confirmed = await ConfirmAsync(
+                $"Take a copy of {displayName}?",
+                "Taking a copy saves the object to your inventory without removing it from the region, if you have permission.").ConfigureAwait(true);
+            if (!confirmed)
+            {
+                return;
+            }
+
+            try
+            {
+                await client.Objects.DeRezAsync(
+                    [objectId],
+                    ObjectDeRezDestination.SaveIntoAgentInventory,
+                    cancellationToken: _sessionLifetime.Token).ConfigureAwait(true);
+                AddSystemMessage($"Requested a copy of {displayName}. Check your inventory.", ChatMessageKind.System);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        public async Task DeleteObjectAsync(Guid objectId, string displayName)
+        {
+            var client = _session.Client;
+            if (client is null || ConfirmAsync is null)
+            {
+                return;
+            }
+
+            var confirmed = await ConfirmAsync(
+                $"Delete {displayName}?",
+                "Deleting moves the object to your Trash if you have permission. This can remove it from the region.").ConfigureAwait(true);
+            if (!confirmed)
+            {
+                return;
+            }
+
+            try
+            {
+                await client.Objects.DeRezAsync(
+                    [objectId],
+                    ObjectDeRezDestination.Trash,
+                    cancellationToken: _sessionLifetime.Token).ConfigureAwait(true);
+                AddSystemMessage($"Requested to delete {displayName}.", ChatMessageKind.System);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
         public void RequestObjectProperties(Guid objectId, string name)
         {
             if (objectId == Guid.Empty)
@@ -1674,11 +1948,60 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             var sittable = entity.ClickAction == ObjectClickAction.Sit
                 || string.IsNullOrWhiteSpace(entity.Properties?.SitName) == false;
+            var saleType = entity.Properties is { } properties
+                && Enum.IsDefined(typeof(ObjectSaleType), properties.SaleType)
+                ? (ObjectSaleType)properties.SaleType
+                : ObjectSaleType.NotForSale;
+            // LLSelectMgr's take/delete predicates: taking needs transfer plus modify/ownership
+            // (enable_take), deleting needs modify/ownership and a non-permanent, non-character root.
+            var canModify = entity.Flags.HasFlag(ObjectFlags.CanModify) || entity.Flags.HasFlag(ObjectFlags.OwnedByYou);
+            var canTake = canModify && entity.Flags.HasFlag(ObjectFlags.CanTransfer);
+            var canDelete = canModify && entity.Flags.HasFlag(ObjectFlags.Character) == false;
             return new ObjectInteractionState(
                 entity.Flags.HasFlag(ObjectFlags.HandlesTouch),
                 entity.ClickAction,
                 sittable,
-                IsSeatedOnObservedObject(entity, observed));
+                IsSeatedOnObservedObject(entity, observed),
+                saleType,
+                entity.Properties?.SalePrice ?? 0,
+                WorldObjectOpenRules.CanOpen(ResolveObservedRoot(entity, observed).Flags),
+                canTake,
+                canDelete);
+        }
+
+        /// <summary>The linkset root of an observed part; allowOpen and the root's click action read it.</summary>
+        private static WorldObjectSnapshot ResolveObservedRoot(
+            WorldObjectSnapshot entity,
+            IReadOnlyList<WorldObjectSnapshot> observed)
+        {
+            if (entity.ParentLocalId == 0)
+            {
+                return entity;
+            }
+
+            var byLocalId = new Dictionary<(ulong Region, uint LocalId), WorldObjectSnapshot>();
+            foreach (var candidate in observed)
+            {
+                if (candidate.LocalId != 0)
+                {
+                    byLocalId[(candidate.RegionHandle, candidate.LocalId)] = candidate;
+                }
+            }
+
+            var root = entity;
+            var current = entity;
+            for (var depth = 0; depth < 64 && current.ParentLocalId != 0; depth++)
+            {
+                if (byLocalId.TryGetValue((current.RegionHandle, current.ParentLocalId), out var parent) == false)
+                {
+                    break;
+                }
+
+                root = parent;
+                current = parent;
+            }
+
+            return root;
         }
 
         /// <summary>
@@ -2037,5 +2360,10 @@ namespace LibFopSLop.Avalonia.ViewModels
         bool HandlesTouch,
         ObjectClickAction? ClickAction,
         bool IsSittable,
-        bool IsSeatedOnSelection);
+        bool IsSeatedOnSelection,
+        ObjectSaleType SaleType = ObjectSaleType.NotForSale,
+        int SalePrice = 0,
+        bool CanOpen = false,
+        bool CanTake = false,
+        bool CanDelete = false);
 }

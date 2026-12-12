@@ -40,6 +40,62 @@ namespace LibFopSLop.Client
         /// <summary>The viewer's built-in run animation, selected locally from an avatar's observed speed.</summary>
         public static Guid RunAnimationId { get; } = new("05ddbff8-aaa9-92a1-2b74-8fe77a29b445");
 
+        /// <summary>ANIM_AGENT_AWAY: the id other viewers use to show the "(Away)" tag and slump pose.</summary>
+        public static Guid AwayAnimationId { get; } = new("fd037134-85d4-f241-72c6-4f42164fedee");
+
+        /// <summary>ANIM_AGENT_DO_NOT_DISTURB: the id that drives the "Busy" name-tag state.</summary>
+        public static Guid DoNotDisturbAnimationId { get; } = new("efcf670c-2d18-8128-973a-034ebc806b67");
+
+        /// <summary>
+        /// Every built-in locomotion animation the simulator may signal as an avatar's base pose:
+        /// the stand variants, walk/run variants (including female and crouch-walk), fly/flyslow and the
+        /// hover variants (llanimationstates.cpp). Used to decide whether the renderer still needs its
+        /// own speed-derived base.
+        /// </summary>
+        private static readonly HashSet<Guid> s_locomotionAnimations =
+        [
+            new("2408fe9e-df1d-1d7d-f4ff-1384fa7b350f"), // stand
+            new("15468e00-3400-bb66-cecc-646d7c14458e"), // stand_1
+            new("370f3a20-6ca6-9971-848c-9a01bc42ae3c"), // stand_2
+            new("42b46214-4b44-79ae-deb8-0df61424ff4b"), // stand_3
+            new("f22fed8b-a5ed-2c93-64d5-bdd8b93c889f"), // stand_4
+            new("6ed24bd8-91aa-4b12-ccc7-c97c857ab4e0"), // walk
+            new("33339176-7ddc-9397-94a4-bf3403cbc8f5"), // walk_new
+            new("f5fc7433-043d-e819-8298-f519a119b688"), // female_walk
+            new("d60c41d2-7c24-7074-d3fa-6101cea22a51"), // female_walk_new
+            new("05ddbff8-aaa9-92a1-2b74-8fe77a29b445"), // run
+            new("1ab1b236-cd08-21e6-0cbc-0d923fc6eca2"), // run_new
+            new("85995026-eade-5d78-d364-94a64512cb66"), // female_run_new
+            new("47f5f6fb-22e5-ae44-f871-73aaaf4a6022"), // crouchwalk
+            new("56e0ba0d-4a9f-7f27-6117-32f2ebbf6135"), // turnleft
+            new("2d6daa51-3192-6794-8e2e-a15f8338ec30"), // turnright
+            new("aec4610c-757f-bc4e-c092-c6e9caf18daf"), // fly
+            new("2b5a38b2-5e00-3a97-a495-4c826bc443e6"), // flyslow
+            new("4ae8016b-31b9-03bb-c401-b1ea941db41d"), // hover
+            new("20f063ea-8306-2562-0b07-5c853b37b31e"), // hover_down
+            new("62c5de58-cb33-5743-3d07-9e4cd4352864"), // hover_up
+        ];
+
+        /// <summary>True for the built-in locomotion animations the simulator signals as a base pose.</summary>
+        public static bool IsLocomotionAnimation(Guid animationId)
+        {
+            return s_locomotionAnimations.Contains(animationId);
+        }
+
+        /// <summary>
+        /// Whether a signaled set still needs the locally selected stand/walk/run base. AvatarAnimation
+        /// carries a full state, and modern simulators include the server-side stand/walk/fly base in it
+        /// (often an asset id that is not one of the viewer's built-ins, e.g. the server walk asset),
+        /// so any non-empty set already poses the avatar. Adding a base on top of it would blend two
+        /// equal-priority locomotion motions. Only an empty set falls back to our base; the official
+        /// viewer likewise plays exactly the signaled set.
+        /// </summary>
+        public static bool NeedsBaseAnimation(IReadOnlyList<AvatarAnimationSignal> signals)
+        {
+            ArgumentNullException.ThrowIfNull(signals);
+            return signals.Count == 0;
+        }
+
         /// <summary>Local avatar-animation broadcast counters for diagnostics.</summary>
         public AvatarAnimationDiagnostics Diagnostics => _client.GetConnectedSession().GetAvatarAnimationDiagnostics();
 

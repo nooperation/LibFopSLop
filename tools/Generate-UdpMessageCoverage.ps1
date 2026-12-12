@@ -539,21 +539,8 @@ foreach ($match in [regex]::Matches($enumMatch.Groups['Body'].Value, '(?m)^\s*(?
     [void] $enumNames.Add($match.Groups['Name'].Value)
 }
 
-foreach ($name in $enumNames)
-{
-    if ($reviewedNames.Contains($name) -eq $false)
-    {
-        throw "MessageId '$name' does not have a reviewed Implemented or Partial status."
-    }
-}
-
-foreach ($name in $reviewedNames)
-{
-    if ($enumNames.Contains($name) -eq $false)
-    {
-        throw "The reviewed status for '$name' has no matching MessageId enum member."
-    }
-}
+# The enum coverage check runs after $legacyOutOfScope and $sharedOnly are declared below, so those
+# deliberately-excluded messages also count as reviewed.
 
 $viewerSends = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
 $viewerReceives = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
@@ -708,6 +695,29 @@ $sharedOnly = @{
     'CreateTrustedCircuit' = 'Shared transport trust handshake requires a server shared secret.'
     'DenyTrustedCircuit' = 'Shared transport trust handshake requires a server shared secret.'
     'RequestTrustedCircuit' = 'Shared transport helper with no viewer call to establish bidirectional trust found.'
+}
+
+$classifiedNames = [System.Collections.Generic.HashSet[string]]::new([string[]] $reviewedNames, [System.StringComparer]::Ordinal)
+foreach ($name in @($legacyOutOfScope.Keys) + @($sharedOnly.Keys))
+{
+    [void] $classifiedNames.Add($name)
+}
+
+foreach ($name in $enumNames)
+{
+    if ($classifiedNames.Contains($name) -eq $false)
+    {
+        throw "MessageId '$name' does not have a reviewed Implemented, Partial, legacy-out-of-scope or shared status."
+    }
+}
+
+# Implemented/Partial names must map to a real MessageId; legacy entries may name template-only messages.
+foreach ($name in $reviewedNames)
+{
+    if ($enumNames.Contains($name) -eq $false)
+    {
+        throw "The reviewed status for '$name' has no matching MessageId enum member."
+    }
 }
 
 function Get-WireId
@@ -1217,6 +1227,8 @@ foreach ($item in $crossCutting)
 
 [void] $todoBuilder.AppendLine('- [x] Object-addressed messages now use the owning object region host, including neighbour circuits, for reads, edits, selection, drag, task-inventory and deletion; scene observation keys local ids, update/terse sequences, cached misses and scene-tracker entities/kills by (region, local id) so equal ids in two regions stay distinct (offline-verified). Object creation ray/region selection remains tracked under ObjectAdd.')
 [void] $todoBuilder.AppendLine('- [x] Downloaded server mutes now filter chat, IM, notices, invitations, offers and lures with the viewer text-chat flag semantics and legacy by-name matching; server-loaded and legacy entries can be removed (offline-verified).')
+[void] $todoBuilder.AppendLine('- [x] Neighbour regions seed capabilities, poll an event queue from EstablishAgentCommunication, dispatch every child queue batch through the shared handlers, and route object-region capabilities (ObjectMedia/ObjectMediaNavigate, UpdateScriptTask, CreateTaskInventoryItem) through the owning child seed with refresh on expiry; ScriptRunningReply from a child queue reaches the script-state observer. Live Ahern to Dore crossings complete (offline: NeighbourEventQueueDispatchesParcelPropertiesWithTheNeighbourHandle, NeighbourEventQueueDispatchesScriptRunningReplies, ObjectMediaForANeighbourObjectUsesTheNeighbourCapabilityGrants).')
+[void] $todoBuilder.AppendLine('- [x] EventQueueGet dispatch: every in-scope EQ LLSD adapter feeds the shared handlers, child-region queues dispatch through the same adapters with the child region handle, object-scoped replies reach their observers, and paged ParcelObjectOwnersReply rows are surfaced page-by-page with the first page completing the request, matching the viewer handlers that append across replies (offline: EventQueueInventoryNotificationsReachTheSameHandlers, EventQueueRequiredVoiceVersionPublishesTheServerRequirement, NeighbourEventQueueDispatchesParcelPropertiesWithTheNeighbourHandle, NeighbourEventQueueDispatchesScriptRunningReplies).')
 [void] $todoBuilder.AppendLine()
 [void] $todoBuilder.AppendLine('## Messages')
 [void] $todoBuilder.AppendLine()

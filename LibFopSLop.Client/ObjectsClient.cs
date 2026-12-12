@@ -341,8 +341,50 @@ namespace LibFopSLop.Client
 
     /// <summary>Published after one or more DeRezObject packets are queued for the object region.</summary>
     public sealed record ObjectDeRezRequestedEvent(Guid TransactionId, ObjectDeRezDestination Destination, IReadOnlyList<Guid> ObjectIds) : ClientEvent;
+
+    /// <summary>
+    /// Published when the simulator acknowledges a DeRezObject transaction. The official viewer only clears its busy
+    /// cursor on this message (llviewermessage.cpp:531-533); Success is surfaced so callers can tell a rejected
+    /// take/return apart from a pending one instead of waiting for inventory readback that will never arrive.
+    /// </summary>
+    public sealed record ObjectDeRezAcknowledgedEvent(Guid TransactionId, bool Success) : ClientEvent;
     public sealed record ObjectOperationUnconfirmedEvent(string Operation, Guid? ObjectId, string Code) : ClientEvent;
     public sealed record ObjectDraggedEvent(Guid ObjectId, Vector3 RequestedDestination, WorldObjectSnapshot Result) : ClientEvent;
+
+    /// <summary>
+    /// An in-progress viewer grab (LLToolGrab): the picked part and its linkset root, the root-frame offset the
+    /// simulator expects, and the pick surface forwarded with every update. Created by
+    /// <see cref="ObjectsClient.BeginGrabAsync"/>; stream movement with <see cref="ObjectsClient.UpdateGrabAsync"/>
+    /// and always close it with <see cref="ObjectsClient.EndGrabAsync"/> (that release is also the touch that
+    /// scripted objects receive for a plain click).
+    /// </summary>
+    public sealed class ObjectGrabSession
+    {
+        internal ObjectGrabSession(Guid objectId, uint localId, Guid rootId, Vector3 grabOffset, TouchSurfaceInfo? surface, long startedTimestamp)
+        {
+            ObjectId = objectId;
+            LocalId = localId;
+            RootId = rootId;
+            GrabOffset = grabOffset;
+            Surface = surface;
+            LastUpdateTimestamp = startedTimestamp;
+        }
+
+        /// <summary>The clicked child prim; ObjectGrab/Update/DeGrab are sent for this id (lltoolgrab.cpp:388-423).</summary>
+        public Guid ObjectId { get; }
+
+        public uint LocalId { get; }
+
+        /// <summary>The linkset root the simulator drags; equals <see cref="ObjectId"/> for an unlinked prim.</summary>
+        public Guid RootId { get; }
+
+        /// <summary>Offset from the picked part to the root center in the root's local frame (GrabOffsetInitial).</summary>
+        public Vector3 GrabOffset { get; }
+
+        internal TouchSurfaceInfo? Surface { get; }
+
+        internal long LastUpdateTimestamp { get; set; }
+    }
 
     /// <summary>Confirmed texture UUID on one face of a legacy texture-entry block.</summary>
     public sealed record ObjectSurface(Guid ObjectId, int Face, Guid TextureId, int FaceCount);
@@ -1065,6 +1107,38 @@ namespace LibFopSLop.Client
             return _client.GetConnectedSession().Objects.DragAsync(objectId, destination, cancellationToken, surface);
         }
 
+        /// <summary>
+        /// Starts a viewer grab on a clicked part and sends ObjectGrab. Movement follows through
+        /// <see cref="UpdateGrabAsync"/>; the release (<see cref="EndGrabAsync"/>) is also the touch that a
+        /// scripted object receives for a click. Unlike <see cref="DragAsync"/> this does not wait for a
+        /// readback: the caller streams the pointer like LLToolGrab.
+        /// </summary>
+        public Task<ObjectGrabSession> BeginGrabAsync(Guid objectId, TouchSurfaceInfo? surface = null, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            return _client.GetConnectedSession().Objects.BeginGrabAsync(objectId, surface, cancellationToken);
+        }
+
+        /// <summary>
+        /// Sends one ObjectGrabUpdate toward a region-space grab point: the point the root center is dragged
+        /// toward, with the milliseconds since the previous update as the viewer sends them
+        /// (lltoolgrab.cpp:617-700).
+        /// </summary>
+        public Task UpdateGrabAsync(ObjectGrabSession session, Vector3 grabPosition, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(session);
+            ValidatePosition(grabPosition);
+            return _client.GetConnectedSession().Objects.UpdateGrabAsync(session, grabPosition, cancellationToken);
+        }
+
+        /// <summary>Ends a grab with ObjectDeGrab. Safe to call once per session; always close a began grab.</summary>
+        public Task EndGrabAsync(ObjectGrabSession session, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(session);
+            cancellationToken.ThrowIfCancellationRequested();
+            return _client.GetConnectedSession().Objects.EndGrabAsync(session);
+        }
+
         /// <summary>Sets one face texture on an owned modifiable root while preserving the other faces' texture-entry fields.</summary>
         public Task<ObjectSurface> SetSurfaceTextureAsync(Guid objectId, int face, Guid textureId, CancellationToken cancellationToken = default)
         {
@@ -1180,11 +1254,22 @@ namespace LibFopSLop.Client
             return _client.GetConnectedSession().DropAttachmentsAsync(objectIds, cancellationToken);
         }
 
-        /// <summary>Detaches an attachment back into inventory; the new inventory item is not identified by any reply.</summary>
+        /// <summary>Detaches attachment linkset roots with ObjectDetach; the worn object is dropped and its inventory item is unchanged.</summary>
         public Task DetachAttachmentAsync(Guid objectId, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
             return _client.GetConnectedSession().DetachAttachmentAsync(objectId, cancellationToken);
+        }
+
+        /// <summary>
+        /// Detaches a worn attachment into inventory by its inventory item id with DetachAttachmentIntoInv,
+        /// the viewer's outfit-removal path (LLVOAvatarSelf::detachAttachmentIntoInventory). The simulator
+        /// removes the object and keeps the item in inventory; no reply identifies the item.
+        /// </summary>
+        public Task DetachAttachmentIntoInventoryAsync(Guid itemId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            return _client.GetConnectedSession().DetachAttachmentIntoInventoryAsync(itemId, cancellationToken);
         }
 
         /// <summary>Detaches several attachments in one ObjectDetach per region, using each linkset's root local id.</summary>
@@ -1769,6 +1854,15 @@ namespace LibFopSLop.Client
         public Task<IReadOnlyList<ObjectMaterialFaceOverride>> GetTerrainMaterialOverridesAsync(CancellationToken cancellationToken = default)
         {
             return _client.GetConnectedSession().GetTerrainMaterialOverridesAsync(cancellationToken);
+        }
+
+        /// <summary>
+        /// Reads a connected region's terrain material overrides through that region's own ModifyRegion
+        /// capability; a neighbour region's overrides describe its terrain PBR swatches.
+        /// </summary>
+        public Task<IReadOnlyList<ObjectMaterialFaceOverride>> GetTerrainMaterialOverridesForRegionAsync(ulong regionHandle, CancellationToken cancellationToken = default)
+        {
+            return _client.GetConnectedSession().GetTerrainMaterialOverridesForRegionAsync(regionHandle, cancellationToken);
         }
 
         /// <summary>

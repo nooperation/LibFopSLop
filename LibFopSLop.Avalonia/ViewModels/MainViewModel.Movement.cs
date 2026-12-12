@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Numerics;
 using LibFopSLop.Avalonia.Models;
@@ -71,7 +72,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public RelayCommand StopFollowingCommand { get; private set; } = null!;
 
-        public string MovementModeText => $"{(IsFlying ? "Flying" : "Walking")}, {(IsRunning ? "running" : "not running")}{(IsSeated ? ", seated" : string.Empty)}.";
+        public string MovementModeText => $"{(IsFlying ? "Flying" : "Walking")}, {(IsRunning ? "running" : "not running")}{(IsSeated ? ", seated" : string.Empty)}{(IsCrouching ? ", crouched" : string.Empty)}.";
 
         public string SitStandText => IsSeated == true ? "Stand" : "Sit";
         public string SitStandAccessibleName => IsSeated == true ? "Stand up" : "Sit on the ground";
@@ -202,6 +203,21 @@ namespace LibFopSLop.Avalonia.ViewModels
         public void ReleaseMovementHolds()
         {
             _ = SetMovementHoldAsync(MovementControls.None, pressed: false, releaseAll: true);
+        }
+
+        /// <summary>
+        /// Re-sends held controls once the movement controller is ready. A key pressed during the last
+        /// moments of login used to be dropped while its auto-repeat stayed suppressed, so movement
+        /// appeared dead until another key (a jump) forced a new request.
+        /// </summary>
+        private void ReapplyHeldMovementControls()
+        {
+            if (_heldMovementControls == MovementControls.None)
+            {
+                return;
+            }
+
+            _ = SetMovementHoldAsync(_heldMovementControls, pressed: true);
         }
 
         private async Task SetMovementHoldAsync(MovementControls controls, bool pressed, bool releaseAll = false)
@@ -728,6 +744,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             try
             {
                 await client.Movement.JumpAsync(_sessionLifetime.Token).ConfigureAwait(true);
+                // LLAgent::moveUp(positive) clears the crouch (llagent.cpp:798).
+                IsCrouching = false;
                 MovementStatus = "Jumped.";
             }
             catch (Exception exception)
@@ -750,6 +768,12 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var fly = !IsFlying;
                 await client.Movement.SetFlyingAsync(fly, _sessionLifetime.Token).ConfigureAwait(true);
                 IsFlying = fly;
+                if (fly)
+                {
+                    // LLAgent::setFlying(true) clears the crouch (llagent.cpp:931).
+                    IsCrouching = false;
+                }
+
                 MovementStatus = fly ? "Flying." : "Flying stopped.";
                 Announcer.Announce(MovementStatus, AnnouncementPriority.Polite);
             }
@@ -759,7 +783,372 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        private async Task ToggleRunAsync()
+        private bool _isCrouching;
+
+        /// <summary>
+        /// True while the viewer's Shift+C crouch is latched (LLAgent::isCrouching). While crouched the
+        /// client holds the up-negative control so the avatar ducks under obstacles.
+        /// </summary>
+        public bool IsCrouching
+        {
+            get => _isCrouching;
+            private set
+            {
+                if (SetProperty(ref _isCrouching, value))
+                {
+                    OnPropertyChanged(nameof(MovementModeText));
+                }
+            }
+        }
+
+        /// <summary>
+        /// Toggles the crouch (the official toggle_down action on Shift+C): the client latches the
+        /// up-negative control until a jump or flight clears it.
+        /// </summary>
+        public async Task ToggleCrouchAsync()
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            try
+            {
+                var crouch = !IsCrouching;
+                await client.Movement.SetCrouchAsync(crouch, _sessionLifetime.Token).ConfigureAwait(true);
+                IsCrouching = crouch;
+                MovementStatus = crouch ? "Crouched." : "Stood up.";
+                Announcer.Announce(MovementStatus, AnnouncementPriority.Polite);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        private bool _isMouselook;
+        private float _mouselookYaw;
+        private float _mouselookPitch;
+        private long _mouselookLookTimestamp;
+
+        // Left-drag body steering (LLToolPie::steerCameraWithMouse): the local heading turns immediately
+        // and the yaw deltas reach the simulator through the same 50 ms push pattern as mouselook.
+        private bool _cameraSteeringActive;
+        private float _steerYaw;
+        private float _steerPendingYawDelta;
+        private long _steerPushTimestamp;
+
+        // NOMINAL_MOUSE_SENSITIVITY from llviewerinput.cpp, radians per pointer pixel.
+        private const float MouselookRadiansPerPixel = 0.0025f;
+        private const float MaximumMouselookPitch = 1.5533431f;
+
+        /// <summary>True while the world view is in first-person mouselook (official CAMERA_MODE_MOUSELOOK).</summary>
+        public bool IsMouselook
+        {
+            get => _isMouselook;
+            private set => SetProperty(ref _isMouselook, value);
+        }
+
+        /// <summary>
+        /// Enters or leaves mouselook: the camera moves to the avatar's head and looks along the heading, and
+        /// pointer motion turns the avatar (M or Escape toggles, as in the official View.Mouselook action).
+        /// </summary>
+        public void SetMouselook(bool enabled)
+        {
+            if (_isMouselook == enabled)
+            {
+                return;
+            }
+
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            IsMouselook = enabled;
+            RenderCamera.Mouselook = enabled;
+            _ = PushMouselookModeAsync(client, enabled);
+            if (enabled)
+            {
+                RenderCamera.FollowAvatar();
+                var heading = client.Avatar.Heading;
+                var length = MathF.Max(heading.Length(), 0.0001f);
+                _mouselookYaw = MathF.Atan2(heading.Y, heading.X);
+                _mouselookPitch = Math.Clamp(MathF.Asin(Math.Clamp(heading.Z / length, -1f, 1f)), -MaximumMouselookPitch, MaximumMouselookPitch);
+                _mouselookLookTimestamp = 0;
+                MovementStatus = "Mouselook.";
+                Announcer.Announce("Mouselook. Press Escape or M to return to third person.", AnnouncementPriority.Polite);
+            }
+            else
+            {
+                MovementStatus = "Third person.";
+                Announcer.Announce("Third-person camera.", AnnouncementPriority.Polite);
+            }
+        }
+
+        /// <summary>The look heading the mouselook camera uses this frame, including pitch.</summary>
+        public Vector3 MouselookHeading =>
+            new(
+                MathF.Cos(_mouselookPitch) * MathF.Cos(_mouselookYaw),
+                MathF.Cos(_mouselookPitch) * MathF.Sin(_mouselookYaw),
+                MathF.Sin(_mouselookPitch));
+
+        /// <summary>
+        /// Turns the view by one pointer-motion sample. The camera follows the local angles immediately; the
+        /// avatar facing is pushed to the simulator at most every 50 ms to avoid one AgentUpdate per move.
+        /// </summary>
+        public void LookMouselook(float deltaX, float deltaY)
+        {
+            if (_isMouselook == false)
+            {
+                return;
+            }
+
+            _mouselookYaw = MathF.IEEERemainder(_mouselookYaw - deltaX * MouselookRadiansPerPixel, MathF.Tau);
+            _mouselookPitch = Math.Clamp(_mouselookPitch - deltaY * MouselookRadiansPerPixel, -MaximumMouselookPitch, MaximumMouselookPitch);
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            var now = Stopwatch.GetTimestamp();
+            if (_mouselookLookTimestamp != 0
+                && Stopwatch.GetElapsedTime(_mouselookLookTimestamp, now).TotalMilliseconds < 50)
+            {
+                return;
+            }
+
+            _mouselookLookTimestamp = now;
+            _ = PushMouselookLookAsync(client);
+        }
+
+        private async Task PushMouselookLookAsync(SecondLifeClient client)
+        {
+            try
+            {
+                await client.Movement.SetLookAsync(_mouselookYaw, _mouselookPitch, _sessionLifetime.Token).ConfigureAwait(true);
+            }
+            catch (Exception exception) when (exception is OperationCanceledException or InvalidOperationException)
+            {
+            }
+        }
+
+        /// <summary>True while a left-drag steering gesture is turning the body.</summary>
+        public bool IsCameraSteering => _cameraSteeringActive;
+
+        /// <summary>
+        /// Applies one LLToolPie steering sample. The local steering heading turns immediately (the camera
+        /// and the self mesh follow it); the accumulated yaw delta is pushed to the simulator through
+        /// <see cref="MovementClient.YawAsync"/> at most every 50 ms, like the mouselook look push. The
+        /// first sample starts from the current body heading. A script holding either yaw control blocks
+        /// the turn entirely, matching LLAgent::yaw (llagent.cpp:1524-1530,3502-3506).
+        /// </summary>
+        public void SteerCameraBy(float deltaYaw)
+        {
+            if (float.IsFinite(deltaYaw) == false)
+            {
+                return;
+            }
+
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            if (_cameraSteeringActive == false)
+            {
+                var heading = client.Avatar.Heading;
+                if (heading.LengthSquared() < 0.0001f)
+                {
+                    return;
+                }
+
+                _steerYaw = MathF.Atan2(heading.Y, heading.X);
+                _steerPendingYawDelta = 0;
+                _steerPushTimestamp = 0;
+                _cameraSteeringActive = true;
+            }
+
+            if (client.Scripts.IsControlGrabbed(8) || client.Scripts.IsControlGrabbed(9))
+            {
+                return;
+            }
+
+            _steerYaw = MathF.IEEERemainder(_steerYaw + deltaYaw, MathF.Tau);
+            _steerPendingYawDelta += deltaYaw;
+            var now = Stopwatch.GetTimestamp();
+            if (_steerPushTimestamp != 0
+                && Stopwatch.GetElapsedTime(_steerPushTimestamp, now).TotalMilliseconds < 50)
+            {
+                return;
+            }
+
+            _steerPushTimestamp = now;
+            PushSteerYawAsync(client);
+        }
+
+        /// <summary>Ends a steering gesture after flushing the last sub-50-ms delta.</summary>
+        public void EndCameraSteering()
+        {
+            if (_cameraSteeringActive == false)
+            {
+                return;
+            }
+
+            _cameraSteeringActive = false;
+            if (_session.Client is { } client)
+            {
+                PushSteerYawAsync(client);
+            }
+
+            _steerPendingYawDelta = 0;
+        }
+
+        private void PushSteerYawAsync(SecondLifeClient client)
+        {
+            var delta = _steerPendingYawDelta;
+            if (delta == 0f)
+            {
+                return;
+            }
+
+            _steerPendingYawDelta = 0;
+            _ = PushSteerYawCoreAsync(client, delta);
+        }
+
+        private async Task PushSteerYawCoreAsync(SecondLifeClient client, float deltaYaw)
+        {
+            try
+            {
+                await client.Movement.YawAsync(deltaYaw, _sessionLifetime.Token).ConfigureAwait(true);
+            }
+            catch (Exception exception) when (exception is OperationCanceledException or InvalidOperationException)
+            {
+            }
+        }
+
+        /// <summary>The heading the camera and self mesh use while a steering drag is active.</summary>
+        private Vector3 CameraSteeringHeading => new(MathF.Cos(_steerYaw), MathF.Sin(_steerYaw), 0f);
+
+        private async Task PushMouselookModeAsync(SecondLifeClient client, bool enabled)
+        {
+            try
+            {
+                await client.Movement.SetMouselookAsync(enabled, _sessionLifetime.Token).ConfigureAwait(true);
+            }
+            catch (Exception exception) when (exception is OperationCanceledException or InvalidOperationException)
+            {
+            }
+        }
+
+        /// <summary>
+        /// True when a script took the left mouse button for this camera mode (LLAgent::leftButtonGrabbed,
+        /// llagent.cpp:3493-3501). While grabbed, a left click becomes the script click control instead of
+        /// reaching the world selection, the way script_trigger_lbutton swallows it (llviewerinput.cpp:931-967).
+        /// </summary>
+        public bool IsLeftButtonGrabbed(bool mouselook)
+        {
+            try
+            {
+                return _session.Client is { } client && client.Scripts.LeftButtonGrabbed(mouselook);
+            }
+            catch (InvalidOperationException)
+            {
+                // The session is between connects; no script can own the button.
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// True when a script took this control without passing it on, matching LLAgent::isControlGrabbed.
+        /// The sitting camera uses it to keep vehicle/script-driven movement on the avatar
+        /// (llviewerinput.cpp camera_*_sitting checks rotateGrabbed/forwardGrabbed first).
+        /// </summary>
+        public bool IsScriptControlGrabbed(int controlIndex)
+        {
+            try
+            {
+                return _session.Client is { } client && client.Scripts.IsControlGrabbed(controlIndex);
+            }
+            catch (InvalidOperationException)
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Sends one script-grabbed left click edge: AGENT_CONTROL_ML_LBUTTON_DOWN/UP in mouselook or
+        /// AGENT_CONTROL_LBUTTON_DOWN/UP otherwise. The viewer sets the ephemeral bit on the key event and
+        /// clears it after that frame's AgentUpdate (llviewerinput.cpp:931-967, lltoolcomp.cpp:748-756).
+        /// </summary>
+        public async Task SendScriptMouseButtonAsync(bool down)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            try
+            {
+                await client.Movement.SetMouseButtonAsync(down, _sessionLifetime.Token).ConfigureAwait(true);
+            }
+            catch (Exception exception) when (exception is OperationCanceledException or InvalidOperationException)
+            {
+            }
+        }
+
+        private bool _isAway;
+
+        /// <summary>True while the viewer reports the idle AFK state (AGENT_CONTROL_AWAY).</summary>
+        public bool IsAway
+        {
+            get => _isAway;
+            private set => SetProperty(ref _isAway, value);
+        }
+
+        /// <summary>
+        /// Sets the idle AFK state through AGENT_CONTROL_AWAY, matching LLAgent::setAFK/clearAFK (the
+        /// view also sends the stop control when going away).
+        /// </summary>
+        public async Task SetAwayAsync(bool away)
+        {
+            var client = _session.Client;
+            if (client is null || _isAway == away)
+            {
+                return;
+            }
+
+            try
+            {
+                await client.Movement.SetAwayAsync(away, _sessionLifetime.Token).ConfigureAwait(true);
+                IsAway = away;
+                if (away)
+                {
+                    MovementStatus = "Away from keyboard.";
+                    Announcer.Announce("Away from keyboard.", AnnouncementPriority.Polite);
+                }
+            }
+            catch (Exception exception) when (exception is OperationCanceledException or InvalidOperationException)
+            {
+            }
+        }
+
+        private Task ToggleRunAsync()
+        {
+            return SetRunningAsync(!IsRunning);
+        }
+
+        /// <summary>
+        /// Sets the server walk/run state (SetAlwaysRun) and mirrors it in the UI. The world view also uses
+        /// this for the official tap-tap-and-hold run (AllowTapTapHoldRun), which engages a temporary run
+        /// while a direction key is held and clears it on release.
+        /// </summary>
+        public async Task SetRunningAsync(bool run)
         {
             StopResidentPursuitForManualMovement();
             var client = _session.Client;
@@ -770,7 +1159,6 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             try
             {
-                var run = !IsRunning;
                 await client.Movement.SetRunningAsync(run, _sessionLifetime.Token).ConfigureAwait(true);
                 IsRunning = run;
                 MovementStatus = run ? "Running." : "Walking.";
@@ -934,6 +1322,85 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 MovementStatus = $"Teleporting to {localX:0}, {localY:0}…";
                 var result = await client.Movement.TeleportWithinRegionAsync(target, cancellationToken: _sessionLifetime.Token).ConfigureAwait(true);
+                MovementStatus = $"Teleported to {result.Position.X:0}, {result.Position.Y:0}, {result.Position.Z:0}.";
+                Announcer.Announce(MovementStatus, AnnouncementPriority.Polite);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        /// <summary>
+        /// Double-click walk_to (LLToolPie::walkToClickedLocation, lltoolpie.cpp:567-649): start the
+        /// client autopilot toward a clicked world point, the same Movement.WalkToAsync the resident
+        /// pursuit uses. The official refuses while flying or sitting.
+        /// </summary>
+        public async Task WalkToWorldPointAsync(Vector3 regionPosition)
+        {
+            StopResidentPursuitForManualMovement();
+            var client = _session.Client;
+            var region = client?.Regions.Current;
+            if (client is null || region is null)
+            {
+                return;
+            }
+
+            if (IsFlying == true)
+            {
+                MovementStatus = "Land before walking to the clicked point.";
+                Announcer.Announce(MovementStatus, AnnouncementPriority.Polite);
+                return;
+            }
+
+            if (IsSeated == true)
+            {
+                MovementStatus = "Stand up before walking to the clicked point.";
+                Announcer.Announce(MovementStatus, AnnouncementPriority.Polite);
+                return;
+            }
+
+            var target = ToGlobal(region.Handle, regionPosition);
+            MovementStatus = $"Walking to {regionPosition.X:0}, {regionPosition.Y:0}…";
+            Announcer.Announce(MovementStatus, AnnouncementPriority.Polite);
+            try
+            {
+                await client.Movement.WalkToAsync(target, _sessionLifetime.Token).ConfigureAwait(true);
+                MovementStatus = "Arrived at the clicked point.";
+                Announcer.Announce(MovementStatus, AnnouncementPriority.Polite);
+            }
+            catch (OperationCanceledException) when (_sessionLifetime.IsCancellationRequested)
+            {
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        /// <summary>
+        /// Double-click teleport_to (LLToolPie::teleportToClickedLocation, lltoolpie.cpp:651-689): a
+        /// same-region TeleportLocationRequest to the clicked point, completed by TeleportLocal.
+        /// </summary>
+        public async Task TeleportToWorldPointAsync(Vector3 regionPosition)
+        {
+            StopResidentPursuitForManualMovement();
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            var target = new Vector3(
+                Math.Clamp(regionPosition.X, 1, 255),
+                Math.Clamp(regionPosition.Y, 1, 255),
+                MathF.Max(regionPosition.Z, 0));
+            try
+            {
+                MovementStatus = $"Teleporting to {target.X:0}, {target.Y:0}…";
+                var result = await client.Movement
+                    .TeleportWithinRegionAsync(target, cancellationToken: _sessionLifetime.Token)
+                    .ConfigureAwait(true);
                 MovementStatus = $"Teleported to {result.Position.X:0}, {result.Position.Y:0}, {result.Position.Z:0}.";
                 Announcer.Announce(MovementStatus, AnnouncementPriority.Polite);
             }

@@ -3,6 +3,7 @@ using System.Net;
 using System.Numerics;
 using System.Text;
 using LibFopSLop.Client;
+using LibFopSLop.Protocol;
 using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Tests
@@ -37,12 +38,17 @@ namespace LibFopSLop.Tests
                 Assert.Equal(GridFixture.Agent, new Guid(useCircuit.Body.AsSpan(20, 16), bigEndian: true));
                 grid.Neighbor.Ack(100, useCircuit.Sequence);
 
-                grid.Neighbor.Send(MessageId.RegionHandshake, 101, HandshakeBody("Neighbor Isle", 0x1000));
+                grid.Neighbor.Send(MessageId.RegionHandshake, 101, HandshakeBody("Neighbor Isle", 0x1000, 17.5f));
                 var reply = await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);
                 Assert.True((reply.Flags & PacketFlags.Reliable) != 0);
                 var readyEvent = await ExpectEventAsync<NeighborRegionReadyEvent>(readyReader, item => item.RegionHandle == NeighborHandle);
                 Assert.Equal("Neighbor Isle", readyEvent.RegionName);
                 Assert.Equal(0x1000UL, readyEvent.RegionFlags);
+                Assert.Equal(17.5f, readyEvent.WaterHeight);
+                var neighbourHandshake = client.Regions.GetHandshake(NeighborHandle);
+                Assert.NotNull(neighbourHandshake);
+                Assert.Equal("Neighbor Isle", neighbourHandshake.SimName);
+                Assert.Equal(17.5f, neighbourHandshake.WaterHeight);
                 Assert.Equal([NeighborHandle], client.Regions.Neighbors);
 
                 grid.Neighbor.Send(MessageId.StartPingCheck, 102, [7, 0, 0, 0, 0], PacketFlags.None);
@@ -126,6 +132,276 @@ namespace LibFopSLop.Tests
                 grid.Neighbor.Send(MessageId.ObjectUpdateCached, 110, CachedUpdate(NeighborHandle, 77), PacketFlags.Reliable);
                 var cacheMiss = await grid.Neighbor.ExpectAsync(MessageId.RequestMultipleObjects, token);
                 Assert.Equal(77u, BinaryPrimitives.ReadUInt32LittleEndian(cacheMiss.Body.AsSpan(34)));
+            }
+            finally
+            {
+                grid.Neighbor.ClosePeer();
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task NeighbourEventQueueDispatchesParcelPropertiesWithTheNeighbourHandle()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var parcels = client.Subscribe<ParcelPropertiesReceivedEvent>();
+            await using var parcelReader = parcels.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.EnableSimulator, 105, EnableSimulatorBody(NeighborHandle, grid.NeighborEndPoint));
+                var useCircuit = await grid.Neighbor.ExpectAsync(MessageId.UseCircuitCode, token);
+                grid.Neighbor.Ack(100, useCircuit.Sequence);
+                grid.Neighbor.Send(MessageId.RegionHandshake, 101, HandshakeBody("Neighbor Isle", 0x1000));
+                await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);
+
+                // EstablishAgentCommunication arrives on the active region's queue and names the child seed.
+                var rootPoll = await grid.Polls.Reader.ReadAsync(token);
+                rootPoll.Batch.SetResult(Batch(2, $$"""
+                    <map><key>message</key><string>EstablishAgentCommunication</string><key>body</key><map>
+                    <key>agent-id</key><uuid>{{GridFixture.Agent:D}}</uuid>
+                    <key>seed-capability</key><string>https://example.invalid/neighbor-seed</string>
+                    <key>sim-ip-and-port</key><string>127.0.0.1:9100</string>
+                    </map></map>
+                    """));
+                var neighborPoll = await grid.NeighborPolls.Reader.ReadAsync(token);
+
+                // Region-scoped child events now go through the same LLSD adapters as the active queue; a
+                // parcel from the neighbour must carry that region's handle, not be dropped or mislabelled.
+                neighborPoll.Batch.SetResult(Batch(11, """
+                    <map><key>message</key><string>ParcelProperties</string><key>body</key><map>
+                    <key>ParcelData</key><array><map>
+                    <key>LocalID</key><integer>4242</integer>
+                    <key>Name</key><string>Neighbour plot</string>
+                    <key>SequenceID</key><integer>0</integer>
+                    <key>RequestResult</key><integer>0</integer>
+                    </map></array></map></map>
+                    """));
+                var properties = await ExpectEventAsync<ParcelPropertiesReceivedEvent>(
+                    parcelReader,
+                    item => item.RegionHandle == NeighborHandle);
+                Assert.Equal(4242, properties.Parcel.LocalId);
+                Assert.Equal("Neighbour plot", properties.Parcel.Name);
+            }
+            finally
+            {
+                grid.Neighbor.ClosePeer();
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task ObjectMediaForANeighbourObjectUsesTheNeighbourCapabilityGrants()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var objects = client.Subscribe<ObjectChangedEvent>();
+            await using var objectReader = objects.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.EnableSimulator, 105, EnableSimulatorBody(NeighborHandle, grid.NeighborEndPoint));
+                var useCircuit = await grid.Neighbor.ExpectAsync(MessageId.UseCircuitCode, token);
+                grid.Neighbor.Ack(100, useCircuit.Sequence);
+                grid.Neighbor.Send(MessageId.RegionHandshake, 101, HandshakeBody("Neighbor Isle", 0x1000));
+                await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);
+
+                // Seed the child region: EstablishAgentCommunication arrives on the active queue and names
+                // a seed that grants EventQueueGet plus ObjectMedia for this region only.
+                var rootPoll = await grid.Polls.Reader.ReadAsync(token);
+                rootPoll.Batch.SetResult(Batch(2, $$"""
+                    <map><key>message</key><string>EstablishAgentCommunication</string><key>body</key><map>
+                    <key>agent-id</key><uuid>{{GridFixture.Agent:D}}</uuid>
+                    <key>seed-capability</key><string>https://example.invalid/neighbor-seed</string>
+                    <key>sim-ip-and-port</key><string>127.0.0.1:9100</string>
+                    </map></map>
+                    """));
+                await grid.NeighborPolls.Reader.ReadAsync(token);
+
+                grid.Neighbor.Send(MessageId.ObjectUpdate, 108, ObjectFull(50, s_objectId, new Vector3(10, 20, 30), ObjectFlags.None, regionHandle: NeighborHandle), PacketFlags.Reliable);
+                var update = await ExpectEventAsync<ObjectChangedEvent>(objectReader, item => item.Object.Id == s_objectId);
+                Assert.Equal(NeighborHandle, update.Object.RegionHandle);
+
+                // The viewer resolves ObjectMedia from the object's own region; the active seed has no
+                // ObjectMedia grant, so success proves the child region's capability URL was used.
+                var media = await client.Objects.GetMediaAsync(s_objectId, token);
+                Assert.Equal(s_objectId, media.ObjectId);
+                Assert.Equal("https://example.invalid/neighbour", Assert.Single(media.Faces).HomeUrl);
+                Assert.Equal(1, grid.NeighborMediaRequests);
+            }
+            finally
+            {
+                grid.Neighbor.ClosePeer();
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task NeighbourEventQueueDispatchesScriptRunningReplies()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var states = client.Subscribe<ObjectScriptStateEvent>();
+            await using var stateReader = states.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var itemId = new Guid("12340000-0000-0000-0000-000000000001");
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.EnableSimulator, 105, EnableSimulatorBody(NeighborHandle, grid.NeighborEndPoint));
+                var useCircuit = await grid.Neighbor.ExpectAsync(MessageId.UseCircuitCode, token);
+                grid.Neighbor.Ack(100, useCircuit.Sequence);
+                grid.Neighbor.Send(MessageId.RegionHandshake, 101, HandshakeBody("Neighbor Isle", 0x1000));
+                await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);
+                var rootPoll = await grid.Polls.Reader.ReadAsync(token);
+                rootPoll.Batch.SetResult(Batch(2, $$"""
+                    <map><key>message</key><string>EstablishAgentCommunication</string><key>body</key><map>
+                    <key>agent-id</key><uuid>{{GridFixture.Agent:D}}</uuid>
+                    <key>seed-capability</key><string>https://example.invalid/neighbor-seed</string>
+                    <key>sim-ip-and-port</key><string>127.0.0.1:9100</string>
+                    </map></map>
+                    """));
+                var neighborPoll = await grid.NeighborPolls.Reader.ReadAsync(token);
+
+                // A script in a neighbouring region answers GetScriptRunning on that region's queue; the
+                // object-scoped observer must see it there rather than only on the active queue.
+                neighborPoll.Batch.SetResult(Batch(11, ScriptStateReplyXml(itemId, "<boolean>true</boolean>")));
+                var state = await ExpectEventAsync<ObjectScriptStateEvent>(stateReader, item => item.State.ItemId == itemId);
+                Assert.Equal(s_objectId, state.State.ObjectId);
+                Assert.True(state.State.Running);
+            }
+            finally
+            {
+                grid.Neighbor.ClosePeer();
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task NeighbourSimulatorFeaturesAreFetchedFromTheChildSeed()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var features = client.Subscribe<NeighborSimulatorFeaturesReceivedEvent>();
+            await using var featureReader = features.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.EnableSimulator, 105, EnableSimulatorBody(NeighborHandle, grid.NeighborEndPoint));
+                var useCircuit = await grid.Neighbor.ExpectAsync(MessageId.UseCircuitCode, token);
+                grid.Neighbor.Ack(100, useCircuit.Sequence);
+                grid.Neighbor.Send(MessageId.RegionHandshake, 101, HandshakeBody("Neighbor Isle", 0x1000));
+                await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);
+                var rootPoll = await grid.Polls.Reader.ReadAsync(token);
+                rootPoll.Batch.SetResult(Batch(2, $$"""
+                    <map><key>message</key><string>EstablishAgentCommunication</string><key>body</key><map>
+                    <key>agent-id</key><uuid>{{GridFixture.Agent:D}}</uuid>
+                    <key>seed-capability</key><string>https://example.invalid/neighbor-seed</string>
+                    <key>sim-ip-and-port</key><string>127.0.0.1:9100</string>
+                    </map></map>
+                    """));
+                await grid.NeighborPolls.Reader.ReadAsync(token);
+
+                // The viewer requests every region's SimulatorFeatures once its capabilities arrive, not only
+                // the agent region's; the child document is kept for per-object feature decisions.
+                var received = await ExpectEventAsync<NeighborSimulatorFeaturesReceivedEvent>(
+                    featureReader,
+                    item => item.RegionHandle == NeighborHandle);
+                Assert.True(received.Features.AvatarHoverHeightEnabled);
+                Assert.True(received.Features.PhysicsShapeTypesReported);
+                Assert.Contains("Convex", received.Features.PhysicsShapeTypes);
+                Assert.Equal(37, received.Features.MaxMaterialsPerTransaction);
+                Assert.Equal(received.Features, client.Regions.GetSimulatorFeatures(NeighborHandle));
+                Assert.True(grid.NeighborFeatureRequests >= 1);
+            }
+            finally
+            {
+                grid.Neighbor.ClosePeer();
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task NeighbourEnvironmentIsFetchedFromTheChildSeed()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var environments = client.Subscribe<NeighborEnvironmentReceivedEvent>();
+            await using var environmentReader = environments.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.EnableSimulator, 105, EnableSimulatorBody(NeighborHandle, grid.NeighborEndPoint));
+                var useCircuit = await grid.Neighbor.ExpectAsync(MessageId.UseCircuitCode, token);
+                grid.Neighbor.Ack(100, useCircuit.Sequence);
+                grid.Neighbor.Send(MessageId.RegionHandshake, 101, HandshakeBody("Neighbor Isle", 0x1000));
+                await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);
+                var rootPoll = await grid.Polls.Reader.ReadAsync(token);
+                rootPoll.Batch.SetResult(Batch(2, $$"""
+                    <map><key>message</key><string>EstablishAgentCommunication</string><key>body</key><map>
+                    <key>agent-id</key><uuid>{{GridFixture.Agent:D}}</uuid>
+                    <key>seed-capability</key><string>https://example.invalid/neighbor-seed</string>
+                    <key>sim-ip-and-port</key><string>127.0.0.1:9100</string>
+                    </map></map>
+                    """));
+                await grid.NeighborPolls.Reader.ReadAsync(token);
+
+                // The viewer loads each region's environment from its own ExtEnvironment grant; the child
+                // document is kept so border sky/water settings can be told apart.
+                var received = await ExpectEventAsync<NeighborEnvironmentReceivedEvent>(
+                    environmentReader,
+                    item => item.RegionHandle == NeighborHandle);
+                Assert.Equal("Neighbour Environment", received.Settings.Name);
+                Assert.False(received.Settings.IsDefault);
+                Assert.Equal(received.Settings, client.Regions.GetEnvironment(NeighborHandle));
+            }
+            finally
+            {
+                grid.Neighbor.ClosePeer();
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task TerrainMaterialOverridesForANeighbourRegionUseItsOwnCapability()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.EnableSimulator, 105, EnableSimulatorBody(NeighborHandle, grid.NeighborEndPoint));
+                var useCircuit = await grid.Neighbor.ExpectAsync(MessageId.UseCircuitCode, token);
+                grid.Neighbor.Ack(100, useCircuit.Sequence);
+                grid.Neighbor.Send(MessageId.RegionHandshake, 101, HandshakeBody("Neighbor Isle", 0x1000));
+                await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);
+                var rootPoll = await grid.Polls.Reader.ReadAsync(token);
+                rootPoll.Batch.SetResult(Batch(2, $$"""
+                    <map><key>message</key><string>EstablishAgentCommunication</string><key>body</key><map>
+                    <key>agent-id</key><uuid>{{GridFixture.Agent:D}}</uuid>
+                    <key>seed-capability</key><string>https://example.invalid/neighbor-seed</string>
+                    <key>sim-ip-and-port</key><string>127.0.0.1:9100</string>
+                    </map></map>
+                    """));
+                await grid.NeighborPolls.Reader.ReadAsync(token);
+
+                // ModifyRegion is granted by each region; a neighbour's terrain PBR overrides must come from
+                // that region's capability rather than the agent region's.
+                var overrides = await client.Objects.GetTerrainMaterialOverridesForRegionAsync(NeighborHandle, token);
+                Assert.Equal(4, overrides.Count);
+                Assert.Equal(1, grid.NeighborModifyRegionRequests);
             }
             finally
             {
@@ -354,8 +630,6 @@ namespace LibFopSLop.Tests
             var token = deadline.Token;
             using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
             var itemId = TransferFixture.Parameters.ItemId;
-            grid.TaskInventoryHandler = (_, _) => Task.FromResult(GridFixture.Ok(
-                $"<llsd><map><key>inventory_serial</key><integer>1</integer><key>contents</key><array>{TaskInventoryItemXml(s_objectId, "lsltext")}</array></map></llsd>"));
             await using var client = grid.CreateClient(enableDisplayNames: false);
             using var objects = client.Subscribe<ObjectChangedEvent>();
             await using var objectReader = objects.ReadAllAsync(token).GetAsyncEnumerator(token);
@@ -372,6 +646,17 @@ namespace LibFopSLop.Tests
                 await ExpectEventAsync<ObjectChangedEvent>(objectReader, item => item.Object.Id == s_objectId);
 
                 var reading = client.Objects.GetScriptSourceAsync(s_objectId, itemId, token);
+
+                // This child region has no EstablishAgentCommunication seed, so the viewer's
+                // RequestTaskInventory capability gate is empty and the inventory is read with the
+                // UDP request on the object's own circuit.
+                var inventoryRequest = await grid.Neighbor.ExpectAsync(MessageId.RequestTaskInventory, token);
+                Assert.Equal(50u, BinaryPrimitives.ReadUInt32LittleEndian(inventoryRequest.Body.AsSpan(32)));
+                grid.Neighbor.Send(MessageId.ReplyTaskInventory, 104, ReplyTaskInventoryBody(s_objectId, 2, "neighbour_scripts.tmp"), PacketFlags.Reliable);
+                var inventoryXfer = await grid.Neighbor.ExpectAsync(MessageId.RequestXfer, token);
+                SendNeighborXfer(grid, BinaryPrimitives.ReadUInt64LittleEndian(inventoryXfer.Body), Encoding.UTF8.GetBytes(
+                    LegacyTaskInventoryFile("Neighbour Script", itemId, TransferFixture.Parameters.AssetId)));
+
                 var request = await grid.Neighbor.ExpectAsync(MessageId.TransferRequest, token);
                 Assert.True((request.Flags & PacketFlags.Reliable) != 0);
                 Assert.True(SimMessages.TryReadInventoryAssetParameters(request.Body.AsSpan(30), out var parameters));
@@ -385,12 +670,81 @@ namespace LibFopSLop.Tests
 
                 var transferId = new Guid(request.Body.AsSpan(0, 16), bigEndian: true);
                 var resolved = parameters with { AssetId = TransferFixture.Parameters.AssetId };
-                grid.Neighbor.Send(MessageId.TransferPacket, 104, TransferFixture.Data(transferId, 0, 1, "neighbour source").Body, PacketFlags.Reliable);
+                grid.Neighbor.Send(MessageId.TransferPacket, 151, TransferFixture.Data(transferId, 0, 1, "neighbour source").Body, PacketFlags.Reliable);
                 Assert.False(reading.IsCompleted);
-                grid.Neighbor.Send(MessageId.TransferInfo, 105, TransferFixture.Info(transferId, Encoding.UTF8.GetByteCount("neighbour source"), resolved).Body, PacketFlags.Reliable);
+                grid.Neighbor.Send(MessageId.TransferInfo, 152, TransferFixture.Info(transferId, Encoding.UTF8.GetByteCount("neighbour source"), resolved).Body, PacketFlags.Reliable);
                 var source = await reading;
                 Assert.Equal("neighbour source", source.Source);
                 Assert.Equal(resolved.AssetId, source.AssetId);
+            }
+            finally
+            {
+                grid.Neighbor.ClosePeer();
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task TaskNotecardSaveForANeighbourObjectUsesItsRegionsCapabilities()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var objects = client.Subscribe<ObjectChangedEvent>();
+            await using var objectReader = objects.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var oldAsset = Guid.NewGuid();
+            var newAsset = Guid.NewGuid();
+            var previous = Encoding.UTF8.GetBytes(NotecardCodecTests.EmbeddedNotecard("old"));
+            grid.NeighborTaskAsset = oldAsset;
+            grid.NeighborNewAsset = newAsset;
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.EnableSimulator, 105, EnableSimulatorBody(NeighborHandle, grid.NeighborEndPoint));
+                var useCircuit = await grid.Neighbor.ExpectAsync(MessageId.UseCircuitCode, token);
+                grid.Neighbor.Ack(100, useCircuit.Sequence);
+                grid.Neighbor.Send(MessageId.RegionHandshake, 101, HandshakeBody("Neighbor Isle", 0x1000));
+                await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);
+
+                // Seed the child region so its RequestTaskInventory and UpdateNotecardTaskInventory
+                // grants are available; the active region's seed grants neither endpoint.
+                var rootPoll = await grid.Polls.Reader.ReadAsync(token);
+                rootPoll.Batch.SetResult(Batch(2, $$"""
+                    <map><key>message</key><string>EstablishAgentCommunication</string><key>body</key><map>
+                    <key>agent-id</key><uuid>{{GridFixture.Agent:D}}</uuid>
+                    <key>seed-capability</key><string>https://example.invalid/neighbor-seed</string>
+                    <key>sim-ip-and-port</key><string>127.0.0.1:9100</string>
+                    </map></map>
+                    """));
+                await grid.NeighborPolls.Reader.ReadAsync(token);
+
+                grid.Neighbor.Send(MessageId.ObjectUpdate, 108, ObjectFull(50, s_objectId, new Vector3(10, 20, 30), ObjectFlags.OwnedByYou, regionHandle: NeighborHandle), PacketFlags.Reliable);
+                await ExpectEventAsync<ObjectChangedEvent>(objectReader, item => item.Object.Id == s_objectId);
+
+                // A task notecard is read and uploaded through the owning region's capability
+                // (llviewerobject.cpp:3071,3135; llscripteditorws.cpp:1862). The task inventory GET
+                // returns the old embedded notecard; the save downloads it, uploads the replacement and
+                // reads the new asset back through the same neighbour endpoints.
+                var saving = client.Objects.SaveNotecardAsync(s_objectId, s_notecardTask, "replacement", token);
+                await grid.Neighbor.ExpectAsync(MessageId.ObjectSelect, token);
+                grid.Neighbor.Send(MessageId.ObjectProperties, 109, ObjectPropertiesBody(s_objectId, GridFixture.Agent, "Object", ownerMask: 0x7fffffff));
+
+                var transfer = await grid.Neighbor.ExpectAsync(MessageId.TransferRequest, token);
+                Assert.True(SimMessages.TryReadInventoryAssetParameters(transfer.Body.AsSpan(30), out var parameters));
+                Assert.Equal((s_objectId, oldAsset), (parameters.ObjectId, parameters.AssetId));
+                var transferId = new Guid(transfer.Body.AsSpan(0, 16), bigEndian: true);
+                grid.Neighbor.Send(MessageId.TransferInfo, 110, TransferFixture.Info(transferId, previous.Length, parameters).Body, PacketFlags.Reliable);
+                grid.Neighbor.Send(MessageId.TransferPacket, 111, TransferFixture.Data(transferId, 0, 1, Encoding.UTF8.GetString(previous)).Body, PacketFlags.Reliable);
+
+                var saved = await saving.WaitAsync(token);
+                Assert.Equal((newAsset, "replacement"), (saved.AssetId, saved.Text));
+                Assert.Equal(1, grid.NeighborNotecardUploadRequests);
+                Assert.Equal(2, grid.NeighborTaskInventoryRequests);
+                Assert.NotNull(grid.NeighborUploadedBytes);
+                var uploaded = NotecardCodec.DecodeContents(grid.NeighborUploadedBytes);
+                Assert.Equal("replacement", uploaded.Text);
+                Assert.Equal("Embedded", Assert.Single(uploaded.Items).Name);
             }
             finally
             {
@@ -484,7 +838,7 @@ namespace LibFopSLop.Tests
             return body;
         }
 
-        private static byte[] HandshakeBody(string regionName, ulong flags)
+        private static byte[] HandshakeBody(string regionName, ulong flags, float waterHeight = 0f)
         {
             var name = Encoding.UTF8.GetBytes(regionName);
             var body = new byte[207 + name.Length + 1];
@@ -492,6 +846,9 @@ namespace LibFopSLop.Tests
             body[4] = 13;
             body[5] = checked((byte)(name.Length + 1));
             name.CopyTo(body, 6);
+            // The String8 field is its length byte plus name.Length+1 bytes (the trailing NUL), then the
+            // SimOwner UUID and IsEstateManager byte precede WaterHeight in RegionHandshake.
+            BinaryPrimitives.WriteSingleLittleEndian(body.AsSpan(6 + name.Length + 1 + 16 + 1), waterHeight);
             return body;
         }
     }

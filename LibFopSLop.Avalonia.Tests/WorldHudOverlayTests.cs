@@ -25,10 +25,11 @@ namespace LibFopSLop.Avalonia.Tests
         }
 
         [Fact]
-        public void FixtureHudMeshIsCenteredInFrontOfTheHudCamera()
+        public void FixtureHudMeshSitsSmallInTheTopLeftCorner()
         {
             var scene = WorldSceneFixture.Create();
-            var mesh = WorldHudOverlayBuilder.Build(scene.Capture(), WorldSceneFixture.SelfAvatarId, 1.457f);
+            const float aspect = 1.457f;
+            var mesh = WorldHudOverlayBuilder.Build(scene.Capture(), WorldSceneFixture.SelfAvatarId, aspect);
 
             Assert.NotNull(mesh);
             Assert.NotEmpty(mesh!.Vertices);
@@ -41,12 +42,18 @@ namespace LibFopSLop.Avalonia.Tests
             }
 
             var center = (min + max) * 0.5f;
-            // The panel and its offset child are centred on the HUD screen; the HUD pass normalizes
-            // the linkset's depth range in front of the orthographic HUD camera (negative view-space
-            // z, which looks down -Z), with its smallest HUD depth nearest the near plane.
-            Assert.InRange(center.X, -0.15f, 0.15f);
-            Assert.InRange(center.Y, -0.15f, 0.15f);
+            // The fixture HUD is anchored at HUD Top Left and inset by 0.12 HUD units, so its centre
+            // sits 0.12 from the left edge (aspect-scaled X) and 0.12 below the top (uniform Y). It
+            // must not cover the scene centre the way the old HUD-Center panel did.
+            Assert.InRange(center.X, (-aspect / 2f) + 0.05f, (-aspect / 2f) + 0.2f);
+            Assert.InRange(center.Y, 0.3f, 0.45f);
             Assert.InRange(center.Z, -0.6f, -0.01f);
+            Assert.True(min.X >= (-aspect / 2f) - 0.001f, $"HUD leaves the left edge: {min.X}");
+            Assert.True(max.Y <= 0.5001f, $"HUD leaves the top edge: {max.Y}");
+            Assert.InRange(max.Y - min.Y, 0.15f, 0.25f);
+            Assert.True(max.Y - min.Y < 0.5f, "the fixture HUD must not cover half the viewport");
+            // The HUD pass normalizes the linkset's depth range in front of the orthographic HUD
+            // camera (negative view-space z, which looks down -Z).
             Assert.All(mesh.Vertices, vertex => Assert.True(vertex.Position.Z <= -0.015f, $"vertex behind the HUD near plane: {vertex.Position}"));
             Assert.Contains(mesh.Batches, batch => batch.Material.TextureId != Guid.Empty);
             // The red/green indicator spheres are untextured, so their batch materials must carry the

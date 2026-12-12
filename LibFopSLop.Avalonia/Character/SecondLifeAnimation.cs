@@ -15,7 +15,8 @@ namespace LibFopSLop.Avalonia.Character
 
     /// <summary>
     /// One Linden keyframe animation (.anm) decoded from the viewer's LLKeyframeMotion binary format.
-    /// Only joint rotation and position curves are used; constraints, hand poses and scale curves are ignored.
+    /// Only joint rotation and position curves are used; constraints, hand pose morphs and scale curves
+    /// are not applied (the hand pose value is parsed for diagnostics and future morph support).
     /// </summary>
     public sealed class SecondLifeAnimation
     {
@@ -23,6 +24,25 @@ namespace LibFopSLop.Avalonia.Character
         public const ushort SubVersion = 0;
         public const float MaximumDuration = 60f;
         public const float MaximumPelvisOffset = 5f;
+
+        // LLHandMotion::eHandPose order (llhandmotion.h). The value is the .anm hand_pose header field.
+        public static readonly string[] HandPoseNames =
+        [
+            "spread",
+            "relaxed",
+            "point",
+            "fist",
+            "relaxed_left",
+            "point_left",
+            "fist_left",
+            "relaxed_right",
+            "point_right",
+            "fist_right",
+            "salute_right",
+            "typing",
+            "peace_right",
+            "palm_right",
+        ];
 
         internal SecondLifeAnimation(
             int basePriority,
@@ -32,6 +52,7 @@ namespace LibFopSLop.Avalonia.Character
             float loopOutPoint,
             float easeInDuration,
             float easeOutDuration,
+            uint handPose,
             IReadOnlyList<SecondLifeJointAnimation> joints)
         {
             BasePriority = basePriority;
@@ -41,6 +62,7 @@ namespace LibFopSLop.Avalonia.Character
             LoopOutPoint = loopOutPoint;
             EaseInDuration = easeInDuration;
             EaseOutDuration = easeOutDuration;
+            HandPose = handPose;
             Joints = joints;
         }
 
@@ -57,6 +79,9 @@ namespace LibFopSLop.Avalonia.Character
         public float EaseInDuration { get; }
 
         public float EaseOutDuration { get; }
+
+        /// <summary>The animation's hand_pose header field (LLHandMotion::eHandPose); 0 is spread.</summary>
+        public uint HandPose { get; }
 
         public IReadOnlyList<SecondLifeJointAnimation> Joints { get; }
 
@@ -103,7 +128,7 @@ namespace LibFopSLop.Avalonia.Character
                 throw new InvalidDataException("The animation ease durations are invalid.");
             }
 
-            _ = ReadUInt32(reader); // hand pose
+            var handPose = ReadUInt32(reader);
             var jointCount = ReadUInt32(reader);
             if (jointCount == 0 || jointCount > 1024)
             {
@@ -134,6 +159,7 @@ namespace LibFopSLop.Avalonia.Character
                 loopOutPoint,
                 easeInDuration,
                 easeOutDuration,
+                handPose,
                 joints.AsReadOnly());
         }
 
@@ -183,6 +209,36 @@ namespace LibFopSLop.Avalonia.Character
 
             return priorities;
         }
+
+        /// <summary>
+        /// The viewer's mMaxPriority: the base priority raised by every joint priority. LLKeyframeMotion
+        /// compares it against the current"Hand Pose Priority" to decide which animation's hand pose wins.
+        /// Cached for the default skeleton because it is consulted every animation tick.
+        /// </summary>
+        public int GetMaxPriority(SecondLifeSkeleton skeleton)
+        {
+            ArgumentNullException.ThrowIfNull(skeleton);
+            if (ReferenceEquals(_maxPrioritySkeleton, skeleton))
+            {
+                return _maxPriority;
+            }
+
+            var max = BasePriority;
+            foreach (var priority in GetJointPriorities(skeleton))
+            {
+                if (priority > max)
+                {
+                    max = priority;
+                }
+            }
+
+            _maxPriority = max;
+            _maxPrioritySkeleton = skeleton;
+            return max;
+        }
+
+        private SecondLifeSkeleton? _maxPrioritySkeleton;
+        private int _maxPriority;
 
         /// <summary>
         /// Eases a motion in over its declared ease-in and, for one-shot motions, out after its duration,

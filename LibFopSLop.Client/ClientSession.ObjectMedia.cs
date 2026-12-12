@@ -24,14 +24,15 @@ namespace LibFopSLop.Client
         public async Task<ObjectMedia> GetObjectMediaAsync(Guid objectId, CancellationToken token)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
-            EnsureMediaRegion(objectId);
-            var context = GetRegionContext();
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(context.Token, token);
             var http = _services.CapabilitiesHttp ?? throw new InvalidOperationException("Capability HTTP is not configured.");
             ObjectMedia media;
             try
             {
-                media = await WithCapabilityRefreshAsync(context, (grants, ct) => http.GetObjectMediaAsync(grants, objectId, ct), linked.Token).ConfigureAwait(false);
+                media = await WithObjectRegionCapabilityAsync(
+                    objectId,
+                    (grants, ct) => http.GetObjectMediaAsync(grants, objectId, ct),
+                    token,
+                    () => new ObjectMediaException("ObjectMediaRegionCapabilitiesUnavailable")).ConfigureAwait(false);
             }
             catch (GridException error) when (error.Code == GridErrorCode.CapabilityNotGranted)
             {
@@ -65,16 +66,17 @@ namespace LibFopSLop.Client
                 ValidateMediaEntry(face);
             }
 
-            EnsureMediaRegion(objectId);
-            var context = GetRegionContext();
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(context.Token, token);
             var http = _services.CapabilitiesHttp ?? throw new InvalidOperationException("Capability HTTP is not configured.");
-            await WithCapabilityRefreshAsync(context, async (grants, ct) =>
-            {
-                await http.UpdateObjectMediaAsync(grants, objectId, faces, ct).ConfigureAwait(false);
-                return true;
-            }, linked.Token).ConfigureAwait(false);
-            var readback = await GetObjectMediaAsync(objectId, linked.Token).ConfigureAwait(false);
+            await WithObjectRegionCapabilityAsync(
+                objectId,
+                async (grants, ct) =>
+                {
+                    await http.UpdateObjectMediaAsync(grants, objectId, faces, ct).ConfigureAwait(false);
+                    return true;
+                },
+                token,
+                () => new ObjectMediaException("ObjectMediaRegionCapabilitiesUnavailable")).ConfigureAwait(false);
+            var readback = await GetObjectMediaAsync(objectId, token).ConfigureAwait(false);
             if (readback.Faces.Count < faces.Count)
             {
                 throw new ObjectMediaException("ObjectMediaReadbackLostFaces");
@@ -107,15 +109,15 @@ namespace LibFopSLop.Client
             ArgumentOutOfRangeException.ThrowIfGreaterThan(face, 255);
             ArgumentNullException.ThrowIfNull(url);
             ValidateMediaUrl(url);
-            EnsureMediaRegion(objectId);
-            var context = GetRegionContext();
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(context.Token, token);
             var http = _services.CapabilitiesHttp ?? throw new InvalidOperationException("Capability HTTP is not configured.");
             ObjectMediaNavigateResult result;
             try
             {
-                result = await WithCapabilityRefreshAsync(context, (grants, ct) =>
-                    http.NavigateObjectMediaAsync(grants, objectId, face, url, ct), linked.Token).ConfigureAwait(false);
+                result = await WithObjectRegionCapabilityAsync(
+                    objectId,
+                    (grants, ct) => http.NavigateObjectMediaAsync(grants, objectId, face, url, ct),
+                    token,
+                    () => new ObjectMediaException("ObjectMediaRegionCapabilitiesUnavailable")).ConfigureAwait(false);
             }
             catch (GridException error) when (error.Code == GridErrorCode.CapabilityNotGranted)
             {
@@ -132,21 +134,6 @@ namespace LibFopSLop.Client
             }
 
             return result;
-        }
-
-        /// <summary>
-        /// The viewer resolves ObjectMedia from the object's own region. Neighbour circuits carry no capability
-        /// grant in this client, so an object in another region is reported instead of sending to the wrong one.
-        /// </summary>
-        private void EnsureMediaRegion(Guid objectId)
-        {
-            if (Objects.TryGetRegionHandle(objectId, out var regionHandle) == true
-                && _login is { } login
-                && regionHandle != 0
-                && regionHandle != login.RegionHandle)
-            {
-                throw new ObjectMediaException("ObjectMediaRegionCapabilitiesUnavailable");
-            }
         }
 
         private static void ValidateMediaEntry(ObjectMediaEntry entry)

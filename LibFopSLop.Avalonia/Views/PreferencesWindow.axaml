@@ -233,6 +233,14 @@
                       IsChecked="{Binding ShowNameTags}"
                       AutomationProperties.Name="Show name tags"
                       AutomationProperties.HelpText="Draws the display name and username above every resident except your own avatar in the 3D view." />
+            <TextBlock Text="Double click on land" FontWeight="SemiBold" />
+            <TextBlock Text="The official walk_to/teleport_to mouse bindings. No action leaves the second click behaving like a normal click; Move starts the walking autopilot to the clicked point; Teleport moves you there within the region."
+                       Classes="muted"
+                       TextWrapping="Wrap" />
+            <ComboBox ItemsSource="{Binding DoubleClickActionOptions}"
+                      SelectedIndex="{Binding DoubleClickActionIndex}"
+                      AutomationProperties.Name="Double-click action"
+                      AutomationProperties.HelpText="Chooses what a double click on land or an object does: nothing, walk to the clicked point, or teleport to it." />
             <CheckBox Content="Use billboard impostors for distant residents"
                       IsChecked="{Binding AvatarImpostors}"
                       AutomationProperties.Name="Distant avatar impostors"

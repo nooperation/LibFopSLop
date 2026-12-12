@@ -1,7 +1,9 @@
 # FopSLop Viewer
 
-FopSLop Viewer is a modern Second Life client built with Avalonia and LibFopSLop. It is designed
-for keyboard-only use and for people who use a screen reader. The optional **World** tab provides a
+FopSLop Viewer is a modern Second Life client built with Avalonia and LibFopSLop. Its rendering,
+input, avatar and environment behavior are based on the official Second Life Viewer source code;
+see [../THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) for attribution and license terms. It is
+designed for keyboard-only use and for people who use a screen reader. The optional **World** tab provides a
 desktop OpenGL view of nearby terrain, prims, supported mesh/sculpt/GLTF geometry, and skinned avatar
 meshes with baked appearance textures, morph targets, and animation playback; Chat remains the default
 center tab. Profile pictures and Second Life map tiles are shown as images, while conversations and
@@ -27,7 +29,13 @@ The main window puts the two things that matter most in the centre of the experi
   unread counts, typing indicators, timestamps, transcript find, and transcript copy. Every chat
   uses one selectable text surface, so a mouse drag or Ctrl+A selects and copies text across
   multiple messages. Messages name the actual speaker (including you) and show scripted-object
-  names with an `(object)` marker so objects cannot impersonate residents.
+  names with an `(object)` marker so objects cannot impersonate residents. While you type, the
+  client sends the official CHAT_TYPE_START/STOP rows, starts/stops the typing animation and sends
+  an AgentUpdate carrying AGENT_STATE_TYPING (0x04, the bit `LLAgent::startTyping`/`stopTyping` set;
+  the simulator reads this byte, so any other value leaves the grid unaware that we are typing). Nearby chat input also
+  supports the official special-channel forms (`/20 text` and `/20text` speak on channel 20,
+  `/-5 text` on channel -5, and `//text` repeats the last explicit channel) as well as active-gesture
+  triggers (see the gesture bullet below).
 - Click a sender name (the cursor changes over it) to open that resident's profile. Right-click the
   chat, or press Shift+F10 on the focused transcript, for sender actions: View profile, Send IM, Add
   friend, Teleport to, Offer teleport, Request teleport, Report abuse, Block, Copy name/URL/mention
@@ -89,6 +97,39 @@ The main window puts the two things that matter most in the centre of the experi
   items and folders have an explicit Copy to My Inventory action.
 - Current Outfit tab with take-off, replace-with-selected, gesture activate/deactivate, saved-outfit
   wear/add, and automatic refresh after every outfit change.
+- Gesture input and playback follow LLGestureMgr: the active set loads from the login gesture list and
+  Current Outfit Folder gesture links, a chat line whose first space-delimited token matches an active
+  trigger starts that gesture and replaces the token with its replace text (or drops it), a gesture's
+  stored function key triggers it and consumes the key, and the numpad divide key opens chat with the
+  slash prefix (`start_gesture`). Steps play animations (start/stop), one-shot sounds and nearby chat,
+  with time, key-release and all-animations waits at the official 30 s / 600 s limits. Trigger matching
+  runs before chat-command parsing, so triggers such as `/surprise` fire. Diagnostics: `GET /gestures`
+  lists the active set with parsed steps, `gestureRefresh`/`gesture`/`gestureKey` input actions drive
+  loading, playback and stored-key presses, and `sendChat` sends through the composer's real trigger path.
+- ViewerEffect HUD trails (ViewerEffect, Medium 17) arrive on the agent and child-agent circuits and are
+  rendered with the official LLViewerPartSourceSpiral/Beam particle behavior: the one-metre helix of a
+  teleport point spiral and the source-to-target stream of an inventory/texture beam, for the whole
+  spiral family (types 7 beam, 9 point, 11 sphere, 12 spiral, 13 edit). Source and target UUIDs are
+  re-resolved from the scene every frame so a spiral follows a moving avatar, packed global positions
+  are shifted into the region scene frame, and a source that is unknown with no position drops the
+  effect as `LLHUDEffectSpiral::unpackData` does. Diagnostics: `GET /effects` lists the live rows with
+  the renderer's particle/vertex counts, and `spawnEffect` injects one locally for a capture. The
+  library exposes `client.Effects.SendPointAsync`/`SendBeamAsync`; the `viewer-effects` live feature
+  verifies a colocated peer receives both rows from the simulator. The client emits the official
+  teleport POINT spirals automatically: the departure spiral on TeleportStart through the origin
+  simulator, the arrival TeleportEnd spiral through the destination simulator once the new region's
+  `AgentMovementComplete` supplies the arrival position, and a login spiral on the first region ready
+  of a session (cyan EffectColor, 0.5 s, matching the official `LLTeleportHandler`/`LLStartUp` calls).
+  Selection and grab hints (LL_HUD_EFFECT_POINTAT, type 15) are broadcast with the official 57-byte
+  TypeData (source avatar, target object, object-local offset, point-at type), one stable effect id and
+  the 4 Hz / 5 cm update rule; clearing sends the NONE row with a zero duration. `WorldSelectionHints`
+  (the official `EnableSelectionHints`, default true) gates it. The hint also applies to our own avatar
+  locally, as `LLAgentCamera::setPointAt` does, so the third-person view shows our arm pointing.
+  Incoming rows pose the source avatar's left arm with a two-bone shoulder/elbow IK port of
+  `LLEditingMotion`: the target object (or an avatar's head) resolves in the scene every tick, the
+  0.1 s target-lag half-life and 0.5 s cubic ease-out match the official motion, the edit-plane
+  reflection handles targets behind the avatar, and the wrist resets to its rest rotation;
+  `/animations` reports each avatar's live `pointAt` state and whether the solve applied.
 - Notecard reading accepts version 1 and version 2 headers, leading UTF-8 BOMs, missing trailing
   braces, larger embedded-item blocks, and damaged embedded-item records (the readable text is
   recovered, and saving is disabled when the embedded inventory cannot be preserved).
@@ -118,8 +159,62 @@ The main window puts the two things that matter most in the centre of the experi
   strafe right below. Directional controls hold while the pointer or Space/Enter is held and send a
   stop on release; jump, fly, run, stand, sit, local teleport, region/SLURL teleport, home, teleport
   offers and lures, and script teleport requests remain available. While the World tab is selected,
-  W/S hold forward/backward, A/D turn left/right, and E jumps; the viewport takes keyboard focus
-  when the tab opens, and text fields keep their normal typing behavior.
+  W/S or Up/Down move, A/D or Left/Right turn, Shift+those strafe, E or PageUp jumps, C or PageDown
+  descends, Shift+C toggles the crouch (cleared by jumping or flying), F or Home toggles flight, and
+  Space stops movement, matching the official third-person
+  bindings in `app_settings/key_bindings.xml`; tapping a direction key twice quickly holds a temporary
+  run (the official `AllowTapTapHoldRun`); M enters first-person mouselook and Escape (or M again)
+  returns, with pointer motion turning the view and A/D strafing (on Windows the hidden pointer is
+  recentred each move so the view keeps turning at a screen edge, and the eye follows the avatar's
+  measured head height); while in mouselook the AgentUpdate HeadRotation carries the camera basis
+  (`LLAgent::getHeadRotation`) rather than the body yaw, so head-attached objects aim with the view; a script that took the left mouse button receives the click as the
+  `AGENT_CONTROL_ML_LBUTTON_DOWN/UP` (mouselook) or `AGENT_CONTROL_LBUTTON_DOWN/UP` control instead of a
+  world selection, as the official `script_trigger_lbutton` does; a plain left click on an object whose
+  click action is Sit, Pay, Buy, Open or Zoom runs that action (sitting, the pay dialog, the purchase
+  confirmation, the object-contents window when `LLViewerObject::allowOpen` passes, or the official Zoom
+  framing: the camera focuses the object's bounding-box centre at `extent.magnitude * 2 /
+  atan(angle_of_view)`), a disabled click action swallows the click, Open consumes the click even when the
+  object cannot be opened, and
+  otherwise a plain click on a physical or scripted object grabs it (the release touches it, and
+  dragging moves it, with the viewer's tractor beam streaming dots from the avatar to the object);
+  a left drag that does not grab or run a click action steers the avatar's body once it passes the
+  3 px drag threshold (the official arcball mouse steering: the pressed point fixes a rotation sphere
+  around the avatar's vertical axis, the old and new mouse rays' sphere angles become a yaw delta that
+  turns the body like `LLAgent::yaw` and is blocked while a script holds a yaw control, and the pressed
+  point is marked with the 2 s destination dot; there is no pitch component, and a drag while the camera
+  is focused on an object keeps that focus; diagnostics `renderer.frameLoop.cameraSteeringActive`/
+  `cameraSteerTarget`/`cameraSteerClockwise` and `pointer` start/end events);
+  a double click on land or an object runs the configured walk_to/teleport_to action (World preferences,
+  default no action: walk to the clicked point with the client autopilot, or teleport within the region
+  to it; a walk click on your own body targets 3 m ahead and a teleport to yourself or to an object with
+  its own touch/click action is ignored, as the official does);
+  an outgoing nearby chat line whose first space-delimited token matches an active gesture trigger starts
+  that gesture and is sent with the token replaced by the gesture's replace text, and a gesture's stored
+  function key triggers it and is consumed by the viewer (both outrank the chat-command and key bindings,
+  as the official's tool/gesture ordering does);
+  Ctrl+left grabs any object,
+  Ctrl+Shift spins it and Ctrl alone drags it vertically, matching the viewer grab tool; while seated,
+  A/D spin the camera
+  around the avatar, W/S orbit it in and out and E/C pitch it (vehicle and script-grabbed controls still
+  drive the avatar); the pointer turns into a hand over touchable or click-action objects and a move
+  cursor over physical movable ones, and Enter opens the chat entry (F8 focuses it from any tab);
+  Alt+Shift+F toggles the free-fly camera, where W/S move, A/D truck, E/C rise and
+  sink, the arrows yaw and pitch, Alt+arrows/WASD yaw and pitch, Ctrl+Alt+W/S pitch, Ctrl+Alt+Shift
+  pans, the pointer looks, and Z or Escape returns to third person. Alt+arrows/WASD orbit, dolly and pitch
+  the camera, Ctrl+Alt+W/S or Up/Down pitch it, and Ctrl+Alt+Shift+arrows/WASD pan it; the viewport takes
+  keyboard focus when the tab opens, and text fields keep their normal typing behavior.
+- Avatar name tags render the official status line above the display name: "Away", "Do Not Disturb" or
+  "Away, Do Not Disturb", derived from the signaled ANIM_AGENT_AWAY / ANIM_AGENT_DO_NOT_DISTURB
+  animations like `LLVOAvatar::idleUpdateNameTagText`, not from a message flag. Going away (the 300 s
+  window-idle timer, or the diagnostics `away` input action) now also sends the away animation request
+  and the AWAY control flag as `LLAgent::setAFK` does, so official viewers show our own "(Away)" tag and
+  slump pose; this viewer's animated tag comes from the signaled set, but the built-in away animation
+  asset itself is not fetchable from the grid (403), so our own avatar keeps its base pose. The resident's
+  active group title (the avatar's `Title` name-value pair) is drawn between the status line and the name,
+  matching the official `RenderGroupTitles = Always` default. Full ObjectUpdate name-value pairs are now
+  retained by the scene tracker (they were parsed but dropped), and `GET /avatars` reports each avatar's
+  `nameValues`; the simulator includes the `Title` pair in those updates (live: the self carried
+  `Title=A`, and a peer holding the Bad Coders "Member" title rendered "Member" above its name).
 - Landmark items open the world map at their stored position with a landmark marker, and the
   inventory context menu can teleport to them. A stale landmark whose region no longer exists
   reports a clear failure instead of silently doing nothing.
@@ -247,7 +342,28 @@ before starting the viewer:
 - `LIBFOPSLOP_DIAGNOSTICS_LOG=...` appends JSON events to a file and also enables it.
 
 The server binds only to `127.0.0.1`. Endpoints are `/status`, `/world`, `/events` (or `/logs`,
-optionally `?after=<sequence>`), `/screenshot` (PNG), `/texture?id=<uuid>` (PNG for a loaded scene
+optionally `?after=<sequence>&category=<name>&count=<n>`: `category` matches the event category and `count`
+keeps only the most recent N matching entries, so a busy region's thousands of frame-hitch/streaming rows do
+not bury the category under investigation), `/chat?count=<n>` (the open conversations with their recent
+messages, drafts, unread counts and typing text, so an agent can verify what the GUI transcript actually
+shows after a chat/gesture action), `/animations` (per-avatar raw simulator-signaled animation sets
+and the playback entries chosen from them, with the locally selected stand/walk/run base marked and the
+packet reception counters; compare it when a pose looks wrong to tell a signaled animation such as a
+custom AO or server-side fly asset from our speed heuristic. Each avatar also reports its incoming
+`pointAt` target/offset/type and whether the editing-pose solve applied, with `status` naming the
+failure reason), `/animesh` (the simulator's ObjectAnimation states joined with each object's scene
+mesh — local id, position, skin joint count, skin-weight presence and vertex count — plus whether the
+object is worn and its avatar, whether the renderer is currently skinning it, the palette joint count,
+and the playback's signaled/loaded/loading animation counts so a missing asset is distinguishable from
+a missing signal), `/animation?id=<uuid>` (loads one .anm through the viewer asset capability and
+reports its header — base priority, duration, loop window, ease durations, the parsed `handPose` value
+and name, joint count and per-joint rotation/position key counts — to separate a parser problem from
+authored content), `/skeleton?id=<avatar-uuid>` (the last fully composed skeleton pose: every joint's
+world/local position, rotation and scale, plus the applied hand pose and any active point-at hint, so
+animation, point-at and attachment-anchor problems can be inspected without a capture; omit `id` to
+list the avatars with a captured pose), `/effects` (the received ViewerEffect spiral/beam rows in scene
+coordinates with the renderer's live particle and vertex counts; `spawnEffect` adds one and the six
+spiral-family types are rendered), `/screenshot` (PNG), `/texture?id=<uuid>` (PNG for a loaded scene
 texture), `/material?id=<uuid>` (the raw GLTF JSON of a PBR material asset, showing authored texture UUIDs,
 factors and extensions — use it to tell a parser bug from authored content when a live PBR face looks wrong),
 `/textures?limit=N&sort=bytes|demand|size|id&preview=1&resident=1&bucket=N` (texture residency
@@ -287,6 +403,10 @@ parameter with topology/mirror/invert, flags, click action, attachment/owner ids
 TextureEntry faces, the parsed glTF material override faces, and whether the renderer has geometry/skin — with
 the composed `faceMaterials` texture slots and factors — including the rigged mesh skin's joint
 names and alternate-inverse-bind state — use it instead of joining `/world` with `/input textureEntry`),
+`/objectinventory?id=<uuid>` (the object's task inventory through the same AIS-with-legacy-fallback
+path the contents window uses: serial, each item's name/description/asset and creator ids, script
+`running`/`faulted`/`runtime`, plus the `canOpen` verdict from `LLViewerObject::allowOpen` so the Open
+click gate is testable without the UI),
 `/sculptmap?localId=<n>` (PNG of the decoded RGB position map one sculpted prim's surface is generated
 from, which separates "wrong map sampling" from "wrong texture mapping"), `/overrides?id=`/`?localId=`
 (the worn-mesh joint position overrides, scale locks and attachment-point position overrides currently
@@ -311,7 +431,10 @@ remote avatar, flexible — so an agent can see which mesh won and why a click m
 reports the static-cell pass's cells/batches/triangles tested and elapsed milliseconds, which exposes
 whether the per-object pick table and distance pruning are doing their job; `x`/`y` are
 viewport DIPs, whose size `/status.renderer.bounds` reports while `/screenshot` is in physical
-pixels), `/lights` (the scripted point/spot lights and reflection probes submitted for the scene, with
+pixels), `/camera` (the live camera state: eye/focus/up pose, avatar position and heading, orbit
+angles, following or focused-object state with the tracked id, mouselook flags and the measured
+`mouselookEyeHeight`, held keyboard camera input, the simulator's constraint plane, roll and the
+Shift/Ctrl wheel height offsets), `/lights` (the scripted point/spot lights and reflection probes submitted for the scene, with
 region-space positions, camera distances, cone/focus/falloff parameters and the spot/point shadow
 capture state — use it to explain lighting and shadow-pass cost), `/frames?count=N` (the most recent N
 rendered frames in chronological order: interval, render/scene/upload milliseconds and the process gen0
@@ -329,29 +452,70 @@ bind-pose local bounds centred on the presented root, the same window the billbo
 `/environment` (the region's ExtEnvironment document as parsed by the client: day length/offset, every
 day-cycle track keyframe, the inline sky frame settings — sun rotation, sunlight color, haze and
 cloud parameters — and the resolved `current` sun direction/colors/daylight plus the evaluated
-`atmosphericHorizonColor`/`atmosphericSunHorizonColor`/`atmosphericZenithColor`; `?position=0..1` resolves
+`atmosphericHorizonColor`/`atmosphericSunHorizonColor`/`atmosphericZenithColor`; `current` is resolved
+from the document actually driving the renderer — experience push, parcel or region — with
+`activeSource`/`activeEnvironmentName`/`activeDocumentFrames`/`activeDocumentTracks` describing it,
+while `region` and `parcel` still return those documents for comparison; `?position=0..1` resolves
 an arbitrary day-cycle time for A/B captures), `/config`, `/health`, and `POST /input`. `/events` also carries
 `Trace` warnings and errors under the `trace` category — shader-compile fallbacks, renderer warnings and GL
 problems reach an agent without a debugger or stderr capture; the listener deduplicates and rate-limits them,
 and the `traceProbe` input action emits one synthetic warning as an end-to-end self-test. A world right-click
 also records a `context-menu` event with the target object (or null), the focus point and the built menu items
-with their enabled state, so object/ground/sky menus can be verified without UI Automation. Frames that miss
+with their enabled state, so object/ground/sky menus can be verified without UI Automation. Real pointer input is
+recorded under the `pointer` category (hover samples at most once per second, every press/release/wheel notch
+with the viewport-relative point, pointer type and event source); no `pointer` record while clicking means the
+event never reached the viewport's hit-testing, not that picking failed. Child-region SimulatorFeatures
+documents and ExtEnvironment day cycles are recorded under the `neighbor` category (parsed
+AvatarHoverHeight/PBR-terrain/GLTF flags, physics shape types, material limits, and the environment's
+name/default flag/day length/day offset/track count, or the failure code), so per-region feature and
+environment support across a border can be read from `/events`; `RegionsClient.GetSimulatorFeatures(handle)`,
+`GetHandshake(handle)` and `GetEnvironment(handle)` expose the same documents. `/status.scene` reports
+`connectedRegions` (the current and child-agent grid cells, as `x`/`y`) and `neighbourTerrainPatches` (terrain
+patches outside the active region's 0..(256/size) grid), `waterBodies` (how many connected-region water
+quads the scene built), `neighbourWaterHeights` (each child handshake's water height; every connected
+region renders its own water body at that height, while holes around the camera use the agent region's
+height) and `regionTerrainMaterials` (how many child-region terrain materials the scene maps; each child
+region's patches use its own handshake detail textures and height bands), so a border-rendering gap can be
+told apart from a missing child connection, missing neighbour `LayerData`, or an unexpected water-height or
+terrain-material difference. Frames that miss
 vsync are recorded under the `frame-hitch` category (at most one per second) with the interval, render/scene/upload
 milliseconds, GC gen0/1/2 and allocated-byte deltas since the previous reported hitch, visible batches, texture and
 upload counters, and the animation-frame latency, so a hitch can be correlated with a collection or a streaming
 upload instead of being inferred from a 600-frame average. Synthetic input actions are `selectWorld`,
-`selectChat`, `press`, `move`, `release`, `wheel`, `orbit`, `zoom`, `resetCamera`, `focusCamera`
+`selectChat`, `press`, `move`, `release`, `wheel`, `key` (raises a real Avalonia key event through the
+window's tunnel handlers, so the World tab bindings are testable without OS input; takes an Avalonia
+`key` name such as `W`, `F12`, `D1`, `OemMinus`, `PageUp`, `down` defaulting to true, and the same
+`modifiers` string; the response reports `handled`), `orbit`, `zoom`, `resetCamera`, `focusCamera`
 (takes region-space `x`/`y`/`z` and re-centres the orbit camera there, which frames a peer avatar
 without driving the UI), `cameraPose` (takes region-space `eyeX`/`eyeY`/`eyeZ` and
 `focusX`/`focusY`/`focusZ` and places the eye and focus directly, bypassing avatar follow and orbit
 smoothing — use it for repeatable captures from viewpoints the UI cannot reach), `look` (resolves an object `id` or `localId` to its live posed attachment or
 composed linkset position and focuses the camera there; avatars aim 1.4 m above their root, so an agent
-can frame any object or avatar in one call), `teleport`, `turn`,
+can frame any object or avatar in one call), `touchObject` (sends the real click/touch a script
+receives to an object `id` or `localId` without picking it on screen — use it to drive gift boxes,
+vendors and scripted click handlers that hold content not standing in the region), `teleport` (within
+the current region; region-local
+`x`/`y`/`z`), `teleportRegion` (cross-region verification: `gridX`/`gridY` are region grid indices
+as shown on the map, `positionX`/`positionY`/`positionZ` are region-local metres, optional
+`lookAtX`/`lookAtY`/`lookAtZ`; waits for the TeleportFinish handoff and reports the entered region),
+`teleportRegionByName` (the same teleport but taking a plain `name`, resolved through the viewer's
+ordinary map name lookup with the same `positionX`/`positionY`/`positionZ` and `lookAt` fields, so an
+agent can reach named public content without knowing its grid coordinates),
+`hitTest` (takes viewport-relative `x`/`y` and reports what Avalonia's hit testing returns: hit
+control type/name, whether it is the 3D viewport, its ancestors, the viewport's
+`IsHitTestVisible`/enabled/bounds origin and every visual at the point — use it when a real mouse
+click does not reach the world), `turn`,
 `walk`, `stopWalking`, `stand`, `pickAvatar`, `pointShadows`, `spotShadows`, `directionalShadows`, `terrainDebug`,
 `bloom`, `hud` (with `enabled`; hides the worn HUD overlay so world captures are not covered by HUD
-panels — the fixture's checker HUD otherwise sits across the view centre), `hoverText` (with
+panels — the fixture's checker HUD sits in the top-left corner, and the toggle removes it entirely),
+`hoverText` (with
 `enabled`; A/Bs the llSetText hover-text pass, which draws each object's Text in its TextColor above
 the object using LLViewerObject::updateText's scale.z*0.6 anchor and LLHUDText's 8 m/4 m fade),
+`chatBubbles` (with `enabled`; A/Bs the nearby-chat bubble pass above avatars — bubbles use the
+same black-outlined text texture path as hover text, expire after 24 s and show "..." while the
+speaker types), `chatBubble` (injects one live bubble for a capture: `avatar` = resident UUID,
+`text`), `say` (sends nearby chat as the signed-in resident: `text`, optional `kind` =
+`normal`/`whisper`/`shout`; pair it with a second viewer to verify chat and bubble delivery),
 `debugView` (with `mode`:
 1 renders world-space vertex normals as RGB, 2 renders the unlit base texture colour, 0 restores
 normal shading; `meshBuilds.debugView` reports the active mode — use it to audit windings, normal
@@ -365,7 +529,11 @@ frame-rate cap from `value`; 0 is unlimited), `renderPump` (with `enabled` and a
 `milliseconds` interval, 1–33 ms, default 16, forces the dispatcher-timer invalidation pump on or off; it can
 break a 30 Hz Avalonia compositor cadence lock, but an interval sweep showed the lock flips on its own and 4/8/12/16 ms
 all produced both 16.7 and 33 ms p50 runs, so pacing stays a manual A/B probe; `frameLoop.renderPumpEnabled` and
-`renderPumpIntervalMs` report the state), `impostors` (with `enabled`, switches the farthest `limit` remote avatars — default 4 —
+`renderPumpIntervalMs` report the state; `frameLoop.attached`, `renderedFrames`,
+`renderTimerRunning`, `topLevelKind`, `topLevelHandlePresent` and `userInteractive` are the first
+things to read if `/status.renderer.status` says "3D initializing" — the offline fixture starts on the
+Chat tab, so the viewport only attaches after `{"action":"selectWorld"}`, and a `renderer` event fires
+once if no frame arrives within 10 s), `impostors` (with `enabled`, switches the farthest `limit` remote avatars — default 4 —
 beyond `minimumDistance` metres — default 18 — to a baked camera-facing card instead of their full skinned
 batches; the tier is on by default and this action overrides it for A/B runs; a candidate keeps its full
 geometry until its first bake lands (a card is not created until the avatar has drawable overlay batches),
@@ -432,6 +600,12 @@ offset through AgentPreferences, clamped to the official −3..3 m, and the effe
 `/avatars` row's `hoverHeight`/`renderRoot`), `sitGround` (sits the local avatar on the ground),
 `stand` (stands it up through the view-model command so the seated state updates), `environmentPosition` (forces a
 day-cycle position 0..1 for sky/lighting captures; omit or send null to resume the region clock),
+`environmentPush` (drives the experience-push path without a script: `pushAction` clear/full/partial,
+optional `transitionSeconds` (default 5), `settings` as an LLSD-notation sky/water map for partial pushes,
+and `assetId` for a full settings-asset push; `environmentSource`/`environmentName` on `/status` show the
+result), `experiencePermission` (simulates the local experience permission pump with `experience` and
+`permission` = Allow/Block/Forget: blocking clears a matching pushed environment instantly, forgetting
+over one second; it does not write the grid),
 `freezeTime` (with `enabled`, optional `time` seconds; freezes the render clock so water ripples, cloud drift,
 texture animation and the particle step stop advancing, making A/B captures pixel-stable; the sky shares the
 same clock, and enabling it also resets flexible prims to their rest pose and pauses their rebuilds;
@@ -448,10 +622,9 @@ day/dusk A/B captures), `atmosphereOverrides` (forces the rainbow/halo optics wi
 (`atmosphericsFuncs.glsl` `calcAtmosphericVars`: per-channel haze transmittance plus the sun-ward additive
 glow applied like the deferred `atmosFragLighting`) and the legacy square-exponential distance fog toward the
 horizon colour; the fixture and underwater rendering always use the legacy path),
-`cloudModel` (`mode` 0 = authored cloud_id smoothstep, 1 = official `cloudsF.glsl` density model on the
-cloud-dome planar UV, 2 = the same density model on the perspective ground-plane UV; mode 1 is only
-well-conditioned near the zenith because the official dome is a 22.5° cap, while mode 2 reads naturally
-across the sky; `/status.renderer.cloudModel` reports the active mode),
+`cloudModel` (`mode` 0 = the default authored cloud_id/procedural smoothstep, 1 = the official
+`cloudsF.glsl` density model on the sky box's per-face UV, 2 = the density model on a perspective
+ground-plane UV for A/B comparison; `/status.renderer.cloudModel` reports the active mode),
 `sunTextureOverride` (forces the `sun_id` texture via `id`, null to resume; the frames usually leave
 it null, so this A/Bs the authored sun disc),
 `resetPerformance` (starts a fresh frame-timing/stage-average and managed-allocation measurement window;
@@ -488,8 +661,45 @@ filters default off and are not persisted. `uvChecker` replaces every base textu
 nearest-filtered UV checkerboard (red U=0 band, green V=0 band) while keeping each material's
 texture-entry transform, so a screenshot shows exactly which texture-space region a surface samples;
 it is the fastest visual check for a transposed or mis-scaled UV mapping.
+`spawnEffect` injects a received viewer-effect trail into the renderer without another avatar: `kind` is
+`point`, `beam`, `sphere`, `spiral` or `edit`; `source`/`target` are UUIDs resolved from the scene
+(including the self avatar); `position` is a region-local `[x,y,z]` for effects with no source object;
+and `r`/`g`/`b`/`a` are 0–255. `GET /effects` shows the active rows plus `viewerEffectParticles` and
+`viewerEffectVertices` from `/status.renderer.frameLoop`. `away` takes `{"enabled":true|false}` and runs
+`LLAgent::setAFK`/`clearAFK` (AWAY control plus the ANIM_AGENT_AWAY start/stop) without waiting for the
+300 s idle timer; pair it with `/animations` and the `gui-peer-away` live fixture (which steps aside and
+goes AFK for 30 s) to verify the name-tag status line.
+`pointAt` broadcasts the selection/grab hint through the simulator for another viewer to observe:
+`objectId` (or `target`) is the scene object, `x`/`y`/`z` are the object-local offset, `grab: true`
+uses the drag variant, and an absent/empty objectId clears it; the response reports the stable
+`effectId`. Pair it with the `gui-peer-pointat` live fixture (`--target <avatar-uuid>` selects whose
+rows to assert) to verify the target row and the clear row.
+`resetSkeleton` runs the avatar menu's skeleton recovery for `objectId`/`target` (default: self);
+`animations: true` also stops/restarts the motions. Pair it with the `gui-peer-reset` live fixture to
+observe the type-19 row on another viewer.
+`reloadAvatar` runs the menu's Reload Avatar for `objectId` (self is refused): it drops the resident's
+baked and attachment textures from the scene/asset caches, re-queues them and rebuilds the body; the
+`avatar-reload` event reports the object/texture counts.
+`teleportLocal` teleports within the current region (`x`/`y`/`z`) through
+`MovementClient.TeleportWithinRegionAsync` so an agent can explore a region's content without a remote
+teleport.
+`activateWindow` brings the viewer window to the foreground; the renderer presents at 4 FPS while the
+window is inactive, so live frame-rate and input-focus measurements need it.
 `press` and `move` accept a `modifiers` string, for example `"Alt, Control"`, to exercise picked-point
-camera controls. Camera status includes the rendered `eye`, `focus`, `focusDistance`, and
+camera controls; `press` also accepts `clickCount: 2` to replay the second click of a double click, which
+runs the configured `doubleClickAction` (`mode` 0 none / 1 walk / 2 teleport, the same setting as the
+World preferences) and reports `lastClickAction` `WalkTo`/`TeleportTo`/`TeleportToIgnored`;
+`navigateMarker` shows the walk destination dot at `x`/`y`/`z` region coordinates (or clears it with
+`{"clear":true}`), `zoomObject` with `id=<uuid>` frames an object exactly like the Zoom click action
+(resolved world transform, official bounding-box distance), and `recaptureProbes` forces the
+reflection-probe cubemaps to recapture in the current
+frame state (`frameLoop.probeCapturesPending` reaches zero when the incremental six-faces-per-probe capture
+finishes). `release` runs
+the same release path as a real pointer, ending an injected object grab
+(ObjectDeGrab) and script click. The `press`/`move`/`release` responses report `objectGrabActive`, the
+`grabRejection` reason when a grab did not start (`no-pick`, `hud`, `avatar`, `attachment`,
+`not-grabbable`, `other-region`, `root-missing`, …) and `lastClickAction` from the click-action routing.
+Camera status includes the rendered `eye`, `focus`, `focusDistance`, and
 `followingAvatar` state; `distance` retains the avatar-follow zoom setting.
 `pickAvatar` tests
 the animated avatar layer alone, which is useful when an attachment or transparent object intercepts
@@ -535,6 +745,20 @@ the diagnostics URL.
   `%LOCALAPPDATA%\LibFopSLop\viewer\settings.json` and deletes it on exit. The on-disk format is camelCase (for
   example `"worldDynamicRenderResolution": true`); the loader also accepts PascalCase, so hand-written diagnostic
   files in either spelling work.
+- **How do I drive a live GUI session without typing credentials?** Debug builds auto-login when
+  `LIBFOPSLOP_VIEWER_TEST_USER`, `LIBFOPSLOP_VIEWER_TEST_DIGEST` (base64 of the 16-byte legacy MD5 credential
+  digest) and optionally `LIBFOPSLOP_VIEWER_TEST_START` are set (`App.TryAutoLogin`). The digest is
+  password-equivalent and is fed through `LoginCredential.FromDigest`; feeding it to the normal login form instead
+  would hash it a second time and the grid answers `LoginRejected`. The local smoke-credential file stores
+  DPAPI-protected digests (not plaintext), so decrypt it in memory and pass the bytes — `agent-temp/start-live-viewer.ps1`
+  does exactly that against the first smoke client.
+- **How do I test gesture input without the UI?** `POST /input {"action":"gestureRefresh"}` then poll
+  `GET /gestures` until `loaded` is true. `{"action":"gesture","selector":"<name|trigger|index|uuid>","fromKey":false}`
+  plays one, `{"action":"gestureKey","key":<stored byte>,"mask":<0-7>}` presses a stored key (`release:true`
+  unblocks a key-release wait), and `{"action":"sendChat","text":"<trigger> hello"}` drives the composer's
+  chat-trigger rewrite. Stored keys use the official KEY codes: F1–F12 are 0xA1–0xAC, letters/digits are
+  ASCII, and 0xFF (`KEY_NONE`) means no key; the mask is Ctrl 1 / Alt 2 / Shift 4. The `gesture` event
+  category records loads, trigger fires, key fires and playback starts.
 - **Where is live content for a renderer feature?** `GET /materials?feature=pbr|normal|specular|bump|glow|fullbright|blend|
   mask|planar|legacy|animation|exclusion&count=32` scans every scene object and returns resolved positions (posed attachments,
   composed linkset children), matching face indices and a sample material. Follow with `/object?id=` for the wire
@@ -591,15 +815,47 @@ the diagnostics URL.
 - **Render regression against baselines.** Start the fixture with `tools/start-world-fixture.ps1` (isolated
   `{}` settings, so captures do not depend on saved quality/draw-distance preferences), then
   `tools/render-regression.ps1 -BaseUrl http://127.0.0.1:18766` captures
-  the fixture's `default`, `water`, `mask`, `hud` and `reflection` (raw planar reflection) views with fixed camera
-  poses, a frozen clock and particles disabled, then compares them pixel-by-pixel with the baselines in
-  `agent-temp/render-baseline`. `-UpdateBaseline` accepts the current output, `-Views` picks a subset, and
-  `-MeanTolerance`/`-ChangedTolerance` tune the pass rule. A per-view warm-up pass plus a wait for two planar
-  reflection captures since the camera change make all five views byte-identical across consecutive runs in the
-  fixture (and across fixture sessions started by the launcher).
+  the fixture's `default`, `water`, `mask`, `hud`, `reflection` (raw planar reflection) and `beam` (tractor
+  beam during a Control+grab) views with fixed camera poses, a frozen clock and particles disabled, then compares
+  them pixel-by-pixel with the baselines in `agent-temp/render-baseline`. `-UpdateBaseline` accepts the current
+  output, `-Views` picks a subset, `-QualityLevel` pins the quality preset (default 2 = High: the reflection view
+  and the wall's mirror probe only exist at level 2+; the harness asserts the tier took effect before capturing),
+  and `-MeanTolerance`/`-ChangedTolerance` tune the pass rule. A per-view warm-up pass plus a wait for two planar
+  reflection captures since the camera change make the views byte-identical across consecutive runs in the
+  fixture; before capturing, the harness also freezes the clock and forces a reflection-probe recapture
+  (`recaptureProbes`, waiting for `frameLoop.probeCapturesPending` to reach zero and for the frozen flexible
+  rebuild to settle), because the probe cubemaps the water reflects are otherwise captured over the first
+  start-up frames at whatever animation phase the frame timing produces. On the frozen clock the
+  directional-shadow cascades also refresh continuously (swapping a dynamic mesh — flexible prims,
+  self/remote avatar overlays — marks them dirty), so a capture never inherits a shadow map cached from an
+  earlier camera or animation pose; that cache was the root cause of the two-state regression that made
+  sessions disagree by ~5 % of the water view. Each view may still define an optional `<view>-alt.png`
+  accepted baseline for future bimodal cases. The pinned tier
+  is part of the baseline definition, so changing `-QualityLevel` invalidates every baseline.
+- **Per-view frame-pacing benchmark.** Against the same running fixture,
+  `tools/render-view-benchmark.ps1 -BaseUrl http://127.0.0.1:18766` measures the regression cameras
+  (`default`, `water`, `reflection`, `beam`) with the quality tier pinned: it activates the window
+  (the renderer presents at a reduced rate when inactive), warms up each view, waits for probe
+  captures, static-cell uploads and queued textures to reach zero, freezes the clock, resets the
+  performance window, then records `frameTiming` (average/p50/p95/p99/hitches), `stagesAverage` and
+  the mesh-build counters into a table and `agent-temp/render-benchmark.json`. `-Compare <previous>`
+  prints per-view interval deltas and fails beyond `-MaxRegressionPercent` (default 30; the reflection
+  view re-renders scene into its planar target every 8th frame, so compare whole runs rather than
+  isolated windows). `-GpuTiming` enables `EXT_disjoint_timer_query` through the runtime `gpuTiming`
+  action (no restart or environment variable needed) and adds a GPU stage table plus
+  `gpuSceneMs`/`gpuShadowMs`/`gpuSpotShadowMs`/`gpuPostMs` fields to the JSON — use it to tell a
+  CPU-submission frame from a GPU-bound one. `tools/benchmark-world-fixture.ps1` and
+  `tools/benchmark-live.ps1` remain the self-contained single-scene benchmarks (density fixture and
+  live region respectively).
 - **Which lights and shadows are active?** `/lights` lists scripted point/spot lights, reflection probes and the
   point/spot shadow capture state; `pointShadows`, `spotShadows` and `directionalShadows` A/B them
-  (`renderer.shadowsEnabled` reports the active toggles).
+  (`renderer.shadowsEnabled` reports the active toggles). `{"action":"shadowDebug","enabled":true}` paints every
+  fragment with its directional-shadow factor (white = lit by the sun, black = shadowed by the cascades), so a
+  stale, mis-centred or misaligned shadow map is visible directly. `renderer.frameLoop.spotShadowCaptures`/
+  `pointShadowCaptures` are cumulative atlas recapture counters, and `spotShadowSlots`/`spotShadowNeedsCapture`
+  show which of the two spot slots currently hold a capture and which are dirty (a dynamic caster inside a
+  light's influence re-renders only that slot, throttled to every other/third frame); sampling the counters
+  twice shows the actual recapture rate.
 - **Where do the allocations come from?** After `resetPerformance`, the timer counters
   (`worldTickAllocatedBytes`, `lodScanAllocatedBytes`, `radarTickAllocatedBytes`, `animationTickAllocatedBytes`) plus
   `frameLoop.frameUpdatingAllocatedBytes`/`renderAllocatedBytesPerFrame` split the process rate by subsystem.
@@ -680,9 +936,23 @@ Grid HTTP uses a bounded connection pool (32 per server, HTTP/2 preferred with a
   skeletal distortions are applied, head/upper/lower/eyes/
   hair/skirt faces use the appearance service's baked images when the region supplies them, and the
   stand animation plus simulator-signaled animations are sampled at 20 Hz, blended by joint weight
-  and priority with the viewer's cubic ease-in/ease-out curves. Walk and run are
-  selected locally from observed avatar speed, because simulators do not broadcast other residents'
-  locomotion animations. The self avatar's wearable layers are also composed client-side from the
+  and priority with the viewer's cubic ease-in/ease-out curves. AvatarAnimation is a full state and
+  modern simulators include a server-side locomotion base in it (often an asset outside the viewer's
+  built-in stand/walk/run table, such as the server walk and fly assets), so playback mirrors the
+  signaled set exactly, as the official viewer does; only an empty state falls back to a locally
+  selected stand/walk/run base from the observed avatar speed. `GET /animations` reports both sets so
+  a pose can be traced to the simulator, an attachment script, or the fallback. The winning keyframe
+  animation's `hand_pose` header is applied as the `Hands_*` morph weights using the viewer's rule
+  (highest animation priority wins, LLHandMotion's relaxed pose by default; while a POINTAT hint is
+  active LLEditingMotion's relaxed right hand wins); pose changes cross-fade over LLHandMotion's 0.2 s
+  by rebuilding the body at several steps through the fade, the upper-body geometry is rebuilt from
+  the cached appearance, and `GET /animations` reports each avatar's
+  `handPose`/`handPoseName`/`handPoseBlending`. Avatars also blink on LLHeadRotMotion's random
+  0.5–8 s schedule (Blink_Left/Blink_Right head morphs: 15 ms per eye movement with the right eye 5 ms
+  behind, 30 ms closed hold, then opening); the blink curve is reported as `blinkLeft`/`blinkRight` in
+  `/animations`. Blinks are held open when `LIBFOPSLOP_WORLD_FIXTURE=1` so render-regression captures
+  stay deterministic. The self avatar's
+  wearable layers are also composed client-side from the
   Current Outfit Folder: `SecondLifeWearableCompositor` applies the `avatar_lad.xml` layer sets
   (global and parameter colors, alpha parameters, static color and mask TGA layers, visibility masks,
   and the `IMG_INVISIBLE` sentinel), publishes head/upper/lower/eyes/hair/skirt composites at up to
@@ -703,6 +973,24 @@ Grid HTTP uses a bounded connection pool (32 per server, HTTP/2 preferred with a
   `LLViewerObject::getBakedTextureForMagicId`, and the sentinel placeholders are never
   downloaded. Avatar overlay batches resolve loaded texture alpha, so masks present in the
   server-baked body textures blend like static materials instead of rendering as opaque faces.
+  Animesh (animated mesh) objects consume the simulator's ObjectAnimation states through the live
+  `ObjectAnimationSignaledEvent` stream (the region-entry seed alone missed states that arrived
+  later): their `.anm` assets are priority-blended and sampled into a default-skeleton pose, a
+  per-object skin palette is built every animation tick and the object renders through the dynamic
+  mesh at 20 Hz with that palette; static cells exclude it while it is animated, so no bind-pose copy
+  lingers. A replay (a larger sequence id for an already-signaled animation, the official
+  `processAnimationStateChanges` rule) restarts that animation, and each animation's clock starts when
+  its asset arrives rather than when the signal arrived, so a slow download cannot consume a short
+  non-looping clip. Animated mesh attachments worn on avatars are skinned by their own palette too:
+  the worn-object branch of the dynamic mesh build places them in avatar space under the avatar root,
+  while the avatar overlay skips any object with an active palette (so the bind-pose copy does not
+  double-draw), and a palette start/stop swaps the attachment between the two meshes on the next
+  build. Static cells keep being reused while palettes exist: an object's palette membership is folded
+  into its cell's cache serial, so only the cell whose static contents changed is re-tessellated. The
+  dynamic build sizes its buffers from the dynamic content only and skips the static duplicate-prim
+  scan, which keeps the 20 Hz rebuild cheap at mesh-heavy regions. `GET /animesh` reports each state
+  with its scene mesh, palette, signaled/loaded/loading animation counts and `worn`/`avatarId`. The
+  World tab must be selected for the animation tick to run (the viewer starts on Chat).
   Remote overlays keep fully skinned bodies and garments for only the nearest 12 peers (self is
   exempt); the rest of the in-range crowd is drawn as merged low-poly proxy stand-ins. On top of that,
   the farthest remote avatars past 18 m (up to four) are cached as per-avatar 256² billboard
@@ -723,7 +1011,11 @@ Grid HTTP uses a bounded connection pool (32 per server, HTTP/2 preferred with a
   Right-clicking a resident in the 3D view offers the official per-resident render setting — Render
   normally, Always render (exempt from both limits) and Never render (always a jelly doll) — persisted
   like `LLRenderMuteList`; blocking still hides the avatar regardless, matching `getOverallAppearance`'s
-  priority order. The `avatarComplexity` action sets the limit, `avatarSurfaceArea` the area limit,
+  priority order. The avatar menu also carries the official Reset Skeleton / Reset Skeleton and
+  Animations recovery actions (`LLHUDEffectResetSkeleton`): self broadcasts the type-19 row so nearby
+  viewers reset too and, with animations, stops every motion through the simulator
+  (`gAgent.stopCurrentAnimations`); another resident resets locally and restarts its signaled motion
+  set. The `avatarComplexity` action sets the limit, `avatarSurfaceArea` the area limit,
   `avatarComplexityMode` the friends mode and `avatarRenderMode` one resident's mode for A/B runs.
   Residents blocked through the grid mute list render as the official `AOA_INVISIBLE`: their body,
   attachments, name tag and impostor card disappear entirely (Agent-id mutes only, matching
@@ -748,11 +1040,19 @@ Grid HTTP uses a bounded connection pool (32 per server, HTTP/2 preferred with a
   procedural sky/ground environment term, and up to eight scripted local point lights with the viewer's
   legacy distance attenuation. Lighting is evaluated in linear space: base, emissive, and environment
   textures are decoded from sRGB, and the final color is encoded back to sRGB. A world-space procedural
-  sky adds a sun disc, glow, and FBM clouds; when the EEP sky frame carries a `cloud_id` the sky pass
-  samples that authored tiling cloud map instead (white-cloud smoothstep, procedural noise as the
-  fallback). The official cloudsF.glsl density model and its parsed parameters were evaluated but turn
-  into a uniform speckle sheet under our planar cloud projection (it needs the official dome UVs), so the
-  authored-map look is kept; distance fog blends geometry into the same atmosphere.
+  sky adds a sun disc, glow and clouds; the default cloud layer is the authored `cloud_id` map (or
+  procedural noise) through the earlier white-cloud smoothstep, which reads better with our noise stand-in
+  than the official density model. The official `cloudsF.glsl` density model is implemented behind
+  `cloudModel` mode 1 on the sky box's per-face UVs (`cloudsV.glsl`: each of the six camera-centred box
+  faces carries its own 0..1 UV, X-flipped and zoomed by `cloud_scale`); its cube-face seams and blotchy
+  procedural-noise pattern made it the A/B option rather than the default, with the ground-plane UV
+  comparison at mode 2. When no environment is resolved, the sky uses the official default sky's
+  legacy-haze coefficients (blue/haze densities, ambient, `max_y` 1605 and glow) instead of zeros, so the
+  official model and the atmospheric fog have real data. Distance fog blends geometry into the same atmosphere.
+  The sun and moon discs follow `LLVOSky::updateHeavenlyBodyGeometry`: a camera-aligned billboard with an
+  angular radius of `0.1 × sun_scale/moon_scale × diskRadius` (0.5 sun / 0.45 moon, so 0.05/0.045 rad at
+  scale 1), enlarged 30% horizontally and 20% vertically toward the horizon, drawn only while the body is
+  above the horizon. The sky frame's `sun_scale`/`moon_scale` are parsed and blended with the day cycle.
   Water uses animated multi-directional ripples (or the region water track's authored `normal_map` when
   the grid supplies one), Fresnel-weighted environment reflection, a sun glint, and screen-space refraction.
   The water track is resolved at the active day position and its bounding keyframes are blended
@@ -794,9 +1094,21 @@ Grid HTTP uses a bounded connection pool (32 per server, HTTP/2 preferred with a
   target, and follow-velocity/ribbon particles orient along their motion. Particles sample the region
   wind at their own positions; only emissive particles are fullbright, while ordinary particles use
   camera-facing lighting normals. Particle alpha and UV state are independent of previously drawn
-  materials. Wind for neighbouring-region particles still uses the agent region's lattice. Scripted reflection probes
+  materials. Particles sample the wind lattice of the region that owns their emitter, so border sources
+  react to their own simulator's wind (flexible prims keep the agent region's field, matching the
+  viewer's `gAgent.getRegion()->mWind`). Received viewer effects use their own trail simulator with the
+  same camera-facing soft-dot draw: `LLHUDEffectSpiral` spawns at 40 Hz (spiral family: a 0.25 m dot on
+  a one-metre helix with `-0.5..+0.5` vertical travel, one second of life, alpha fading to zero; BEAM:
+  a 0.1 m dot interpolating source to target over half a second, alpha ending at 40%). Effects are
+  drawn on the scene depth buffer inside the particle stage, so the frozen-clock and particles-disabled
+  diagnostics keep regression captures deterministic; `/status.renderer.frameLoop` reports
+  `viewerEffectReady`, `viewerEffectCount`, `viewerEffectParticles` and `viewerEffectVertices`.
+  Scripted reflection probes
   contribute their ambiance with clip-distance falloff for the four nearest probes; the two nearest
   probes' captured 128×128 cubemaps are blended by influence, and dynamic probes recapture periodically.
+  A settled sky/water environment change (region/parcel/experience selection, time preset, forced
+  environment position or atmosphere gradient) also recaptures the static probes, matching the viewer's
+  reflection-map reset on sky changes; `/status.scene.probeRevision` reports the capture counter.
   Directional sunlight uses two 1024² shadow cascades packed into one 2048×1024 depth atlas with a
   9-tap PCF filter; the two nearest spot/projector lights use 512² shadow faces in the bottom half of
   a shared 1024² shadow atlas, and the nearest point light uses six 256² cube faces in its top half.
@@ -841,20 +1153,37 @@ Grid HTTP uses a bounded connection pool (32 per server, HTTP/2 preferred with a
   updates, rather than a 30 Hz render timer. Alt+left-drag focuses the clicked surface and combines
   horizontal orbit with vertical dolly (the official `0.99^dy` curve, so dragging down zooms in);
   Ctrl+left-drag also focuses the picked world point and orbits around it, Ctrl+Alt+left-drag orbits
-  that point, and Ctrl+Alt+Shift or Ctrl+Shift with the left button pans. Modified camera drags wait
+  that point, and Ctrl+Alt+Shift or Ctrl+Shift with the left button pans. A focused object keeps moving
+  with its target while it is alive (the official `mTrackFocusObject`). Modified camera drags wait
   for the official 4-pixel slop before moving, so a click that only focuses does not nudge the view.
-  The wheel zooms by the official `2^0.25` distance step per notch. The right button selects the
+  The wheel zooms by the official `2^0.25` distance step per notch; Shift+wheel raises or lowers the
+  focus point and Ctrl+wheel raises or lowers the camera (0.1 m per notch, the viewer's rear-view offset
+  tweaks). Shift+Q/E roll the camera 45°/s
+  (Shift+E rolls right) and Ctrl+Shift+Q/E resets the roll, matching the official third-person
+  bindings; the rolled up axis feeds the view matrix, picking, and name-tag projection.
+  The right button selects the
   clicked object (or ground) and opens the object/ground context menu; middle-drag pan is a
   non-official convenience. Escape or resuming movement returns to avatar following, and a plain
-  left drag that starts on the self avatar enters mouse steering (follow plus orbit). Plain left-click
+  left drag enters the official arcball mouse steering on any surface, turning the avatar's body rather
+  than orbiting the camera. Plain left-click
   still selects objects. Right-clicking selects the whole linkset family and draws an official-style
   selection silhouette: `WorldSelectionGeometry` extracts the family's triangles from the built static
   and dynamic meshes, and a two-shell, depth-tested, depth-write-off alpha pass outlines it (yellow for
   a normal selection, dim cyan for the transient right-click context selection; avatars and skinned
   attachments use a bounds box). The right-click menu is built by `WorldObjectContextMenu` from the
   object's flags and click action: Touch (with the picked face/ST/UV), Sit here, Stand up when seated
-  on the selection, Pay for objects that take money, Properties, Profile for avatars, and Zoom In;
-  ground and sky offer Sit here and Zoom In. Region environment lighting comes from the EEP day cycle:
+  on the selection, Take / Take copy / Delete for objects the agent may take or delete (attachment
+  linksets are excluded; Take is hidden without permission while Take copy and Delete stay visible
+  disabled, matching menu_object.xml), Pay for objects that take money, Buy… for for-sale objects,
+  Open for objects whose click action is Open and whose tasks the agent may open, Properties, Profile
+  for avatars, and Zoom In; ground and sky offer Sit here and Zoom In. Right-clicking a resident — or
+  any object worn by one, which resolves to its avatar like `find_avatar_from_object` — opens the
+  avatar menu: Profile, IM, Add Friend (disabled for existing friends), Zoom In, the render-mode group,
+  Reset Skeleton / Reset Skeleton and Animations, Reload Avatar (disabled for self; drops the
+  resident's baked and attachment textures so they re-download and rebuilds the body from the last
+  appearance), Block, and Report… (the abuse-report window). Right-clicking your own avatar opens the
+  self variant (`menu_avatar_self.xml`): Sit/Stand, Fly/Land, Stop animations, Zoom, the render-mode
+  group and the two skeleton resets; wardrobe actions stay in the inventory/outfit windows. Region environment lighting comes from the EEP day cycle:
   the viewer reads ExtEnvironment, resolves the active sky frame (sun rotation/direction, sunlight
   color, legacy haze colors, water fog color) with the official time formula, and feeds the main lighting, sky and
   directional-shadow passes; the direct light switches to a dim moonlight fill when the sun is down
@@ -888,7 +1217,36 @@ Grid HTTP uses a bounded connection pool (32 per server, HTTP/2 preferred with a
   water tint, so the scene reads as underwater. The World tab's
   **Environment time** selector follows the estate clock by default and can fix the time to Sunrise, Day,
   Sunset or Night for visibility or screenshots; the choice is persisted and the `environmentPosition`
-  diagnostics action still overrides it temporarily. Scene-version checks avoid unchanged
+  diagnostics action still overrides it temporarily. Each region's `ExtEnvironment` document is tracked
+  separately: the active region drives the sky while every child region's document is fetched through its
+  own seed, and a crossing blends the presented sky/water/atmosphere to the destination region's own
+  document over `TRANSITION_DEFAULT` (5 s), or 1 s during a teleport (`TRANSITION_FAST`;
+  `llenvironment.cpp:812,1498-1520`), mixing numeric settings linearly and switching texture ids at the
+  blender's 0.5 break point. The destination region's child document is retained through the promotion so
+  the blend starts at the border instead of after a round trip, and the old sky stays on screen until the
+  new document is available. The agent parcel's ExtEnvironment document is tracked as well and, when the
+  server marks it as the parcel's own day cycle (a matching `parcel_id` with both the sky and water tracks),
+  it overrides the region document exactly like `LLEnvironment`'s ENV_PARCEL-before-ENV_REGION selection;
+  an inheriting response clears the parcel layer and the region sky returns, both blended. `/status.renderer`
+  reports `environmentName`, `environmentRegionHandle`, `environmentTransition` (0..1 while blending),
+  `environmentSource` (`experience`/`parcel`/`region`), `environmentParcelId` and
+  `environmentExperienceId` and `environmentTrack`, `/environment` returns the region and current-parcel
+  documents with the active source, `altitude` and the selected `track`, child and parcel results are
+  recorded under the `neighbor` and `environment` event categories, and `RefreshRenderParcelEnvironment`
+  re-requests on every parcel change or a not-ready failure. Day cycles with multiple sky tracks select
+  by the agent's region-local altitude (`track_altitudes`, 1–4), walking down to the nearest populated
+  track exactly as `LLEnvironment::calculateSkyTrackForAltitude` and the day-cycle track blender do, and
+  the switch blends over `TRANSITION_ALTITUDE` (5 s) rather than snapping. Experience environment pushes (`PushExpEnvironment`) select ahead of both, following the
+  viewer's ENV_PUSH order: a full push loads its settings asset through ViewerAsset and replaces the sky
+  or water statically over the base, a partial push merges its override keys into every base frame so the
+  base animation continues underneath, a day-cycle push replaces the whole document, and a clear removes
+  only the pushing experience's layer. Blocking or forgetting the pushing experience
+  (`ExperiencePermissionChangedEvent`, the viewer's `experience_permission` pump) also clears its layer,
+  instantly for a block and over one second for a forget. The push's own `transition_time` drives the
+  blend (clamped to 0–30 s). The `environmentPush` input action drives the same path without a script — `pushAction` is
+  `clear`, `full` or `partial`, `settings` is LLSD notation (typed numbers, e.g.
+  `{'sky':{'type':'sky','sun_rotation':[r0,r0,r0,r1]}}`), and `assetId` names the settings asset for a
+  full push. Scene-version checks avoid unchanged
   snapshot copies, mesh upload packing runs on workers, and animated body skinning is bounded to one
   background batch instead of blocking camera input on the UI thread.
   The local avatar is dead-reckoned between simulator updates the way `LLViewerObject::interpolateLinearMotion`
@@ -984,8 +1342,10 @@ Grid HTTP uses a bounded connection pool (32 per server, HTTP/2 preferred with a
   assets fall back to the authorized inventory transfer path where the grid allows it.
 - For an offline visual check, start the viewer with `LIBFOPSLOP_WORLD_FIXTURE=1` and open the
   World tab. The fixture draws terrain, water, the sky gradient, linked prims, a local light, a
-  radial particle burst and a screen-space HUD panel with a child prim (both using a HUD-only
-  checker texture) plus red/green face-coloured indicator spheres without signing in;
+  radial particle burst and a small screen-space HUD panel anchored in the top-left corner with a child
+  prim (both using a HUD-only checker texture) plus red/green face-coloured indicator spheres without
+  signing in; the panel is deliberately small so it does not hide the scene in captures and visual
+  checks;
   `renderer-todo.md` records the interactive validation
   results. A water-exclusion (invisiprim) panel at (134.5, 132.5, 21) straddles the waterline on the
   left of the view, so the water-mask pass, its A/B (`waterExclusion`) and its debug tint

@@ -218,6 +218,21 @@ namespace LibFopSLop.Client
                         Console.Error.WriteLine($"[neighbor caps {link.RegionHandle:x}] {grants.Names.Count} grants");
                     }
 
+                    // The viewer fetches each region's SimulatorFeatures as soon as its capabilities arrive
+                    // (LLViewerRegion::requestSimulatorFeatures); the child document drives per-object
+                    // feature decisions such as the physics shape types that region supports.
+                    if (grants.Contains("SimulatorFeatures") == true)
+                    {
+                        _ = Task.Run(() => FetchNeighborSimulatorFeaturesAsync(link, http, token), CancellationToken.None);
+                    }
+
+                    // The viewer loads each region's environment from that region's ExtEnvironment grant
+                    // (LLEnvironment::loadFromRegion); child sky/water documents are kept for border blending.
+                    if (grants.Contains("ExtEnvironment") == true)
+                    {
+                        _ = Task.Run(() => FetchNeighborEnvironmentAsync(link, http, token), CancellationToken.None);
+                    }
+
                     if (grants.Contains("EventQueueGet") == false)
                     {
                         link.ResetSeed(seedCapability);
@@ -234,6 +249,158 @@ namespace LibFopSLop.Client
                         (error as GridException)?.HttpStatus));
                 }
             });
+        }
+
+        /// <summary>
+        /// Fetches a child region's own SimulatorFeatures document. The viewer requests it as soon as the
+        /// region's capabilities arrive (LLViewerRegion::requestSimulatorFeatures, llviewerregion.cpp:3428-3431)
+        /// and retries any transport/HTTP failure up to 30 times without retrying a malformed 200
+        /// (llviewerregion.cpp:90,539-612). The document is kept on the neighbour link so per-object decisions
+        /// (for example the physics shape types a neighbour object's region supports) use that region's answer.
+        /// </summary>
+        private async Task FetchNeighborSimulatorFeaturesAsync(NeighborRegionLink link, GridHttp http, CancellationToken token)
+        {
+            var seed = link.CapabilitySeed;
+            if (seed is null)
+            {
+                return;
+            }
+
+            if (link.Capabilities is not { } initialGrants || initialGrants.Contains("SimulatorFeatures") == false)
+            {
+                _events.TryWrite(new NeighborSimulatorFeaturesUnavailableEvent(link.RegionHandle, "SimulatorFeaturesNotGranted"));
+                return;
+            }
+
+            const int MaximumFeatureAttempts = 30;
+            GridException? failure = null;
+            for (var attempt = 1; attempt <= MaximumFeatureAttempts; attempt++)
+            {
+                if (link.Capabilities is not { } grants || link.CapabilitySeed is null)
+                {
+                    return;
+                }
+
+                try
+                {
+                    var features = await http.GetSimulatorFeaturesAsync(grants, token).ConfigureAwait(false);
+                    link.SetSimulatorFeatures(features);
+                    _events.TryWrite(new NeighborSimulatorFeaturesReceivedEvent(link.RegionHandle, features));
+                    return;
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                {
+                    return;
+                }
+                catch (GridException error)
+                {
+                    failure = error;
+                    if (error.Code == GridErrorCode.HttpFailure && error.HttpStatus is 404 or 410)
+                    {
+                        // The region's capability URLs expired. EstablishAgentCommunication normally repeats the
+                        // seed; re-fetch it here as the viewer does before its next attempt.
+                        try
+                        {
+                            var refreshed = await http.DiscoverCapabilitiesAsync(seed, _services.AdditionalCapabilities, token).ConfigureAwait(false);
+                            link.UpdateCapabilities(seed, refreshed);
+                        }
+                        catch (OperationCanceledException) when (token.IsCancellationRequested)
+                        {
+                            return;
+                        }
+                        catch (GridException refreshError)
+                        {
+                            failure = refreshError;
+                        }
+
+                        continue;
+                    }
+
+                    if (attempt >= MaximumFeatureAttempts || IsRetryableFeatureFailure(error) == false)
+                    {
+                        break;
+                    }
+                }
+            }
+
+            _events.TryWrite(new NeighborSimulatorFeaturesUnavailableEvent(link.RegionHandle, failure?.Code.ToString() ?? "SimulatorFeaturesUnavailable"));
+        }
+
+        /// <summary>
+        /// Fetches a child region's own ExtEnvironment document. The viewer loads each region's environment
+        /// from that region's grant (LLEnvironment::loadFromRegion); sky and water settings differ per region,
+        /// so the document is kept for border blending and diagnostics. External day-cycle/sky settings assets
+        /// are resolved through the grid-wide ViewerAsset capability and cached.
+        /// </summary>
+        private async Task FetchNeighborEnvironmentAsync(NeighborRegionLink link, GridHttp http, CancellationToken token)
+        {
+            var seed = link.CapabilitySeed;
+            if (seed is null)
+            {
+                return;
+            }
+
+            if (link.Capabilities is not { } initialGrants || initialGrants.Contains("ExtEnvironment") == false)
+            {
+                _events.TryWrite(new NeighborEnvironmentUnavailableEvent(link.RegionHandle, "ExtEnvironmentNotGranted"));
+                return;
+            }
+
+            const int MaximumAttempts = 3;
+            GridException? failure = null;
+            for (var attempt = 1; attempt <= MaximumAttempts; attempt++)
+            {
+                if (link.Capabilities is not { } grants || link.CapabilitySeed is null)
+                {
+                    return;
+                }
+
+                try
+                {
+                    var document = await http.GetEnvironmentAsync(grants, parcelId: null, token).ConfigureAwait(false);
+                    var settings = EnvironmentSettings.Read(
+                        document,
+                        EnvironmentSettings.DefaultDayLength,
+                        EnvironmentSettings.DefaultDayOffset);
+                    settings = await ResolveExternalEnvironmentAsync(settings, token).ConfigureAwait(false);
+                    link.SetEnvironment(settings);
+                    _events.TryWrite(new NeighborEnvironmentReceivedEvent(link.RegionHandle, settings));
+                    return;
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                {
+                    return;
+                }
+                catch (GridException error)
+                {
+                    failure = error;
+                    if (error.Code == GridErrorCode.HttpFailure && error.HttpStatus is 404 or 410)
+                    {
+                        try
+                        {
+                            var refreshed = await http.DiscoverCapabilitiesAsync(seed, _services.AdditionalCapabilities, token).ConfigureAwait(false);
+                            link.UpdateCapabilities(seed, refreshed);
+                        }
+                        catch (OperationCanceledException) when (token.IsCancellationRequested)
+                        {
+                            return;
+                        }
+                        catch (GridException refreshError)
+                        {
+                            failure = refreshError;
+                        }
+
+                        continue;
+                    }
+
+                    if (attempt >= MaximumAttempts || IsRetryableFeatureFailure(error) == false)
+                    {
+                        break;
+                    }
+                }
+            }
+
+            _events.TryWrite(new NeighborEnvironmentUnavailableEvent(link.RegionHandle, failure?.Code.ToString() ?? "ExtEnvironmentUnavailable"));
         }
 
         /// <summary>
@@ -311,7 +478,13 @@ namespace LibFopSLop.Client
             }
         }
 
-        /// <summary>Applies the transition messages a child region puts on its own event queue.</summary>
+        /// <summary>
+        /// Applies one EventQueueGet message from a child region's own queue. The viewer runs an LLEventPoll
+        /// per simulator and feeds every batch through the shared template handlers, so the region-scoped
+        /// events (parcel properties, coarse locations, script dialogs, transitions) use the same adapters as
+        /// the active region's queue. DisableSimulator is the one region-scoped difference: a child queue can
+        /// only disable its own region, never the agent's.
+        /// </summary>
         private void HandleNeighborQueueMessage(ulong regionHandle, SimulatorQueueMessage message, LoginData login)
         {
             if (Environment.GetEnvironmentVariable("LIBFOPSLOP_TRACE_PACKETS") == "1")
@@ -319,24 +492,17 @@ namespace LibFopSLop.Client
                 Console.Error.WriteLine($"[neighbor eq {regionHandle:x}] {message.Name}");
             }
 
-            switch (message.Name)
+            if (message.Name == "DisableSimulator")
             {
-                case "EstablishAgentCommunication":
-                    ObserveEstablishAgentCommunicationLlsd(message.Body, login);
-                    break;
-                case "CrossedRegion" when SimMessages.TryReadCrossedRegionLlsd(message.Body, out var crossed):
-                    ObserveCrossedRegionLlsd(crossed, login);
-                    break;
-                case "TeleportFinish" when SimMessages.TryReadTeleportFinishLlsd(message.Body, out var finish):
-                    ObserveTeleportFinishLlsd(finish, login);
-                    break;
-                case "EnableSimulator" when SimMessages.TryReadEnableSimulatorLlsd(message.Body, out var simulator):
-                    ObserveEnableSimulatorLlsd(simulator);
-                    break;
-                case "DisableSimulator":
-                    CloseNeighbor(regionHandle, "NeighborDisabledBySimulator");
-                    break;
+                CloseNeighbor(regionHandle, "NeighborDisabledBySimulator");
+                return;
             }
+
+            // Object-scoped EQ replies are matched by object/item id, not by the agent region: a script's
+            // GetScriptRunning reply arrives on the circuit that carries the object (the child queue for a
+            // neighbour object), exactly as DispatchEventBatch handles it for the active region.
+            ObserveObjectScriptState(message);
+            HandleLlsdEventCore(message, regionHandle, login);
         }
 
         private async Task OpenNeighborAsync(SimulatorEndpoint simulator, bool announceRestore = false)
@@ -493,6 +659,11 @@ namespace LibFopSLop.Client
                     break;
                 case MessageId.ChatFromSimulator when _receiveNearbyChat == true && _ready == true:
                     PublishChat(packet.Body);
+                    break;
+                case MessageId.ViewerEffect when _ready == true && _closing == false:
+                    // Effects are broadcast on the circuit whose region they belong to, so a nearby
+                    // avatar's teleport spiral can arrive through its child-agent circuit.
+                    ObserveViewerEffects(packet, regionHandle);
                     break;
                 case MessageId.SoundTrigger or MessageId.AttachedSound or MessageId.AttachedSoundGainChange or MessageId.PreloadSound
                     when _ready == true && _closing == false:

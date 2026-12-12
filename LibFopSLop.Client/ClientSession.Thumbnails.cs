@@ -47,6 +47,7 @@ namespace LibFopSLop.Client
 
             var body = Encoding.UTF8.GetBytes(LlsdXml.Write(new LlsdXml.Map(fields)));
             var http = _services.CapabilitiesHttp ?? throw new InvalidOperationException("Capability HTTP is not configured.");
+            string? lastDetail = null;
             for (var attempt = 1; attempt <= ThumbnailUploadAttempts; attempt++)
             {
                 var issued = await SendCapabilityAsync("InventoryThumbnailUpload", HttpMethod.Post, token, body, LlsdXml.MediaType, null).ConfigureAwait(false);
@@ -58,9 +59,15 @@ namespace LibFopSLop.Client
                     uploaded = await http.PostBinaryAsync(uploader, jpeg2000, "application/jp2", token)
                         .ConfigureAwait(false);
                 }
-                catch (GridException) when (attempt < ThumbnailUploadAttempts)
+                catch (GridException error) when (error.Code == GridErrorCode.HttpFailure)
                 {
-                    await Task.Delay(TimeSpan.FromSeconds(1), _services.Time, token).ConfigureAwait(false);
+                    // The viewer re-requests a fresh one-time uploader for each of its three attempts
+                    // (llfloatersimplesnapshot.cpp:63-160); keep the status for the failure detail.
+                    lastDetail = error.HttpStatus is { } status ? $"UploadHTTP {status}" : error.Code.ToString();
+                    if (attempt < ThumbnailUploadAttempts)
+                    {
+                        await Task.Delay(TimeSpan.FromSeconds(1), _services.Time, token).ConfigureAwait(false);
+                    }
                     continue;
                 }
 
@@ -71,7 +78,12 @@ namespace LibFopSLop.Client
                 }
                 catch (GridException)
                 {
-                    throw new AssetUploadException("ThumbnailUploadFailed");
+                    lastDetail = $"UploadStatus {uploaded.Status} unparseable body";
+                    if (attempt < ThumbnailUploadAttempts)
+                    {
+                        await Task.Delay(TimeSpan.FromSeconds(1), _services.Time, token).ConfigureAwait(false);
+                    }
+                    continue;
                 }
 
                 if (result is LlsdXml.Map map
@@ -83,13 +95,21 @@ namespace LibFopSLop.Client
                     return asset.Data;
                 }
 
+                // The viewer reports the uploader's state and message and retries with a new uploader.
+                var stateText = result is LlsdXml.Map failed && failed.Entries.GetValueOrDefault("state") is LlsdXml.Scalar<string> failedState
+                    ? failedState.Data
+                    : "missing";
+                var messageText = result is LlsdXml.Map described && described.Entries.GetValueOrDefault("message") is LlsdXml.Scalar<string> message
+                    ? message.Data
+                    : null;
+                lastDetail = messageText is null ? $"state={stateText}" : $"state={stateText} message={messageText}";
                 if (attempt < ThumbnailUploadAttempts)
                 {
                     await Task.Delay(TimeSpan.FromSeconds(1), _services.Time, token).ConfigureAwait(false);
                 }
             }
 
-            throw new AssetUploadException("ThumbnailUploadFailed");
+            throw new AssetUploadException("ThumbnailUploadFailed", lastDetail);
         }
     }
 }

@@ -85,6 +85,59 @@ public sealed class WorldNameTagTests
     }
 
     [Fact]
+    public void SignaledAwayAndBusyAnimationsBecomeTheStatusLine()
+    {
+        Assert.Equal(string.Empty, WorldAvatarNameTag.Create("Nop", "kyomuno.tsuki", "Kyomuno Tsuki")!.StatusLine);
+        var away = WorldAvatarNameTag.Create("Nop", "kyomuno.tsuki", "Kyomuno Tsuki", away: true);
+        Assert.Equal("Away", away!.StatusLine);
+        var busy = WorldAvatarNameTag.Create("Nop", "kyomuno.tsuki", "Kyomuno Tsuki", busy: true);
+        Assert.Equal("Do Not Disturb", busy!.StatusLine);
+        var both = WorldAvatarNameTag.Create("Nop", "kyomuno.tsuki", "Kyomuno Tsuki", away: true, busy: true);
+        Assert.Equal("Away, Do Not Disturb", both!.StatusLine);
+    }
+
+    [Fact]
+    public void DirectorySnapshotChangesWhenPresenceChanges()
+    {
+        var entry = new WorldAvatarNameTagEntry(Guid.NewGuid(), "Nop", "kyomuno.tsuki", "Kyomuno Tsuki");
+        var first = WorldAvatarNameTagDirectory.Create(null, [entry]);
+
+        var away = WorldAvatarNameTagDirectory.Create(first, [entry with { Away = true }]);
+        Assert.NotSame(first, away);
+        Assert.Equal(2, away.Revision);
+        Assert.True(away.TryGet(entry.AvatarId, out var awayTag));
+        Assert.Equal("Away", awayTag.StatusLine);
+
+        var back = WorldAvatarNameTagDirectory.Create(away, [entry]);
+        Assert.NotSame(away, back);
+        Assert.True(back.TryGet(entry.AvatarId, out var backTag));
+        Assert.Equal(string.Empty, backTag.StatusLine);
+    }
+
+    [Fact]
+    public void GroupTitleBecomesTheTitleLine()
+    {
+        var titled = WorldAvatarNameTag.Create("Nop", "kyomuno.tsuki", "Kyomuno Tsuki", title: "Bad Coders Member");
+        Assert.Equal("Bad Coders Member", titled!.TitleLine);
+        Assert.Equal(string.Empty, WorldAvatarNameTag.Create("Nop", null, "Kyomuno Tsuki")!.TitleLine);
+        // Control characters would break the single-line texture; the official replaces them too.
+        var control = WorldAvatarNameTag.Create("Nop", null, "Kyomuno Tsuki", title: "Line\ntitle");
+        Assert.Equal("Line?title", control!.TitleLine);
+    }
+
+    [Fact]
+    public void DirectorySnapshotChangesWhenTheTitleChanges()
+    {
+        var entry = new WorldAvatarNameTagEntry(Guid.NewGuid(), "Nop", "kyomuno.tsuki", "Kyomuno Tsuki");
+        var first = WorldAvatarNameTagDirectory.Create(null, [entry]);
+
+        var titled = WorldAvatarNameTagDirectory.Create(first, [entry with { Title = "Bad Coders Member" }]);
+        Assert.NotSame(first, titled);
+        Assert.True(titled.TryGet(entry.AvatarId, out var titledTag));
+        Assert.Equal("Bad Coders Member", titledTag.TitleLine);
+    }
+
+    [Fact]
     public void HeadHeightUsesGeometryOrTheScaledProxy()
     {
         var fullBody = Avatar(new Vector3(1, 1, 1)) with { AvatarGeometry = WorldAvatarGeometry.Empty };

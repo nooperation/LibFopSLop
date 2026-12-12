@@ -11,6 +11,13 @@ The library itself does not render, decode assets for display, or handle voice. 
 text client, **FopSLop Viewer**, lives in `LibFopSLop.Avalonia`; see
 [LibFopSLop.Avalonia/README.md](LibFopSLop.Avalonia/README.md).
 
+## Attribution
+
+LibFopSLop is based on the official Second Life Viewer source code
+(<https://github.com/secondlife/viewer>, Copyright (C) 2010 Linden Research, Inc., LGPL-2.1).
+See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the full attribution, license terms and
+trademark notice.
+
 ## Requirements
 
 - The .NET 11 SDK or runtime.

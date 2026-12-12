@@ -10,7 +10,11 @@ namespace LibFopSLop.Client
     public sealed record NeighborRegionAnnouncedEvent(ulong RegionHandle, IPEndPoint Simulator) : ClientEvent;
 
     /// <summary>The neighbour answered the handshake and is ready to carry the agent when the border is crossed.</summary>
-    public sealed record NeighborRegionReadyEvent(ulong RegionHandle, string RegionName, ulong RegionFlags) : ClientEvent;
+    public sealed record NeighborRegionReadyEvent(ulong RegionHandle, string RegionName, ulong RegionFlags) : ClientEvent
+    {
+        /// <summary>The region's water height from its handshake; each simulator owns its own water body.</summary>
+        public float WaterHeight { get; init; }
+    }
 
     public sealed record NeighborRegionConfirmedEvent(ulong RegionHandle) : ClientEvent;
 
@@ -20,6 +24,18 @@ namespace LibFopSLop.Client
     public sealed record NeighborCapabilitiesReceivedEvent(ulong RegionHandle, IReadOnlyList<string> Names) : ClientEvent;
 
     public sealed record NeighborCapabilitiesFailedEvent(ulong RegionHandle, string Code, int? HttpStatus = null) : ClientEvent;
+
+    /// <summary>The child region answered its own SimulatorFeatures grant with its document.</summary>
+    public sealed record NeighborSimulatorFeaturesReceivedEvent(ulong RegionHandle, SimulatorFeatures Features) : ClientEvent;
+
+    /// <summary>The child region's SimulatorFeatures fetch ended without a document.</summary>
+    public sealed record NeighborSimulatorFeaturesUnavailableEvent(ulong RegionHandle, string Code) : ClientEvent;
+
+    /// <summary>The child region answered its own ExtEnvironment grant with its environment document.</summary>
+    public sealed record NeighborEnvironmentReceivedEvent(ulong RegionHandle, EnvironmentSettings Settings) : ClientEvent;
+
+    /// <summary>The child region's environment fetch ended without usable settings.</summary>
+    public sealed record NeighborEnvironmentUnavailableEvent(ulong RegionHandle, string Code) : ClientEvent;
 
     /// <summary>
     /// One neighbour simulator circuit. The viewer keeps a full region object per neighbour; this link keeps only
@@ -80,6 +96,15 @@ namespace LibFopSLop.Client
         public string RegionName { get; private set; } = string.Empty;
         public ulong RegionFlags { get; private set; }
 
+        /// <summary>The region's water height from its handshake (LLViewerRegion::getWaterHeight).</summary>
+        public float WaterHeight { get; private set; }
+
+        /// <summary>
+        /// The parsed RegionHandshake. Terrain detail textures and height bands are per region, so the
+        /// renderer uses this region's values for its own patches.
+        /// </summary>
+        public SimRegionHandshake? RegionHandshake { get; private set; }
+
         /// <summary>The handshake's SimAccess byte (PG/Mature/Adult) when the region announced it.</summary>
         public byte SimAccess { get; private set; }
         /// <summary>The handshake's sim owner id, used by the estate-manager land gates.</summary>
@@ -90,6 +115,58 @@ namespace LibFopSLop.Client
 
         /// <summary>The child region's capability grants once its EstablishAgentCommunication seed is fetched.</summary>
         public RegionCapabilities? Capabilities { get; private set; }
+
+        /// <summary>The child region's SimulatorFeatures document once its own seed fetch completes.</summary>
+        public SimulatorFeatures? SimulatorFeatures { get; private set; }
+
+        /// <summary>The child region's ExtEnvironment document once its own grant fetch completes.</summary>
+        public EnvironmentSettings? RegionEnvironment { get; private set; }
+
+        /// <summary>The seed URL behind the current grants, or null when no seed is established.</summary>
+        public Uri? CapabilitySeed
+        {
+            get
+            {
+                lock (_seedGate)
+                {
+                    return _seedEstablished == true ? _seed : null;
+                }
+            }
+        }
+
+        /// <summary>Cancels when this link closes; child-region capability calls are scoped to it.</summary>
+        public CancellationToken LifetimeToken => _stop.Token;
+
+        /// <summary>
+        /// Applies grants re-fetched from the same seed after a capability URL expired (llviewerregion.cpp
+        /// re-requests its seed on 404/410). A seed replaced in the meantime wins and the refresh is dropped.
+        /// </summary>
+        public void UpdateCapabilities(Uri seed, RegionCapabilities capabilities)
+        {
+            lock (_seedGate)
+            {
+                if (Equals(_seed, seed) == false || _seedEstablished == false)
+                {
+                    return;
+                }
+
+                Capabilities = capabilities;
+            }
+        }
+
+        /// <summary>Stores the child region's features fetched from its own SimulatorFeatures grant.</summary>
+        public void SetSimulatorFeatures(SimulatorFeatures features)
+        {
+            ArgumentNullException.ThrowIfNull(features);
+            SimulatorFeatures = features;
+        }
+
+        /// <summary>Stores the child region's environment fetched from its own ExtEnvironment grant.</summary>
+        public void SetEnvironment(EnvironmentSettings environment)
+        {
+            ArgumentNullException.ThrowIfNull(environment);
+            RegionEnvironment = environment;
+        }
 
         /// <summary>True when this link's endpoint is the one named by an EstablishAgentCommunication.</summary>
         public bool MatchesEndpoint(IPEndPoint endpoint)
@@ -116,6 +193,8 @@ namespace LibFopSLop.Client
                 _capabilityStop?.Dispose();
                 _capabilityStop = new CancellationTokenSource();
                 _seed = seed;
+                // A replaced seed invalidates the old grants until CompleteSeed installs the new ones.
+                Capabilities = null;
                 _seedPending = true;
                 token = _capabilityStop.Token;
                 return true;
@@ -149,6 +228,7 @@ namespace LibFopSLop.Client
 
                 _seedPending = false;
                 _seed = null;
+                Capabilities = null;
             }
         }
 
@@ -164,6 +244,7 @@ namespace LibFopSLop.Client
 
                 _seedEstablished = false;
                 _seed = null;
+                Capabilities = null;
             }
         }
 
@@ -235,8 +316,10 @@ namespace LibFopSLop.Client
                     SimAccess = handshake.SimAccess;
                     SimOwner = handshake.SimOwner;
                     IsEstateManager = handshake.IsEstateManager;
+                    WaterHeight = handshake.WaterHeight;
+                    RegionHandshake = handshake;
                     Enqueue(MessageId.RegionHandshakeReply, SimMessages.HandshakeReply(_agent, _session, _hasObjectCache?.Invoke(RegionHandle) == true), true, true);
-                    _publish(new NeighborRegionReadyEvent(RegionHandle, RegionName, RegionFlags));
+                    _publish(new NeighborRegionReadyEvent(RegionHandle, RegionName, RegionFlags) { WaterHeight = handshake.WaterHeight });
                     if (Environment.GetEnvironmentVariable("LIBFOPSLOP_TRACE_PACKETS") == "1")
                     {
                         Console.Error.WriteLine($"[neighbor ready] {RegionHandle:x} {RegionName} {EndPoint}");

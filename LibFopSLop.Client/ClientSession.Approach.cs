@@ -34,6 +34,101 @@ namespace LibFopSLop.Client
             }
 
             /// <summary>
+            /// Sets the avatar's body rotation (yaw) and look pitch, as mouselook does every time the mouse
+            /// moves, and sends one AgentUpdate so the simulator and nearby viewers see the new facing.
+            /// </summary>
+            public Task QueueSetLookAsync(float yaw, float pitch, CancellationToken token)
+            {
+                var request = new ChangeMotion(MotionCommand.SetLook, MovementControls.None, null, false, token, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously))
+                {
+                    LookYaw = yaw,
+                    LookPitch = pitch,
+                };
+                return QueueMotionRequest(request);
+            }
+
+            /// <summary>
+            /// Turns the agent's body by a yaw delta without changing pitch, matching LLAgent::yaw
+            /// (llagent.cpp:1524-1530): a script holding either yaw control blocks it.
+            /// </summary>
+            public Task QueueYawAsync(float deltaYaw, CancellationToken token)
+            {
+                var request = new ChangeMotion(MotionCommand.Yaw, MovementControls.None, null, false, token, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously))
+                {
+                    YawDelta = deltaYaw,
+                };
+                return QueueMotionRequest(request);
+            }
+
+            /// <summary>
+            /// Sets or clears AGENT_STATE_TYPING (LLAgent::startTyping/stopTyping) and sends one
+            /// AgentUpdate from the session loop so the simulator and nearby scripts see it immediately.
+            /// </summary>
+            public Task QueueTypingStateAsync(bool typing, CancellationToken token)
+            {
+                var request = new ChangeMotion(MotionCommand.TypingState, MovementControls.None, null, false, token, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously))
+                {
+                    TypingEnabled = typing,
+                };
+                return QueueMotionRequest(request);
+            }
+
+            /// <summary>
+            /// Sets or clears the AgentUpdate MOUSELOOK control flag (AGENT_CONTROL_MOUSELOOK), which the
+            /// official viewer maintains while in first person, and sends one AgentUpdate.
+            /// </summary>
+            public Task QueueSetMouselookAsync(bool enabled, CancellationToken token)
+            {
+                var request = new ChangeMotion(MotionCommand.SetMouselook, MovementControls.None, null, false, token, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously))
+                {
+                    MouseLookEnabled = enabled,
+                };
+                return QueueMotionRequest(request);
+            }
+
+            /// <summary>
+            /// Sets or clears the AgentUpdate AWAY control flag (AGENT_CONTROL_AWAY), the viewer's idle
+            /// AFK state, and sends one AgentUpdate.
+            /// </summary>
+            public Task QueueSetAwayAsync(bool enabled, CancellationToken token)
+            {
+                var request = new ChangeMotion(MotionCommand.SetAway, MovementControls.None, null, false, token, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously))
+                {
+                    AwayEnabled = enabled,
+                };
+                return QueueMotionRequest(request);
+            }
+
+            /// <summary>
+            /// Sends one AgentUpdate carrying the script-grabbed left button control: ML_LBUTTON_* in
+            /// mouselook, LBUTTON_* otherwise. The viewer sets the bit on the key event and clears every
+            /// ephemeral control after that frame's update (llviewerinput.cpp:931-967,
+            /// llappviewer.cpp:5470-5477), so one update is the whole click edge.
+            /// </summary>
+            public Task QueueSetMouseButtonAsync(bool down, CancellationToken token)
+            {
+                var request = new ChangeMotion(MotionCommand.MouseButton, MovementControls.None, null, false, token, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously))
+                {
+                    MouseButtonDown = down,
+                };
+                return QueueMotionRequest(request);
+            }
+
+            /// <summary>
+            /// Latches the crouch: the viewer's Shift+C sends one down pulse and then holds the up-negative
+            /// control every frame until a jump or flight clears it (llviewerinput.cpp:124-137,
+            /// llappviewer.cpp:1549-1552).
+            /// </summary>
+            public Task QueueSetCrouchAsync(bool enabled, CancellationToken token)
+            {
+                var request = new ChangeMotion(MotionCommand.SetCrouch, MovementControls.None, null, false, token, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously))
+                {
+                    CrouchEnabled = enabled,
+                };
+                return QueueMotionRequest(request);
+            }
+
+            /// <summary>
             /// Walks in a straight line toward a grid-global point. The target is converted into the
             /// current region's frame every tick, so a border crossing keeps the same destination.
             /// </summary>

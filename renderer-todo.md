@@ -1,5 +1,1351 @@
 # World renderer TODO
 
+## Animesh static-cell reuse and dynamic-build cost (2026-12-12)
+
+- [x] **Static cells reuse while animesh palettes exist.** The static build skipped palette objects, but
+  the viewport disabled cell reuse whenever any palette existed and reset the whole cache on every
+  palette start/stop, so a region with one animesh object re-tessellated all ~5,600 objects (~2.7-4 s,
+  ~190 MB) on every static rebuild — Zoobyland was spending most of a worker thread on this. Palette
+  membership is now folded into each cell's cache serial (`cellPaletteSerials` in
+  `BuildStaticCellObjects`; only non-worn palette objects, since worn ones never enter static cells),
+  the global reset is gone, and `reuseStaticCells` is always on. A palette start/stop rebuilds only the
+  affected cell. Test: `AnimeshPaletteChangesInvalidateOnlyTheAffectedStaticCell` (one miss, N-1 hits).
+- [x] **Dynamic build no longer sizes and scans for the whole region.** Every 20 Hz flexible rebuild
+  summed the vertex count of every region object (548k vertices) to pre-size its pooled lists, and ran
+  a region-wide duplicate-primitive scan that the Flexible filter never uses for dedup. The estimate
+  now counts only objects the dynamic mesh emits (flexible, moving, animesh, worn dynamic), and the
+  duplicate scan is skipped for Flexible builds. Live Zoobyland, same scene: `lastFlexibleMs`
+  **185 → 16-23 ms** and `lastFlexibleAllocBytes` **85 MB → 1.8-2 MB** per rebuild, so palettes now
+  actually rebuild at the intended ~19-20 Hz instead of 3-5 Hz.
+- Context from the live profile: the region is a busy store (6,972 objects, 3,074 textures) on an
+  Intel Iris Xe at the Balanced tier; frame time stays high there (7-12 FPS at this camera) with the
+  GPU/present path and legitimate streaming cell dirtying dominating, but the per-build CPU and
+  allocation costs above are the renderer's own hot spots and are now an order of magnitude lower.
+  The six render-regression views still pass byte-identically (one reflection AA pixel); 875 Avalonia
+  + 1,209 core tests pass.
+- [x] **Shadow caster cull radius follows the configured map size.** `DrawShadowBatches` hardcoded
+  `radius / 1024` for the sub-caster threshold even though the Ultra tier doubles the directional map
+  to 2048, where it dropped casters that still covered a texel. It now divides by `_shadowMapSize`
+  (no change at Balanced/High, both 1024).
+- [x] **In-process A/Bs and a per-view pacing harness.** Live feature toggles measured the Zoobyland
+  frame at Balanced: directional shadows ~33 ms of the 116 ms frame and spot shadows another ~18 ms
+  on the Iris Xe; particles/bloom windows were dominated by streaming noise. Added
+  `tools/render-view-benchmark.ps1`: per-view frame pacing on the regression fixture with pinned
+  quality, window activation, settle waits, frozen clock, JSON output and `-Compare` deltas. A fixture
+  defect found while writing it: benchmarks run without `activateWindow` measure a throttled window,
+  and the reflection view must wait for two planar captures or the first sample can be an
+  unrealistically cheap pre-capture window.
+- [x] **Runtime GPU timing and the real bottleneck. The `gpuTiming` input action enables
+  EXT_disjoint_timer_query at runtime** (no restart/env var needed; `/status.renderer.gpuStages`
+  then reports real GPU stage costs — on this ANGLE/Iris Xe: fixture ~6-8 ms GPU scene at 60 FPS).
+  `render-view-benchmark.ps1 -GpuTiming` enables it for a run and adds a GPU stage table/JSON fields.
+  Live Zoobyland with GPU timing: baseline frame ~94 ms = CPU render stage ~79 ms + ~30 ms CPU scene
+  submission, while GPU scene is ~29-30 ms; turning directional shadows off drops GPU scene to
+  ~21 ms, and turning spot shadows off (both off) drops the frame to ~44 ms with CPU scene 16 ms.
+  The live scene is **CPU draw-submission-bound on this ANGLE driver** (hundreds of batches at
+  ~100 µs+ per call), with shadow simulation/sampling adding both CPU and GPU cost; this is a
+  platform limit rather than a single renderer defect at the current batch counts.
+- [x] **Per-batch uniform cache for the model matrix and exclusion-mask flag.** `DrawBatch` uploaded
+  `uModel` and the water-exclusion mask flag for every batch even though static batches all share the
+  identity transform and the normal pass always passes mask=0. The last uploaded value is now cached
+  across frames (`_lastModelUniform`/`_lastWaterExclusionMaskUniform`, invalidated on program
+  creation), removing ~2 GL calls per batch. Live Zoobyland: `drawStats.modelUniformSkips=641`,
+  `modelUniformCalls=0`, `exclusionMaskUniformSkips=641`, `exclusionMaskUniformCalls=0` for 641
+  visible batches in a steady frame. The six render-regression views (including the mirrored water
+  reflection and planar reflection paths that reuse the same uniforms) stay byte-identical; 875
+  Avalonia tests pass.
+
+## Dense-scene shadow capture check (2026-12-12)
+
+- [x] **Shadow capture observability and a dense-scene measurement.** `renderer.frameLoop` now reports
+  `spotShadowCaptures`/`pointShadowCaptures` (cumulative atlas recaptures), `spotShadowSlots` (which of
+  the two atlas slots hold a capture) and `spotShadowNeedsCapture` (dirty slots). The density-128 +
+  16-avatar offline fixture (32,800 objects, 17 avatars) renders at p50 17.6 ms (~57 FPS) at High; the
+  earlier 33.5 ms sample was start-up/upload churn. The spot stage averages 2.34 ms with 350 envelope
+  recaptures in 6 s (~58/s): both slots are dirty every other frame because avatars sit inside the
+  lights' influence, so the existing every-other-frame throttle is working as designed rather than
+  thrashing. No performance change was warranted; sample the counters twice to get a capture rate.
+
+## Official cloud projection (2026-12-12)
+
+- [x] **The cloudsF density model can use the official sky-box UVs (diagnostic, not the default).** The
+  cloud layer previously ran the official `cloudsF.glsl` density model only as an A/B diagnostic because
+  it sampled a planar ground-plane/dome approximation and turned into a uniform speckle sheet. The
+  official sky is a camera-centred **box** whose six faces each carry their own 0..1 `texcoord0`
+  (`LLVOSky::updateGeometry`, llvosky.cpp:1000-1055), flipped in X and zoomed by `cloud_scale` in
+  `cloudsV.glsl` ("SL-13084 EEP added support for custom cloud textures -- flip them horizontally").
+  `cloudCubeUv` derives that UV exactly from the view ray in SL coordinates: the flipped paired
+  faces share one projection — X faces `(1-z/|x|, 1+y/|x|)/2`, Y faces `(1-x/|y|, 1+z/|y|)/2`, Z faces
+  `(1-y/|z|, 1+x/|z|)/2` — then applies `(uv-0.5)/cloud_scale+0.5`. The authored smoothstep remains the
+  default (mode 0): live A/B showed the official cube projection's per-face seams and dense blotches read
+  worse with our procedural noise stand-in, so it stays available at `cloudModel` mode 1 (mode 2 is the
+  ground-plane comparison). User feedback confirmed the authored look is preferred.
+- [x] **Official sun/moon disc geometry.** The heavenly bodies used a fixed tangent-plane disc (0.06 /
+  0.05 rad) with no authored scale. `LLVOSky::updateHeavenlyBodyGeometry` (llvosky.cpp:1121-1135) draws
+  each body as a camera-aligned billboard (right = at × worldUp, up = right × at) centred on the body at
+  `HEAVENLY_BODY_DIST`, with half-extents `sun_scale/moon_scale × HEAVENLY_BODY_FACTOR (0.1) × diskRadius`
+  (0.5 sun / 0.45 moon) and a horizon enlargement of 30% horizontally and 20% vertically
+  (`1 + (1 - dir.z) × 0.3/0.2`); the body is only drawn while up. `heavenlyBodyOffset` now projects the
+  view ray onto that camera-facing quad plane and normalizes by the enlarged extents; `sun_scale` and
+  `moon_scale` are parsed from the sky frame (default 1), blended with the day cycle and exposed on
+  `WorldEnvironmentLighting`. Test: `ResolveReadsTheSunAndMoonScales`. The six regression views still
+  pass (the discs are off-screen in their cameras; max 1 pixel of AA).
+- [x] **Fixed-daylight atmosphere defaults.** With no resolved environment the sky's legacy-haze
+  uniforms were zero, which turned the official density model's clouds black and starved the
+  atmospheric fog. The fixed-daylight path now uses the official default sky's values
+  (llsettingssky.cpp:1226-1232): blue_density (0.2447, 0.4487, 0.7599), blue_horizon
+  (0.4954, 0.4954, 0.6399), haze_density 0.7, haze_horizon 0.19, density_multiplier 0.0001, ambient
+  0.25, max_y 1605, glow (5, 0.001, -0.4799), SunGlowFactor 1 and the default cloud shadow.
+- [x] Verification: frozen fixture captures at a sky-facing camera — mode 1 renders white cloud puffs
+  on the per-face projection while mode 2 over-magnifies the ground-plane UV; the mode 0/1 comparison
+  differs on ~23% of sampled pixels. The default was then switched back to mode 0 after live A/B
+  confirmed it looks better (cube-face seams and blotches in mode 1). All six render-regression
+  baselines were re-saved with the authored default and a fresh fixture session reproduces them
+  byte-identically.
+
+
+## Gesture input and playback (2026-12-12)
+
+- [x] **Active gesture loading.** `GestureClient.RefreshActiveAsync` unions the login reply's gesture
+  list (`LoginData.Gestures`, llstartup.cpp:2360-2390 — already surfaced by
+  `Appearance.GetLoginActiveGestures`) with gesture links in the Current Outfit Folder, then downloads
+  each owned gesture asset through the item's `asset_id` and parses it with the existing
+  `GestureCodec` (LLMultiGesture ASCII packer). A failing item emits `GestureLoadFailedEvent` and is
+  skipped, so one broken gesture cannot hide the rest. `InventoryClient.GetGestureItemAsync` returns
+  the item metadata (name), asset id and entries from one download. The GUI prefetches once after
+  login and `/gestures` (`/gesture` chat command) ensures the set on demand.
+- [x] **Chat-token triggers.** `GestureClient.MatchTrigger` ports
+  `LLGestureMgr::triggerAndReviseString` (llgesturemgr.cpp:631-722) exactly: only the first
+  space-delimited token that matches an active trigger fires; ties choose one randomly; the token is
+  replaced by the gesture's replace text, removed when that text is empty, and the user's
+  capitalization is preserved when the replacement differs only by case. The composer's send path runs
+  this before chat-command parsing, as `LLFloaterIMNearbyChat::sendChat` does
+  (llfloaterimnearbychat.cpp:694-712), so triggers such as `/surprise` fire instead of being treated
+  as unknown commands. `/say`, `/shout` and `/whisper` also pass through the trigger.
+- [x] **Stored function keys.** `MatchKey`/`NotifyKeyReleased` port `triggerGesture`/
+  `triggerGestureRelease` (llgesturemgr.cpp:724-780). `GestureKeyboard` maps Avalonia keys to the
+  asset's stored KEY codes (ASCII letters/digits, F1–F12 0xA1–0xAC, the special-key block at 0x81+) and
+  the MASK_CONTROL/ALT/SHIFT bits (indra_constants.h:69-125); the World tab checks gestures after
+  UI/tool handling and before its key bindings (llviewerwindow.cpp:3306-3315), consumes a matched
+  key, and releases feed waiting playbacks. **KEY_NONE is 0xFF** (not 0): live assets store 255 for
+  every keyless gesture, so a matcher that only special-cased 0 would fire every keyless gesture for a
+  0xFF query; keyless gestures now never match (`GestureClient.NoKey`). The numpad divide
+  `start_gesture` binding opens chat prefilled with "/" (llviewerinput.cpp:720-740).
+- [x] **Step playback.** `GestureClient.PlayAsync` runs the official step list: animation start/stop
+  (AgentAnimation queued without waiting for the echo, as `runStep` sends it), sound steps through
+  SoundTrigger at volume 1, chat steps as channel-0 nearby chat, and wait steps for time,
+  key release (key-triggered gestures only, 600 s deadlock breaker) and all requested animations
+  (requested until signaled, playing until gone, 30 s cap) — llgesturemgr.cpp:841-1120 and
+  constants at 60-63. Animation steps are tracked per playback exactly as the official
+  requested/playing sets. Diagnostics: `GET /gestures` (active set with trigger, key text, parsed
+  steps and playing state), `gestureRefresh`/`gesture`/`gestureKey` (with `release`) input actions,
+  `sendChat` (drives the composer's real trigger path), and the `gesture` event category
+  (loads, trigger fires with the revised line, key fires, playback starts/failures).
+- [x] Verification: 1,197 core + 822 Avalonia tests pass, including the trigger revision
+  (replacement, empty-replacement removal, first-token-only, capitalization, space collapsing), key
+  matching (mask, waiting-release exclusion, KEY_NONE), a playback that asserts AgentAnimation →
+  chat → SoundTrigger → 100 ms wait → animation stop → chat ordering, a key-release wait, and the
+  Avalonia key-code/mask mapping. Live `gesture-trigger` feature **Passed**: created and activated a
+  probe gesture through the COF, loaded the account's active set (21 real Pony expression gestures
+  plus the probe), matched the trigger, and observed the gesture's chat step at the peer; the probe
+  was deactivated and trashed. Live GUI: `sendChat "-_- hello please"` recorded the trigger fire with
+  the revised line, `gesture` played the 3-step "9.6" gesture, `gestureKey` key 172 (0xAC = F12)
+  matched the active "Surprise!" gesture, and `/gestures` showed `keyText:"no key"` for the 0xFF
+  assets.
+
+## Chat special channels (2026-12-12)
+
+- [x] **The composer speaks on script channels.** `LLFloaterIMNearbyChat::stripChannelNumber`
+  (llfloaterimnearbychat.cpp:908-958) parses `/20 text`, `/20text` and `/-5 text` into a nonzero
+  chat channel and `//text` repeats the session's last explicit channel; channel parsing runs before
+  the gesture trigger, and only channel-zero text runs triggers or chat-type triggers. Previously
+  every slash line was a local command, so AO/script menus addressed as `/20 …` were rejected as
+  unknown commands. `ChatChannelParser` is the pure port (it follows the function's documented
+  `/33foo` intent rather than its off-by-one loop, which drops the first letter of the unspaced
+  form); `SendCurrentAsync` parses it only for the Nearby conversation, sends through
+  `ChatClient.SendNearbyAsync(text, kind, channel)` (negative channels use the already-tested
+  ScriptDialogReply path), skips gesture/command handling for nonzero channels, and records a `chat`
+  diagnostics event with the channel. Tests cover the prefix forms, repeat semantics and rejects.
+  Live Sandbox Island: `sendChat "/20 LibFopSLop channel probe"` and `"//repeat on channel 20"` both
+  recorded `channel:20` with the stripped text. 1,197 core + 834 Avalonia tests pass.
+- [x] **AGENT_STATE_TYPING reaches the simulator.** The typing indicator sent CHAT_TYPE_START/STOP and
+  played the typing animation, but the AGENT_STATE_TYPING render state was only stored and waited for
+  an unrelated movement update. `SendTypingAsync` now queues `MotionCommand.TypingState`, which sets the
+  state and sends one AgentUpdate from the session loop (a direct send from the caller thread produced no
+  packet in the fixture test — motion sends must run on the session loop); typing does not cancel an
+  active WalkTo. Test: `TypingIndicatorsArePublishedAndMutedSourcesAreDropped` asserts the AgentUpdate state byte on start and stop.
+  Correction (2026-12-12): the state value was ported as 2, but the official `AGENT_STATE_TYPING` is
+  **0x04** (`llagent.cpp:107`), and `AGENT_STATE_EDITING` is 0x10; the simulator only reads the real bit,
+  so the grid never marked us as typing even though the local latch and CHAT_TYPE_START indicator worked.
+  The AgentUpdate now ORs/clears 0x04 in the byte, and the test asserts 0x04 plus the ANIM_AGENT_TYPE
+  start/stop AgentAnimation rows (the typing animation was already sent inside the chat handler).
+- [x] **Chat diagnostics and a non-blocking trigger path.** `GET /chat?count=N` returns the open
+  conversations with their recent messages (sender, kind, own flag, timestamps), drafts, unread counts
+  and typing text, so an agent can verify the transcript after a chat or gesture action (also
+  `/status.movement.typing`). The live probe exposed a UX bug: the composer awaited
+  `EnsureLoadedAsync` before matching gesture triggers, so the first chat after login could stall for the
+  serial gesture downloads (~13 s for the sandbox account). The official matches only the already-loaded
+  gestures (llgesturemgr.cpp:631-675), so `ApplyGestureTrigger` is now synchronous over the loaded set and
+  chat is never delayed; the background prefetch still fills the set. Live: `sendChat` appears in
+  `GET /chat` within 1.5 s with `movement.typing` false.
+- [x] **Keyboard input injection for agents.** The diagnostics could inject pointer events but not keys, so
+  the World tab bindings (movement, flycam, mouselook, gesture keys, start_gesture) were only testable by
+  hand. `/input {"action":"key","key":"W","down":true,"modifiers":"Shift"}` raises a real Avalonia
+  `KeyEventArgs` through the window's tunnel handlers with the viewport as the source; the response reports
+  the key, modifiers and whether a handler consumed it (`handled`). Key names are Avalonia's (`W`, `F12`,
+  `D1`, `OemMinus`, `PageUp`, `Escape`, ...), `down` defaults to true. Live Sandbox Island: injected `W`
+  moved the avatar 5.12 m over 1.6 s; `M` toggled mouselook (`/camera.mouselook:true`); `Escape` exited it;
+  `F12` fired the active gesture's stored key ("Gesture key triggered."). 1,197 core + 834 Avalonia tests
+  pass (diagnostics-only change).
+
+
+## Directional shadow debug view (2026-12-12)
+
+- [x] **`shadowDebug` paints the directional-shadow factor.** `{"action":"shadowDebug","enabled":true}` outputs
+  the exact value the direct lighting multiplies (white = lit by the sun, black = fully shadowed by the
+  cascades), applied last so specular, fog and glint cannot mask it. This is the visualization that would have
+  made the two-state shadow-cache bug obvious immediately (it shows the stale/mis-centred map and its
+  cascade-edge aliasing directly). The harness resets it per view. Verified live: the fixture scene renders as
+  a white/black shadow map with the wall's cast shadow and the cascade edge pattern clearly visible.
+
+## Zoom click action framing (2026-12-12)
+
+- [x] **CLICK_ACTION_ZOOM frames the object.** final_click_action's Zoom previously only moved the focus to
+  the click point. Ported LLToolPie's framing (lltoolpie.cpp:364-386): resolve the clicked part's world
+  transform (`SecondLifeCoordinates.ResolveObjectTransform`), take its world-axis bounding-box extent, and
+  place the camera at `extent.magnitude * PADDING_FACTOR(2) / atan(angle_of_view)` with
+  `angle_of_view = max(0.1, aspect > 1 ? fov * aspect : fov)`. The orbit camera keeps its view direction and
+  disables avatar following (the official `setFocusOnAvatar(false)`). `WorldObjectFraming` is the pure
+  formula/extent helper (unit-tested); `WorldViewport.FrameObjectAt` resolves the transform (children by
+  local id) and falls back to the click point for unknown objects; both the Zoom click action and the pie
+  menu's Zoom In use it. Diagnostics: `/input {"action":"zoomObject","id":<uuid>}`.
+- [x] Verification: offline fixture — Zoom on the wall prim focuses (132,128,23) with a 17.56 m eye distance
+  (matches the formula for the viewport aspect) and stops avatar following; Zoom on the linked cylinder
+  child focuses its resolved world position (130.12,130.12,23) at 8.16 m. 1,190 core + 803 Avalonia tests
+  pass; a full six-view regression run passes (camera-only change, no rendering difference). Live GUI
+  (2026-12-12): `zoomObject` on a Sandbox Island box (scale 0.74×0.17×4.45, extent 4.51 m) put the focus
+  exactly on the object at a 10.62 m eye distance — the official formula predicts 10.60 m — and cleared
+  `followingAvatar`.
+
+## Double-click walk and teleport (2026-12-12)
+
+- [x] **walk_to/teleport_to mouse bindings.** The official binds CLICK_DOUBLELEFT to walk_to or
+  teleport_to from the Move preferences (llfloaterpreference.cpp:2024-2041; handlers
+  lltoolpie.cpp:567-689; LLViewerInput::handleMouse's double_click_sp conversion), default **no action**.
+  Added `ViewerSettings.WorldDoubleClickAction` (0 none / 1 walk / 2 teleport), a Preferences > World
+  combo, and `/input {"action":"doubleClickAction","mode":N}`. `WorldViewport.TryHandleDoubleClickNavigation`
+  consumes the second click (the first keeps its normal click action), crosshair-picks in mouselook, and
+  applies the official branch table through the pure `WorldDoubleClickNavigation`: a walk click on yourself
+  targets 3 m along the camera's at-axis, a teleport to yourself is ignored, and a teleport to an object
+  with a touch handler or click action is ignored. `MainViewModel.WalkToWorldPointAsync` starts the
+  live-verified `Movement.WalkToAsync` autopilot (refused while flying/sitting, like the official);
+  `TeleportToWorldPointAsync` uses `Movement.TeleportWithinRegionAsync` (TeleportLocal). Diagnostics
+  `press` now accepts `clickCount: 2`, and the response reports `WalkTo`/`TeleportTo`/`TeleportToIgnored`
+  in `lastClickAction`.
+- [x] **Destination blob.** walk_to's LLHUDEffectBlob at the target (lltoolpie.cpp:626-631): a
+  camera-facing soft dot 5 px in radius, colour (170,210,190), alpha fading linearly to zero over 3 s
+  (`clamp_rescale`, llhudeffectblob.cpp:54-100), drawn with the depth test off like every HUD object
+  (llhudobject.cpp:279) so it stays visible through walls. Ported as `WorldViewport.DrawNavigateMarker`
+  (procedural radial falloff instead of the Camera_Drag_Dot image, `WorldNavigateMarker` for the
+  pixel-vector math and fade) on its own tiny program; the fade follows the render clock so freezeTime
+  pins it. Shown for walk requests only — teleport_to shows just the 0.25 s context-menu spiral, which
+  this viewer does not render. Diagnostics: `/input {"action":"navigateMarker","x":…,"y":…,"z":…}` /
+  `{"clear":true}` and `frameLoop.navigateMarkerActive/target/vertices`.
+- [x] Verification: offline fixture — mode 1 double click on the wall → `lastClickAction:"WalkTo"` and a
+  surface target; mode 2 → `TeleportTo`; the Open fixture box → `TeleportToIgnored` (interaction); mode 0
+  selects normally with no navigation event. The marker renders as a 10 px soft dot (screenshot diff 70
+  pixels, bounds 10×9), walk double-click sets `navigateMarkerTarget` to the walk target, teleport leaves
+  it clear, and unfreezing the clock expires it. 1,190 core + 797 Avalonia tests pass; six
+  render-regression views pass (see the probe-recapture item below). Live GUI on Sandbox Island
+  (2026-12-12): double-click walk → `WalkTo`, `renderer.frameLoop.navigateMarkerActive:true` with
+  `navigateMarkerVertices:6` (one camera-facing quad) and the target matching the clicked terrain point,
+  ended with "Arrived at the clicked point."; double-click teleport → `TeleportTo` and a 34 m same-region
+  jump to the clicked point ("Teleported to 120, 177, 26"). Live login used the debug digest hook
+  (`LIBFOPSLOP_VIEWER_TEST_*`): the smoke file stores DPAPI-protected raw MD5 digests, and the normal login
+  form would hash that again and get `LoginRejected`.
+
+## Left-drag camera steering (2026-12-12)
+
+- [x] **Plain left drag steers the camera around the avatar (official arcball).** LLToolPie::handleHover
+  starts camera steering once a left-button drag passes DRAG_N_DROP_DISTANCE_THRESHOLD (3 px, llui.h:54)
+  when the press did not start a grab or a click action and the camera focus is on the avatar
+  (lltoolpie.cpp:752-770; startCameraSteering/steerCameraWithMouse at 2058-2185). Previously only a
+  drag starting on the avatar orbited; dragging ground or a non-grabbable object did nothing. The press
+  path now captures the official steering pick (the press pick point; 3 m along the camera's at-axis for
+  a press on our own avatar or an attachment; a point 100 m along the mouse ray when the pick is
+  invalid), DragCameraTo applies the 3 px threshold, and crossing it shows the steering blob (the same
+  destination dot with the official 2 s duration, lltoolpie.cpp:2098-2102). Each sample then runs the
+  real `steerCameraWithMouse` math in the pure `WorldCameraSteering` helper: the rotation centre is the
+  avatar's vertical axis raised to the pick's height, the sphere radius is the pick's distance clamped to
+  0.2× the camera distance, the camera is projected onto the centre's height, both horizontal mouse rays
+  are intersected with the sphere (FAR intersection), and the difference of their at/left angles becomes
+  the yaw delta, negated when the start-time `mClockwise` dot is negative. There is no pitch component.
+  The delta turns the **agent body**, not an orbit offset: the library gained
+  `MovementClient.YawAsync`/`MotionCommand.Yaw`, which mirrors LLAgent::yaw (add to body yaw, keep pitch,
+  one AgentUpdate) and is a no-op while a script holds either yaw control (bits 8/9,
+  llagent.cpp:1524-1530,3502-3506). The GUI applies the delta to a local steering heading immediately
+  (camera and self mesh follow it) and pushes the accumulated yaw at most every 50 ms, the same pattern
+  as the mouselook look push; releasing flushes the last delta. Like the official, steering has no
+  effect when the camera is not following the avatar; unlike a plain orbit drag it leaves
+  `orbit.yaw` unchanged.
+- [x] Verification (2026-12-12): unit tests cover the sphere angle (a known 3-4-5 ray), identical-ray
+  zero, clockwise negation, the official tangent fallback (including the old-ray fallback's
+  `mouse_ray`-sign copy/paste in lltoolpie.cpp:2138-2146, reproduced for parity), and vertical-ray
+  rejection; library tests cover the AgentUpdate yaw and the script-yaw-grab gate. Live Sandbox Island:
+  pressing terrain 13.9 m ahead, then dragging 120 px right, set `frameLoop.cameraSteeringActive:true`
+  with the matching `cameraSteerTarget`, turned the body yaw 1.5708 → 1.8631 (+0.292 rad), sent 9
+  AgentUpdates, kept `orbit.yaw` at 0 and `followingAvatar:true`, showed the 2 s destination marker at
+  the pick, and cleared the steering state on release (`pointer` events record the start/end). 1,192
+  core + 809 Avalonia tests pass. The offline fixture has no agent session, so a fixture drag now arms
+  steering but cannot turn the body (previous rounds' fixture steering check is superseded); the six
+  render-regression views are unaffected (no drag in the harness).
+- [x] **Residual regression variance — the two-state bug (fixed).** Some fresh fixture sessions rendered
+  the scene in a second, stable state (water view 42,688 px / 5.8 %, mask/hud 5.1 %, default 0.17 %,
+  beam 1.1 %; the reflection view was identical). Narrowing chain: the `waterdepth` debug view proved the
+  differing pixels were not water-surface pixels; `-Views water,<variant>` A/Bs showed the difference
+  disappears only with **directional shadows off** (water fog, point and spot shadows did nothing); the
+  cascade count/split/centre/light and `frameLoop` shadow state were identical in both states, so the
+  cached directional shadow-map *content* was the variable. Root cause: the cascade cache invalidates
+  only on static-scene revision, light direction, centre movement and `_frameHasMovingObjects`, so a map
+  captured at an arbitrary earlier moment (e.g., before the freeze-triggered flexible rebuild landed, or
+  under another view's camera) stayed in use for the whole session — a dynamic caster (the flexible prim)
+  posed differently between sessions. Fixes: swapping the flexible/self-avatar/remote-avatar meshes now
+  marks `_shadowNeedsCapture`, and on a frozen clock the cascades refresh continuously (one per frame, so
+  both are current within two frames), removing all camera/session-history dependence from captures.
+  Verified: two independent fresh sessions produce byte-identical captures for every view, and after
+  re-baselining (the old baselines had baked in a history-dependent shadow) two more fresh sessions pass
+  with max 0 (beam: the usual tiny AA variance). The `waterdepth` and
+  `waterfogoff`/`pointshadowsoff`/`spotshadowsoff`/`dirshadowsoff` investigation views stay available for
+  future shadow/water A/Bs.
+
+## Render-regression probe recapture (2026-12-12)
+
+- [x] **Start-up frame timing leaked into the water reflections.** A fixture session failed the
+  regression deterministically (`water`/`mask`/`hud` ~5 % of pixels, the failing session's own rerun
+  byte-identical) while fresh sessions passed: the reflection-probe cubemaps are captured over the first
+  start-up frames at whatever animation phase the frame timing produces, and the water (planar reflection
+  disabled) and env-mapped surfaces reflect them. Added `recaptureProbes`, which calls
+  `Scene.MarkProbesStale` so the incremental six-faces-per-probe capture re-runs in the current state,
+  `frameLoop.probeCaptureCount/probeCapturesPending` for completion, and a harness step that freezes the
+  clock at 3.5 s (the views' phase) and waits for pending == 0 before capturing. All six baselines were
+  re-saved and two fresh sessions now reproduce the water-affected views with identical means
+  (0.076/0.077) — previously one session's start-up phase could shift them by ~5 %.
+- [x] Test counts after this round: 1,190 core + 797 Avalonia; six-view regression passes in-session and
+  from fresh sessions A/B.
+
+## Open click action and object contents (2026-12-12)
+
+- [x] **Open is a real click action.** final_click_action's CLICK_ACTION_OPEN branch
+  (lltoolpie.cpp:345-356) consumed the click but fell through to grab/touch here. It now always consumes
+  the click (the official returns true even when the object cannot be opened) and then runs
+  `LLViewerObject::allowOpen` (llviewerobject.cpp:7129-7134): the root's flags must not carry
+  InventoryEmpty and must show OwnedByYou or CanModify. `WorldObjectOpenRules.CanOpen` is the pure gate
+  (the enum bits match object_flags.h exactly); the viewport routes Open like Sit/Pay/Buy, the view model
+  re-checks the observed root (`ResolveObservedRoot`, scene flags offline) and raises
+  `ObjectContentsRequested`, and MainWindow shows the new `ObjectContentsWindow` (contents read through
+  `Objects.GetInventoryAsync` — the same AIS-with-legacy-fallback path live-exercised by
+  ObjectInventoryChecks) and re-targets an already-open window. The context menu offers "Open" when the
+  gate passes. Play/OpenMedia still need a media engine and keep the documented touch fallback.
+- [x] **Agents can test the gate without the UI.** `GET /objectinventory?id=` returns the serial, items
+  (name/description/asset/creator, script running/faulted/runtime) and the `canOpen` verdict; `/events`
+  records `Open click action` (with canOpen) and `Object contents window requested`. The fixture gained an
+  owned Open box at (120,128,22.5), behind every standard regression camera (pose: cameraPose eye
+  (124,128,24) focus (120,128,22.5)).
+- [x] Verification: offline fixture press on the box → `lastClickAction:"Open"`, `objectGrabActive:false`,
+  events `Open click action {canOpen:true}` + `Object contents window requested`; `GET /objectinventory`
+  answers 503 offline as designed. 1,190 core + 781 Avalonia tests pass (new CanOpen theories and menu
+  entry). The six render-regression views were re-baselined with the new fixture object and pass
+  (same-session means 0.000–0.028; the object's contribution is part of the reference now).
+
+## Grab tractor beam (2026-12-12)
+
+- [x] **Selection/grab tractor beam.** The viewer streams glowing dots from the avatar's hand to the
+  object being grabbed (`LLVOAvatarSelf::idleUpdateTractorBeam` creating `LLHUDEffectBeam`;
+  llhudeffectbeam.cpp:225-347): five dots on staggered 0.075 s flights (0.375 s per cycle), starting at
+  the source and fading over the last half of the flight, with the scale pulsing as
+  `0.025 + |0.05 sin(2π(frac − t))|`. Ported as a pure `WorldSelectionBeam.Sample` helper (unit-tested
+  for stagger, fade, bounds, wraparound and non-finite time) and a `DrawSelectionBeam` pass: camera-facing
+  white quads on the depth-tested buffer after the selection silhouette, alpha-blended without depth
+  writes, sourced from the presented self root plus a hand-height offset (this renderer exposes no named
+  skeleton joints; the official uses the left-wrist joint) and targeted at the current grab point. The
+  effect color is the configurable `EffectColor` (white default) in the official; white only here.
+  `frameLoop.beamReady`/`beamVertices`/`beamSource`/`beamTarget` report the pass, which made the initial
+  wrong-scene debugging cheap.
+- [x] **Beam dot fidelity (circular silhouettes).** The official LLHUDEffectBeam draws each dot as an
+  unlit sphere (`gSphere.render()`, llhudeffectbeam.cpp:303) — at these scales a flat-coloured disc, not a
+  square. The beam vertex layout now carries a quad corner (position, colour, corner = nine floats per
+  vertex) and the fragment shader discards outside a smoothly-edged radius, so the dots render as round
+  discs matching the sphere silhouette. Verified: consecutive beam captures are identical, the dot is a
+  round circle in the frozen beam view, and the beam baseline was re-saved (full six-view regression
+  passes).
+- [x] Verified live in the offline fixture: Ctrl+grab on a prim reports `beamVertices:30` (five dots) and
+  a frozen-clock A/B capture shows the dot stream over the scene; release stops it. Captures:
+  `agent-temp/beam3-on.png`, `agent-temp/beam-frozen-on.png`.
+- [x] **Six-view baselines pinned at High.** The beam capture needs a dedicated `beam` view (side camera,
+  Control+press on the wall). Adding it exposed that the old five baselines came from an unpinned run
+  whose quality state changed between views: the `default` baseline shows a water reflection while the
+  identical-camera `hud` baseline does not (they differ only in the 28,945-pixel near-water region), so
+  every fresh session failed `default` there regardless of the beam. The harness now pins the tier
+  explicitly (`-QualityLevel`, default 2 = High — the reflection view and the wall's mirror probe exist
+  only at level 2+) and asserts the tier took effect before capturing. All six views were re-baselined at
+  High on 2026-12-12: same-session reruns are byte-identical and a fresh fixture session reproduces
+  within AA tolerance (means 0.000–0.060, no view over the changed threshold). 1,190 core + 772
+  Avalonia tests pass.
+
+## Fixture initialization diagnosis and injected release fix (2026-12-12)
+
+- [x] **The "3D initializing" stall was a red herring.** `/status.renderer.frameLoop` now reports
+  `attached`, `renderedFrames`, `renderTimerRunning`, `topLevelKind`, `topLevelHandlePresent` and
+  `userInteractive`, and a `renderer` diagnostics event fires once if no frame arrives within 10 s of
+  attachment. Reporting showed `attached:false`, `topLevelKind:null` for the "stuck" fixture: it starts
+  on the **Chat tab**, so the viewport is not realized until `/input {"action":"selectWorld"}` (the
+  render-regression harness always posts it; ad-hoc smokes did not). Selecting World renders normally.
+- [x] **Injected releases now run the real release path.** `InjectPointerReleased` only called
+  `EndCameraDrag`, so a diagnostics-injected grab (and a script click) never ended; the release logic was
+  extracted to `HandlePointerRelease`, shared by the real pointer handler and the synthetic action. The
+  `press`/`move`/`release` responses now also report `objectGrabActive`, `grabRejection` and
+  `lastClickAction` (documented in the README).
+- [x] Verification: in-app diagnostics smoke on a fresh fixture — Ctrl+press on a fixture prim →
+  `objectGrabActive:true`, move → still true, release → false; all five render-regression views pass on
+  the final build (means 0.001–0.032, zero changed pixels); 1,190 core + 770 Avalonia tests pass.
+
+## Buy flow and object purchase confirmation (2026-12-12)
+
+- [x] **Buy click action and context entry.** The library's `Objects.BuyAsync` (ObjectBuy +
+  MoneyBalanceReply, already live-exercised) now has a GUI flow: the context menu offers a `Buy…` entry
+  for objects whose observed properties are for sale (labelled with the price, from `SaleType`/`SalePrice`
+  on the interaction state), a Buy click action resolves to the same flow (final_click_action), and the
+  shell reads the live properties (`GetObjectSaleInfoAsync`), confirms type and price, then sends the
+  purchase and reports the balance reply. "Not for sale" announces instead of sending anything.
+  Diagnostics: the buy request rides the existing interaction queue; failures report through the normal
+  error path.
+- [x] Tests: the context-menu suite now covers the Buy primary entry, the priced and free
+  `Buy… (L$…)` entries, and that Open/Play/OpenMedia still fall back to Touch. (The earlier "fixture
+  refuses to attach" note was investigated in the fixture-initialization section above: the viewport was
+  simply never selected onto the World tab. All five regression views pass on the later builds.)
+
+## Object click actions on plain clicks (2026-12-12)
+
+- [x] **Click-action routing (final_click_action).** The viewer runs an object's click action on a plain
+  left mousedown before the grab/touch path (LLToolPie::useClickAction/handleLeftClickPick,
+  lltoolpie.cpp:280-340,463-497): a typed action on the clicked part wins, the linkset root's action applies
+  otherwise, and a disabled root disables the set unless the part defines its own. The renderer now carries
+  `WorldObjectSnapshot.ClickAction` on `WorldSceneObject`, resolves the action in the viewport (public
+  `ResolveClickAction`, unit-tested) and performs Sit (SitOnObjectAsync, but only when not already seated —
+  an already-seated click falls through to touch), Pay (only when the part or root takes money; otherwise
+  touch, as the viewer does) and Zoom (camera focus at the click point, the existing context-menu focus);
+  Disabled consumes the click without touching. Touch and the not-yet-implemented Buy/Open/Play/OpenMedia
+  actions fall through to the grab/touch/selection path. Mouselook skips click actions (they belong to the
+  pie tool). Diagnostics: the action name is recorded as a `pointer` event and returned as
+  `lastClickAction` from the input endpoint.
+- [x] **Enter opens chat; hover cursor feedback.** Enter on the World tab focuses the chat entry
+  (`key_bindings.xml start_chat`) and F8 (Focus message box) now switches to the Chat tab before
+  focusing the composer, which previously did nothing while World was selected. The viewport also shows
+  the viewer's hover cursors: hand over touchable or click-action objects and SizeAll over physical
+  movable ones, picked at 20 Hz while hovering, hidden in mouselook/flycam and restored on exit
+  (LLToolPie::handleHover, lltoolpie.cpp:700-816). Not unit-tested (UI-level); suites stay green.
+- [x] Tests: `ClickActionsResolveLikeFinalClickAction` theories (part action precedence, root inheritance,
+  disabled-root rules). The render-regression harness could not be re-run that round because the fixture
+  appeared stuck at "3D initializing"; the fixture-initialization section above shows it was only the
+  unselected World tab, and later builds pass all five views.
+
+## Official grab tool and click-touch (2026-12-12)
+
+- [x] **Streaming object grab (LLToolGrab).** A plain left press on a physical or touch-handling object now
+  starts the viewer grab tool instead of only selecting it: ObjectGrab on the press, ObjectGrabUpdate while
+  the pointer moves and ObjectDeGrab on release, which is also the **touch** a scripted object receives for
+  a click (lltoolpie.cpp:400-417, lltoolgrab.cpp:216-310,380-423,484-760). The pointer math is the official
+  grab plane: camera-left and toward-camera axes at 0.0075 m/px, camera-up for vertical drags, the hidden
+  offset measured from the camera, and the point clamped to land height and MAX_OBJECT_Z
+  (lltoolgrab.cpp:477-478,596-668,838-876). Ctrl is the grab override (DEFAULT_GRAB_MASK = MASK_CONTROL,
+  lltoolpie.cpp:1428-1438): Ctrl+left grabs any object, Ctrl alone drags vertically, Ctrl+Shift runs the
+  spin tool (ObjectSpinStart/Update/Stop at 0.01 rad/px, llviewerinput is already in the client library).
+  HUD prims keep the existing touch path; avatars, the self avatar and its attachments keep orbit/select;
+  non-physical, non-scripted objects still just select.
+- [x] **Library API.** New `ObjectGrabSession(Begin/Update/End)` in `ObjectController`/`ObjectsClient`:
+  Begin resolves the picked part and linkset root, computes GrabOffsetInitial in the root frame and sends
+  ObjectGrab without the selection/property handshake or a readback; Update stamps the elapsed milliseconds
+  and sends ObjectGrabUpdate; End sends ObjectDeGrab with the pick surface. The live `object-drag` feature
+  gained a streaming-grab phase (`StreamingGrabObserverConfirmed`) that drives Begin + four Updates + End and
+  requires both bots to observe the destination; Passed live.
+- [x] **GUI wiring.** `WorldSceneObject.Flags` now carries the prim flags from the object update, the viewport
+  runs the grab state machine (`TryBeginObjectGrab`, `ApplyObjectGrabDelta`, capture/release/capture-loss
+  handling, same-region guard via `ActiveRegionHandle`), and the view model streams updates through a 15 ms
+  throttle and owns the session; a spin session ignores positions and sends SpinBy deltas. Window
+  deactivation, viewport focus loss and pointer-capture loss end the grab like
+  `LLToolGrabBase::onMouseCaptureLost`. Mouselook keeps the script-grab precedence: a script-owned ML button
+  consumes the click (no touch), matching LLToolCompGun's grabbed branch; the plain LBUTTON artifacts the
+  official grab tool sends in mouselook are not replicated.
+- [x] Tests: `StreamingGrabSendsGrabUpdatesAndTheReleaseTouchForTheClickedPart` (ObjectGrab/ObjectGrabUpdate/
+  ObjectDeGrab bodies and offsets). 1,190 core + 763 Avalonia tests pass; all five render-regression views
+  pass (mean 0.001-0.030, zero changed pixels) on the build carrying this round's renderer code. Live:
+  `object-drag` Passed with the streaming-grab phase. The `press`/`move`/`release` diagnostics now report
+  `objectGrabActive` and the `grabRejection` reason (`no-pick`, `hud`, `avatar`, `attachment`,
+  `not-grabbable`, `other-region`, `root-missing`, ...) so an agent can explain a click that did not grab.
+  The earlier in-app smoke failure was the unselected World tab (see the fixture-initialization section);
+  with `selectWorld` posted first the grab lifecycle verifies (press/move active, release inactive).
+
+## Official input bindings completion (2026-12-12)
+
+- [x] **Crouch (Shift+C).** The official `toggle_down` action latches `LLAgent::mCrouch`, and while
+  `isCrouching` (not flying) the main loop sends a per-frame `moveUp(-1)` (llviewerinput.cpp:124-137,
+  llagent.cpp:355-358,787-800,931, llappviewer.cpp:1549-1552). The client now latches the crouch in the
+  movement controller and ORs `UP_NEG|FAST_UP` into every AgentUpdate while active; Shift+C toggles it,
+  jumping (`moveUp(positive)`) and flying clear it, and `MovementDiagnostics.Crouching` /
+  `Movement.Crouching` / `MainViewModel.IsCrouching` report it (the status line shows "crouched").
+- [x] **Flycam bindings corrected to key_bindings.xml.** The unmodified arrows were moving the free
+  camera; officially they yaw and pitch it. New `WorldKeyboardBindings.FlycamForKey`: W/S move, A/D truck,
+  E/C rise/sink, Left/Right yaw, Up/Down pitch, Alt yaw/pitch/forward, Ctrl+Alt+W/S pitch,
+  Ctrl+Alt+Shift+A/D/W/S truck and rise/sink, with no modifier-less arrow movement. Z now exits the
+  flycam (official `toggle_flycam`) and Home is accepted as `flycam_unroll` (this camera has no roll).
+- [x] **Sitting camera keys.** The sitting toolset drives the camera, not the avatar: A/D and Left/Right
+  spin around the seated avatar, W/S and Up/Down orbit in/out, E/C and PageUp/PageDown pitch
+  (key_bindings.xml sitting; llviewerinput.cpp:418-575). The shell maps those keys through the same
+  orbit/dolly/pitch input as the third-person Alt keys, except when a script grabbed the matching
+  control (yaw 8/9 for A/D, at-position/at-neg 0/1 for W/S), in which case the keys keep driving the
+  avatar as the vehicle-driving fallback does. Shift+A/D stay strafes; seated Shift+C pitches the camera
+  (the sitting toolset has no toggle_down), and while seated the unmodified camera keys win over the
+  crouch toggle.
+- [x] Tests: `CrouchHoldsTheDownControlUntilJumpOrFlightClearsIt` (crouch pulse + persistence + jump/fly
+  clears, tolerating reliable retransmissions) and the `FlycamForKey`/`SittingCameraForKey`/
+  `IsCrouchToggleKey` theories. 1,189 core + 763 Avalonia tests pass; all five render-regression views
+  pass (mean 0.001-0.031, zero changed pixels).
+
+## Mouselook input round (2026-12-12)
+
+- [x] **Edge-safe mouselook turning.** Avalonia exposes neither raw mouse input nor a cursor-warp API, so
+  the hidden captured pointer stalled the look once the physical cursor touched a screen edge. The
+  viewport now reads the physical cursor through `user32` (`MouselookPointer.GetCursorPos`) each move and
+  recenters it on the viewport centre (`ClientToScreen` + `SetCursorPos`), which is the Avalonia
+  equivalent of the official raw WM_INPUT deltas plus `LLViewerWindow::moveCursorToCenter`
+  (llviewerwindow.cpp:3548-3585, 4151-4170; `LLWindowWin32::gatherInput`). Reading `GetCursorPos` as the
+  delta source makes the recenter message an exact zero-delta sample; the client-coordinate fallback
+  stays for other platforms. The measurement lives behind `MouselookPointer` so a future raw-input hook
+  can replace it without touching the look pipeline.
+- [x] **Script-grabbed left clicks.** When a script took the left mouse button
+  (`LLAgent::leftButtonGrabbed`, llagent.cpp:3493-3501, including pass-on grabs), an unmodified left
+  press in mouselook or third person becomes the one-update `AGENT_CONTROL_ML_LBUTTON_DOWN/UP` or
+  `AGENT_CONTROL_LBUTTON_DOWN/UP` control and never reaches picking/selection, matching
+  `script_trigger_lbutton` (llviewerinput.cpp:931-967). The library gained
+  `Scripts.LeftButtonGrabbed(bool mouselook)`, `Movement.SetMouseButtonAsync(bool down)` and a
+  `MouseButton` motion command that ORs the ephemeral flag into exactly one AgentUpdate; the viewport
+  consumes the press, captures the pointer for a reliable up edge, and re-checks the grab on release
+  like the official key-up handler. `/events.script-controls` unchanged; the click edges are visible in
+  the AgentUpdate control bits.
+- [x] **Head-relative mouselook eye.** The fixed 1.65 m eye is now a measured, smoothed height: the
+  renderer resolves the self avatar's rigid head-attachment height at 20 Hz with the name-tag anchor
+  resolver, clamps it to the classic 1.65 m ceiling (a skull-point hat must not lift the eye) and eases
+  it like `LLVOAvatar::updateHeadOffset` (llvoavatar.cpp:5117) into `WorldCamera.MouselookEyeHeight`
+  (llagentcamera.cpp:1862-1898 places the eye at the animated eye joint). Small/chibi and low mesh-body
+  avatars get a correct first-person eye; rigged-mesh-only heads keep the classic fallback. `/camera`
+  reports `mouselookEyeHeight` for AI debugging.
+- [x] Tests: the AgentUpdate button-pair pulses in both camera modes, the pass-on grab rule via a
+  simulated `ScriptControlChange`, and the eye-height clamp/fallback camera test. 1,188 core + 730
+  Avalonia tests pass; all five render-regression views pass (mean 0.001–0.031, zero changed pixels).
+
+## Legacy Windlight environment rendering (2026-12-12)
+
+- [x] **Legacy EnvironmentSettings feed the renderer.** A region without the ExtEnvironment capability used
+  to fall straight to fixed daylight even when its EnvironmentSettings capability served legacy Windlight
+  presets; the official viewer switches to the legacy converter when EEP is unavailable
+  (`LLEnvironment::requestParcel` -> `LLEnvironmentRequest`, llenvironment.cpp:1871-1895,
+  llwlhandlers.cpp:75-149). Added `EnvironmentSettings.FromLegacy`, a port of
+  `LLSettingsVODay::buildFromLegacyMessage` (llsettingsvo.cpp:1320-1374) with
+  `LLSettingsSky::translateLegacySettings` (llsettingssky.cpp:989-1118) and
+  `LLSettingsWater::translateLegacySettings` (llsettingswater.cpp:164-233): named presets become
+  `sky:<name>` frames (colors copied, `legacy_haze` inner map, `star_brightness × 250`, cloud scroll rebased
+  on (10,10) with per-axis enable gates, radii/arc scalars), the day-cycle keyframe array becomes the sky
+  track (water track at 0), the water map becomes the `water:` frame under EEP key names, and east/sun
+  angles become sun/moon quaternions (azimuth = −east angle, moon diametrically opposed). The default
+  four-hour day and the effective `{0, 10001, 10002}` altitude thresholds match
+  `EnvironmentInfo::extractLegacy` (llenvironment.cpp:2304-2331). `MainViewModel` now tries this path when
+  the ExtEnvironment fetch is refused (`TryLoadLegacyEnvironmentLightingAsync`) and records the applied
+  frames/day length in `environment` diagnostics; only a missing grant or unusable document falls back to
+  fixed daylight.
+- [x] **Corrected the legacy document layout.** Live probing showed the capability answers
+  `[region info, day cycle array, sky preset map, water map]`, exactly what the official builder consumes
+  (entry 1 iterated as the keyframe array, entry 2 as named sky presets, entry 3 as the water map). The
+  `LegacyEnvironmentSettings` record had those three payloads mislabeled (water/day/sky); it is now
+  `(DayCycle, Sky, Water)` and the live feature asserts the array/map/map shapes instead of just entry
+  count. Sandbox Island returns 8 sky presets and 8 day-cycle keyframes.
+- [x] Tests: `LegacyEnvironmentDocumentConvertsIntoTheRenderedDayCycle` (protocol converter: track shapes,
+  `legacy_haze`, star scaling, scroll rebase, sun/moon directions, water mapping, wrong-region rejection)
+  and `LegacyWindlightDocumentDrivesTheResolvedLighting` (Avalonia: `WorldEnvironment.Resolve` on converted
+  settings yields the expected sun direction, daylight, water fog/color and star brightness); the
+  `environment-legacy` live feature passed with the shape assertions. Full suites: 1,186 core + 729
+  Avalonia tests pass.
+
+## Border rendering, real pointer input and seamless crossings (2026-12-12)
+
+- [x] **Real mouse input reaches the 3D view.** Avalonia's composition hit testing is draw-list driven:
+  `CompositionDrawListVisual.HitTest` returns false when the visual has no draw list and no custom hit test.
+  `OpenGlControlBase` renders through a child composition surface, so `WorldViewport` had no draw list of its
+  own and real presses fell through to the tab's background Grid (`InputHitTest` returned the Grid; the
+  viewport's own `HitTest` returned null). Diagnostics `press` calls `BeginPointerInteraction` directly, which
+  is why injected clicks worked while a real mouse did nothing. Implemented `ICustomHitTest` on
+  `WorldViewport` (`new Rect(Bounds.Size).Contains(point)`), restoring hover/press/release/wheel delivery,
+  click-to-focus, left-click selection, the right-click object menu and wheel zoom. Added the `hitTest`
+  diagnostics action and `pointer` event category (hover throttled to 1/s; presses/releases/wheel always).
+- [x] **Neighbouring regions render their contents.** `ViewerSettings.NeighborRegionLimit` defaulted to 0, so
+  no child agents were ever opened; the default is now 8 (all surrounding regions), still configurable to
+  "None (current region only)". `HandleRenderObjectChanged`, `HandleRenderMaterialOverride` and
+  `UpsertRenderAvatar` dropped every entity outside the active region; they now shift adjacent-region entities
+  with `WorldTerrainCoordinates.TryGetSceneOffset` (region handles store the SW corner in global metres, so
+  the delta is an exact ±256 m vector). Unparented roots carry the offset; linkset children stay parent-local.
+  `/status.scene` now reports `connectedRegions` and `neighbourTerrainPatches` for diagnosing border gaps.
+- [x] **Crossings keep the streamed world.** Region entry used to call `RenderScene.ClearPreservingSelfAvatar`,
+  wiping terrain/objects/textures; simulators do not resend terrain already delivered to the agent's child
+  circuit, so the border world stayed empty after a crossing. `WorldScene.TranslateAll` re-bases every root
+  object and terrain patch by the 256 m handle delta, and `HandleRegionEntered` uses it when the previous and
+  new regions are adjacent (distant teleports still clear). Ahern→Morris walk: terrain stayed 1024 patches
+  (768 neighbour), objects 2743, avatars 19, Z≈40 throughout; looking back across the border showed the Ahern
+  infohub, terrain and resident tags.
+- [x] **Movement works immediately after login.** World hit testing failing kept focus in the hidden Chat
+  composer; the window's tunnel key handler treated WASD as text entry and ignored it, while the Jump button
+  moved focus out of the composer (the "jump once" workaround). The tab switch now re-focuses `WorldViewport`
+  after layout, and a hold set before `MovementConfirmed`/`RegionEntered` is re-sent once movement is ready
+  instead of staying swallowed while the key auto-repeat stays suppressed. Live: a real W keydown immediately
+  after login (no jump) held Forward and moved the avatar.
+- [x] **Per-region SimulatorFeatures across the border (2026-12-12).** Each child region now fetches and stores
+  its own SimulatorFeatures document from its EstablishAgentCommunication seed, with the viewer's 30-attempt
+  retry policy and a seed re-fetch on 404/410 (`NeighborRegionLink.SimulatorFeatures`,
+  `RegionsClient.GetSimulatorFeatures`). Per-object decisions use the owning region's document — the convex-hull
+  support check for a neighbour object reads that region's physics shape types. Live Ahern smoke: three child
+  documents parsed (`avatarHoverHeight=true`, `pbrTerrain=true`, `physicsShapeTypes=["convex","none","prim"]`,
+  `maxMaterialsPerTransaction=50`) and recorded under the `neighbor` `/events` category.
+- [x] Diagnostics/tools added: `teleportRegion` (grid indices + region-local position), `hitTest`, `pointer`
+  events, `neighbor` feature events, `/status.scene.connectedRegions` and `neighbourTerrainPatches`.
+  Verification: 1,167 core + 661 Avalonia tests pass; live border captures in
+  `agent-temp/ahern-east-edge-albedo.png`, `neighbour-avatar-across-border.png` and
+  `morris-into-ahern-albedo.png`. A daylight border pass (`environmentPosition` 0.5) across Ahern's west and
+  south borders found continuous terrain with no visible seams at the welcome-area corner
+  (`agent-temp/day-border-west.png`, `day-border-south.png`).
+- [x] **Per-region water bodies (2026-12-12).** Each connected region now contributes its own 256 m water
+  quad at its handshake height (`WorldWaterBody`, `WorldScene.SetWaterBodies`,
+  `SecondLifeSceneGeometry.AddWaterBodies`), and the cells around the camera that no connected region owns
+  get hole water at the agent region's height, mirroring `LLWorld::updateWaterObjects`
+  (llworld.cpp:945-1005; `LLViewerRegion::getWaterHeight`). `RefreshRenderWaterBodies` rebuilds the list on
+  the active handshake, child ready/close, region entry and tracking reset; `/status.scene.waterBodies` and
+  `neighbourWaterHeights` expose the state, and a differing neighbour height still records a `neighbor`
+  diagnostic. The water shading uniforms still use the agent/camera region height, as the viewer does
+  (`LLEnvironment::getWaterHeight`), except for the camera-underwater region case. Tests: 662 Avalonia tests
+  pass, including `WaterBodiesRenderEachRegionAtItsOwnHeight`; all five render-regression views pass
+  (default 0.084, water 0.090, mask 0.584, hud 0.084, reflection 0.078 mean).
+- [x] **Per-region terrain materials from child handshakes (2026-12-12).** Terrain draw pools are per region
+  in the viewer (`LLDrawPoolTerrain` resolves `regionp->getComposition()` and is "associated with a single
+  region", lldrawpoolterrain.cpp:116-118,647). `WorldTerrainPatch` now carries its source `RegionHandle`,
+  `WorldScene.SetTerrainMaterials` maps handles to `WorldTerrainMaterial`, and the mesh builder creates one
+  material slot per distinct region material (slot 0 stays the agent default so prim face slots keep their
+  order; equal region materials share slot 0, and terrain batches key on the height bands as well as the
+  textures). `RegionsClient.GetHandshake` exposes each child's RegionHandshake and `RefreshNeighborTerrainMaterial`
+  builds the material from that region's detail textures/height bands plus its SimulatorFeatures PBR flags;
+  materials are removed when a child closes and cleared when a non-adjacent region entry discards the patches.
+  `/status.scene.regionTerrainMaterials` reports the map size. Tests: `TerrainPatchesUseTheirRegionsMaterial`;
+  663 Avalonia tests pass and all five render-regression views pass (default 0.069, water 0.076, mask 0.568,
+  hud 0.069, reflection 0.076 mean).
+- [x] **Per-region ExtEnvironment documents (2026-12-12).** Each child region now loads its own ExtEnvironment
+  document through its seeded capability (with the grid-wide ViewerAsset resolution for external day-cycle
+  assets and a seed re-fetch on 404/410), stores it on `NeighborRegionLink` and exposes it through
+  `RegionsClient.GetEnvironment(handle)`; `neighbor` diagnostics report the name, default flag, day length,
+  day offset, track count and day asset, or the failure code. The active region's last document is kept as
+  well. Tests: `NeighbourEnvironmentIsFetchedFromTheChildSeed`; 1,168 core + 663 Avalonia tests pass.
+- [x] **Per-region PBR terrain materials (2026-12-12).** Capability sends can now be addressed by region handle
+  (`SendRegionCapabilityAsync`/`WithRegionCapabilityAsync`, with object-addressed sends delegating to them), and
+  `ObjectsClient.GetTerrainMaterialOverridesForRegionAsync` reads a connected region's ModifyRegion overrides.
+  `LoadNeighborTerrainPbrMaterialsAsync` fetches each neighbour's terrain detail GLTF materials (grid-wide
+  ViewerAsset, cached) plus that region's overrides and updates the region's `WorldTerrainMaterial` only while
+  its detail set is unchanged. Offline: `TerrainMaterialOverridesForANeighbourRegionUseItsOwnCapability`;
+  1,169 core + 663 Avalonia tests pass.
+- [x] **Per-region environment rendering (2026-12-12).** The active region's ExtEnvironment document now
+  drives the sky through the official transition: on a region entry the presented light sample blends to the
+  destination region's own document over `TRANSITION_DEFAULT` (5 s) for a walk or `TRANSITION_FAST` (1 s)
+  during a teleport (`LLEnvironment::updateEnvironment`, llenvironment.cpp:812,1498-1520, with the request
+  callback's teleport choice at 1879-1900). `WorldEnvironmentLighting.Lerp` mirrors `LLSettingsSky::blend`:
+  numeric settings (sunlight/horizon/zenith, water fog and Fresnel, cloud layer, moisture/ice/droplet and
+  the atmospheric coefficients) interpolate linearly, sun and moon directions normalize after the blend, and
+  texture ids switch at the blender's strict 0.5 break point (llsettingsbase.cpp:336,391). The outgoing
+  sample stays on screen until the new document is available, both sky frames' textures are requested when
+  the blend starts, and the environment is re-resolved on a 66 ms fade timer while blending (the 1 s world
+  timer otherwise). The destination region's child ExtEnvironment document — already fetched through its
+  child seed — is captured before `CloseAllNeighbors` and retained as the active environment across the
+  promotion, so the border blend starts immediately instead of after the agent capability round trip;
+  identical child/agent parses do not restart the blend (`EnvironmentDocumentsMatch`). A region entry can be
+  delivered before the client session's `Connected` task completes, so a not-ready environment request is
+  retried on the world tick instead of leaving the old sky frozen. A live walk from Dore into Bonifacio
+  captured the switch from `Region (legacy)` to that region's `3 hr day / 1 hr night #4` document with
+  `environmentTransition` rising 0.048 → 0.922 over five seconds and the direct-light colour moving
+  (0.9, 0.887, 0.883) → (0.9, 0.893, 0.900) through the intermediate samples
+  (`agent-temp/env-blend-mid.png`, captured at 0.416); the cross-region teleport to Dore showed the 1 s
+  blend at 0.514. Diagnostics: `/status.renderer.environmentName`, `environmentRegionHandle` and
+  `environmentTransition`. Tests: `LerpBlendsTheEnvironmentSampleLinearly`,
+  `LerpKeepsOppositeDirectionsUnitLength`, `EnvironmentDocumentsMatchComparesIdentityAndKeyframes`;
+  666 Avalonia + 1,170 core tests pass and all five render-regression views pass (default 0.084, water
+  0.090, mask 0.584, hud 0.084, reflection 0.078 mean). The same live run also exposed and fixed a separate
+  movement bug: a cross-region teleport that the simulator completes as a `CrossedRegion` handoff left the
+  TeleportStart movement gate set, suppressing every later AgentUpdate; `RunTeleportAsync`'s region-entry
+  pump now clears it, covered by `TeleportCompletedByACrossedRegionResumesMovement`.
+- [x] **Parcel environment selection (2026-12-12).** The viewer selects a parcel's own ExtEnvironment
+  document over the region's (`LLEnvironment::getSelectedEnvironmentInstance` walks ENV_PARCEL before
+  ENV_REGION), and clears the parcel layer when the response says the parcel inherits
+  (llenvironment.cpp:1790-1810 requires a non-null `day_cycle` with both the water and ground-level sky
+  tracks; `parcel_id` must name the parcel). `RefreshRenderParcelEnvironment` runs from every agent
+  `ParcelProperties` (`parcelid` query through the ExtEnvironment capability), classifies the response
+  with `ParcelEnvironmentDefinesItsOwnDayCycle`, keeps the previous parcel document while a new one loads,
+  and retries a not-ready request on the periodic parcel refresh. `ApplyEnvironmentSelection` installs
+  parcel-over-region through the same 5 s transition, and `EnvironmentDocumentsMatch` now compares frame
+  values structurally — a parcel can reuse the region's keyframe names with different sky colors, and
+  `LlsdXml` map record equality is reference-based, so the old layout-only check would have skipped the
+  parcel sky entirely. A new `environment` diagnostics category records each parcel document (requested
+  id, document id, frames/tracks, whether it owns an environment) or its failure code, and
+  `/status.renderer` gained `environmentSource` (`parcel`/`region`) and `environmentParcelId`;
+  `/environment` now returns the current parcel's document and `activeSource`. Logout clears all
+  environment tracking so a later login to the same region refetches instead of freezing the previous
+  session's sky. Live Ahern: parcel 2's document reports `parcelId=2` with zero frames/tracks, so the
+  selection correctly stays on `Region (legacy)` (`environmentSource=region`), matching the official
+  clear-ENV_PARCEL path; the request is re-issued on parcel changes. Tests:
+  `EnvironmentDocumentsMatchComparesFrameValues`,
+  `ParcelEnvironmentDefinesItsOwnDayCycleRequiresTheParcelIdAndBothTracks`; 668 Avalonia + 1,170 core
+  tests pass and all five render-regression views pass (default 0.087, water 0.092, mask 0.586, hud 0.087,
+  reflection 0.077 mean).
+- [x] **`/events` category filtering (2026-12-12).** A streaming region records thousands of frame-hitch
+  and texture rows, so the diagnostics endpoint now accepts `?category=<name>&count=<n>` in addition to
+  `?after=<sequence>`: the category match is case-insensitive and `count` keeps the most recent N matching
+  entries. Live Ahern: `?category=environment&count=5` returned only the parcel-environment row and
+  `?category=neighbor&count=3` only the child region feature/environment rows.
+- [x] **Experience-pushed environments (2026-12-12).** `PushExpEnvironment` generic messages are now
+  parsed (`ClientSession.ParseEnvironmentPush`) into action, transition time, settings asset and inline
+  settings instead of being surfaced raw. The viewer's selection order is ENV_PUSH before ENV_PARCEL
+  before ENV_REGION (llenvironment.cpp:858,1474): a full push fetches its sky/water/daycycle settings asset
+  through ViewerAsset and replaces that layer statically while keeping the other track from the base; a
+  partial push merges its keys into every base frame so the authored animation continues under the
+  overrides; a clear removes only the pushing experience's layer (llenvironment.cpp:3301-3373). Pushes
+  apply over parcel/region changes and use the pushed `transition_time` for the blend (clamped to 0–30 s);
+  a newer push or clear supersedes an asset still downloading. Diagnostics: `/status.renderer`
+  `environmentSource` can now be `experience` and `environmentExperienceId` names the pushing experience;
+  `/environment` reports `activeExperienceId`; the `environment` event category records each push with
+  its action, transition, asset and sky/water presence. A new `environmentPush` input action drives the
+  whole path without a script (`pushAction` clear/full/partial, `transitionSeconds`, `settings` as LLSD
+  notation, `assetId` for full pushes) for AI A/B captures. Live Ahern: a partial sky push changed
+  `environmentSource` to `experience` and the direct light from (0.9, 0.895, 0.9) to (0.9, 0.488, 0.457);
+  a full push of the default day-cycle asset `5646d39e-…` blended over the requested 3 s
+  (`environmentTransition` 0.238 → 0.511 → 0.762 → settled); clear returned both to `Region (legacy)`.
+  Tests: `EnvironmentPushesArePublishedFromReliableGenericMessages` (parsed fields),
+  `PartialEnvironmentPushCarriesTheSkyAndWaterSettings`,
+  `PushedSkyEnvironmentReplacesTheSkyAndKeepsTheBaseWater`,
+  `PartialPushedSkyMergesOverridesIntoEveryBaseFrame`; 670 Avalonia + 1,171 core tests pass. Multiple
+  simultaneous experiences are not layered (the newest push replaces the previous one).
+- [x] **Experience permission pump (2026-12-12).** The viewer's `experience_permission` pump clears an
+  experience's push when the resident blocks it (instant) or forgets the preference (TRANSITION_FAST, 1 s)
+  (llenvironment.cpp:2612-2621). `SetExperiencePreferenceAsync`/`ForgetExperiencePreferenceAsync` now
+  publish `ExperiencePermissionChangedEvent` with the applied server permission, and the renderer clears
+  an active matching push with the official transition; a different experience's block leaves the push in
+  place. The `experiencePermission` diagnostics action simulates the pump locally (no grid write) so the
+  path is testable without the experiences UI. Live Ahern with a synthetic push from experience 4444…:
+  blocking experience 5555… left `environmentSource=experience`; blocking 4444… cleared it instantly back
+  to `Region (legacy)`; a fresh push cleared by `permission=Forget` faded over one second
+  (`environmentTransition` 0.353 → 0.731 → settled). Test:
+  `ExperiencePreferenceChangesArePublishedForTheEnvironmentPump` (the NameGrid fixture now grants and
+  routes `ExperiencePreferences` when a handler is set).
+- [x] **Fixture HUD moved out of the way (2026-12-12).** The offline fixture's worn HUD panel was a
+  HUD-Center attachment at half-viewport size, so its checker texture covered the middle of every
+  not-logged-in capture and hid the scene under test. It is now anchored at HUD Top Left, inset 0.12 HUD
+  units, at 0.2×0.2 units (about 20% of viewport height), with the child prim and the red/green
+  indicator spheres scaled down inside it. All five `tools/render-regression.ps1` baselines were
+  re-saved, and a verification run matches them exactly (mean 0.000, 0.0000 changed pixels). The
+  fixture HUD test became `FixtureHudMeshSitsSmallInTheTopLeftCorner` (top-left inset, on-screen bounds,
+  under half the viewport height, depth/indicator batches unchanged); capture
+  `agent-temp/hud-top-left.png`.
+- [x] **Altitude-selected sky tracks (2026-12-12).** Day cycles can author up to four sky tracks selected
+  by altitude: the viewer picks the first of {0, `track_altitudes[0..2]`} the agent's region-local Z does
+  not exceed, else track 4, then walks down to the nearest non-empty track
+  (`LLEnvironment::calculateSkyTrackForAltitude`/`onAgentPositionHasChanged`, llenvironment.cpp:2415-2425,
+  and `LLTrackBlenderLoopingTime::selectTrackNumber`, 2810-2825). The renderer previously always used the
+  first track with sky keyframes. `WorldEnvironment.CalculateSkyTrackForAltitude`/`SelectSkyTrack` now
+  implement the official selection (day-cycle track list is `[water, sky 1..4]`, so sky track N is
+  `Tracks[N]`; a document whose selected and lower tracks are empty falls back to the first sky track
+  instead of resolving an empty one). `Resolve` takes the agent altitude, `RefreshEnvironmentLighting`
+  passes `Avatar.Location.Position.Z` and re-resolves when the selected track changes even if the
+  day-cycle position barely moved, and `/status.renderer.environmentTrack` plus `/environment`
+  `altitude`/`track` expose the state. Tests: `SkyTrackSelectionMatchesTheViewerAltitudeThresholds`,
+  `ResolveSelectsTheAltitudeSkyTrack`,
+  `ResolveFallsBackToTheFirstSkyTrackWhenTheSelectedAndLowerTracksAreEmpty` (673 Avalonia tests pass).
+  Live Bonifacio (`track_altitudes` 1000/2000/3000, data on track 1): ground `environmentTrack=1`,
+  a same-region teleport to Z≈3336 moved it to `track=4` and re-resolved the lighting (same authored
+  frames via the walk-down), and returning to the ground restored track 1. A track change now also
+  blends like the viewer's `LLTrackBlenderLoopingTime::switchTrack`: `TRANSITION_ALTITUDE` is 5 s, so
+  the presented sample fades from the outgoing track to the incoming one instead of snapping. The same
+  live run measured the blend in both directions: climbing, `environmentTransition` ran 0.162 → 0.923
+  and settled; descending, 0.007 → 0.770 and settled, with `environmentTrack` flipping 1↔4. All five
+  render-regression views pass (default 0.001, water 0.001, mask 0.001, hud 0.001, reflection 0.000
+  mean).
+- [x] **Task inventory and task-notecard capabilities follow the object's region (2026-12-12).** The
+  viewer reads a task's inventory through `obj->mRegionp->getCapability("RequestTaskInventory")`
+  (llviewerobject.cpp:3071,3135) and the script editor saves task notecards through
+  `prim->getRegion()->getCapability("UpdateNotecardTaskInventory")` (llscripteditorws.cpp:1862-1900);
+  our client still resolved both through the agent region. `ReadObjectInventoryAsync` now uses
+  `SendObjectCapabilityAsync` and gates on `TryGetObjectRegionCapabilities`, so a neighbour object whose
+  child region has no grants falls back to the UDP `RequestTaskInventory` on that region's circuit (the
+  viewer's empty-capability path); `SaveObjectNotecardCoreAsync` uploads through the object region's
+  `UpdateNotecardTaskInventory` for a cross-border object while a local object keeps the preview
+  notecard's agent-region path and both-grants gate. The NameGrid fixture's child seed gained
+  `RequestTaskInventory` and `UpdateNotecardTaskInventory` endpoints; new test
+  `TaskNotecardSaveForANeighbourObjectUsesItsRegionsCapabilities` covers two child-region inventory GETs,
+  the previous-asset transfer, the uploader and the embedded-item round trip (`TaskNotecardSaveFor...`
+  asserts `NeighborTaskInventoryRequests=2`, `NeighborNotecardUploadRequests=1`).
+  `TaskScriptTransferForANeighbourObjectUsesTheNeighbourCircuit` now serves the inventory over UDP,
+  proving the no-grant fallback. 1,173 core tests pass; `docs/coverage-todos.md` regenerated (the
+  script-editor notecard-save "Remaining" note is closed).
+- [x] **Particles sample the owning region's wind (2026-12-12).** The viewer splits wind sources:
+  particles use the region that owns their emitter (`regionp->mWind.getVelocity(regionp->getPosRegionFromAgent(...))`,
+  llviewerpartsim.cpp:347), while flexible prims always sample `gAgent.getRegion()->mWind`
+  (llflexibleobject.cpp:534). Our renderer kept only the agent region's lattice for both. `WorldScene`
+  now stores a per-region wind map (`SetRegionWind`/`RemoveRegionWind`, cached `GetRegionWinds()`), the
+  view model records every connected region's `RegionWindReceivedEvent` and still sets the primary field
+  for the agent region (flexi), closed neighbours are pruned, `WorldSceneObject.RegionHandle` and
+  `WorldParticleEmitter.RegionHandle` carry the owner, each spawned particle remembers its emitter's
+  region, and `WorldParticleSimulator.Update(delta, agentWind, regionWinds)` samples the owning lattice
+  with the agent field as fallback. Sources with no region (fixtures/local content) keep the old
+  behaviour. Test: `ParticlesSampleTheirOwnRegionsWindLattice` (a neighbour-region emitter drifts with a
+  strong +X neighbour wind while the agent field is zero). `/status.scene.windRegions` reports how many
+  connected regions delivered a wind layer; live Ahern showed 4 connected regions and 4 wind fields with
+  4,532 objects rendered and no handler errors. 674 Avalonia + 1,173 core tests pass; all five
+  render-regression views pass (default 0.003, water 0.003, mask 0.003, hud 0.003, reflection 0.000
+  mean).
+- [x] **`/environment` reports the rendered environment (2026-12-12).** The endpoint resolved `current`
+  from a fresh region document, so with an active parcel environment or experience push it described a
+  sky that was not on screen. It now resolves `current` from the VM's active document (experience push
+  over parcel over region) and reports `activeEnvironmentName`, `activeDocumentFrames` and
+  `activeDocumentTracks` alongside `activeSource`; the `region` and `parcel` sections remain for
+  comparison. Live Ahern: baseline `activeSource=region` with `current.sunlightColor`
+  `(0.734, 0.782, 0.9)`; after a partial green-sky push both `activeSource` and `current.sunlightColor`
+  followed the push (`(0.1, 1, 0.2)`), matching the renderer's `environmentLightColor`
+  `(0.125, 0.9, 0.251)`.
+- [x] **Environment changes recapture reflection probes (2026-12-12).** The viewer resets its reflection
+  maps whenever the sky/water environment changes (`gPipeline.mReflectionMapManager.reset()` from
+  `LLEnvironment::setEnvironment` and `DayTransition`/`DayInjection` sky animations,
+  llenvironment.cpp:1240,2859-2869,3467) and pauses updates during the transition. Our static probe
+  cubemaps were captured once and kept the old sky after a region/parcel/experience change. `WorldScene`
+  now has a probe revision (`MarkProbesStale`/`GetProbeRevision`); the viewport includes it in
+  `ProbeCaptureKey`, so stale probes recapture the six faces once while the previous cubemap stays bound.
+  The view model marks probes stale when an environment document has no fade, when a transition settles,
+  when the time preset or the diagnostics `environmentPosition`/`atmosphereOverrides`/`sunTexture`
+  overrides change the lighting, and the viewport marks them on `atmosphereGradient` A/B. Steady
+  day-cycle ticks do not recapture. `/status.scene.probeRevision` exposes the counter. Live Ahern:
+  steady `2 → 2` over three seconds, `environmentPosition` `2 → 3`, instant experience push `3 → 4`,
+  clear `4 → 5`. Test: `MarkingProbesStaleBumpsTheCaptureRevision` (675 Avalonia + 1,173 core tests
+  pass); all five render-regression views pass (default 0.007, water 0.007, mask 0.007, hud 0.007,
+  reflection 0.000 mean).
+- [x] **Live inventory mutations: item flags and folder moves (2026-12-12).** The `[inventory]` live
+  coverage TODO listed ChangeInventoryItemFlags and MoveInventoryFolder as having no live assertions.
+  New live feature `inventory-flags-folders` (`InventoryFlagsFolderChecks.cs`): on Sandbox Island it
+  creates a landmark item with `LLTransactionID::tnull` (the viewer's `createLandmarkHere` path,
+  lllandmarkactions.cpp:306-330), sets `II_FLAGS_LANDMARK_VISITED` (1) through `ChangeItemFlagsAsync`
+  and reads the flag back from AIS (before 0, after 1); then creates two folders, moves one under the
+  other with `MoveFolderAsync` and confirms AIS lists the child under the destination; probe folders are
+  moved to Trash afterwards. The run also showed the dataserver ignores the same flag write on a
+  notecard, matching the viewer's landmark-only use. Live output: `ItemFlagsChanged`, `FolderMoved`,
+  `result=Passed`. `docs/coverage-deficiencies.json` entries moved to Verified with this feature and
+  `docs/coverage-todos.md`/`udp-message-coverage.md` regenerated (the `[inventory]` gap list now only
+  covers Remove*/SaveAsset notifications, DeRezAck rejection, detach-from-inventory and
+  UpdateAvatarAppearance).
+- [x] **Live outfit-driven UpdateAvatarAppearance (2026-12-12).** New live feature `outfit-update`
+  (`OutfitUpdateChecks.cs`): logs in, waits for the login AgentAppearance, finds a gesture in the
+  agent's gesture folder and adds its link to the Current Outfit Folder through `Appearance.AddItemAsync`.
+  That edit posts the new `cof_version` to the region's UpdateAvatarAppearance capability, and the check
+  polls `Appearance.Self` until the simulator's AgentAppearance carries the same COF version. Live
+  Sandbox Island: before 27666, added 27667, confirmed 27667 (`bakeStage=BakeAccepted`); removing the
+  link bumped to 27668 and the simulator confirmed that too. This closes the last outfit-driven
+  appearance live gap; `docs/coverage-deficiencies.json` now marks UpdateAvatarAppearance Verified and
+  the `[inventory]` gap list is down to inbound Remove*/SaveAsset notifications, DeRezAck rejection and
+  detach-from-inventory. Docs regenerated (0 message / 1 capability TODOs).
+- [x] **Detach-into-inventory API and live verification (2026-12-12).** The outfit runtime translated
+  DetachAttachmentIntoInv into ObjectDetach whenever the item was observed, so the official
+  detach-into-inventory path was never exercised. `ObjectsClient.DetachAttachmentIntoInventoryAsync(itemId)`
+  now sends the exact message keyed by the attachment's inventory item id
+  (LLVOAvatarSelf::detachAttachmentIntoInventory, llvoavatarself.cpp:1305-1340) and is never translated.
+  Offline test `DetachIntoInventorySendsTheItemIdMessageWithoutObjectMapping` checks the 32-byte
+  AgentID+ItemID body and the empty-id rejection. New live feature `inventory-detach-inv`
+  (`DetachInventoryAttachmentChecks.cs`): copies an object, attaches it at TailTip, detaches it by item
+  id, waits for the worn object to disappear and confirms the inventory item kept its folder
+  (`DetachIntoInventoryConfirmed`; live Sandbox Island, result Passed; the copy helper then removes the
+  test item). The DetachAttachmentIntoInv coverage entry is Verified and the `[inventory]` live gap list
+  now only holds inbound Remove*/SaveAsset notifications and DeRezAck rejection. 1,174 core + 675
+  Avalonia tests pass; all five render-regression views pass (default 0.004, water 0.004, mask 0.004,
+  hud 0.004, reflection 0.000 mean).
+
+- [x] **Live DeRezAck rejection and the PermissionAlert signal (2026-12-12).** `ClientSession` now publishes
+  every DeRezAck as `ObjectDeRezAcknowledgedEvent(TransactionId, Success)` (the official viewer ignores
+  Success entirely, llviewermessage.cpp:531-533); the pending take-copy still fails on Success=false, and
+  `ObjectTakeCopyRequiresNewMatchingItemAndOwnedInventoryReadback` asserts both event shapes. New live
+  feature `object-derez-reject` has bot B attempt `ReturnToOwner` on bot A's freshly rezzed cube (the only
+  destination that skips the viewer's local permission preflight). Second Life rejects it with an
+  AlertMessage containing "permission" (surfaced as `SimulatorAlertEvent`) and never sends a DeRezAck; the
+  owner still sees the object. Live Sandbox Island: `ForeignReturnRejectedAndObjectRetained`,
+  `signal=PermissionAlert`, result Passed, then the lifecycle harness deleted the cube and saw it in Trash.
+  Coverage docs regenerated: the last message TODO is gone (0 message / 1 capability TODOs) and the
+  DeRezAck row is Verified `object-derez-reject`. 1,174 core + 675 Avalonia tests pass.
+
+- [x] **AgentPreferences live verification (2026-12-12).** New 2-bot live feature `agent-preferences`
+  (`AgentPreferencesChecks.cs`) covers the capability's two writes, both through server state because the
+  capability has no read operation. Hover: after `SetHoverHeightAsync(0.75)` the peer's
+  `AvatarAppearance` carried an `AppearanceHover` block of 0.75, confirming the simulator rebroadcast
+  (`HoverHeightPropagatedToObserver`). Default object permissions: a probe cube first records the
+  account's current masks (group 0, everyone 0, next owner Move|Transfer), then the check posts the only
+  shapes the viewer's Permissions tab can produce — group Copy/Move/Modify, everyone Copy, next owner
+  Copy/Modify/Transfer/Move (`llfloaterperms.cpp:61-95`) — and a second cube comes back from the
+  simulator with exactly those masks, read identically by both bots
+  (`DefaultObjectPermissionsAppliedToNewObject`). A first attempt posted everyone Modify and the
+  simulator normalized it to 0, explaining why the viewer UI only offers everyone Copy. The check
+  restores the probe masks and hover afterwards and deletes both cubes; live Sandbox Island result
+  `Passed`. `docs/coverage-todos.md` regenerated (0 message / 1 capability TODOs; 90 missing live
+  checks).
+
+- [x] **Pathfinding capability reads live-verified; empty-answer parser fix (2026-12-12).** New live feature
+  `pathfinding-reads` (read-only, 1 bot) closed five capability audit entries. It exercises AgentState,
+  NavMeshGenerationStatus, CharacterProperties, RegionObjects and TerrainNavMeshProperties, reporting any
+  grant the region does not offer instead of failing. Live testing found that a region without pathfinding
+  data answers `<llsd><undef /></llsd>` for CharacterProperties and RegionObjects, and the client threw
+  `InvalidCapabilityResponse`; the official viewer builds an empty character/linkset list from an empty
+  result and defaults the terrain linkset to unknown use with zero coefficients. Those three parsers now
+  accept the undefined answer (offline tests `CharacterPropertiesTreatsAnUndefinedAnswerAsNoCharacters`,
+  `RegionObjectsTreatsAnUndefinedAnswerAsNoLinksets`,
+  `TerrainNavMeshPropertiesUsesDefaultsForAnUndefinedAnswer`). AgentState is verified by comparing the
+  library parse with an independent raw GET and `FeaturesClient.CanModifyNavmesh`: Omidyar reports false for
+  the ordinary resident, matching the handshake estate flag, while Sandbox Island reports true for the same
+  account (the sandbox has a built navmesh, version 396), so the check logs both values rather than assuming
+  estate semantics. NavMeshGenerationStatus parsed on both regions (version 0 / 396), with the region id
+  supplied from the current region because the GET body omits region_id. Coverage docs regenerated: 236
+  live-test TODOs (87 missing, 42 blocked), 0 message / 1 capability; 1,177 core + 675 Avalonia tests pass.
+
+- [x] **InventoryThumbnailUpload live-verified; uploader diagnostics (2026-12-12).** New live feature
+  `inventory-thumbnail` uploads an embedded 64×64 JPEG2000 checkerboard for a probe landmark and polls
+  AIS until the item's `thumbnail_id` equals the returned `new_asset`, proving the server binds the
+  thumbnail server-side (`ThumbnailUploadedAndBoundToItem`; probe folder trashed afterwards).
+  `UploadThumbnailAsync` now mirrors the viewer's retry loop more closely: every attempt re-requests a
+  fresh one-time uploader, and a non-complete uploader response (or stage-2 HTTP failure) records
+  `state`/`message`/status in `AssetUploadException.Detail` instead of throwing a bare
+  `ThumbnailUploadFailed`. That detail immediately paid off: the first attempt used the grid's default
+  plywood texture and the grid answered `state=failure message=Invalid width: Value too large` — the
+  uploader enforces the viewer's 64-256 px snapshot limits (llfloatersimplesnapshot.cpp:46-48), so the
+  check now embeds a correctly sized codestream. Coverage docs regenerated (235 live-test TODOs, 86
+  missing; 0 message / 1 capability); 1,177 core + 675 Avalonia tests pass.
+
+- [x] **RenderMaterials capability live-verified (2026-12-12).** New live feature `render-materials` (2 bots,
+  object lifecycle fixture): PUTs a distinctive legacy bluff material on face 0 of an owned cube —
+  plywood normal and specular maps, 1.5/0.75 repeats, offsets/rotations, specular 12,34,56,200, exponent
+  77, environment intensity 8, alpha mode 2, mask cutoff 128 — then waits for the simulator-assigned
+  material id to appear in both clients' texture entries (the PUT carries the object local id, not a
+  material id; the simulator hashes the definition and stamps the TE). The second bot POSTs that id to
+  RenderMaterials and reads the definition back exactly (`ProbeMaterialRelayedToSecondBot`), including
+  the 1/10000 wire-scaled offsets/repeats. The face is cleared with a null material and both clients see
+  the empty id; the lifecycle harness deletes the cube. Coverage docs regenerated (234 live-test TODOs,
+  85 missing; 0 message / 1 capability).
+
+- [x] **GetMetadata live-verified; undefined answers mean "no experience" (2026-12-12).** New live feature
+  `script-metadata` (object lifecycle fixture): creates an LSL script item in the owned cube, uploads a
+  plain source with no experience functions, then calls `Objects.GetScriptExperienceAsync`. The grid
+  answers `<llsd><undef /></llsd>`, which the client previously rejected as `GetMetadataResponseInvalid`;
+  the official viewer only checks `result.has("experience")` (llexperiencecache.cpp:571-620), so the
+  parser now resolves an undefined or map-without-experience answer to null. Live result
+  `PlainScriptHasNoAssociatedExperience`, Passed; the lifecycle harness deletes the cube and the script
+  with it. Offline `GetMetadataResolvesTheAssociatedScriptExperience` now also covers the undefined
+  answer. Coverage docs regenerated (233 live-test TODOs, 84 missing; 0 message / 1 capability);
+  1,177 core + 675 Avalonia tests pass.
+
+- [x] **LibraryAPIv3 live-verified through the AIS COPY route (2026-12-12).** New live feature `library-copy`
+  (1 bot) reads the Library skeleton and a leaf folder through LibraryAPIv3 GET, picks a small non-empty
+  leaf (preferring Eyes/Head/Hair/Photo Album/Sculpted names, at most 16 folder reads), then copies it
+  with `CopyLibraryFolderAsync(source, probe, copySubfolders: false)` — the AIS COPY with the Destination
+  header and `,depth=0`. Live Sandbox Island: the "Addams // Skipper Outfit // Option2 - FINAL ALPHA"
+  leaf (6 direct items) copied to a new category listed under the personal probe folder with the same
+  name and all 6 items; the probe folder went to Trash afterwards (`LibraryFolderCopiedThroughAis`).
+  Noted in the audit that `WearLibraryItemAsync` copies through the legacy UDP CopyInventoryItem, not this
+  capability. Coverage docs regenerated (232 live-test TODOs, 83 missing; 0 message / 1 capability).
+
+- [x] **AttachmentResources live-verified with a scripted attachment (2026-12-12).** New live feature
+  `attachment-resources` (2 bots, lifecycle fixture) adds an `llRequestURL` script to the cube, takes a
+  copy into inventory, attaches it at TailTip, starts the copy's script, and GETs the capability. Live
+  Sandbox Island: the attachment is reported at `ATTACH_TAIL_TIP` with 65,536 bytes of script memory; the
+  summary carries memory used 458,752 (available -1, the server's value) and the URL quota row
+  (available 38, used 0). The per-object `urls` count stayed 0 even with `llRequestURL`, so the check
+  asserts the summary quota row instead of a non-zero allocation; the attachment is detached and the
+  copy removed afterwards. Coverage docs regenerated (231 live-test TODOs, 82 missing; 0 message /
+  1 capability); 1,177 core + 675 Avalonia tests pass.
+
+- [x] **DeclineFriendship capability live-verified (2026-12-12).** New live feature
+  `offline-friendship-decline` (2 bots): logs the peer out, waits 8 s so the simulator observes the
+  logout, sends an offer while it is offline, reconnects the peer, and requires the offer to appear in
+  the reconnected offline messages (dialog 38) before calling `DeclineOfflineOfferAsync`. The
+  capability accepted the decline and neither buddy roster contains the other
+  (`DeclinedOfferFormedNoFriendship`, offererBuddies 1, peerBuddies 1, result Passed). The check now
+  fails when the offer is not queued instead of silently passing, and tolerates the reconnected
+  region's capability-not-ready window; an earlier run showed the offer race against an unpropagated
+  logout. Coverage docs regenerated (230 live-test TODOs, 81 missing; 0 message / 1 capability);
+  1,177 core + 675 Avalonia tests pass.
+
+- [x] **InterestList 360 mode live-verified (2026-12-12).** New live feature `interest-list` (2 bots,
+  lifecycle fixture): the observer teleports 100 m from the owner and turns to face away, so a control
+  cube created near the owner is frustum-culled by the default interest list. Setting 360 makes the
+  simulator answer `{"mode":"360","previous_mode":"360"}`, and a cube created after the switch reaches
+  the observer (`Full360StreamedFarObject`, result Passed). A 197 m separation stayed culled even under
+  360 mode — the server's full-region mode still appears bounded by an interest radius below the region
+  diagonal — so the check uses the 100 m frustum setup; the mode is reset, the observer returned, and
+  both probe cubes deleted afterwards. Coverage docs regenerated (229 live-test TODOs, 80 missing;
+  0 message / 1 capability); 1,177 core + 675 Avalonia tests pass.
+
+- [x] **Legacy EnvironmentSettings parse fix and live verification (2026-12-12).** New live feature
+  `environment-legacy`: Second Life grants the legacy EnvironmentSettings capability even with
+  ExtEnvironment present, and the region answers with a **bare LLSD array** whose first map carries
+  `regionID`, followed by the water/sky/day-cycle payloads. Our reader expected the viewer-adapter's
+  wrapped `{content:[...]}` form and published `EnvironmentSettingsRequestFailed`; `GridHttp` now
+  accepts both the bare array (what the grid sends; `llcorehttputil.cpp:433-440` wraps non-map bodies
+  under `content` for the viewer) and the wrapped form. Offline
+  `LegacyEnvironmentParserChecksTheRegionIdentity` now covers the bare-array body. Live Sandbox Island:
+  `LegacyEnvironmentRead` named the current region with 4 entries, result Passed. (The entry order was
+  mislabeled here; the 2026-12-12 legacy Windlight section above has the corrected
+  [region, day cycle, sky, water] order.)
+  Coverage docs regenerated (228 live-test TODOs, 79 missing; 0 message / 1 capability);
+  1,177 core + 675 Avalonia tests pass.
+
+- [x] **CopyInventoryFromNotecard live-verified with real embedded-item support (2026-12-12).** The audit
+  had no notecard containing an embedded item, so `notecard-copy` builds one: a landmark is created in a
+  probe folder, its viewer-style legacy `inv_item` block is synthesized (permissions/sale/flags/name/
+  desc/creation_date), and the block is embedded in a notecard saved with the new
+  `Inventory.SaveNotecardAssetAsync` (raw bytes, `LLEmbeddedItems` preserved). Reading it back exposed
+  two live facts: the grid re-serializes embedded items with **indented braces** (our strict codec
+  rejected the stored form; brace checks now trim whitespace, offline
+  `ServerNormalizedEmbeddedItemIndentationParses`), and the grid assigns the embedded copy a **fresh item
+  UUID** different from the source inventory item, so the capability must be called with the notecard's
+  decoded row id. After that, `CopyFromNotecardAsync` copied the embedded landmark into the folder; AIS
+  showed the new item with the source asset id and the agent as owner
+  (`EmbeddedItemCopiedFromNotecard`, result Passed). Also added `Inventory.GetNotecardAssetAsync` for raw
+  readback. Coverage docs regenerated (227 live-test TODOs, 78 missing; 0 message / 1 capability);
+  1,179 core + 675 Avalonia tests pass.
+
+- [x] **ObjectDetach live-verified (2026-12-12).** New live feature `object-detach` (2 bots, lifecycle
+  fixture): attaches an inventory copy at TailTip, detaches the worn object by its object id through
+  `Objects.DetachAttachmentAsync` (ObjectDetach), and requires both clients to see the avatar parent
+  clear while the inventory item stays owned in its folder (`DetachedByObjectIdAndItemRetained`, result
+  Passed; the copy helper removes the test item). A first attempt attached a world object via
+  `ObjectAttach`: the simulator removed it on ObjectDetach with no inventory item, so ObjectDetach only
+  restores item-backed attachments and world-object probes are killed — recorded in the coverage note.
+  Also hit the harness's silent-pass gotcha again (feature missing from the lifecycle dispatch guard);
+  coverage docs regenerated (226 live-test TODOs, 77 missing; 0 message / 1 capability); 1,179 core +
+  675 Avalonia tests pass.
+
+- [x] **ObjectGroup live-verified; harness no longer silently passes experiment-less features (2026-12-12).**
+  New live feature `object-group` (2 bots, lifecycle fixture) exercises ObjectGroup in both directions.
+  New objects inherit the agent's active group, so the fixture cube was already in Bad Coders; the check
+  clears it to none, verifies through the observer's server-side `GetPropertiesAsync`, sets Bad Coders
+  back, and verifies again (`GroupClearedAndObservedByPeer`, `GroupSetAndObservedByPeer`, result Passed).
+  Finding: the directory search returns a *different* group also named "Bad Coders"
+  (`ad04b1dc-...`) than the membership roster's sanctioned fixture (`79f9ab8a-...`), so the check selects
+  the group from `Groups.Memberships`. Also added the dispatch guard that throws
+  `FeatureExperimentMissing` when an object-dependent feature has no experiment (only `objects` is
+  allowed to omit one) — this fixes the repeated silent-pass gotcha. Coverage docs regenerated (225
+  live-test TODOs, 76 missing; 0 message / 1 capability); 1,179 core + 675 Avalonia tests pass.
+
+- [x] **Group read messages live-verified (2026-12-12).** New live feature `group-reads` (1 bot) closes ten
+  message entries: GroupProfileRequest/Reply (name, founder, owner role, 4 members, 8 roles, enrollment),
+  GroupRoleDataRequest/Reply (9 roles; the Everyone role is encoded with a **null role id**, not the group
+  id), GroupTitlesRequest/Reply (Owner/A/Member, selected "A"), GroupRoleMembersRequest/Reply (only
+  assigned roles are listed — no Everyone rows; role ids cross-check against GroupRoleDataReply and
+  badcoder appears in two roles) and GroupNoticesListRequest/Reply (a page with 12 notices). The group is
+  selected from the membership roster because the directory has same-named impostor groups. The
+  pre-existing `active-group` feature already exercises ActivateGroup live, so that entry moved to
+  Verified as well. Coverage docs regenerated (214 live-test TODOs, 66 missing, 99 weak; 0 message /
+  1 capability); 1,179 core + 675 Avalonia tests pass.
+
+- [x] **TrackAgent/FindAgent live-verified (2026-12-12).** New live feature `friend-tracking` (2 bots):
+  become friends, the target grants map rights (bit 2), and `Friends.TrackAsync` queues FindAgent then
+  TrackAgent. The FindAgent reply arrived as `FriendLocationEvent` with **distance 0** against the
+  target's region origin plus local position; untracking and friendship termination followed
+  (`TrackAgentAndFindAgentLocationConfirmed`, result Passed). The viewer's 29.7 s FindAgent refresh is
+  left to the caller, as documented. Coverage docs regenerated (212 live-test TODOs, 64 missing;
+  0 message / 1 capability); 1,179 core + 675 Avalonia tests pass.
+
+- [x] **Group mutations live-verified; GroupNoticeRequest investigated (2026-12-12).** New live feature
+  `group-mutations` (1 bot, Bad Coders as badcoder/owner): UpdateGroupInfo rewrote the profile's exact
+  charter/flags/enrollment settings and the re-read profile matched every field; GroupRoleUpdate created a
+  temporary `LibFop <nonce>` role, changed its description/title (verified through GetRolesAsync), deleted
+  it, and confirmed removal; GroupTitleUpdate selected another membership title (Owner) and restored the
+  original Officers title. Result Passed; three message entries moved to Verified. Separately tried
+  GroupNoticeRequest against four Bad Coders notices (all with attachments) using the viewer's exact
+  AgentData+GroupNoticeID layout — no IM_GROUP_NOTICE_REQUESTED reply arrived within 30 s, while
+  GroupNoticesListRequest returned 12 notices; the finding is recorded in that entry (still Missing).
+  Coverage docs regenerated (209 live-test TODOs, 61 missing; 0 message / 1 capability); 1,179 core +
+  675 Avalonia tests pass.
+
+- [x] **ObjectDuplicateOnRay live-verified (2026-12-12).** New live feature `object-duplicate-ray` (2 bots,
+  lifecycle fixture): creates a target cube three metres from the fixture cube and duplicates the source
+  along a **vertical** ray aimed at the target (start hit+5 z, end hit-5 z). The copy is a new root owned
+  by the agent, 0.5 m from the target position, and the observer reads the same position/owner/creator
+  (`RayCopyObservedNearTarget`, result Passed); the copy and target are deleted afterwards. A first
+  attempt used a horizontal ray above the target and timed out after 20 s with no copy — the server needs
+  an actual raycast hit. Coverage docs regenerated (208 live-test TODOs, 60 missing; 0 message /
+  1 capability); 1,179 core + 675 Avalonia tests pass.
+
+- [x] **AgentPause/AgentResume live-verified (2026-12-12).** New live feature `agent-pause` (2 bots,
+  lifecycle fixture): pauses the fixture owner, drains in-flight updates, then has the other bot move a
+  probe cube every 250 ms for 6 s. The paused client received **zero** ObjectChangedEvents for the probe
+  (`PausedAgentReceivedNoProbeUpdates`); after AgentResume the next moves reached it again
+  (`ResumedAgentReceivedProbeUpdates`). The check resumes in a finally so a failure cannot leave the
+  client paused, and deletes the probe afterwards. Coverage docs regenerated (206 live-test TODOs,
+  58 missing; 0 message / 1 capability); 1,179 core + 675 Avalonia tests pass.
+
+- [x] **OfflineNotification live-verified (2026-12-12).** New live feature `friend-offline` (2 bots): two
+  bots become friends, the peer logs out (`PeerConfirmed`), and the tracker receives `FriendOfflineEvent`
+  carrying the peer id while the buddy stays in the roster with `Online=false`. The friendship is then
+  terminated from the tracker and removed from its roster; the feature returns the peer's logout outcome
+  so the harness does not disconnect it twice (`FriendOfflineEventAndRosterApplied`,
+  `FriendshipCleanedUp`, result Passed). Coverage docs regenerated (205 live-test TODOs, 57 missing;
+  0 message / 1 capability); 1,179 core + 675 Avalonia tests pass.
+
+- [x] **GroupRoleChanges live-verified (2026-12-12).** New live feature `group-role-changes` (2 bots):
+  badcoder creates a temporary role in Bad Coders, adds nopbot with SetRoleMembershipAsync, confirms the
+  new role/member row through GroupRoleMembersRequest (rows 3→4), removes nopbot and confirms the row is
+  gone (4→3), then deletes the role (`RoleAssignmentObserved`, `RoleRemovalObserved`, result Passed).
+  nopbot's Bad Coders membership is checked first; the role and assignment are reverted in a finally.
+  Coverage docs regenerated (204 live-test TODOs, 56 missing; 0 message / 1 capability); 1,179 core +
+  675 Avalonia tests pass.
+
+- [x] **SetAlwaysRun live-verified via server movement speed (2026-12-12).** New live feature
+  `set-always-run` (2 bots): simulators do not broadcast other avatars' built-in locomotion animations,
+  so the second bot measures the server-authoritative speed from position updates instead. A 3 s forward
+  hold walked at **2.53 m/s** with always-run off and **3.61 m/s** with it on (ratio 1.43), measured by
+  the observer, then the flag was restored (`RunSpeedExceedsWalkSpeed`, result Passed). Coverage docs
+  regenerated (203 live-test TODOs, 55 missing; 0 message / 1 capability); 1,179 core + 675 Avalonia
+  tests pass.
+
+- [x] **TeleportFailed live-verified (2026-12-12).** New live feature `teleport-failed` (1 bot): a
+  teleport request to a handle 4096 grid cells into empty space made the simulator answer TeleportFailed
+  with reason/alertId **"no_host"**. The client threw `RemoteTeleportException(RemoteTeleportFailed,
+  no_host)`, published `RemoteTeleportCancelledEvent(TeleportFailed)` for that handle, and stayed in the
+  origin region (`SimulatorReportedTeleportFailed`, `CancellationEventPublished`, result Passed). Coverage
+  docs regenerated (202 live-test TODOs, 54 missing; 0 message / 1 capability); 1,179 core + 675
+  Avalonia tests pass.
+
+- [x] **TeleportCancel live-verified (2026-12-12).** New live feature `teleport-cancel` (2 bots): starts a
+  teleport to Omidyar and cancels the caller token after 150 ms. The call throws
+  `OperationCanceledException`, `RemoteTeleportCancelledEvent(TeleportCancelledByCaller)` is published for
+  the destination handle, the owner stays in the origin region, and the second bot observes it move at
+  local `<172,154>` inside the origin (`OwnerStayedInOriginRegion`, result Passed). Coverage docs
+  regenerated (201 live-test TODOs, 53 missing; 0 message / 1 capability); 1,179 core + 675 Avalonia
+  tests pass.
+
+- [x] **TeleportLandmarkRequest live-verified (2026-12-12).** New live feature `teleport-landmark` (2
+  bots): creates a landmark at the owner's position, moves 12 m away, then teleports by the landmark
+  asset id. The same-region request completes through **TeleportLocal**, which the remote-teleport pump
+  reports as a RegionEnteredEvent for the origin; the arrival was **0.05 m** from the marker and the
+  second bot observed the owner at the same position (`LandmarkTeleportCompletedLocallyAndObserved`,
+  result Passed). The probe folder is trashed afterwards. Coverage docs regenerated (200 live-test
+  TODOs, 52 missing; 0 message / 1 capability); 1,179 core + 675 Avalonia tests pass.
+
+- [x] **TeleportLureRequest live-verified (2026-12-12).** New live feature `teleport-lure` (2 bots): B
+  offers a same-region lure; A receives `TeleportMessageEvent(Offer)` with the transaction id and the lure
+  bucket region handle/position `<172,156,29>`, accepts with `Teleport.ToLureAsync` (ViaLure), and arrives
+  **2.21 m** from B while B observes the arrival. The same-region lure completes through TeleportLocal
+  (`LureOfferReceived`, `LureTeleportArrivedNearPeer`, result Passed). Coverage docs regenerated (199
+  live-test TODOs, 51 missing; 0 message / 1 capability); 1,179 core + 675 Avalonia tests pass.
+
+- [x] **PreloadSound and AttachedSoundGainChange live-verified (2026-12-12).** The existing
+  `sound-observation` feature's scripted cube now calls `llPreloadSound`, `llPlaySound`,
+  `llAdjustSoundVolume(0.25)` and `llTriggerSound` on touch. The feature subscribes to
+  `SoundPreloadRequestedEvent` and `AttachedSoundGainChangedEvent` before the touch and asserts the
+  preload carries the sound asset plus the scripted object id and the gain change is absolute 0.25 for
+  that object (`preloadObserved=true`, `gainChangeObserved=true`, result Passed). The script also now runs
+  `llLoopSound` + `llStopSound`, and both bots must observe the `AttachedSoundEvent` for the loop start
+  and the null-sound stop (`attachedStopObserved=true`), closing AttachedSound as well. Coverage docs
+  regenerated (196 live-test TODOs, 49 missing; 0 message / 1 capability); tests pass.
+
+- [x] **UseCachedMuteList live-verified (2026-12-12).** New live feature `use-cached-mute-list` (1 bot):
+  logs in, adds a probe mute (rewriting the per-account `<agent>.cached_mute` cache), reconnects; the
+  simulator answered the cached CRC with a MuteListUpdate file carrying the probe, and a second reconnect
+  after the client cached that canonical file was answered with **UseCachedMuteList**, restoring the probe
+  via `MuteListCachePreferredEvent` + `MuteListCacheLoadedEvent` (`branch=file-offered-then-preferred`,
+  `probePresent=true`). The probe (including leftovers from failed runs) is removed afterwards. This also
+  fixed the mute-file round-trip so the client's cache CRC matches the server's: legacy by-name lines parse
+  without a flags field and are written as `0 <null> Name|`, and entries are serialized in the viewer's
+  order (legacy by upper-case name, then regular by big-endian UUID bytes), keeping the cache byte-identical
+  to LLMuteList::saveToFile. Coverage docs regenerated (195 live-test TODOs, 48 missing; 0 message / 1
+  capability); tests pass.
+
+- [x] **Coarse-location EventQueue form investigated live (2026-12-12).** `CoarseLocationsUpdatedEvent`
+  now carries `FromEventQueue` (set by the EventQueueGet dispatch; the UDP path leaves it false), with
+  offline assertions for both forms. The `coarse-location` live feature now requires the UDP-form peer
+  sighting and logs the EQ form; over 45 s the sandbox delivered **only** the UDP form
+  (`udpFormObserved=true`, `eventQueueFormObserved=false`), so the simulator still uses the legacy
+  message here and the EQ dispatch stays offline-covered. The coverage note records the attempt.
+
+- [x] **AbortXfer live probe (negative finding, 2026-12-12).** New `xfer-abort` feature requests a
+  nonexistent simulator file: Second Life neither serves nor aborts it — the request timed out after
+  30 s (`outcome=timed-out`), matching the viewer's own note that the server sends no callback for
+  missing files (llmutelist.cpp:927-929). Inbound AbortXfer/TransferAbort would need an interrupted
+  real transfer, which is not reliably provocable, so both stay offline-covered; the feature now
+  documents the missing-file behavior and passes on abort or timeout.
+
+- [x] **ChatterBoxSessionAgentListUpdates live-verified (2026-12-12).** `group-chat` now asserts the
+  peer's join and leave via the owner's `ChatSessionParticipantsChangedEvent`: the ENTER row arrives as a
+  ChatterBoxSessionAgentListUpdates body and LeaveChat produces the LEAVE row
+  (`participantEnterObserved=true`, `participantLeaveObserved=true`); the owner's participant list holds
+  both agents. The same run attempted a moderated-voice update, which the chat server rejected with HTTP
+  500 — no ChatterBoxSessionUpdate or failed ChatterBoxSessionEventReply, so those two remain missing.
+  Fixed the feature's dead wait helpers (the timeout token was never bound to the enumerator, so a
+  missing event hung until harness shutdown). Coverage docs regenerated (194 live-test TODOs, 47 missing;
+  0 message / 1 capability); tests pass.
+
+- [x] **ParcelObjectOwnersRequest live-probed (2026-12-12).** New `parcel-object-owners` feature sends the
+  request for the current sandbox parcel: Second Life answered with **two valid ParcelObjectOwnersReply
+  pages carrying zero Data rows** — the documented land-rights gate, since the smoke accounts do not own or
+  manage the parcel. The request entry is now Verified; the reply is Weak (context matching live, row
+  decoding including DataExtended timestamps remains offline-covered). Coverage docs regenerated (193
+  live-test TODOs, 45 missing; 0 message / 1 capability); tests pass.
+
+- [x] **CameraConstraint live-verified (2026-12-12).** New `camera-constraint` feature plus a new
+  `CameraClient.CenterOffset` API: AgentUpdate's CameraCenter is now avatar-relative (the official viewer
+  reports its real third-person camera there) instead of always the avatar body position. The feature
+  moves the probe cube into a 4×0.25×3 m slab south of the avatar and sets a camera offset through it; the
+  simulator answered **CameraConstraint** with the slab face plane `{0, 1, 0, w=151.59}` (matching the wall
+  centre + half thickness), and both the event and the cached `ConstraintPlane` matched. Coverage docs
+  regenerated (192 live-test TODOs, 44 missing; 0 message / 1 capability); tests pass. A viewer-side todo
+  was added to feed the real Avalonia camera position into the offset.
+
+- [x] **Viewer camera centre and constraint plane wired (2026-12-12).** `RefreshRenderCamera` now publishes
+  `client.Camera.CenterOffset = pose.Eye - cameraPosition` every frame, so AgentUpdate.CameraCenter carries
+  the real third-person camera the way the official viewer does (the live `camera-constraint` check proved
+  the simulator computes CameraConstraint from it). `WorldCamera.ConstraintPlane` ports
+  LLAgentCamera's collision clamp (llagentcamera.cpp:1940-1979: CAMERA_COLLIDE_EPSILON 0.1 m, minimum
+  camera distance 0.1 m): the view model feeds `client.Camera.ConstraintPlane` unless seated (the official
+  skips constraints while sitting), and the eye is pulled inside the half-plane before being used for
+  rendering and object-view updates. New test `CameraConstraintPlanePullsTheEyeInsideTheHalfPlane`;
+  1,182 core + 676 Avalonia tests pass.
+
+- [x] **Official third-person keyboard bindings (2026-12-12).** Deep-dived `app_settings/key_bindings.xml`
+  against `WorldKeyboardBindings`/`MainWindow` key handling and brought the map to parity: W/S and
+  Up/Down move, A/D and Left/Right turn, Shift+those strafe, E or PageUp jump, C or PageDown descend
+  (held), F or Home toggle flight, and Space stops movement (focused buttons keep Space so the
+  accessible D-pad still activates). Keys are tracked per key with their control mapping, so releasing
+  one of two keys bound to the same control keeps it held. Fixed a bug where PageUp/PageDown were
+  consumed outside the World tab and stole transcript scrolling (they are now tab-gated like the other
+  movement keys); PageUp is jump and PageDown is descend per the official map. Binding tests updated
+  and expanded; README documents the keys; 1,182 core + 687 Avalonia tests pass.
+
+- [x] **Official keyboard camera controls (2026-12-12).** The third-person camera bindings from
+  `key_bindings.xml` are now implemented: Alt+Left/Right (or A/D) orbit the camera (`spin_around_cw/ccw`),
+  Alt+Up/Down (or W/S) dolly in/out (`move_forward/backward`), Alt+PageUp/PageDown (or E/C) pitch
+  (`spin_over/under`), Ctrl+Alt+W/S or Up/Down pitch, and Ctrl+Alt+Shift+WASD/arrows pan. Held keys are
+  aggregated per key (Alt+W must not fall through to movement) and applied by the render loop at the
+  official rates from llagentcamera.cpp:1301-1351 — orbit/pitch 90°/s, pan 5 m/s, and the dolly zoom at
+  the focus distance per second. New `WorldCameraInput`, `WorldCamera.ApplyCameraInput`,
+  `WorldViewport.SetCameraInput`; mapping and rate tests added; 1,182 core + 709 Avalonia tests pass.
+
+- [x] **Official tap-tap-and-hold run (2026-12-12).** The viewer now implements the official
+  `AllowTapTapHoldRun` behavior (default on): pressing the same direction key twice within NUDGE_TIME
+  (0.25 s) while walking engages a temporary run through SetAlwaysRun, and releasing the key that
+  started it returns to walking (llviewerinput.cpp:137-174). `MainViewModel.SetRunningAsync` exposes the
+  run state the Run button already toggled; double-tap state clears on tab switch and window
+  deactivation. 1,182 core + 709 Avalonia tests pass.
+
+- [x] **Original camera roll (2026-12-12).** Shift+Q/E now roll the third-person camera at the official
+  45°/s (Ctrl+Shift+Q/E resets), completing the third-person key_bindings map. `WorldCameraPose` carries
+  a Second Life-space `Up` axis (default (0,0,1)); `WorldCamera` tracks the roll angle, rotates the up
+  axis around the view direction, and `CreateViewProjection` converts it with the same rotation as the
+  eye/focus — so rendering, picking (which reuses the rendered view-projection) and name tags all follow.
+  Also verified the mouse camera chords against lltoolfocus.cpp: Alt+Ctrl orbit 360°/screen width,
+  Alt+Ctrl+Shift pan 3·distance/screen width, Alt-drag `0.99^dy` dolly with horizontal orbit, and the
+  wheel's `2^0.25` step (the Win32 handler negates the wheel delta, so wheel-up zooms in, as ours does).
+  Roll mapping and pose tests added; 1,182 core + 716 Avalonia tests pass. Mouselook is now the main
+  remaining input gap and has a todo.
+
+- [x] **Mouselook (first-person camera) (2026-12-12).** M toggles first person and Escape returns, as the
+  official View.Mouselook action and AVATAR_ACTION_ESCAPE do. The library gained
+  `MovementClient.SetLookAsync(yaw, pitch)` (MotionCommand.SetLook): it sets the body yaw and look pitch
+  (clamped to the official 89°), publishes the heading, and sends one AgentUpdate; the offline test checks
+  the BodyRotation quaternion and the heading readback. `WorldCamera.Mouselook` places the eye at the
+  avatar's head (1.65 m, the official head-joint offset) looking along the heading including pitch, skips
+  the orbit constraint plane, and snaps between modes; pointer motion over the viewport raises
+  `MouselookLookRequested` with per-pixel deltas (0.0025 rad/px, NOMINAL_MOUSE_SENSITIVITY), the view
+  turns immediately while the network facing is pushed at most every 50 ms, A/D and Left/Right strafe
+  (first-person bindings), the self avatar and its attachments are hidden, and the cursor hides over the
+  viewport. Leaving the World tab or deactivating the window exits mouselook. Refinements (wheel FOV zoom,
+  zoom-to-enter, crosshairs, pointer clipping, ML button controls) are listed as follow-up todos.
+  1,183 core + 723 Avalonia tests pass.
+
+- [x] **Mouselook wheel-enter and crosshair (2026-12-12).** Turning the wheel in while the third-person
+  camera is at the official minimum follow distance now enters mouselook, matching scrollCamera's
+  MIN_ZOOM_FRACTION transition (llagentcamera.cpp:1021-1025); `WorldCamera.WheelZoom` reports the
+  transition and the viewport raises `MouselookZoomInRequested`. A centered crosshair overlay shows while
+  mouselook is active. Confirmed by source review that mouselook has no FOV wheel zoom officially
+  (`calcCameraFOVZoomFactor` returns 0 in mouselook), so the earlier todo text was corrected. Wheel-enter
+  test added; 1,183 core + 724 Avalonia tests pass.
+
+- [x] **Shift/Ctrl+wheel rear-view offsets and mouselook pointer capture (2026-12-12).** Matching
+  llagentcamera.cpp:2184-2204, Shift+wheel raises or lowers the third-person focus point and Ctrl+wheel
+  raises or lowers the camera relative to it, 0.1 m per notch (session-local; the official persists
+  FocusOffsetRearView/CameraOffsetRearView). `WorldCamera.AdjustFocusHeight/AdjustCameraHeight` apply the
+  offsets to the follow-camera pose (ignored for a focused object, as in the viewer). In mouselook the
+  viewport now captures the pointer on the first motion so the hidden cursor keeps delivering deltas when
+  it leaves the window bounds, and capture loss restarts from a fresh reference point instead of applying
+  a jump. Height-tweak test added; 1,183 core + 725 Avalonia tests pass.
+
+- [x] **Focused-object camera tracking (2026-12-12).** Alt/Ctrl-focus now keeps the picked object
+  centred while it moves, the official LLAgentCamera `mTrackFocusObject` behavior.
+  `WorldCamera.TranslateFocus` moves the focus (and eye) by the object's frame delta while keeping the
+  orbit offset, so the clicked surface point stays fixed on the object; the viewport records the pick,
+  applies the delta each frame before `Advance`, returns to the avatar when the object dies, and clears
+  tracking on Escape, mouselook entry and plain selection presses. Test added; 1,183 core + 726 Avalonia
+  tests pass.
+
+- [x] **MOUSELOOK control flag (2026-12-12).** The official viewer keeps
+  `AGENT_CONTROL_MOUSELOOK` (0x00040000, indra_constants.h) set in AgentUpdate while the camera is in
+  first person. The library now has `MovementClient.SetMouselookAsync` (new `MotionCommand.SetMouselook`)
+  which ORs the flag into the AgentUpdate controls; the viewer pushes it on mouselook enter/exit, so the
+  simulator sees the same control state as the official viewer. Offline test
+  `MouselookTogglesTheAgentUpdateControlFlag` asserts the flag on and off; 1,184 core + 726 Avalonia
+  tests pass. (`performance-todo.md` was also audited: every item is closed, so the loop now pursues
+  parity and measured wins rather than known performance debt.)
+
+- [x] **`/camera` diagnostics inspector (2026-12-12).** New AI-facing endpoint reporting the live camera
+  state in one request: eye/focus/up pose, avatar position and heading, orbit yaw/pitch/distance,
+  following-avatar vs focused-object mode with the tracked object id, both mouselook flags, held keyboard
+  camera input, the simulator's constraint plane, roll, and the Shift/Ctrl wheel height offsets.
+  `WorldViewport.CaptureCameraState` snapshots the camera and viewport state; `WorldCamera` gained
+  `RollAngle`/`FocusHeightOffset`/`CameraHeightOffset` getters. Covered by
+  `CaptureCameraStateReportsTheLiveCamera`; 1,184 core + 727 Avalonia tests pass.
+
+- [x] **Free-fly camera (flycam) (2026-12-12).** Alt+Shift+F toggles a free camera — the official
+  joystick-flycam shortcut. The camera eye and orientation detach from the avatar (`WorldCamera.EnterFlycam`,
+  the viewer's LLFlycam): WASD/arrows move, E/C rise and sink, Alt+arrows/WASD yaw and pitch,
+  Ctrl+Alt+W/S pitch, pointer motion over the viewport looks, and Escape returns to third person.
+  Movement uses the official rates from LLAgentCamera::updateFlycam: MAX_FLYCAM_SPEED 10 m/s,
+  YAW_RATE_FACTOR 0.9 rad/s, PITCH_RATE_FACTOR 0.75 rad/s, pointer sensitivity 0.0025 rad/px. Mouselook
+  and flycam are mutually exclusive and the avatar stays visible from the free camera. `/camera` reports
+  `flycam` and `heldFlycamInput`. Covered by `FlycamFreesTheCameraAndMovesAtTheOfficialRates`; 1,184 core
+  + 728 Avalonia tests pass. Also fixed a flaky foliage test that seeded its gaussian blade spread from a
+  random object id (now a fixed id).
+
+- [x] **Idle Away (AFK) state (2026-12-12).** LLAgent::setAFK sets `AGENT_CONTROL_AWAY` (0x08000000) plus
+  the stop control after `AFKTimeout` (300 s default), and clearAFK drops the bit on activity. The library
+  gained `MovementClient.SetAwayAsync` (new `MotionCommand.SetAway`, sending the away bit and a stop
+  pulse); the Avalonia shell starts a 300 s timer when the window is deactivated, sets away if it is still
+  unfocused, and clears it on activation. Offline test asserts the away and stop bits. 1,185 core + 728
+  Avalonia tests pass. A density-24 fixture benchmark run for this iteration measured P50 33.2 ms with
+  4.15 ms render CPU; the 33 ms interval is the host display/vsync rate at measurement time (the 30 FPS
+  ceiling seen elsewhere when a session runs at 30 Hz), not renderer work — first build 400 ms, 92 visible
+  batches, 140k triangles, 11 MB/s allocation, 7 released textures.
+
+- [x] **Camera roll propagates to the sky and mirror (2026-12-12).** The main sky pass and the mirror
+  reflection built their view basis from world-up, so a rolled camera left the sky and the mirrored up
+  axis unrolled while the world rolled. Both now take the camera's rolled up axis (the mirror reflects it
+  across the mirror plane before building its look-at); the water-reflection sky keeps its previous
+  orientation. 1,185 core + 728 Avalonia tests pass.
+
+- [x] **Render-regression verification and harness fix (2026-12-12).** All five deterministic
+  `tools/render-regression.ps1` views pass after the camera-roll, sky and mirror changes (default/water/
+  mask/hud mean 0.009–0.026 with zero changed pixels, reflection 0.000). The harness also selects the
+  World tab itself now — the fixture starts on Chat, and `/screenshot` refused with "did not render a
+  capturable frame" unless the caller had selected the tab first.
+
 ## Grass and tree species rendering (2026-12-11)
 
 - [x] Replace the placeholder grass crossed-planes with the official species path. The official grass
@@ -442,7 +1788,7 @@ These are verified repairs, not a claim of full viewer parity. PBR terrain, GLTF
 - [x] Document the optional renderer and its current limitations in the Avalonia README.
 - [x] Decode `ObjectUpdate` particle systems, including the legacy compressed 86-byte form, optional glow/blend blocks and the zero-CRC empty source; store them on the observed object and scene model.
 - [x] Simulate scripted particle sources on the render thread: drop/explode/angle/cone emission, burst rate/count/radius, speed ranges, angular source rotation, acceleration, wind, follow-source, target-position/linear interpolation, bounce, colour/scale/glow interpolation, blend functions and age/max-age bounds. Emit camera-facing billboards with a bounded 4,096-particle budget and per-texture draw batches.
-- [x] Isolate particle material state from previous surfaces, preserve blended texture/vertex alpha, group emissive/fullbright and lit particles separately, use camera-facing lighting normals, and sample wind at each particle. Neighbouring-region particles still use the agent region's wind lattice.
+- [x] Isolate particle material state from previous surfaces, preserve blended texture/vertex alpha, group emissive/fullbright and lit particles separately, use camera-facing lighting normals, and sample wind at each particle. Neighbouring-region particles use the owning region's wind lattice as of 2026-12-12 (see the per-region wind item below); flexible prims keep sampling the agent region's field, matching `gAgent.getRegion()->mWind`.
 - [x] Decode object `Light` extra parameters into up to eight nearest local point lights and evaluate them with the viewer's legacy distance-attenuation curve in the material shader.
 - [x] Draw a procedural sky gradient and the region's water plane; the water uses a blended, double-sided material at the handshake's water height and follows the camera's local region extent.
 - [x] Decode `Flexible` extra parameters and bend flexible prim volumes toward gravity, wind and user force with a bounded vertex approximation.
@@ -725,3 +2071,318 @@ These are verified repairs, not a claim of full viewer parity. PBR terrain, GLTF
 - [x] Confirm an incoming chat message is received while World is selected. On 2026-12-06 the GUI selected the World tab, a second smoke client sent `GUI live smoke shout <nonce>` as a nearby shout, and switching back to Chat showed that exact line in the transcript. No message was dropped while the OpenGL viewport was active.
 - [ ] Verify the 3D-unavailable path on an unsupported or unavailable OpenGL host beyond the deliberate shader-failure test. **Blocked on access to an unsupported host;** the deliberate shader-failure path already exercises the UI fallback.
 - [ ] Record results across additional desktop GPU vendors; Android, iOS, and WebAssembly rendering are not validated or claimed supported. **Blocked on additional hardware.**
+- [x] Mouselook pointer, script clicks and the head-relative eye (2026-12-12). The cursor is captured and
+  hidden; the physical pointer now recenters on every look sample through Win32 `GetCursorPos`/
+  `ClientToScreen`/`SetCursorPos`, so turning no longer stalls at a screen edge. Avalonia has no raw-input
+  or warp API, so the equivalent of the official raw WM_INPUT deltas (`LLWindowWin32::gatherInput`) is a
+  screen-space delta read from the cursor itself; the warp event then reads as exactly a zero delta. The
+  path is Windows-only and falls back to logical pointer deltas elsewhere. A script that took the left
+  mouse button (`LLAgent::leftButtonGrabbed`, including passed-on grabs) now receives the click as the
+  one-update `AGENT_CONTROL_ML_LBUTTON_DOWN/UP` (mouselook) or `AGENT_CONTROL_LBUTTON_DOWN/UP` control
+  instead of a world selection, with the official grab re-check on the up edge; the session tracks the
+  grab (new `Scripts.LeftButtonGrabbed`) and `Movement.SetMouseButtonAsync` sends the pulse. The mouselook
+  eye height now follows the self avatar's posed head: the renderer measures the rigid head-attachment
+  height at 20 Hz, clamps it to the classic 1.65 m ceiling, smooths it like `updateHeadOffset`
+  (HEAD_MOVEMENT_AVG_TIME) and publishes it through `WorldCamera.MouselookEyeHeight`; `/camera` reports
+  `mouselookEyeHeight`. Tests: AgentUpdate button-pair pulses for both camera modes, the pass-on grab
+  rule, the eye-height camera test; 1,188 core + 730 Avalonia tests pass and all five render-regression
+  views pass. Live GUI verification (pointer edge, a script grab in-world) still needs a real session.
+  (Wheel zoom inside mouselook is a no-op in the official viewer as well: `calcCameraFOVZoomFactor`
+  returns 0 there.)
+- [x] Receive and render the official ViewerEffect HUD trails (2026-12-12). The simulator broadcasts
+  ViewerEffect (Medium 17) rows to nearby viewers; we previously dropped them. The library now parses the
+  variable effect blocks (LLHUDObject type ordinals: BEAM 7, POINT 9, SPHERE 11, SPIRAL 12, EDIT 13,
+  LOOKAT 14, POINTAT 15, BLOB 18, RESET_SKELETON 19) on both the agent and child-agent circuits, converts
+  the 56-byte spiral-family TypeData (source UUID, target UUID, global position) and exposes
+  `ViewerEffectReceivedEvent`; `client.Effects.SendPointAsync`/`SendBeamAsync` pack the same rows for
+  emission. The viewer simulates LLViewerPartSourceSpiral/Beam: a 40 Hz one-metre helix with `-0.5..+0.5`
+  vertical travel and 1 s particle life for the spiral family, and a source-to-target 0.5 s stream for BEAM,
+  with source/target UUIDs re-resolved from the scene every frame. Diagnostics: `/effects`,
+  `spawnEffect`, `frameLoop.viewerEffect*`. Verified with the `viewer-effects` live feature (two colocated
+  bots observed the peer's POINT row at the packed global position and a BEAM with both UUIDs) and in the
+  fixture (a 40-particle point helix and a visible source-to-target beam; 1,199 core + 839 Avalonia tests
+  pass; six render-regression views unchanged). The look-at deep dive found that this source tree defaults
+  `DisableLookAtAnimation` to true (`llhudeffectlookat.cpp`), so head-rotation tracking is intentionally
+  not ported.
+- [x] Emit the TeleportEnd POINT spiral automatically (2026-12-12). On TeleportFinish the session marks an
+  arrival effect pending and, once the destination region's AgentMovementComplete supplies the position,
+  sends LL_HUD_EFFECT_POINT (cyan EffectColor, 0.5 s) through the new simulator, matching
+  `llviewermessage.cpp:2942`. The departure spiral (`llviewermessage.cpp:2847`) is sent through the old
+  circuit at TeleportStart when a remote teleport begins moving, before promotion; the login spiral
+  (`llstartup.cpp:1916`) fires on the first region ready of a session. The remote-teleport test asserts
+  the login spiral, the departure POINT on the origin simulator, and the arrival POINT on the
+  destination circuit at the new region's origin; a live GUI capture received a peer's login spiral
+  (`pointEffect ... pos=172,154,28.05`). The official code skips this spiral only for a first-ever
+  login (`gAgent.isFirstLogin()`, "because you can't see your avatar then"); the client has no such
+  flag and emits it once per session.
+- [x] **AGENT_STATE_TYPING is 0x04, not 2 (2026-12-12).** While auditing AgentUpdate against
+  `llagent.cpp:107-108`, the typing implementation turned out to write state byte 0x02. The official
+  render-state bits are `AGENT_STATE_TYPING = 0x04` and `AGENT_STATE_EDITING = 0x10`; the simulator reads
+  only the real bit, so the grid never saw us as typing even though CHAT_TYPE_START/STOP and the typing
+  animation worked. `MotionCommand.TypingState` now ORs/clears 0x04 (preserving other bits), and the
+  typing test asserts 0x04 plus the ANIM_AGENT_TYPE start/stop AgentAnimation rows that the chat handler
+  already sent. The old unchecked-value claim is corrected in the entry above.
+- [x] **Mouselook sends the camera basis as AgentUpdate.HeadRotation (2026-12-12).** `LLAgent::getHeadRotation`
+  (llagent.cpp:3270) returns the body rotation outside mouselook and the camera look/left/up basis inside
+  it (relative to the avatar's parent); our writer left HeadRotation equal to the body yaw, so
+  head-attached objects did not aim with the first-person view. `SimMessages.Update` takes an optional
+  head quaternion, the movement controller builds the camera basis from yaw/pitch when `_mouselook` is
+  set (independent of the level-flight movement override), and a new test rotates UnitX by the sent
+  quaternion and compares it with the look direction.
+- [x] **AvatarAnimation carries the locomotion base; the derived base is now a fallback only (2026-12-12).**
+  The renderer used to prepend a locally selected stand/walk/run animation to every signaled set because an
+  earlier round concluded simulators did not broadcast locomotion. Live `GET /animations` (new endpoint)
+  showed the opposite: AvatarAnimation is a full state and modern sims include the base, often as a
+  server-side asset outside the viewer's built-in table — the self walking signalled `dda575d1`, idle
+  `684e7eec`, flying `bb5ed57c`/`cafe6921`, while a peer walking signalled the built-in walk. The old base
+  therefore blended two equal-priority walks for the self (and a run under the server fly asset). Playback
+  now mirrors the signaled set exactly, as the official viewer does; `AnimationsClient.NeedsBaseAnimation`
+  returns true only for an empty state so the speed heuristic still covers an avatar with no animation
+  state. `GET /animations` lists each avatar's raw signals, playback entries with a `base` flag,
+  locomotion, pending/in-flight state and the packet counters, so a pose can be traced to the simulator,
+  an attachment script, or our fallback. Live verified: walking the self with no derived base still shows
+  the server walk cycle (arm/leg frames differ across 350 ms captures).
+- [x] **AFK sends the away animation and name tags show the official status line (2026-12-12).**
+  `LLAgent::setAFK/clearAFK` (llagent.cpp:1583-1610) start/stop `ANIM_AGENT_AWAY` in addition to the
+  AgentUpdate AWAY control; `LLVOAvatar::idleUpdateNameTagText` (llvoavatar.cpp:3678-3745) derives the
+  "Away"/"Do Not Disturb" tag states from the **signaled animations**, not the control flag, so the old
+  control-only AFK was invisible to other viewers. `SetAwayAsync` now sends the animation start/stop
+  around the control update (test asserts both AgentAnimation rows and the AWAY/STOP control), and name-tag
+  entries carry away/busy from `_avatarAnimationSignals`; the texture factory draws the joined status line
+  above the name. Diagnostics: the `away` input action drives the state without the 300 s idle timer, and
+  a new `gui-peer-away` live fixture steps aside and holds AFK for 30 s. Live verified: the peer's tag
+  rendered "Away" above "Beep Boop"/"ryuuroli.cern"; 1,201 core + 841 Avalonia tests pass; six views pass
+  byte-identical.
+- [ ] Play the built-in away/breathe/head-rot BVH animations locally. The grid refuses the away asset
+  (`fd037134-…`) with HTTP 403, so although the sim echoes it and other viewers can build it from their
+  installed `viewerart.xml` BVH files, our avatar keeps its base pose. Bundling the viewer's LGPL BVH
+  files (avatar_away.bvh, avatar_breathe*.bvh, …) and porting `LLKeyframeMotion`'s BVH loader would close
+  this, and would also enable the procedural editing/head-rot motions later.
+- [x] **Full-update name-value pairs reach the scene tracker; name tags can draw the group title (2026-12-12).**
+  `SceneEvents.ObserveFull` built its `SceneEntity` without `entry.NameValues`, so the parsed
+  FirstName/LastName/Title block of a full ObjectUpdate was dropped (only later NameValuePair messages
+  were tracked; `CallingCardsClient` worked because it used those). The snapshot now carries
+  `NameValues`/`ReadOnlyNameValues`, `AvatarClient.TryGetNameValues` exposes them, and `GET /avatars`
+  reports each avatar's `nameValues`. Name tags gained a `TitleLine` drawn between the status line and the
+  name (official `RenderGroupTitles = Always`), sourced from the `Title` pair by the roster and included
+  in the texture cache key. Tests: full avatar-update NVs, GroupTitlesReply codec with non-zero role ids,
+  title tag creation and directory invalidation; 1,203 core + 843 Avalonia tests pass, six views pass.
+- [x] **The simulator publishes `Title` in the full avatar ObjectUpdate; the title line renders live
+  (2026-12-12).** The previous round's "no Title NV" observation was a diagnostics artifact:
+  `AvatarInspectionRow` gained a `NameValues` field but the `/avatars` response projection never included
+  it, so the API always reported an empty value. With the projection fixed and the scene tracker
+  retaining full-update NVs, `/avatars` now shows the self (`DisplayName=BadCoder … Title=A`), the peer
+  (`Title=Member`) and the other residents' FirstName/LastName pairs. A live capture renders the
+  "Member" title line above "Beep Boop"/"ryuuroli.cern", matching the official name tag. The other fixes
+  stand: full-update NVs are retained by the scene tracker, `AvatarClient.TryGetNameValues` exposes them,
+  and the title line is drawn between the status line and the name and keyed in the texture cache.
+- [x] **Broadcast selection/grab point-at hints (LL_HUD_EFFECT_POINTAT, 2026-12-12).** Matching
+  `LLSelectMgr::updatePointAt` and `LLToolGrabBase::handleObjectHit`, a left-click selection and a grab
+  now send ViewerEffect type 15 with the official 57-byte TypeData: source avatar, target object, an
+  object-local offset (the scene hit converted by the target's inverse rotation) and the point-at type
+  (SELECT 1, GRAB 2). The effect id is stable across target changes and clears, position-only updates
+  follow the official 4 Hz / 5 cm rule, and a clear is the official NONE row (type 0, null target, zero
+  position, duration 0). `WorldSelectionHints` (the official `EnableSelectionHints`, default true) gates
+  it; the `pointAt` diagnostics action drives it directly. Tests: 57-byte codec layout, the stable id /
+  throttle / clear sequence, and the viewport request rules (avatars, attachments and HUDs clear rather
+  than point). Live verified in Sandbox Island: a `gui-peer-pointat` peer received the GUI's SELECT row
+  (source, target, offset 0.5/0.9/1, duration 8.507 e37) and then the NONE clear with the same id; the
+  region's other official viewers emit the same 8.507 e37 MAX_TIMEOUT duration, confirming the layout.
+- [x] **Render incoming POINTAT as the editing pose with the pointing arm (2026-12-12).**
+  `LLHUDEffectPointAt` starts `ANIM_AGENT_EDITING` (a procedural `LLEditingMotion`) on the source avatar
+  and feeds a `PointAtPoint` datum that aims the left arm. The new `SecondLifeEditingMotion` solves the
+  left shoulder→elbow→wrist chain with a two-bone analytic IK (law-of-cosines elbow angle, the official
+  pole vector `(-1, 1, 0)` rotated by the shoulder parent, shortest-arc joint rotations, wrist reset to
+  rest) and ports `onUpdate`'s edit-plane reflection for targets behind the avatar (reflect across the
+  torso-rotated `(1,1,0)/√2` normal, lift by up to 5 m, re-reach). Accepted POINTAT rows are stored per
+  source avatar and the target resolves each tick from the scene (objects by render position + rotated
+  offset; avatars at a 1.6 m head height, the official `mHeadp` aim point), so a moving target stays
+  aimed at. A missing target drops the pose like `unpackData`. Diagnostics: `/animations` adds each
+  avatar's `pointAt` target/offset/type, `solved`, and a `status` reason (`target-missing`,
+  `solve-failed`). Tests: `SecondLifeEditingMotionTests` puts the solved hand on a reachable target
+  within 3 cm, checks the behind reflection aims up/left, keeps out-of-reach targets finite, and checks
+  the shortest-arc helper. Live verified in Sandbox Island with `gui-peer-pointat-send`: the GUI's
+  `/animations` showed the peer `solved: true`, a screenshot showed the peer's left arm raised toward
+  the GUI avatar, and after the NONE clear the state was removed and the arm returned to the base pose.
+- [x] **Blend the editing pose and apply our own selection hint locally (2026-12-12).** The solve now
+  smooths its target with `LLSmoothInterpolation::getInterpolant`'s 0.1 s half-life
+  (`SecondLifeEditingMotion.SmoothingInterpolant` = `1 - 2^(-dt/halfLife)`) and, when the hint
+  disappears (clear or a missing target), blends the last shoulder/elbow/wrist solve toward the current
+  animated rotations over 0.5 s with LLMotionController's cubic step, then drops the blend state. The
+  point-at request path also stores the hint against the self avatar immediately, matching
+  `LLAgentCamera::setPointAt`'s local application, so our own third-person arm points at the selection
+  instead of only the simulator relay doing it. Tests cover the interpolant and cubic-step helpers;
+  live verified in Sandbox Island: the self avatar's left arm raised with `solved: true` when
+  `/input pointAt` targeted its own avatar, and captures 0.12 s / 0.4 s / 0.9 s after the clear showed
+  the arm partway down, nearly down, and back at the base pose.
+- [x] **Apply animation hand poses to the body morphs (2026-12-12).** `.anm` files carry a U32
+  `hand_pose` header (LLKeyframeMotion::load); `SecondLifeAnimation.HandPose`/`HandPoseNames` parse and
+  name it, and `GET /animation?id=` exposes it with the joint curve counts (the builtin stand
+  animation, 2408fe9e-…, reports `handPose: 1` relaxed). The animation tick now picks the winning pose
+  with the viewer's rule — the animation with the highest `mMaxPriority` (base priority raised by its
+  joint priorities, `SecondLifeAnimation.GetMaxPriority`) wins, later motions win ties, and no motion
+  leaves LLHandMotion's relaxed default — and applies the matching `Hands_*` visual param
+  (avatar_lad.xml ids 101/102/103/666-672/766/791/792) as a weight override, clearing every other hand
+  morph and overriding the appearance packet. Hand poses are mesh morphs, so a changed pose rebuilds the
+  body synchronously from the cached appearance/options through `TryBuildAvatarGeometry` (once per
+  gesture start/stop, not per frame); the physics-driven background rebuild also merges the current
+  pose weights. A unit test caught a real mapping bug (salute_right 10 and typing 11 were swapped in the
+  param table). `/animations` reports each avatar's `handPose`/`handPoseName`. Tests: header parsing,
+  max priority, pose→morph selection, spread/out-of-range clearing and physics-weight preservation.
+  Live verified in Sandbox Island: every avatar's `handPose` matched its winning animation (self spread
+  from a priority-5 server animation; peers relaxed or spread).
+- [x] **Editing-motion hand pose override (2026-12-12).** While a POINTAT hint is active the animation
+  tick forces HAND_POSE_RELAXED_R (7, `Hands_Relaxed_R`) as the body morph, matching
+  `LLEditingMotion::onUpdate`'s `Hand Pose`/`Hand Pose Priority` data; the pose returns to the winning
+  animation's value when the hint clears. Live verified in Sandbox Island: the self avatar's reported
+  `handPose` went spread (0) → relaxed_right (7) while a selection was active → spread (0) after the
+  clear, alongside the solved pointing arm.
+- [x] **Hand pose morph cross-fade (2026-12-12).** LLHandMotion ramps incoming/outgoing Hands_*
+  weights over `HAND_MORPH_BLEND_TIME` (0.2 s). Because the morphs are baked into the body geometry,
+  a pose change now starts a per-avatar blend that rebuilds the body at ~40 ms steps with
+  `BlendHandPoseWeights(from, to, progress)` (linear weight interpolation, matching the viewer's
+  ramp), applying the outgoing pose on the first build and the target at completion. A winner change
+  mid-fade restarts from the last completed pose. `/animations` reports `handPose` (target),
+  `handPoseApplied` and `handPoseBlending`. Tests cover the blend endpoints, midpoint, clamping and
+  the one-hot clearing rules. Live verified in Sandbox Island: selecting raised `handPose` to
+  relaxed_right with `handPoseApplied` still spread and `handPoseBlending: true`, then applied caught
+  up within the fade; clearing blended back the same way.
+- [x] **Reset Skeleton / Reset Skeleton and Animations (ViewerEffect type 19, 2026-12-12).** The official
+  avatar menu (`LLAvatarResetSkeleton`/`LLAvatarResetSkeletonAndAnimations`, llviewermenu.cpp) resets an
+  avatar's skeleton; self broadcasts `LL_HUD_EFFECT_RESET_SKELETON` so nearby viewers reset too, with the
+  reset-animations flag stopping every motion through the simulator (`gAgent.stopCurrentAnimations`),
+  while another resident is reset locally. Ported end to end: the 17-byte TypeData (target UUID +
+  flags byte, `SimMessages.ResetSkeletonEffectData`/`TryReadResetSkeletonEffectData`), the
+  `client.Effects.SendResetSkeletonAsync` API, the owner-only check from
+  `LLHUDEffectResetSkeleton::update` on receive, and the two resident context-menu entries. Applying a
+  reset drops point-at state and the derived pose caches; with animations it flushes the playback and
+  restarts the simulator's signaled set for a peer, or stops all animations for self; a skeleton-only
+  reset leaves the current motions running. Diagnostics: the `resetSkeleton` input action (`objectId`,
+  `animations`) and an `avatar-reset` event. Tests: codec round-trip/size, the sent packet's type,
+  duration, agent id, target and flag, and the avatar menu entries. Live verified in Sandbox Island
+  with `gui-peer-reset`: the peer received the row (`agentId == target == bb20ed0c…`,
+  `resetAnimations: true`, duration 1) while the GUI's self playback changed from two long-running
+  entries to a single freshly started one; a skeleton-only reset left the same entry running (1.32 s →
+  8.34 s instead of restarting).
+- [x] **Context-menu Take, Take copy and Delete (2026-12-12).** The official object pie menu
+  (menu_object.xml) exposes Take (visible only when enabled by `Object.VisibleTake`), Take copy and
+  Delete (visible with their enable predicates). The resident right-click menu now mirrors that:
+  `ObjectInteractionState` derives `CanTake` from transfer plus modify/ownership and `CanDelete` from
+  modify/ownership for a non-character root (LLSelectMgr::enable_take / getFirstDeleteableObject);
+  attachment linksets never offer them. Take uses the existing confirmed `TakeObjectAsync`, Take copy
+  sends `DeRezAsync([id], SaveIntoAgentInventory)` without removing the object, and Delete sends
+  `DeRezAsync([id], Trash)`, both with confirmation dialogs. Disabled entries stay visible; Take is
+  hidden without permission. Tests cover the three entries, their order/labels and the attachment
+  exclusion; the offline fixture's context-menu event confirmed the live menu builds "Take copy" and
+  "Delete" (disabled for its permission-less box) with Take hidden.
+- [x] **Avatar context menu social actions and attachment-to-avatar resolution (2026-12-12).** The
+  official avatar menu (menu_avatar_other.xml) offers View Profile, Add Friend, IM, Block and Report;
+  our resident menu had only Profile, Zoom and the render/skeleton entries. It now adds IM
+  (`OpenDirectMessage`), Add Friend (`OfferFriendshipAsync`, disabled when `IsFriend`), Block
+  (`BlockResidentAsync`) and Report… (the existing abuse-report window), keeping the official order
+  around the render-mode and skeleton groups. The live probe also exposed a real input bug: right-
+  clicking a worn attachment opened the attachment's object menu because `IsAvatar` only checked
+  `Shape == Avatar`. `LLToolPie::handleRightClickPick` resolves any avatar-owned object through
+  `find_avatar_from_object`, so the right-click now walks the linkset parents (`ResolveAvatarOwner`)
+  and targets the owner avatar; the picked prim still becomes the selection/focus. Tests cover the new
+  menu order/labels and the disabled Add Friend for an existing friend. Live verified in Sandbox
+  Island: right-clicking the self avatar's worn prim (selected Box local ID 606730019) produced the
+  avatar menu with `isAvatar: true` and `objectId` = the self avatar, listing Profile, IM, Add Friend
+  (enabled), Zoom, render modes, Reset Skeleton, Block and Report.
+- [x] **Reload Avatar texture restart (2026-12-12).** `LLVOAvatar::reloadAvatar` restarts the baked and
+  attachment texture fetches, re-applies the last appearance and is refused for self
+  (`LLAvatarEnableReload`). The resident menu now offers Reload Avatar (disabled for the self avatar).
+  `MainViewModel.ReloadAvatar` gathers the avatar and its worn objects from the avatar forest, drops
+  every face texture (base/normal/specular/metallic-roughness/emissive/occlusion) from the scene cache
+  through the new `WorldScene.ForgetTexture` and from the in-memory asset cache through
+  `WorldTextureAssetService.Forget`, re-queues the assets and marks the avatar for a body-geometry
+  rebuild from the still-cached appearance. The missing-texture sweep is the safety net if the scene
+  cache was already cold. Diagnostics: the `reloadAvatar` input action and an `avatar-reload` event
+  with object/texture/forgotten counts. Menu tests cover the entry and its self-disable. Live verified
+  in Sandbox Island against the `gui-peer-away` resident: the event reported 10 objects / 37 textures /
+  32 forgotten, and a capture after the reload showed the avatar fully textured again.
+- [x] **Self avatar menu variant and live frame-rate diagnosis (2026-12-12).** Right-clicking your own
+  avatar now opens the official self-variant menu (`menu_avatar_self.xml`) instead of the resident
+  menu: Sit/Stand and Fly/Land with labels from the live state, Stop animations
+  (`gAgent.stopCurrentAnimations` via `AnimationsClient.StopAllAsync`), Zoom In, the render-mode group
+  and the two skeleton resets; wardrobe actions stay in the inventory/outfit windows. The context-menu
+  info carries `IsSelf`/`IsSeated`/`IsFlying` from the view model, and the menu model has
+  `SitStand`/`FlyLand`/`StopAnimations` actions. Tests cover the self-menu order and labels for seated
+  and flying states. The live probe also added an `activateWindow` diagnostics action: the renderer
+  presents at 4 FPS while its window is inactive, which made earlier frame samples misleading. With the
+  window active, Sandbox Island (998 objects, 5 avatars) sampled 600 frames at 16.72 ms average
+  (59.8 FPS), P95 17.57 ms, zero hitches, 3.43 ms average render (6.04 ms P95), with the scene stage
+  1.93 ms, mesh upload 0.54 ms, texture upload 0.48 ms, HUD 0.41 ms and particles 0.22 ms. Live
+  verified: right-clicking the self avatar's worn prim opened the self menu with Sit, Fly, Stop
+  animations and the render/skeleton groups.
+- [x] **Render animesh/ObjectAnimation (2026-12-12).** The library already parsed the simulator's
+  per-object animation state (`client.Animations.GetObjectStates()`, `ObjectAnimationSignaledEvent`);
+  the renderer now consumes it. `MainViewModel.HandleObjectAnimationSignal` keeps a per-object playback
+  (signals ordered by sequence, restarted when the set changes; states seeded on region entry), loads
+  the `.anm` assets through `WorldAnimationAssetService`, and every animation tick priority-blends and
+  samples them into a default-skeleton pose (no AvatarAppearance packet), builds a
+  `WorldMeshSkinPalette` and publishes an immutable palette snapshot plus a revision when the animated
+  object set changes. The viewport forwards the snapshot to `WorldMeshBuilder.Build`: the dynamic
+  (Flexible-filter) mesh includes palette objects and skins them through `AddObjectMesh`'s
+  `skinPalette` path at `AvatarFlexibleRebuildSeconds` (20 Hz), while the static build and static cell
+  partition exclude them, reset the cell cache on a palette-set change and rebuild immediately so the
+  bind-pose copy never lingers. `GET /animesh` now reports `animated`/`paletteJoints` beside the
+  animation state and scene mesh. Tests: a synthetic skinned quad proves the dynamic mesh applies the
+  palette (bounding-box delta equals the joint translation in render space) and the static mesh excludes
+  it, plus an empty-appearance pose build. Live smoke in Sandbox Island (no animesh content there)
+  stayed at 60 FPS / 0 hitches / 13.5 KB per frame after settling.
+- [x] **Live verification in Zoobyland, and two playback bugs found (2026-12-12).** Reached public
+  animesh content with the new `teleportRegionByName` action (Zoobyland, the animesh pet/plant store):
+  26 ObjectAnimation states, including four standing animesh plants with skinned geometry (77-142
+  vertices, 78 joints). Live rendering initially stayed `animated:false` for every object and the
+  investigation found two real bugs: `ObjectAnimationSignaledEvent` was handled in the view model but
+  never subscribed by `SlSessionService`, so only the region-entry seed ever applied; and the playback
+  restarted only when the animation id *set* changed, ignoring the sequence id the simulator bumps on
+  replay, with the clock started at signal time so a slow asset load could consume a short
+  non-looping animation. `AnimeshPlaybackState` now applies the official rule (a different sequence
+  restarts that animation, llvoavatar.cpp:6263) and starts each animation's clock when its asset
+  arrives; only start/stop bumps the mesh revision. After the fix all four plants reported
+  `animated:true paletteJoints:78` and a 1 s close-up A/B diff isolated both swaying plant silhouettes
+  and their shadows while the roots stayed fixed. The World tab must be selected for the tick to run
+  (the viewer starts on Chat, where `/animesh` shows states with no playback). `/animesh` rows now
+  report `signaledAnimations`/`loadedAnimations`/`loadingAnimations`; unavailable assets record an
+  `animesh` event. The dense region (5,633 objects, 3,180 textures) ran 25 FPS active-window at the
+  test camera. Tests: 4 `AnimeshPlaybackStateTests` (sequence restart, load-time start, stop cleanup,
+  late asset discard); 873 Avalonia + 1,209 core pass; six-view regression byte-identical.
+- [x] **Worn animesh attachments render from the dynamic mesh (2026-12-12).** Animated mesh
+  attachments cannot use the avatar overlay's skeleton palette (that would draw them in bind pose or
+  deform them with the wearer's bones). They now render from the dynamic prim mesh like other
+  self-animating worn linksets: `SecondLifeSceneGeometry`'s worn branch treats an object with an
+  ObjectAnimation palette as dynamic, skins it with `skinPalette: animeshPalette` and re-bases the
+  vertices into avatar space so the avatar root places it; `WorldAvatarOverlayBuilder` skips palette
+  objects (both overlays treat the palette revision as a structure change, including the remote
+  fragment cache key and its pacing bypass, so a start/stop swaps the attachment between the two
+  meshes promptly). Test: `WornAnimeshAttachmentsRenderFromTheDynamicMeshAndLeaveTheOverlay` proves
+  the overlay drops the bind-pose copy and the dynamic vertex delta equals the palette translation.
+  `/animesh` rows now report `worn` and `avatarId`. Live Zoobyland: the two animated display pets
+  (44 verts/15 joints and 102 verts/13 joints) skinned correctly; the only worn ObjectAnimation state
+  in the region is a scripted box prim with no mesh, so live *worn skinned* animesh content was not
+  present to capture — the path is unit-tested and awaits such content.
+- [ ] Live-verify a worn skinned animesh attachment in a region that has one. Zoobyland's wearers do
+  not currently carry animated mesh pets (the animated pets there are region display objects; its one
+  worn animation state is a HUD/attachment box prim with no mesh). `/animesh` `worn`/`avatarId` makes
+  such content identifiable when it appears.
+- [x] **Skeleton pose inspector (2026-12-12).** The avatar tick now retains the last fully composed
+  `SecondLifeSkeletonPose` per avatar (animation blend + point-at IK), and `GET /skeleton?id=` returns
+  every joint's world/local position, world/local rotation quaternion and local scale, plus the applied
+  hand pose and any active point-at hint; omitting `id` lists the avatars with a captured pose. Poses
+  are dropped with the rest of the avatar's animation state on leave. Live verified in Sandbox Island:
+  the self skeleton reported 159 bones with plausible hip/head positions, and activating a point-at
+  hint moved `mWristLeft` from z ≈ -0.09 to 0.94 while the hand pose switched to relaxed_right; the
+  JSON made the IK change directly inspectable without screenshots.
+- [x] **Avatar eye blinks (LLHeadRotMotion, 2026-12-12).** The official viewer blinks every avatar on a
+  random 0.5–8 s schedule regardless of look-at: both eyes close over `EYE_BLINK_SPEED` 0.015 s with
+  the right eye `EYE_BLINK_TIME_DELTA` 5 ms behind, hold closed for `EYE_BLINK_CLOSE_TIME` 0.03 s, then
+  open (llheadrotmotion.cpp:60-64,494-520). Blinking is a `Blink_Left`(58)/`Blink_Right`(59) head-morph
+  change; our geometry builder bakes morphs, so the tick now runs the blink schedule per avatar
+  (`UpdateAvatarBlink`, `BlinkMorphWeights`) and rebuilds the body at ~20 ms steps while a blink runs,
+  merging the blink weights with the current hand pose (including mid-fade interpolation) and
+  physics-driven weights. Blink state is dropped with the avatar's animation state; `/animations`
+  reports `blinkLeft`/`blinkRight`. Tests cover the close/lead/hold/open curve. Live verified in
+  Sandbox Island: a poll caught the closed-hold weights (1/1) and the client stayed at ~59.6 FPS with
+  zero hitches while blinking.

@@ -44,6 +44,7 @@ public CapabilitiesClient Capabilities { get; }
 public FeaturesClient Features { get; }
 public ChatClient Chat { get; }
 public FriendsClient Friends { get; }
+public GestureClient Gestures { get; }
 public GroupsClient Groups { get; }
 public InventoryClient Inventory { get; }
 public MovementClient Movement { get; }
@@ -51,6 +52,7 @@ public NamesClient Names { get; }
 public ObjectsClient Objects { get; }
 public ScriptsClient Scripts { get; }
 public SoundClient Sounds { get; }
+public ViewerEffectsClient Effects { get; }
 public TeleportClient Teleport { get; }
 public UploadsClient Uploads { get; }
 public DiagnosticsClient Diagnostics { get; }
@@ -446,6 +448,7 @@ Source: `LibFopSLop.Client/InventoryClient.cs`, data types in `Inventory.cs`, `I
 | `public Task<PersonalNotecard> GetNotecardAsync(Guid itemId, CancellationToken cancellationToken = default)` | Downloads a copyable owned v2 notecard (no embedded inventory). |
 | `public async Task<(Guid AssetId, byte[] Asset)> GetGestureAssetAsync(Guid itemId, CancellationToken cancellationToken = default)` | Raw gesture asset bytes. |
 | `public async Task<(Guid AssetId, GestureFile Gesture)> GetGestureAsync(Guid itemId, CancellationToken cancellationToken = default)` | Decoded owned personal gesture. |
+| `public async Task<(InventoryItem Item, Guid AssetId, GestureFile Gesture)> GetGestureItemAsync(Guid itemId, CancellationToken cancellationToken = default)` | Decoded gesture plus its item metadata (name) in one download. |
 | `public Task<PersonalSettings> GetSettingsAsync(Guid itemId, CancellationToken cancellationToken = default)` | Reads owned environment settings item. |
 | `public async Task<(Guid AssetId, byte[] Asset)> GetSettingsAssetAsync(Guid itemId, CancellationToken cancellationToken = default)` | Raw settings asset bytes. |
 | `public Task<PersonalMaterial> GetMaterialAsync(Guid itemId, CancellationToken cancellationToken = default)` | Reads owned material item. |
@@ -859,7 +862,9 @@ Source: `LibFopSLop.Client/MovementClient.cs`
 | `public Task<SceneEntity> SitOnAsync(Guid objectId, CancellationToken cancellationToken = default)` | Sit on observed root at zero offset. |
 | `public async Task<SceneEntity> SitOnAsync(Guid objectId, Vector3 offset, CancellationToken cancellationToken = default)` | Requests seat, approaches if needed, confirms avatar parenting. |
 | `public Task SetThrottleAsync(IReadOnlyList<float> ratesKbps, CancellationToken cancellationToken = default)` | AgentThrottle with fixed channel order (Resend, Land, Wind, Cloud, Task, Texture, Asset). |
-| `public Task SetAgentStateAsync(byte state, byte flags = 0, CancellationToken cancellationToken = default)` | State 0 walking/1 mouselook/2 typing; flags 1 hide title, 2 autopilot; sends update. |
+| `public Task SetAgentStateAsync(byte state, byte flags = 0, CancellationToken cancellationToken = default)` | Sets the AgentUpdate State byte (LLAgent render state: 0x04 `AGENT_STATE_TYPING`, 0x10 `AGENT_STATE_EDITING`) and Flags (1 hide title, 2 autopilot), then sends an update. Mouselook is a ControlFlags bit (`0x00040000`), not a state value. |
+| `public Task SetLookAsync(float yawRadians, float pitchRadians, CancellationToken cancellationToken = default)` | Sets the body yaw and look pitch (mouselook; pitch clamps to ±89°) and sends one AgentUpdate; in mouselook the HeadRotation field carries the camera basis (`LLAgent::getHeadRotation`) instead of the body yaw. |
+| `public Task YawAsync(float deltaYawRadians, CancellationToken cancellationToken = default)` | Turns the body by a yaw delta, keeping pitch, and sends one AgentUpdate (LLAgent::yaw). No-op while a script holds either yaw control (bits 8/9); camera steering uses it. |
 | `public float DrawDistance { get; }` | AgentUpdate.Far (interest-list radius). |
 | `public Task SetDrawDistanceAsync(float meters, CancellationToken cancellationToken = default)` | Changes draw distance and sends update. |
 
@@ -1480,7 +1485,7 @@ Events: `SimulatorFeaturesReceivedEvent(SimulatorFeatures Features)`, `Simulator
 
 **Spends L$ / billed:** `MoneyClient.GiveAsync`, `GiveToGroupAsync`, `PayObjectAsync`, `PayUploadChargeAsync`; `UploadsClient.UploadTextureAsync`, `UploadSoundAsync`, `UploadAnimationAsync`, `UploadSnapshotAsync`, `UploadAsync` (expected cost checked); `ObjectsClient.BuyAsync`; `ParcelClient.BuyParcelAsync`, `BuyPassAsync`, `ClaimParcelAsync` (claim price); `GroupsClient.CreateAsync` (group creation fee), `JoinAsync(groupId, membershipFee)` when a fee is known; `ExperiencesClient.AcquireAsync` (may charge); `Profile`/`Thumbnail` uploads via `AvatarClient.UploadProfileImageAsync` and `InventoryClient.UploadThumbnailAsync`.
 
-**Destructive / irreversible:** `InventoryClient.DeleteTrashedItemAsync`, `PurgeTrashAsync`; `GroupsClient.DeleteRoleAsync`, `EjectMemberAsync`, `LeaveAsync`, `SetBanAsync`, `UpdateSettingsAsync`; `AvatarClient.DeletePickAsync`, `DeleteClassifiedAsync`; `ObjectsClient.DeRezAsync`, `DeleteAsync`, `ReleaseOwnershipAsync`, `DelegateToGroupAsync`, `SetOwnerAsync`/`SetOwnersAsync`, `RemoveInventoryItemAsync`, `DetachAttachmentAsync`; `ParcelClient.ReleaseParcelAsync`, `DeedParcelToGroupAsync`, `DivideParcelAsync`, `JoinParcelsAsync`, `ModifyLandAsync`, `ReturnObjectsAsync`, `UpdateAccessListAsync`, `UpdateParcelPropertiesAsync`; `RegionsClient.RestartRegionAsync`, `KickFromEstateAsync`, `TeleportHomeUserAsync`, `TeleportHomeAllUsersAsync`, `ReturnEstateObjectsAsync`, `UploadRawTerrainAsync`, `SetRegionInfoAsync`, `SetEstateInfoAsync`, `SetEstateAccessAsync`; `EnvironmentClient.UpdateRegionAsync` / `UpdateParcelAsync` / `Reset*` (shared state); `ExperiencesClient.UpdateRegionExperiencesAsync` (shared estate config), `UpdateAsync`; `MarketplaceClient.CreateListingAsync` / `UpdateListingAsync` / `AssociateInventoryAsync` / `DeleteListingAsync`; `ChatClient.SendNearbyAsync`, `SendDirectAsync`, `SendConferenceMessageAsync`, `GroupsClient.SendChatAsync`, `SendNoticeAsync`, `TeleportClient.OfferAsync`, `SoundClient.TriggerAsync` (audible), `ScriptsClient.AnswerPermissionsAsync` (can grant DebitMoney/Attach/Teleport), `AgentClient.ReportAbuseAsync`.
+**Destructive / irreversible:** `InventoryClient.DeleteTrashedItemAsync`, `PurgeTrashAsync`; `GroupsClient.DeleteRoleAsync`, `EjectMemberAsync`, `LeaveAsync`, `SetBanAsync`, `UpdateSettingsAsync`; `AvatarClient.DeletePickAsync`, `DeleteClassifiedAsync`; `ObjectsClient.DeRezAsync`, `DeleteAsync`, `ReleaseOwnershipAsync`, `DelegateToGroupAsync`, `SetOwnerAsync`/`SetOwnersAsync`, `RemoveInventoryItemAsync`, `DetachAttachmentAsync`; `ParcelClient.ReleaseParcelAsync`, `DeedParcelToGroupAsync`, `DivideParcelAsync`, `JoinParcelsAsync`, `ModifyLandAsync`, `ReturnObjectsAsync`, `UpdateAccessListAsync`, `UpdateParcelPropertiesAsync`; `RegionsClient.RestartRegionAsync`, `KickFromEstateAsync`, `TeleportHomeUserAsync`, `TeleportHomeAllUsersAsync`, `ReturnEstateObjectsAsync`, `UploadRawTerrainAsync`, `SetRegionInfoAsync`, `SetEstateInfoAsync`, `SetEstateAccessAsync`; `EnvironmentClient.UpdateRegionAsync` / `UpdateParcelAsync` / `Reset*` (shared state); `ExperiencesClient.UpdateRegionExperiencesAsync` (shared estate config), `UpdateAsync`; `MarketplaceClient.CreateListingAsync` / `UpdateListingAsync` / `AssociateInventoryAsync` / `DeleteListingAsync`; `ChatClient.SendNearbyAsync`, `SendDirectAsync`, `SendConferenceMessageAsync`, `GroupsClient.SendChatAsync`, `SendNoticeAsync`, `TeleportClient.OfferAsync`, `SoundClient.TriggerAsync` (audible), `ViewerEffectsClient.SendPointAsync` / `SendBeamAsync` (visible to nearby residents), `GestureClient.PlayAsync` (plays animations, sounds and nearby chat), `ScriptsClient.AnswerPermissionsAsync` (can grant DebitMoney/Attach/Teleport), `AgentClient.ReportAbuseAsync`.
 
 # 32. Gaps that limit a GUI
 
@@ -1499,3 +1504,72 @@ Events: `SimulatorFeaturesReceivedEvent(SimulatorFeatures Features)`, `Simulator
 13. **Display names are gated at construction.** `Names.GetOwnAsync` / `SetOwnAsync` throw unless `SecondLifeClient` was created with `enableDisplayNames: true`; there is no runtime switch.
 14. **No offline/local persistence.** Inventory, friends, groups, and mute caches are session-scoped; no database, offline mode, or conversation persistence. The mute-list file cache is the only disk state.
 15. **No session-level region/position convenience.** `Avatar.Location` can be null before the first update; `Parcels.Current` can be null before the first parcel reply; `Regions.Current` is null before region entry.
+
+# 33. GestureClient (`client.Gestures`)
+
+Source: `LibFopSLop.Client/GestureClient.cs`
+
+The viewer's gesture input and playback, a port of `LLGestureMgr`: the active set is the login gesture
+list plus Current Outfit Folder gesture links, each asset parsed with `Protocol.GestureCodec`.
+
+| Signature | Purpose |
+|---|---|
+| `public IReadOnlyList<ActiveGesture> Active { get; }` | Loaded active set; `IsLoaded`/`IsLoading` report refresh state. |
+| `public Task<int> RefreshActiveAsync(CancellationToken cancellationToken = default)` | Reloads the active set; a failing item is reported as `GestureLoadFailedEvent` and skipped. |
+| `public Task EnsureLoadedAsync(CancellationToken cancellationToken = default)` | Loads once and caches. |
+| `public GestureTriggerMatch MatchTrigger(string text)` | `LLGestureMgr::triggerAndReviseString`: the first space-delimited token matching an active trigger is replaced by that gesture's replace text (or dropped when empty); ties choose randomly. Returns the revised line and the chosen gesture; the caller starts it. |
+| `public static GestureTriggerMatch MatchTrigger(IReadOnlyList<ActiveGesture> active, string text)` | Pure overload for tests/agents without a session. |
+| `public ActiveGesture? MatchKey(byte key, uint mask)` | `LLGestureMgr::triggerGesture`: exact stored key/mask match, excluding gestures waiting for that key's release. |
+| `public static ActiveGesture? MatchKey(IReadOnlyList<ActiveGesture> active, byte key, uint mask, Func<ActiveGesture, bool>? isWaitingForKeyRelease = null)` | Pure overload. |
+| `public void NotifyKeyReleased(byte key, uint mask)` | `triggerGestureRelease`: unblocks `WAIT_FLAG_KEY_RELEASE` playbacks. |
+| `public Task PlayAsync(ActiveGesture gesture, bool fromKeyPress = false, CancellationToken cancellationToken = default)` | Runs the steps: animation start/stop (AgentAnimation, no echo wait), one-shot sounds (SoundTrigger), nearby chat, and waits (time, key release, all animations; 30 s/600 s caps). Completion means all steps ran, not that the simulator confirmed each one. |
+| `public bool IsPlaying(Guid itemId)` | True while a playback of that item is running. |
+
+Records/events: `ActiveGesture(ItemId, AssetId, Name, Trigger, ReplaceText, Key, Mask, Steps)`,
+`GestureTriggerMatch(Found, Text, Gesture)`, `GestureStartedEvent`, `GestureFinishedEvent`,
+`GestureLoadFailedEvent`. `Key` is the official KEY code stored in the asset: ASCII for letters/digits,
+0xA1–0xAC for F1–F12, and `GestureClient.NoKey` (0xFF, `KEY_NONE`) for no key; `Mask` is Ctrl 1 /
+Alt 2 / Shift 4.
+
+The GUI wires `MatchTrigger` into outgoing nearby chat (before chat-command parsing, as
+`llfloaterimnearbychat.cpp:694-712` does), `MatchKey` into the World tab's key handling, and the numpad
+divide `start_gesture` key into the composer.
+
+# 34. ViewerEffectsClient (`client.Effects`)
+
+Source: `LibFopSLop.Client/ClientSession.ViewerEffects.cs` (class `ViewerEffectsClient`)
+
+The viewer's HUD effect stream (`ViewerEffect`, Medium 17): the server broadcasts effects it receives from
+one viewer to the other agents nearby. Rows carry the LLHUDObject type ordinal (BEAM 7, POINT 9, SPHERE 11,
+SPIRAL 12, EDIT 13, LOOKAT 14, POINTAT 15, BLOB 18, RESET_SKELETON 19), a duration and RGBA colour, and a
+type-specific binary block. The spiral family's block is the official 56-byte source UUID / target UUID /
+global position layout (`llhudeffecttrail.cpp`). POINTAT uses a 57-byte block (source avatar UUID, target
+object UUID, object-local offset as three doubles, point-at type), packed and parsed by
+`SimMessages.PointAtEffectData` / `SimMessages.TryReadPointAtEffectData`. Effects arrive on both the agent
+and child-agent circuits; `ViewerEffectReceivedEvent` reports the raw row plus the region handle and the
+position converted to that region's local metres.
+
+| Signature | Purpose |
+|---|---|
+| `public Task SendPointAsync(Vector3 globalPosition, float duration = 0.5f, Vector4? color = null, CancellationToken cancellationToken = default)` | Sends `LL_HUD_EFFECT_POINT`: the teleport-in/out spiral the official viewer creates at the agent's position on login and around `TeleportFinish` (`LL_HUD_DUR_SHORT` is 1 s). The position is Second Life global metres, not region-local. |
+| `public Task SendBeamAsync(Guid sourceId, Guid targetId, float duration = 1f, Vector4? color = null, CancellationToken cancellationToken = default)` | Sends `LL_HUD_EFFECT_BEAM` from one object to another, the stream used when inventory is given or a texture is applied. The receiver resolves both UUIDs against its scene, so objects that are not streamed there drop the trail. |
+| `public Task PointAtAsync(Guid targetObjectId, Vector3 localOffset, ViewerEffectPointAtTarget target = ViewerEffectPointAtTarget.Select, CancellationToken cancellationToken = default)` | Sends `LL_HUD_EFFECT_POINTAT` for a selected (`Select`) or dragged (`Grab`) object; `localOffset` is object-local. Uses one stable effect id for the session and the official 4 Hz / 5 cm position throttle, so repeated calls are cheap. |
+| `public Task ClearPointAtAsync(CancellationToken cancellationToken = default)` | Sends the official POINTAT clear row with the same effect id: type NONE, null target, zero position and zero duration. Idempotent. `PointAtEffectId` exposes the stable id. |
+| `public Task SendResetSkeletonAsync(Guid targetObjectId, bool resetAnimations, CancellationToken cancellationToken = default)` | Sends `LL_HUD_EFFECT_RESET_SKELETON` (type 19), the avatar menu's Reset Skeleton / Reset Skeleton and Animations row. The 17-byte TypeData carries the target avatar and the reset-animations flag; receivers reset the target skeleton, and with the flag the owner's animations stop. |
+
+Events: `ViewerEffectReceivedEvent(SimViewerEffect Effect, ulong RegionHandle, Vector3 RegionPosition)`.
+`SimViewerEffect` exposes `EffectId`, `AgentId`, `Type`, `Duration`, `Color`, `SourceId`, `TargetId`,
+`GlobalX/Y/Z`, `HasGlobalPosition` and the raw `TypeData`; `IsSpiralFamily` is true for 7/9/11/12/13.
+Unrelated types are delivered as rows but have no parsed geometry.
+
+The GUI stores spiral-family rows in `MainViewModel.ViewerEffects` and renders their particle trails. A
+remote teleport automatically emits the departure POINT spiral through the origin simulator at
+TeleportStart, the TeleportEnd POINT spiral through the destination simulator once the new region's
+`AgentMovementComplete` supplies the arrival position, and a login spiral on the first region ready of a
+session (all cyan 0/1/1, 0.5 s); the `viewer-effects` live feature exercises both directions between two
+colocated bots. Selecting or grabbing an object broadcasts the POINTAT hint through
+`WorldViewport.PointAtChanged` (gated by `WorldSelectionHints`); incoming POINTAT rows pose the source
+avatar's left arm with the LLEditingMotion two-bone IK port, and `/animations` reports each avatar's
+`pointAt` state (`solved` or a failure status). The avatar context menu's Reset Skeleton actions call
+`SendResetSkeletonAsync` for self and reset a remote avatar locally, mirroring
+`LLAvatarResetSkeleton`/`LLHUDEffectResetSkeleton`.

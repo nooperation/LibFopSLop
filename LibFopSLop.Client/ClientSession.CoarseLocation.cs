@@ -2,7 +2,11 @@ using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Client
 {
-    public sealed record CoarseLocationsUpdatedEvent(CoarseLocations Locations) : ClientEvent;
+    public sealed record CoarseLocationsUpdatedEvent(CoarseLocations Locations) : ClientEvent
+    {
+        /// <summary>True when the update arrived through EventQueueGet rather than the legacy UDP message.</summary>
+        public bool FromEventQueue { get; init; }
+    }
 
     /// <summary>
     /// The tracked friend's coarse position in grid-global metres, published when a CoarseLocationUpdate carries the
@@ -28,7 +32,7 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Applies CoarseLocationUpdate from either the UDP form or its EventQueueGet LLSD form.</summary>
-        internal void ObserveCoarseLocationsLlsd(CoarseLocations locations, ulong regionHandle)
+        internal void ObserveCoarseLocationsLlsd(CoarseLocations locations, ulong regionHandle, bool fromEventQueue = false)
         {
             locations = locations with { RegionHandle = regionHandle };
             // The viewer keeps one map-avatar list per region; the public snapshot stays the active region's list while
@@ -39,7 +43,7 @@ namespace LibFopSLop.Client
                 Volatile.Write(ref _coarseLocations, locations);
             }
 
-            _events.TryWrite(new CoarseLocationsUpdatedEvent(locations));
+            _events.TryWrite(new CoarseLocationsUpdatedEvent(locations) { FromEventQueue = fromEventQueue });
             if (locations.Prey is { } prey && prey.AgentId != Guid.Empty && locations.PreyGlobalPosition is { } global)
             {
                 _events.TryWrite(new FriendCoarseLocationEvent(prey.AgentId, regionHandle, global.X, global.Y, global.Z));

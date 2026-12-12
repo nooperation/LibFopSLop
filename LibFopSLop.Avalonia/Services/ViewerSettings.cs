@@ -73,8 +73,12 @@ namespace LibFopSLop.Avalonia.Services
         public bool SpeakSentMessages { get; set; }
 
         // World
-        /// <summary>Neighbouring simulators kept connected for live resident and object updates; zero disables them.</summary>
-        public int NeighborRegionLimit { get; set; }
+        /// <summary>
+        /// Neighbouring simulators kept connected for live resident, object and terrain updates across a
+        /// border. Defaults to all eight surrounding regions like the official viewer; zero disables child
+        /// agents, which leaves neighbouring regions empty in the 3D view and Nearby.
+        /// </summary>
+        public int NeighborRegionLimit { get; set; } = 8;
         public int WorldQualityLevel { get; set; } = 1;
 
         /// <summary>Pick the quality preset from the GL_RENDERER string when the 3D context initializes.</summary>
@@ -97,6 +101,20 @@ namespace LibFopSLop.Avalonia.Services
 
         /// <summary>Draws floating display-name/username tags above other residents in the 3D view.</summary>
         public bool WorldShowNameTags { get; set; } = true;
+
+        /// <summary>
+        /// The official EnableSelectionHints preference (default true, llhudeffectpointat.cpp): selecting
+        /// an object broadcasts LL_HUD_EFFECT_POINTAT so nearby viewers see the avatar point at it.
+        /// </summary>
+        public bool WorldSelectionHints { get; set; } = true;
+
+        /// <summary>
+        /// What a double click on land or an object does, matching the official key bindings
+        /// walk_to/teleport_to (key_bindings.xml, bound from the Move preferences tab): 0 = no action
+        /// (the official default, where the second click behaves like a normal click), 1 = walk to the
+        /// clicked point with the client autopilot, 2 = teleport within the region to the clicked point.
+        /// </summary>
+        public int WorldDoubleClickAction { get; set; }
 
         /// <summary>
         /// Renders remote avatars beyond a distance threshold as cached billboard impostors instead of
@@ -267,6 +285,7 @@ namespace LibFopSLop.Avalonia.Services
             settings.SelfVoicingVolume = Math.Clamp(settings.SelfVoicingVolume, 0, 100);
             settings.NeighborRegionLimit = Math.Clamp(settings.NeighborRegionLimit, 0, 8);
             settings.WorldQualityLevel = Math.Clamp(settings.WorldQualityLevel, 0, 3);
+            settings.WorldDoubleClickAction = Math.Clamp(settings.WorldDoubleClickAction, 0, 2);
             if (settings.WorldDrawDistance != 0)
             {
                 settings.WorldDrawDistance = Math.Clamp(settings.WorldDrawDistance, 32, 1024);

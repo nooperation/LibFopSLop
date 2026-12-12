@@ -5,8 +5,11 @@ using System.Net.Sockets;
 using System.Numerics;
 using System.Text;
 using System.Text.Json;
+using Avalonia;
+using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using LibFopSLop.Avalonia.Character;
 using LibFopSLop.Avalonia.Controls;
 using LibFopSLop.Avalonia.ViewModels;
@@ -227,6 +230,7 @@ namespace LibFopSLop.Avalonia.Services
                     ("GET", "/world") => JsonResponse(200, BuildWorldSnapshot(request.Query)),
                     ("GET", "/environment") => await EnvironmentResponse(request.Query, token).ConfigureAwait(false),
                     ("GET", "/events") or ("GET", "/logs") => JsonResponse(200, BuildEventSnapshot(request.Query)),
+                    ("GET", "/chat") => await ChatResponseAsync(request.Query).ConfigureAwait(false),
                     ("GET", "/screenshot") or ("GET", "/screenshot.png") => await CaptureScreenshotAsync(token).ConfigureAwait(false),
                     ("GET", "/texture") => await TextureResponse(request.Query, token).ConfigureAwait(false),
                     ("GET", "/material") => await MaterialAssetResponse(request.Query, token).ConfigureAwait(false),
@@ -234,13 +238,21 @@ namespace LibFopSLop.Avalonia.Services
                     ("GET", "/avatars") => await AvatarsResponse(request.Query).ConfigureAwait(false),
                     ("GET", "/scriptprompts") => await ScriptPromptsResponseAsync().ConfigureAwait(false),
                     ("GET", "/offers") => await OffersResponseAsync().ConfigureAwait(false),
+                    ("GET", "/gestures") => GesturesResponse(),
+                    ("GET", "/animations") => await AnimationsResponseAsync().ConfigureAwait(false),
+                    ("GET", "/animesh") => await AnimeshResponseAsync().ConfigureAwait(false),
+                    ("GET", "/animation") => await AnimationInspectionResponseAsync(request.Query).ConfigureAwait(false),
+                    ("GET", "/skeleton") => await SkeletonResponseAsync(request.Query).ConfigureAwait(false),
+                    ("GET", "/effects") => EffectsResponse(),
                     ("GET", "/inventory") => await InventoryResponseAsync(request.Query, token).ConfigureAwait(false),
                     ("GET", "/sculptmap") => SculptMapResponse(request.Query),
                     ("GET", "/object") => ObjectResponse(request.Query),
+                    ("GET", "/objectinventory") => await ObjectInventoryResponseAsync(request.Query, token).ConfigureAwait(false),
                     ("GET", "/pose") => AvatarPoseResponse(request.Query),
                     ("GET", "/overrides") => AvatarOverridesResponse(request.Query),
                     ("GET", "/hudpick") => await HudPickResponse(request.Query).ConfigureAwait(false),
                     ("GET", "/pick") => await PickResponse(request.Query).ConfigureAwait(false),
+                    ("GET", "/camera") => await CameraResponse().ConfigureAwait(false),
                     ("GET", "/lights") => await LightsResponse().ConfigureAwait(false),
                     ("GET", "/frames") => await FramesResponse(request).ConfigureAwait(false),
                     ("GET", "/materials") => MaterialsResponse(request),
@@ -308,6 +320,17 @@ namespace LibFopSLop.Avalonia.Services
                     environmentTime = _viewModel.WorldEnvironmentTime,
                     environmentPosition = _viewModel.RenderEnvironmentLighting?.Position,
                     environmentDaylight = _viewModel.RenderEnvironmentLighting?.Daylight,
+                    // Non-null while a region/parcel environment transition is blending (0..1). The
+                    // official viewer blends a crossing over 5 s and a teleport over 1 s.
+                    environmentTransition = _viewModel.EnvironmentTransitionProgress,
+                    environmentName = _viewModel.ActiveEnvironmentName,
+                    environmentRegionHandle = _viewModel.EnvironmentRegionHandle,
+                    // Which selection layer drives the sky: a parcel's own day cycle wins over the
+                    // region's (LLEnvironment selection order ENV_PARCEL then ENV_REGION).
+                    environmentSource = _viewModel.ActiveEnvironmentSource,
+                    environmentParcelId = _viewModel.ActiveEnvironmentParcelId,
+                    environmentExperienceId = _viewModel.ActiveEnvironmentExperience,
+                    environmentTrack = _viewModel.EnvironmentTrack,
                     avatarComplexityLimit = _viewModel.WorldAvatarMaxComplexity,
                     avatarComplexityMode = _viewModel.WorldAvatarComplexityMode.ToString(),
                     avatarSurfaceAreaLimit = Math.Round(_viewModel.WorldAvatarMaxAttachmentArea, 1),
@@ -400,10 +423,36 @@ namespace LibFopSLop.Avalonia.Services
                     objects = scene.Objects.Count,
                     avatars = scene.Objects.Count(worldObject => worldObject.Shape == WorldPrimitiveShape.Avatar),
                     terrainPatches = scene.Terrain.Count,
+                    // Neighbour patches are offset outside the current region's 0..(256/size) patch grid
+                    // (WorldTerrainCoordinates.TryGetPatchOffset). Zero here while connected neighbours
+                    // exist means the child circuits have not delivered their LayerData yet.
+                    neighbourTerrainPatches = scene.Terrain.Count(patch =>
+                        patch.Size > 0
+                        && (patch.PatchX < 0
+                            || patch.PatchY < 0
+                            || patch.PatchX >= WorldTerrainCoordinates.RegionSize / patch.Size
+                            || patch.PatchY >= WorldTerrainCoordinates.RegionSize / patch.Size)),
+                    connectedRegions = _viewModel.ConnectedRegionGrids
+                        .Select(grid => new { x = grid.X, y = grid.Y })
+                        .ToArray(),
+                    // Connected regions that have delivered a WindLight layer; particles sample their
+                    // emitter's region from this map (flexible prims always use the agent region).
+                    windRegions = _viewModel.RenderScene.GetRegionWinds().Count,
+                    // Bumped when the environment settles and the viewport must recapture reflection
+                    // probes; a steady scene keeps this constant.
+                    probeRevision = _viewModel.RenderScene.GetProbeRevision(),
+                    // Each simulator owns its water body; the renderer currently draws one plane at the
+                    // agent region's height, so a differing neighbour explains a border water seam.
+                    neighbourWaterHeights = _viewModel.NeighborWaterHeights
+                        .Select(pair => new { regionHandle = pair.Key, waterHeight = pair.Value })
+                        .ToArray(),
                     textures = scene.Textures.Count,
                     textureBytes = _viewModel.RenderScene.TextureBytes,
                     texturesReleased = _viewModel.RenderScene.ReleasedTexturePixels,
                     waterHeight = scene.WaterHeight,
+                    waterBodies = scene.WaterBodies.Count,
+                    // Terrain materials supplied for neighbour regions (the agent region is the default).
+                    regionTerrainMaterials = scene.TerrainMaterials.Count,
                     wornObjects = scene.Objects.Count(worldObject => worldObject.AttachmentPoint != 0),
                     wornWithoutGeometry = scene.Objects.Count(worldObject =>
                         worldObject.AttachmentPoint != 0
@@ -440,6 +489,8 @@ namespace LibFopSLop.Avalonia.Services
                     flying = _viewModel.IsFlying,
                     running = _viewModel.IsRunning,
                     seated = _viewModel.IsSeated,
+                    // AGENT_STATE_TYPING as sent in the latest AgentUpdate (LLAgent::startTyping).
+                    typing = movementDiagnostics?.Typing,
                     protocol = movementDiagnostics,
                 },
                 animations = animationDiagnostics,
@@ -460,6 +511,18 @@ namespace LibFopSLop.Avalonia.Services
                         responseFields = client.LoginResponseFields,
                     }
                     : null,
+                // Sign-in form state, so a live-test agent can see why a `login` action did not connect
+                // (the account name comes from the isolated settings file; the password itself is never
+                // exposed, only whether one is present).
+                loginView = new
+                {
+                    accountName = _viewModel.Login.AccountName,
+                    rememberPassword = _viewModel.Login.RememberPassword,
+                    hasPassword = _viewModel.Login.Password.Length > 0,
+                    busy = _viewModel.Login.IsBusy,
+                    status = _viewModel.Login.StatusText,
+                    error = _viewModel.Login.ErrorMessage,
+                },
                 diagnostics = new
                 {
                     enabled = DiagnosticsHub.IsEnabled,
@@ -489,10 +552,19 @@ namespace LibFopSLop.Avalonia.Services
             object? region = null;
             string? regionError = null;
             WorldEnvironmentLighting? current = null;
+            // The viewer's sky-track selection uses the agent's region-local altitude, not the camera's.
+            var altitude = client.Avatar.Location?.Position.Z ?? 0;
+            // Resolve `current` from the document that actually drives the renderer (experience push,
+            // parcel or region), not always the region document, so this endpoint matches the sky on
+            // screen. `region` below still describes the region's own document for comparison.
+            var activeDocument = _viewModel.ActiveEnvironmentDocument;
+            int? track = null;
             try
             {
                 var settings = await client.Environment.GetRegionAsync(token).ConfigureAwait(false);
-                current = WorldEnvironment.Resolve(settings, DateTimeOffset.UtcNow, forcedPosition);
+                var lightingSettings = activeDocument ?? settings;
+                track = WorldEnvironment.CalculateSkyTrackForAltitude(lightingSettings.TrackAltitudes, altitude);
+                current = WorldEnvironment.Resolve(lightingSettings, DateTimeOffset.UtcNow, forcedPosition, altitude);
                 if (current is not null)
                 {
                     // Reflect the diagnostics optics overrides so captures can be interpreted.
@@ -527,6 +599,41 @@ namespace LibFopSLop.Avalonia.Services
                 regionError = exception.Message;
             }
 
+            // The agent parcel's document: the viewer selects it over the region's when it defines a
+            // day cycle (LLEnvironment selection order ENV_PARCEL then ENV_REGION). A response that
+            // omits/negates parcel_id means the parcel inherits the region environment.
+            object? parcel = null;
+            string? parcelError = null;
+            var parcelId = _viewModel.CurrentParcel is { LocalId: > 0 } currentParcelProperty
+                ? currentParcelProperty.LocalId
+                : (int?)null;
+            if (parcelId is { } currentParcelId)
+            {
+                try
+                {
+                    var settings = await client.Environment.GetParcelAsync(currentParcelId, token).ConfigureAwait(false);
+                    parcel = new
+                    {
+                        settings.Name,
+                        settings.ParcelId,
+                        settings.IsDefault,
+                        settings.DayLength,
+                        settings.DayOffset,
+                        settings.FrameCount,
+                        definesItsOwnDayCycle = MainViewModel.ParcelEnvironmentDefinesItsOwnDayCycle(settings, currentParcelId),
+                        tracks = settings.Tracks.Select(track => new
+                        {
+                            keyframes = track.Keyframes.Count,
+                            types = track.Keyframes.Select(keyframe => keyframe.Type).Distinct().ToArray(),
+                        }).ToArray(),
+                    };
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                    parcelError = exception.Message;
+                }
+            }
+
             object? legacy = null;
             string? legacyError = null;
             try
@@ -552,6 +659,8 @@ namespace LibFopSLop.Avalonia.Services
             {
                 ok = true,
                 forcedPosition,
+                altitude,
+                track,
                 current = current is null
                     ? null
                     : new
@@ -605,6 +714,15 @@ namespace LibFopSLop.Avalonia.Services
                     },
                 region,
                 regionError,
+                parcelId,
+                parcel,
+                parcelError,
+                activeSource = _viewModel.ActiveEnvironmentSource,
+                activeEnvironmentName = _viewModel.ActiveEnvironmentName,
+                activeEnvironmentParcelId = _viewModel.ActiveEnvironmentParcelId,
+                activeExperienceId = _viewModel.ActiveEnvironmentExperience,
+                activeDocumentFrames = activeDocument?.FrameCount,
+                activeDocumentTracks = activeDocument?.Tracks.Count,
                 legacy,
                 legacyError,
             });
@@ -990,7 +1108,33 @@ namespace LibFopSLop.Avalonia.Services
                 _ = long.TryParse(afterText, out after);
             }
 
-            var events = DiagnosticsHub.Snapshot(Math.Max(0, after))
+            string? category = null;
+            if (query.TryGetValue("category", out var categoryText) == true && string.IsNullOrWhiteSpace(categoryText) == false)
+            {
+                category = categoryText.Trim();
+            }
+
+            int? count = null;
+            if (query.TryGetValue("count", out var countText) == true
+                && int.TryParse(countText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedCount))
+            {
+                count = Math.Clamp(parsedCount, 1, 20_000);
+            }
+
+            // A streaming region records thousands of frame-hitch and texture rows; filtering by
+            // category keeps the diagnostic under investigation readable without paging through them.
+            var snapshot = DiagnosticsHub.Snapshot(Math.Max(0, after));
+            IEnumerable<DiagnosticsEvent> filtered = snapshot;
+            if (category is not null)
+            {
+                filtered = filtered.Where(entry => string.Equals(entry.Category, category, StringComparison.OrdinalIgnoreCase));
+            }
+            if (count is { } limit)
+            {
+                filtered = filtered.TakeLast(limit);
+            }
+
+            var events = filtered
                 .Select(entry => new
                 {
                     sequence = entry.Sequence,
@@ -1000,7 +1144,7 @@ namespace LibFopSLop.Avalonia.Services
                     data = entry.Data,
                 })
                 .ToArray();
-            return new { events };
+            return new { events, category, count };
         }
 
         private async Task<HttpResponse> CaptureScreenshotAsync(CancellationToken token)
@@ -1286,6 +1430,51 @@ namespace LibFopSLop.Avalonia.Services
         /// the renderer pick (object id, hit point, distance, face/ST/UV) with the observed object's
         /// local id/flags/name values so an agent can identify what a screen point corresponds to.
         /// </summary>
+        /// <summary>
+        /// AI-facing camera inspector: the live pose (eye/focus/up), avatar position and heading, orbit
+        /// angles, follow/focus state, mouselook, held camera keys, collision plane, roll and rear-view
+        /// height offsets.
+        /// </summary>
+        private async Task<HttpResponse> CameraResponse()
+        {
+            var state = await Dispatcher.UIThread.InvokeAsync(() => _viewportAccessor()?.CaptureCameraState());
+            if (state is null)
+            {
+                return JsonResponse(503, new { error = "The 3D viewport is not available." });
+            }
+
+            var pose = state.Pose;
+            return JsonResponse(200, new
+            {
+                pose = new
+                {
+                    eye = new[] { pose.Eye.X, pose.Eye.Y, pose.Eye.Z },
+                    focus = new[] { pose.Focus.X, pose.Focus.Y, pose.Focus.Z },
+                    up = new[] { pose.Up.X, pose.Up.Y, pose.Up.Z },
+                },
+                avatar = new
+                {
+                    position = new[] { state.AvatarPosition.X, state.AvatarPosition.Y, state.AvatarPosition.Z },
+                    heading = new[] { state.Heading.X, state.Heading.Y, state.Heading.Z },
+                },
+                orbit = new { yaw = state.OrbitYaw, pitch = state.OrbitPitch, distance = state.Distance },
+                followingAvatar = state.FollowingAvatar,
+                mouselook = state.Mouselook,
+                mouselookPointerMode = state.ViewportMouselook,
+                mouselookEyeHeight = state.MouselookEyeHeight,
+                flycam = state.Flycam,
+                focusObjectId = state.FocusObjectId == Guid.Empty ? (Guid?)null : state.FocusObjectId,
+                heldCameraInput = state.HeldInput.ToString(),
+                heldFlycamInput = state.HeldFlycamInput.ToString(),
+                constraintPlane = state.ConstraintPlane is { } plane
+                    ? new[] { plane.X, plane.Y, plane.Z, plane.W }
+                    : null,
+                roll = state.Roll,
+                focusHeightOffset = state.FocusHeightOffset,
+                cameraHeightOffset = state.CameraHeightOffset,
+            });
+        }
+
         private async Task<HttpResponse> PickResponse(IReadOnlyDictionary<string, string> query)
         {
             var x = query.TryGetValue("x", out var xText)
@@ -1923,6 +2112,49 @@ namespace LibFopSLop.Avalonia.Services
         }
 
         /// <summary>
+        /// The target object's task inventory (the object-contents window's data). Reads through the same
+        /// library path the window uses (AIS inventory with the legacy RequestInventory fallback) and
+        /// reports the allowOpen verdict next to it so agents can test the Open click gate without the UI.
+        /// </summary>
+        private async Task<HttpResponse> ObjectInventoryResponseAsync(
+            IReadOnlyDictionary<string, string> query,
+            CancellationToken token)
+        {
+            var client = _viewModel.Client ?? throw new HttpRequestException(503, "Not connected.");
+            if (query.TryGetValue("id", out var idText) == false
+                || Guid.TryParse(idText, out var objectId) == false
+                || objectId == Guid.Empty)
+            {
+                throw new InvalidOperationException("Pass ?id=<uuid> for an object.");
+            }
+
+            var canOpen = _viewModel.CanOpenObject(objectId);
+            var snapshot = await client.Objects.GetInventoryAsync(objectId, token).ConfigureAwait(false);
+            return JsonResponse(200, new
+            {
+                ok = true,
+                id = objectId,
+                serial = snapshot.Serial,
+                canOpen,
+                items = snapshot.Items.Select(item => new
+                {
+                    id = item.Details.Item.Id,
+                    name = item.Details.Item.Name,
+                    description = item.Details.Item.Description,
+                    assetId = item.Details.AssetId,
+                    assetType = item.Details.AssetTypeName,
+                    inventoryType = item.Details.InventoryTypeName,
+                    creatorId = item.Details.CreatorId,
+                    ownerId = item.Details.OwnerId,
+                    running = item.Running,
+                    faulted = item.Faulted,
+                    runtime = item.Runtime,
+                }).ToArray(),
+                hint = "canOpen is LLViewerObject::allowOpen on the root: inventory present and owned/modify. The Open click action consumes the click either way.",
+            });
+        }
+
+        /// <summary>
         /// Diagnostics: the blended animation sample most recently posed for an avatar, joint by joint.
         /// A part that never moves can be caused by the animation list (no channels), the skeleton mapping
         /// (unknown names scrubbed to mPelvis), or the blend (priority fold). This shows which joints the
@@ -2348,6 +2580,7 @@ namespace LibFopSLop.Avalonia.Services
             int ProxyVertices,
             int WornObjects,
             float HoverHeight,
+            IReadOnlyDictionary<string, string>? NameValues,
             Vector3? RenderRoot,
             Vector3? FrameRoot);
 
@@ -2510,6 +2743,8 @@ namespace LibFopSLop.Avalonia.Services
                     }
                 }
 
+                // Avatar FirstName/LastName/Title arrive in the scene avatar updates; expose the
+                // UI-thread snapshot so an agent can verify the group-title name-tag line.
                 var directory = viewport?.NameTagDirectory;
                 var cameraEye = cameraPose?.Eye;
                 var rows = new List<AvatarInspectionRow>(avatarObjects.Count);
@@ -2551,6 +2786,7 @@ namespace LibFopSLop.Avalonia.Services
                         proxyVertices,
                         worn.TryGetValue(avatar.Id, out var wornCount) ? wornCount : 0,
                         avatar.AvatarHoverHeight,
+                        _viewModel.GetAvatarNameValues(avatar.Id),
                         renderRoots.TryGetValue(avatar.Id, out var renderRoot) ? renderRoot : null,
                         frameRoots.TryGetValue(avatar.Id, out var frameRoot) ? frameRoot : null));
                 }
@@ -2648,6 +2884,7 @@ namespace LibFopSLop.Avalonia.Services
                         renderMode = _viewModel.AvatarRenderModeFor(row.Id).ToString(),
                         friend = _viewModel.IsFriend(row.Id),
                         hoverHeight = Math.Round(row.HoverHeight, 3),
+                        nameValues = row.NameValues,
                         renderRoot = row.RenderRoot is { } presented
                             ? new[] { presented.X, presented.Y, presented.Z }
                             : null,
@@ -2704,6 +2941,322 @@ namespace LibFopSLop.Avalonia.Services
             return new HttpResponse(200, "image/png", png);
         }
 
+        /// <summary>
+        /// Diagnostics: received ViewerEffect rows (teleport spirals, inventory/texture beams) in render
+        /// scene coordinates, plus the renderer's live particle/vertex counts.
+        /// </summary>
+        /// <summary>
+        /// Diagnostics: every animated avatar's raw simulator-signaled animation set and the playback
+        /// entries chosen from it, with the locally selected stand/walk/run base marked. The packet
+        /// counters from the animation stream are included so reception and playback can be separated.
+        /// </summary>
+        /// <summary>
+        /// The last composed skeleton pose for one avatar (?id=) or the list of posed avatars. Joint
+        /// world/local positions and rotations make animation, point-at and attachment-anchor problems
+        /// inspectable without a capture.
+        /// </summary>
+        private async Task<HttpResponse> SkeletonResponseAsync(IReadOnlyDictionary<string, string> query)
+        {
+            var avatarId = Guid.Empty;
+            if (query.TryGetValue("id", out var idText) == true
+                && Guid.TryParse(idText, out var parsed) == true)
+            {
+                avatarId = parsed;
+            }
+
+            var skeleton = await Dispatcher.UIThread.InvokeAsync(() => _viewModel.CaptureAvatarSkeleton(avatarId));
+            return JsonResponse(200, skeleton);
+        }
+
+        /// <summary>
+        /// Loads one .anm asset and reports its header, hand pose and per-joint curve counts, so an agent
+        /// can tell a parser problem from authored content when a pose or hand pose looks wrong.
+        /// </summary>
+        private async Task<HttpResponse> AnimationInspectionResponseAsync(IReadOnlyDictionary<string, string> query)
+        {
+            if (query.TryGetValue("id", out var idText) == false
+                || Guid.TryParse(idText, out var animationId) == false
+                || animationId == Guid.Empty)
+            {
+                throw new HttpRequestException(400, "Pass id=<animation-uuid>.");
+            }
+
+            var animation = await _viewModel.GetAnimationAsync(animationId).ConfigureAwait(false);
+            if (animation is null)
+            {
+                return JsonResponse(200, new
+                {
+                    id = animationId,
+                    loaded = false,
+                });
+            }
+
+            return JsonResponse(200, new
+            {
+                id = animationId,
+                loaded = true,
+                basePriority = animation.BasePriority,
+                duration = animation.Duration,
+                loop = animation.Loop,
+                loopInPoint = animation.LoopInPoint,
+                loopOutPoint = animation.LoopOutPoint,
+                easeInDuration = animation.EaseInDuration,
+                easeOutDuration = animation.EaseOutDuration,
+                handPose = animation.HandPose,
+                handPoseName = animation.HandPose < SecondLifeAnimation.HandPoseNames.Length
+                    ? SecondLifeAnimation.HandPoseNames[animation.HandPose]
+                    : "unknown",
+                jointCount = animation.Joints.Count,
+                joints = animation.Joints.Select(joint => new
+                {
+                    name = joint.JointName,
+                    joint.Priority,
+                    rotationKeys = joint.RotationKeys.Count,
+                    positionKeys = joint.PositionKeys.Count,
+                }).ToArray(),
+            });
+        }
+
+        /// <summary>
+        /// Animesh/ObjectAnimation inspection: the simulator's per-object animation state joined with
+        /// the scene object's skin so an agent can tell parsed animation data from rendered motion. The
+        /// renderer currently draws skinned prims in their bind pose; see renderer-todo.
+        /// </summary>
+        private async Task<HttpResponse> AnimeshResponseAsync()
+        {
+            var client = _viewModel.Client;
+            if (client is null)
+            {
+                return JsonResponse(200, new
+                {
+                    connected = false,
+                    count = 0,
+                    objects = Array.Empty<object>(),
+                });
+            }
+
+            IReadOnlyList<ObjectAnimationState> states;
+            try
+            {
+                states = client.Animations.GetObjectStates();
+            }
+            catch (InvalidOperationException)
+            {
+                states = Array.Empty<ObjectAnimationState>();
+            }
+
+            var rows = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var palettes = _viewModel.AnimeshPalettes;
+                var objectsByLocalId = WorldSnapshotIndex.ObjectsByLocalId(_viewModel.RenderScene.Capture());
+                var list = new List<object>(states.Count);
+                foreach (var state in states)
+                {
+                    var inScene = _viewModel.RenderScene.TryGetObject(state.ObjectId, out var worldObject) == true
+                        && worldObject is not null;
+                    var geometry = worldObject?.Geometry;
+                    var animated = palettes.TryGetValue(state.ObjectId, out var palette);
+                    var playback = _viewModel.CaptureAnimeshPlayback(state.ObjectId);
+                    var worn = false;
+                    var ownerAvatarId = (Guid?)null;
+                    if (worldObject is not null)
+                    {
+                        worn = WorldAttachmentHierarchy.TryFindAvatarAncestor(worldObject, objectsByLocalId, out var ownerAvatar);
+                        ownerAvatarId = worn ? ownerAvatar.Id : null;
+                    }
+                    list.Add(new
+                    {
+                        objectId = state.ObjectId,
+                        animations = state.Animations
+                            .Select(pair => new { id = pair.Key, sequence = pair.Value })
+                            .ToArray(),
+                        inScene,
+                        localId = worldObject?.LocalId,
+                        position = worldObject is null
+                            ? null
+                            : new[] { worldObject.Position.X, worldObject.Position.Y, worldObject.Position.Z },
+                        // A worn attachment reports the avatar whose linkset owns it; region animesh
+                        // objects report worn=false so the two render paths are distinguishable.
+                        worn,
+                        avatarId = ownerAvatarId,
+                        skinned = geometry?.Skin is not null,
+                        skinJoints = geometry?.Skin?.JointNames.Length ?? 0,
+                        hasSkinWeights = geometry?.SkinWeights is not null,
+                        vertexCount = geometry?.Positions.Length ?? 0,
+                        // The viewport is currently skinning this object with this palette.
+                        animated,
+                        paletteJoints = animated ? palette!.Length : 0,
+                        // Playback state: signaled ids versus assets actually loaded and in flight.
+                        // loadedAnimations below signaledAnimations means a download is pending or
+                        // failed (the animesh event category records unavailable assets).
+                        signaledAnimations = playback?.SignaledAnimations ?? state.Animations.Count,
+                        loadedAnimations = playback?.LoadedAnimations ?? 0,
+                        loadingAnimations = playback?.LoadingAnimations ?? 0,
+                    });
+                }
+
+                return list;
+            });
+
+            return JsonResponse(200, new
+            {
+                connected = true,
+                count = rows.Count,
+                objects = rows,
+            });
+        }
+
+        private async Task<HttpResponse> AnimationsResponseAsync()
+        {
+            var client = _viewModel.Client;
+            if (client is null)
+            {
+                return JsonResponse(200, new
+                {
+                    connected = false,
+                    packets = (object?)null,
+                    playback = (object?)null,
+                });
+            }
+
+            var playback = await Dispatcher.UIThread.InvokeAsync(() => _viewModel.CaptureAnimationDebug());
+            AvatarAnimationDiagnostics? packets = null;
+            try
+            {
+                packets = client.Animations.Diagnostics;
+            }
+            catch (InvalidOperationException)
+            {
+            }
+
+            return JsonResponse(200, new
+            {
+                connected = true,
+                packets,
+                playback,
+            });
+        }
+
+        /// <summary>
+        /// Diagnostics: received ViewerEffect rows (teleport spirals, inventory/texture beams) in render
+        /// scene coordinates, plus the renderer's live particle/vertex counts.
+        /// </summary>
+        private HttpResponse EffectsResponse()
+        {
+            var viewport = _viewportAccessor();
+            var effects = _viewModel.CaptureViewerEffects();
+            return JsonResponse(200, new
+            {
+                count = effects.Length,
+                effects,
+                renderer = new
+                {
+                    ready = viewport?.ViewerEffectRendererReady,
+                    particles = viewport?.ViewerEffectParticleCount,
+                    vertices = viewport?.ViewerEffectVertexCount,
+                    models = viewport?.ViewerEffectModelCount,
+                },
+            });
+        }
+
+        /// <summary>
+        /// Diagnostics: the active gesture set (login gesture list + Current Outfit Folder links), each with
+        /// its trigger, stored key/mask, parsed steps and playing state. Pair with the gestureRefresh and
+        /// gesture input actions to exercise trigger, key and step behavior without the chat UI.
+        /// </summary>
+        private HttpResponse GesturesResponse()
+        {
+            var client = _viewModel.Client;
+            if (client is null)
+            {
+                return JsonResponse(200, new
+                {
+                    connected = false,
+                    loaded = false,
+                    loading = false,
+                    count = 0,
+                    gestures = Array.Empty<object>(),
+                });
+            }
+
+            var gestures = client.Gestures.Active.Select(gesture => (object)new
+            {
+                itemId = gesture.ItemId,
+                assetId = gesture.AssetId,
+                gesture.Name,
+                gesture.Trigger,
+                gesture.ReplaceText,
+                key = gesture.Key,
+                mask = gesture.Mask,
+                keyText = MainViewModel.DescribeGestureKey(gesture.Key, gesture.Mask),
+                playing = client.Gestures.IsPlaying(gesture.ItemId),
+                steps = gesture.Steps.Select(DescribeGestureStep).ToArray(),
+            }).ToArray();
+            return JsonResponse(200, new
+            {
+                connected = true,
+                loaded = client.Gestures.IsLoaded,
+                loading = client.Gestures.IsLoading,
+                count = gestures.Length,
+                gestures,
+            });
+        }
+
+        private static object DescribeGestureStep(GestureStep step)
+        {
+            return step switch
+            {
+                GestureAnimationStep animation => new
+                {
+                    kind = "animation",
+                    animation.AnimationName,
+                    animation.AnimationAssetId,
+                    stop = (animation.Flags & 0x01) != 0,
+                    animation.Flags,
+                },
+                GestureSoundStep sound => new
+                {
+                    kind = "sound",
+                    sound.SoundName,
+                    sound.SoundAssetId,
+                    sound.Flags,
+                },
+                GestureChatStep chat => new
+                {
+                    kind = "chat",
+                    chat.ChatText,
+                    chat.Flags,
+                },
+                GestureWaitStep wait => new
+                {
+                    kind = "wait",
+                    wait.WaitSeconds,
+                    time = (wait.Flags & 0x01) != 0,
+                    allAnimations = (wait.Flags & 0x02) != 0,
+                    keyRelease = (wait.Flags & 0x04) != 0,
+                    wait.Flags,
+                },
+                _ => (object)new { kind = step.Kind.ToString(), step.Flags },
+            };
+        }
+
+        /// <summary>
+        /// Diagnostics: the open chat conversations with their recent messages, drafts, unread counts and
+        /// typing text, so an agent can verify what the GUI actually displays after a chat/gesture action.
+        /// </summary>
+        private async Task<HttpResponse> ChatResponseAsync(IReadOnlyDictionary<string, string> query)
+        {
+            var count = 20;
+            if (query.TryGetValue("count", out var countText)
+                && int.TryParse(countText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedCount))
+            {
+                count = Math.Clamp(parsedCount, 1, 200);
+            }
+
+            var snapshot = await Dispatcher.UIThread.InvokeAsync(() => _viewModel.CaptureChatDiagnostics(count));
+            return JsonResponse(200, snapshot);
+        }
+
         private async Task<HttpResponse> HandleInputAsync(HttpRequest request, CancellationToken token)
         {
             using var document = JsonDocument.Parse(request.Body);
@@ -2717,6 +3270,14 @@ namespace LibFopSLop.Avalonia.Services
             if (string.Equals(action, "teleport", StringComparison.Ordinal) == true)
             {
                 return await HandleTeleportAsync(root, token).ConfigureAwait(false);
+            }
+            if (string.Equals(action, "teleportRegion", StringComparison.Ordinal) == true)
+            {
+                return await HandleTeleportRegionAsync(root, token).ConfigureAwait(false);
+            }
+            if (string.Equals(action, "teleportRegionByName", StringComparison.Ordinal) == true)
+            {
+                return await HandleTeleportRegionByNameAsync(root, token).ConfigureAwait(false);
             }
             if (string.Equals(action, "turn", StringComparison.Ordinal) == true)
             {
@@ -2862,6 +3423,102 @@ namespace LibFopSLop.Avalonia.Services
                 });
             }
 
+            if (string.Equals(action, "environmentPush", StringComparison.Ordinal) == true)
+            {
+                // Diagnostics: drive the experience environment path without a script. pushAction is
+                // clear|full|partial; settings is the LLSD notation sky/water map a partial push would
+                // carry (typed numbers, e.g. {'sky':{'type':'sky','sun_rotation':[r0,r0,r0,r1]}}),
+                // and assetId names the settings asset for a full push. transitionSeconds defaults to 5.
+                var pushActionText = ReadString(root, "pushAction", "clear");
+                var pushAction = pushActionText switch
+                {
+                    "clear" => EnvironmentPushAction.ClearEnvironment,
+                    "full" => EnvironmentPushAction.PushFullEnvironment,
+                    "partial" => EnvironmentPushAction.PushPartialEnvironment,
+                    _ => throw new HttpRequestException(400, "pushAction must be clear, full or partial."),
+                };
+                var transitionSeconds = TryReadNumber(root, "transitionSeconds", out var transitionValue)
+                    ? transitionValue
+                    : 5;
+                LlsdXml.Value? settings = null;
+                var settingsText = ReadString(root, "settings", string.Empty);
+                if (string.IsNullOrWhiteSpace(settingsText) == false)
+                {
+                    if (LlsdNotation.TryRead(settingsText, out var parsed) == false)
+                    {
+                        throw new HttpRequestException(400, "settings must be LLSD notation (for example {'sky':{'type':'sky','sun_rotation':[r0,r0,r0,r1]}}).");
+                    }
+
+                    settings = parsed;
+                }
+
+                Guid? assetId = null;
+                var assetText = ReadString(root, "assetId", string.Empty);
+                if (string.IsNullOrWhiteSpace(assetText) == false)
+                {
+                    if (Guid.TryParse(assetText, out var parsedAsset) == false || parsedAsset == Guid.Empty)
+                    {
+                        throw new HttpRequestException(400, "assetId must be a non-empty UUID.");
+                    }
+
+                    assetId = parsedAsset;
+                }
+
+                Guid? experienceId = null;
+                var experienceText = ReadString(root, "experienceId", string.Empty);
+                if (string.IsNullOrWhiteSpace(experienceText) == false
+                    && Guid.TryParse(experienceText, out var parsedExperience)
+                    && parsedExperience != Guid.Empty)
+                {
+                    experienceId = parsedExperience;
+                }
+
+                var push = new EnvironmentPushReceivedEvent(
+                    experienceId ?? Guid.Empty,
+                    "diagnostics",
+                    "diagnostics",
+                    Array.Empty<string>(),
+                    pushAction,
+                    transitionSeconds,
+                    assetId,
+                    settings);
+                await Dispatcher.UIThread.InvokeAsync(() => _viewModel.HandleEnvironmentPush(push));
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "environmentPush",
+                    pushAction = pushActionText,
+                    transitionSeconds,
+                    assetId,
+                    experienceId,
+                    environmentSource = _viewModel.ActiveEnvironmentSource,
+                });
+            }
+
+            if (string.Equals(action, "experiencePermission", StringComparison.Ordinal) == true)
+            {
+                // Diagnostics: simulate the local experience permission pump so an active pushed
+                // environment can be cleared without the experiences UI. Block clears instantly,
+                // Forget over one second (llenvironment.cpp:2612-2621). Does not write the grid.
+                var experienceText = ReadString(root, "experience", string.Empty);
+                if (Guid.TryParse(experienceText, out var experienceId) == false || experienceId == Guid.Empty)
+                {
+                    throw new HttpRequestException(400, "experience must be a non-empty UUID.");
+                }
+
+                var permission = ReadString(root, "permission", "Block");
+                var change = new ExperiencePermissionChangedEvent(experienceId, permission);
+                await Dispatcher.UIThread.InvokeAsync(() => _viewModel.HandleExperiencePermissionChanged(change));
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "experiencePermission",
+                    experienceId,
+                    permission,
+                    environmentSource = _viewModel.ActiveEnvironmentSource,
+                });
+            }
+
             if (string.Equals(action, "traceProbe", StringComparison.Ordinal) == true)
             {
                 // AI-first self-test: emits a Trace warning so an agent can verify that
@@ -3003,8 +3660,9 @@ namespace LibFopSLop.Avalonia.Services
 
             if (string.Equals(action, "cloudModel", StringComparison.Ordinal) == true)
             {
-                // Diagnostics: 0 = authored-map smoothstep, 1 = official cloudsF.glsl density model
-                // on the dome planar UVs, 2 = the density model with the ground-plane UV.
+                // Diagnostics: 0 = the default authored-map smoothstep, 1 = the official cloudsF.glsl
+                // density model on the sky box's per-face UVs, 2 = the density model on a perspective
+                // ground-plane UV. With no mode, "official": true selects 1 (else the default 0).
                 var cloudMode = TryReadNumber(root, "mode", out var modeValue)
                     ? (int)modeValue
                     : ReadFlag(root, "official") ? 1 : 0;
@@ -3142,6 +3800,53 @@ namespace LibFopSLop.Avalonia.Services
                     attachmentPoint = target.AttachmentPoint,
                     position = new[] { lookPosition.X, lookPosition.Y, lookPosition.Z },
                     focus = new[] { lookFocus.X, lookFocus.Y, lookFocus.Z },
+                });
+            }
+
+            if (string.Equals(action, "touchObject", StringComparison.Ordinal) == true)
+            {
+                // Diagnostics: send the real touch (the click touch a script receives) to an object by
+                // id or localId without picking it on screen, so an agent can drive gift boxes and
+                // scripted click handlers to reach content that is not standing in the region.
+                Guid? touchId = root.ValueKind == JsonValueKind.Object
+                    && root.TryGetProperty("id", out var touchIdElement)
+                    && touchIdElement.ValueKind == JsonValueKind.String
+                    && Guid.TryParse(touchIdElement.GetString(), out var parsedTouchId)
+                    && parsedTouchId != Guid.Empty
+                    ? parsedTouchId
+                    : null;
+                uint? touchLocalId = TryReadNumber(root, "localId", out var touchLocalValue) && touchLocalValue >= 0
+                    ? (uint)touchLocalValue
+                    : null;
+                if (touchId is null && touchLocalId is null)
+                {
+                    throw new InvalidDataException("Pass id=<uuid> or localId=<uint> to touch an object.");
+                }
+
+                var touchScene = _viewModel.RenderScene.Capture();
+                var touchTarget = touchId is { } objectId
+                    ? touchScene.Objects.FirstOrDefault(worldObject => worldObject.Id == objectId)
+                    : touchScene.Objects.FirstOrDefault(worldObject => worldObject.LocalId == touchLocalId!.Value);
+                if (touchTarget is null)
+                {
+                    return JsonResponse(404, new
+                    {
+                        error = "No such object is in the scene.",
+                        id = touchId,
+                        localId = touchLocalId,
+                    });
+                }
+
+                await Dispatcher.UIThread.InvokeAsync(
+                    () => _viewModel.TouchObjectAsync(touchTarget.Id, $"object {touchTarget.LocalId}", announce: false));
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "touchObject",
+                    id = touchTarget.Id,
+                    localId = touchTarget.LocalId,
+                    shape = touchTarget.Shape.ToString(),
+                    position = new[] { touchTarget.Position.X, touchTarget.Position.Y, touchTarget.Position.Z },
                 });
             }
 
@@ -3329,6 +4034,21 @@ namespace LibFopSLop.Avalonia.Services
                 });
             }
 
+            if (string.Equals(action, "away", StringComparison.Ordinal) == true)
+            {
+                // Drives LLAgent::setAFK/clearAFK without waiting for the 300 s window-idle timer:
+                // the AgentUpdate AWAY control plus the ANIM_AGENT_AWAY start/stop that makes other
+                // viewers show the "(Away)" tag and slump pose. GET /animations shows the signaled set.
+                var awayEnabled = ReadFlag(root, "enabled");
+                await Dispatcher.UIThread.InvokeAsync(() => _viewModel.SetAwayAsync(awayEnabled));
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "away",
+                    enabled = awayEnabled,
+                });
+            }
+
             var result = await Dispatcher.UIThread.InvokeAsync(() =>
             {
                 var viewport = _viewportAccessor();
@@ -3337,7 +4057,7 @@ namespace LibFopSLop.Avalonia.Services
                     _selectCenterTab(action == "selectWorld" ? "world" : "chat");
                     viewport = _viewportAccessor();
                 }
-                else if (viewport is null)
+                else if (viewport is null && action is not ("gestureRefresh" or "gesture" or "gestureKey" or "sendChat" or "spawnEffect"))
                 {
                     throw new HttpRequestException(503, "The 3D viewport is not available.");
                 }
@@ -3348,17 +4068,143 @@ namespace LibFopSLop.Avalonia.Services
                 }
 
                 Guid? avatarPickId = null;
+                object? hitTestResult = null;
+                object? gestureResult = null;
+                object? keyResult = null;
+                object? chatResult = null;
+                object? effectResult = null;
                 switch (action)
                 {
                     case "selectWorld":
                     case "selectChat":
                         break;
+                    case "hitTest":
+                        // Which control does Avalonia's hit testing return for a viewport-relative point?
+                        // Missing pointer diagnostics while clicks still reach the window usually means the
+                        // viewport itself is not hit testable; this answers that directly.
+                        var hitTestViewport = RequireViewport();
+                        var probe = new Point(ReadNumber(root, "x"), ReadNumber(root, "y"));
+                        var topLevel = TopLevel.GetTopLevel(hitTestViewport);
+                        var topLevelPoint = topLevel is null ? null : hitTestViewport.TranslatePoint(probe, topLevel);
+                        var hit = topLevel is not null && topLevelPoint is { } translatedPoint
+                            ? topLevel.InputHitTest(translatedPoint)
+                            : null;
+                        var selfHit = hitTestViewport.InputHitTest(probe);
+                        var viewportOrigin = topLevel is null
+                            ? null
+                            : hitTestViewport.TranslatePoint(new Point(0, 0), topLevel);
+                        hitTestResult = new
+                        {
+                            viewportIsHitTestVisible = hitTestViewport.IsHitTestVisible,
+                            viewportIsEnabled = hitTestViewport.IsEnabled,
+                            viewportIsVisible = hitTestViewport.IsVisible,
+                            viewportWidth = hitTestViewport.Bounds.Width,
+                            viewportHeight = hitTestViewport.Bounds.Height,
+                            viewportOrigin = viewportOrigin is { } originPosition
+                                ? new { x = originPosition.X, y = originPosition.Y }
+                                : null,
+                            viewportParent = hitTestViewport.GetVisualParent()?.GetType().Name,
+                            viewportTransformToTop = topLevel is null
+                                ? null
+                                : hitTestViewport.TransformToVisual(topLevel)?.ToString(),
+                            selfHitType = selfHit?.GetType().Name,
+                            selfHitIsViewport = ReferenceEquals(selfHit, hitTestViewport),
+                            translated = topLevelPoint is { } translatedPosition
+                                ? new { x = translatedPosition.X, y = translatedPosition.Y }
+                                : null,
+                            hitType = hit?.GetType().Name,
+                            hitName = (hit as Control)?.Name,
+                            hitIsViewport = ReferenceEquals(hit, hitTestViewport),
+                            ancestors = hit is Visual hitVisual
+                                ? hitVisual.GetVisualAncestors().Take(10).Select(ancestor => ancestor.GetType().Name).ToArray()
+                                : null,
+                            visualsAtPoint = topLevel is not null && topLevelPoint is { } visualsPoint
+                                ? topLevel.GetVisualsAt(visualsPoint).Take(12).Select(visual => visual.GetType().Name).ToArray()
+                                : null,
+                        };
+                        break;
                     case "press":
+                    {
+                        // clickCount 2 replays the second click of a double click, so the walk_to/
+                        // teleport_to binding (WorldDoubleClickAction) is testable without the OS.
+                        var clickCount = 1;
+                        if (root.TryGetProperty("clickCount", out var clickCountProperty)
+                            && clickCountProperty.ValueKind == JsonValueKind.Number
+                            && clickCountProperty.TryGetInt32(out var parsedClickCount))
+                        {
+                            clickCount = Math.Clamp(parsedClickCount, 1, 3);
+                        }
+
                         RequireViewport().InjectPointerPressed(
                             ReadNumber(root, "x"),
                             ReadNumber(root, "y"),
                             ReadString(root, "button", "left"),
-                            ReadCameraModifiers(root));
+                            ReadCameraModifiers(root),
+                            clickCount);
+                        break;
+                    }
+                    case "key":
+                    {
+                        // Raises a real Avalonia key event through the window's tunnel handlers, so the
+                        // World tab's key bindings (movement, flycam, mouselook, gesture keys, the numpad
+                        // divide start_gesture) are testable without OS input. "key" takes an Avalonia Key
+                        // name ("W", "F12", "D1", "OemMinus", "PageUp"); "down" defaults to true.
+                        var keyText = ReadString(root, "key");
+                        if (Enum.TryParse<Key>(keyText, ignoreCase: true, out var injectedKey) == false
+                            || injectedKey == Key.None)
+                        {
+                            throw new ArgumentException($"Unknown Avalonia key '{keyText}'.");
+                        }
+
+                        var keyDown = root.TryGetProperty("down", out var downProperty) == false
+                            || downProperty.ValueKind != JsonValueKind.False;
+                        var keyViewport = RequireViewport();
+                        var keyWindow = TopLevel.GetTopLevel(keyViewport)
+                            ?? throw new InvalidOperationException("The window is not available.");
+                        var keyEvent = new KeyEventArgs
+                        {
+                            RoutedEvent = keyDown ? InputElement.KeyDownEvent : InputElement.KeyUpEvent,
+                            Key = injectedKey,
+                            KeyModifiers = ReadCameraModifiers(root),
+                            Source = keyViewport,
+                        };
+                        keyWindow.RaiseEvent(keyEvent);
+                        keyResult = new
+                        {
+                            key = injectedKey.ToString(),
+                            down = keyDown,
+                            modifiers = keyEvent.KeyModifiers.ToString(),
+                            handled = keyEvent.Handled,
+                        };
+                        break;
+                    }
+                    case "doubleClickAction":
+                        // 0 none (official default), 1 walk to the clicked point, 2 teleport to it;
+                        // mirrors the walk_to/teleport_to bindings in the official Move preferences.
+                        _viewModel.WorldDoubleClickAction = (int)ReadNumber(root, "mode");
+                        break;
+                    case "recaptureProbes":
+                        // Forces the reflection-probe cubemaps to recapture in the current (possibly
+                        // frozen) frame state; poll frameLoop.probeCapturesPending for completion.
+                        RequireViewport().RecaptureReflectionProbes();
+                        break;
+                    case "navigateMarker":
+                        // Shows the walk_to destination dot (LLHUDEffectBlob parameters) at a region-space
+                        // point without a double click, or clears it with {"clear":true}. The fade uses
+                        // the render clock, so freezeTime pins its phase for deterministic captures.
+                        if (root.TryGetProperty("clear", out var navigateClear) == true
+                            && navigateClear.ValueKind == JsonValueKind.True)
+                        {
+                            RequireViewport().ClearNavigateMarker();
+                        }
+                        else
+                        {
+                            RequireViewport().ShowNavigateMarkerForDiagnostics(new Vector3(
+                                (float)ReadNumber(root, "x"),
+                                (float)ReadNumber(root, "y"),
+                                (float)ReadNumber(root, "z")));
+                        }
+
                         break;
                     case "move":
                         RequireViewport().InjectPointerMoved(ReadNumber(root, "x"), ReadNumber(root, "y"), ReadCameraModifiers(root));
@@ -3378,6 +4224,17 @@ namespace LibFopSLop.Avalonia.Services
                     case "resetCamera":
                         RequireViewport().Camera?.ResetView();
                         break;
+                    case "activateWindow":
+                    {
+                        // The viewer presents at 4 FPS while its window is inactive, so live frame-rate
+                        // measurements and UI-focus behaviour need a way to bring it to the foreground.
+                        if (global::Avalonia.Controls.TopLevel.GetTopLevel(RequireViewport()) is global::Avalonia.Controls.Window activeWindow)
+                        {
+                            activeWindow.Activate();
+                        }
+
+                        break;
+                    }
                     case "focusCamera":
                         // The camera works in region coordinates (the same space as its status eye/focus),
                         // so this frames a peer avatar without driving the UI.
@@ -3385,6 +4242,11 @@ namespace LibFopSLop.Avalonia.Services
                             (float)ReadNumber(root, "x"),
                             (float)ReadNumber(root, "y"),
                             (float)ReadNumber(root, "z")));
+                        break;
+                    case "zoomObject":
+                        // final_click_action's Zoom on an object id: frames its bounding box at the
+                        // official distance (LLToolPie CLICK_ACTION_ZOOM). The object must be in the scene.
+                        RequireViewport().FrameObjectAt(Guid.Parse(ReadString(root, "id")), Vector3.Zero);
                         break;
                     case "cameraPose":
                         // Diagnostics: explicit region-space eye and focus for repeatable captures from
@@ -3421,6 +4283,10 @@ namespace LibFopSLop.Avalonia.Services
                         var directionalShadowsEnabled = root.TryGetProperty("enabled", out var directionalProperty) == true
                             && directionalProperty.ValueKind == JsonValueKind.True;
                         RequireViewport().SetDirectionalShadowsEnabled(directionalShadowsEnabled);
+                        break;
+                    case "shadowDebug":
+                        // White = lit by the sun, black = shadowed by the directional cascades.
+                        RequireViewport().SetShadowDebugEnabled(ReadFlag(root, "enabled"));
                         break;
                     case "terrainDebug":
                         var terrainDebugEnabled = root.TryGetProperty("enabled", out var terrainDebugProperty) == true
@@ -3469,7 +4335,8 @@ namespace LibFopSLop.Avalonia.Services
                         {
                             throw new HttpRequestException(400, "chatBubble needs an avatar GUID and text.");
                         }
-                        break;                    case "gpuTiming":
+                        break;
+                    case "gpuTiming":
                         var gpuTimingEnabled = root.TryGetProperty("enabled", out var gpuTimingProperty) == true
                             && gpuTimingProperty.ValueKind == JsonValueKind.True;
                         RequireViewport().SetGpuTiming(gpuTimingEnabled);
@@ -3574,6 +4441,11 @@ namespace LibFopSLop.Avalonia.Services
                             ReadFlag(root, "emissive"),
                             ReadFlag(root, "occlusion"));
                         break;
+                    case "environmentMaps":
+                        // A/B for the reflection-probe cubemaps: off samples the analytic sky gradient on
+                        // every env-mapped surface (including the water's non-planar reflection).
+                        RequireViewport().SetEnvironmentMapsEnabled(ReadFlag(root, "enabled"));
+                        break;
                     case "materialDebug":
                         // Tint PBR faces magenta so live PBR content is findable in a capture.
                         RequireViewport().SetDebugTintPbr(ReadFlag(root, "pbr"));
@@ -3615,6 +4487,11 @@ namespace LibFopSLop.Avalonia.Services
                     case "waterExclusionDebug":
                         // Tints the sampled mask over the water (magenta masked / cyan surface).
                         RequireViewport().SetWaterExclusionDebugEnabled(ReadFlag(root, "enabled"));
+                        break;
+                    case "waterDepthDebug":
+                        // Paints the shoreline inputs on the water: red = depth-copy sample,
+                        // green = shoreline fade, blue = distortion strength.
+                        RequireViewport().SetWaterDepthDebugEnabled(ReadFlag(root, "enabled"));
                         break;
                     case "avatarAnimation":
                         // A/B switch for frame-pacing work: stop or resume the 30 Hz pose tick while
@@ -3927,6 +4804,228 @@ namespace LibFopSLop.Avalonia.Services
                         var lureText = ReadString(root, "message", "Teleport offer from the viewer diagnostics.");
                         _ = AwaitIgnoringErrorsAsync(lureClient.Teleport.OfferAsync(lureAgentId, lureText));
                         break;
+                    case "sendChat":
+                    {
+                        // Drives the composer's real send path (selected conversation, gesture trigger and
+                        // replacement), unlike "say" which queues the line on the chat client directly.
+                        var chatText = ReadString(root, "text");
+                        if (string.IsNullOrWhiteSpace(chatText))
+                        {
+                            throw new ArgumentException("sendChat needs text.");
+                        }
+
+                        _ = _viewModel.SendNearbyChatFromComposerAsync(chatText);
+                        chatResult = new { queued = chatText, composer = true };
+                        break;
+                    }
+                    case "spawnEffect":
+                    {
+                        // Injects a ViewerEffect into the renderer without another viewer. kind is
+                        // point|beam|sphere|spiral|edit; source/target are UUIDs; position is region-local
+                        // scene coordinates; r/g/b/a are 0..255. Poll GET /effects for the live rows.
+                        var kindText = ReadString(root, "kind", ReadString(root, "type", "point")).ToLowerInvariant();
+                        var effectKind = kindText switch
+                        {
+                            "beam" => WorldViewerEffectKinds.Beam,
+                            "point" => WorldViewerEffectKinds.Point,
+                            "sphere" => WorldViewerEffectKinds.Sphere,
+                            "spiral" => WorldViewerEffectKinds.Spiral,
+                            "edit" => WorldViewerEffectKinds.Edit,
+                            _ => throw new ArgumentException("Pass kind=point|beam|sphere|spiral|edit."),
+                        };
+                        var effectSource = Guid.TryParse(ReadString(root, "source", string.Empty), out var parsedSource) ? parsedSource : Guid.Empty;
+                        var effectTarget = Guid.TryParse(ReadString(root, "target", string.Empty), out var parsedTarget) ? parsedTarget : Guid.Empty;
+                        var effectDuration = TryReadNumber(root, "duration", out var durationValue) ? (float)durationValue : 3f;
+                        var effectColor = new Vector4(
+                            TryReadNumber(root, "r", out var redValue) ? (float)Math.Clamp(redValue / 255.0, 0, 1) : 1f,
+                            TryReadNumber(root, "g", out var greenValue) ? (float)Math.Clamp(greenValue / 255.0, 0, 1) : 1f,
+                            TryReadNumber(root, "b", out var blueValue) ? (float)Math.Clamp(blueValue / 255.0, 0, 1) : 1f,
+                            TryReadNumber(root, "a", out var alphaValue) ? (float)Math.Clamp(alphaValue / 255.0, 0, 1) : 1f);
+                        var effectPosition = Vector3.Zero;
+                        var hasEffectPosition = false;
+                        if (root.TryGetProperty("position", out var positionElement)
+                            && positionElement.ValueKind == JsonValueKind.Array
+                            && positionElement.GetArrayLength() >= 3)
+                        {
+                            effectPosition = new Vector3(
+                                positionElement[0].GetSingle(),
+                                positionElement[1].GetSingle(),
+                                positionElement[2].GetSingle());
+                            hasEffectPosition = true;
+                        }
+
+                        if (effectSource == Guid.Empty && hasEffectPosition == false)
+                        {
+                            throw new ArgumentException("Pass a source UUID or a region-local position [x, y, z].");
+                        }
+
+                        var spawnedEffectId = _viewModel.SpawnViewerEffect(
+                            effectKind,
+                            effectSource,
+                            effectTarget,
+                            effectPosition,
+                            effectColor,
+                            effectDuration,
+                            hasEffectPosition);
+                        effectResult = new
+                        {
+                            id = spawnedEffectId,
+                            kind = kindText,
+                            type = effectKind,
+                            duration = effectDuration,
+                            sourceId = effectSource,
+                            targetId = effectTarget,
+                            position = hasEffectPosition ? new[] { effectPosition.X, effectPosition.Y, effectPosition.Z } : null,
+                            color = new[] { effectColor.X, effectColor.Y, effectColor.Z, effectColor.W },
+                        };
+                        break;
+                    }
+                    case "pointAt":
+                    {
+                        // Broadcasts (or clears) LL_HUD_EFFECT_POINTAT through the simulator, the same
+                        // hint selecting an object sends. objectId/target is the scene object; x/y/z are
+                        // the object-local offset; grab=true uses the drag variant. Without an objectId
+                        // the hint clears. Poll /effects on a peer to observe the relayed row.
+                        var pointAtObject = Guid.TryParse(
+                            ReadString(root, "objectId", ReadString(root, "target", string.Empty)),
+                            out var parsedPointAtObject)
+                            ? parsedPointAtObject
+                            : Guid.Empty;
+                        var pointAtOffset = new Vector3(
+                            TryReadNumber(root, "x", out var pointAtX) ? (float)pointAtX : 0f,
+                            TryReadNumber(root, "y", out var pointAtY) ? (float)pointAtY : 0f,
+                            TryReadNumber(root, "z", out var pointAtZ) ? (float)pointAtZ : 0f);
+                        var pointAtGrab = ReadFlag(root, "grab");
+                        _viewModel.UpdatePointAt(pointAtObject, pointAtOffset, pointAtGrab);
+                        effectResult = new
+                        {
+                            kind = "pointat",
+                            type = SimMessages.ViewerEffectPointAt,
+                            cleared = pointAtObject == Guid.Empty,
+                            objectId = pointAtObject,
+                            offset = new[] { pointAtOffset.X, pointAtOffset.Y, pointAtOffset.Z },
+                            grab = pointAtGrab,
+                            effectId = _viewModel.Client?.Effects.PointAtEffectId,
+                        };
+                        break;
+                    }
+                    case "resetSkeleton":
+                    {
+                        // Avatar menu parity: LLHUDEffectResetSkeleton. objectId/target selects the
+                        // avatar (default: self); animations=true also stops/restarts its motions.
+                        var resetObject = Guid.TryParse(
+                            ReadString(root, "objectId", ReadString(root, "target", string.Empty)),
+                            out var parsedResetObject)
+                            ? parsedResetObject
+                            : Guid.Empty;
+                        if (resetObject == Guid.Empty)
+                        {
+                            resetObject = _viewModel.SelfId;
+                        }
+
+                        var resetAnimations = ReadFlag(root, "animations") || ReadFlag(root, "resetAnimations");
+                        _ = _viewModel.ResetAvatarSkeletonAsync(resetObject, resetAnimations);
+                        effectResult = new
+                        {
+                            kind = "resetSkeleton",
+                            type = SimMessages.ViewerEffectResetSkeleton,
+                            avatarId = resetObject,
+                            resetAnimations,
+                            self = resetObject == _viewModel.SelfId,
+                        };
+                        break;
+                    }
+                    case "reloadAvatar":
+                    {
+                        // LLVOAvatar::reloadAvatar: drop the resident's baked/attachment textures and
+                        // rebuild the body. The avatar must be in the render scene; self is refused.
+                        var reloadObject = Guid.TryParse(
+                            ReadString(root, "objectId", ReadString(root, "target", string.Empty)),
+                            out var parsedReloadObject)
+                            ? parsedReloadObject
+                            : Guid.Empty;
+                        _viewModel.ReloadAvatar(reloadObject);
+                        effectResult = new
+                        {
+                            kind = "reloadAvatar",
+                            avatarId = reloadObject,
+                            self = reloadObject == _viewModel.SelfId,
+                        };
+                        break;
+                    }
+                    case "teleportLocal":
+                    {
+                        // Within-region TeleportLocal (MovementClient.TeleportWithinRegionAsync) so an
+                        // agent can explore a region's content without a remote teleport.
+                        var localClient = _viewModel.Client ?? throw new HttpRequestException(503, "The viewer is not connected.");
+                        var teleportPosition = new Vector3(
+                            (float)ReadNumber(root, "x"),
+                            (float)ReadNumber(root, "y"),
+                            (float)ReadNumber(root, "z"));
+                        _ = RunLocalTeleportAsync(localClient, teleportPosition, _viewModel.SessionToken);
+                        effectResult = new
+                        {
+                            kind = "teleportLocal",
+                            position = new[] { teleportPosition.X, teleportPosition.Y, teleportPosition.Z },
+                        };
+                        break;
+                    }
+                    case "gestureRefresh":
+                        // Reloads the active gesture set (login list + COF gesture links); poll GET /gestures
+                        // for loaded=true, then play with the "gesture" action.
+                        _ = _viewModel.RefreshGesturesAsync();
+                        gestureResult = new { started = true };
+                        break;
+                    case "gesture":
+                    {
+                        var gestureClient = _viewModel.Client ?? throw new InvalidOperationException("Not connected.");
+                        var gestureSelector = ReadString(root, "selector", ReadString(root, "name", string.Empty));
+                        if (gestureSelector.Length == 0)
+                        {
+                            throw new ArgumentException("Pass a gesture item id, name, trigger or 1-based index as \"selector\".");
+                        }
+
+                        var gesture = MainViewModel.ResolveActiveGesture(gestureClient, gestureSelector)
+                            ?? throw new InvalidOperationException("No active gesture matches the selector; post gestureRefresh and retry after GET /gestures reports loaded.");
+                        var fromKey = ReadFlag(root, "fromKey");
+                        _viewModel.StartGesture(gesture, fromKey);
+                        gestureResult = new
+                        {
+                            itemId = gesture.ItemId,
+                            gesture.Name,
+                            gesture.Trigger,
+                            fromKey,
+                            steps = gesture.Steps.Count,
+                        };
+                        break;
+                    }
+                    case "gestureKey":
+                    {
+                        var gestureKey = (int)ReadNumber(root, "key");
+                        if (gestureKey is < 0 or > 255)
+                        {
+                            throw new ArgumentException("Pass the stored gesture key code (0-255) as \"key\".");
+                        }
+
+                        var gestureMask = TryReadNumber(root, "mask", out var maskValue) ? (uint)Math.Max(0, (int)maskValue) : 0u;
+                        if (ReadFlag(root, "release"))
+                        {
+                            _viewModel.ReleaseGestureKey((byte)gestureKey, gestureMask);
+                            gestureResult = new { released = true, key = gestureKey, mask = gestureMask };
+                        }
+                        else
+                        {
+                            gestureResult = new
+                            {
+                                matched = _viewModel.TriggerGestureKey((byte)gestureKey, gestureMask),
+                                released = false,
+                                key = gestureKey,
+                                mask = gestureMask,
+                            };
+                        }
+
+                        break;
+                    }
                     default:
                         throw new ArgumentException($"Unknown input action '{action}'.");
                 }
@@ -3935,10 +5034,20 @@ namespace LibFopSLop.Avalonia.Services
                 {
                     ok = true,
                     action,
+                    gesture = gestureResult,
+                    key = keyResult,
+                    chat = chatResult,
+                    effect = effectResult,
                     selectedObjectText = viewport?.SelectedObjectText,
                     selectedObjectId = viewport?.SelectedObjectId,
                     hasSelection = viewport?.HasSelectedObject,
+                    // The grab tool's state after press/move/release, so an agent can verify click-touch
+                    // and drag wiring without a live session.
+                    objectGrabActive = viewport?.ObjectGrabActive,
+                    grabRejection = viewport?.LastGrabRejection,
+                    lastClickAction = viewport?.LastClickAction,
                     avatarObjectId = avatarPickId,
+                    hitTest = hitTestResult,
                     status = viewport?.StatusText,
                     camera = viewport?.Camera is { } camera ? CaptureCameraStatus(camera) : null,
                 };
@@ -4230,6 +5339,133 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
+        /// <summary>
+        /// Cross-region teleport for live verification: gridX/gridY are region grid indices (as shown on
+        /// the map), positionX/Y/Z are region-local metres, and the optional lookAtX/Y/Z aim the camera.
+        /// </summary>
+        private async Task<HttpResponse> HandleTeleportRegionAsync(JsonElement root, CancellationToken token)
+        {
+            var gridX = (uint)ReadNumber(root, "gridX");
+            var gridY = (uint)ReadNumber(root, "gridY");
+            // Region handles store the south-west corner in global metres in their two 32-bit halves.
+            var originX = (ulong)gridX * 256UL;
+            var originY = (ulong)gridY * 256UL;
+            var regionHandle = (originX << 32) | originY;
+            return await TeleportToRegionCoreAsync(regionHandle, "teleportRegion", root, token, new
+            {
+                gridX,
+                gridY,
+            }).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Cross-region teleport by region name for live verification: resolves the name through the
+        /// ordinary viewer map lookup (MapNameRequest, the same request the world map uses) and then
+        /// runs the teleportRegion path. positionX/Y/Z and lookAtX/Y/Z behave exactly as there.
+        /// </summary>
+        private async Task<HttpResponse> HandleTeleportRegionByNameAsync(JsonElement root, CancellationToken token)
+        {
+            var client = _viewModel.Client ?? throw new HttpRequestException(503, "The viewer is not connected.");
+            var name = ReadString(root, "name").Trim();
+            if (name.Length == 0)
+            {
+                throw new ArgumentException("A region name is required.");
+            }
+
+            MapRegion region;
+            using (var lookupTimeout = CancellationTokenSource.CreateLinkedTokenSource(token))
+            {
+                lookupTimeout.CancelAfter(TimeSpan.FromSeconds(30));
+                try
+                {
+                    region = await client.Map.GetRegionAsync(name, lookupTimeout.Token).ConfigureAwait(false);
+                }
+                catch (MapException exception)
+                {
+                    DiagnosticsHub.Record("input", "Region name lookup failed.", new
+                    {
+                        name,
+                        code = exception.Code,
+                    });
+                    return JsonResponse(404, new { error = exception.Message, code = exception.Code });
+                }
+                catch (OperationCanceledException) when (lookupTimeout.IsCancellationRequested == true && token.IsCancellationRequested == false)
+                {
+                    DiagnosticsHub.Record("input", "Region name lookup timed out.", new { name });
+                    return JsonResponse(503, new { error = "The map lookup for the region name did not complete in time." });
+                }
+            }
+
+            DiagnosticsHub.Record("input", "Region name resolved.", new
+            {
+                name,
+                region = region.Name,
+                regionHandle = region.RegionHandle,
+            });
+            return await TeleportToRegionCoreAsync(region.RegionHandle, "teleportRegionByName", root, token, new
+            {
+                name,
+                region = region.Name,
+                regionHandle = region.RegionHandle,
+            }).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Shared cross-region teleport: stand, ask the simulator to move us, and wait for the region
+        /// entry. positionX/Y/Z are region-local metres; lookAtX/Y/Z optionally aim the camera.
+        /// </summary>
+        private async Task<HttpResponse> TeleportToRegionCoreAsync(ulong regionHandle, string actionName, JsonElement root, CancellationToken token, object requestDetails)
+        {
+            var client = _viewModel.Client ?? throw new HttpRequestException(503, "The viewer is not connected.");
+            var position = new Vector3(
+                (float)ReadNumber(root, "positionX"),
+                (float)ReadNumber(root, "positionY"),
+                (float)ReadNumber(root, "positionZ"));
+            var lookAt = Vector3.UnitY;
+            if (TryReadNumber(root, "lookAtX", out var lookAtX) == true
+                && TryReadNumber(root, "lookAtY", out var lookAtY) == true
+                && TryReadNumber(root, "lookAtZ", out var lookAtZ) == true)
+            {
+                lookAt = new Vector3((float)lookAtX, (float)lookAtY, (float)lookAtZ);
+            }
+
+            DiagnosticsHub.Record("input", "Cross-region teleport requested.", requestDetails);
+            using var teleportTimeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            teleportTimeout.CancelAfter(TimeSpan.FromSeconds(40));
+            try
+            {
+                await client.Movement.StandAsync(teleportTimeout.Token).ConfigureAwait(false);
+                var result = await client.Teleport.ToRegionAsync(regionHandle, position, lookAt, teleportTimeout.Token).ConfigureAwait(false);
+                DiagnosticsHub.Record("input", "Cross-region teleport completed.", new
+                {
+                    result.RegionHandle,
+                    region = result.Name,
+                });
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = actionName,
+                    regionHandle = result.RegionHandle,
+                    region = result.Name,
+                    position = new[] { position.X, position.Y, position.Z },
+                });
+            }
+            catch (OperationCanceledException) when (teleportTimeout.IsCancellationRequested == true && token.IsCancellationRequested == false)
+            {
+                DiagnosticsHub.Record("input", "Cross-region teleport timed out.", requestDetails);
+                return JsonResponse(503, new { error = "The simulator did not confirm the cross-region teleport in time." });
+            }
+            catch (Exception exception) when (exception is RemoteTeleportException or TimeoutException or InvalidOperationException or ArgumentException)
+            {
+                DiagnosticsHub.Record("input", "Cross-region teleport failed.", new
+                {
+                    type = exception.GetType().Name,
+                    message = exception.Message,
+                });
+                return JsonResponse(409, new { error = exception.Message });
+            }
+        }
+
         private static KeyModifiers ReadCameraModifiers(JsonElement root)
         {
             var value = ReadString(root, "modifiers", "None");
@@ -4342,6 +5578,21 @@ namespace LibFopSLop.Avalonia.Services
         {
             return element.TryGetProperty(name, out var property) == true
                 && property.ValueKind == JsonValueKind.True;
+        }
+
+        private static async Task RunLocalTeleportAsync(
+            SecondLifeClient client,
+            Vector3 position,
+            CancellationToken cancellationToken)
+        {
+            try
+            {
+                await client.Movement.TeleportWithinRegionAsync(position, cancellationToken: cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or ArgumentOutOfRangeException or OperationCanceledException)
+            {
+                // Exploration is best-effort; a closing session or invalid point must not fault the server.
+            }
         }
 
         /// <summary>Moves one item to Trash and optionally deletes it, ignoring failures.</summary>

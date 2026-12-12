@@ -26,15 +26,20 @@ namespace LibFopSLop.Tests
                 Assert.Equal("array", fields.Name.LocalName);
                 Assert.Equal("experience", fields.Element("string")!.Value);
                 posts++;
-                return GridFixture.Ok(posts == 1
-                    ? $"<llsd><map><key>experience</key><uuid>{experience:D}</uuid></map></llsd>"
-                    : "<llsd><map/></llsd>");
+                return GridFixture.Ok(posts switch
+                {
+                    1 => $"<llsd><map><key>experience</key><uuid>{experience:D}</uuid></map></llsd>",
+                    2 => "<llsd><map/></llsd>",
+                    // The grid answers <undef /> for a plain script; the viewer treats it as "no experience".
+                    _ => "<llsd><undef /></llsd>",
+                });
             };
             await using var client = grid.CreateClient(enableDisplayNames: false);
             try
             {
                 await grid.ConnectAsync(client, token);
                 Assert.Equal(experience, await client.Objects.GetScriptExperienceAsync(objectId, itemId, token));
+                Assert.Null(await client.Objects.GetScriptExperienceAsync(objectId, itemId, token));
                 Assert.Null(await client.Objects.GetScriptExperienceAsync(objectId, itemId, token));
 
                 await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>

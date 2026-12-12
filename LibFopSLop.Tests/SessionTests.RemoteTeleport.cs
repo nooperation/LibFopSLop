@@ -88,6 +88,11 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
+                // LLAgent's login spiral is sent once the first region is ready (llstartup.cpp:1916).
+                var loginEffectPacket = await grid.Simulator.ExpectAsync(MessageId.ViewerEffect, token);
+                Assert.True(SimMessages.TryReadViewerEffects(loginEffectPacket.Body, 8, out var loginEffects));
+                Assert.Equal(SimMessages.ViewerEffectPoint, Assert.Single(loginEffects).Type);
+
                 var teleporting = client.Teleport.ToRegionAsync(NeighborHandle, new Vector3(1, 2, 3), Vector3.Zero, token);
                 var request = await grid.Simulator.ExpectAsync(MessageId.TeleportLocationRequest, token);
                 Assert.Equal(NeighborHandle, BitConverter.ToUInt64(request.Body, 32));
@@ -96,6 +101,14 @@ namespace LibFopSLop.Tests
                 BitConverter.TryWriteBytes(startBody, 0x20u);
                 grid.Simulator.Send(MessageId.TeleportStart, 106, startBody, PacketFlags.Reliable);
                 grid.Simulator.Send(MessageId.TeleportFinish, 107, TeleportFinishBody(GridFixture.Seed.AbsoluteUri, NeighborHandle), PacketFlags.Reliable);
+
+                // The departure spiral must be broadcast through the origin simulator before promotion.
+                var departurePacket = await grid.Simulator.TryExpectAsync(MessageId.ViewerEffect, TimeSpan.FromSeconds(2), token);
+                Assert.NotNull(departurePacket);
+                Assert.True(SimMessages.TryReadViewerEffects(departurePacket.Body, 8, out var departureEffects));
+                var departureEffect = Assert.Single(departureEffects);
+                Assert.Equal(SimMessages.ViewerEffectPoint, departureEffect.Type);
+                Assert.Equal((double)(GridFixture.RegionHandle >> 32), departureEffect.GlobalX, 1);
 
                 var useCircuit = await grid.Neighbor.ExpectAsync(MessageId.UseCircuitCode, token);
                 grid.Neighbor.Ack(100, useCircuit.Sequence);
@@ -106,6 +119,17 @@ namespace LibFopSLop.Tests
                 var entered = await teleporting;
                 Assert.Equal(NeighborHandle, entered.RegionHandle);
                 Assert.Equal("Finish Isle", entered.Name);
+
+                // process_teleport_finish's "TeleportEnd": once the new region's movement is confirmed,
+                // the POINT spiral is broadcast through the destination simulator at the arrival position.
+                var effectPacket = await grid.Neighbor.ExpectAsync(MessageId.ViewerEffect, token);
+                Assert.True(SimMessages.TryReadViewerEffects(effectPacket.Body, 8, out var effects));
+                var effect = Assert.Single(effects);
+                Assert.Equal(SimMessages.ViewerEffectPoint, effect.Type);
+                Assert.True(effect.HasGlobalPosition);
+                Assert.Equal((double)(NeighborHandle >> 32), effect.GlobalX, 1);
+                Assert.Equal((double)(NeighborHandle & 0xFFFF_FFFF), effect.GlobalY, 1);
+                Assert.Equal(0.0, effect.GlobalZ, 1);
             }
             finally
             {

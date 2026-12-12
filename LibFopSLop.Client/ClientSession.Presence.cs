@@ -4,7 +4,7 @@ namespace LibFopSLop.Client
 {
     internal sealed partial class ClientSession
     {
-        private static readonly Guid s_busyPresenceAnimation = new("efcf670c-2d18-8128-973a-034ebc806b67");
+        private static readonly Guid s_busyPresenceAnimation = AnimationsClient.DoNotDisturbAnimationId;
         internal const string DefaultDoNotDisturbResponse = "This resident has turned on 'Do Not Disturb' and will see your message later.";
         private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, byte> _doNotDisturbReplies = new();
         private volatile bool _doNotDisturb;

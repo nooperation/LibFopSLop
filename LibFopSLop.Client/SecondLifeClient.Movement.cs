@@ -51,6 +51,13 @@ namespace LibFopSLop.Client
         Approach,
         ReleaseApproach,
         TurnTo,
+        SetLook,
+        Yaw,
+        TypingState,
+        SetMouselook,
+        SetAway,
+        SetCrouch,
+        MouseButton,
         UpdateState,
         UpdateDrawDistance,
     }

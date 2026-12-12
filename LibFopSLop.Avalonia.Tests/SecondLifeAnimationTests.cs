@@ -7,6 +7,27 @@ namespace LibFopSLop.Avalonia.Tests
     public sealed class SecondLifeAnimationTests
     {
         [Fact]
+        public void DecoderReadsTheHandPoseHeader()
+        {
+            var animation = SecondLifeAnimation.Load(CreatePelvisRotationAnimation(90, handPose: 11));
+
+            // LLKeyframeMotion reads hand_pose as a U32; 11 is HAND_POSE_TYPING.
+            Assert.Equal(11u, animation.HandPose);
+            Assert.Equal("typing", SecondLifeAnimation.HandPoseNames[animation.HandPose]);
+        }
+
+        [Fact]
+        public void MaxPriorityIncludesJointPriorities()
+        {
+            var animation = SecondLifeAnimation.Load(CreatePelvisRotationAnimation(90));
+            var skeleton = SecondLifeSkeleton.LoadDefault();
+
+            // The helper's base priority is 1 and its mPelvis joint priority is 4; LLKeyframeMotion
+            // ranks hand poses by this maximum.
+            Assert.Equal(4, animation.GetMaxPriority(skeleton));
+        }
+
+        [Fact]
         public void DecoderReadsJointCurvesAndSamplesThem()
         {
             var animation = SecondLifeAnimation.Load(CreatePelvisRotationAnimation(90));
@@ -142,7 +163,8 @@ namespace LibFopSLop.Avalonia.Tests
             float degrees,
             bool loop = true,
             float easeIn = 0f,
-            float easeOut = 0f)
+            float easeOut = 0f,
+            uint handPose = 0)
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
@@ -156,7 +178,7 @@ namespace LibFopSLop.Avalonia.Tests
             writer.Write(loop ? 1 : 0);
             writer.Write(easeIn);
             writer.Write(easeOut);
-            writer.Write((uint)0);
+            writer.Write(handPose);
             writer.Write((uint)1);
 
             writer.Write(Encoding.UTF8.GetBytes("mPelvis"));

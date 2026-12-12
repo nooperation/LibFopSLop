@@ -30,9 +30,14 @@ namespace LibFopSLop.Client
         private async Task<ObjectScriptCompilationResult> UploadObjectScriptCoreAsync(Guid objectId, Guid itemId, byte[] source, bool running, string target, Guid experience, CancellationToken token)
         {
             await EnsureObjectScriptEditableAsync(objectId, itemId, token, sourceOnly: true).ConfigureAwait(false);
-            var context = GetRegionContext();
-            using var regionStop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
-            var uploaded = await _services.CapabilitiesHttp!.UploadTaskScriptAsync(context.Grants, objectId, itemId, running, target, experience, source, regionStop.Token).ConfigureAwait(false);
+            // LLPreviewScript resolves UpdateScriptTask from the object's own region
+            // (llpreviewscript.cpp:2688; the compile queue uses object->getRegion() as well).
+            var http = _services.CapabilitiesHttp ?? throw new InvalidOperationException("Capability HTTP is not configured.");
+            var uploaded = await WithObjectRegionCapabilityAsync(
+                objectId,
+                (grants, ct) => http.UploadTaskScriptAsync(grants, objectId, itemId, running, target, experience, source, ct),
+                token,
+                () => new ObjectException("ObjectScriptRegionCapabilitiesUnavailable", objectId)).ConfigureAwait(false);
             _events.TryWrite(new ObjectScriptUploadResponseEvent(objectId, itemId, uploaded));
             var result = new ObjectScriptCompilationResult(objectId, itemId, uploaded.AssetId, uploaded.Compiled, uploaded.Errors, null);
             _events.TryWrite(new ObjectScriptCompilationEvent(result));

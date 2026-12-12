@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Numerics;
+using LibFopSLop.Avalonia.Input;
 
 namespace LibFopSLop.Avalonia.World
 {
@@ -104,7 +105,27 @@ namespace LibFopSLop.Avalonia.World
         WorldPrimitiveShape Shape,
         Vector4 Color)
     {
+        /// <summary>
+        /// The simulator that owns this object (0 for local/fixture content). Particles sample this
+        /// region's wind lattice; region-assigned water and terrain use the same handle.
+        /// </summary>
+        public ulong RegionHandle { get; init; }
+
         public WorldPrimitiveParameters Parameters { get; init; } = new();
+
+        /// <summary>
+        /// The simulator's prim flags from the object update (physics, touch handling, move permission).
+        /// The grab tool uses them to decide whether a plain click grabs, touches or only selects
+        /// (LLToolPie::handleLeftClickPick).
+        /// </summary>
+        public LibFopSLop.Client.ObjectFlags Flags { get; init; }
+
+        /// <summary>
+        /// The prim's click action from the object update (Touch/Sit/Pay/Buy/...). A plain click runs it the
+        /// way LLToolPie::handleLeftClickPick does; the linkset root's action applies when the part's own
+        /// action is Touch (final_click_action, lltoolpie.cpp:477-497).
+        /// </summary>
+        public LibFopSLop.Client.ObjectClickAction ClickAction { get; init; }
 
         public byte Variant { get; init; }
 
@@ -183,11 +204,24 @@ namespace LibFopSLop.Avalonia.World
 
     public sealed record WorldTerrainPatch(int PatchX, int PatchY, int Size, float[] Heights)
     {
+        /// <summary>
+        /// The simulator that sent the patch. Each region has its own terrain detail textures and height
+        /// bands (LLViewerRegion::getComposition for its terrain pool), so the renderer groups slots by it.
+        /// </summary>
+        public ulong RegionHandle { get; init; }
+
         public float HeightAt(int x, int y)
         {
             return Heights[y * Size + x];
         }
     }
+
+    /// <summary>
+    /// One connected region's water body in the scene's region-local Second Life frame. Each simulator owns
+    /// its own water height (LLViewerRegion::getWaterHeight); the viewer activates every connected region's
+    /// water object (LLWorld::updateWaterObjects).
+    /// </summary>
+    public readonly record struct WorldWaterBody(float Height, float MinimumX, float MinimumY, float MaximumX, float MaximumY);
 
     public sealed record WorldSceneSnapshot(
         long Revision,
@@ -197,8 +231,20 @@ namespace LibFopSLop.Avalonia.World
         IReadOnlyDictionary<Guid, WorldTextureAsset> Textures,
         WorldTerrainMaterial TerrainMaterial)
     {
-        /// <summary>The region's water plane height, or null when the region reported no water.</summary>
+        /// <summary>The agent region's water plane height, or null when the region reported no water.</summary>
         public float? WaterHeight { get; init; }
+
+        /// <summary>
+        /// Connected regions' water bodies at their own heights. Empty falls back to one water plane at
+        /// <see cref="WaterHeight"/> (the fixture and pre-neighbour path).
+        /// </summary>
+        public IReadOnlyList<WorldWaterBody> WaterBodies { get; init; } = Array.Empty<WorldWaterBody>();
+
+        /// <summary>
+        /// Terrain materials by simulator handle for neighbour patches; patches whose region has no entry
+        /// use <see cref="TerrainMaterial"/> (the agent region's material).
+        /// </summary>
+        public IReadOnlyDictionary<ulong, WorldTerrainMaterial> TerrainMaterials { get; init; } = new Dictionary<ulong, WorldTerrainMaterial>();
 
         /// <summary>The agent region's wind lattice, sampled by flexible objects and particles.</summary>
         public WorldWindField Wind { get; init; } = WorldWindField.Default;
@@ -311,6 +357,8 @@ namespace LibFopSLop.Avalonia.World
         private readonly HashSet<Guid> _avatarIds = [];
         private int _movingObjectCount;
         private readonly Dictionary<(int X, int Y), WorldTerrainPatch> _terrain = [];
+        private readonly List<WorldWaterBody> _waterBodies = [];
+        private readonly Dictionary<ulong, WorldTerrainMaterial> _terrainMaterialsByRegion = [];
         private readonly Dictionary<Guid, WorldTextureAsset> _textures = [];
         // O(1) usage order for texture eviction: touches move a node to the tail, eviction walks from the head.
         private readonly LinkedList<Guid> _textureLru = [];
@@ -339,6 +387,11 @@ namespace LibFopSLop.Avalonia.World
         private WorldTerrainMaterial _terrainMaterial = WorldTerrainMaterial.Default;
         private float? _waterHeight;
         private WorldWindField _wind = WorldWindField.Default;
+        private readonly Dictionary<ulong, WorldWindField> _regionWinds = [];
+        private IReadOnlyDictionary<ulong, WorldWindField>? _regionWindsSnapshot;
+        private long _regionWindRevision;
+        private long _regionWindsSnapshotRevision = -1;
+        private long _probeRevision;
         private long _textureBytes;
         private long _revision;
         private long _generation;
@@ -2168,6 +2221,143 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
+        /// <summary>
+        /// Records one connected region's wind lattice. Particles sample the lattice of the region that
+        /// owns their emitter; the agent region's entry also becomes the flexible-prim field through
+        /// <see cref="SetWind"/>. Wind only drives per-frame simulation, so geometry is not invalidated.
+        /// </summary>
+        public void SetRegionWind(ulong regionHandle, WorldWindField wind)
+        {
+            ArgumentNullException.ThrowIfNull(wind);
+            if (regionHandle == 0)
+            {
+                return;
+            }
+
+            lock (_gate)
+            {
+                _regionWinds[regionHandle] = wind;
+                _regionWindRevision++;
+            }
+        }
+
+        /// <summary>Removes a closed region's wind lattice; unknown handles are ignored.</summary>
+        public void RemoveRegionWind(ulong regionHandle)
+        {
+            lock (_gate)
+            {
+                if (_regionWinds.Remove(regionHandle))
+                {
+                    _regionWindRevision++;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Marks static reflection-probe cubemaps stale. The viewer resets its reflection maps when the
+        /// sky/water environment changes (LLEnvironment::setEnvironment / DayTransition::animate,
+        /// llenvironment.cpp:1240,2859-2869); the renderer recaptures the probes' six faces once after
+        /// the change settles. Probe capture is a viewport concern, so no geometry revision changes.
+        /// </summary>
+        public void MarkProbesStale()
+        {
+            lock (_gate)
+            {
+                _probeRevision++;
+            }
+        }
+
+        /// <summary>Monotonic counter the viewport includes in its probe-capture key.</summary>
+        public long GetProbeRevision()
+        {
+            lock (_gate)
+            {
+                return _probeRevision;
+            }
+        }
+
+        /// <summary>
+        /// The per-region wind lattices for particles, cached until a region's field changes. Wind
+        /// only drives per-frame simulation, so this does not invalidate built geometry.
+        /// </summary>
+        public IReadOnlyDictionary<ulong, WorldWindField> GetRegionWinds()
+        {
+            lock (_gate)
+            {
+                if (_regionWindsSnapshot is null || _regionWindsSnapshotRevision != _regionWindRevision)
+                {
+                    _regionWindsSnapshot = new Dictionary<ulong, WorldWindField>(_regionWinds);
+                    _regionWindsSnapshotRevision = _regionWindRevision;
+                }
+
+                return _regionWindsSnapshot;
+            }
+        }
+
+        /// <summary>The agent region's water height, or null before its handshake or when it has no water.</summary>
+        public float? WaterHeight
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _waterHeight;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Replaces the per-region terrain materials used for neighbour patches. Patches carry the handle of
+        /// the simulator that sent them; a region without an entry uses <see cref="SetTerrainMaterial"/>'s
+        /// default (the agent region's material).
+        /// </summary>
+        public void SetTerrainMaterials(IReadOnlyDictionary<ulong, WorldTerrainMaterial> materials)
+        {
+            ArgumentNullException.ThrowIfNull(materials);
+            lock (_gate)
+            {
+                if (_terrainMaterialsByRegion.Count == materials.Count
+                    && materials.All(pair => _terrainMaterialsByRegion.TryGetValue(pair.Key, out var current)
+                        && ReferenceEquals(current, pair.Value)) == true)
+                {
+                    return;
+                }
+
+                _terrainMaterialsByRegion.Clear();
+                foreach (var pair in materials)
+                {
+                    _terrainMaterialsByRegion[pair.Key] = pair.Value;
+                }
+
+                _terrainRevision++;
+                _revision++;
+                _revisionFromTerrain++;
+            }
+        }
+
+        /// <summary>
+        /// Replaces the connected regions' water bodies. Each body is a region-aligned 256 m rectangle at
+        /// that simulator's water height; the agent region's height stays in <see cref="SetWaterHeight"/>
+        /// for hole water, underwater tests and the water shading uniforms.
+        /// </summary>
+        public void SetWaterBodies(IReadOnlyList<WorldWaterBody> waterBodies)
+        {
+            ArgumentNullException.ThrowIfNull(waterBodies);
+            lock (_gate)
+            {
+                if (_waterBodies.Count == waterBodies.Count && _waterBodies.SequenceEqual(waterBodies) == true)
+                {
+                    return;
+                }
+
+                _waterBodies.Clear();
+                _waterBodies.AddRange(waterBodies);
+                _terrainRevision++;
+                _revision++;
+                _revisionFromWater++;
+            }
+        }
+
         public void SetWaterHeight(float? waterHeight)
         {
             if (waterHeight is { } height && float.IsFinite(height) == false)
@@ -2348,6 +2538,27 @@ namespace LibFopSLop.Avalonia.World
         }
 
         /// <summary>
+        /// Drops one uploaded texture so the next demand/missing-texture pass re-requests and re-uploads
+        /// it (LLVOAvatar::reloadAvatar's restart_texture_fetch). Meshes keep referencing the id.
+        /// </summary>
+        public bool ForgetTexture(Guid textureId)
+        {
+            lock (_gate)
+            {
+                RemoveTextureLocked(textureId);
+                if (_textures.Remove(textureId, out var removed) == false)
+                {
+                    return false;
+                }
+
+                _textureBytes -= removed.ByteCount;
+                _textureRevision++;
+                _textureRevisionChanges++;
+                return true;
+            }
+        }
+
+        /// <summary>
         /// Replaces named face materials on whatever version of the object is currently in the scene. Unlike
         /// <see cref="ApplyFaceMaterials"/>, this does not require the caller's snapshot to still match, so a
         /// concurrent movement update cannot drop client-composed avatar textures.
@@ -2504,6 +2715,67 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
+        /// <summary>
+        /// Shifts every unparented object and every terrain patch by a Second Life region-space offset.
+        /// A region crossing re-bases the already-streamed world into the new region's frame this way
+        /// instead of clearing it: a simulator does not resend terrain it already delivered to the agent
+        /// as a child, so clearing on entry left the border world empty until something re-streamed it.
+        /// Linked children store linkset-local positions and follow their translated roots.
+        /// </summary>
+        public void TranslateAll(Vector3 offset)
+        {
+            if (offset == Vector3.Zero)
+            {
+                return;
+            }
+
+            lock (_gate)
+            {
+                MarkAllStaticCellsLocked();
+                var roots = new List<Guid>(_objects.Count);
+                foreach (var pair in _objects)
+                {
+                    if (pair.Value.ParentLocalId == 0)
+                    {
+                        roots.Add(pair.Key);
+                    }
+                }
+
+                foreach (var id in roots)
+                {
+                    var worldObject = _objects[id];
+                    _objects[id] = worldObject with { Position = worldObject.Position + offset };
+                }
+
+                if (_terrain.Count > 0)
+                {
+                    var shifted = new Dictionary<(int X, int Y), WorldTerrainPatch>(_terrain.Count);
+                    foreach (var patch in _terrain.Values)
+                    {
+                        var size = Math.Max(1, patch.Size);
+                        var shiftedPatch = patch with
+                        {
+                            PatchX = patch.PatchX + (int)MathF.Round(offset.X / size),
+                            PatchY = patch.PatchY + (int)MathF.Round(offset.Y / size),
+                        };
+                        shifted[(shiftedPatch.PatchX, shiftedPatch.PatchY)] = shiftedPatch;
+                    }
+
+                    _terrain.Clear();
+                    foreach (var pair in shifted)
+                    {
+                        _terrain[pair.Key] = pair.Value;
+                    }
+
+                    _terrainRevision++;
+                    _revisionFromTerrain++;
+                }
+
+                _revision++;
+                _revisionFromReplace++;
+            }
+        }
+
         public void Clear()
         {
             lock (_gate)
@@ -2517,6 +2789,8 @@ namespace LibFopSLop.Avalonia.World
                 _avatarIds.Clear();
                 _movingObjectCount = 0;
                 _terrain.Clear();
+                _waterBodies.Clear();
+                _terrainMaterialsByRegion.Clear();
                 _textures.Clear();
                 _textureLru.Clear();
                 _textureLruNodes.Clear();
@@ -2530,6 +2804,10 @@ namespace LibFopSLop.Avalonia.World
                 _terrainMaterial = WorldTerrainMaterial.Default;
                 _waterHeight = null;
                 _wind = WorldWindField.Default;
+                _regionWinds.Clear();
+                _regionWindsSnapshot = null;
+                _regionWindRevision++;
+                _probeRevision++;
                 _generation++;
                 _terrainRevision++;
                 _revision++;
@@ -2795,6 +3073,8 @@ namespace LibFopSLop.Avalonia.World
                 _terrainMaterial)
             {
                 WaterHeight = _waterHeight,
+                WaterBodies = _waterBodies.ToArray(),
+                TerrainMaterials = new Dictionary<ulong, WorldTerrainMaterial>(_terrainMaterialsByRegion),
                 Wind = _wind,
                 AvatarAttachmentTransforms = includeAttachmentState
                     ? new Dictionary<Guid, Matrix4x4>(_avatarAttachmentTransforms)
@@ -2823,6 +3103,8 @@ namespace LibFopSLop.Avalonia.World
                 basis.TerrainMaterial)
             {
                 WaterHeight = basis.WaterHeight,
+                WaterBodies = _waterBodies.ToArray(),
+                TerrainMaterials = new Dictionary<ulong, WorldTerrainMaterial>(_terrainMaterialsByRegion),
                 Wind = basis.Wind,
                 AvatarAttachmentTransforms = new Dictionary<Guid, Matrix4x4>(_avatarAttachmentTransforms),
                 AvatarAttachmentLocalTransforms = new Dictionary<Guid, Matrix4x4>(_avatarAttachmentLocalTransforms),
@@ -2957,7 +3239,14 @@ namespace LibFopSLop.Avalonia.World
         }
     }
 
-    public readonly record struct WorldCameraPose(Vector3 Eye, Vector3 Focus);
+    public readonly record struct WorldCameraPose(Vector3 Eye, Vector3 Focus)
+    {
+        /// <summary>
+        /// Camera up axis in Second Life region space; (0,0,1) unless the camera is rolled (Shift+Q/E).
+        /// The renderer converts it with the same rotation as the eye and focus.
+        /// </summary>
+        public Vector3 Up { get; init; } = new(0f, 0f, 1f);
+    }
 
     public sealed class WorldCamera
     {
@@ -2990,6 +3279,225 @@ namespace LibFopSLop.Avalonia.World
         private Vector3 _focusOffset;
         private Vector3 _smoothedOffset;
         private bool _hasSmoothedOffset;
+        private Vector4? _constraintPlane;
+        private float _roll;
+        private bool _mouselook;
+        private bool _flycam;
+        private Vector3 _flycamEye;
+        private float _flycamYaw;
+        private float _flycamPitch;
+        private float _focusHeightOffset;
+        private float _cameraHeightOffset;
+
+        // LLAgentCamera CAMERA_MODE_MOUSELOOK: the eye sits at the avatar's animated head (the official
+        // camera uses the eye joint world position, llagentcamera.cpp:1862-1898). The viewport measures the
+        // self avatar's posed head each frame; 1.65 m is the classic-avatar fallback.
+        private float _mouselookEyeHeight = 1.65f;
+
+        /// <summary>
+        /// Height of the first-person eye above the avatar root, in Second Life metres. Fed from the
+        /// animated head by the renderer; clamped to a plausible head range.
+        /// </summary>
+        public float MouselookEyeHeight
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _mouselookEyeHeight;
+                }
+            }
+            set
+            {
+                lock (_gate)
+                {
+                    _mouselookEyeHeight = float.IsFinite(value) ? Math.Clamp(value, 0.2f, 4f) : 1.65f;
+                }
+            }
+        }
+
+        /// <summary>
+        /// First-person (mouselook) camera: the eye sits at the avatar's head and looks along the heading
+        /// (including pitch) instead of orbiting behind it. Leaving mouselook snaps the third-person view.
+        /// </summary>
+        public bool Mouselook
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _mouselook;
+                }
+            }
+            set
+            {
+                lock (_gate)
+                {
+                    if (_mouselook == value)
+                    {
+                        return;
+                    }
+
+                    _mouselook = value;
+                    _focus = null;
+                    _hasSmoothedOffset = false;
+                }
+            }
+        }
+
+        private Vector3 FlycamForward()
+        {
+            var cosPitch = MathF.Cos(_flycamPitch);
+            return new Vector3(cosPitch * MathF.Cos(_flycamYaw), cosPitch * MathF.Sin(_flycamYaw), MathF.Sin(_flycamPitch));
+        }
+
+        /// <summary>True while the free-fly camera owns the view (the viewer's LLFlycam).</summary>
+        public bool Flycam
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _flycam;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Enters the free-fly camera at the current view; mouselook and object focus are released and the
+        /// avatar keeps its own position, so it stays visible from the free camera.
+        /// </summary>
+        public void EnterFlycam()
+        {
+            lock (_gate)
+            {
+                if (_flycam)
+                {
+                    return;
+                }
+
+                var pose = CapturePoseCore();
+                _flycamEye = pose.Eye;
+                var forward = pose.Focus - pose.Eye;
+                forward = forward.LengthSquared() < 0.000001f ? Vector3.UnitX : Vector3.Normalize(forward);
+                _flycamYaw = MathF.Atan2(forward.Y, forward.X);
+                _flycamPitch = MathF.Asin(Math.Clamp(forward.Z, -1f, 1f));
+                _flycam = true;
+                _mouselook = false;
+                _focus = null;
+                _hasSmoothedOffset = false;
+            }
+        }
+
+        /// <summary>Leaves the free-fly camera; third person resumes on the next pose.</summary>
+        public void ExitFlycam()
+        {
+            lock (_gate)
+            {
+                if (_flycam == false)
+                {
+                    return;
+                }
+
+                _flycam = false;
+                _hasSmoothedOffset = false;
+            }
+        }
+
+        /// <summary>Pointer-look deltas in free-fly mode (NOMINAL_MOUSE_SENSITIVITY, lazily unlocked).</summary>
+        public void FlycamLook(float deltaX, float deltaY)
+        {
+            if (float.IsFinite(deltaX) == false || float.IsFinite(deltaY) == false)
+            {
+                return;
+            }
+
+            lock (_gate)
+            {
+                if (_flycam == false)
+                {
+                    return;
+                }
+
+                const float RadiansPerPixel = 0.0025f;
+                _flycamYaw = MathF.IEEERemainder(_flycamYaw - deltaX * RadiansPerPixel, MathF.Tau);
+                _flycamPitch = Math.Clamp(_flycamPitch - deltaY * RadiansPerPixel, -MaximumOrbitPitch, MaximumOrbitPitch);
+            }
+        }
+
+        /// <summary>
+        /// Integrates the held free-fly controls for one frame at the official rates
+        /// (LLAgentCamera::updateFlycam: MAX_FLYCAM_SPEED 10 m/s, yaw 0.9 rad/s, pitch 0.75 rad/s).
+        /// </summary>
+        public void ApplyFlycamInput(WorldFlycamInput input, float deltaSeconds)
+        {
+            if (float.IsFinite(deltaSeconds) == false || deltaSeconds <= 0 || input == WorldFlycamInput.None)
+            {
+                return;
+            }
+
+            lock (_gate)
+            {
+                if (_flycam == false)
+                {
+                    return;
+                }
+
+                const float MaximumSpeed = 10f;
+                const float YawRate = 0.9f;
+                const float PitchRate = 0.75f;
+                var yaw = ((input & WorldFlycamInput.YawLeft) != 0 ? 1f : 0f)
+                    - ((input & WorldFlycamInput.YawRight) != 0 ? 1f : 0f);
+                if (yaw != 0)
+                {
+                    _flycamYaw = MathF.IEEERemainder(_flycamYaw + yaw * YawRate * deltaSeconds, MathF.Tau);
+                }
+
+                var pitch = ((input & WorldFlycamInput.PitchUp) != 0 ? 1f : 0f)
+                    - ((input & WorldFlycamInput.PitchDown) != 0 ? 1f : 0f);
+                if (pitch != 0)
+                {
+                    _flycamPitch = Math.Clamp(_flycamPitch + pitch * PitchRate * deltaSeconds, -MaximumOrbitPitch, MaximumOrbitPitch);
+                }
+
+                var forward = FlycamForward();
+                var right = Vector3.Cross(forward, Vector3.UnitZ);
+                right = right.LengthSquared() < 0.000001f ? Vector3.UnitY : Vector3.Normalize(right);
+                var up = Vector3.Normalize(Vector3.Cross(right, forward));
+                var velocity = forward * (((input & WorldFlycamInput.Forward) != 0 ? 1f : 0f) - ((input & WorldFlycamInput.Backward) != 0 ? 1f : 0f))
+                    + right * (((input & WorldFlycamInput.Right) != 0 ? 1f : 0f) - ((input & WorldFlycamInput.Left) != 0 ? 1f : 0f))
+                    + up * (((input & WorldFlycamInput.Up) != 0 ? 1f : 0f) - ((input & WorldFlycamInput.Down) != 0 ? 1f : 0f));
+                if (velocity.LengthSquared() > 1f)
+                {
+                    velocity = Vector3.Normalize(velocity);
+                }
+
+                _flycamEye += velocity * (MaximumSpeed * deltaSeconds);
+            }
+        }
+
+        /// <summary>
+        /// The simulator's camera-collision half-plane in region coordinates (xyz normal, w distance), or null
+        /// when clear. Matches LLAgentCamera::mCameraCollidePlane; the follow and focus cameras pull the eye
+        /// back inside it like llagentcamera.cpp:1940-1979.
+        /// </summary>
+        public Vector4? ConstraintPlane
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _constraintPlane;
+                }
+            }
+            set
+            {
+                lock (_gate)
+                {
+                    _constraintPlane = value;
+                }
+            }
+        }
 
         public bool IsFollowingAvatar
         {
@@ -3134,6 +3642,53 @@ namespace LibFopSLop.Avalonia.World
         }
 
         /// <summary>
+        /// final_click_action's Zoom: focuses the given point and places the eye at <paramref name="distance"/>
+        /// along the current view direction, keeping the viewpoint orientation while framing the object
+        /// (LLToolPie's CLICK_ACTION_ZOOM sets the camera position and focus from the object's bounding box).
+        /// </summary>
+        public void FrameAt(Vector3 position, float distance)
+        {
+            if (IsFinite(position) == false || float.IsFinite(distance) == false || distance <= 0f)
+            {
+                return;
+            }
+
+            lock (_gate)
+            {
+                var pose = CapturePoseCore();
+                var offset = pose.Eye - position;
+                var length = offset.Length();
+                var direction = length < 0.0001f ? Vector3.UnitX : offset / length;
+                var clamped = Math.Clamp(distance, MinimumFocusDistance, MaximumFocusDistance);
+                _focus = position;
+                _focusOffset = direction * clamped;
+                _smoothedOffset = _focusOffset;
+                _hasSmoothedOffset = true;
+            }
+        }
+
+        /// <summary>
+        /// Moves a focused camera's focus (and the eye with it) by a delta while keeping the orbit offset.
+        /// The official viewer tracks a focused object's motion (mTrackFocusObject); the viewport feeds it
+        /// the object's per-frame movement here so an Alt-focused avatar stays centred while it walks.
+        /// </summary>
+        public void TranslateFocus(Vector3 delta)
+        {
+            if (IsFinite(delta) == false)
+            {
+                return;
+            }
+
+            lock (_gate)
+            {
+                if (_focus is { } focus)
+                {
+                    _focus = focus + delta;
+                }
+            }
+        }
+
+        /// <summary>
         /// Diagnostics: places the eye and focus directly instead of deriving them from the avatar pose,
         /// orbit angles and smoothing. Region coordinates, the same space <see cref="CapturePose"/> uses.
         /// A later focus/orbit/zoom input still works from the new offset.
@@ -3201,18 +3756,22 @@ namespace LibFopSLop.Avalonia.World
         /// <summary>
         /// Wheel zoom in the official third-person amount: each notch scales the distance by 2^0.25
         /// (llagentcamera.cpp scrollCamera, pow(sqrt(sqrt(2)), clicks)). A positive notch is one wheel
-        /// click up, which zooms in.
+        /// click up, which zooms in. Returns true when the wheel was turned in while the camera was
+        /// already at its minimum distance, which enters mouselook like llagentcamera.cpp:1021-1025.
         /// </summary>
-        public void WheelZoom(float notches)
+        public bool WheelZoom(float notches)
         {
             if (float.IsFinite(notches) == false)
             {
-                return;
+                return false;
             }
 
             lock (_gate)
             {
+                var zoomIn = notches > 0;
+                var atMinimum = _focus is null && _distance <= s_rearViewMinimumDistance + 0.0001f;
                 ApplyZoomFactor(MathF.Pow(2f, -0.25f * notches));
+                return zoomIn && atMinimum;
             }
         }
 
@@ -3236,9 +3795,198 @@ namespace LibFopSLop.Avalonia.World
 
         private WorldCameraPose CaptureTargetPose()
         {
-            return _focus is { } focus
-                ? new WorldCameraPose(focus + _focusOffset, focus)
-                : CalculateViewPose((_position, _heading, _orbitYaw, _orbitPitch, _distance));
+            WorldCameraPose target;
+            if (_flycam)
+            {
+                // Free camera: the eye and orientation are independent of the avatar (LLFlycam).
+                target = new WorldCameraPose(_flycamEye, _flycamEye + FlycamForward());
+            }
+            else if (_mouselook)
+            {
+                // First person: eye at the animated head, looking along the avatar heading (yaw and pitch).
+                var heading = _heading.LengthSquared() < 0.0001f ? Vector3.UnitX : Vector3.Normalize(_heading);
+                var eye = _position + new Vector3(0f, 0f, _mouselookEyeHeight);
+                target = new WorldCameraPose(eye, eye + heading);
+            }
+            else
+            {
+                target = _focus is { } focus
+                    ? new WorldCameraPose(focus + _focusOffset, focus)
+                    : CalculateViewPose((_position, _heading, _orbitYaw, _orbitPitch, _distance));
+                if (_focus is null && (_focusHeightOffset != 0 || _cameraHeightOffset != 0))
+                {
+                    // Shift+wheel raises the focus point and Ctrl+wheel raises the camera, the viewer's
+                    // FocusOffsetRearView/CameraOffsetRearView z tweaks (llagentcamera.cpp:2190-2202).
+                    var focusShift = new Vector3(0f, 0f, _focusHeightOffset);
+                    target = target with
+                    {
+                        Focus = target.Focus + focusShift,
+                        Eye = target.Eye + focusShift + new Vector3(0f, 0f, _cameraHeightOffset),
+                    };
+                }
+
+                if (_constraintPlane is { } plane)
+                {
+                    target = ApplyConstraintPlane(target, plane);
+                }
+            }
+
+            return ApplyRoll(target);
+        }
+
+        /// <summary>Rotates the camera up axis around the view direction for the official camera roll.</summary>
+        private WorldCameraPose ApplyRoll(WorldCameraPose pose)
+        {
+            if (_roll == 0)
+            {
+                return pose;
+            }
+
+            var forward = pose.Focus - pose.Eye;
+            var length = forward.Length();
+            if (length < 0.0001f)
+            {
+                return pose;
+            }
+
+            forward /= length;
+            return pose with { Up = Vector3.Transform(Vector3.UnitZ, Quaternion.CreateFromAxisAngle(forward, _roll)) };
+        }
+
+        /// <summary>Adds to the camera roll angle (Shift+Q/E, 45 degrees per second while held).</summary>
+        public void Roll(float delta)
+        {
+            if (float.IsFinite(delta) == false)
+            {
+                return;
+            }
+
+            lock (_gate)
+            {
+                _roll = MathF.IEEERemainder(_roll + delta, MathF.Tau);
+            }
+        }
+
+        /// <summary>Resets the camera roll to zero (Ctrl+Shift+Q/E).</summary>
+        public void ResetRoll()
+        {
+            lock (_gate)
+            {
+                _roll = 0;
+            }
+        }
+
+        /// <summary>The current camera roll in radians, for diagnostics.</summary>
+        public float RollAngle
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _roll;
+                }
+            }
+        }
+
+        /// <summary>The Shift+wheel focus height offset in metres, for diagnostics.</summary>
+        public float FocusHeightOffset
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _focusHeightOffset;
+                }
+            }
+        }
+
+        /// <summary>The Ctrl+wheel camera height offset in metres, for diagnostics.</summary>
+        public float CameraHeightOffset
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _cameraHeightOffset;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Shift+wheel vertical tweak: raises or lowers the third-person focus point by the given metres
+        /// (the viewer's FocusOffsetRearView z, 0.1 m per wheel click). No effect on a focused object or
+        /// while in mouselook.
+        /// </summary>
+        public void AdjustFocusHeight(float meters)
+        {
+            if (float.IsFinite(meters) == false)
+            {
+                return;
+            }
+
+            lock (_gate)
+            {
+                _focusHeightOffset = Math.Clamp(_focusHeightOffset + meters, -50f, 50f);
+            }
+        }
+
+        /// <summary>
+        /// Ctrl+wheel vertical tweak: raises or lowers the third-person camera relative to the focus
+        /// (the viewer's CameraOffsetRearView z, 0.1 m per wheel click).
+        /// </summary>
+        public void AdjustCameraHeight(float meters)
+        {
+            if (float.IsFinite(meters) == false)
+            {
+                return;
+            }
+
+            lock (_gate)
+            {
+                _cameraHeightOffset = Math.Clamp(_cameraHeightOffset + meters, -50f, 50f);
+            }
+        }
+
+        /// <summary>
+        /// LLAgentCamera::updateCamera's camera-collision clamp (llagentcamera.cpp:1940-1979): when the eye
+        /// would cross the simulator's half-plane, shorten the focus-to-eye offset so it stays outside by
+        /// CAMERA_COLLIDE_EPSILON, never closer than MIN_CAMERA_DISTANCE.
+        /// </summary>
+        private static WorldCameraPose ApplyConstraintPlane(WorldCameraPose pose, Vector4 plane)
+        {
+            const float CollideEpsilon = 0.1f;
+            const float MinimumCameraDistance = 0.1f;
+            var normal = new Vector3(plane.X, plane.Y, plane.Z);
+            var offset = pose.Eye - pose.Focus;
+            var length = offset.Length();
+            if (length < 0.0001f || normal.LengthSquared() < 0.000001f)
+            {
+                return pose;
+            }
+
+            var offsetDot = Vector3.Dot(offset, normal);
+            if (MathF.Abs(offsetDot) < 0.001f)
+            {
+                offsetDot = 0.001f;
+            }
+
+            var positionDot = Vector3.Dot(pose.Focus, normal);
+            var distance = length;
+            if (positionDot > plane.W)
+            {
+                // The focus is outside the half-plane; a camera on the other side is pulled to the surface.
+                if (positionDot + offsetDot < plane.W)
+                {
+                    distance *= (positionDot - plane.W - CollideEpsilon) / -offsetDot;
+                }
+            }
+            else if (positionDot + offsetDot > plane.W)
+            {
+                distance *= (plane.W - positionDot - CollideEpsilon) / offsetDot;
+            }
+
+            distance = MathF.Max(distance, MinimumCameraDistance);
+            return new WorldCameraPose(pose.Focus + offset * (distance / length), pose.Focus);
         }
 
         private WorldCameraPose CapturePoseCore()
@@ -3267,6 +4015,54 @@ namespace LibFopSLop.Avalonia.World
 
                 _orbitYaw = MathF.IEEERemainder(_orbitYaw + yawDelta, MathF.Tau);
                 _orbitPitch = Math.Clamp(_orbitPitch + pitchDelta, -0.15f, 1.2f);
+            }
+        }
+
+        /// <summary>
+        /// Applies the held keyboard camera controls for one frame at the official rates
+        /// (llagentcamera.cpp:1301-1351): orbit and pitch 90 degrees/s, pan 5 m/s, and the dolly zoom
+        /// moves at the focus distance per second (expressed here through the Dolly log curve).
+        /// </summary>
+        public void ApplyCameraInput(WorldCameraInput input, float deltaSeconds)
+        {
+            if (float.IsFinite(deltaSeconds) == false || deltaSeconds <= 0 || input == WorldCameraInput.None)
+            {
+                return;
+            }
+
+            const float OrbitRate = MathF.PI / 2f;
+            const float PanRate = 5f;
+            const float ZoomRate = 100f;
+            var yaw = ((input & WorldCameraInput.OrbitRight) != 0 ? 1f : 0f)
+                - ((input & WorldCameraInput.OrbitLeft) != 0 ? 1f : 0f);
+            var pitch = ((input & WorldCameraInput.OrbitUp) != 0 ? 1f : 0f)
+                - ((input & WorldCameraInput.OrbitDown) != 0 ? 1f : 0f);
+            if (yaw != 0 || pitch != 0)
+            {
+                Orbit(yaw * OrbitRate * deltaSeconds, pitch * OrbitRate * deltaSeconds);
+            }
+
+            var zoom = ((input & WorldCameraInput.ZoomIn) != 0 ? 1f : 0f)
+                - ((input & WorldCameraInput.ZoomOut) != 0 ? 1f : 0f);
+            if (zoom != 0)
+            {
+                Dolly(zoom * ZoomRate * deltaSeconds);
+            }
+
+            var panRight = ((input & WorldCameraInput.PanRight) != 0 ? 1f : 0f)
+                - ((input & WorldCameraInput.PanLeft) != 0 ? 1f : 0f);
+            var panUp = ((input & WorldCameraInput.PanUp) != 0 ? 1f : 0f)
+                - ((input & WorldCameraInput.PanDown) != 0 ? 1f : 0f);
+            if (panRight != 0 || panUp != 0)
+            {
+                Pan(panRight * PanRate * deltaSeconds, panUp * PanRate * deltaSeconds);
+            }
+
+            var roll = ((input & WorldCameraInput.RollRight) != 0 ? 1f : 0f)
+                - ((input & WorldCameraInput.RollLeft) != 0 ? 1f : 0f);
+            if (roll != 0)
+            {
+                Roll(roll * (MathF.PI / 4f) * deltaSeconds);
             }
         }
 

@@ -74,6 +74,8 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
+                // Consume the region-entry AgentUpdate so the typing-state updates below are distinct.
+                await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
                 grid.Simulator.Send(MessageId.ChatFromSimulator, 104, NearbyObjectChat(source, source, "barely", audible: (byte)ChatAudibility.Barely));
                 grid.Simulator.Send(MessageId.ChatFromSimulator, 105, NearbyObjectChat(source, source, "fully", audible: (byte)ChatAudibility.Fully));
                 Assert.Equal("fully", (await ExpectEventAsync<NearbyChatEvent>(nearbyReader, _ => true)).Text);
@@ -94,13 +96,25 @@ namespace LibFopSLop.Tests
                 client.Chat.Unmute(source);
 
                 await client.Chat.SendTypingAsync(true, token);
+                // The typing animation starts before the CHAT_TYPE_START row (llfloaterimnearbychat.cpp:813-832).
+                var typingAnimation = await grid.Simulator.ExpectAsync(MessageId.AgentAnimation, token);
+                Assert.Equal(Guid.Parse("c541c47f-e0c0-058b-ad1a-d6ae3a4584d9"), new Guid(typingAnimation.Body.AsSpan(33, 16), bigEndian: true));
+                Assert.NotEqual(0, typingAnimation.Body[49]);
                 var typingRow = await grid.Simulator.ExpectAsync(MessageId.ChatFromViewer, token);
                 Assert.Equal(0, typingRow.Body[32]);
                 Assert.Equal(4, typingRow.Body[34]);
+                // LLAgent::startTyping sets AGENT_STATE_TYPING (0x04), carried in AgentUpdate byte 56.
+                var typingUpdate = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                Assert.Equal(0x04, typingUpdate.Body[56]);
                 grid.Simulator.Ack(110, typingRow.Sequence);
                 await client.Chat.SendTypingAsync(false, token);
+                var stopAnimation = await grid.Simulator.ExpectAsync(MessageId.AgentAnimation, token);
+                Assert.Equal(Guid.Parse("c541c47f-e0c0-058b-ad1a-d6ae3a4584d9"), new Guid(stopAnimation.Body.AsSpan(33, 16), bigEndian: true));
+                Assert.Equal(0, stopAnimation.Body[49]);
                 var stoppedRow = await grid.Simulator.ExpectAsync(MessageId.ChatFromViewer, token);
                 Assert.Equal(5, stoppedRow.Body[34]);
+                var stoppedUpdate = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                Assert.Equal(0, stoppedUpdate.Body[56]);
                 grid.Simulator.Ack(111, stoppedRow.Sequence);
             }
             finally

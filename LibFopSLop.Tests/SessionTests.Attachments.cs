@@ -188,6 +188,34 @@ namespace LibFopSLop.Tests
             }
         }
         [Fact]
+        public async Task DetachIntoInventorySendsTheItemIdMessageWithoutObjectMapping()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            var itemId = Guid.Parse("abcdefab-1234-abcd-efab-cdefabcdefab");
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                // The viewer's outfit-removal path sends DetachAttachmentIntoInv keyed by the inventory
+                // item id (llvoavatarself.cpp:1305-1340); it is not translated to ObjectDetach even if
+                // the attachment is observed.
+                await client.Objects.DetachAttachmentIntoInventoryAsync(itemId, token);
+                var packet = await grid.Simulator.ExpectAsync(MessageId.DetachAttachmentIntoInv, token);
+                Assert.Equal(32, packet.Body.Length);
+                Assert.Equal(GridFixture.Agent, new Guid(packet.Body.AsSpan(0, 16), bigEndian: true));
+                Assert.Equal(itemId, new Guid(packet.Body.AsSpan(16, 16), bigEndian: true));
+                await Assert.ThrowsAsync<ArgumentOutOfRangeException>(
+                    () => client.Objects.DetachAttachmentIntoInventoryAsync(Guid.Empty, token));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task DetachRejectsWorldObjectsAndPacksAttachmentRootsIntoOneMessage()
         {
             using var deadline = Watchdog();

@@ -23,7 +23,15 @@ namespace LibFopSLop.Client
             var bytes = Encoding.UTF8.GetBytes(LlsdXml.Write(body));
             var reply = await SendCapabilityAsync("GetMetadata", HttpMethod.Post, token, bytes, LlsdXml.MediaType, null)
                 .ConfigureAwait(false);
-            if (reply.ReadLlsdXml() is not LlsdXml.Map map)
+            var document = reply.ReadLlsdXml();
+            if (document is LlsdXml.Undefined)
+            {
+                // The grid answers <llsd><undef /></llsd> for a plain script; the viewer only checks
+                // result.has("experience"), so a response without it means "no associated experience".
+                return null;
+            }
+
+            if (document is not LlsdXml.Map map)
             {
                 throw new ObjectException("GetMetadataResponseInvalid", objectId);
             }

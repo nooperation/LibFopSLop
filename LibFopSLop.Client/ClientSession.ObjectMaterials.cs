@@ -326,10 +326,34 @@ namespace LibFopSLop.Client
         /// (LLPBRTerrainFeatures::queryRegionCoro, llpbrterrainfeatures.cpp:84-140). Each entry's Face is the terrain
         /// swatch index. A reply without success or with fewer than four overrides is rejected like the viewer does.
         /// </summary>
-        internal async Task<IReadOnlyList<ObjectMaterialFaceOverride>> GetTerrainMaterialOverridesAsync(CancellationToken token)
+        internal Task<IReadOnlyList<ObjectMaterialFaceOverride>> GetTerrainMaterialOverridesAsync(CancellationToken token)
+        {
+            return GetTerrainMaterialOverridesCoreAsync(0, token);
+        }
+
+        /// <summary>
+        /// Reads a connected region's terrain material overrides from that region's ModifyRegion capability.
+        /// A neighbour region's document describes its own terrain PBR swatches.
+        /// </summary>
+        internal Task<IReadOnlyList<ObjectMaterialFaceOverride>> GetTerrainMaterialOverridesForRegionAsync(ulong regionHandle, CancellationToken token)
+        {
+            return GetTerrainMaterialOverridesCoreAsync(regionHandle, token);
+        }
+
+        private async Task<IReadOnlyList<ObjectMaterialFaceOverride>> GetTerrainMaterialOverridesCoreAsync(ulong regionHandle, CancellationToken token)
         {
             const int TerrainAssetCount = 4;
-            var reply = await SendCapabilityAsync("ModifyRegion", HttpMethod.Get, token, null, null, null, allowRedirect: true).ConfigureAwait(false);
+            // Handle 0 means the agent region; a child handle resolves that region's seeded grants.
+            var reply = await SendRegionCapabilityAsync(
+                regionHandle,
+                "ModifyRegion",
+                HttpMethod.Get,
+                token,
+                null,
+                null,
+                null,
+                allowRedirect: true,
+                regionUnavailable: () => new GridException(GridErrorCode.CapabilityNotGranted)).ConfigureAwait(false);
             if (reply.ReadLlsdXml() is not LlsdXml.Map map
                 || map.Entries.GetValueOrDefault("success") is not LlsdXml.Scalar<bool> { Data: true }
                 || map.Entries.GetValueOrDefault("overrides") is not LlsdXml.Array overrides

@@ -588,9 +588,24 @@ namespace LibFopSLop.Client
                     Directory.CreateDirectory(directory);
                 }
 
-                // Same line format as LLMuteList::saveToFile; external mutes are not persisted.
+                // Same line format as LLMuteList::saveToFile: legacy by-name entries carry a null id and no
+                // flags field ("0 0000... Name|"), regular entries carry "type uuid name|flags". The order is
+                // the viewer's and the server's: legacy mutes by upper-case name, then regular mutes by the
+                // raw big-endian UUID bytes (LLUUID::operator<), so the cache file stays byte-identical to the
+                // server copy and its CRC keeps matching.
                 var text = new System.Text.StringBuilder();
-                foreach (var entry in entries.Where(entry => entry.Type != ObjectMuteType.External))
+                var legacy = entries.Where(entry => entry.Type == ObjectMuteType.ByName || entry.Id == Guid.Empty)
+                    .Where(entry => entry.Type != ObjectMuteType.External)
+                    .OrderBy(entry => entry.Name.ToUpperInvariant(), StringComparer.Ordinal);
+                foreach (var entry in legacy)
+                {
+                    text.Append((int)ObjectMuteType.ByName).Append(' ').Append(Guid.Empty.ToString("D")).Append(' ').Append(entry.Name).Append("|\n");
+                }
+
+                var regular = entries.Where(entry => entry.Type != ObjectMuteType.ByName && entry.Id != Guid.Empty)
+                    .Where(entry => entry.Type != ObjectMuteType.External)
+                    .OrderBy(entry => entry.Id.ToString("N"), StringComparer.Ordinal);
+                foreach (var entry in regular)
                 {
                     text.Append((int)entry.Type).Append(' ').Append(entry.Id.ToString("D")).Append(' ').Append(entry.Name)
                         .Append('|').Append(entry.Flags).Append('\n');
@@ -674,10 +689,18 @@ namespace LibFopSLop.Client
                 var head = line[..bar].Trim();
                 var flagsText = line[(bar + 1)..].Trim();
                 var parts = head.Split(' ', 3, StringSplitOptions.RemoveEmptyEntries);
+                // LLMuteList::saveToFile omits the flags field for legacy by-name mutes ("0 <null> Name|");
+                // sscanf then leaves flags at 0, so an empty tail parses as zero rather than dropping the line.
+                var flags = 0u;
+                if (flagsText.Length > 0
+                    && uint.TryParse(flagsText, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out flags) == false)
+                {
+                    continue;
+                }
+
                 if (parts.Length < 3
                     || int.TryParse(parts[0], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var type) == false
-                    || Guid.TryParse(parts[1], out var id) == false
-                    || uint.TryParse(flagsText, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var flags) == false)
+                    || Guid.TryParse(parts[1], out var id) == false)
                 {
                     continue;
                 }

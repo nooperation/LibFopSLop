@@ -7,7 +7,9 @@ namespace LibFopSLop.Client
         long AgentUpdatesSent,
         long TeleportSuppressedUpdates,
         MovementControls HeldControls,
-        double? SecondsUntilControlExpiry);
+        double? SecondsUntilControlExpiry,
+        bool Crouching,
+        bool Typing);
 
     public sealed class MovementClient
     {
@@ -88,6 +90,68 @@ namespace LibFopSLop.Client
         {
             return GetConnectedSession().TurnTowardAsync(direction, cancellationToken);
         }
+
+        /// <summary>
+        /// Sets the avatar's facing and look pitch from mouselook (radians; the pitch clamps to ±89°) and
+        /// sends one AgentUpdate so the simulator and nearby viewers see the new orientation.
+        /// </summary>
+        public Task SetLookAsync(float yawRadians, float pitchRadians, CancellationToken cancellationToken = default)
+        {
+            return GetConnectedSession().SetLookAsync(yawRadians, pitchRadians, cancellationToken);
+        }
+
+        /// <summary>
+        /// Turns the avatar's body by a yaw delta (radians), keeping pitch, and sends one AgentUpdate.
+        /// Mirrors LLAgent::yaw (llagent.cpp:1524-1530): a script holding either yaw control blocks the
+        /// turn. Camera steering uses this instead of setting an absolute look direction.
+        /// </summary>
+        public Task YawAsync(float deltaYawRadians, CancellationToken cancellationToken = default)
+        {
+            return GetConnectedSession().YawAsync(deltaYawRadians, cancellationToken);
+        }
+
+        /// <summary>
+        /// Sets or clears the AgentUpdate MOUSELOOK control flag (AGENT_CONTROL_MOUSELOOK), which the
+        /// official viewer maintains while the camera is in first person.
+        /// </summary>
+        public Task SetMouselookAsync(bool enabled, CancellationToken cancellationToken = default)
+        {
+            return GetConnectedSession().SetMouselookAsync(enabled, cancellationToken);
+        }
+
+        /// <summary>
+        /// Sets the viewer's idle AFK state: the AgentUpdate AWAY control flag (AGENT_CONTROL_AWAY) plus
+        /// the stop control on the transition, matching LLAgent::setAFK/clearAFK.
+        /// </summary>
+        public Task SetAwayAsync(bool enabled, CancellationToken cancellationToken = default)
+        {
+            return GetConnectedSession().SetAwayAsync(enabled, cancellationToken);
+        }
+
+        /// <summary>
+        /// Sends one AgentUpdate carrying the script-grabbed left-click control:
+        /// AGENT_CONTROL_ML_LBUTTON_DOWN/UP in mouselook, AGENT_CONTROL_LBUTTON_DOWN/UP otherwise, matching
+        /// the viewer's script_trigger_lbutton action and LLToolCompGun's grabbed branch
+        /// (llviewerinput.cpp:931-967, lltoolcomp.cpp:748-756). Call it only when
+        /// <see cref="ScriptsClient.LeftButtonGrabbed"/> says a script owns the button; the flag is ephemeral.
+        /// </summary>
+        public Task SetMouseButtonAsync(bool down, CancellationToken cancellationToken = default)
+        {
+            return GetConnectedSession().SetMouseButtonAsync(down, cancellationToken);
+        }
+
+        /// <summary>
+        /// Latches the crouch (the viewer's Shift+C toggle_down). While crouched every AgentUpdate holds
+        /// the up-negative control, which ducks the avatar under obstacles; jumping or flying clears it
+        /// (LLAgent::isCrouching, llagent.cpp:355-358, 787-800). <see cref="Crouching"/> reports the state.
+        /// </summary>
+        public Task SetCrouchAsync(bool enabled, CancellationToken cancellationToken = default)
+        {
+            return GetConnectedSession().SetCrouchAsync(enabled, cancellationToken);
+        }
+
+        /// <summary>True while the latched crouch is active and the avatar is not flying.</summary>
+        public bool Crouching => GetConnectedSession().Crouching;
 
         /// <summary>
         /// Walks in a straight line toward a grid-global point and completes within 1.5 metres horizontally.

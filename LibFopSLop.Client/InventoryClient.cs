@@ -208,6 +208,25 @@ namespace LibFopSLop.Client
             return GetConnectedSession().SavePersonalNotecardAsync(itemId, asset, cancellationToken);
         }
 
+        /// <summary>
+        /// Uploads raw notecard asset bytes (Linden text with an optional LLEmbeddedItems block) to an owned personal
+        /// notecard item, confirming the new asset id. Use this to store notecards that embed inventory items; the
+        /// embedded blocks are preserved exactly.
+        /// </summary>
+        public Task<Guid> SaveNotecardAssetAsync(Guid itemId, byte[] asset, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            ArgumentNullException.ThrowIfNull(asset);
+            return GetConnectedSession().SavePersonalNotecardAsync(itemId, asset, cancellationToken);
+        }
+
+        /// <summary>Reads an owned personal notecard's raw asset bytes, including its embedded-item block.</summary>
+        public Task<byte[]> GetNotecardAssetAsync(Guid itemId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            return GetConnectedSession().GetPersonalNotecardAssetAsync(itemId, cancellationToken);
+        }
+
         /// <summary>Creates an empty personal gesture item in a folder; save its entries with <see cref="SaveGestureAsync"/>.</summary>
         public Task<InventoryItem> CreateGestureAsync(Guid folderId, string name, string description = "", CancellationToken cancellationToken = default)
         {
@@ -233,6 +252,13 @@ namespace LibFopSLop.Client
         {
             ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
             return await GetConnectedSession().GetPersonalGestureAsync(itemId, cancellationToken);
+        }
+
+        /// <summary>Reads an owned personal gesture's item metadata, entries and asset id in one download.</summary>
+        public async Task<(InventoryItem Item, Guid AssetId, Protocol.GestureFile Gesture)> GetGestureItemAsync(Guid itemId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            return await GetConnectedSession().GetPersonalGestureItemAsync(itemId, cancellationToken);
         }
 
         /// <summary>

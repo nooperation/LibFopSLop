@@ -159,12 +159,18 @@ namespace LibFopSLop.Protocol.Wire
             return body;
         }
 
-        public static byte[] Update(Guid agent, Guid session, Vector3 position, Vector3 lookAt)
+        public static byte[] Update(Guid agent, Guid session, Vector3 cameraCenter, Vector3 lookAt)
         {
-            return Update(agent, session, position, lookAt, 0);
+            return Update(agent, session, cameraCenter, lookAt, 0);
         }
 
-        public static byte[] Update(Guid agent, Guid session, Vector3 position, Vector3 lookAt, uint controls, byte state = 0, byte flags = 0, float far = 256f)
+        /// <summary>
+        /// AgentUpdate: cameraCenter is the region-local camera position (the viewer's third-person camera,
+        /// not the avatar body), lookAt the camera-at axis; left/up are derived from them. The head rotation
+        /// defaults to the body yaw; mouselook passes the camera basis so head-attached objects aim with the
+        /// view (LLAgent::getHeadRotation, llagent.cpp:3270).
+        /// </summary>
+        public static byte[] Update(Guid agent, Guid session, Vector3 cameraCenter, Vector3 lookAt, uint controls, byte state = 0, byte flags = 0, float far = 256f, Quaternion? headRotation = null)
         {
             if (float.IsFinite(far) == false || far <= 0)
             {
@@ -180,8 +186,24 @@ namespace LibFopSLop.Protocol.Wire
             var body = AgentBody(agent, session, 82);
             // LLQuaternion sends XYZ only; W is reconstructed as the nonnegative root.
             BinaryPrimitives.WriteSingleLittleEndian(body.AsSpan(40), packedYaw);
-            BinaryPrimitives.WriteSingleLittleEndian(body.AsSpan(52), packedYaw);
-            WriteVector(body.AsSpan(57), position);
+            if (headRotation is { } head)
+            {
+                var normalized = Quaternion.Normalize(head);
+                if (normalized.W < 0)
+                {
+                    normalized = Quaternion.Negate(normalized);
+                }
+
+                BinaryPrimitives.WriteSingleLittleEndian(body.AsSpan(44), normalized.X);
+                BinaryPrimitives.WriteSingleLittleEndian(body.AsSpan(48), normalized.Y);
+                BinaryPrimitives.WriteSingleLittleEndian(body.AsSpan(52), normalized.Z);
+            }
+            else
+            {
+                BinaryPrimitives.WriteSingleLittleEndian(body.AsSpan(52), packedYaw);
+            }
+
+            WriteVector(body.AsSpan(57), cameraCenter);
             WriteVector(body.AsSpan(69), forward);
             WriteVector(body.AsSpan(81), left);
             WriteVector(body.AsSpan(93), up);

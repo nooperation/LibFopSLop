@@ -298,7 +298,17 @@ namespace LibFopSLop.Client
                     ["params"] = new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>()),
                 });
                 var body = Encoding.UTF8.GetBytes(LlsdXml.Write(request));
-                var reply = await SendCapabilityAsync("CreateTaskInventoryItem", HttpMethod.Post, ct, body, LlsdXml.MediaType, null).ConfigureAwait(false);
+                // CreateTaskInventoryItem is granted by the object's region, not the agent's; the child seed
+                // is used when the object was streamed from a neighbour.
+                var reply = await SendObjectCapabilityAsync(
+                    objectId,
+                    "CreateTaskInventoryItem",
+                    HttpMethod.Post,
+                    ct,
+                    body,
+                    LlsdXml.MediaType,
+                    null,
+                    regionUnavailable: () => new ObjectException(operation + "RegionCapabilitiesUnavailable", objectId)).ConfigureAwait(false);
                 var response = InventoryAis.Map(reply.ReadLlsdXml());
                 if (InventoryAis.Field(response, "success") is not LlsdXml.Scalar<bool> success || success.Data == false)
                 {

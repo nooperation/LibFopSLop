@@ -1625,6 +1625,86 @@ namespace LibFopSLop.Client
             }
         }
 
+        /// <summary>
+        /// Starts the viewer's streaming grab (LLToolGrabBase::startGrab, lltoolgrab.cpp:380-423): resolve the
+        /// picked part and linkset root, compute the root-frame grab offset and send ObjectGrab. Unlike
+        /// <see cref="DragAsync"/> this holds no mutation lock and waits for no readback; the caller streams
+        /// pointer positions with <see cref="UpdateGrabAsync"/> and closes with <see cref="EndGrabAsync"/>.
+        /// </summary>
+        public async Task<ObjectGrabSession> BeginGrabAsync(Guid id, TouchSurfaceInfo? surface, CancellationToken token)
+        {
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, sessionToken);
+            var state = await GetStateAsync(id, linked.Token).ConfigureAwait(false);
+            if (state.Position is not { } start)
+            {
+                throw new ObjectException("GrabPositionUnavailable", id);
+            }
+
+            Guid rootId;
+            Vector3 rootStart;
+            Quaternion rootRotation;
+            Vector3 partWorld;
+            if (state.ParentLocalId == 0)
+            {
+                rootId = id;
+                rootStart = start;
+                rootRotation = state.Rotation ?? Quaternion.Identity;
+                partWorld = start;
+            }
+            else
+            {
+                if (TryGetRoot(id, out var foundRoot) == false
+                    || foundRoot.Position is not { } foundStart
+                    || foundRoot.Rotation is not { } foundRotation
+                    || foundRoot.ParentLocalId != 0)
+                {
+                    throw new ObjectException("GrabRootUnavailable", id);
+                }
+
+                rootId = foundRoot.Id;
+                rootStart = foundStart;
+                rootRotation = foundRotation;
+                partWorld = foundStart + Vector3.Transform(start, foundRotation);
+            }
+
+            // GrabOffsetInitial is (root center - picked part) rotated into the root's local frame; for a
+            // direct child that reduces to -position (lltoolgrab.cpp:397-410).
+            var grabOffset = Vector3.Transform(
+                rootStart - partWorld,
+                Quaternion.Conjugate(Quaternion.Normalize(rootRotation)));
+            var agent = login();
+            await SendObjectAsync(id, MessageId.ObjectGrab, SimMessages.ObjectGrab(agent.Agent, agent.Session, state.LocalId, grabOffset, surface), linked.Token, reliable: false).ConfigureAwait(false);
+            return new ObjectGrabSession(id, state.LocalId, rootId, grabOffset, surface, time.GetTimestamp());
+        }
+
+        /// <summary>
+        /// Streams one ObjectGrabUpdate at a region-space grab point. The caller runs the viewer's grab-plane
+        /// math (lltoolgrab.cpp:617-700); this only stamps the elapsed milliseconds.
+        /// </summary>
+        public async Task UpdateGrabAsync(ObjectGrabSession session, Vector3 grabPosition, CancellationToken token)
+        {
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, sessionToken);
+            var now = time.GetTimestamp();
+            var timeSinceLast = (uint)Math.Clamp(
+                Math.Round(time.GetElapsedTime(session.LastUpdateTimestamp, now).TotalMilliseconds),
+                0,
+                uint.MaxValue);
+            session.LastUpdateTimestamp = now;
+            var agent = login();
+            await SendObjectAsync(
+                session.ObjectId,
+                MessageId.ObjectGrabUpdate,
+                SimMessages.ObjectGrabUpdate(agent.Agent, agent.Session, session.ObjectId, session.GrabOffset, grabPosition, timeSinceLast, session.Surface),
+                linked.Token,
+                reliable: false).ConfigureAwait(false);
+        }
+
+        /// <summary>Sends ObjectDeGrab for a streaming grab; for a scripted object this doubles as the touch.</summary>
+        public Task EndGrabAsync(ObjectGrabSession session)
+        {
+            return ReleaseGrabAsync(session.ObjectId, session.LocalId, session.Surface);
+        }
+
         public async Task<ObjectSurface> SetSurfaceTextureAsync(Guid id, int face, Guid textureId, CancellationToken token)
         {
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, sessionToken);

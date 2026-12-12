@@ -19,6 +19,13 @@ namespace LibFopSLop.Avalonia.World
         public Vector3 MoonDirection { get; init; } = -Vector3.UnitZ;
         public float MoonBrightness { get; init; } = 0.5f;
         public float StarBrightness { get; init; }
+        /// <summary>
+        /// The sky frame's sun_scale/moon_scale (defaults 1.0). The heavenly-body discs use an angular
+        /// radius of 0.1 * scale * diskRadius with diskRadius 0.5 (sun) / 0.45 (moon)
+        /// (LLVOSky::updateHeavenlyBodyGeometry, llvosky.cpp:72-73,1121-1135).
+        /// </summary>
+        public float SunScale { get; init; } = 1f;
+        public float MoonScale { get; init; } = 1f;
         public Vector3 WaterColor { get; init; } = new(0.016f, 0.149f, 0.251f);
         public float WaterFogDensity { get; init; } = 2f;
         /// <summary>
@@ -113,6 +120,88 @@ namespace LibFopSLop.Avalonia.World
             : MoonIsUp
                 ? SunlightColor * MoonBrightness
                 : Vector3.Zero;
+
+        /// <summary>
+        /// Blends two resolved environment samples over a transition (<paramref name="mix"/> 0..1,
+        /// linear in time like <c>LLSettingsBlenderTimeDelta::calculateBlend</c>). The official viewer
+        /// blends the numeric sky/water settings linearly, slerps the sun and moon rotations and
+        /// switches non-numeric values such as texture ids at the 0.5 break point
+        /// (llsettingsbase.cpp:336,391, llinventory/llsettingssky.cpp:590-680). Directions are
+        /// normalized after the linear blend so the light sweeps between the two region suns.
+        /// </summary>
+        public static WorldEnvironmentLighting Lerp(
+            WorldEnvironmentLighting start,
+            WorldEnvironmentLighting end,
+            float mix)
+        {
+            var t = Math.Clamp(mix, 0f, 1f);
+            var useEnd = t > 0.5f;
+            return new WorldEnvironmentLighting(
+                end.Position,
+                BlendDirection(start.SunDirection, end.SunDirection, t),
+                Vector3.Lerp(start.SunlightColor, end.SunlightColor, t),
+                Vector3.Lerp(start.HorizonColor, end.HorizonColor, t),
+                Vector3.Lerp(start.ZenithColor, end.ZenithColor, t),
+                start.Daylight + (end.Daylight - start.Daylight) * t)
+            {
+                MoonDirection = BlendDirection(start.MoonDirection, end.MoonDirection, t),
+                MoonBrightness = Mix(start.MoonBrightness, end.MoonBrightness, t),
+                StarBrightness = Mix(start.StarBrightness, end.StarBrightness, t),
+                WaterColor = Vector3.Lerp(start.WaterColor, end.WaterColor, t),
+                WaterFogDensity = Mix(start.WaterFogDensity, end.WaterFogDensity, t),
+                WaterFogMod = Mix(start.WaterFogMod, end.WaterFogMod, t),
+                WaterFresnelScale = Mix(start.WaterFresnelScale, end.WaterFresnelScale, t),
+                WaterFresnelOffset = Mix(start.WaterFresnelOffset, end.WaterFresnelOffset, t),
+                WaterRefractionScale = Mix(start.WaterRefractionScale, end.WaterRefractionScale, t),
+                WaterRefractionScaleBelow = Mix(start.WaterRefractionScaleBelow, end.WaterRefractionScaleBelow, t),
+                CloudTextureId = useEnd ? end.CloudTextureId : start.CloudTextureId,
+                MoonTextureId = useEnd ? end.MoonTextureId : start.MoonTextureId,
+                SunTextureId = useEnd ? end.SunTextureId : start.SunTextureId,
+                WaterNormalTextureId = useEnd ? end.WaterNormalTextureId : start.WaterNormalTextureId,
+                RainbowTextureId = useEnd ? end.RainbowTextureId : start.RainbowTextureId,
+                HaloTextureId = useEnd ? end.HaloTextureId : start.HaloTextureId,
+                CloudColor = Vector3.Lerp(start.CloudColor, end.CloudColor, t),
+                CloudScale = Mix(start.CloudScale, end.CloudScale, t),
+                CloudPosDensity1 = Vector4.Lerp(start.CloudPosDensity1, end.CloudPosDensity1, t),
+                CloudPosDensity2 = Vector4.Lerp(start.CloudPosDensity2, end.CloudPosDensity2, t),
+                CloudScrollRate = Vector2.Lerp(start.CloudScrollRate, end.CloudScrollRate, t),
+                CloudVariance = Mix(start.CloudVariance, end.CloudVariance, t),
+                CloudShadow = Mix(start.CloudShadow, end.CloudShadow, t),
+                MoistureLevel = Mix(start.MoistureLevel, end.MoistureLevel, t),
+                DropletRadius = Mix(start.DropletRadius, end.DropletRadius, t),
+                IceLevel = Mix(start.IceLevel, end.IceLevel, t),
+                AtmosphericHorizonColor = Vector3.Lerp(start.AtmosphericHorizonColor, end.AtmosphericHorizonColor, t),
+                AtmosphericSunHorizonColor = Vector3.Lerp(start.AtmosphericSunHorizonColor, end.AtmosphericSunHorizonColor, t),
+                AtmosphericZenithColor = Vector3.Lerp(start.AtmosphericZenithColor, end.AtmosphericZenithColor, t),
+                AtmosphereBlueDensity = Vector3.Lerp(start.AtmosphereBlueDensity, end.AtmosphereBlueDensity, t),
+                AtmosphereBlueHorizon = Vector3.Lerp(start.AtmosphereBlueHorizon, end.AtmosphereBlueHorizon, t),
+                AtmosphereHazeDensity = Mix(start.AtmosphereHazeDensity, end.AtmosphereHazeDensity, t),
+                AtmosphereHazeHorizon = Mix(start.AtmosphereHazeHorizon, end.AtmosphereHazeHorizon, t),
+                AtmosphereDensityMultiplier = Mix(start.AtmosphereDensityMultiplier, end.AtmosphereDensityMultiplier, t),
+                AtmosphereDistanceMultiplier = Mix(start.AtmosphereDistanceMultiplier, end.AtmosphereDistanceMultiplier, t),
+                AtmosphereMaxY = Mix(start.AtmosphereMaxY, end.AtmosphereMaxY, t),
+                AtmosphereGlow = Vector3.Lerp(start.AtmosphereGlow, end.AtmosphereGlow, t),
+                AtmosphereAmbient = Vector3.Lerp(start.AtmosphereAmbient, end.AtmosphereAmbient, t),
+                AtmosphereSunlight = Vector3.Lerp(start.AtmosphereSunlight, end.AtmosphereSunlight, t),
+                AtmosphereSunGlowFactor = Mix(start.AtmosphereSunGlowFactor, end.AtmosphereSunGlowFactor, t),
+                AtmosphereCloudShadow = Mix(start.AtmosphereCloudShadow, end.AtmosphereCloudShadow, t),
+            };
+        }
+
+        private static float Mix(float start, float end, float t)
+        {
+            return start + (end - start) * t;
+        }
+
+        private static Vector3 BlendDirection(Vector3 start, Vector3 end, float t)
+        {
+            var blended = Vector3.Lerp(start, end, t);
+            return blended.LengthSquared() > 0.000001f
+                ? Vector3.Normalize(blended)
+                : t > 0.5f
+                    ? end
+                    : start;
+        }
     }
 
     /// <summary>
@@ -164,13 +253,71 @@ namespace LibFopSLop.Avalonia.World
         }
 
         /// <summary>
+        /// The sky track the viewer selects for an altitude. <c>track_altitudes</c> carries up to three
+        /// thresholds; the viewer picks the first of {0, a0, a1, a2} the altitude does not exceed and
+        /// falls back to track 4 when it exceeds all of them (LLEnvironment::calculateSkyTrackForAltitude,
+        /// llenvironment.cpp:2415-2425).
+        /// </summary>
+        public static int CalculateSkyTrackForAltitude(IReadOnlyList<double> trackAltitudes, double altitude)
+        {
+            if (double.IsFinite(altitude) == false)
+            {
+                return 1;
+            }
+
+            if (altitude <= 0)
+            {
+                return 1;
+            }
+
+            for (var index = 0; index < 3; index++)
+            {
+                var threshold = index < trackAltitudes.Count ? trackAltitudes[index] : 0;
+                if (altitude <= threshold)
+                {
+                    return index + 1;
+                }
+            }
+
+            return 4;
+        }
+
+        /// <summary>
+        /// The sky track with data at or below the altitude-selected track number. The day cycle's
+        /// track list is [water, sky 1, sky 2, sky 3, sky 4] (LLSettingsDay::TRACK_WATER=0,
+        /// TRACK_GROUND_LEVEL=1, TRACK_MAX=5), so sky track number N is <c>Tracks[N]</c>. The official
+        /// track blender walks down from the requested number until it finds a non-empty track
+        /// (llenvironment.cpp:2810-2825); a document with no usable track 1 still falls back to the
+        /// first sky track present instead of resolving to an empty one.
+        /// </summary>
+        internal static EnvironmentTrack? SelectSkyTrack(EnvironmentSettings settings, double altitude)
+        {
+            var selected = CalculateSkyTrackForAltitude(settings.TrackAltitudes, altitude);
+            for (var number = Math.Min(selected, settings.Tracks.Count - 1); number >= 1; number--)
+            {
+                var candidate = settings.Tracks[number];
+                if (candidate.Keyframes.Any(keyframe =>
+                    string.Equals(keyframe.Type, SkyType, StringComparison.OrdinalIgnoreCase)))
+                {
+                    return candidate;
+                }
+            }
+
+            return settings.Tracks.FirstOrDefault(track =>
+                track.Keyframes.Any(keyframe => string.Equals(keyframe.Type, SkyType, StringComparison.OrdinalIgnoreCase)));
+        }
+
+        /// <summary>
         /// Resolves the sun and sky colors for the current day-cycle position. <paramref name="forcedPosition"/>
         /// (0..1, wrapped) is for diagnostics and A/B captures; null uses the region's clock.
+        /// <paramref name="altitude"/> selects the authored sky track the way
+        /// LLEnvironment::calculateSkyTrackForAltitude does (the agent's region-local Z, not the camera's).
         /// </summary>
         public static WorldEnvironmentLighting? Resolve(
             EnvironmentSettings? settings,
             DateTimeOffset now,
-            double? forcedPosition = null)
+            double? forcedPosition = null,
+            double altitude = 0)
         {
             if (settings is null)
             {
@@ -189,8 +336,7 @@ namespace LibFopSLop.Avalonia.World
                 position += 1.0;
             }
 
-            var track = settings.Tracks.FirstOrDefault(track =>
-                track.Keyframes.Any(keyframe => string.Equals(keyframe.Type, SkyType, StringComparison.OrdinalIgnoreCase)));
+            var track = SelectSkyTrack(settings, altitude);
             if (track is null || track.Keyframes.Count == 0)
             {
                 return null;
@@ -269,6 +415,8 @@ namespace LibFopSLop.Avalonia.World
                 MoonDirection = moonDirection,
                 MoonBrightness = moonBrightness,
                 StarBrightness = MathF.Max(0, Lerp(firstValues.StarBrightness, secondValues.StarBrightness, blend)),
+                SunScale = Lerp(firstValues.SunScale, secondValues.SunScale, blend),
+                MoonScale = Lerp(firstValues.MoonScale, secondValues.MoonScale, blend),
                 WaterColor = waterColor,
                 WaterFogDensity = waterFogDensity,
                 WaterFogMod = waterFogMod,
@@ -748,6 +896,8 @@ namespace LibFopSLop.Avalonia.World
             var maxY = TryReadFloat(frame, "max_y", out var maxYValue) ? maxYValue : 1605f;
             var glow = ReadAtmosphereColor(frame, null, "glow", new Vector3(5f, 0.001f, -0.4799f));
             var cloudShadow = TryReadFloat(frame, "cloud_shadow", out var cloudShadowValue) ? cloudShadowValue : 0.2699f;
+            var sunScale = TryReadFloat(frame, "sun_scale", out var sunScaleValue) ? MathF.Max(0f, sunScaleValue) : 1f;
+            var moonScale = TryReadFloat(frame, "moon_scale", out var moonScaleValue) ? MathF.Max(0f, moonScaleValue) : 1f;
             // Rainbow/halo optics (skyF.glsl:94-102; defaults and ranges llsetsettingssky.cpp:936-938, 803-810).
             var moisture = Math.Clamp(TryReadFloat(frame, "moisture_level", out var moistureValue) ? moistureValue : 0f, 0f, 1f);
             var dropletRadius = Math.Clamp(TryReadFloat(frame, "droplet_radius", out var dropletValue) ? dropletValue : 800f, 5f, 1000f);
@@ -784,7 +934,9 @@ namespace LibFopSLop.Avalonia.World
                 ambient,
                 maxY,
                 glow,
-                cloudShadow);
+                cloudShadow,
+                sunScale,
+                moonScale);
         }
 
         private static Vector4 ReadAtmosphereVector4(LlsdXml.Map frame, string key, Vector4 fallback)
@@ -929,6 +1081,8 @@ namespace LibFopSLop.Avalonia.World
             Vector3 Ambient,
             float MaxY,
             Vector3 Glow,
-            float CloudShadow);
+            float CloudShadow,
+            float SunScale,
+            float MoonScale);
     }
 }

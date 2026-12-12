@@ -60,6 +60,19 @@ namespace LibFopSLop.Client
         public uint LocalId => GetConnectedSession().SelfAvatarLocalId;
 
         /// <summary>
+        /// Name-value pairs delivered for an avatar: FirstName, LastName and Title from a full object
+        /// update or a NameValuePair message (other viewers draw the group-title name-tag line from
+        /// Title), plus any script-set pairs. False when the avatar is untracked or carries none.
+        /// </summary>
+        public bool TryGetNameValues(Guid avatarId, out IReadOnlyDictionary<string, string>? nameValues)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(avatarId, Guid.Empty);
+            nameValues = null;
+            return _client.GetConnectedSessionOrNull() is { } session
+                && session.TryGetAvatarNameValues(avatarId, out nameValues);
+        }
+
+        /// <summary>
         /// Reads a resident profile through the AgentProfile capability, which is the viewer's current profile path.
         /// The legacy AvatarPropertiesRequest/Reply pair remains available as <see cref="GetProfileAsync"/>.
         /// </summary>

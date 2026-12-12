@@ -3,7 +3,9 @@ using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Client
 {
-    public sealed record ParcelPropertiesReceivedEvent(SimParcelProperties Parcel) : ClientEvent;
+    /// <param name="Parcel">The decoded parcel properties.</param>
+    /// <param name="RegionHandle">The simulator the properties came from; 0 when the caller did not record it.</param>
+    public sealed record ParcelPropertiesReceivedEvent(SimParcelProperties Parcel, ulong RegionHandle = 0) : ClientEvent;
 
     public sealed record ParcelDwellReceivedEvent(SimParcelDwell Dwell) : ClientEvent;
     public sealed record ParcelInfoReceivedEvent(ParcelInfo Parcel) : ClientEvent;
@@ -1496,7 +1498,7 @@ namespace LibFopSLop.Client
             if (parcel.SequenceId == SelectedParcelSequenceId)
             {
                 Volatile.Write(ref _selectedParcel, parcel);
-                _events.TryWrite(new ParcelPropertiesReceivedEvent(parcel));
+                _events.TryWrite(new ParcelPropertiesReceivedEvent(parcel, regionHandle));
                 lock (_diagnosticsGate)
                 {
                     if (_parcelRequestRegion == 0 || regionHandle == 0 || regionHandle == _parcelRequestRegion)
@@ -1519,7 +1521,7 @@ namespace LibFopSLop.Client
                 {
                     Volatile.Write(ref _currentParcel, parcel);
                 }
-                _events.TryWrite(new ParcelPropertiesReceivedEvent(parcel));
+                _events.TryWrite(new ParcelPropertiesReceivedEvent(parcel, regionHandle));
             }
         }
 

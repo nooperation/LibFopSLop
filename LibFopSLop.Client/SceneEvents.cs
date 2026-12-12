@@ -128,11 +128,22 @@ namespace LibFopSLop.Client
             }
 
             var rotation = entry.Rotation ?? previous?.Entity.Rotation;
+            if (entry.IsAvatar == true && Environment.GetEnvironmentVariable("LIBFOPSLOP_TRACE_AVATAR_NV") == "1")
+            {
+                // Agent probe: show whether a full avatar update carried FirstName/LastName/Title.
+                Console.Error.WriteLine($"[avatar-nv] {entry.Id} {(entry.NameValues is null ? "null" : string.Join('|', entry.NameValues.Select(pair => $"{pair.Key}={pair.Value}")))}");
+            }
+
+            // A full ObjectUpdate's NameValue block carries FirstName/LastName/Title for avatars and
+            // script name values for objects. An omitted/empty block leaves the tracked pairs intact,
+            // matching LLViewerObject::setNameValueList (only called when the field has bytes).
             Apply(previous, new SceneEntity(entry.Id, region, entry.LocalId, entry.ParentId, position)
             {
                 Rotation = rotation,
                 Velocity = entry.Velocity ?? previous?.Entity.Velocity,
                 Acceleration = entry.Acceleration ?? previous?.Entity.Acceleration,
+                NameValues = entry.NameValues ?? previous?.Entity.NameValues,
+                ReadOnlyNameValues = entry.ReadOnlyNameValues ?? previous?.Entity.ReadOnlyNameValues,
             }, entry.IsAvatar, sequence, full: true);
         }
 

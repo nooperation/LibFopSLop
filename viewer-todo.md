@@ -6,6 +6,60 @@ or new installed software as **BLOCKED** and report it instead of installing.
 Reference material: `last.jpg` (official viewer, HUDs attached, saved location), `hud.jpg` (HUDs against sky), official
 viewer source at `D:\libs\viewer\indra`.
 
+## Reported user issues (2026-12-11) — all fixed and live-verified 2026-12-12
+
+- [x] **Region-border rendering / airborne teleport.** Walking across a simulator border sometimes teleports the
+  avatar high into the air in an apparently empty place. Adjacent regions should render their terrain, objects,
+  avatars and attachments while we are near the border, like the official viewer. Investigate whether the render
+  scene drops object/avatar updates whose RegionHandle is not the active region
+  (`HandleRenderObjectChanged` returns when `changed.Object.RegionHandle != location.RegionHandle`), whether the
+  neighbour terrain offset path (`WorldTerrainCoordinates.TryGetPatchOffset`) renders neighbour ground without its
+  contents, and whether CrossedRegion/teleport arrival applies region-local coordinates without the 256 m grid
+  offset or before neighbour terrain heights are known.
+  **Root causes fixed:**
+  1. **Neighbour regions were disabled by default.** `ViewerSettings.NeighborRegionLimit` defaulted to 0, so the
+     client never opened child circuits: no neighbour terrain, prims, avatars or residents ever streamed (terrain
+     offsets were correct all along — `region_x/y` really are global metres in the handle halves). The default is
+     now 8 (all surrounding regions), with "None (current region only)" still selectable in Preferences.
+  2. **Neighbour objects and avatars were dropped by region filters.** `HandleRenderObjectChanged`,
+     `HandleRenderMaterialOverride` and `UpsertRenderAvatar` returned whenever the entity's RegionHandle was not
+     the active region. They now shift adjacent-region entities into the current region's frame with the new
+     `WorldTerrainCoordinates.TryGetSceneOffset` (unparented roots only; linked children store linkset-local
+     positions and follow their translated roots). Texture/geometry assets keep fetching through the grid caps.
+  3. **Region entry cleared the streamed world.** `HandleRegionEntered` called
+     `RenderScene.ClearPreservingSelfAvatar`, wiping terrain, objects and textures; simulators do not resend
+     terrain they already delivered to the agent as a child, so the border world stayed empty after a crossing.
+     Adjacent crossings now call the new `WorldScene.TranslateAll` to re-base every root and terrain patch by the
+     256 m handle delta; distant teleports still clear.
+  **Live verification (Ahern ↔ Morris, 2026-12-12):** connected regions (997,1002)/(997,1001)/(996,1002)/(996,1001);
+  1024 terrain patches (768 neighbour), 2743 objects, 19 avatars while walking; crossing at Ahern Y=0.84 → Morris
+  Y=253.66 kept 1024 patches/2743 objects and Z stayed ≈40 (no airborne jump); looking back into Ahern showed the
+  infohub dome, terrain and many resident name tags across the border. Sandbox Island's south edge is a void-edged
+  grid boundary (grid Y=0) and is additionally under spammer/pusher attack — the earlier "empty place" report was
+  tested there but is not representative.
+- [x] **No movement until the first jump.** WASD/forward-left-right-back does nothing right after login until the
+  avatar jumps once. Investigate movement gating and focus state (viewport focus, seated/movement-enabled flags,
+  the jump handler clearing a stuck state) and make movement work immediately after region entry.
+  **Fixed:** the broken world hit testing (below) kept focus in the hidden Chat composer, so the window's tunnel
+  key handler classified every WASD press as text entry and ignored it; clicking the Jump button moved focus out
+  of the composer, which is why a jump appeared to unlock movement. The tab switch now also re-focuses the
+  viewport after layout, and a hold set in the MovementConfirmed/RegionEntered gap is re-sent when movement
+  becomes ready instead of staying swallowed while the key auto-repeat remains suppressed. Live check: a real
+  W keydown right after login (no jump) set `HeldControls=Forward` and moved the avatar Y=154.0→163.0; keyup
+  cleared the hold.
+- [x] **Pointer clicks do not reach the world through the UI.** Diagnostics-injected presses open the object
+  context menu, but a real mouse click in the app does not. Compare the real pointer path with the diagnostics
+  injection path (hit testing, focus capture, a parent/overlay consuming the event, `PointerPressed` vs `Tapped`)
+  and verify left-click selection, the right-click linked-set menu, HUD picking and avatar clicks in the app.
+  **Root cause:** Avalonia's composition hit testing is draw-list driven; `OpenGlControlBase` renders through a
+  child composition surface and has no draw list of its own, so `InputHitTest` fell through to the tab's
+  background Grid and `OnPointerPressed` never ran. Synthetic diagnostics input called the interaction method
+  directly and hid the bug. **Fixed** by implementing `ICustomHitTest` on `WorldViewport` (claims its full bounds
+  as the official viewer's world view does). Verified with real OS input: right-click opened the object menu
+  (Touch/Properties…/Zoom In), left-click selected, wheel zoomed the camera, hover/press/release now appear in
+  the new `pointer` diagnostics category, and the window focuses the viewport on click. Added the `hitTest`
+  diagnostics action (reports the control Avalonia hits at a viewport point) to catch regressions.
+
 ## 0. Straits of Shermerville: furry avatar rendering and nametags (2026-12-10)
 
 New live location: `Straits of Shermerville`, login position `last`. A furry avatar (Nop / kyomuno.tsuki) stands in
@@ -900,12 +954,20 @@ Live Shermerville data (2026-12-10, badcoder):
 
 ## G. Blockers
 
-- [ ] **Live verification spawn.** Superseded as the general blocker on 2026-12-10: the user set the account's last
+- [x] **Live verification spawn.** Superseded as the general blocker on 2026-12-10: the user set the account's last
   location to `Straits of Shermerville` and asked for login start `last`, with a new reference `nopfront.jpg` (see
   section 0). The HUD/draw-distance/walking checks were live-verified at Moose Beach; the old request for the exact
   Bonifacio top-right coordinate from `last.jpg` is no longer needed unless those specific screenshots are revisited.
-- [ ] **Live GUI region-crossing check.** Needs a GUI session with a *connected* adjacent region. A 2026-12-11
+  Closed 2026-12-12: live checks now use the smoke location or `teleportRegion`, and the Ahern/Morris border
+  provides a reliable neighbour-crossing spawn.
+- [x] **Live GUI region-crossing check.** Needs a GUI session with a *connected* adjacent region. A 2026-12-11
   attempt at Sandbox Island's east border walked the avatar for two minutes with no handoff and no neighbour
   terrain (256 patches), with or without `LIBFOPSLOP_VIEWER_TEST_NEIGHBOR_REGIONS=8`; use a location whose sim
   links a neighbour, or drive the crossing through a region known to hand off.
+  **Done 2026-12-12 at the Ahern/Morris welcome-area border** via the new `teleportRegion` diagnostics action:
+  child agents connected to Ahern, Morris, Dore and Bonifacio (1024 terrain patches, 768 neighbour, 2743
+  objects, 19–23 avatars); a normal held walk crossed Ahern Y=0.84 → Morris Y=253.66 in one second with no
+  settling cover, kept all terrain/objects/avatars and stayed at Z≈40; looking back rendered the Ahern infohub,
+  terrain and resident tags across the border. Sandbox Island (grid 992,0) is a void-edged south boundary and
+  cannot exercise a handoff, which is why the 2026-12-11 attempt there failed.
 - [ ] Do not install packages/software; mark here and ask first.

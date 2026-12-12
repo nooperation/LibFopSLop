@@ -90,7 +90,7 @@ namespace LibFopSLop.LiveTests.Features
             });
         }
 
-        private static async Task<WorldObjectSnapshot> WaitForOwnedAttachmentAsync(SecondLifeClient client, HashSet<Guid> baseline, InventoryItem item, CancellationToken token)
+        internal static async Task<WorldObjectSnapshot> WaitForOwnedAttachmentAsync(SecondLifeClient client, HashSet<Guid> baseline, InventoryItem item, CancellationToken token)
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
             deadline.CancelAfter(TimeSpan.FromSeconds(20));
@@ -137,7 +137,7 @@ namespace LibFopSLop.LiveTests.Features
             }
         }
 
-        private static async Task WaitUntilGoneAsync(SecondLifeClient client, Guid id, CancellationToken token)
+        internal static async Task WaitUntilGoneAsync(SecondLifeClient client, Guid id, CancellationToken token)
         {
             while (true)
             {

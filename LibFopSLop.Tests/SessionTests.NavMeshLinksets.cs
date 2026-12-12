@@ -117,6 +117,26 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task RegionObjectsTreatsAnUndefinedAnswerAsNoLinksets()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            grid.RegionObjectsHandler = (_, _) => Task.FromResult(GridFixture.Ok("<llsd><undef /></llsd>"));
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                // A region without pathfinding answers <undef>; the viewer builds an empty linkset list.
+                Assert.Empty(await client.Features.GetPathfindingLinksetsAsync(token));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task PathfindingLinksetsWithoutTheCapabilitiesReportCapabilityNotGranted()
         {
             using var deadline = Watchdog();

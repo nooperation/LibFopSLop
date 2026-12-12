@@ -1,0 +1,387 @@
+using System.Diagnostics;
+using System.Numerics;
+using LibFopSLop.Protocol.Wire;
+
+namespace LibFopSLop.Client
+{
+    /// <summary>
+    /// One effect from the simulator's ViewerEffect stream. The position is region-local for the
+    /// circuit that delivered it; GlobalPosition keeps the original double-precision grid metres.
+    /// </summary>
+    public sealed record ViewerEffectReceivedEvent(SimViewerEffect Effect, ulong RegionHandle, Vector3 RegionPosition) : ClientEvent;
+
+    /// <summary>
+    /// EPointAtType in llhudeffectpointat.h. <see cref="None"/> clears an active point-at; Select and
+    /// Grab are the two states the official viewer broadcasts while an object is selected or dragged.
+    /// </summary>
+    public enum ViewerEffectPointAtTarget : byte
+    {
+        None = 0,
+        Select = 1,
+        Grab = 2,
+    }
+
+    public sealed class ViewerEffectsClient
+    {
+        // LLHUDEffectPointAt's MAX_TIMEOUT and update thresholds (llhudeffectpointat.cpp): selection and
+        // grab hits live until cleared, and position-only updates are throttled to 4 Hz and 5 cm.
+        private const float PointAtDuration = float.MaxValue / 4f;
+        private const float PointAtMoveThresholdSquared = 0.05f * 0.05f;
+        private const double PointAtResendIntervalSeconds = 1.0 / 4.0;
+
+        private readonly SecondLifeClient _client;
+        private readonly object _pointAtLock = new();
+        private Guid _pointAtEffectId;
+        private Guid _pointAtObjectId;
+        private ViewerEffectPointAtTarget _pointAtTarget;
+        private Vector3 _pointAtOffset;
+        private long _pointAtLastSendTimestamp;
+
+        internal ViewerEffectsClient(SecondLifeClient client)
+        {
+            _client = client;
+        }
+
+        /// <summary>
+        /// The effect id of the session's point-at state, or <see cref="Guid.Empty"/> before the first
+        /// send. Receivers key updates by this id (llhudeffectpointat.cpp), so it stays stable across
+        /// target changes and clears until the client is recreated.
+        /// </summary>
+        public Guid PointAtEffectId
+        {
+            get
+            {
+                lock (_pointAtLock)
+                {
+                    return _pointAtEffectId;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Sends LL_HUD_EFFECT_POINT, the teleport-in/out spiral the official viewer broadcasts from
+        /// process_teleport_finish and login (llviewermessage.cpp, llstartup.cpp). The simulator relays
+        /// it to nearby viewers; the position is Second Life global metres.
+        /// </summary>
+        public Task SendPointAsync(Vector3 globalPosition, float duration = 0.5f, Vector4? color = null, CancellationToken cancellationToken = default)
+        {
+            return _client.GetConnectedSession().SendViewerEffectAsync(
+                SimMessages.ViewerEffectPoint,
+                duration,
+                color ?? Vector4.One,
+                Guid.Empty,
+                Guid.Empty,
+                globalPosition,
+                cancellationToken);
+        }
+
+        /// <summary>
+        /// Sends LL_HUD_EFFECT_BEAM from one object to another, the spiral stream used when inventory is
+        /// given or a texture is applied (llgiveinventory.cpp, llselectmgr.cpp).
+        /// </summary>
+        public Task SendBeamAsync(Guid sourceId, Guid targetId, float duration = 1f, Vector4? color = null, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(sourceId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(targetId, Guid.Empty);
+            return _client.GetConnectedSession().SendViewerEffectAsync(
+                SimMessages.ViewerEffectBeam,
+                duration,
+                color ?? Vector4.One,
+                sourceId,
+                targetId,
+                Vector3.Zero,
+                cancellationToken);
+        }
+
+        /// <summary>
+        /// Sends LL_HUD_EFFECT_POINTAT, the selection/grab hint the official viewer broadcasts
+        /// (llselectmgr.cpp:7679, lltoolgrab.cpp:315). Nearby viewers show the avatar in the editing
+        /// pose and point its arm at the target; the target position is an object-local offset.
+        /// Repeated calls for the same target are throttled to the official 4 Hz / 5 cm rule, and the
+        /// effect id is stable so receivers replace the target instead of stacking effects.
+        /// </summary>
+        public Task PointAtAsync(
+            Guid targetObjectId,
+            Vector3 localOffset,
+            ViewerEffectPointAtTarget target = ViewerEffectPointAtTarget.Select,
+            CancellationToken cancellationToken = default)
+        {
+            if (targetObjectId == Guid.Empty)
+            {
+                throw new ArgumentException("A point-at target object is required.", nameof(targetObjectId));
+            }
+
+            if (target is not (ViewerEffectPointAtTarget.Select or ViewerEffectPointAtTarget.Grab))
+            {
+                throw new ArgumentOutOfRangeException(nameof(target), "Use Select or Grab; call ClearPointAtAsync to clear.");
+            }
+
+            Guid effectId;
+            lock (_pointAtLock)
+            {
+                var now = Stopwatch.GetTimestamp();
+                var targetChanged = target != _pointAtTarget || targetObjectId != _pointAtObjectId;
+                var moved = Vector3.DistanceSquared(localOffset, _pointAtOffset) > PointAtMoveThresholdSquared;
+                var elapsed = _pointAtLastSendTimestamp == 0
+                    ? double.PositiveInfinity
+                    : Stopwatch.GetElapsedTime(_pointAtLastSendTimestamp, now).TotalSeconds;
+                if (targetChanged == false && (moved == false || elapsed < PointAtResendIntervalSeconds))
+                {
+                    return Task.CompletedTask;
+                }
+
+                if (_pointAtEffectId == Guid.Empty)
+                {
+                    _pointAtEffectId = Guid.NewGuid();
+                }
+
+                effectId = _pointAtEffectId;
+                _pointAtTarget = target;
+                _pointAtObjectId = targetObjectId;
+                _pointAtOffset = localOffset;
+                _pointAtLastSendTimestamp = now;
+            }
+
+            return _client.GetConnectedSession().SendPointAtEffectAsync(
+                effectId,
+                (byte)target,
+                targetObjectId,
+                localOffset,
+                PointAtDuration,
+                cancellationToken);
+        }
+
+        /// <summary>
+        /// Clears an active point-at with the official clear row: the same effect id, type NONE, a null
+        /// target, the zero position and a zero duration (LLHUDEffectPointAt::setPointAt's CLEAR path).
+        /// Idempotent — no packet is sent when nothing is active.
+        /// </summary>
+        public Task ClearPointAtAsync(CancellationToken cancellationToken = default)
+        {
+            Guid effectId;
+            lock (_pointAtLock)
+            {
+                if (_pointAtTarget == ViewerEffectPointAtTarget.None || _pointAtEffectId == Guid.Empty)
+                {
+                    return Task.CompletedTask;
+                }
+
+                effectId = _pointAtEffectId;
+                _pointAtTarget = ViewerEffectPointAtTarget.None;
+                _pointAtObjectId = Guid.Empty;
+                _pointAtOffset = Vector3.Zero;
+                _pointAtLastSendTimestamp = Stopwatch.GetTimestamp();
+            }
+
+            return _client.GetConnectedSession().SendPointAtEffectAsync(
+                effectId,
+                SimMessages.PointAtTargetNone,
+                Guid.Empty,
+                Vector3.Zero,
+                0f,
+                cancellationToken);
+        }
+
+        /// <summary>
+        /// Sends LL_HUD_EFFECT_RESET_SKELETON, the avatar menu's "Reset Skeleton" (resetAnimations
+        /// false) or "Reset Skeleton and Animations" (true) broadcast (llviewermenu.cpp;
+        /// llhudeffectresetskeleton.cpp). Nearby viewers reset the target avatar's skeleton; with the
+        /// flag the owner's animations stop and propagate through the simulator.
+        /// </summary>
+        public Task SendResetSkeletonAsync(
+            Guid targetObjectId,
+            bool resetAnimations,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(targetObjectId, Guid.Empty);
+            return _client.GetConnectedSession().SendResetSkeletonEffectAsync(
+                Guid.NewGuid(),
+                targetObjectId,
+                resetAnimations,
+                cancellationToken);
+        }
+    }
+
+    internal sealed partial class ClientSession
+    {
+        private const int MaximumViewerEffectRows = 64;
+        private bool _teleportArrivalEffectPending;
+
+        /// <summary>
+        /// LLAgent's default EffectColor in this source tree is cyan (llagent.cpp:452); the teleport
+        /// spirals use it for the POINT effect colour.
+        /// </summary>
+        private static readonly Vector4 TeleportEffectColor = new(0f, 1f, 1f, 1f);
+
+        /// <summary>
+        /// The arrival half of process_teleport_finish's "TeleportEnd" spiral: queued once the new
+        /// region's AgentMovementComplete gives the agent its destination position, so the effect is
+        /// broadcast through the new simulator to residents already there.
+        /// </summary>
+        private void QueueTeleportArrivalEffect(Vector3 regionPosition, ulong regionHandle)
+        {
+            QueuePointSpiralEffect(regionPosition, regionHandle, requireReady: false);
+        }
+
+        /// <summary>LLAgent's login spiral (llstartup.cpp:1916): broadcast once the first region is ready.</summary>
+        private void QueueLoginEffect(Vector3 regionPosition, ulong regionHandle)
+        {
+            QueuePointSpiralEffect(regionPosition, regionHandle, requireReady: true);
+        }
+
+        /// <summary>The departure spiral at the origin region, sent before the promotion swaps circuits.</summary>
+        private void QueueTeleportDepartureEffect(ulong regionHandle)
+        {
+            if (_avatarPosition is { } position)
+            {
+                QueuePointSpiralEffect(position, regionHandle, requireReady: true);
+            }
+        }
+
+        private void QueuePointSpiralEffect(Vector3 regionPosition, ulong regionHandle, bool requireReady)
+        {
+            var originX = (double)(regionHandle >> 32);
+            var originY = (double)(regionHandle & 0xFFFF_FFFF);
+            var globalPosition = new Vector3(
+                (float)(originX + regionPosition.X),
+                (float)(originY + regionPosition.Y),
+                regionPosition.Z);
+            _ = SendPointSpiralEffectAsync(globalPosition, requireReady);
+        }
+
+        private async Task SendPointSpiralEffectAsync(Vector3 globalPosition, bool requireReady)
+        {
+            try
+            {
+                await SendViewerEffectAsync(
+                    SimMessages.ViewerEffectPoint,
+                    0.5f,
+                    TeleportEffectColor,
+                    Guid.Empty,
+                    Guid.Empty,
+                    globalPosition,
+                    _stopToken,
+                    requireReady).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                // The teleport/login spiral is cosmetic; a closing or reconnecting circuit must not fault the session.
+            }
+        }
+
+        internal Task SendViewerEffectAsync(
+            byte type,
+            float duration,
+            Vector4 color,
+            Guid sourceId,
+            Guid targetId,
+            Vector3 globalPosition,
+            CancellationToken token,
+            bool requireReady = true)
+        {
+            var typeData = SimMessages.SpiralEffectData(sourceId, targetId, globalPosition.X, globalPosition.Y, globalPosition.Z);
+            return SendViewerEffectCoreAsync(type, duration, color, Guid.NewGuid(), typeData, token, requireReady);
+        }
+
+        /// <summary>
+        /// Sends one LL_HUD_EFFECT_POINTAT row. The effect ID is stable for the lifetime of the
+        /// session's point-at state so receivers replace the target instead of accumulating effects
+        /// (LLHUDEffectPointAt::setPointAt); a clear is a NONE row with zero duration and a null target.
+        /// </summary>
+        internal Task SendPointAtEffectAsync(
+            Guid effectId,
+            byte targetType,
+            Guid targetObjectId,
+            Vector3 targetOffset,
+            float duration,
+            CancellationToken token,
+            bool requireReady = true)
+        {
+            var login = _login ?? throw new InvalidOperationException("Sending a viewer effect requires a ready session.");
+            var typeData = SimMessages.PointAtEffectData(
+                login.Agent,
+                targetObjectId,
+                targetOffset.X,
+                targetOffset.Y,
+                targetOffset.Z,
+                targetType);
+            return SendViewerEffectCoreAsync(SimMessages.ViewerEffectPointAt, duration, Vector4.One, effectId, typeData, token, requireReady);
+        }
+
+        /// <summary>
+        /// Sends one LL_HUD_EFFECT_RESET_SKELETON row, the avatar menu's skeleton reset. The 17-byte
+        /// TypeData carries the target avatar and the reset-animations flag; the Effect AgentID is the
+        /// source avatar (llhudeffectresetskeleton.cpp).
+        /// </summary>
+        internal Task SendResetSkeletonEffectAsync(
+            Guid effectId,
+            Guid targetObjectId,
+            bool resetAnimations,
+            CancellationToken token,
+            bool requireReady = true)
+        {
+            if (targetObjectId == Guid.Empty)
+            {
+                throw new ArgumentException("A reset-skeleton target avatar is required.", nameof(targetObjectId));
+            }
+
+            var typeData = SimMessages.ResetSkeletonEffectData(targetObjectId, resetAnimations);
+            return SendViewerEffectCoreAsync(
+                SimMessages.ViewerEffectResetSkeleton,
+                1f,
+                Vector4.One,
+                effectId,
+                typeData,
+                token,
+                requireReady);
+        }
+
+        private Task SendViewerEffectCoreAsync(
+            byte type,
+            float duration,
+            Vector4 color,
+            Guid effectId,
+            byte[] typeData,
+            CancellationToken token,
+            bool requireReady)
+        {
+            if (float.IsFinite(duration) == false || duration < 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(duration), "Duration must be finite and non-negative.");
+            }
+
+            var login = _login ?? throw new InvalidOperationException("Sending a viewer effect requires a ready session.");
+            if ((requireReady == true && _ready == false) || _closing == true)
+            {
+                throw new InvalidOperationException("Sending a viewer effect requires a ready session.");
+            }
+
+            var body = SimMessages.ViewerEffect(login.Agent, login.Session, effectId, type, duration, color, typeData);
+            return SendRawAsync(MessageId.ViewerEffect, body, reliable: true, zeroCode: true, token);
+        }
+
+        private void ObserveViewerEffects(Packet packet, ulong regionHandle)
+        {
+            if (SimMessages.TryReadViewerEffects(packet.Body, MaximumViewerEffectRows, out var effects) == false)
+            {
+                return;
+            }
+
+            foreach (var effect in effects)
+            {
+                var regionPosition = effect.HasGlobalPosition
+                    ? ToRegionPosition(effect.GlobalX, effect.GlobalY, effect.GlobalZ, regionHandle)
+                    : Vector3.Zero;
+                _events.TryWrite(new ViewerEffectReceivedEvent(effect, regionHandle, regionPosition));
+            }
+        }
+
+        /// <summary>Region handles store the region's south-west corner in global metres.</summary>
+        private static Vector3 ToRegionPosition(double globalX, double globalY, double globalZ, ulong regionHandle)
+        {
+            var originX = (double)(regionHandle >> 32);
+            var originY = (double)(regionHandle & 0xFFFF_FFFF);
+            return new Vector3((float)(globalX - originX), (float)(globalY - originY), (float)globalZ);
+        }
+    }
+}

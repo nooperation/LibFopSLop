@@ -1,4 +1,5 @@
 using System.Numerics;
+using LibFopSLop.Avalonia.Input;
 using LibFopSLop.Avalonia.World;
 using LibFopSLop.Client;
 
@@ -46,6 +47,37 @@ public sealed class WorldSceneTests
             ((ulong)(1000 + 200) << 32) | 2000UL,
             16,
             out _,
+            out _));
+    }
+
+    [Fact]
+    public void SceneOffsetsShiftNeighborRegionEntitiesIntoTheCurrentFrame()
+    {
+        var current = ((ulong)1000 << 32) | 2000UL;
+        var east = ((ulong)(1000 + WorldTerrainCoordinates.RegionSize) << 32) | 2000UL;
+        var south = ((ulong)1000 << 32) | (2000UL - WorldTerrainCoordinates.RegionSize);
+        var northEast = ((ulong)(1000 + WorldTerrainCoordinates.RegionSize) << 32)
+            | (2000UL + WorldTerrainCoordinates.RegionSize);
+
+        Assert.True(WorldTerrainCoordinates.TryGetSceneOffset(current, current, out var same));
+        Assert.Equal(Vector3.Zero, same);
+        Assert.True(WorldTerrainCoordinates.TryGetSceneOffset(current, east, out var eastOffset));
+        Assert.Equal(new Vector3(WorldTerrainCoordinates.RegionSize, 0, 0), eastOffset);
+        Assert.True(WorldTerrainCoordinates.TryGetSceneOffset(current, south, out var southOffset));
+        Assert.Equal(new Vector3(0, -WorldTerrainCoordinates.RegionSize, 0), southOffset);
+        Assert.True(WorldTerrainCoordinates.TryGetSceneOffset(current, northEast, out var diagonalOffset));
+        Assert.Equal(
+            new Vector3(WorldTerrainCoordinates.RegionSize, WorldTerrainCoordinates.RegionSize, 0),
+            diagonalOffset);
+        // Two regions away is outside the child-agent range, and a handle that is not on the 256 m
+        // region grid cannot be mapped.
+        Assert.False(WorldTerrainCoordinates.TryGetSceneOffset(
+            current,
+            ((ulong)(1000 + WorldTerrainCoordinates.RegionSize * 2) << 32) | 2000UL,
+            out _));
+        Assert.False(WorldTerrainCoordinates.TryGetSceneOffset(
+            current,
+            ((ulong)(1000 + 128) << 32) | 2000UL,
             out _));
     }
 
@@ -166,6 +198,186 @@ public sealed class WorldSceneTests
     }
 
     [Fact]
+    public void CameraConstraintPlanePullsTheEyeInsideTheHalfPlane()
+    {
+        var camera = new WorldCamera();
+        camera.Update(new Vector3(100, 100, 30), Vector3.UnitY);
+        var free = camera.CapturePose();
+
+        // A wall just behind the avatar's back (eye at y≈97.9): the official clamp keeps the eye
+        // CAMERA_COLLIDE_EPSILON (0.1 m) outside the half-plane (llagentcamera.cpp:1940-1979).
+        camera.ConstraintPlane = new Vector4(0, 1, 0, 98.5f);
+        var constrained = camera.CapturePose();
+        Assert.InRange(constrained.Eye.Y, 98.5f, 98.61f);
+        Assert.Equal(constrained.Focus, free.Focus);
+
+        camera.ConstraintPlane = null;
+        AssertVector(free.Eye, camera.CapturePose().Eye);
+    }
+
+    [Fact]
+    public void KeyboardCameraInputAppliesTheOfficialRates()
+    {
+        var camera = new WorldCamera();
+        camera.Update(new Vector3(100, 100, 30), Vector3.UnitY);
+        var initial = camera.CaptureView();
+        var initialDistance = Vector3.Distance(camera.CapturePose().Eye, camera.CapturePose().Focus);
+
+        // One second of held Alt+Right orbits 90 degrees (llagentcamera.cpp:1303).
+        camera.ApplyCameraInput(WorldCameraInput.OrbitRight, 1f);
+        var orbited = camera.CaptureView();
+        Assert.Equal(initial.OrbitYaw + MathF.PI / 2f, orbited.OrbitYaw, 3);
+
+        // One second of Alt+W dollies at the focus distance per second: 0.99^100 of the distance.
+        camera.ApplyCameraInput(WorldCameraInput.ZoomIn, 1f);
+        var zoomedDistance = Vector3.Distance(camera.CapturePose().Eye, camera.CapturePose().Focus);
+        Assert.InRange(zoomedDistance / initialDistance, 0.35f, 0.38f);
+
+        // Panning moves the focus instead of the orbit angles (5 m/s).
+        var focus = camera.CapturePose().Focus;
+        camera.ApplyCameraInput(WorldCameraInput.PanRight, 1f);
+        var pannedFocus = camera.CapturePose().Focus;
+        Assert.InRange(Vector3.Distance(focus, pannedFocus), 4.9f, 5.1f);
+    }
+
+    [Fact]
+    public void CameraRollTiltsThePoseUpAxisAndResets()
+    {
+        var camera = new WorldCamera();
+        camera.Update(new Vector3(100, 100, 30), Vector3.UnitY);
+        var basePose = camera.CapturePose();
+        Assert.Equal(new Vector3(0, 0, 1), basePose.Up);
+
+        // Two seconds of Shift+E rolls 90 degrees (llagentcamera.cpp ROLL_RATE 45 deg/s).
+        camera.ApplyCameraInput(WorldCameraInput.RollRight, 2f);
+        var rolled = camera.CapturePose();
+        Assert.InRange(MathF.Abs(Vector3.Dot(rolled.Up, new Vector3(0, 0, 1))), 0f, 0.01f);
+        Assert.Equal(basePose.Eye, rolled.Eye);
+        Assert.Equal(basePose.Focus, rolled.Focus);
+
+        camera.ResetRoll();
+        Assert.Equal(new Vector3(0, 0, 1), camera.CapturePose().Up);
+    }
+
+    [Fact]
+    public void MouselookPlacesTheEyeAtTheHeadLookingAlongTheHeading()
+    {
+        var camera = new WorldCamera();
+        var position = new Vector3(100, 100, 30);
+        var heading = new Vector3(MathF.Cos(0.5f), MathF.Sin(0.5f), 0.3f);
+        camera.Update(position, heading);
+        camera.Mouselook = true;
+
+        var pose = camera.CapturePose();
+        Assert.Equal(position + new Vector3(0, 0, 1.65f), pose.Eye);
+        var direction = Vector3.Normalize(pose.Focus - pose.Eye);
+        Assert.InRange(Vector3.Dot(direction, Vector3.Normalize(heading)), 0.9999f, 1f);
+
+        camera.Mouselook = false;
+        Assert.True(Vector3.Distance(camera.CapturePose().Eye, position) > 2f);
+    }
+
+    [Fact]
+    public void MouselookEyeHeightFollowsTheAnimatedHead()
+    {
+        var camera = new WorldCamera();
+        var position = new Vector3(5, 6, 7);
+        camera.Update(position, Vector3.UnitX);
+        camera.Mouselook = true;
+        Assert.Equal(position + new Vector3(0, 0, 1.65f), camera.CapturePose().Eye);
+
+        // A small or mesh-body avatar's measured head lowers the first-person eye.
+        camera.MouselookEyeHeight = 0.95f;
+        Assert.Equal(position + new Vector3(0, 0, 0.95f), camera.CapturePose().Eye);
+
+        // A non-finite height falls back to the classic avatar; absurd values clamp to the head range.
+        camera.MouselookEyeHeight = float.NaN;
+        Assert.Equal(1.65f, camera.MouselookEyeHeight);
+        camera.MouselookEyeHeight = 20f;
+        Assert.Equal(4f, camera.MouselookEyeHeight);
+    }
+
+    [Fact]
+    public void ZoomingInAtTheMinimumFollowDistanceRequestsMouselook()
+    {
+        var camera = new WorldCamera();
+        camera.Update(new Vector3(10, 20, 30), Vector3.UnitY);
+        // Eight notches reach the official 0.25x minimum (2^(0.25 * 8) = 4).
+        for (var notch = 0; notch < 8; notch++)
+        {
+            Assert.False(camera.WheelZoom(1));
+        }
+
+        // Turning the wheel in once more at the minimum asks the shell to enter mouselook.
+        Assert.True(camera.WheelZoom(1));
+        Assert.False(camera.WheelZoom(-1));
+    }
+
+    [Fact]
+    public void ShiftAndControlWheelHeightTweaksMoveTheFocusAndTheCamera()
+    {
+        var camera = new WorldCamera();
+        camera.Update(new Vector3(100, 100, 30), Vector3.UnitY);
+        var baseline = camera.CapturePose();
+
+        // Shift+wheel raises the focus point (FocusOffsetRearView z); the eye follows it.
+        camera.AdjustFocusHeight(0.5f);
+        var focused = camera.CapturePose();
+        Assert.Equal(baseline.Focus + new Vector3(0, 0, 0.5f), focused.Focus);
+        Assert.Equal(baseline.Eye + new Vector3(0, 0, 0.5f), focused.Eye);
+
+        // Ctrl+wheel raises the camera relative to the focus (CameraOffsetRearView z).
+        camera.AdjustCameraHeight(0.25f);
+        var raised = camera.CapturePose();
+        Assert.Equal(focused.Focus, raised.Focus);
+        Assert.Equal(focused.Eye + new Vector3(0, 0, 0.25f), raised.Eye);
+    }
+
+    [Fact]
+    public void TranslatingAFocusedCameraMovesEyeAndFocusTogether()
+    {
+        var camera = new WorldCamera();
+        camera.Update(new Vector3(100, 100, 30), Vector3.UnitY);
+        var initial = camera.CapturePose();
+        camera.FocusAt(initial.Eye + Vector3.UnitX);
+        var focused = camera.CapturePose();
+
+        // The viewport feeds a tracked object's per-frame delta here (mTrackFocusObject).
+        camera.TranslateFocus(new Vector3(0, 3, 0));
+        var moved = camera.CapturePose();
+        Assert.Equal(focused.Focus + new Vector3(0, 3, 0), moved.Focus);
+        Assert.Equal(focused.Eye + new Vector3(0, 3, 0), moved.Eye);
+    }
+
+    [Fact]
+    public void FlycamFreesTheCameraAndMovesAtTheOfficialRates()
+    {
+        var camera = new WorldCamera();
+        camera.Update(new Vector3(100, 100, 30), Vector3.UnitY);
+        var third = camera.CapturePose();
+        camera.EnterFlycam();
+        var start = camera.CapturePose();
+        Assert.Equal(third.Eye, start.Eye);
+        var forward = Vector3.Normalize(start.Focus - start.Eye);
+        Assert.InRange(Vector3.Dot(forward, Vector3.Normalize(third.Focus - third.Eye)), 0.9999f, 1f);
+
+        // MAX_FLYCAM_SPEED is 10 m/s (llagentcamera.cpp updateFlycam).
+        camera.ApplyFlycamInput(WorldFlycamInput.Forward, 1f);
+        var moved = camera.CapturePose();
+        Assert.InRange(Vector3.Distance(moved.Eye, start.Eye), 9.99f, 10.01f);
+
+        // YAW_RATE_FACTOR is 0.9 rad/s.
+        camera.ApplyFlycamInput(WorldFlycamInput.YawLeft, 1f);
+        var turned = camera.CapturePose();
+        var newForward = Vector3.Normalize(turned.Focus - turned.Eye);
+        var angle = MathF.Acos(Math.Clamp(Vector3.Dot(forward, newForward), -1f, 1f));
+        Assert.InRange(angle, 0.89f, 0.91f);
+
+        camera.ExitFlycam();
+        Assert.NotEqual(moved.Eye, camera.CapturePose().Eye);
+    }
+
+    [Fact]
     public void AvatarSceneObjectsProduceVisibleHumanoidGeometryAndCanBeRemoved()
     {
         var id = Guid.NewGuid();
@@ -189,6 +401,47 @@ public sealed class WorldSceneTests
         Assert.Equal(new Vector3(129, 128, 24), Assert.Single(scene.Capture().Objects).Position);
         Assert.True(scene.Remove(id));
         Assert.Empty(scene.Capture().Objects);
+    }
+
+    [Fact]
+    public void TranslateAllRebasesRootsAndTerrainForARegionCrossing()
+    {
+        var scene = new WorldScene();
+        var rootId = Guid.NewGuid();
+        var childId = Guid.NewGuid();
+        scene.AddOrUpdate(new WorldSceneObject(
+            rootId,
+            10,
+            0,
+            new Vector3(1, 2, 3),
+            Quaternion.Identity,
+            Vector3.One,
+            WorldPrimitiveShape.Box,
+            Vector4.One));
+        scene.AddOrUpdate(new WorldSceneObject(
+            childId,
+            11,
+            10,
+            new Vector3(0.5f, 0, 0),
+            Quaternion.Identity,
+            Vector3.One,
+            WorldPrimitiveShape.Box,
+            Vector4.One));
+        scene.AddOrUpdate(new WorldTerrainPatch(0, 0, 16, new float[16 * 16]));
+        var revision = scene.Revision;
+
+        scene.TranslateAll(new Vector3(WorldTerrainCoordinates.RegionSize, -WorldTerrainCoordinates.RegionSize, 0));
+
+        var snapshot = scene.Capture();
+        var root = snapshot.Objects.Single(worldObject => worldObject.Id == rootId);
+        var child = snapshot.Objects.Single(worldObject => worldObject.Id == childId);
+        Assert.Equal(new Vector3(257, -254, 3), root.Position);
+        // Linked children keep their linkset-local transform; they follow the translated root.
+        Assert.Equal(new Vector3(0.5f, 0, 0), child.Position);
+        var terrain = Assert.Single(snapshot.Terrain);
+        Assert.Equal(16, terrain.PatchX);
+        Assert.Equal(-16, terrain.PatchY);
+        Assert.True(snapshot.Revision > revision);
     }
 
     [Fact]
@@ -1630,6 +1883,50 @@ public sealed class WorldSceneTests
     }
 
     [Fact]
+    public void AnimeshPaletteChangesInvalidateOnlyTheAffectedStaticCell()
+    {
+        var scene = new WorldScene();
+        var animatedId = Guid.NewGuid();
+        var staticId = Guid.NewGuid();
+        scene.AddOrUpdate(CreateObject(animatedId, new Vector3(10, 10, 0)) with { LocalId = 10 });
+        scene.AddOrUpdate(CreateObject(staticId, new Vector3(60, 60, 0)) with { LocalId = 11 });
+        var cache = new WorldStaticCellCache();
+        var snapshot = scene.Capture();
+        var bind = WorldMeshBuilder.Build(
+            snapshot,
+            Vector3.Zero,
+            200,
+            includeAvatars: false,
+            geometryFilter: WorldGeometryFilter.Static,
+            staticCellCache: cache,
+            reuseStaticCells: true);
+        Assert.Contains(bind.StaticCells, layout => layout.ContainsObject(animatedId));
+
+        // ObjectAnimation does not bump scene cell serials, so the palette membership itself must
+        // invalidate the animated object's cell and only that cell.
+        var hitsBefore = cache.Hits;
+        var missesBefore = cache.Misses;
+        var palettes = new Dictionary<Guid, Matrix4x4[]>
+        {
+            [animatedId] = [Matrix4x4.Identity],
+        };
+        var animated = WorldMeshBuilder.Build(
+            snapshot,
+            Vector3.Zero,
+            200,
+            includeAvatars: false,
+            geometryFilter: WorldGeometryFilter.Static,
+            staticCellCache: cache,
+            reuseStaticCells: true,
+            animeshPalettes: palettes);
+
+        Assert.Equal(WorldScene.StaticCellCount - 1, cache.Hits - hitsBefore);
+        Assert.Equal(1, cache.Misses - missesBefore);
+        Assert.DoesNotContain(animated.StaticCells, layout => layout.ContainsObject(animatedId));
+        Assert.Contains(animated.StaticCells, layout => layout.ContainsObject(staticId));
+    }
+
+    [Fact]
     public void CameraMovesReuseCellsWhoseLodDistanceDidNotChange()
     {
         var scene = new WorldScene();
@@ -2619,6 +2916,55 @@ public sealed class WorldSceneTests
     }
 
     [Fact]
+    public void WaterBodiesRenderEachRegionAtItsOwnHeight()
+    {
+        var scene = new WorldScene();
+        scene.AddOrUpdate(new WorldTerrainPatch(0, 0, 16, new float[16 * 16]));
+        scene.SetWaterHeight(20);
+        scene.SetWaterBodies(
+        [
+            new WorldWaterBody(20, 0, 0, 256, 256),
+            new WorldWaterBody(25, -256, 0, 0, 256),
+        ]);
+
+        var mesh = WorldMeshBuilder.Build(scene.Capture(), new Vector3(8, 8, 5), 32);
+        Assert.Contains(mesh.Vertices, vertex => Math.Abs(vertex.Position.Y - 20) < 0.001f);
+        Assert.Contains(mesh.Vertices, vertex => Math.Abs(vertex.Position.Y - 25) < 0.001f);
+
+        // Without connected bodies the camera-range fallback uses the agent region's height only, which
+        // keeps the fixture and pre-neighbour path on the single-plane behavior.
+        scene.SetWaterBodies([]);
+        var fallback = WorldMeshBuilder.Build(scene.Capture(), new Vector3(8, 8, 5), 32);
+        Assert.Contains(fallback.Vertices, vertex => Math.Abs(vertex.Position.Y - 20) < 0.001f);
+        Assert.DoesNotContain(fallback.Vertices, vertex => Math.Abs(vertex.Position.Y - 25) < 0.001f);
+    }
+
+    [Fact]
+    public void TerrainPatchesUseTheirRegionsMaterial()
+    {
+        var scene = new WorldScene();
+        scene.AddOrUpdate(new WorldTerrainPatch(0, 0, 16, new float[16 * 16]) { RegionHandle = 1 });
+        scene.AddOrUpdate(new WorldTerrainPatch(1, 0, 16, new float[16 * 16]) { RegionHandle = 2 });
+        scene.SetTerrainMaterial(new WorldTerrainMaterial([], [], []));
+        scene.SetTerrainMaterials(new Dictionary<ulong, WorldTerrainMaterial>
+        {
+            [2] = new WorldTerrainMaterial([], [5, 10, 15, 20], [6, 6, 6, 6]),
+        });
+
+        var snapshot = scene.Capture();
+        Assert.Equal(2, snapshot.Terrain.Count);
+        Assert.Contains(snapshot.Terrain, patch => patch.RegionHandle == 2);
+        Assert.Single(snapshot.TerrainMaterials);
+        var mesh = WorldMeshBuilder.Build(snapshot, new Vector3(8, 8, 5), 128);
+        var terrainBatches = mesh.Batches.Where(batch => batch.IsTerrain).ToArray();
+
+        Assert.Equal(162, mesh.Vertices.Length);
+        Assert.Equal(2, terrainBatches.Length);
+        Assert.Contains(terrainBatches, batch => batch.TerrainHeightStarts.SequenceEqual(new[] { 5f, 10f, 15f, 20f }));
+        Assert.Contains(terrainBatches, batch => batch.TerrainHeightStarts.Count == 0);
+    }
+
+    [Fact]
     public void TerrainBatchAdvertisesLegacyBlendTexturesWithoutPbrMaterials()
     {
         var textureIds = Enumerable.Range(0, 4).Select(_ => Guid.NewGuid()).ToArray();
@@ -2899,6 +3245,21 @@ public sealed class WorldSceneTests
         var afterRelease = scene.Capture();
         Assert.NotSame(beforeRelease, afterRelease);
         Assert.Empty(afterRelease.Textures[textureId].Rgba);
+    }
+
+    [Fact]
+    public void MarkingProbesStaleBumpsTheCaptureRevision()
+    {
+        // The viewport includes this revision in its probe-capture key, so a settled environment
+        // change recaptures static probe cubemaps (the viewer resets reflection maps on sky changes).
+        var scene = new WorldScene();
+        var before = scene.GetProbeRevision();
+        scene.MarkProbesStale();
+        Assert.Equal(before + 1, scene.GetProbeRevision());
+        var cleared = new WorldScene();
+        var clearedBefore = cleared.GetProbeRevision();
+        cleared.Clear();
+        Assert.True(cleared.GetProbeRevision() > clearedBefore);
     }
 
     private static WorldSceneObject CreateObject(Guid id, Vector3 position)

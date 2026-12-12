@@ -223,6 +223,12 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
             };
 
+            // Region environment transitions run only while a blend is active; the official viewer
+            // republishes the blended sky/water uniforms every frame for the transition span
+            // (LLEnvironment::update), so 15 Hz keeps the 5 s border fade visually smooth.
+            _environmentTransitionTimer = new DispatcherTimer(DispatcherPriority.Default) { Interval = TimeSpan.FromMilliseconds(66) };
+            _environmentTransitionTimer.Tick += (_, _) => RefreshEnvironmentLighting();
+
             _radarTimer = new DispatcherTimer(DispatcherPriority.Normal) { Interval = TimeSpan.FromSeconds(2) };
             _radarTimer.Tick += (_, _) =>
             {
@@ -843,6 +849,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 _selfDisplayName = string.Empty;
                 UpdateSelfName();
                 State = SessionState.Connected;
+                BeginGesturePrefetch();
                 if (initialDrawDistance != EffectiveWorldDrawDistance)
                 {
                     _ = UpdateSimulatorDrawDistanceAsync();
@@ -948,8 +955,27 @@ namespace LibFopSLop.Avalonia.ViewModels
             _worldTimer.Stop();
             _lodScanTimer.Stop();
             _avatarAnimationTimer.Stop();
+            _environmentTransitionTimer.Stop();
             _radarTimer.Stop();
+            _environmentTransitionTimer.Stop();
             RenderScene.Clear();
+            _renderRegionHandle = 0;
+            // Environment documents are per session/region; a later login to the same region must
+            // fetch its own instead of keeping the previous session's sky frozen.
+            _environmentSettings = null;
+            _regionEnvironmentSettings = null;
+            _parcelEnvironmentSettings = null;
+            _parcelEnvironmentId = null;
+            _parcelEnvironmentRequestId = 0;
+            _pushedEnvironment = null;
+            _environmentPushGeneration++;
+            _environmentRegionHandle = 0;
+            _environmentRequestHandle = 0;
+            _environmentTransitionFrom = null;
+            _lastEnvironmentPosition = double.NaN;
+            _lastEnvironmentTrack = -1;
+            RenderEnvironmentLighting = null;
+            _terrainMaterialsByRegion.Clear();
             _renderMaterialCache.Clear();
             _wornGeometryRetries.Clear();
             _hasRenderObjectLodScan = false;
@@ -1112,6 +1138,15 @@ namespace LibFopSLop.Avalonia.ViewModels
                 if (location is null)
                 {
                     return;
+                }
+
+                if (_environmentSettings is null)
+                {
+                    // RegionEntered can be delivered while the client session's Connected task is
+                    // still completing, so the first environment request may fail; retry on the
+                    // world tick until the region's document installs. The request guard keeps a
+                    // terminal "capability not granted" result from retrying.
+                    RefreshRenderEnvironmentRegion(client, location.RegionHandle);
                 }
 
                 PositionText = FormattableString.Invariant(
@@ -1525,6 +1560,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _worldTimer.Stop();
             _lodScanTimer.Stop();
             _avatarAnimationTimer.Stop();
+            _environmentTransitionTimer.Stop();
             _radarTimer.Stop();
             _groupRosterSyncTimer.Stop();
             RenderScene.Clear();

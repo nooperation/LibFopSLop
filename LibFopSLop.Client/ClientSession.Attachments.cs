@@ -306,5 +306,25 @@ namespace LibFopSLop.Client
                 return true;
             }, token);
         }
+
+        /// <summary>
+        /// Detaches a worn attachment into inventory with DetachAttachmentIntoInv, keyed by the
+        /// attachment's inventory item id. The simulator removes the object and keeps the item in the
+        /// agent's inventory; the viewer uses this exact message when removing an outfit item
+        /// (LLVOAvatarSelf::detachAttachmentIntoInventory, llvoavatarself.cpp:1305-1340). Unlike
+        /// <see cref="DetachAttachmentAsync"/> this is never translated to ObjectDetach, so the
+        /// official detach-into-inventory path can be exercised directly. There is no reply.
+        /// </summary>
+        public async Task DetachAttachmentIntoInventoryAsync(Guid itemId, CancellationToken token)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            var login = _login ?? throw new InvalidOperationException("Detaching requires a ready session.");
+            await SendRawAsync(
+                MessageId.DetachAttachmentIntoInv,
+                SimMessages.DetachInventoryAttachment(login.Agent, itemId),
+                true,
+                false,
+                token).ConfigureAwait(false);
+        }
     }
 }

@@ -5,19 +5,22 @@ namespace LibFopSLop.Avalonia.World
 {
     /// <summary>
     /// One resolved name-tag text: the display name (or the legacy name until a display name is
-    /// known) and the account name shown on the smaller second line.
+    /// known), the account name shown on the smaller second line, the official status line
+    /// (Away / Do Not Disturb), and the resident's active group title, all shown above the name.
     /// </summary>
-    public sealed record WorldAvatarNameTag(string PrimaryLine, string SecondaryLine)
+    public sealed record WorldAvatarNameTag(string PrimaryLine, string SecondaryLine, string StatusLine = "", string TitleLine = "")
     {
         public bool IsEmpty => PrimaryLine.Length == 0;
 
         /// <summary>
-        /// Chooses the two tag lines from whatever name data has arrived. Display names stream in
+        /// Chooses the tag lines from whatever name data has arrived. Display names stream in
         /// after the legacy name, so the tag starts as a single legacy line and gains the second
         /// line when the display name resolves. An empty legacy name with a known username still
-        /// produces a tag; no name information at all produces no tag.
+        /// produces a tag; no name information at all produces no tag. Away and busy follow the
+        /// signaled ANIM_AGENT_AWAY / ANIM_AGENT_DO_NOT_DISTURB animations as LLVOAvatar::idleUpdateNameTagText
+        /// does, not the AgentUpdate control flags; the title is the avatar's Title name-value pair.
         /// </summary>
-        public static WorldAvatarNameTag? Create(string? displayName, string? username, string? legacyName)
+        public static WorldAvatarNameTag? Create(string? displayName, string? username, string? legacyName, bool away = false, bool busy = false, string? title = null)
         {
             var display = Clean(displayName);
             var legacy = Clean(legacyName);
@@ -46,7 +49,34 @@ namespace LibFopSLop.Avalonia.World
                 secondary = string.Empty;
             }
 
-            return new WorldAvatarNameTag(primary, secondary);
+            var status = (away, busy) switch
+            {
+                (true, true) => "Away, Do Not Disturb",
+                (true, false) => "Away",
+                (false, true) => "Do Not Disturb",
+                _ => string.Empty,
+            };
+            return new WorldAvatarNameTag(primary, secondary, status, CleanTitle(title));
+        }
+
+        private static string CleanTitle(string? value)
+        {
+            var text = value?.Trim() ?? string.Empty;
+            if (text.Length == 0)
+            {
+                return string.Empty;
+            }
+
+            var characters = text.ToCharArray();
+            for (var index = 0; index < characters.Length; index++)
+            {
+                if (char.IsControl(characters[index]))
+                {
+                    characters[index] = '?';
+                }
+            }
+
+            return new string(characters);
         }
 
         private static string Clean(string? value)
@@ -90,12 +120,15 @@ namespace LibFopSLop.Avalonia.World
         }
     }
 
-    /// <summary>One resident's raw name fields, as gathered from the roster/presence cache.</summary>
+    /// <summary>One resident's raw name, presence and title fields, as gathered from the roster cache.</summary>
     public readonly record struct WorldAvatarNameTagEntry(
         Guid AvatarId,
         string? DisplayName,
         string? Username,
-        string? LegacyName);
+        string? LegacyName,
+        bool Away = false,
+        bool Busy = false,
+        string? Title = null);
 
     /// <summary>
     /// Immutable id-to-name snapshot the viewport queries while drawing floating name tags. The
@@ -141,7 +174,7 @@ namespace LibFopSLop.Avalonia.World
                     continue;
                 }
 
-                if (WorldAvatarNameTag.Create(entry.DisplayName, entry.Username, entry.LegacyName) is { } tag)
+                if (WorldAvatarNameTag.Create(entry.DisplayName, entry.Username, entry.LegacyName, entry.Away, entry.Busy, entry.Title) is { } tag)
                 {
                     tags[entry.AvatarId] = tag;
                 }

@@ -3,6 +3,14 @@ using LibFopSLop.Protocol.Http;
 
 namespace LibFopSLop.Client
 {
+    /// <summary>
+    /// The resident's stored experience permission changed; the applied value is the server's permission
+    /// (<c>Allow</c>, <c>Block</c> or <c>Forget</c>). This mirrors the viewer's
+    /// <c>experience_permission</c> pump, which the environment listener uses to clear an experience's
+    /// pushed sky/water instantly (Block) or over one second (Forget) (llenvironment.cpp:2612-2621).
+    /// </summary>
+    public sealed record ExperiencePermissionChangedEvent(Guid ExperienceId, string Permission) : ClientEvent;
+
     internal sealed partial class ClientSession
     {
         /// <summary>Reads one experience through the GetExperienceInfo capability.</summary>
@@ -114,6 +122,7 @@ namespace LibFopSLop.Client
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
             var applied = await _services.CapabilitiesHttp!.SetExperiencePreferenceAsync(context.Grants, experienceId, permission, stop.Token).ConfigureAwait(false);
             stop.Token.ThrowIfCancellationRequested();
+            _events.TryWrite(new ExperiencePermissionChangedEvent(experienceId, applied));
             return applied;
         }
 
@@ -124,6 +133,7 @@ namespace LibFopSLop.Client
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
             var applied = await _services.CapabilitiesHttp!.ForgetExperiencePreferenceAsync(context.Grants, experienceId, stop.Token).ConfigureAwait(false);
             stop.Token.ThrowIfCancellationRequested();
+            _events.TryWrite(new ExperiencePermissionChangedEvent(experienceId, applied));
             return applied;
         }
 

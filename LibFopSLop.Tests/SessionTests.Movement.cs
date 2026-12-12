@@ -145,6 +145,290 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task AgentUpdateCameraCenterCarriesTheAvatarRelativeCameraOffset()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var initial = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                var avatarCenter = ReadVector(initial.Body.AsSpan(57));
+                Assert.Equal(Vector3.Zero, client.Camera.CenterOffset);
+
+                client.Camera.CenterOffset = new Vector3(1, 2, 3);
+                // Advancing the clock may first retransmit the unacked initial update; wait for a fresh one.
+                var expected = avatarCenter + new Vector3(1, 2, 3);
+                var matched = false;
+                for (var attempt = 0; attempt < 6 && matched == false; attempt++)
+                {
+                    grid.Clock.Advance(TimeSpan.FromSeconds(1));
+                    var moved = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                    matched = ReadVector(moved.Body.AsSpan(57)) == expected;
+                }
+
+                Assert.True(matched, "The AgentUpdate camera centre never carried the configured offset.");
+                Assert.Throws<ArgumentOutOfRangeException>(() => client.Camera.CenterOffset = new Vector3(float.NaN, 0, 0));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task SetLookUpdatesTheFacingAndSendsAnAgentUpdate()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+
+                await client.Movement.SetLookAsync(0.25f, 0.5f, token);
+                var update = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                // BodyRotation sends the quaternion XYZ only; Z is sin(yaw/2).
+                Assert.Equal(MathF.Sin(0.125f), BinaryPrimitives.ReadSingleLittleEndian(update.Body.AsSpan(40)), 4);
+                var heading = client.Avatar.Heading;
+                Assert.Equal(0.25f, MathF.Atan2(heading.Y, heading.X), 3);
+                Assert.Equal(0.5f, MathF.Asin(heading.Z), 3);
+
+                // The official mouselook pitch clamps just inside the poles.
+                await client.Movement.SetLookAsync(0.25f, 3f, token);
+                await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                Assert.InRange(client.Avatar.Heading.Z, 0.999f, 1f);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task MouselookTogglesTheAgentUpdateControlFlag()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+
+                await client.Movement.SetMouselookAsync(true, token);
+                var firstPerson = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                // AGENT_CONTROL_MOUSELOOK is 0x00040000 (indra_constants.h).
+                Assert.True((Controls(firstPerson) & 0x00040000u) != 0);
+
+                await client.Movement.SetMouselookAsync(false, token);
+                var thirdPerson = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                Assert.True((Controls(thirdPerson) & 0x00040000u) == 0);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task MouselookSendsTheCameraBasisAsHeadRotation()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                await client.Movement.SetMouselookAsync(true, token);
+                await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+
+                const float yaw = 0.25f;
+                const float pitch = 0.5f;
+                await client.Movement.SetLookAsync(yaw, pitch, token);
+                var update = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+
+                // LLAgent::getHeadRotation in mouselook returns the camera basis: its X axis is the look
+                // direction. The writer sends XYZ only; W is the nonnegative root.
+                var x = BinaryPrimitives.ReadSingleLittleEndian(update.Body.AsSpan(44));
+                var y = BinaryPrimitives.ReadSingleLittleEndian(update.Body.AsSpan(48));
+                var z = BinaryPrimitives.ReadSingleLittleEndian(update.Body.AsSpan(52));
+                var lengthSquared = (x * x) + (y * y) + (z * z);
+                Assert.InRange(lengthSquared, 0f, 1f);
+                var headRotation = new Quaternion(x, y, z, MathF.Sqrt(MathF.Max(0f, 1f - lengthSquared)));
+                var look = Vector3.Transform(Vector3.UnitX, headRotation);
+                var expected = new Vector3(
+                    MathF.Cos(yaw) * MathF.Cos(pitch),
+                    MathF.Sin(yaw) * MathF.Cos(pitch),
+                    MathF.Sin(pitch));
+                Assert.True(Vector3.Distance(look, expected) < 0.001f);
+                // A body-yaw-only head rotation would leave X and Y at zero; the pitch must be present.
+                Assert.True(MathF.Abs(x) > 0.01f || MathF.Abs(y) > 0.01f);
+                // BodyRotation still carries the yaw only (Z = sin(yaw/2)).
+                Assert.Equal(MathF.Sin(yaw / 2), BinaryPrimitives.ReadSingleLittleEndian(update.Body.AsSpan(40)), 4);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task AwayTogglesTheAgentUpdateControlFlag()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                // InitializeAvatar clears a stale busy/DND animation after the first update.
+                var busyStop = await grid.Simulator.ExpectAsync(MessageId.AgentAnimation, token);
+                Assert.Equal(Guid.Parse("efcf670c-2d18-8128-973a-034ebc806b67"), new Guid(busyStop.Body.AsSpan(33, 16), bigEndian: true));
+
+                await client.Movement.SetAwayAsync(true, token);
+                // LLAgent::setAFK starts the away animation before setting the control flag; other
+                // viewers derive the (Away) tag and slump pose from this signaled animation.
+                var awayAnimation = await grid.Simulator.ExpectAsync(MessageId.AgentAnimation, token);
+                Assert.Equal(Guid.Parse("fd037134-85d4-f241-72c6-4f42164fedee"), new Guid(awayAnimation.Body.AsSpan(33, 16), bigEndian: true));
+                Assert.NotEqual(0, awayAnimation.Body[49]);
+                var away = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                // AGENT_CONTROL_AWAY is 0x08000000 and LLAgent::setAFK sends the stop control with it.
+                Assert.True((Controls(away) & 0x08000000u) != 0);
+                Assert.True((Controls(away) & 0x00004000u) != 0);
+
+                await client.Movement.SetAwayAsync(false, token);
+                var backAnimation = await grid.Simulator.ExpectAsync(MessageId.AgentAnimation, token);
+                Assert.Equal(Guid.Parse("fd037134-85d4-f241-72c6-4f42164fedee"), new Guid(backAnimation.Body.AsSpan(33, 16), bigEndian: true));
+                Assert.Equal(0, backAnimation.Body[49]);
+                var back = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                Assert.True((Controls(back) & 0x08000000u) == 0);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task MouseButtonSendsTheModeSpecificScriptClickControl()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+
+                // script_trigger_lbutton sends the mouselook button pair in first person
+                // (llviewerinput.cpp:942-955; AGENT_CONTROL_ML_LBUTTON_DOWN/UP are 0x40000000/0x80000000).
+                await client.Movement.SetMouselookAsync(true, token);
+                await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                await client.Movement.SetMouseButtonAsync(true, token);
+                var mouseLookDown = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                Assert.True((Controls(mouseLookDown) & 0x40000000u) != 0);
+                Assert.True((Controls(mouseLookDown) & 0x10000000u) == 0);
+
+                await client.Movement.SetMouseButtonAsync(false, token);
+                var mouseLookUp = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                Assert.True((Controls(mouseLookUp) & 0x80000000u) != 0);
+
+                // The third-person pair is AGENT_CONTROL_LBUTTON_DOWN/UP (0x10000000/0x20000000).
+                await client.Movement.SetMouselookAsync(false, token);
+                await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                await client.Movement.SetMouseButtonAsync(true, token);
+                var leftDown = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                Assert.True((Controls(leftDown) & 0x10000000u) != 0);
+                Assert.True((Controls(leftDown) & 0x40000000u) == 0);
+
+                await client.Movement.SetMouseButtonAsync(false, token);
+                var leftUp = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                Assert.True((Controls(leftUp) & 0x20000000u) != 0);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task CrouchHoldsTheDownControlUntilJumpOrFlightClearsIt()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+
+                // Shift+C latches the crouch: the update carries UP_NEG (0x20) with FAST_UP (0x1000)
+                // (LLAgent::isCrouching drives the per-frame moveUp(-1)). Unacked updates can be
+                // retransmitted ahead of the fresh one, so every read skips until the wanted packet.
+                await client.Movement.SetCrouchAsync(true, token);
+                var crouched = await ExpectAgentUpdateAsync(grid.Simulator, packet => (Controls(packet) & 0x00000020u) != 0, token);
+                Assert.True((Controls(crouched) & 0x00001000u) != 0);
+                Assert.True(client.Movement.Crouching);
+                Assert.True(client.Movement.Diagnostics.Crouching);
+
+                // The crouch persists across a newly composed periodic update (a different sequence),
+                // unlike a held push-down key.
+                grid.Clock.Advance(TimeSpan.FromSeconds(1));
+                var repeated = await ExpectAgentUpdateAsync(
+                    grid.Simulator,
+                    packet => packet.Sequence != crouched.Sequence && (Controls(packet) & 0x00000020u) != 0,
+                    token);
+                Assert.NotSame(crouched, repeated);
+
+                // Jumping clears it (LLAgent::moveUp(positive), llagent.cpp:798).
+                await client.Movement.JumpAsync(token);
+                await ExpectAgentUpdateAsync(grid.Simulator, packet => (Controls(packet) & 0x00000010u) != 0, token);
+                Assert.False(client.Movement.Crouching);
+
+                // Crouching again then flying clears it (LLAgent::setFlying, llagent.cpp:931).
+                await client.Movement.SetCrouchAsync(true, token);
+                await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                await client.Movement.SetFlyingAsync(true, token);
+                var flying = await ExpectAgentUpdateAsync(grid.Simulator, packet => (Controls(packet) & 0x00002000u) != 0, token);
+                Assert.True((Controls(flying) & 0x00000020u) == 0);
+                Assert.False(client.Movement.Crouching);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        private static async Task<Packet> ExpectAgentUpdateAsync(
+            SimulatorFixture simulator,
+            Func<Packet, bool> matches,
+            CancellationToken token)
+        {
+            for (var attempt = 0; attempt < 8; attempt++)
+            {
+                var packet = await simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                if (matches(packet))
+                {
+                    return packet;
+                }
+            }
+
+            throw new InvalidOperationException("No matching AgentUpdate arrived.");
+        }
+
+        [Fact]
         public async Task AvatarStartupSendsViewportAndWalkModeAndUsesTheLatestSimulatorPosition()
         {
             using var deadline = Watchdog();
@@ -351,6 +635,80 @@ namespace LibFopSLop.Tests
 
                 grid.Clock.Advance(TimeSpan.FromMilliseconds(100));
                 Assert.Equal(0u, Controls(await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token)));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task YawTurnsTheBodyWithoutChangingPitch()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+
+                await client.Movement.SetLookAsync(0.25f, 0.5f, token);
+                await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+
+                // LLAgent::yaw adds to the body yaw and leaves the look pitch alone.
+                await client.Movement.YawAsync(0.75f, token);
+                var update = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                // BodyRotation sends the quaternion XYZ only; Z is sin(yaw/2).
+                Assert.Equal(MathF.Sin(0.5f), BinaryPrimitives.ReadSingleLittleEndian(update.Body.AsSpan(40)), 4);
+                var heading = client.Avatar.Heading;
+                Assert.Equal(1f, MathF.Atan2(heading.Y, heading.X), 3);
+                Assert.Equal(0.5f, MathF.Asin(heading.Z), 3);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task YawIsIgnoredWhileAScriptHoldsAYawControl()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var changes = client.Subscribe<ScriptControlsChangedEvent>();
+            await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                await client.Movement.SetLookAsync(0.25f, 0.5f, token);
+                await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+
+                // A script takes CONTROL_YAW_POS (bit 8) without passing it on.
+                grid.Simulator.Send(MessageId.ScriptControlChange, 210, [1, 1, 0, 1, 0, 0, 0]);
+                await ExpectEventAsync<ScriptControlsChangedEvent>(reader, _ => true);
+                Assert.True(client.Scripts.IsControlGrabbed(8));
+
+                // LLAgent::yaw is a no-op while rotateGrabbed() is true, even with pass-on
+                // (llagent.cpp:1524-1530,3502-3506): no AgentUpdate, no heading change.
+                var before = client.Avatar.Heading;
+                await client.Movement.YawAsync(0.75f, token);
+                Assert.Equal(before.X, client.Avatar.Heading.X, 6);
+                Assert.Equal(before.Y, client.Avatar.Heading.Y, 6);
+
+                // Releasing the control lets the next yaw through.
+                grid.Simulator.Send(MessageId.ScriptControlChange, 211, [1, 0, 0, 1, 0, 0, 0]);
+                await ExpectEventAsync<ScriptControlsChangedEvent>(reader, _ => true);
+                Assert.False(client.Scripts.IsControlGrabbed(8));
+                await client.Movement.YawAsync(0.75f, token);
+                await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                var heading = client.Avatar.Heading;
+                Assert.Equal(1f, MathF.Atan2(heading.Y, heading.X), 3);
+                Assert.Equal(0.5f, MathF.Asin(heading.Z), 3);
             }
             finally
             {

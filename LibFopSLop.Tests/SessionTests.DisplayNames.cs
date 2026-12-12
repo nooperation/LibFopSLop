@@ -236,7 +236,21 @@ namespace LibFopSLop.Tests
             private int _preferencePosts;
             private int _seedRequests;
             private int _futureRequests;
+            private int _neighborMediaRequests;
+            private int _neighborFeatureRequests;
+            private int _neighborModifyRegionRequests;
+            private int _neighborTaskInventoryRequests;
+            private int _neighborNotecardUploadRequests;
             private int _lookupCount;
+
+            /// <summary>The neighbour task inventory's current notecard asset; the uploader advances it.</summary>
+            public Guid NeighborTaskAsset { get; set; }
+
+            /// <summary>The asset the neighbour uploader reports and installs in the task inventory.</summary>
+            public Guid NeighborNewAsset { get; set; }
+
+            /// <summary>The notecard body the neighbour UpdateNotecardTaskInventory uploader received.</summary>
+            public byte[]? NeighborUploadedBytes { get; private set; }
 
             public NameGrid(Guid agent, string username, string oldName = "Old &amp; Name", string? next = "2000-01-01T00:00:00+00:00Z", ViewerBenefits? benefits = null)
             {
@@ -313,6 +327,9 @@ namespace LibFopSLop.Tests
                         case "/experience-update":
                             var experienceUpdateHandler = ExperienceUpdateHandler ?? throw new InvalidOperationException("No experience update handler.");
                             return await experienceUpdateHandler(request, token);
+                        case "/experience-preferences":
+                            var experiencePreferencesHandler = ExperiencePreferencesHandler ?? throw new InvalidOperationException("No experience preferences handler.");
+                            return await experiencePreferencesHandler(request, token);
                         case "/task-inventory":
                             var taskHandler = TaskInventoryHandler ?? throw new InvalidOperationException("No task inventory handler.");
                             return await taskHandler(request, token);
@@ -525,6 +542,86 @@ namespace LibFopSLop.Tests
                             await Posts.Writer.WriteAsync(new(body, response), token);
                             await response.Task.WaitAsync(token);
                             return GridFixture.Ok("");
+                        case "/neighbor-seed":
+                            // EstablishAgentCommunication's child seed. EventQueueGet keeps the child poll
+                            // alive; the media grants let ObjectMedia resolve through the owning region.
+                            Assert.Equal(HttpMethod.Post, request.Method);
+                            return GridFixture.Ok(
+                                """
+                                <llsd><map><key>EventQueueGet</key><string>https://example.invalid/neighbor-poll</string>
+                                <key>ObjectMedia</key><uri>https://example.invalid/neighbor-media</uri>
+                                <key>ObjectMediaNavigate</key><uri>https://example.invalid/neighbor-media</uri>
+                                <key>SimulatorFeatures</key><uri>https://example.invalid/neighbor-features</uri>
+                                <key>ExtEnvironment</key><uri>https://example.invalid/neighbor-environment</uri>
+                                <key>ModifyRegion</key><uri>https://example.invalid/neighbor-modify-region</uri>
+                                <key>RequestTaskInventory</key><uri>https://example.invalid/neighbor-task-inventory</uri>
+                                <key>UpdateNotecardTaskInventory</key><uri>https://example.invalid/neighbor-note</uri></map></llsd>
+                                """);
+                        case "/neighbor-task-inventory":
+                            // The owning region's RequestTaskInventory: a task notecard item whose asset
+                            // changes after the uploader completes.
+                            Assert.Equal(HttpMethod.Get, request.Method);
+                            Interlocked.Increment(ref _neighborTaskInventoryRequests);
+                            return GridFixture.Ok(NotecardInventoryXml(
+                                NotecardItemMap(s_notecardTask, s_objectId, NeighborTaskAsset)));
+                        case "/neighbor-note":
+                            Assert.Equal(HttpMethod.Post, request.Method);
+                            Interlocked.Increment(ref _neighborNotecardUploadRequests);
+                            return GridFixture.Ok(
+                                """<llsd><map><key>state</key><string>upload</string><key>uploader</key><uri>https://example.invalid/neighbor-uploader</uri></map></llsd>""");
+                        case "/neighbor-uploader":
+                            NeighborUploadedBytes = await request.Content!.ReadAsByteArrayAsync(token);
+                            NeighborTaskAsset = NeighborNewAsset;
+                            return GridFixture.Ok(
+                                $"<llsd><map><key>state</key><string>complete</string><key>new_asset</key><uuid>{NeighborNewAsset:D}</uuid></map></llsd>");
+                        case "/neighbor-modify-region":
+                            Assert.Equal(HttpMethod.Get, request.Method);
+                            Interlocked.Increment(ref _neighborModifyRegionRequests);
+                            return GridFixture.Ok(
+                                """
+                                <llsd><map><key>success</key><boolean>true</boolean>
+                                <key>overrides</key><array><map/><map/><map/><map/></array></map></llsd>
+                                """);
+                        case "/neighbor-environment":
+                            Assert.Equal(HttpMethod.Get, request.Method);
+                            return GridFixture.Ok(
+                                """
+                                <llsd><map><key>environment</key><map>
+                                <key>name</key><string>Neighbour Environment</string>
+                                <key>is_default</key><boolean>false</boolean>
+                                </map></map></llsd>
+                                """);
+                        case "/neighbor-media":
+                            Assert.Equal(HttpMethod.Post, request.Method);
+                            Interlocked.Increment(ref _neighborMediaRequests);
+                            return GridFixture.Ok(ObjectMediaDocument(s_objectId, 1, ("https://example.invalid/neighbour", false, [])));
+                        case "/neighbor-features":
+                            Assert.Equal(HttpMethod.Get, request.Method);
+                            Interlocked.Increment(ref _neighborFeatureRequests);
+                            return GridFixture.Ok(
+                                """
+                                <llsd><map><key>AvatarHoverHeightEnabled</key><boolean>true</boolean>
+                                <key>PhysicsShapeTypes</key><array><string>Convex</string><string>None</string></array>
+                                <key>MaxMaterialsPerTransaction</key><integer>37</integer></map></llsd>
+                                """);
+                        case "/neighbor-poll":
+                            Assert.Equal(HttpMethod.Post, request.Method);
+                            var neighborPoll = XElement.Parse(await request.Content!.ReadAsStringAsync(token));
+                            Assert.Equal("done", neighborPoll.Descendants("key").Last().Value);
+                            Assert.Equal("false", neighborPoll.Descendants("boolean").Single().Value);
+                            var neighborBatch = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                            var neighborCanceled = NewSignal();
+                            await NeighborPolls.Writer.WriteAsync(
+                                new(neighborPoll.Descendants("key").First().ElementsAfterSelf().First(), neighborBatch, neighborCanceled), token);
+                            try
+                            {
+                                return GridFixture.Ok(await neighborBatch.Task.WaitAsync(token));
+                            }
+                            catch (OperationCanceledException) when (token.IsCancellationRequested)
+                            {
+                                neighborCanceled.TrySetResult();
+                                throw;
+                            }
                         default:
                             Assert.Equal(GridFixture.Seed, request.RequestUri);
                             Interlocked.Increment(ref _seedRequests);
@@ -587,6 +684,7 @@ namespace LibFopSLop.Tests
                             var classifiedStatsCapability = ClassifiedStatsHandler is null ? "" : "<key>SearchStatRequest</key><uri>https://example.invalid/classified-stats</uri>";
                             var classifiedTrackingCapability = ClassifiedTrackingHandler is null ? "" : "<key>SearchStatTracking</key><uri>https://example.invalid/classified-track</uri>";
                             var experienceUpdateCapability = ExperienceUpdateHandler is null ? "" : "<key>UpdateExperience</key><uri>https://example.invalid/experience-update</uri>";
+                            var experiencePreferencesCapability = ExperiencePreferencesHandler is null ? "" : "<key>ExperiencePreferences</key><uri>https://example.invalid/experience-preferences</uri>";
                             return GridFixture.Ok($"""
                                 <llsd><map><key>EventQueueGet</key><string>https://example.invalid/poll</string>
                                 <key>GetDisplayNames</key><uri>https://example.invalid/lookup</uri>
@@ -644,6 +742,7 @@ namespace LibFopSLop.Tests
                                 {classifiedStatsCapability}
                                 {classifiedTrackingCapability}
                                 {experienceUpdateCapability}
+                                {experiencePreferencesCapability}
                                 <key>InsecureCapability</key><uri>http://example.invalid/insecure</uri></map></llsd>
                                 """);
                     }
@@ -662,12 +761,18 @@ namespace LibFopSLop.Tests
             public IPEndPoint NeighborEndPoint { get; } = new(IPAddress.Loopback, 9100);
             public ManualClock Clock { get; } = new();
             public Channel<NamePoll> Polls { get; } = Channel.CreateUnbounded<NamePoll>();
+            public Channel<NamePoll> NeighborPolls { get; } = Channel.CreateUnbounded<NamePoll>();
             public Channel<NameWrite> Posts { get; } = Channel.CreateUnbounded<NameWrite>();
             public Channel<NameWrite> ConferencePosts { get; } = Channel.CreateUnbounded<NameWrite>();
             public int PostCount => Volatile.Read(ref _postCount);
             public int PreferencePosts => Volatile.Read(ref _preferencePosts);
             public int SeedRequests => Volatile.Read(ref _seedRequests);
             public int FutureRequests => Volatile.Read(ref _futureRequests);
+            public int NeighborMediaRequests => Volatile.Read(ref _neighborMediaRequests);
+            public int NeighborFeatureRequests => Volatile.Read(ref _neighborFeatureRequests);
+            public int NeighborModifyRegionRequests => Volatile.Read(ref _neighborModifyRegionRequests);
+            public int NeighborTaskInventoryRequests => Volatile.Read(ref _neighborTaskInventoryRequests);
+            public int NeighborNotecardUploadRequests => Volatile.Read(ref _neighborNotecardUploadRequests);
             public int Lookups => Volatile.Read(ref _lookupCount);
             public int FailFutureRequests { get; set; }
             public int FailSeedRequestNumber { get; set; }
@@ -681,6 +786,7 @@ namespace LibFopSLop.Tests
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ClassifiedStatsHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ClassifiedTrackingHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ExperienceUpdateHandler { get; set; }
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ExperiencePreferencesHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? LookupHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? TaskInventoryHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? TaskCreateHandler { get; set; }

@@ -41,8 +41,11 @@ namespace LibFopSLop.Client
         private async Task<ObjectPhysicsSnapshot> SetObjectPhysicsCoreAsync(Guid objectId, ObjectPhysicsChange change, CancellationToken token)
         {
             var context = GetRegionContext();
+            // Each simulator advertises its own supported physics shape types; a neighbour object is checked
+            // against the document of the region that owns it, falling back to the active region when the
+            // child has not reported features yet.
             if (change.ShapeType == ObjectPhysicsShapeType.ConvexHull
-                && _simulatorFeatures is { PhysicsShapeTypesReported: true } features
+                && (GetObjectRegionFeatures(objectId) ?? _simulatorFeatures) is { PhysicsShapeTypesReported: true } features
                 && features.SupportsPhysicsShapeType("Convex") == false
                 && features.SupportsPhysicsShapeType("ConvexHull") == false)
             {

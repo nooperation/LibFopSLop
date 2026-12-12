@@ -7,7 +7,11 @@ namespace LibFopSLop.Avalonia.ViewModels
     public sealed partial class MainViewModel
     {
         private readonly Dictionary<ulong, string> _neighborRegionNames = [];
+        private readonly Dictionary<ulong, float> _neighborWaterHeights = [];
         private readonly Dictionary<ulong, IReadOnlyDictionary<Guid, CoarseAvatarLocation>> _coarseRegions = [];
+
+        /// <summary>Water heights reported by child-region handshakes, keyed by region handle.</summary>
+        public IReadOnlyDictionary<ulong, float> NeighborWaterHeights => new Dictionary<ulong, float>(_neighborWaterHeights);
         private readonly Dictionary<ulong, DateTimeOffset> _coarseRegionUpdatedAt = [];
 
         /// <summary>The current and connected neighbouring regions as 256-metre grid cells.</summary>
@@ -115,12 +119,34 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void HandleNeighborReady(NeighborRegionReadyEvent ready)
         {
             _neighborRegionNames[ready.RegionHandle] = ready.RegionName;
+            _neighborWaterHeights[ready.RegionHandle] = ready.WaterHeight;
+            RefreshRenderWaterBodies();
+            RefreshNeighborTerrainMaterial(ready.RegionHandle);
+            // Each simulator owns its water body (LLViewerRegion::getWaterHeight); the renderer draws one
+            // body per connected region, so a differing height is expected across some borders. Record it
+            // so an unexpected border water seam can be checked against the reported heights.
+            if (RenderScene.WaterHeight is { } agentWaterHeight
+                && MathF.Abs(agentWaterHeight - ready.WaterHeight) > 0.01f)
+            {
+                DiagnosticsHub.Record("neighbor", "Neighbour region water height differs from the agent region.", new
+                {
+                    regionHandle = ready.RegionHandle,
+                    neighbourWaterHeight = ready.WaterHeight,
+                    agentWaterHeight,
+                });
+            }
+
             RefreshNeighborViews();
         }
 
         private void HandleNeighborClosed(NeighborRegionClosedEvent closed)
         {
             _neighborRegionNames.Remove(closed.RegionHandle);
+            _neighborWaterHeights.Remove(closed.RegionHandle);
+            _terrainMaterialsByRegion.Remove(closed.RegionHandle);
+            RenderScene.RemoveRegionWind(closed.RegionHandle);
+            RenderScene.SetTerrainMaterials(_terrainMaterialsByRegion);
+            RefreshRenderWaterBodies();
 
             // Keep the last coarse snapshot for this tick. When the avatar crosses into this region,
             // the same handle is now the current region and its residents stay visible until the
@@ -177,8 +203,12 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void ClearNeighborRegionTracking()
         {
             _neighborRegionNames.Clear();
+            _neighborWaterHeights.Clear();
+            _terrainMaterialsByRegion.Clear();
+            RenderScene.SetTerrainMaterials(_terrainMaterialsByRegion);
             _coarseRegions.Clear();
             _coarseRegionUpdatedAt.Clear();
+            RefreshRenderWaterBodies();
             OnPropertyChanged(nameof(NearbyRegionsSummary));
             OnPropertyChanged(nameof(ConnectedRegionGrids));
         }

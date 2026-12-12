@@ -112,6 +112,17 @@ namespace LibFopSLop.Client
             return _client.GetConnectedSession().IsControlGrabbed(controlIndex);
         }
 
+        /// <summary>
+        /// True when a script took the left mouse button for this camera mode (LLAgent::leftButtonGrabbed,
+        /// llagent.cpp:3493-3501). A grabbed click is sent as the AgentUpdate button control instead of
+        /// reaching the world/UI (llviewerinput.cpp:931-967); the click edge is sent with
+        /// <see cref="MovementClient.SetMouseButtonAsync"/>.
+        /// </summary>
+        public bool LeftButtonGrabbed(bool mouselook)
+        {
+            return _client.GetConnectedSession().LeftButtonGrabbed(mouselook);
+        }
+
         /// <summary>Queues revocation of this avatar's animation permissions on one object's scripts. Does not stop active animations or prove script readback.</summary>
         public Task RequestPermissionRevocationAsync(
             Guid objectId,

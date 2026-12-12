@@ -150,6 +150,16 @@ namespace LibFopSLop.Client
         /// <summary>The region-local root id of this avatar, 0 until its first ObjectUpdate arrives.</summary>
         internal uint SelfAvatarLocalId => _avatarLocalId;
 
+        /// <summary>
+        /// Name-value pairs tracked for an avatar: FirstName, LastName and Title from the full object
+        /// update or a NameValuePair message, plus any script-set pairs. Other viewers read Title here
+        /// to draw the group-title name-tag line.
+        /// </summary>
+        internal bool TryGetAvatarNameValues(Guid avatarId, out IReadOnlyDictionary<string, string>? nameValues)
+        {
+            return _scene.TryGetAvatarNameValues(avatarId, out nameValues);
+        }
+
         internal Vector3 CurrentHeading => _motion.PredictHeading(Now);
 
         internal AvatarLocation? CurrentLocation

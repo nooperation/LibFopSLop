@@ -1,4 +1,5 @@
 using System.Numerics;
+using LibFopSLop.Avalonia.ViewModels;
 using LibFopSLop.Avalonia.World;
 using LibFopSLop.Protocol;
 using LibFopSLop.Protocol.Http;
@@ -115,6 +116,32 @@ namespace LibFopSLop.Avalonia.Tests
             Assert.Equal(0.1f, lighting.CloudScrollRate.X, 4);
             Assert.Equal(0.3f, lighting.CloudVariance, 4);
             Assert.Equal(0.27f, lighting.CloudShadow, 4);
+        }
+
+        [Fact]
+        public void ResolveReadsTheSunAndMoonScales()
+        {
+            var defaults = WorldEnvironment.Resolve(
+                CreateSettings((0, "a", Frame([0, 0, 0, 1], [1, 1, 1, 0], [0.2f, 0.2f, 0.2f], [0.3f, 0.3f, 0.3f]))),
+                Epoch,
+                forcedPosition: 0);
+            Assert.NotNull(defaults);
+            Assert.Equal(1f, defaults!.SunScale, 4);
+            Assert.Equal(1f, defaults.MoonScale, 4);
+
+            var authored = WorldEnvironment.Resolve(
+                CreateSettings((0, "a", Frame(
+                    [0, 0, 0, 1],
+                    [1, 1, 1, 0],
+                    [0.2f, 0.2f, 0.2f],
+                    [0.3f, 0.3f, 0.3f],
+                    sunScale: 1.5f,
+                    moonScale: 0.75f))),
+                Epoch,
+                forcedPosition: 0);
+            Assert.NotNull(authored);
+            Assert.Equal(1.5f, authored!.SunScale, 4);
+            Assert.Equal(0.75f, authored.MoonScale, 4);
         }
 
         [Fact]
@@ -413,6 +440,297 @@ namespace LibFopSLop.Avalonia.Tests
             Assert.Null(WorldEnvironment.Resolve(null, Epoch));
         }
 
+        [Fact]
+        public void LerpBlendsTheEnvironmentSampleLinearly()
+        {
+            // A region crossing blends the outgoing sample into the incoming region's document for
+            // TRANSITION_DEFAULT (5 s); the official blender mixes numeric settings linearly and
+            // switches UUID settings at the 0.5 break point (llsettingsbase.cpp:336,391).
+            var startCloud = Guid.Parse("11111111-1111-1111-1111-111111111111");
+            var endCloud = Guid.Parse("22222222-2222-2222-2222-222222222222");
+            var start = new WorldEnvironmentLighting(
+                0.25,
+                Vector3.UnitX,
+                new Vector3(1, 0, 0),
+                new Vector3(0, 0, 1),
+                new Vector3(0, 1, 0),
+                1f)
+            {
+                MoonDirection = Vector3.UnitY,
+                MoonBrightness = 0.2f,
+                WaterColor = new Vector3(0, 0, 1),
+                WaterFogDensity = 2f,
+                CloudTextureId = startCloud,
+            };
+            var end = new WorldEnvironmentLighting(
+                0.75,
+                Vector3.UnitY,
+                new Vector3(0, 1, 0),
+                new Vector3(1, 0, 0),
+                new Vector3(0, 0, 1),
+                0f)
+            {
+                MoonDirection = -Vector3.UnitY,
+                MoonBrightness = 0.8f,
+                WaterColor = new Vector3(1, 0, 0),
+                WaterFogDensity = 6f,
+                CloudTextureId = endCloud,
+            };
+
+            var quarter = WorldEnvironmentLighting.Lerp(start, end, 0.25f);
+
+            // The live incoming day-cycle position is reported, not a blend of two clock positions.
+            Assert.Equal(0.75, quarter.Position, 6);
+            Assert.Equal(0.75f, quarter.Daylight, 5);
+            AssertVector(new Vector3(0.75f, 0.25f, 0), quarter.SunlightColor);
+            AssertVector(Vector3.Normalize(new Vector3(0.75f, 0.25f, 0)), quarter.SunDirection);
+            Assert.Equal(0.35f, quarter.MoonBrightness, 5);
+            AssertVector(new Vector3(0.25f, 0, 0.75f), quarter.WaterColor);
+            Assert.Equal(3f, quarter.WaterFogDensity, 5);
+            Assert.Equal(startCloud, quarter.CloudTextureId);
+            Assert.Equal(startCloud, WorldEnvironmentLighting.Lerp(start, end, 0.5f).CloudTextureId);
+            Assert.Equal(endCloud, WorldEnvironmentLighting.Lerp(start, end, 0.75f).CloudTextureId);
+        }
+
+        [Fact]
+        public void LerpKeepsOppositeDirectionsUnitLength()
+        {
+            // Two regions can define antipodal sun rotations; the linear blend passes through zero, so
+            // the direction must fall back to one endpoint instead of producing a zero light vector.
+            var start = new WorldEnvironmentLighting(0, Vector3.UnitX, Vector3.One, Vector3.Zero, Vector3.Zero, 1f)
+            {
+                MoonDirection = Vector3.UnitY,
+            };
+            var end = new WorldEnvironmentLighting(0, -Vector3.UnitX, Vector3.One, Vector3.Zero, Vector3.Zero, 1f)
+            {
+                MoonDirection = -Vector3.UnitY,
+            };
+
+            var half = WorldEnvironmentLighting.Lerp(start, end, 0.5f);
+
+            Assert.True(float.IsFinite(half.SunDirection.X));
+            Assert.Equal(1f, half.SunDirection.Length(), 4);
+            Assert.Equal(1f, half.MoonDirection.Length(), 4);
+        }
+
+        [Fact]
+        public void EnvironmentDocumentsMatchComparesIdentityAndKeyframes()
+        {
+            // The child seed and the agent capability return the same region document as separate
+            // parses; an identical parse must not restart the border blend.
+            var first = CreateSettings((0, "a", Frame([0, 0, 0, 1], [1, 1, 1, 0], [0.2f, 0.2f, 0.2f], [0.3f, 0.3f, 0.3f])));
+            var second = CreateSettings((0, "a", Frame([0, 0, 0, 1], [1, 1, 1, 0], [0.2f, 0.2f, 0.2f], [0.3f, 0.3f, 0.3f])));
+
+            Assert.True(MainViewModel.EnvironmentDocumentsMatch(first, second));
+            Assert.False(MainViewModel.EnvironmentDocumentsMatch(first, second with { DayOffset = second.DayOffset + 1 }));
+            Assert.False(MainViewModel.EnvironmentDocumentsMatch(first, second with { EnvironmentVersion = second.EnvironmentVersion + 1 }));
+        }
+
+        [Fact]
+        public void EnvironmentDocumentsMatchComparesFrameValues()
+        {
+            // A parcel environment can reuse the region's keyframe names with its own sky colors; the
+            // identity/keyframe-layout comparison must not treat it as the same document.
+            var first = CreateSettings((0, "a", Frame([0, 0, 0, 1], [1, 1, 1, 0], [0.2f, 0.2f, 0.2f], [0.3f, 0.3f, 0.3f])));
+            var second = CreateSettings((0, "a", Frame([0, 0, 0, 1], [1, 1, 1, 0], [0.7f, 0.7f, 0.7f], [0.3f, 0.3f, 0.3f])));
+
+            Assert.False(MainViewModel.EnvironmentDocumentsMatch(first, second));
+        }
+
+        [Fact]
+        public void ParcelEnvironmentDefinesItsOwnDayCycleRequiresTheParcelIdAndBothTracks()
+        {
+            var sky = CreateSettings((0, "a", Frame([0, 0, 0, 1], [1, 1, 1, 0], [0.2f, 0.2f, 0.2f], [0.3f, 0.3f, 0.3f])));
+            var withWater = sky with
+            {
+                ParcelId = 42,
+                Tracks = [.. sky.Tracks, new EnvironmentTrack([new EnvironmentKeyframe(0, "w", "water", null)])],
+            };
+
+            // The server marks the owning parcel in parcel_id; a region response (no id or -1) means
+            // the parcel inherits and ENV_PARCEL must be cleared (llenvironment.cpp:1760-1810).
+            Assert.False(MainViewModel.ParcelEnvironmentDefinesItsOwnDayCycle(sky, 42));
+            Assert.False(MainViewModel.ParcelEnvironmentDefinesItsOwnDayCycle(sky with { ParcelId = -1 }, 42));
+            // Both the water and sky tracks are required; either empty clears the parcel selection.
+            Assert.True(MainViewModel.ParcelEnvironmentDefinesItsOwnDayCycle(withWater, 42));
+            Assert.False(MainViewModel.ParcelEnvironmentDefinesItsOwnDayCycle(withWater with { Tracks = [withWater.Tracks[1]] }, 42));
+        }
+
+        [Fact]
+        public void SkyTrackSelectionMatchesTheViewerAltitudeThresholds()
+        {
+            // LLEnvironment::calculateSkyTrackForAltitude: the first of {0, a0, a1, a2} not exceeded,
+            // otherwise track 4 (llenvironment.cpp:2415-2425).
+            double[] thresholds = [1000, 2000, 3000];
+            Assert.Equal(1, WorldEnvironment.CalculateSkyTrackForAltitude(thresholds, 22));
+            Assert.Equal(1, WorldEnvironment.CalculateSkyTrackForAltitude(thresholds, 1000));
+            Assert.Equal(2, WorldEnvironment.CalculateSkyTrackForAltitude(thresholds, 1000.1));
+            Assert.Equal(2, WorldEnvironment.CalculateSkyTrackForAltitude(thresholds, 2000));
+            Assert.Equal(3, WorldEnvironment.CalculateSkyTrackForAltitude(thresholds, 2000.1));
+            Assert.Equal(3, WorldEnvironment.CalculateSkyTrackForAltitude(thresholds, 3000));
+            Assert.Equal(4, WorldEnvironment.CalculateSkyTrackForAltitude(thresholds, 3000.1));
+            Assert.Equal(1, WorldEnvironment.CalculateSkyTrackForAltitude(thresholds, -5));
+            Assert.Equal(1, WorldEnvironment.CalculateSkyTrackForAltitude(thresholds, double.NaN));
+            // No authored thresholds: every positive altitude exceeds all four implicit zeros, so the
+            // viewer requests track 4 and its track blender walks down to the nearest populated track.
+            Assert.Equal(4, WorldEnvironment.CalculateSkyTrackForAltitude([], 22));
+            Assert.Equal(1, WorldEnvironment.CalculateSkyTrackForAltitude([], 0));
+        }
+
+        [Fact]
+        public void ResolveSelectsTheAltitudeSkyTrack()
+        {
+            var lowFrame = Frame([0, 0, 0, 1], [1, 0, 0, 0], [0.1f, 0.1f, 0.1f], [0.2f, 0.2f, 0.2f]);
+            var highFrame = Frame([0, 0, 0, 1], [0, 0, 1, 0], [0.1f, 0.1f, 0.1f], [0.2f, 0.2f, 0.2f]);
+            var settings = new EnvironmentSettings
+            {
+                DayLength = 14400,
+                DayOffset = 0,
+                TrackAltitudes = [1000, 2000, 3000],
+                // Day-cycle track order is [water, sky 1, sky 2, sky 3, sky 4].
+                Tracks =
+                [
+                    new EnvironmentTrack([]),
+                    new EnvironmentTrack([new EnvironmentKeyframe(0, "low", "sky", null)]),
+                    new EnvironmentTrack([]),
+                    new EnvironmentTrack([]),
+                    new EnvironmentTrack([new EnvironmentKeyframe(0, "high", "sky", null)]),
+                ],
+                Frames = new Dictionary<string, LlsdXml.Value>
+                {
+                    ["low"] = lowFrame,
+                    ["high"] = highFrame,
+                },
+            };
+
+            // Ground: track 1 (low). Mid-altitude: track 2 is empty, so the blender walks down to
+            // track 1 again. Above every threshold: track 4 (high).
+            AssertVector(new Vector3(1, 0, 0), WorldEnvironment.Resolve(settings, Epoch, 0, altitude: 22)!.SunlightColor);
+            AssertVector(new Vector3(1, 0, 0), WorldEnvironment.Resolve(settings, Epoch, 0, altitude: 1500)!.SunlightColor);
+            AssertVector(new Vector3(0, 0, 1), WorldEnvironment.Resolve(settings, Epoch, 0, altitude: 3500)!.SunlightColor);
+        }
+
+        [Fact]
+        public void ResolveFallsBackToTheFirstSkyTrackWhenTheSelectedAndLowerTracksAreEmpty()
+        {
+            var skyFrame = Frame([0, 0, 0, 1], [0, 0, 1, 0], [0.1f, 0.1f, 0.1f], [0.2f, 0.2f, 0.2f]);
+            var settings = new EnvironmentSettings
+            {
+                DayLength = 14400,
+                DayOffset = 0,
+                TrackAltitudes = [1000, 2000, 3000],
+                // [water, sky 1, sky 2, sky 3, sky 4] with the data on sky 2 only.
+                Tracks =
+                [
+                    new EnvironmentTrack([]),
+                    new EnvironmentTrack([]),
+                    new EnvironmentTrack([new EnvironmentKeyframe(0, "high", "sky", null)]),
+                    new EnvironmentTrack([]),
+                    new EnvironmentTrack([]),
+                ],
+                Frames = new Dictionary<string, LlsdXml.Value>
+                {
+                    ["high"] = skyFrame,
+                },
+            };
+
+            // Track 1 has no sky data; the viewer would request an empty track. Resolving the first
+            // populated sky track keeps the renderer working on such documents.
+            AssertVector(new Vector3(0, 0, 1), WorldEnvironment.Resolve(settings, Epoch, 0, altitude: 22)!.SunlightColor);
+        }
+
+        [Fact]
+        public void PushedSkyEnvironmentReplacesTheSkyAndKeepsTheBaseWater()
+        {
+            // A full PushFullEnvironment sky asset replaces only the sky; the parcel/region water track
+            // and day length stay in effect (llenvironment.cpp:2534-2545,3301-3308).
+            var baseSettings = WithWaterTrack(
+                CreateSettings((0, "a", Frame([0, 0, 0, 1], [1, 0, 0, 0], [0.1f, 0.1f, 0.1f], [0.2f, 0.2f, 0.2f]))));
+            var pushedSky = (LlsdXml.Map)Frame([0, 0, 0, 1], [0, 1, 0, 0], [0.3f, 0.3f, 0.3f], [0.4f, 0.4f, 0.4f]);
+
+            var merged = MainViewModel.MergePushedEnvironment(baseSettings, pushedSky, null, 14400, 57600);
+
+            Assert.Contains(merged.Tracks, track => track.Keyframes.Any(keyframe => keyframe.Type == "water"));
+            var skyTrack = Assert.Single(merged.Tracks, track => track.Keyframes.Any(keyframe => keyframe.Type == "sky"));
+            Assert.Equal("$push-sky", Assert.Single(skyTrack.Keyframes).KeyName);
+            var resolved = WorldEnvironment.Resolve(merged, Epoch, forcedPosition: 0);
+            Assert.NotNull(resolved);
+            AssertVector(new Vector3(0, 1, 0), resolved!.SunlightColor);
+        }
+
+        [Fact]
+        public void PartialPushedSkyMergesOverridesIntoEveryBaseFrame()
+        {
+            // A partial push injects its keys over the animated base settings; overriding the sunlight
+            // color makes every base keyframe green, so the blended result is green instead of red/blue.
+            var baseSettings = CreateSettings(
+                (0, "a", Frame([0, 0, 0, 1], [1, 0, 0, 0], [0.1f, 0.1f, 0.1f], [0.2f, 0.2f, 0.2f])),
+                (0.5, "b", Frame([0, 0, 0, 1], [0, 0, 1, 0], [0.1f, 0.1f, 0.1f], [0.2f, 0.2f, 0.2f])));
+            var overrides = new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
+            {
+                ["type"] = new LlsdXml.Scalar<string>("sky"),
+                ["sunlight_color"] = Floats(0, 1, 0, 0),
+            });
+
+            var merged = MainViewModel.MergePartialEnvironment(baseSettings, overrides, null, 14400, 57600);
+            var resolved = WorldEnvironment.Resolve(merged, Epoch, forcedPosition: 0.25);
+
+            Assert.NotNull(resolved);
+            AssertVector(new Vector3(0, 1, 0), resolved!.SunlightColor);
+        }
+
+        [Fact]
+        public void LegacyWindlightDocumentDrivesTheResolvedLighting()
+        {
+            // The legacy EnvironmentSettings document (regions without ExtEnvironment) is converted into the
+            // same day-cycle model the EEP path renders (llsettingsvo.cpp:1320-1374).
+            var region = Guid.Parse("77777777-1111-2222-3333-444444444444");
+            var document = LlsdXml.Read(System.Xml.Linq.XDocument.Parse(
+                $"<llsd><array><map><key>regionID</key><uuid>{region:D}</uuid></map>" +
+                "<array><array><real>0</real><string>day</string></array></array>" +
+                "<map><key>day</key><map>" +
+                "<key>east_angle</key><real>0</real><key>sun_angle</key><real>0.6</real>" +
+                "<key>star_brightness</key><real>2</real>" +
+                "<key>blue_horizon</key><array><real>0.24</real><real>0.24</real><real>0.24</real><real>1</real></array>" +
+                "<key>blue_density</key><array><real>0.45</real><real>0.45</real><real>0.45</real><real>1</real></array>" +
+                "</map></map>" +
+                "<map>" +
+                "<key>waterFogColor</key><array><real>0.02</real><real>0.15</real><real>0.25</real><real>1</real></array>" +
+                "<key>waterFogDensity</key><real>4</real>" +
+                "</map></array></llsd>"));
+            var entries = Assert.IsType<LlsdXml.Array>(document).Items;
+            var legacy = new GridHttp.LegacyEnvironmentSettings(region, true, entries[1], entries[2], entries[3], entries);
+            var settings = EnvironmentSettings.FromLegacy(legacy);
+            Assert.NotNull(settings);
+
+            var resolved = WorldEnvironment.Resolve(settings, Epoch, forcedPosition: 0);
+            Assert.NotNull(resolved);
+            // Legacy east angle 0 and sun angle 0.6 rad put the sun at (cos 0.6, 0, sin 0.6).
+            AssertVector(new Vector3(MathF.Cos(0.6f), 0, MathF.Sin(0.6f)), resolved!.SunDirection);
+            Assert.True(resolved.Daylight > 0.5f);
+            Assert.Equal(4f, resolved.WaterFogDensity, 4);
+            AssertVector(new Vector3(0.02f, 0.15f, 0.25f), resolved.WaterColor);
+            Assert.True(resolved.StarBrightness > 100f);
+        }
+
+        private static EnvironmentSettings WithWaterTrack(EnvironmentSettings sky)
+        {
+            var waterFrame = new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
+            {
+                ["type"] = new LlsdXml.Scalar<string>("water"),
+                ["water_fog_color"] = Floats(0.02f, 0.15f, 0.25f),
+            });
+            var frames = new Dictionary<string, LlsdXml.Value>(sky.Frames)
+            {
+                ["w"] = waterFrame,
+            };
+            return sky with
+            {
+                Tracks = [.. sky.Tracks, new EnvironmentTrack([new EnvironmentKeyframe(0, "w", "water", null)])],
+                Frames = frames,
+            };
+        }
+
         private static EnvironmentSettings CreateSettings(params (double Position, string Key, LlsdXml.Value Frame)[] frames)
         {
             var keyframes = frames
@@ -472,7 +790,9 @@ namespace LibFopSLop.Avalonia.Tests
             float? cloudVariance = null,
             float? cloudShadow = null,
             float? densityMultiplier = null,
-            float? distanceMultiplier = null)
+            float? distanceMultiplier = null,
+            float? sunScale = null,
+            float? moonScale = null)
         {
             var hazeEntries = new Dictionary<string, LlsdXml.Value>
             {
@@ -499,6 +819,16 @@ namespace LibFopSLop.Avalonia.Tests
             {
                 entries["moon_rotation"] = Floats(moonRotation);
                 entries["moon_brightness"] = new LlsdXml.Scalar<double>(moonBrightness);
+            }
+
+            if (sunScale is { } sunScaleValue)
+            {
+                entries["sun_scale"] = new LlsdXml.Scalar<double>(sunScaleValue);
+            }
+
+            if (moonScale is { } moonScaleValue)
+            {
+                entries["moon_scale"] = new LlsdXml.Scalar<double>(moonScaleValue);
             }
 
             if (cloudId is { } cloud)

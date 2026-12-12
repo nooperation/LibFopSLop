@@ -18,7 +18,17 @@ namespace LibFopSLop.Client
                 return;
             }
 
-            var regionHandle = context.Movement.RegionHandle;
+            HandleLlsdEventCore(message, context.Movement.RegionHandle, login);
+        }
+
+        /// <summary>
+        /// Shared EventQueueGet adapter for one region's queue. The viewer runs one LLEventPoll per sim and
+        /// feeds each batch through the same template handlers (lleventpoll.cpp:95-112, message.cpp:106-140),
+        /// so the active region's queue and each child region's queue use this same switch; only the region
+        /// handle carried by the message differs.
+        /// </summary>
+        private void HandleLlsdEventCore(SimulatorQueueMessage message, ulong regionHandle, LoginData login)
+        {
             if (Environment.GetEnvironmentVariable("LIBFOPSLOP_TRACE_PACKETS") == "1")
             {
                 Console.Error.WriteLine($"[eq {regionHandle:x}] {message.Name}");
@@ -58,7 +68,7 @@ namespace LibFopSLop.Client
                     ObserveEnableSimulatorLlsd(simulator);
                     break;
                 case "CoarseLocationUpdate" when SimMessages.TryReadCoarseLocationsLlsd(message.Body, int.MaxValue, out var locations):
-                    ObserveCoarseLocationsLlsd(locations, regionHandle);
+                    ObserveCoarseLocationsLlsd(locations, regionHandle, fromEventQueue: true);
                     break;
                 case "RemoveInventoryItem" when SimMessages.TryReadRemoveInventoryItemLlsd(message.Body, login.Agent, out var removedItems):
                     foreach (var itemId in removedItems)

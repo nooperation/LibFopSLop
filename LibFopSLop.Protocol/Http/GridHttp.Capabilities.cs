@@ -383,7 +383,13 @@ namespace LibFopSLop.Protocol.Http
         }
 
         /// <summary>Legacy Windlight settings served by the EnvironmentSettings capability.</summary>
-        public sealed record LegacyEnvironmentSettings(Guid RegionId, bool MatchesRegion, LlsdXml.Value Water, LlsdXml.Value Sky, LlsdXml.Value DayCycle, IReadOnlyList<LlsdXml.Value> Entries);
+        /// <remarks>
+        /// The content array is <c>[region info, day cycle, sky presets, water]</c>: the viewer iterates
+        /// entry 1 as the day-cycle keyframe array, entry 2 as the named sky preset map and entry 3 as the
+        /// water map (llenvironment.cpp:2304-2331, llsettingsvo.cpp:1320-1355). Older viewers described the
+        /// order as water/sky/day in their comments, but the code above is authoritative.
+        /// </remarks>
+        public sealed record LegacyEnvironmentSettings(Guid RegionId, bool MatchesRegion, LlsdXml.Value DayCycle, LlsdXml.Value Sky, LlsdXml.Value Water, IReadOnlyList<LlsdXml.Value> Entries);
 
         /// <summary>
         /// Reads the legacy EnvironmentSettings document, the viewer's fallback when ExtEnvironment is not granted
@@ -394,8 +400,15 @@ namespace LibFopSLop.Protocol.Http
         {
             ArgumentNullException.ThrowIfNull(grants);
             var response = await SendCapabilityAsync(grants, "EnvironmentSettings", HttpMethod.Get, ct, null, null).ConfigureAwait(false);
-            if (response.ReadLlsdXml() is not LlsdXml.Map map || Field(map, "content") is not LlsdXml.Array content
-                || content.Items.Count == 0 || content.Items[0] is not LlsdXml.Map first)
+            // Second Life returns the array as the body itself; the viewer's HTTP adapter wraps non-map bodies in
+            // result["content"] (llcorehttputil.cpp:433-440), and some proxies send the wrapped form directly.
+            var content = response.ReadLlsdXml() switch
+            {
+                LlsdXml.Array array => array,
+                LlsdXml.Map map when Field(map, "content") is LlsdXml.Array wrapped => wrapped,
+                _ => throw InvalidCapability(response.Status),
+            };
+            if (content.Items.Count == 0 || content.Items[0] is not LlsdXml.Map first)
             {
                 throw InvalidCapability(response.Status);
             }

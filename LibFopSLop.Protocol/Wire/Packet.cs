@@ -10,6 +10,8 @@ namespace LibFopSLop.Protocol.Wire
         AgentSit = 0x07,
         LayerData = 0x0B,
         ObjectPropertiesFamily = 0xFF0A,
+        // Medium 17: the viewer-side HUD effect stream (spirals, beams, look-at, point-at).
+        ViewerEffect = 0xFF11,
         ObjectUpdate = 0x0C,
         ClassifiedInfoUpdate = 0x2D,
         ClassifiedDelete = 0x2E,

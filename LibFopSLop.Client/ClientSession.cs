@@ -197,6 +197,99 @@ namespace LibFopSLop.Client
             return _motion.QueueTurnToAsync(direction, token);
         }
 
+        /// <summary>
+        /// Mouselook facing: sets the body yaw and look pitch (radians) and sends one AgentUpdate.
+        /// </summary>
+        internal Task SetLookAsync(float yaw, float pitch, CancellationToken token)
+        {
+            if (float.IsFinite(yaw) == false || float.IsFinite(pitch) == false)
+            {
+                throw new ArgumentOutOfRangeException(nameof(yaw), "A finite look direction is required.");
+            }
+
+            if (_ready == false || _closing == true)
+            {
+                throw new InvalidOperationException("Setting the look direction requires a ready session.");
+            }
+
+            return _motion.QueueSetLookAsync(yaw, pitch, token);
+        }
+
+        /// <summary>
+        /// Turns the body by a yaw delta, keeping pitch, and sends one AgentUpdate. LLAgent::yaw ignores the
+        /// rotation while a script holds either yaw control (llagent.cpp:1524-1530,3502-3506).
+        /// </summary>
+        internal Task YawAsync(float deltaYaw, CancellationToken token)
+        {
+            if (float.IsFinite(deltaYaw) == false)
+            {
+                throw new ArgumentOutOfRangeException(nameof(deltaYaw), "A finite yaw delta is required.");
+            }
+
+            if (_ready == false || _closing == true)
+            {
+                throw new InvalidOperationException("Turning requires a ready session.");
+            }
+
+            return _motion.QueueYawAsync(deltaYaw, token);
+        }
+
+        /// <summary>Sets or clears the AgentUpdate MOUSELOOK control flag (AGENT_CONTROL_MOUSELOOK).</summary>
+        internal Task SetMouselookAsync(bool enabled, CancellationToken token)
+        {
+            if (_ready == false || _closing == true)
+            {
+                throw new InvalidOperationException("Setting mouselook requires a ready session.");
+            }
+
+            return _motion.QueueSetMouselookAsync(enabled, token);
+        }
+
+        /// <summary>
+        /// Sets or clears the AgentUpdate AWAY control flag (AGENT_CONTROL_AWAY) and starts/stops the away
+        /// animation, as LLAgent::setAFK/clearAFK do. Other viewers derive the "(Away)" tag and the slump
+        /// pose from the signaled animation, not from the control flag alone.
+        /// </summary>
+        internal async Task SetAwayAsync(bool enabled, CancellationToken token)
+        {
+            if (_ready == false || _closing == true)
+            {
+                throw new InvalidOperationException("Setting away requires a ready session.");
+            }
+
+            await SendAnimationRequestAsync(s_awayAnimation, enabled, token).ConfigureAwait(false);
+            await _motion.QueueSetAwayAsync(enabled, token).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Sends one AgentUpdate carrying the script-grabbed left-click control: AGENT_CONTROL_ML_LBUTTON_DOWN/UP
+        /// in mouselook, AGENT_CONTROL_LBUTTON_DOWN/UP otherwise (llviewerinput.cpp:931-967, lltoolcomp.cpp:748-756).
+        /// The caller decides when a script grabbed the button; the flag is ephemeral and lasts one update.
+        /// </summary>
+        internal Task SetMouseButtonAsync(bool down, CancellationToken token)
+        {
+            if (_ready == false || _closing == true)
+            {
+                throw new InvalidOperationException("Sending a script click requires a ready session.");
+            }
+
+            return _motion.QueueSetMouseButtonAsync(down, token);
+        }
+
+        /// <summary>
+        /// Latches the crouch (the viewer's Shift+C toggle_down): while crouched the AgentUpdate holds the
+        /// up-negative control, cleared by jumping or flying (LLAgent::isCrouching, llagent.cpp:355-358).
+        /// </summary>
+        internal Task SetCrouchAsync(bool enabled, CancellationToken token)
+        {
+            if (_ready == false || _closing == true)
+            {
+                throw new InvalidOperationException("Setting crouch requires a ready session.");
+            }
+
+            return _motion.QueueSetCrouchAsync(enabled, token);
+        }
+
         internal Task WalkToGlobalAsync(Vector3 globalPosition, CancellationToken token)
         {
             if (float.IsFinite(globalPosition.X) == false
@@ -259,7 +352,9 @@ namespace LibFopSLop.Client
             await SendChatAsync(string.Empty, (NearbyChatKind)(typing == true ? 4 : 5), Guid.Empty, false, 0, cancellationToken).ConfigureAwait(false);
             if (_ready == true && _closing == false)
             {
-                _motion.SetRenderState(typing == true ? (byte)2 : (byte)0);
+                // LLAgent::startTyping/stopTyping set AGENT_STATE_TYPING, carried by the next AgentUpdate;
+                // queue the state change so the send runs on the session loop like every other motion send.
+                await _motion.QueueTypingStateAsync(typing, cancellationToken).ConfigureAwait(false);
             }
         }
 
@@ -751,6 +846,11 @@ namespace LibFopSLop.Client
                         _avatarPosition = movement.Position;
                         Volatile.Write(ref _avatarMotion, null);
                         Publish(ConnectionStage.MovementConfirmed);
+                        if (_teleportArrivalEffectPending == true)
+                        {
+                            _teleportArrivalEffectPending = false;
+                            QueueTeleportArrivalEffect(movement.Position, login.RegionHandle);
+                        }
                     }
 
                     break;
@@ -947,6 +1047,9 @@ namespace LibFopSLop.Client
                 case MessageId.SoundTrigger or MessageId.AttachedSound or MessageId.AttachedSoundGainChange or MessageId.PreloadSound when _circuitConfirmed == true:
                     ObserveSounds(packet);
                     break;
+                case MessageId.ViewerEffect when _circuitConfirmed == true && _closing == false:
+                    ObserveViewerEffects(packet, login.RegionHandle);
+                    break;
                 case MessageId.CoarseLocationUpdate when _circuitConfirmed == true:
                     ObserveCoarseLocations(packet, login.RegionHandle);
                     break;
@@ -1079,8 +1182,15 @@ namespace LibFopSLop.Client
                 return;
             }
 
+            var initialEntry = _everReady == false;
             _ready = true;
             _everReady = true;
+            if (initialEntry == true && _avatarPosition is { } entryPosition)
+            {
+                // LLAgent's login spiral (llstartup.cpp:1916). The official skips the account's very
+                // first login because the avatar is not visible yet; a session has no such history.
+                QueueLoginEffect(entryPosition, login.RegionHandle);
+            }
             RestoreKnownNeighbors();
             Publish(ConnectionStage.RegionEntered);
             _events.TryWrite(new RegionEnteredEvent(_regionName, login.RegionHandle) { Flags = _regionFlags });
@@ -1641,6 +1751,14 @@ namespace LibFopSLop.Client
             public byte State { get; init; }
             public byte Flags { get; init; }
             public float DrawDistance { get; init; }
+            public float LookYaw { get; init; }
+            public float LookPitch { get; init; }
+            public float YawDelta { get; init; }
+            public bool MouseLookEnabled { get; init; }
+            public bool TypingEnabled { get; init; }
+            public bool AwayEnabled { get; init; }
+            public bool CrouchEnabled { get; init; }
+            public bool MouseButtonDown { get; init; }
         }
         private sealed record OutputFlushed : Input;
         private sealed record Output(byte[]? Datagram);

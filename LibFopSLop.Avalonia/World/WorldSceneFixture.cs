@@ -1,4 +1,5 @@
 using System.Numerics;
+using LibFopSLop.Client;
 
 namespace LibFopSLop.Avalonia.World
 {
@@ -21,7 +22,7 @@ namespace LibFopSLop.Avalonia.World
 
         /// <summary>
         /// Adds one grass object with the official species texture behind the default regression camera,
-        /// so the foliage species/blade path can be inspected without changing the five standard views.
+        /// so the foliage species/blade path can be inspected without changing the six standard views.
         /// </summary>
         public const string FoliageEnvironmentVariable = "LIBFOPSLOP_WORLD_FIXTURE_FOLIAGE";
         /// <summary>The fixture's local avatar; the HUD panel is worn by it and drawn in the screen-space pass.</summary>
@@ -257,6 +258,24 @@ namespace LibFopSLop.Avalonia.World
                     new WorldSurfaceMaterial { Color = new Vector4(0.9f, 0.1f, 0.1f, 1), Fullbright = true },
                 ],
             });
+            // An owned, click-action-Open object behind the regression cameras (none of the six
+            // standard views faces it). Clicking it offline exercises final_click_action's Open
+            // branch and allowOpen (LLViewerObject::allowOpen: you own it, so the contents window
+            // opens); the contents read itself needs a live session. Pose the camera west of the
+            // spawn to see it: cameraPose eye (124,128,24) focus (120,128,22.5).
+            scene.AddOrUpdate(new WorldSceneObject(
+                new Guid("e1e1e1e1-e1e1-e1e1-e1e1-e1e1e1e1e1e1"),
+                109,
+                0,
+                new Vector3(120, 128, 22.5f),
+                Quaternion.Identity,
+                new Vector3(1.2f),
+                WorldPrimitiveShape.Box,
+                new Vector4(0.15f, 0.85f, 0.85f, 1))
+            {
+                Flags = ObjectFlags.OwnedByYou,
+                ClickAction = ObjectClickAction.Open,
+            });
             if (string.Equals(Environment.GetEnvironmentVariable("LIBFOPSLOP_WORLD_FIXTURE_MOVING"), "1", StringComparison.Ordinal) == true)
             {
                 // A transform-updated prim exercises the object-local moving-batch path (model matrix). It sits
@@ -284,6 +303,8 @@ namespace LibFopSLop.Avalonia.World
             // The local avatar wears a HUD panel and a child prim, both using a HUD-only texture. The
             // screen-space HUD pass is the only mesh that references it, so the fixture catches the
             // upload path dropping HUD-only textures (HUDs otherwise render as white rectangles).
+            // The panel is deliberately small and anchored top-left: a centre HUD covered half of every
+            // fixture capture, hiding the scene under test.
             var hudRootId = new Guid("20202020-3030-4040-5050-606060606060");
             var hudChildId = new Guid("30303030-4040-5050-6060-707070707070");
             scene.AddOrUpdate(new WorldSceneObject(
@@ -299,24 +320,26 @@ namespace LibFopSLop.Avalonia.World
                 hudRootId,
                 201,
                 200,
-                // HUD space x is depth: the panel sits in front of the orthographic HUD camera,
-                // thin in depth and wide horizontally/vertically.
-                new Vector3(-0.5f, 0, 0),
+                // HUD space x is depth (negative is in front of the orthographic HUD camera); y is
+                // horizontal (positive is left) and z vertical (positive is up). The top-left point
+                // anchor is (0, +0.5, +0.5), so the negative offsets keep the 0.2-unit panel fully
+                // on screen with a small margin.
+                new Vector3(-0.5f, -0.12f, -0.12f),
                 Quaternion.Identity,
-                new Vector3(0.02f, 0.5f, 0.5f),
+                new Vector3(0.02f, 0.2f, 0.2f),
                 WorldPrimitiveShape.Box,
                 Vector4.One)
             {
-                AttachmentPoint = 35, // HUD Center (fixture-checkable anywhere on screen)
+                AttachmentPoint = WorldHudLayout.TopLeft,
                 FaceMaterials = [new WorldSurfaceMaterial { TextureId = s_hudTexture }],
             });
             scene.AddOrUpdate(new WorldSceneObject(
                 hudChildId,
                 202,
                 201,
-                new Vector3(0.01f, 0.1f, 0.1f),
+                new Vector3(0.01f, 0.03f, 0.03f),
                 Quaternion.Identity,
-                new Vector3(0.01f, 0.2f, 0.2f),
+                new Vector3(0.01f, 0.06f, 0.06f),
                 WorldPrimitiveShape.Box,
                 Vector4.One)
             {
@@ -331,9 +354,9 @@ namespace LibFopSLop.Avalonia.World
                 hudIndicatorOffId,
                 203,
                 201,
-                new Vector3(0.02f, -0.12f, -0.15f),
+                new Vector3(0.02f, -0.05f, -0.06f),
                 Quaternion.Identity,
-                new Vector3(0.01f, 0.05f, 0.05f),
+                new Vector3(0.01f, 0.03f, 0.03f),
                 WorldPrimitiveShape.Sphere,
                 new Vector4(0.9f, 0.1f, 0.1f, 1))
             {
@@ -346,9 +369,9 @@ namespace LibFopSLop.Avalonia.World
                 hudIndicatorOnId,
                 204,
                 201,
-                new Vector3(0.02f, 0.12f, -0.15f),
+                new Vector3(0.02f, 0.05f, -0.06f),
                 Quaternion.Identity,
-                new Vector3(0.01f, 0.05f, 0.05f),
+                new Vector3(0.01f, 0.03f, 0.03f),
                 WorldPrimitiveShape.Sphere,
                 new Vector4(0.1f, 0.9f, 0.2f, 1))
             {

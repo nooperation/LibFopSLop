@@ -28,6 +28,7 @@ namespace LibFopSLop.Client
         public FeaturesClient Features { get; }
         public ChatClient Chat { get; }
         public FriendsClient Friends { get; }
+        public GestureClient Gestures { get; }
         public GroupsClient Groups { get; }
         public InventoryClient Inventory { get; }
         public MovementClient Movement { get; }
@@ -35,6 +36,7 @@ namespace LibFopSLop.Client
         public ObjectsClient Objects { get; }
         public ScriptsClient Scripts { get; }
         public SoundClient Sounds { get; }
+        public ViewerEffectsClient Effects { get; }
         public TeleportClient Teleport { get; }
         public UploadsClient Uploads { get; }
         public DiagnosticsClient Diagnostics { get; }
@@ -219,6 +221,7 @@ namespace LibFopSLop.Client
             Features = new FeaturesClient(this);
             Chat = new ChatClient(this);
             Friends = new FriendsClient(this);
+            Gestures = new GestureClient(this);
             Groups = new GroupsClient(this);
             Inventory = new InventoryClient(this);
             Movement = new MovementClient(this);
@@ -226,6 +229,7 @@ namespace LibFopSLop.Client
             Objects = new ObjectsClient(this);
             Scripts = new ScriptsClient(this);
             Sounds = new SoundClient(this);
+            Effects = new ViewerEffectsClient(this);
             Teleport = new TeleportClient(this);
             Uploads = new UploadsClient(this);
             Diagnostics = new DiagnosticsClient(this);

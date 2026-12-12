@@ -37,6 +37,48 @@ namespace LibFopSLop.Client
             return _simulatorFeatures;
         }
 
+        /// <summary>
+        /// The ExtEnvironment day cycle for one connected region: the active region's last fetched document
+        /// or a child region's own. Each region's sky and water settings can differ.
+        /// </summary>
+        internal EnvironmentSettings? GetEnvironmentForRegion(ulong regionHandle)
+        {
+            if (_login is not { } login || regionHandle == 0 || regionHandle == login.RegionHandle)
+            {
+                return _activeEnvironment;
+            }
+
+            return _neighbors.TryGetValue(regionHandle, out var link) == true ? link.RegionEnvironment : null;
+        }
+
+        /// <summary>
+        /// The RegionHandshake for one connected region: the active region or a child whose handshake
+        /// answered. Terrain textures and height bands are per region.
+        /// </summary>
+        internal SimRegionHandshake? GetRegionHandshakeForRegion(ulong regionHandle)
+        {
+            if (_login is not { } login || regionHandle == 0 || regionHandle == login.RegionHandle)
+            {
+                return Handshake;
+            }
+
+            return _neighbors.TryGetValue(regionHandle, out var link) == true ? link.RegionHandshake : null;
+        }
+
+        /// <summary>
+        /// The SimulatorFeatures document for one connected region: the active region or a seeded child
+        /// region. Null before that region reports its document.
+        /// </summary>
+        internal SimulatorFeatures? GetSimulatorFeaturesForRegion(ulong regionHandle)
+        {
+            if (_login is not { } login || regionHandle == 0 || regionHandle == login.RegionHandle)
+            {
+                return _simulatorFeatures;
+            }
+
+            return _neighbors.TryGetValue(regionHandle, out var link) == true ? link.SimulatorFeatures : null;
+        }
+
         internal async Task<SimulatorFeatures> GetSimulatorFeaturesAsync(CancellationToken token)
         {
             var ready = _featuresReady ?? throw new InvalidOperationException("No active region capabilities.");
@@ -192,6 +234,158 @@ namespace LibFopSLop.Client
             var context = _regionContext ?? throw new InvalidOperationException("No active region capabilities.");
             context.Token.ThrowIfCancellationRequested();
             return context;
+        }
+
+        /// <summary>
+        /// Runs a capability call against one connected simulator: the agent region or a seeded child region.
+        /// The viewer resolves each request through the owning region's grants (LLViewerRegion::getCapability;
+        /// ObjectMedia uses llmediadataclient.cpp:501-505), so an object or terrain request for a child region
+        /// must not go to the agent region's capability URLs. An unknown handle keeps the active-region
+        /// behaviour. A child region must have completed its EstablishAgentCommunication seed.
+        /// </summary>
+        private async Task<T> WithRegionCapabilityAsync<T>(
+            ulong regionHandle,
+            Func<RegionCapabilities, CancellationToken, Task<T>> action,
+            CancellationToken token,
+            Func<Exception>? regionUnavailable = null,
+            bool refreshOnExpired = true)
+        {
+            var active = GetRegionContext();
+            if (regionHandle == 0 || regionHandle == active.Movement.RegionHandle)
+            {
+                using var activeScope = CancellationTokenSource.CreateLinkedTokenSource(token, active.Token);
+                return await WithCapabilityRefreshAsync(active, action, activeScope.Token, refreshOnExpired).ConfigureAwait(false);
+            }
+
+            var link = _neighbors.TryGetValue(regionHandle, out var found) == true ? found : null;
+            var seed = link?.CapabilitySeed;
+            var grants = link?.Capabilities;
+            if (link is null || seed is null || grants is null)
+            {
+                throw regionUnavailable?.Invoke()
+                    ?? new InvalidOperationException("The region has no capability grants yet.");
+            }
+
+            using var childScope = CancellationTokenSource.CreateLinkedTokenSource(token, link.LifetimeToken);
+            var scopedToken = childScope.Token;
+            try
+            {
+                return await action(grants, scopedToken).ConfigureAwait(false);
+            }
+            catch (GridException error) when (refreshOnExpired == true && IsExpiredCapability(error))
+            {
+                // The viewer re-requests a region's seed when one of its capability URLs answers 404/410;
+                // a child region refreshes the same seed EstablishAgentCommunication carried.
+                var http = _services.CapabilitiesHttp ?? throw new InvalidOperationException("Capability HTTP is not configured.");
+                var refreshed = await http.DiscoverCapabilitiesAsync(seed, _services.AdditionalCapabilities, scopedToken).ConfigureAwait(false);
+                link.UpdateCapabilities(seed, refreshed);
+                return await action(refreshed, scopedToken).ConfigureAwait(false);
+            }
+        }
+
+        /// <summary>
+        /// Runs an object-addressed capability call against the object's own simulator. An unknown object
+        /// region keeps the active-region behaviour the UDP object paths use.
+        /// </summary>
+        private Task<T> WithObjectRegionCapabilityAsync<T>(
+            Guid objectId,
+            Func<RegionCapabilities, CancellationToken, Task<T>> action,
+            CancellationToken token,
+            Func<Exception>? regionUnavailable = null,
+            bool refreshOnExpired = true)
+        {
+            var regionHandle = Objects.TryGetRegionHandle(objectId, out var handle) == true ? handle : 0;
+            return WithRegionCapabilityAsync(regionHandle, action, token, regionUnavailable, refreshOnExpired);
+        }
+
+        /// <summary>
+        /// Sends a capability request to the simulator that owns <paramref name="objectId"/>. Object-region
+        /// capabilities (UpdateScriptTask, CreateTaskInventoryItem, ModifyMaterialParams, …) must use that
+        /// region's seed, as the viewer resolves them from the object's LLViewerRegion.
+        /// </summary>
+        private Task<CapabilityResponse> SendObjectCapabilityAsync(
+            Guid objectId,
+            string name,
+            HttpMethod method,
+            CancellationToken token,
+            ReadOnlyMemory<byte>? body,
+            string? contentType,
+            string? resource,
+            bool allowRedirect = false,
+            bool throwOnHttpFailure = true,
+            bool refreshOnExpired = true,
+            Func<Exception>? regionUnavailable = null)
+        {
+            var regionHandle = Objects.TryGetRegionHandle(objectId, out var handle) == true ? handle : 0;
+            return SendRegionCapabilityAsync(regionHandle, name, method, token, body, contentType, resource, allowRedirect, throwOnHttpFailure, refreshOnExpired, regionUnavailable);
+        }
+
+        /// <summary>Sends a capability request to one connected simulator by region handle.</summary>
+        private async Task<CapabilityResponse> SendRegionCapabilityAsync(
+            ulong regionHandle,
+            string name,
+            HttpMethod method,
+            CancellationToken token,
+            ReadOnlyMemory<byte>? body,
+            string? contentType,
+            string? resource,
+            bool allowRedirect = false,
+            bool throwOnHttpFailure = true,
+            bool refreshOnExpired = true,
+            Func<Exception>? regionUnavailable = null)
+        {
+            var http = _services.CapabilitiesHttp ?? throw new InvalidOperationException("Capability HTTP is not configured.");
+            // llaisapi.cpp:50 sets the AIS HTTP timeout to 180 s; other capabilities keep the 40 s default.
+            var timeout = name is AgentInventoryCapability or "LibraryAPIv3" ? TimeSpan.FromSeconds(180) : (TimeSpan?)null;
+            // A 404/410 from a child resource means that item or category is gone (llaisapi.cpp:886-918), not that
+            // the capability URL expired; only a base-capability failure triggers the seed refresh and retry.
+            var shouldRefresh = refreshOnExpired && string.IsNullOrEmpty(resource);
+            var response = await WithRegionCapabilityAsync(
+                regionHandle,
+                (grants, ct) => http.SendCapabilityAsync(grants, name, method, ct, body, contentType, resource, allowRedirect, throwOnHttpFailure, timeout),
+                token,
+                regionUnavailable,
+                shouldRefresh).ConfigureAwait(false);
+            ObserveInventoryAisDelta(name, method, response);
+            return response;
+        }
+
+        /// <summary>
+        /// The SimulatorFeatures document for the simulator that owns <paramref name="objectId"/>: the child
+        /// region's own document once fetched, or the active region's for unknown/local objects. Null only
+        /// when a child region has not reported features yet.
+        /// </summary>
+        internal SimulatorFeatures? GetObjectRegionFeatures(Guid objectId)
+        {
+            return Objects.TryGetRegionHandle(objectId, out var regionHandle) == true
+                ? GetSimulatorFeaturesForRegion(regionHandle)
+                : _simulatorFeatures;
+        }
+
+        /// <summary>
+        /// Grants for the simulator that owns <paramref name="objectId"/>: the child region's grants once its
+        /// seed is established, or the active region's grants for unknown/local objects. False means a
+        /// neighbour object's region has not been seeded yet, so a capability-gated path should fall back to
+        /// its UDP form rather than sending to the wrong region.
+        /// </summary>
+        private bool TryGetObjectRegionCapabilities(Guid objectId, out RegionCapabilities grants)
+        {
+            var active = GetRegionContext();
+            var regionHandle = Objects.TryGetRegionHandle(objectId, out var handle) == true ? handle : 0;
+            if (regionHandle == 0 || regionHandle == active.Movement.RegionHandle)
+            {
+                grants = active.Grants;
+                return true;
+            }
+
+            if (_neighbors.TryGetValue(regionHandle, out var link) == true && link.Capabilities is { } childGrants)
+            {
+                grants = childGrants;
+                return true;
+            }
+
+            grants = active.Grants;
+            return false;
         }
 
         /// <summary>Wakes callers waiting for a region capability context to appear or disappear.</summary>

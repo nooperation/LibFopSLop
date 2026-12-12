@@ -13,15 +13,20 @@ namespace LibFopSLop.LiveTests.Features
         public static async Task RunAsync(SecondLifeClient owner, SecondLifeClient observer, Guid objectId, CancellationToken token)
         {
             var script = await ObjectScriptChecks.RunAsync(owner, objectId, token);
-            // llPlaySound sends AttachedSound and proves the script ran; llTriggerSound sends SoundTrigger, which is
-            // the message the viewer's parcel canHearSound filter applies to.
+            // llPlaySound sends AttachedSound and proves the script ran; llLoopSound/llStopSound exercise the
+            // AttachedSound null-sound stop; llTriggerSound sends SoundTrigger, which is the message the
+            // viewer's parcel canHearSound filter applies to.
             var source = $$"""
                 default
                 {
                     touch_start(integer count)
                     {
+                        llPreloadSound("{{SoundAsset:D}}");
                         llPlaySound("{{SoundAsset:D}}", 1.0);
+                        llAdjustSoundVolume(0.25);
                         llTriggerSound("{{SoundAsset:D}}", 1.0);
+                        llLoopSound("{{SoundAsset:D}}", 0.5);
+                        llStopSound();
                     }
                 }
                 """;
@@ -38,11 +43,50 @@ namespace LibFopSLop.LiveTests.Features
 
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, deadline.Token);
-            var ownerAttached = WaitForAttachedSoundAsync(owner, SoundAsset, stop.Token);
-            var observerAttached = WaitForAttachedSoundAsync(observer, SoundAsset, stop.Token);
-            var ownerTriggered = WaitForTriggeredSoundAsync(owner, SoundAsset, stop.Token);
-            var observerTriggered = WaitForTriggeredSoundAsync(observer, SoundAsset, stop.Token);
+            using var preloadEvents = owner.Subscribe<SoundPreloadRequestedEvent>();
+            using var gainEvents = owner.Subscribe<AttachedSoundGainChangedEvent>();
+            using var ownerAttachedEvents = owner.Subscribe<AttachedSoundEvent>();
+            using var observerAttachedEvents = observer.Subscribe<AttachedSoundEvent>();
+            using var ownerTriggerEvents = owner.Subscribe<SoundTriggeredEvent>();
+            using var observerTriggerEvents = observer.Subscribe<SoundTriggeredEvent>();
+            var ownerAttached = MatchAsync(ownerAttachedEvents,
+                item => item.Sound.ObjectId == objectId && item.Sound.SoundId == SoundAsset, _ => true, stop.Token);
+            var observerAttached = MatchAsync(observerAttachedEvents,
+                item => item.Sound.ObjectId == objectId && item.Sound.SoundId == SoundAsset, _ => true, stop.Token);
+            var ownerStopped = MatchAsync(ownerAttachedEvents,
+                item => item.Sound.ObjectId == objectId && item.Sound.SoundId == Guid.Empty, _ => true, stop.Token);
+            var observerStopped = MatchAsync(observerAttachedEvents,
+                item => item.Sound.ObjectId == objectId && item.Sound.SoundId == Guid.Empty, _ => true, stop.Token);
+            var ownerTriggered = MatchAsync(ownerTriggerEvents,
+                item => item.Sound.SoundId == SoundAsset, item => new HeardSound(true, item.Sound), stop.Token);
+            var observerTriggered = MatchAsync(observerTriggerEvents,
+                item => item.Sound.SoundId == SoundAsset, item => new HeardSound(true, item.Sound), stop.Token);
+            var preloadObserved = MatchAsync(preloadEvents,
+                item => item.Sounds.Any(row => row.SoundId == SoundAsset && row.ObjectId == objectId), _ => true, stop.Token);
+            var gainObserved = MatchAsync(gainEvents,
+                item => item.Change.ObjectId == objectId && MathF.Abs(item.Change.Gain - 0.25f) <= 0.01f, _ => true, stop.Token);
             await observer.Objects.RequestTouchAsync(objectId, token);
+
+            var preloaded = false;
+            var gainChanged = false;
+            try
+            {
+                preloaded = await preloadObserved;
+                gainChanged = await gainObserved;
+            }
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested == true && token.IsCancellationRequested == false)
+            {
+            }
+
+            if (preloaded == false)
+            {
+                throw new LiveCheckException("SoundPreloadNotObserved");
+            }
+
+            if (gainChanged == false)
+            {
+                throw new LiveCheckException("AttachedSoundGainChangeNotObserved");
+            }
 
             var attachedHeard = false;
             try
@@ -56,6 +100,20 @@ namespace LibFopSLop.LiveTests.Features
             if (attachedHeard == false)
             {
                 throw new LiveCheckException("SoundEventNotObserved");
+            }
+
+            var stopped = false;
+            try
+            {
+                stopped = await ownerStopped && await observerStopped;
+            }
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested == true && token.IsCancellationRequested == false)
+            {
+            }
+
+            if (stopped == false)
+            {
+                throw new LiveCheckException("AttachedSoundStopNotObserved");
             }
 
             HeardSound? heardSound = null;
@@ -104,6 +162,9 @@ namespace LibFopSLop.LiveTests.Features
                 targetCellSoundLocal = trigger is null ? null : owner.Parcels.CurrentOverlay?.IsSoundLocal(trigger.Position),
                 expectedAudible,
                 triggerObserved = trigger is not null,
+                preloadObserved = preloaded,
+                gainChangeObserved = gainChanged,
+                attachedStopObserved = stopped,
                 triggerRegionHandle = trigger?.RegionHandle,
                 triggerPosition = trigger is { } heard
                     ? new { x = heard.Position.X, y = heard.Position.Y, z = heard.Position.Z }
@@ -136,19 +197,6 @@ namespace LibFopSLop.LiveTests.Features
             }
 
             return overlay?.IsSoundLocal(position) != true;
-        }
-
-        private static async Task<bool> WaitForAttachedSoundAsync(SecondLifeClient client, Guid soundId, CancellationToken token)
-        {
-            using var attached = client.Subscribe<AttachedSoundEvent>();
-            return await MatchAsync(attached, item => item.Sound.SoundId == soundId, _ => true, token);
-        }
-
-        private static async Task<HeardSound> WaitForTriggeredSoundAsync(SecondLifeClient client, Guid soundId, CancellationToken token)
-        {
-            using var triggered = client.Subscribe<SoundTriggeredEvent>();
-            return await MatchAsync(triggered, item => item.Sound.SoundId == soundId,
-                item => new HeardSound(true, item.Sound), token);
         }
 
         private static async Task<TResult> MatchAsync<T, TResult>(EventSubscription<T> subscription,

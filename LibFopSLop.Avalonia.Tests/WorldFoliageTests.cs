@@ -110,7 +110,9 @@ namespace LibFopSLop.Avalonia.Tests
                 [(8, 8)] = new WorldTerrainPatch(8, 8, 16, heights),
             };
             var grass = new WorldSceneObject(
-                Guid.NewGuid(),
+                // Fixed id: the gaussian blade spread is seeded from the object id, and a random id made
+                // the spread bounds occasionally flaky.
+                new Guid("9f0b1c2d-3e4f-5a6b-8c9d-0e1f2a3b4c5d"),
                 1,
                 0,
                 new Vector3(136f, 136f, 50f),

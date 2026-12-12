@@ -122,7 +122,15 @@ namespace LibFopSLop.Client
         {
             var reply = await SendCapabilityAsync("CharacterProperties", HttpMethod.Get, token, null, null, null)
                 .ConfigureAwait(false);
-            if (reply.ReadLlsdXml() is not LlsdXml.Map map)
+            var document = reply.ReadLlsdXml();
+            if (document is LlsdXml.Undefined)
+            {
+                // A region without pathfinding characters answers <llsd><undef /></llsd>; the viewer builds an
+                // empty LLPathfindingCharacterList from an empty result (llpathfindingmanager.cpp:667-692).
+                return Array.Empty<PathfindingCharacter>();
+            }
+
+            if (document is not LlsdXml.Map map)
             {
                 throw new GridException(GridErrorCode.InvalidCapabilityResponse, reply.Status);
             }
@@ -162,7 +170,15 @@ namespace LibFopSLop.Client
         {
             var reply = await SendCapabilityAsync("RegionObjects", HttpMethod.Get, token, null, null, null)
                 .ConfigureAwait(false);
-            if (reply.ReadLlsdXml() is not LlsdXml.Map map)
+            var document = reply.ReadLlsdXml();
+            if (document is LlsdXml.Undefined)
+            {
+                // A region without pathfinding data answers <llsd><undef /></llsd>; the viewer builds an empty
+                // LLPathfindingLinksetList from an empty result (llpathfindingmanager.cpp:596-628).
+                return Array.Empty<PathfindingLinkset>();
+            }
+
+            if (document is not LlsdXml.Map map)
             {
                 throw new GridException(GridErrorCode.InvalidCapabilityResponse, reply.Status);
             }
@@ -366,7 +382,15 @@ namespace LibFopSLop.Client
         {
             var reply = await SendCapabilityAsync("TerrainNavMeshProperties", HttpMethod.Get, token, null, null, null)
                 .ConfigureAwait(false);
-            if (reply.ReadLlsdXml() is not LlsdXml.Map map)
+            var document = reply.ReadLlsdXml();
+            if (document is LlsdXml.Undefined)
+            {
+                // LLPathfindingLinkset's terrain constructor starts from unknown use and zero coefficients, so an
+                // empty result is a valid "no pathfinding data" answer (llpathfindinglinkset.cpp:60-75,201-230).
+                return new PathfindingTerrainLinkset(PathfindingLinksetUse.Unknown, false, 0, 0, 0, 0);
+            }
+
+            if (document is not LlsdXml.Map map)
             {
                 throw new GridException(GridErrorCode.InvalidCapabilityResponse, reply.Status);
             }

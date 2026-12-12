@@ -247,6 +247,58 @@ public sealed class WorldParticleTests
         Assert.Equal(0x0302u, MapBlend(6));
     }
 
+    [Fact]
+    public void ParticlesSampleTheirOwnRegionsWindLattice()
+    {
+        // A source in a neighbour region must use that region's wind (llviewerpartsim.cpp:347 samples
+        // regionp->mWind); the agent region's field is only a fallback.
+        var drifted = SimulateWindDrift(useRegionWind: true);
+        var still = SimulateWindDrift(useRegionWind: false);
+        Assert.True(drifted > still + 0.1f, $"expected neighbour-region wind drift, got {drifted:0.###} vs {still:0.###}");
+    }
+
+    private static float SimulateWindDrift(bool useRegionWind)
+    {
+        var regionHandle = 0x0000040100000800UL;
+        var system = CreateSystem() with
+        {
+            Particle = new WorldParticleData
+            {
+                Flags = 0x08, // wind
+                MaxAge = 10,
+                StartColor = Vector4.One,
+                EndColor = Vector4.One,
+                StartScale = new Vector2(0.5f, 0.5f),
+                EndScale = new Vector2(0.5f, 0.5f),
+            },
+        };
+        var emitter = new WorldParticleEmitter(Guid.NewGuid(), Vector3.Zero, Quaternion.Identity, system, Vector3.Zero)
+        {
+            RegionHandle = regionHandle,
+        };
+        var simulator = new WorldParticleSimulator();
+        simulator.SyncEmitters([emitter], generation: 1);
+        var regionWinds = useRegionWind
+            ? new Dictionary<ulong, WorldWindField> { [regionHandle] = UniformWind(10f) }
+            : null;
+        for (var step = 0; step < 40; step++)
+        {
+            simulator.Update(0.05f, UniformWind(0f), regionWinds);
+        }
+
+        var batches = simulator.CaptureBatches(new Vector3(0, 0, 10), 1000);
+        return batches.SelectMany(batch => batch.Vertices.Take(batch.VertexCount)).Average(vertex => vertex.Position.X);
+    }
+
+    private static WorldWindField UniformWind(float velocity)
+    {
+        var velocityX = new float[16 * 16];
+        var velocityY = new float[16 * 16];
+        Array.Fill(velocityX, velocity);
+        Array.Fill(velocityY, 0f);
+        return new WorldWindField(velocityX, velocityY);
+    }
+
     private static WorldParticleSystem CreateSystem()
     {
         return new WorldParticleSystem

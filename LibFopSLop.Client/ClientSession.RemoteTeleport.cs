@@ -182,6 +182,11 @@ namespace LibFopSLop.Client
                         continue;
                     }
 
+                    // A simulator may complete a cross-region teleport as a CrossedRegion handoff,
+                    // which (unlike TeleportFinish/TeleportLocal) does not clear the TeleportStart
+                    // movement gate. The destination region has entered, so movement must resume or
+                    // every later AgentUpdate stays suppressed.
+                    _teleportMoving = false;
                     entered.TrySetResult(update);
                     return;
                 }
@@ -253,8 +258,16 @@ namespace LibFopSLop.Client
                 case MessageId.TeleportStart:
                     if (SimMessages.TryReadTeleportStart(packet.Body, out var flags) == true)
                     {
+                        var wasMoving = _teleportMoving;
                         _teleportMoving = true;
                         _events.TryWrite(new RemoteTeleportStartedEvent(flags));
+                        if (wasMoving == false)
+                        {
+                            // The departure half of the teleport spiral (llviewermessage.cpp:2847): the
+                            // official sends it at TeleportFinish on the old circuit; sending it here,
+                            // while that circuit is still the active one, avoids the promotion race.
+                            QueueTeleportDepartureEffect(login.RegionHandle);
+                        }
                     }
 
                     break;

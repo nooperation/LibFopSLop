@@ -368,8 +368,10 @@ namespace LibFopSLop.Tests
             grid.Neighbor.Send(MessageId.SendXferPacket, 150, body, PacketFlags.Reliable);
         }
 
-        private static string LegacyTaskInventoryFile(string name)
+        private static string LegacyTaskInventoryFile(string name, Guid? itemId = null, Guid? assetId = null)
         {
+            var legacyItem = itemId ?? Guid.Parse("12340000-0000-0000-0000-000000000001");
+            var legacyAsset = assetId ?? GridFixture.Session;
             return $$"""
                 	inv_object	0
                 	{
@@ -380,7 +382,7 @@ namespace LibFopSLop.Tests
                 	}
                 	inv_item	0
                 	{
-                		item_id	12340000-0000-0000-0000-000000000001
+                		item_id	{{legacyItem:D}}
                 		parent_id	{{s_objectId:D}}
                 		permissions 0
                 		{
@@ -394,7 +396,7 @@ namespace LibFopSLop.Tests
                 			last_owner_id	00000000-0000-0000-0000-000000000000
                 			group_id	00000000-0000-0000-0000-000000000000
                 		}
-                		asset_id	{{GridFixture.Session:D}}
+                		asset_id	{{legacyAsset:D}}
                 		type	lsltext
                 		inv_type	script
                 		flags	00000011

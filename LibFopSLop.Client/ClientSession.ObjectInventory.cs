@@ -43,7 +43,12 @@ namespace LibFopSLop.Client
 
         private async Task<ObjectInventorySnapshot> ReadObjectInventoryAsync(Guid objectId, CancellationToken token, int staleRetries)
         {
-            if (GetRegionContext().Grants.Contains("RequestTaskInventory") == false)
+            // The viewer reads a task's inventory through the owning region's RequestTaskInventory
+            // (obj->mRegionp->getCapability("RequestTaskInventory"), llviewerobject.cpp:3071,3135). A
+            // neighbour object whose region has no grants yet falls back to the UDP request on that
+            // region's own circuit, exactly like the viewer's empty-capability path.
+            if (TryGetObjectRegionCapabilities(objectId, out var inventoryGrants) == false
+                || inventoryGrants.Contains("RequestTaskInventory") == false)
             {
                 return await ReadLegacyObjectInventoryAsync(objectId, token).ConfigureAwait(false);
             }
@@ -63,7 +68,7 @@ namespace LibFopSLop.Client
                 resource += "&inventory_serial=" + cached.Serial;
             }
 
-            var reply = await SendCapabilityAsync("RequestTaskInventory", HttpMethod.Get, token, null, null, resource, throwOnHttpFailure: false).ConfigureAwait(false);
+            var reply = await SendObjectCapabilityAsync(objectId, "RequestTaskInventory", HttpMethod.Get, token, null, null, resource, throwOnHttpFailure: false).ConfigureAwait(false);
             if (reply.Status == 304)
             {
                 if (cached is null)
@@ -357,10 +362,22 @@ namespace LibFopSLop.Client
                 ["params"] = parameters,
             });
             Guid? expectedId = null;
-            if (GetRegionContext().Grants.Contains("CreateTaskInventoryItem") == true)
+            // The viewer resolves CreateTaskInventoryItem from the object's own region (llviewerobject.cpp's
+            // getRegion()->getCapability), so a neighbour object uses that child seed; when the region has no
+            // grants yet the legacy RezScript path below already targets the object's circuit.
+            if (TryGetObjectRegionCapabilities(objectId, out var objectGrants) == true
+                && objectGrants.Contains("CreateTaskInventoryItem") == true)
             {
                 var body = Encoding.UTF8.GetBytes(LlsdXml.Write(request));
-                var reply = await SendCapabilityAsync("CreateTaskInventoryItem", HttpMethod.Post, token, body, LlsdXml.MediaType, null).ConfigureAwait(false);
+                var reply = await SendObjectCapabilityAsync(
+                    objectId,
+                    "CreateTaskInventoryItem",
+                    HttpMethod.Post,
+                    token,
+                    body,
+                    LlsdXml.MediaType,
+                    null,
+                    regionUnavailable: () => new ObjectException("ObjectScriptCreationRegionCapabilitiesUnavailable", objectId)).ConfigureAwait(false);
                 var response = InventoryAis.Map(reply.ReadLlsdXml());
                 if (InventoryAis.Field(response, "success") is not LlsdXml.Scalar<bool> success)
                 {

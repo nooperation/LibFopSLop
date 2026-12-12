@@ -13,6 +13,8 @@ namespace LibFopSLop.LiveTests.Features
             using var updates = observer.Subscribe<CoarseLocationsUpdatedEvent>();
             CoarseLocations? latest = null;
             var sawPeer = false;
+            var sawPeerOverUdp = false;
+            var sawPeerOverEventQueue = false;
             try
             {
                 await foreach (var update in updates.ReadAllAsync(linked.Token))
@@ -21,7 +23,19 @@ namespace LibFopSLop.LiveTests.Features
                     if (update.Locations.Avatars.Any(entry => entry.AgentId == owner.Avatar.Id) == true)
                     {
                         sawPeer = true;
-                        break;
+                        if (update.FromEventQueue)
+                        {
+                            sawPeerOverEventQueue = true;
+                        }
+                        else
+                        {
+                            sawPeerOverUdp = true;
+                        }
+
+                        if (sawPeerOverUdp == true)
+                        {
+                            break;
+                        }
                     }
                 }
             }
@@ -37,6 +51,14 @@ namespace LibFopSLop.LiveTests.Features
             if (sawPeer == false)
             {
                 throw new LiveCheckException("CoarseLocationMissingPeer");
+            }
+
+            // The legacy UDP message is on its way out (llviewerregion.h) while the modern viewer's map radar
+            // relies on the EventQueueGet form; as of 2026-12-12 Second Life's simulator still delivered only
+            // the UDP message in the sandbox, so the EventQueue form is logged but not required here.
+            if (sawPeerOverUdp == false)
+            {
+                throw new LiveCheckException("CoarseLocationUdpFormNotObserved");
             }
 
             if (latest.YouIndex < 0)
@@ -60,6 +82,8 @@ namespace LibFopSLop.LiveTests.Features
                 peerX = peerEntry.X,
                 peerY = peerEntry.Y,
                 peerZ = peerEntry.Z,
+                udpFormObserved = sawPeerOverUdp,
+                eventQueueFormObserved = sawPeerOverEventQueue,
             }));
         }
     }

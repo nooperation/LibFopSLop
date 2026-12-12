@@ -189,7 +189,7 @@ namespace LibFopSLop.Protocol
                 if ((extCharLine.StartsWith("ext char index "u8) == false
                         && extCharLine.StartsWith("ext char index\t"u8) == false)
                     || TrimStart(ReadLine(ref asset)).StartsWith("inv_item"u8) == false
-                    || ReadLine(ref asset).SequenceEqual("{"u8) == false)
+                    || TrimStart(ReadLine(ref asset)).SequenceEqual("{"u8) == false)
                 {
                     throw new NotecardFormatException("NotecardEmbeddedInventoryMalformed");
                 }
@@ -197,7 +197,7 @@ namespace LibFopSLop.Protocol
                 var item = ReadEmbeddedItem(ref asset);
                 var rawEnd = embeddedStart.Length - asset.Length;
                 items.Add(item with { Raw = embeddedStart[rawStart..rawEnd].ToArray() });
-                if (ReadLine(ref asset).SequenceEqual("}"u8) == false)
+                if (TrimStart(ReadLine(ref asset)).SequenceEqual("}"u8) == false)
                 {
                     throw new NotecardFormatException("NotecardEmbeddedInventoryMalformed");
                 }

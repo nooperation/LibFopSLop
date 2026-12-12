@@ -64,6 +64,26 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task CharacterPropertiesTreatsAnUndefinedAnswerAsNoCharacters()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            grid.CharacterPropertiesHandler = (_, _) => Task.FromResult(GridFixture.Ok("<llsd><undef /></llsd>"));
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                // A region without pathfinding answers <undef>; the viewer builds an empty character list.
+                Assert.Empty(await client.Features.GetPathfindingCharactersAsync(token));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task CharacterPropertiesWithoutTheCapabilityReportsCapabilityNotGranted()
         {
             using var deadline = Watchdog();

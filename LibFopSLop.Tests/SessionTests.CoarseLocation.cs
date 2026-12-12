@@ -23,6 +23,7 @@ namespace LibFopSLop.Tests
                 var body = CoarseLocationsBody([(10, 20, 5), (30, 40, 6), (50, 60, 7), (70, 80, 8)], [GridFixture.Agent, first, prey, second], you: 0, preyIndex: 2);
                 grid.Simulator.Send(MessageId.CoarseLocationUpdate, 105, body, PacketFlags.None);
                 var update = await ExpectEventAsync<CoarseLocationsUpdatedEvent>(reader, item => item.Locations.Avatars.Count == 3);
+                Assert.False(update.FromEventQueue);
                 Assert.Equal(0, update.Locations.YouIndex);
                 Assert.Equal(2, update.Locations.PreyIndex);
                 Assert.Equal(new CoarseAvatarLocation(first, 30, 40, 6), update.Locations.Avatars[0]);
@@ -182,6 +183,7 @@ namespace LibFopSLop.Tests
                     """));
                 var update = await ExpectEventAsync<CoarseLocationsUpdatedEvent>(updateReader,
                     item => item.Locations.RegionHandle == GridFixture.RegionHandle && item.Locations.Avatars.Count == 1);
+                Assert.True(update.FromEventQueue);
                 Assert.Equal(other, Assert.Single(update.Locations.Avatars).AgentId);
                 Assert.Equal(new CoarseAvatarLocation(prey, 50, 60, 7), update.Locations.Prey);
                 var global = update.Locations.PreyGlobalPosition!.Value;

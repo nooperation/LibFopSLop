@@ -157,7 +157,9 @@ namespace LibFopSLop.Avalonia.World
             AvatarFragmentCache? fragmentCache = null,
             IReadOnlyDictionary<Guid, Vector4>? jellyAvatars = null,
             long jellyRevision = 0,
-            IReadOnlySet<Guid>? hiddenAvatars = null)
+            IReadOnlySet<Guid>? hiddenAvatars = null,
+            IReadOnlyDictionary<Guid, Matrix4x4[]>? animeshPalettes = null,
+            long animeshRevision = 0)
         {
             ArgumentNullException.ThrowIfNull(scene);
             ArgumentNullException.ThrowIfNull(geometries);
@@ -165,10 +167,11 @@ namespace LibFopSLop.Avalonia.World
             if (fragmentCache is not null)
             {
                 // A change in the jelly-doll set changes the fragments themselves (attachments hidden,
-                // flat body colour), so the debug/filter revision folds it in.
+                // flat body colour), so the debug/filter revision folds it in. The animesh revision is
+                // included because an animated mesh attachment leaves or re-enters the overlay.
                 fragmentCache.Prepare(
                     avatarRevisions?.Epoch ?? 0,
-                    HashCode.Combine(DebugFilterRevision, jellyRevision));
+                    HashCode.Combine(DebugFilterRevision, jellyRevision, animeshRevision));
             }
 
             var objectsByLocalId = WorldSnapshotIndex.ObjectsByLocalId(scene);
@@ -246,6 +249,14 @@ namespace LibFopSLop.Avalonia.World
                     // Flexible and glTF-animated worn linksets are drawn by the dynamic prim mesh,
                     // placed by the avatar root at draw time. Baking them here forced a full overlay
                     // rebuild — every body and garment — on each animation cadence tick.
+                    continue;
+                }
+
+                if (animeshPalettes is not null && animeshPalettes.ContainsKey(worldObject.Id) == true)
+                {
+                    // An animated mesh (animesh) attachment is skinned by its own ObjectAnimation
+                    // palette in the dynamic prim mesh. The overlay's palette is the avatar skeleton,
+                    // which would draw it in bind pose (or deform it with the wearer's bones).
                     continue;
                 }
 
@@ -606,7 +617,10 @@ namespace LibFopSLop.Avalonia.World
                 // Worn particle sources ride on the presented root; the viewport moves them every frame.
                 var emitterPosition = Vector3.Transform(Vector3.Zero, rigidWorld);
                 var emitterRotation = Matrix4x4.Decompose(rigidWorld, out _, out var emitterQuaternion, out _) == true ? emitterQuaternion : Quaternion.Identity;
-                build.Emitters.Add(new WorldParticleEmitter(attachment.Id, emitterPosition, emitterRotation, particles, emitterPosition));
+                build.Emitters.Add(new WorldParticleEmitter(attachment.Id, emitterPosition, emitterRotation, particles, emitterPosition)
+                {
+                    RegionHandle = attachment.RegionHandle,
+                });
                 if (context.RootIndex > 0)
                 {
                     build.EmitterRoots[attachment.Id] = context.RootIndex;

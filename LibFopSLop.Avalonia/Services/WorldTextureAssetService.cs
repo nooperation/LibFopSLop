@@ -358,6 +358,25 @@ namespace LibFopSLop.Avalonia.Services
         /// restores it. Completed textures that were decoded at a low dimension for a distant surface are
         /// re-decoded when demand improves. Repeated calls with unchanged demand do nothing.
         /// </summary>
+        /// <summary>
+        /// Drops a completed texture from the in-memory cache so the next request downloads/decodes it
+        /// again (LLVOAvatar::reloadAvatar's restart_texture_fetch). An in-flight download keeps running
+        /// for its existing callers; the disk cache may still satisfy the fresh request.
+        /// </summary>
+        public bool Forget(Guid assetId)
+        {
+            lock (_gate)
+            {
+                if (_cache.Remove(assetId, out var entry) == false)
+                {
+                    return false;
+                }
+
+                _completedBytes -= entry.ByteCount;
+                return true;
+            }
+        }
+
         public void UpdateDemand(IReadOnlyDictionary<Guid, int> demand)
         {
             ArgumentNullException.ThrowIfNull(demand);

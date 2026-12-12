@@ -152,6 +152,13 @@ namespace LibFopSLop.Client
         /// <summary>Reads an owned personal gesture item's asset and entries.</summary>
         public async Task<(Guid AssetId, GestureFile Gesture)> GetPersonalGestureAsync(Guid itemId, CancellationToken token)
         {
+            var result = await GetPersonalGestureItemAsync(itemId, token).ConfigureAwait(false);
+            return (result.AssetId, result.Gesture);
+        }
+
+        /// <summary>Reads an owned personal gesture's item metadata, asset id and parsed entries.</summary>
+        public async Task<(InventoryItem Item, Guid AssetId, GestureFile Gesture)> GetPersonalGestureItemAsync(Guid itemId, CancellationToken token)
+        {
             var context = GetRegionContext();
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
             await _notecardGate.WaitAsync(stop.Token).ConfigureAwait(false);
@@ -160,7 +167,7 @@ namespace LibFopSLop.Client
                 var details = await ReadOwnedGestureAsync(itemId, stop.Token).ConfigureAwait(false);
                 var parameters = new SimInventoryAssetParameters(_login!.Agent, _login.Session, _login.Agent, Guid.Empty, details.Item.Id, details.AssetId!.Value, GestureAssetType);
                 var asset = await DownloadInventoryAssetAsync(parameters, GestureCodec.MaximumAssetBytes, "AbortGestureDownload", stop.Token).ConfigureAwait(false);
-                return (asset.AssetId, GestureCodec.Decode(asset.Data.Span));
+                return (details.Item, asset.AssetId, GestureCodec.Decode(asset.Data.Span));
             }
             finally
             {
@@ -200,6 +207,29 @@ namespace LibFopSLop.Client
                     Items = contents.Items,
                     HasUnparsedEmbeddedItems = contents.EmbeddedItemsUnparsed,
                 };
+            }
+            finally
+            {
+                _notecardGate.Release();
+            }
+        }
+
+        /// <summary>Reads an owned personal notecard's raw asset bytes, including any embedded-item block.</summary>
+        public async Task<byte[]> GetPersonalNotecardAssetAsync(Guid itemId, CancellationToken token)
+        {
+            var context = GetRegionContext();
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
+            await _notecardGate.WaitAsync(stop.Token).ConfigureAwait(false);
+            try
+            {
+                var details = await ReadPersonalNotecardAsync(itemId, false, stop.Token).ConfigureAwait(false);
+                if (details.AssetId is not { } assetId || assetId == Guid.Empty)
+                {
+                    throw new InvalidOperationException("NotecardAssetUnavailable");
+                }
+
+                var asset = await DownloadPersonalNotecardAssetAsync(details, stop.Token).ConfigureAwait(false);
+                return asset.Data.ToArray();
             }
             finally
             {

@@ -118,6 +118,10 @@ namespace LibFopSLop.Avalonia.Controls
 
             public string SecondaryLine { get; init; } = string.Empty;
 
+            public string StatusLine { get; init; } = string.Empty;
+
+            public string TitleLine { get; init; } = string.Empty;
+
             public double PixelScale { get; init; }
 
             public long LastUsed { get; set; }
@@ -466,6 +470,8 @@ namespace LibFopSLop.Avalonia.Controls
             if (_nameTagTextures.TryGetValue(avatarId, out var cached)
                 && cached.PrimaryLine == tag.PrimaryLine
                 && cached.SecondaryLine == tag.SecondaryLine
+                && cached.StatusLine == tag.StatusLine
+                && cached.TitleLine == tag.TitleLine
                 && Math.Abs(cached.PixelScale - pixelScale) < 0.01)
             {
                 cached.LastUsed = now;
@@ -475,7 +481,7 @@ namespace LibFopSLop.Avalonia.Controls
             WorldNameTagTextureData? data;
             try
             {
-                data = WorldNameTagTextureFactory.Create(tag.PrimaryLine, tag.SecondaryLine, pixelScale);
+                data = WorldNameTagTextureFactory.Create(tag.PrimaryLine, tag.SecondaryLine, tag.StatusLine, tag.TitleLine, pixelScale);
             }
             catch (Exception exception)
             {
@@ -500,7 +506,7 @@ namespace LibFopSLop.Avalonia.Controls
                 }
             }
 
-            var texture = CreateTextTexture(api, data.Width, data.Height, data.Rgba, tag.PrimaryLine, tag.SecondaryLine, pixelScale, now);
+            var texture = CreateTextTexture(api, data.Width, data.Height, data.Rgba, tag.PrimaryLine, tag.SecondaryLine, tag.StatusLine, tag.TitleLine, pixelScale, now);
             _nameTagTextures[avatarId] = texture;
             return texture;
         }
@@ -512,6 +518,8 @@ namespace LibFopSLop.Avalonia.Controls
             byte[] rgba,
             string primaryLine,
             string secondaryLine,
+            string statusLine,
+            string titleLine,
             double pixelScale,
             long now)
         {
@@ -548,6 +556,8 @@ namespace LibFopSLop.Avalonia.Controls
                 Height = height,
                 PrimaryLine = primaryLine,
                 SecondaryLine = secondaryLine,
+                StatusLine = statusLine,
+                TitleLine = titleLine,
                 PixelScale = pixelScale,
                 LastUsed = now,
             };
@@ -687,7 +697,7 @@ namespace LibFopSLop.Avalonia.Controls
                 api.DeleteTextures(1, ref previousHandle);
             }
 
-            var texture = CreateTextTexture(api, data.Width, data.Height, data.Rgba, text, string.Empty, pixelScale, now);
+            var texture = CreateTextTexture(api, data.Width, data.Height, data.Rgba, text, string.Empty, string.Empty, string.Empty, pixelScale, now);
             _hoverTextTextures[key] = texture;
             return texture;
         }

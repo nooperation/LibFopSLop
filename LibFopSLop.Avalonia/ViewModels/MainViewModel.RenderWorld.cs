@@ -14,6 +14,84 @@ using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Avalonia.ViewModels
 {
+    /// <summary>Debug view of one object's animesh playback, for the /animesh diagnostics rows.</summary>
+    public sealed record AnimeshPlaybackDebug(int SignaledAnimations, int LoadedAnimations, int LoadingAnimations);
+
+    /// <summary>
+    /// State machine for an animated object's signaled animation map. The simulator re-sends an
+    /// animation with a larger sequence id when it restarts, and LLVOAvatar::processAnimationStateChanges
+    /// treats a different sequence as "start motion" even when the id was already playing
+    /// (llvoavatar.cpp:6263-6283). Each animation's clock starts when its asset is available, as
+    /// LLKeyframeMotion is created then, not when the signal arrived.
+    /// </summary>
+    internal static class AnimeshPlaybackState
+    {
+        /// <summary>
+        /// Applies a signaled id→sequence map. Returns true only when an animation started or stopped
+        /// (the skinned object set changed), which bumps the palette revision; a mere sequence restart
+        /// changes the pose but not which objects are drawn, and the dynamic mesh already samples the
+        /// palettes at its own rebuild cadence. An animation whose sequence changed restarts only if
+        /// its asset is already loaded; a new one is timed from <see cref="MarkLoaded"/>.
+        /// </summary>
+        public static bool Apply(
+            Dictionary<Guid, int> sequences,
+            Dictionary<Guid, long> started,
+            Dictionary<Guid, SecondLifeAnimation> loaded,
+            IReadOnlyDictionary<Guid, int> signaled,
+            long now)
+        {
+            var setChanged = false;
+            foreach (var animationId in sequences.Keys.Where(id => signaled.ContainsKey(id) == false).ToArray())
+            {
+                sequences.Remove(animationId);
+                started.Remove(animationId);
+                loaded.Remove(animationId);
+                setChanged = true;
+            }
+
+            foreach (var (animationId, sequence) in signaled)
+            {
+                var isNew = sequences.TryGetValue(animationId, out var previous) == false;
+                if (isNew == false && previous == sequence)
+                {
+                    continue;
+                }
+
+                sequences[animationId] = sequence;
+                if (isNew == false && loaded.ContainsKey(animationId) == true)
+                {
+                    started[animationId] = now;
+                }
+
+                setChanged |= isNew;
+            }
+
+            return setChanged;
+        }
+
+        /// <summary>
+        /// Records an animation asset that finished loading. It is dropped when the object stopped
+        /// signaling the animation while the download was in flight; otherwise its clock starts now
+        /// and the next palette build samples it.
+        /// </summary>
+        public static void MarkLoaded(
+            Dictionary<Guid, int> sequences,
+            Dictionary<Guid, long> started,
+            Dictionary<Guid, SecondLifeAnimation> loaded,
+            Guid animationId,
+            SecondLifeAnimation animation,
+            long now)
+        {
+            if (sequences.ContainsKey(animationId) == false)
+            {
+                return;
+            }
+
+            loaded[animationId] = animation;
+            started[animationId] = now;
+        }
+    }
+
     public sealed partial class MainViewModel
     {
         private readonly WorldGeometryAssetService _worldGeometryAssets = new(new MeshBlockDiskCache());
@@ -122,8 +200,36 @@ namespace LibFopSLop.Avalonia.ViewModels
         private readonly Dictionary<Guid, IReadOnlyList<AvatarAnimationSignal>> _avatarAnimationPending = new();
         private readonly Dictionary<Guid, long> _avatarAnimationNextAttempt = new();
         private readonly Dictionary<Guid, AvatarLocomotion> _avatarLocomotion = new();
+        // Per-object animation playback for animesh (ObjectAnimation). Palettes are rebuilt each tick
+        // and published as an immutable snapshot the viewport's dynamic mesh build can read off-thread.
+        private sealed class AnimeshObjectPlayback
+        {
+            // Signaled id→sequence map, plus the render clock when each animation's current sequence
+            // began and the loaded assets. Per-animation clocks are required: the simulator restarts
+            // individual animations and their assets arrive independently.
+            public Dictionary<Guid, int> Sequences { get; } = [];
+            public Dictionary<Guid, long> Started { get; } = [];
+            public Dictionary<Guid, SecondLifeAnimation> Animations { get; } = [];
+            public HashSet<Guid> Loading { get; } = [];
+            // Assets the downloader reported unavailable; not retried every tick.
+            public HashSet<Guid> Missing { get; } = [];
+        }
+
+        private static readonly IReadOnlyDictionary<Guid, Matrix4x4[]> s_emptyAnimeshPalettes =
+            new Dictionary<Guid, Matrix4x4[]>();
+        private readonly Dictionary<Guid, AnimeshObjectPlayback> _animeshPlaybacks = new();
+        private volatile IReadOnlyDictionary<Guid, Matrix4x4[]> _animeshPalettes = s_emptyAnimeshPalettes;
+        private long _animeshPaletteRevision;
+
+        /// <summary>The current per-object animesh skinning palettes (an immutable snapshot).</summary>
+        public IReadOnlyDictionary<Guid, Matrix4x4[]> AnimeshPalettes => _animeshPalettes;
+
+        /// <summary>Increments when the set of animated mesh objects changes, so the mesh rebuilds.</summary>
+        public long AnimeshPaletteRevision => Interlocked.Read(ref _animeshPaletteRevision);
         /// <summary>The last blended animation sample posed for each avatar, for live diagnostics.</summary>
         private readonly Dictionary<Guid, SecondLifeAnimationSample> _avatarBlendedSamples = new();
+        /// <summary>The last fully composed skeleton pose per avatar (animation + point-at), for /skeleton.</summary>
+        private readonly Dictionary<Guid, SecondLifeSkeletonPose> _avatarSkeletonPoses = new();
         /// <summary>The worn-mesh joint overrides last applied to each posed avatar, for live diagnostics.</summary>
         private readonly Dictionary<Guid, SecondLifeJointOverrides> _avatarJointOverrides = new();
         // Signature of the worn rigged-mesh inputs the overrides were built from. The overrides depend
@@ -133,6 +239,56 @@ namespace LibFopSLop.Avalonia.ViewModels
         private readonly Dictionary<Guid, SecondLifeAvatarPhysicsController> _avatarPhysics = new();
         private readonly Dictionary<Guid, Matrix4x4[]> _avatarBodyPalettes = [];
         private readonly HashSet<Guid> _avatarPhysicsGeometryPending = [];
+        // The Hand Pose last baked into each avatar's body geometry (LLKeyframeMotion's "Hand Pose"
+        // data; LLHandMotion defaults to relaxed). Hands are visual-param morphs, so a pose change
+        // rebuilds the body from the cached appearance.
+        private readonly Dictionary<Guid, uint> _avatarHandPoses = new();
+        private readonly Dictionary<Guid, AvatarHandPoseBlend> _avatarHandPoseBlends = new();
+        private const uint DefaultHandPose = 1; // LLHandMotion::HAND_POSE_RELAXED
+
+        /// <summary>
+        /// An in-progress hand pose cross-fade (LLHandMotion blends morph weights over
+        /// HAND_MORPH_BLEND_TIME, 0.2 s). The body is rebuilt at several steps through the fade because
+        /// the Hands_* morphs are baked into the geometry.
+        /// </summary>
+        private sealed class AvatarHandPoseBlend
+        {
+            public uint From;
+            public uint To;
+            public long Started;
+            public long LastBuild;
+        }
+
+        // Hands_* visual param ids from avatar_lad.xml, indexed by LLHandMotion::eHandPose
+        // (0 spread, 1 relaxed, 2 point, 3 fist, 4-6 left variants, 7-9 right variants,
+        // 10 salute_right, 11 typing, 12 peace_right, 13 palm_right).
+        private static readonly int[] HandPoseParameters =
+            [0, 101, 102, 103, 666, 667, 668, 669, 670, 671, 766, 672, 791, 792];
+
+        // LLHeadRotMotion eye blink timing (llheadrotmotion.cpp:60-64): 0.015 s per eye movement,
+        // the right eye 5 ms behind the left, and a 0.03 s closed hold.
+        private const int BlinkLeftParameter = 58;
+        private const int BlinkRightParameter = 59;
+        private const float BlinkCloseTime = 0.015f;
+        private const float BlinkHoldTime = 0.03f;
+        private const float BlinkEyeDelta = 0.005f;
+
+        // Render-regression captures run against LIBFOPSLOP_WORLD_FIXTURE=1. Blinks follow a wall-clock
+        // random schedule, so hold the eyes open in fixture mode to keep captures byte-stable.
+        private static readonly bool BlinksEnabled =
+            string.Equals(Environment.GetEnvironmentVariable("LIBFOPSLOP_WORLD_FIXTURE"), "1", StringComparison.Ordinal) == false;
+
+        /// <summary>An avatar's random blink schedule and the weights last baked into its head morphs.</summary>
+        private sealed class AvatarBlinkState
+        {
+            public long NextBlinkTimestamp;
+            public long StartTimestamp;
+            public float AppliedLeft;
+            public float AppliedRight;
+            public long LastBuildTimestamp;
+        }
+
+        private readonly Dictionary<Guid, AvatarBlinkState> _avatarBlinks = new();
         private readonly Dictionary<Guid, long> _avatarGeometryRequestTimestamps = [];
         private readonly Dictionary<Guid, (Vector3 Position, long Timestamp)> _avatarMotionSamples = new();
         private readonly Dictionary<Guid, AvatarAttachmentFrame> _avatarAttachmentFrames = [];
@@ -245,9 +401,101 @@ namespace LibFopSLop.Avalonia.ViewModels
             selfAnimations = _selfId != Guid.Empty && _avatarAnimationPlaybacks.TryGetValue(_selfId, out var playback) == true
                 ? playback.Animations.Select(entry => entry.Id).ToArray()
                 : Array.Empty<Guid>(),
+            // The raw simulator-signaled set, without the locally selected stand/walk/run base that
+            // selfAnimations adds. Comparing the two tells an agent why a pose is playing: the
+            // simulator's locomotion animation (e.g. a server-side fly asset) or our speed heuristic.
+            selfSignals = _selfId != Guid.Empty && _avatarAnimationSignals.TryGetValue(_selfId, out var signals) == true
+                ? signals.Select(signal => signal.Id).ToArray()
+                : Array.Empty<Guid>(),
             playbacks = _avatarAnimationPlaybacks.Count,
             inFlight = _avatarAnimationInFlight.Count,
         };
+
+        /// <summary>
+        /// Diagnostics: every avatar's raw signaled animation set and the playback entries chosen from it,
+        /// marking which entry is the locally selected stand/walk/run base. Must run on the UI thread.
+        /// </summary>
+        public object CaptureAnimationDebug()
+        {
+            var selfId = _selfId;
+            var avatars = new List<object>(_avatarAnimationSignals.Count);
+            foreach (var (avatarId, signals) in _avatarAnimationSignals)
+            {
+                var locomotion = _avatarLocomotion.GetValueOrDefault(avatarId);
+                var baseId = locomotion switch
+                {
+                    AvatarLocomotion.Walk => AnimationsClient.WalkAnimationId,
+                    AvatarLocomotion.Run => AnimationsClient.RunAnimationId,
+                    _ => AnimationsClient.StandAnimationId,
+                };
+                var playback = _avatarAnimationPlaybacks.TryGetValue(avatarId, out var entries)
+                    ? entries.Animations.Select(entry => new
+                    {
+                        id = entry.Id,
+                        @base = entry.Id == baseId,
+                        startedSeconds = Math.Round(Stopwatch.GetElapsedTime(entry.StartedTimestamp).TotalSeconds, 2),
+                    }).ToArray()
+                    : [];
+                avatars.Add(new
+                {
+                    avatarId,
+                    self = avatarId == selfId,
+                    locomotion = locomotion.ToString(),
+                    signals = signals.Select(signal => new
+                    {
+                        signal.Id,
+                        signal.Sequence,
+                        sourceObjectId = signal.SourceObjectId,
+                    }).ToArray(),
+                    playback,
+                    pending = _avatarAnimationPending.ContainsKey(avatarId),
+                    inFlight = _avatarAnimationInFlight.Contains(avatarId),
+                    // Incoming POINTAT state: the object the source is pointing at, and whether the
+                    // editing-pose solve applied on the last tick (the arm is only posed when the
+                    // target object is in the local scene).
+                    pointAt = _avatarPointAt.TryGetValue(avatarId, out var pointAt)
+                        ? new
+                        {
+                            targetId = pointAt.TargetId,
+                            offset = new[] { pointAt.LocalOffset.X, pointAt.LocalOffset.Y, pointAt.LocalOffset.Z },
+                            targetType = pointAt.TargetType,
+                            solved = _avatarPointAtSolved.Contains(avatarId),
+                            // Why the arm was not posed this tick: target-missing or solve-failed;
+                            // absent once solved.
+                            status = _avatarPointAtSolved.Contains(avatarId)
+                                ? "solved"
+                                : _avatarPointAtFailure.GetValueOrDefault(avatarId, "pending"),
+                        }
+                        : null,
+                    // The target hand pose (LLKeyframeMotion/LLHandMotion winner), the completed pose
+                    // currently baked into the body, and whether the 0.2 s cross-fade is running.
+                    handPose = _avatarHandPoseBlends.TryGetValue(avatarId, out var handPoseBlend)
+                        ? handPoseBlend.To
+                        : _avatarHandPoses.GetValueOrDefault(avatarId, DefaultHandPose),
+                    handPoseApplied = _avatarHandPoses.GetValueOrDefault(avatarId, DefaultHandPose),
+                    handPoseBlending = _avatarHandPoseBlends.ContainsKey(avatarId),
+                    handPoseName = HandPoseName(
+                        _avatarHandPoseBlends.TryGetValue(avatarId, out var namedHandPoseBlend)
+                            ? namedHandPoseBlend.To
+                            : _avatarHandPoses.GetValueOrDefault(avatarId, DefaultHandPose)),
+                    // LLHeadRotMotion's blink morph weights currently baked into the head.
+                    blinkLeft = _avatarBlinks.TryGetValue(avatarId, out var blinkState)
+                        ? blinkState.AppliedLeft
+                        : 0f,
+                    blinkRight = _avatarBlinks.TryGetValue(avatarId, out var blinkStateRight)
+                        ? blinkStateRight.AppliedRight
+                        : 0f,
+                });
+            }
+
+            return new
+            {
+                selfId,
+                avatarCount = avatars.Count,
+                inFlight = _avatarAnimationInFlight.Count,
+                avatars,
+            };
+        }
 
         internal object RenderLoadDiagnostics => new
         {
@@ -410,8 +658,21 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public WorldCamera RenderCamera { get; } = new();
 
+        // The effective document installed for lighting, plus the two sources the viewer selects
+        // between: the region's ExtEnvironment and the agent parcel's (LLEnvironment::getSelectedEnvironmentInstance
+        // walks ENV_PARCEL then ENV_REGION, so a parcel environment overrides the region's).
         private EnvironmentSettings? _environmentSettings;
+        private EnvironmentSettings? _regionEnvironmentSettings;
+        private EnvironmentSettings? _parcelEnvironmentSettings;
+        private int? _parcelEnvironmentId;
+        private int _parcelEnvironmentRequestId;
+        private ulong _parcelEnvironmentRequestRegionHandle;
         private ulong _environmentRegionHandle;
+        // Experience pushes select ENV_PUSH, ahead of parcel and region (LLEnvironment enum order).
+        // A full push carries a settings asset; a partial push carries sky/water override maps.
+        private PushedEnvironment? _pushedEnvironment;
+        private int _environmentPushGeneration;
+        private sealed record PushedEnvironment(Guid ExperienceId, LlsdXml.Map Root, bool Partial);
         private double? _forcedEnvironmentPosition;
         private float? _forcedMoistureLevel;
         private float? _forcedIceLevel;
@@ -419,7 +680,68 @@ namespace LibFopSLop.Avalonia.ViewModels
         private Guid? _forcedSunTextureId;
         private WorldEnvironmentLighting? _renderEnvironmentLighting;
         private double _lastEnvironmentPosition = double.NaN;
+        private int _lastEnvironmentTrack = -1;
         private readonly HashSet<Guid> _environmentTextureRequests = [];
+        // Official environment transitions (LLEnvironment::updateEnvironment) blend the new region's
+        // sky/water settings over TRANSITION_DEFAULT (5 s) on a crossing or TRANSITION_FAST (1 s)
+        // during a teleport (llenvironment.cpp:812,1498-1520,1860-1900). The presented sample is
+        // interpolated from the frozen outgoing sample to the live incoming one each fade tick.
+        private WorldEnvironmentLighting? _environmentTransitionFrom;
+        private DateTimeOffset _environmentTransitionStartedAt;
+        private double _environmentTransitionDuration = 5;
+        private double _nextEnvironmentTransitionDuration = 5;
+        private readonly DispatcherTimer _environmentTransitionTimer;
+        private ulong _environmentRequestHandle;
+
+        /// <summary>The name of the environment document currently driving the sky, or null before one loads.</summary>
+        internal string? ActiveEnvironmentName => _environmentSettings?.Name;
+
+        /// <summary>
+        /// Which selection layer supplies the active environment: <c>parcel</c> when the agent's parcel
+        /// defines its own day cycle, otherwise <c>region</c>. Null before either document loads.
+        /// </summary>
+        internal string? ActiveEnvironmentSource => _pushedEnvironment is not null
+            ? "experience"
+            : _parcelEnvironmentSettings is not null
+                ? "parcel"
+                : _regionEnvironmentSettings is not null ? "region" : null;
+
+        /// <summary>The parcel whose own environment is active, or null while the region document applies.</summary>
+        internal int? ActiveEnvironmentParcelId => _parcelEnvironmentSettings is not null ? _parcelEnvironmentId : null;
+
+        /// <summary>The experience whose push currently overrides the base environment, or null.</summary>
+        internal Guid? ActiveEnvironmentExperience => _pushedEnvironment?.ExperienceId;
+
+        /// <summary>The sky track number last resolved from the agent altitude (1-4), or null before a resolve.</summary>
+        internal int? EnvironmentTrack => _lastEnvironmentTrack >= 0 ? _lastEnvironmentTrack : null;
+
+        /// <summary>
+        /// The document currently driving the lighting (experience push, parcel document or region
+        /// document, in selection order), or null before one loads. Diagnostics resolve the same
+        /// document so `/environment.current` matches the rendered sky.
+        /// </summary>
+        internal EnvironmentSettings? ActiveEnvironmentDocument => _environmentSettings;
+
+        /// <summary>The region handle whose environment document is currently tracked.</summary>
+        internal ulong EnvironmentRegionHandle => _environmentRegionHandle;
+
+        /// <summary>
+        /// The in-flight environment transition progress (0..1), or null while the sample is settled.
+        /// Diagnostics use this to tell a border sky blend from a snap.
+        /// </summary>
+        internal double? EnvironmentTransitionProgress
+        {
+            get
+            {
+                if (_environmentTransitionFrom is null)
+                {
+                    return null;
+                }
+
+                var elapsed = (DateTimeOffset.UtcNow - _environmentTransitionStartedAt).TotalSeconds;
+                return Math.Clamp(elapsed / Math.Max(0.001, _environmentTransitionDuration), 0.0, 1.0);
+            }
+        }
 
         /// <summary>The region environment lighting pushed to the viewport; null keeps the default daylight.</summary>
         public WorldEnvironmentLighting? RenderEnvironmentLighting
@@ -532,6 +854,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 _settings.Save();
                 _lastEnvironmentPosition = double.NaN;
                 RefreshEnvironmentLighting();
+                RenderScene.MarkProbesStale();
                 OnPropertyChanged();
             }
         }
@@ -699,6 +1022,27 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
 
                 _settings.WorldShowNameTags = value;
+                _settings.Save();
+                OnPropertyChanged();
+            }
+        }
+
+        /// <summary>
+        /// Double-click action on land/objects: 0 none (official default), 1 walk (autopilot), 2 local
+        /// teleport. Mirrors the walk_to/teleport_to mouse bindings in the official Move preferences.
+        /// </summary>
+        public int WorldDoubleClickAction
+        {
+            get => _settings.WorldDoubleClickAction;
+            set
+            {
+                var action = Math.Clamp(value, 0, 2);
+                if (_settings.WorldDoubleClickAction == action)
+                {
+                    return;
+                }
+
+                _settings.WorldDoubleClickAction = action;
                 _settings.Save();
                 OnPropertyChanged();
             }
@@ -1206,9 +1550,27 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var cameraPosition = presented is { } cameraBase
                     ? cameraBase + new Vector3(0f, 0f, IsSeated ? 0f : _selfHoverHeight)
                     : location.Position;
-                RenderCamera.Update(cameraPosition, client.Avatar.Heading);
+                // Sitting suppresses constraints (llagentcamera.cpp:1941); otherwise the simulator's
+                // half-plane pulls the eye in so the camera does not clip through walls.
+                RenderCamera.ConstraintPlane = IsSeated || IsMouselook ? null : client.Camera.ConstraintPlane;
+                // Mouselook looks along the local yaw/pitch (updated by pointer motion); third person
+                // follows the avatar's heading, or the local steering heading while a drag turns the body.
+                var heading = IsMouselook
+                    ? MouselookHeading
+                    : _cameraSteeringActive
+                        ? CameraSteeringHeading
+                        : client.Avatar.Heading;
+                RenderCamera.Update(cameraPosition, heading);
+                var pose = RenderCamera.CapturePose();
+                if (float.IsFinite(pose.Eye.X) && float.IsFinite(pose.Eye.Y) && float.IsFinite(pose.Eye.Z))
+                {
+                    // The official viewer reports its real third-person camera in AgentUpdate.CameraCenter;
+                    // the simulator uses it for camera-collision constraints and spatial priority.
+                    client.Camera.CenterOffset = pose.Eye - cameraPosition;
+                }
+
                 var distance = EffectiveWorldDrawDistance;
-                _session.UpdateObjectView(location.RegionHandle, RenderCamera.CapturePose().Eye, distance);
+                _session.UpdateObjectView(location.RegionHandle, pose.Eye, distance);
                 SyncSelfAvatarRenderTransform(client, location, presented);
                 if (presented is null)
                 {
@@ -1270,7 +1632,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            var heading = client.Avatar.Heading;
+            var heading = _cameraSteeringActive ? CameraSteeringHeading : client.Avatar.Heading;
             if (heading.LengthSquared() < 0.0001f)
             {
                 if (presented is not null)
@@ -1283,6 +1645,12 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             var rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.Atan2(heading.Y, heading.X));
             RenderScene.SetAvatarTransform(_selfId, location.Position, rotation);
+            if (IsMouselook)
+            {
+                // First person hides the own avatar and its attachments (sVisibleInFirstPerson defaults off).
+                RenderScene.SetSelfAvatarPresentation(_selfId, null);
+                return;
+            }
             // Official skips the hover offset while seated (llvoavatar.cpp:4827-4829): the seat
             // places the body, so a hovered resident must not float above it. Reapply the hover
             // each tick because the self scene entity can arrive after the appearance event.
@@ -1313,9 +1681,26 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             var client = _session.Client;
             var location = client?.Avatar.Location;
-            if (client is null || location is null || entity.RegionHandle != location.RegionHandle)
+            if (client is null || location is null)
             {
                 return;
+            }
+
+            // Residents in the eight adjacent regions are visible across a border. Their region-local
+            // positions need the same 256 m frame shift as neighbouring prims; farther regions are not
+            // streamed through child agents.
+            var regionOffset = Vector3.Zero;
+            if (isSelf == false && entity.RegionHandle != location.RegionHandle)
+            {
+                if (WorldTerrainCoordinates.TryGetSceneOffset(
+                        location.RegionHandle,
+                        entity.RegionHandle,
+                        out var neighbourOffset) == false)
+                {
+                    return;
+                }
+
+                regionOffset = neighbourOffset;
             }
 
             var position = isSelf == true ? location.Position : entity.Position;
@@ -1324,10 +1709,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
+            avatarPosition += regionOffset;
             var rotation = entity.Rotation ?? Quaternion.Identity;
             if (isSelf == true)
             {
-                var heading = client.Avatar.Heading;
+                var heading = _cameraSteeringActive ? CameraSteeringHeading : client.Avatar.Heading;
                 if (heading.LengthSquared() > 0.0001f)
                 {
                     rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.Atan2(heading.Y, heading.X));
@@ -1361,6 +1747,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 WorldPrimitiveShape.Avatar,
                 Vector4.One)
             {
+                RegionHandle = entity.RegionHandle,
                 FaceMaterials = faceMaterials,
                 Avatar = proportions,
                 AvatarGeometry = geometry,
@@ -1534,7 +1921,14 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 var options = CreateAvatarGeometryOptions(materials);
                 _avatarAppearanceOptions[avatarId] = options;
-                geometry = TryBuildAvatarGeometry(avatarId, parameters, options, GetAvatarWearableWeights(avatarId));
+                geometry = TryBuildAvatarGeometry(
+                    avatarId,
+                    parameters,
+                    options,
+                    GetAvatarWearableWeights(avatarId),
+                    _avatarHandPoses.GetValueOrDefault(avatarId, DefaultHandPose));
+                // The initial body carries the relaxed pose until an animation requests another one.
+                _avatarHandPoses.TryAdd(avatarId, DefaultHandPose);
                 if (geometry is not null)
                 {
                     // An empty result is meaningful: every body face was alpha-masked or used a sentinel
@@ -1700,7 +2094,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                     avatarId,
                     parameters,
                     options,
-                    GetAvatarWearableWeights(avatarId));
+                    GetAvatarWearableWeights(avatarId),
+                    _avatarHandPoses.GetValueOrDefault(avatarId, DefaultHandPose));
+                _avatarHandPoses.TryAdd(avatarId, DefaultHandPose);
                 if (geometry is not null)
                 {
                     _avatarAppearanceGeometry[avatarId] = geometry;
@@ -1761,17 +2157,177 @@ namespace LibFopSLop.Avalonia.ViewModels
             };
         }
 
+        /// <summary>
+        /// Merges the winning hand pose's Hands_* morph weights over any physics-driven overrides.
+        /// LLHandMotion owns these params (relaxed by default), overriding the appearance packet.
+        /// </summary>
+        internal static Dictionary<int, float> MergeHandPoseWeights(
+            IReadOnlyDictionary<int, float>? physicsWeights,
+            uint handPose)
+        {
+            var weights = physicsWeights is null
+                ? new Dictionary<int, float>(HandPoseParameters.Length)
+                : new Dictionary<int, float>(physicsWeights);
+            for (var index = 1; index < HandPoseParameters.Length; index++)
+            {
+                weights[HandPoseParameters[index]] = 0f;
+            }
+
+            if (handPose > 0 && handPose < HandPoseParameters.Length)
+            {
+                weights[HandPoseParameters[handPose]] = 1f;
+            }
+
+            return weights;
+        }
+
+        /// <summary>
+        /// Interpolates the Hands_* morph weights between two hand poses, as LLHandMotion ramps incoming
+        /// and outgoing weights over HAND_MORPH_BLEND_TIME.
+        /// </summary>
+        internal static Dictionary<int, float> BlendHandPoseWeights(uint from, uint to, float progress)
+        {
+            var weights = MergeHandPoseWeights(null, from);
+            if (from == to)
+            {
+                return weights;
+            }
+
+            var target = MergeHandPoseWeights(null, to);
+            progress = Math.Clamp(progress, 0f, 1f);
+            for (var index = 1; index < HandPoseParameters.Length; index++)
+            {
+                var parameterId = HandPoseParameters[index];
+                weights[parameterId] += (target[parameterId] - weights[parameterId]) * progress;
+            }
+
+            return weights;
+        }
+
+        /// <summary>
+        /// LLHeadRotMotion's blink morph curve: both eyes close over 0.015 s (right eye 5 ms behind),
+        /// hold closed for 0.03 s, then open over 0.015 s.
+        /// </summary>
+        internal static (float Left, float Right) BlinkMorphWeights(float seconds)
+        {
+            if (float.IsFinite(seconds) == false || seconds <= 0f)
+            {
+                return (0f, 0f);
+            }
+
+            var closeDuration = BlinkCloseTime + BlinkEyeDelta;
+            if (seconds < closeDuration)
+            {
+                return (
+                    Math.Clamp(seconds / BlinkCloseTime, 0f, 1f),
+                    Math.Clamp((seconds - BlinkEyeDelta) / BlinkCloseTime, 0f, 1f));
+            }
+
+            if (seconds < closeDuration + BlinkHoldTime)
+            {
+                return (1f, 1f);
+            }
+
+            var open = seconds - closeDuration - BlinkHoldTime;
+            if (open < closeDuration)
+            {
+                return (
+                    1f - Math.Clamp(open / BlinkCloseTime, 0f, 1f),
+                    1f - Math.Clamp((open - BlinkEyeDelta) / BlinkCloseTime, 0f, 1f));
+            }
+
+            return (0f, 0f);
+        }
+
+        private (float Left, float Right) UpdateAvatarBlink(Guid avatarId, long now)
+        {
+            if (_avatarBlinks.TryGetValue(avatarId, out var blink) == false)
+            {
+                blink = new AvatarBlinkState
+                {
+                    NextBlinkTimestamp = BlinksEnabled ? now + RandomBlinkDelay() : long.MaxValue,
+                };
+                _avatarBlinks[avatarId] = blink;
+            }
+
+            if (BlinksEnabled == false)
+            {
+                return (0f, 0f);
+            }
+
+            if (blink.StartTimestamp == 0)
+            {
+                if (now < blink.NextBlinkTimestamp)
+                {
+                    return (0f, 0f);
+                }
+
+                blink.StartTimestamp = now;
+            }
+
+            var elapsed = (float)Stopwatch.GetElapsedTime(blink.StartTimestamp, now).TotalSeconds;
+            if (elapsed >= 2f * (BlinkCloseTime + BlinkEyeDelta) + BlinkHoldTime)
+            {
+                blink.StartTimestamp = 0;
+                blink.NextBlinkTimestamp = now + RandomBlinkDelay();
+                return (0f, 0f);
+            }
+
+            return BlinkMorphWeights(elapsed);
+        }
+
+        private static long RandomBlinkDelay()
+        {
+            // EYE_BLINK_MIN_TIME 0.5 s .. EYE_BLINK_MAX_TIME 8 s (llheadrotmotion.cpp:60-61).
+            var seconds = 0.5 + Random.Shared.NextDouble() * 7.5;
+            return (long)(seconds * Stopwatch.Frequency);
+        }
+
+        private static Dictionary<int, float> MergeBlinkWeights(
+            Dictionary<int, float> weights,
+            float left,
+            float right)
+        {
+            weights[BlinkLeftParameter] = Math.Clamp(left, 0f, 1f);
+            weights[BlinkRightParameter] = Math.Clamp(right, 0f, 1f);
+            return weights;
+        }
+
+        private static string HandPoseName(uint handPose)
+        {
+            return handPose < SecondLifeAnimation.HandPoseNames.Length
+                ? SecondLifeAnimation.HandPoseNames[handPose]
+                : "unknown";
+        }
+
         private static WorldAvatarGeometry? TryBuildAvatarGeometry(
             Guid avatarId,
             ReadOnlySpan<byte> parameters,
             SecondLifeAvatarGeometryOptions options,
-            IReadOnlyDictionary<int, float>? wearableWeights = null)
+            IReadOnlyDictionary<int, float>? wearableWeights = null,
+            uint handPose = DefaultHandPose)
+        {
+            return TryBuildAvatarGeometry(
+                avatarId,
+                parameters,
+                options,
+                wearableWeights,
+                MergeHandPoseWeights(null, handPose));
+        }
+
+        private static WorldAvatarGeometry? TryBuildAvatarGeometry(
+            Guid avatarId,
+            ReadOnlySpan<byte> parameters,
+            SecondLifeAvatarGeometryOptions options,
+            IReadOnlyDictionary<int, float>? wearableWeights,
+            IReadOnlyDictionary<int, float>? handPoseWeights)
         {
             try
             {
                 var geometry = SecondLifeAvatarGeometryBuilder.BuildDefault(
                     parameters,
                     options,
+                    weightOverrides: handPoseWeights ?? MergeHandPoseWeights(null, DefaultHandPose),
                     baseWeightOverrides: wearableWeights);
                 DiagnosticsHub.Record("avatar-geometry", "Built avatar body geometry.", new
                 {
@@ -1817,6 +2373,8 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             var signals = animation.State.Animations.ToArray();
             _avatarAnimationSignals[animation.State.AvatarId] = signals;
+            // Away/busy name-tag status follows the signaled animation set, so refresh it with the state.
+            RefreshNameTagDirectory();
             if (DiagnosticsHub.IsEnabled == true)
             {
                 DiagnosticsHub.Record("avatar-animation-state", "Avatar animation state changed.", new
@@ -1965,6 +2523,14 @@ namespace LibFopSLop.Avalonia.ViewModels
             _avatarAnimationInFlight.Remove(avatarId);
             _avatarLocomotion.Remove(avatarId);
             _avatarMotionSamples.Remove(avatarId);
+            _avatarPointAt.Remove(avatarId);
+            _avatarPointAtBlends.Remove(avatarId);
+            _avatarPointAtSolved.Remove(avatarId);
+            _avatarPointAtFailure.Remove(avatarId);
+            _avatarHandPoses.Remove(avatarId);
+            _avatarHandPoseBlends.Remove(avatarId);
+            _avatarSkeletonPoses.Remove(avatarId);
+            _avatarBlinks.Remove(avatarId);
         }
 
         private void RequestAvatarAnimations(Guid avatarId, IReadOnlyList<AvatarAnimationSignal> signals)
@@ -1986,7 +2552,15 @@ namespace LibFopSLop.Avalonia.ViewModels
                 AvatarLocomotion.Run => AnimationsClient.RunAnimationId,
                 _ => AnimationsClient.StandAnimationId,
             };
-            var animationIds = new List<Guid> { baseAnimationId };
+            // The simulator broadcasts built-in locomotion for self and peers. Adding our derived base
+            // on top of it would blend two equal-priority locomotion motions (e.g. the old walk under a
+            // female-walk variant, or a run under the server-side fly asset). Keep the base only for
+            // overlay-only signal sets (a gesture or idle extra without any locomotion).
+            var animationIds = new List<Guid>();
+            if (AnimationsClient.NeedsBaseAnimation(signals) == true)
+            {
+                animationIds.Add(baseAnimationId);
+            }
             foreach (var signal in signals)
             {
                 if (signal.Id != Guid.Empty && animationIds.Contains(signal.Id) == false)
@@ -2145,6 +2719,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 cameraForward /= cameraForwardLength;
             }
             var animationTick = ++_avatarAnimationTickCounter;
+            _avatarPointAtSolved.Clear();
             var objectsByLocalId = _animationObjectsByLocalId;
             objectsByLocalId.Clear();
             foreach (var worldObject in objects)
@@ -2299,6 +2874,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
 
                 SecondLifeAnimationSample? blended = null;
+                var activeHandPose = DefaultHandPose;
+                var handPosePriority = int.MinValue;
                 if (_avatarAnimationPlaybacks.TryGetValue(avatar.Id, out var playback) == false)
                 {
                     if (_avatarAnimationInFlight.Contains(avatar.Id) == false
@@ -2328,6 +2905,15 @@ namespace LibFopSLop.Avalonia.ViewModels
                             continue;
                         }
 
+                        // LLKeyframeMotion sets the hand pose from the highest-priority playing motion
+                        // (>= lets a later motion win ties); no motion leaves LLHandMotion's relaxed.
+                        var animationPriority = entry.Animation.GetMaxPriority(skeleton);
+                        if (animationPriority >= handPosePriority)
+                        {
+                            handPosePriority = animationPriority;
+                            activeHandPose = entry.Animation.HandPose;
+                        }
+
                         var animationSample = entry.Animation.Sample(skeleton, entry.Animation.ResolveTime(elapsed));
                         if (WorldAvatarOverlayBuilder.DebugIgnoreAnimationPositions == true)
                         {
@@ -2343,6 +2929,116 @@ namespace LibFopSLop.Avalonia.ViewModels
                     }
 
                     blended = SecondLifeAnimation.Blend(samples);
+                }
+
+                // LLEditingMotion also requests a relaxed right hand (HAND_POSE_RELAXED_R) while a
+                // POINTAT hint is active, with its own Hand Pose Priority (lleditingmotion.cpp).
+                if (_avatarPointAt.ContainsKey(avatar.Id))
+                {
+                    activeHandPose = 7;
+                }
+
+                // Hand poses are Hands_* visual-param morphs baked into the body mesh. Follow
+                // LLHandMotion's 0.2 s morph cross-fade by rebuilding at a few steps through the fade
+                // (the first build applies the outgoing pose, later ones interpolate toward the new).
+                var appliedHandPose = _avatarHandPoses.GetValueOrDefault(avatar.Id, DefaultHandPose);
+                if (_avatarHandPoseBlends.TryGetValue(avatar.Id, out var handPoseBlend) == false)
+                {
+                    if (appliedHandPose != activeHandPose)
+                    {
+                        handPoseBlend = new AvatarHandPoseBlend
+                        {
+                            From = appliedHandPose,
+                            To = activeHandPose,
+                            Started = now,
+                        };
+                        _avatarHandPoseBlends[avatar.Id] = handPoseBlend;
+                    }
+                }
+                else if (handPoseBlend.To != activeHandPose)
+                {
+                    // The winning pose changed mid-fade; restart from the last completed pose.
+                    handPoseBlend.From = appliedHandPose;
+                    handPoseBlend.To = activeHandPose;
+                    handPoseBlend.Started = now;
+                    handPoseBlend.LastBuild = 0;
+                }
+
+                if (handPoseBlend is not null
+                    && _avatarAppearanceParameters.TryGetValue(avatar.Id, out var handPoseParameters)
+                    && _avatarAppearanceOptions.TryGetValue(avatar.Id, out var handPoseOptions))
+                {
+                    var blendSeconds = (float)Stopwatch.GetElapsedTime(handPoseBlend.Started, now).TotalSeconds;
+                    var progress = Math.Clamp(blendSeconds / 0.2f, 0f, 1f);
+                    var sinceBuild = handPoseBlend.LastBuild == 0
+                        ? float.PositiveInfinity
+                        : (float)Stopwatch.GetElapsedTime(handPoseBlend.LastBuild, now).TotalSeconds;
+                    if (sinceBuild >= 0.04f || progress >= 1f)
+                    {
+                        var handPoseGeometry = TryBuildAvatarGeometry(
+                            avatar.Id,
+                            handPoseParameters,
+                            handPoseOptions,
+                            GetAvatarWearableWeights(avatar.Id),
+                            BlendHandPoseWeights(handPoseBlend.From, handPoseBlend.To, progress));
+                        if (handPoseGeometry is not null)
+                        {
+                            _avatarAppearanceGeometry[avatar.Id] = handPoseGeometry;
+                            RenderScene.SetAvatarGeometry(avatar.Id, handPoseGeometry);
+                        }
+
+                        handPoseBlend.LastBuild = now;
+                        if (progress >= 1f)
+                        {
+                            _avatarHandPoses[avatar.Id] = handPoseBlend.To;
+                            _avatarHandPoseBlends.Remove(avatar.Id);
+                        }
+                    }
+                }
+
+                // LLHeadRotMotion's eye blinks are Blink_Left/Blink_Right morphs on the head. Rebuild
+                // the body at ~20 ms steps while a blink runs (a full blink lasts about 0.07 s).
+                var (blinkLeft, blinkRight) = UpdateAvatarBlink(avatar.Id, now);
+                var blinkState = _avatarBlinks[avatar.Id];
+                var blinkChanged = Math.Abs(blinkLeft - blinkState.AppliedLeft) >= 0.2f
+                    || Math.Abs(blinkRight - blinkState.AppliedRight) >= 0.2f
+                    || ((blinkLeft == 0f && blinkRight == 0f)
+                        && (blinkState.AppliedLeft != 0f || blinkState.AppliedRight != 0f));
+                if (blinkChanged
+                    && (blinkLeft > 0f || blinkRight > 0f || blinkState.AppliedLeft > 0f || blinkState.AppliedRight > 0f)
+                    && _avatarAppearanceParameters.TryGetValue(avatar.Id, out var blinkParameters)
+                    && _avatarAppearanceOptions.TryGetValue(avatar.Id, out var blinkOptions))
+                {
+                    var sinceBlinkBuild = blinkState.LastBuildTimestamp == 0
+                        ? float.PositiveInfinity
+                        : (float)Stopwatch.GetElapsedTime(blinkState.LastBuildTimestamp, now).TotalSeconds;
+                    if (sinceBlinkBuild >= 0.02f)
+                    {
+                        var blinkHandWeights = _avatarHandPoseBlends.TryGetValue(avatar.Id, out var blinkBlend)
+                            ? BlendHandPoseWeights(
+                                blinkBlend.From,
+                                blinkBlend.To,
+                                Math.Clamp(
+                                    (float)Stopwatch.GetElapsedTime(blinkBlend.Started, now).TotalSeconds / 0.2f,
+                                    0f,
+                                    1f))
+                            : MergeHandPoseWeights(null, _avatarHandPoses.GetValueOrDefault(avatar.Id, DefaultHandPose));
+                        var blinkGeometry = TryBuildAvatarGeometry(
+                            avatar.Id,
+                            blinkParameters,
+                            blinkOptions,
+                            GetAvatarWearableWeights(avatar.Id),
+                            MergeBlinkWeights(blinkHandWeights, blinkLeft, blinkRight));
+                        if (blinkGeometry is not null)
+                        {
+                            _avatarAppearanceGeometry[avatar.Id] = blinkGeometry;
+                            RenderScene.SetAvatarGeometry(avatar.Id, blinkGeometry);
+                        }
+
+                        blinkState.AppliedLeft = blinkLeft;
+                        blinkState.AppliedRight = blinkRight;
+                        blinkState.LastBuildTimestamp = now;
+                    }
                 }
 
                 if (blended is not null)
@@ -2395,6 +3091,28 @@ namespace LibFopSLop.Avalonia.ViewModels
                         weightOverrides: physicsPoseWeights,
                         baseWeightOverrides: wearableWeights,
                         jointOverrides: jointOverrides);
+
+                    // An incoming (or locally applied) POINTAT hint poses the left arm like
+                    // LLEditingMotion, including its 0.1 s target lag and 0.5 s ease-out.
+                    if (ApplyAvatarPointAtPose(
+                        avatar,
+                        skeleton,
+                        pose,
+                        blended,
+                        parameters,
+                        physicsPoseWeights,
+                        wearableWeights,
+                        jointOverrides,
+                        now,
+                        out var pointAtBlended,
+                        out var pointAtPose) == true)
+                    {
+                        blended = pointAtBlended;
+                        pose = pointAtPose!;
+                        _avatarBlendedSamples[avatar.Id] = pointAtBlended!;
+                    }
+
+                    _avatarSkeletonPoses[avatar.Id] = pose;
 
                     // The body, its attachments and rigged meshes are all skinned on the GPU from this one pose, so held
                     // items and the hand can no longer drift apart while a geometry rebuild catches up. The frame's
@@ -2498,7 +3216,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                     avatar.Id,
                     parameters,
                     options!,
-                    physicsOverrides,
+                    MergeHandPoseWeights(
+                        physicsOverrides,
+                        _avatarHandPoses.GetValueOrDefault(avatar.Id, DefaultHandPose)),
                     wearableWeights?.ToDictionary(pair => pair.Key, pair => pair.Value),
                     previousGeometry);
                 _avatarGeometryRequestTimestamps[avatar.Id] = now;
@@ -2572,6 +3292,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
             }
 
+            UpdateAnimeshPalettes(_session.Client, skeleton, now);
+
             ResolveAttachmentChildren(objects, objectsByLocalId, attachmentTransforms, attachmentLocalTransforms);
             RenderScene.SetAvatarAttachmentTransforms(
                 _attachmentBonesEnabled == true ? attachmentTransforms : s_emptyAttachmentTransforms,
@@ -2595,6 +3317,232 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             Interlocked.Exchange(ref _animationPublishMilliseconds, (long)Stopwatch.GetElapsedTime(stageStarted).TotalMilliseconds);
+        }
+
+        /// <summary>
+        /// Updates the animesh/ObjectAnimation playback from a signaled state (LLControlAvatar's
+        /// object animation stream). A changed id set restarts the playback and bumps the palette
+        /// revision so the viewport rebuilds its dynamic mesh.
+        /// </summary>
+        private void HandleObjectAnimationSignal(ObjectAnimationState state)
+        {
+            if (state.ObjectId == Guid.Empty)
+            {
+                return;
+            }
+
+            if (DiagnosticsHub.IsEnabled == true)
+            {
+                DiagnosticsHub.Record("object-animation", "Object animation state changed.", new
+                {
+                    objectId = state.ObjectId,
+                    animations = state.Animations
+                        .Select(pair => new { id = pair.Key, sequence = pair.Value })
+                        .ToArray(),
+                });
+            }
+
+            if (state.Animations.Count == 0)
+            {
+                if (_animeshPlaybacks.Remove(state.ObjectId) == true)
+                {
+                    Interlocked.Increment(ref _animeshPaletteRevision);
+                }
+
+                return;
+            }
+
+            if (_animeshPlaybacks.TryGetValue(state.ObjectId, out var playback) == false)
+            {
+                playback = new AnimeshObjectPlayback();
+                _animeshPlaybacks[state.ObjectId] = playback;
+            }
+
+            // A changed animation id or sequence restarts that animation; the official compares the
+            // stored sequence id and calls startMotion again when it differs (llvoavatar.cpp:6263).
+            // Only a start/stop changes which objects are skinned, so only that bumps the mesh
+            // revision; a sequence restart is picked up by the tick's palette sampling.
+            if (AnimeshPlaybackState.Apply(
+                playback.Sequences,
+                playback.Started,
+                playback.Animations,
+                state.Animations,
+                Stopwatch.GetTimestamp()) == true)
+            {
+                Interlocked.Increment(ref _animeshPaletteRevision);
+            }
+        }
+
+        /// <summary>Seeds object animation states already received before the view model subscribed.</summary>
+        private void SeedObjectAnimations()
+        {
+            if (Client is not { } client)
+            {
+                return;
+            }
+
+            try
+            {
+                foreach (var state in client.Animations.GetObjectStates())
+                {
+                    HandleObjectAnimationSignal(state);
+                }
+            }
+            catch (InvalidOperationException)
+            {
+            }
+        }
+
+        /// <summary>Debug view of one object's animesh playback, used by the /animesh diagnostics rows.</summary>
+        public AnimeshPlaybackDebug? CaptureAnimeshPlayback(Guid objectId)
+        {
+            return _animeshPlaybacks.TryGetValue(objectId, out var playback)
+                ? new AnimeshPlaybackDebug(playback.Sequences.Count, playback.Animations.Count, playback.Loading.Count)
+                : null;
+        }
+
+        /// <summary>
+        /// Samples every animated mesh object's signaled animations, builds a default-skeleton pose and
+        /// publishes its skinning palette. The viewport's dynamic mesh rebuild consumes the snapshot.
+        /// </summary>
+        private void UpdateAnimeshPalettes(SecondLifeClient? client, SecondLifeSkeleton skeleton, long now)
+        {
+            if (client is null)
+            {
+                return;
+            }
+
+            if (_animeshPlaybacks.Count == 0)
+            {
+                if (_animeshPalettes.Count > 0)
+                {
+                    _animeshPalettes = s_emptyAnimeshPalettes;
+                    Interlocked.Increment(ref _animeshPaletteRevision);
+                }
+
+                return;
+            }
+
+            var palettes = new Dictionary<Guid, Matrix4x4[]>(_animeshPlaybacks.Count);
+            var samples = new List<(SecondLifeAnimationSample Sample, int[] Priorities, float Weight)>(4);
+            foreach (var (objectId, playback) in _animeshPlaybacks)
+            {
+                // Fetch whatever the signaled set needs. Each animation's clock starts when its own
+                // asset arrives, so a slow download cannot eat the animation's play time.
+                foreach (var animationId in playback.Sequences.Keys)
+                {
+                    if (playback.Animations.ContainsKey(animationId) == false
+                        && playback.Missing.Contains(animationId) == false
+                        && playback.Loading.Add(animationId) == true)
+                    {
+                        _ = LoadAnimeshAnimationAsync(client, playback, animationId);
+                    }
+                }
+
+                if (RenderScene.TryGetObject(objectId, out var worldObject) == false
+                    || worldObject is null
+                    || worldObject.Geometry?.Skin is not { } skin
+                    || worldObject.Geometry.SkinWeights is null)
+                {
+                    continue;
+                }
+
+                samples.Clear();
+                foreach (var animationId in playback.Sequences.Keys)
+                {
+                    if (playback.Animations.TryGetValue(animationId, out var animation) == false
+                        || playback.Started.TryGetValue(animationId, out var started) == false)
+                    {
+                        continue;
+                    }
+
+                    var elapsed = (float)Stopwatch.GetElapsedTime(started, now).TotalSeconds;
+                    var weight = animation.GetBlendWeight(elapsed);
+                    if (weight <= 0)
+                    {
+                        continue;
+                    }
+
+                    samples.Add((
+                        animation.Sample(skeleton, animation.ResolveTime(elapsed)),
+                        animation.GetJointPriorities(skeleton),
+                        weight));
+                }
+
+                var sample = SecondLifeAnimation.Blend(samples);
+                if (sample is null)
+                {
+                    continue;
+                }
+
+                var pose = SecondLifeAvatarGeometryBuilder.BuildPoseDefault(ReadOnlySpan<byte>.Empty, sample);
+                palettes[objectId] = WorldMeshSkinPalette.Build(skeleton, skin, pose);
+            }
+
+            var keysChanged = palettes.Count != _animeshPalettes.Count;
+            if (keysChanged == false)
+            {
+                foreach (var objectId in palettes.Keys)
+                {
+                    if (_animeshPalettes.ContainsKey(objectId) == false)
+                    {
+                        keysChanged = true;
+                        break;
+                    }
+                }
+            }
+
+            _animeshPalettes = palettes;
+            if (keysChanged == true)
+            {
+                Interlocked.Increment(ref _animeshPaletteRevision);
+            }
+        }
+
+        private async Task LoadAnimeshAnimationAsync(SecondLifeClient client, AnimeshObjectPlayback playback, Guid animationId)
+        {
+            try
+            {
+                var animation = await _worldAnimations.GetAsync(client, animationId, _sessionLifetime.Token).ConfigureAwait(true);
+                if (animation is not null)
+                {
+                    playback.Missing.Remove(animationId);
+                    // The clock starts now, as LLKeyframeMotion does when it is instantiated. A
+                    // sequence that changed during the download still restarts from here.
+                    AnimeshPlaybackState.MarkLoaded(
+                        playback.Sequences,
+                        playback.Started,
+                        playback.Animations,
+                        animationId,
+                        animation,
+                        Stopwatch.GetTimestamp());
+                }
+                else
+                {
+                    playback.Missing.Add(animationId);
+                    if (DiagnosticsHub.IsEnabled == true)
+                    {
+                        DiagnosticsHub.Record("animesh", "Object animation asset was not available.", new { animationId });
+                    }
+                }
+            }
+            catch (Exception exception) when (exception is OperationCanceledException or InvalidOperationException)
+            {
+                if (exception is not OperationCanceledException)
+                {
+                    playback.Missing.Add(animationId);
+                    DiagnosticsHub.Record("animesh", "Object animation asset load failed.", new
+                    {
+                        animationId,
+                        type = exception.GetType().Name,
+                        message = exception.Message,
+                    });
+                }
+            }
+            finally
+            {
+                playback.Loading.Remove(animationId);
+            }
         }
 
         private async Task RebuildAvatarGeometryAsync(
@@ -2750,6 +3698,375 @@ namespace LibFopSLop.Avalonia.ViewModels
         public SecondLifeJointOverrides? GetAvatarJointOverrides(Guid avatarId)
         {
             return _avatarJointOverrides.GetValueOrDefault(avatarId);
+        }
+
+        /// <summary>
+        /// Applies the POINTAT editing pose to one avatar: target resolution, LLEditingMotion's 0.1 s
+        /// target-lag half-life, the 0.5 s ease-out when the hint disappears, and the left-arm solve.
+        /// Returns true when the returned sample/pose replace the base ones.
+        /// </summary>
+        private bool ApplyAvatarPointAtPose(
+            WorldSceneObject avatar,
+            SecondLifeSkeleton skeleton,
+            SecondLifeSkeletonPose basePose,
+            SecondLifeAnimationSample? blended,
+            ReadOnlySpan<byte> parameters,
+            IReadOnlyDictionary<int, float>? weightOverrides,
+            IReadOnlyDictionary<int, float>? baseWeightOverrides,
+            SecondLifeJointOverrides jointOverrides,
+            long now,
+            out SecondLifeAnimationSample? resultBlended,
+            out SecondLifeSkeletonPose? resultPose)
+        {
+            resultBlended = blended;
+            resultPose = null;
+            var avatarId = avatar.Id;
+            var hasHint = _avatarPointAt.TryGetValue(avatarId, out var pointAt);
+            var targetLocal = Vector3.Zero;
+            var resolved = hasHint && TryResolvePointAtTarget(avatar, pointAt!, out targetLocal);
+            if (hasHint && resolved == false)
+            {
+                // The official unpack also drops the pose when the target object is not in the
+                // receiver's object list (llhudeffectpointat.cpp); the editing motion then eases out.
+                _avatarPointAtFailure[avatarId] = "target-missing";
+            }
+            else if (hasHint == false)
+            {
+                _avatarPointAtFailure.Remove(avatarId);
+            }
+
+            if (resolved)
+            {
+                if (_avatarPointAtBlends.TryGetValue(avatarId, out var activeBlend) == false)
+                {
+                    activeBlend = new AvatarPointAtBlend();
+                    _avatarPointAtBlends[avatarId] = activeBlend;
+                }
+
+                activeBlend.EaseOutStarted = 0;
+                var deltaSeconds = activeBlend.HasSmoothTarget && activeBlend.LastTargetTimestamp != 0
+                    ? (float)Stopwatch.GetElapsedTime(activeBlend.LastTargetTimestamp, now).TotalSeconds
+                    : 0f;
+                var interpolant = SecondLifeEditingMotion.SmoothingInterpolant(0.1f, deltaSeconds);
+                activeBlend.SmoothTarget = activeBlend.HasSmoothTarget
+                    ? Vector3.Lerp(activeBlend.SmoothTarget, targetLocal, interpolant)
+                    : targetLocal;
+                activeBlend.HasSmoothTarget = true;
+                activeBlend.LastTargetTimestamp = now;
+
+                if (SecondLifeEditingMotion.TrySolvePointAt(skeleton, basePose, activeBlend.SmoothTarget, out var solved) == false)
+                {
+                    _avatarPointAtFailure[avatarId] = "solve-failed";
+                    return false;
+                }
+
+                activeBlend.HasSolved = true;
+                activeBlend.ShoulderIndex = solved.ShoulderIndex;
+                activeBlend.ElbowIndex = solved.ElbowIndex;
+                activeBlend.WristIndex = solved.WristIndex;
+                activeBlend.Shoulder = solved.ShoulderRotation;
+                activeBlend.Elbow = solved.ElbowRotation;
+                activeBlend.Wrist = solved.WristRotation;
+                _avatarPointAtSolved.Add(avatarId);
+                _avatarPointAtFailure.Remove(avatarId);
+                return TryBuildPointAtPose(
+                    skeleton,
+                    blended,
+                    parameters,
+                    weightOverrides,
+                    baseWeightOverrides,
+                    jointOverrides,
+                    solved.ShoulderIndex,
+                    solved.ElbowIndex,
+                    solved.WristIndex,
+                    solved.ShoulderRotation,
+                    solved.ElbowRotation,
+                    solved.WristRotation,
+                    out resultBlended,
+                    out resultPose);
+            }
+
+            // No active hint (or its target left the scene): LLEditingMotion eases out over 0.5 s.
+            // Blend the last solve toward the current animated rotations with the cubic step.
+            if (_avatarPointAtBlends.TryGetValue(avatarId, out var easing) == false || easing.HasSolved == false)
+            {
+                return false;
+            }
+
+            if (easing.EaseOutStarted == 0)
+            {
+                easing.EaseOutStarted = now;
+            }
+
+            var elapsed = (float)Stopwatch.GetElapsedTime(easing.EaseOutStarted, now).TotalSeconds;
+            if (elapsed >= 0.5f)
+            {
+                _avatarPointAtBlends.Remove(avatarId);
+                _avatarPointAtSolved.Remove(avatarId);
+                return false;
+            }
+
+            var weight = 1f - SecondLifeEditingMotion.CubicStep(elapsed / 0.5f);
+            var shoulder = Quaternion.Slerp(BaseJointRotation(blended, skeleton, easing.ShoulderIndex), easing.Shoulder, weight);
+            var elbow = Quaternion.Slerp(BaseJointRotation(blended, skeleton, easing.ElbowIndex), easing.Elbow, weight);
+            var wrist = Quaternion.Slerp(BaseJointRotation(blended, skeleton, easing.WristIndex), easing.Wrist, weight);
+            return TryBuildPointAtPose(
+                skeleton,
+                blended,
+                parameters,
+                weightOverrides,
+                baseWeightOverrides,
+                jointOverrides,
+                easing.ShoulderIndex,
+                easing.ElbowIndex,
+                easing.WristIndex,
+                shoulder,
+                elbow,
+                wrist,
+                out resultBlended,
+                out resultPose);
+        }
+
+        /// <summary>Resolves a stored point-at hint into the avatar's local pose space.</summary>
+        private bool TryResolvePointAtTarget(WorldSceneObject avatar, AvatarPointAtState pointAt, out Vector3 targetLocal)
+        {
+            targetLocal = default;
+            if (RenderScene.TryGetObject(pointAt.TargetId, out var target) == false || target is null)
+            {
+                return false;
+            }
+
+            var targetRotation = target.Rotation.LengthSquared() < 0.000001f
+                ? Quaternion.Identity
+                : Quaternion.Normalize(target.Rotation);
+            var targetPosition = target.Position;
+            if (target.Shape == WorldPrimitiveShape.Avatar)
+            {
+                // LLHUDEffectPointAt aims at the target avatar's head joint.
+                targetPosition += new Vector3(0f, 0f, AvatarPointAtHeadHeight);
+            }
+
+            var targetScene = targetPosition + Vector3.Transform(pointAt.LocalOffset, targetRotation);
+            var avatarRotation = avatar.Rotation.LengthSquared() < 0.000001f
+                ? Quaternion.Identity
+                : Quaternion.Normalize(avatar.Rotation);
+            targetLocal = Vector3.Transform(targetScene - avatar.Position, Quaternion.Conjugate(avatarRotation));
+            return float.IsFinite(targetLocal.X) && float.IsFinite(targetLocal.Y) && float.IsFinite(targetLocal.Z);
+        }
+
+        private static Quaternion BaseJointRotation(
+            SecondLifeAnimationSample? blended,
+            SecondLifeSkeleton skeleton,
+            int boneIndex)
+        {
+            if (blended?.RotationFor(boneIndex) is { } rotation)
+            {
+                return Quaternion.Normalize(rotation);
+            }
+
+            var rest = Quaternion.CreateFromRotationMatrix(SecondLifeSkeleton.CreateRotation(skeleton.Bones[boneIndex].RotationDegrees));
+            return Quaternion.Normalize(rest);
+        }
+
+        private static bool TryBuildPointAtPose(
+            SecondLifeSkeleton skeleton,
+            SecondLifeAnimationSample? blended,
+            ReadOnlySpan<byte> parameters,
+            IReadOnlyDictionary<int, float>? weightOverrides,
+            IReadOnlyDictionary<int, float>? baseWeightOverrides,
+            SecondLifeJointOverrides jointOverrides,
+            int shoulderIndex,
+            int elbowIndex,
+            int wristIndex,
+            Quaternion shoulder,
+            Quaternion elbow,
+            Quaternion wrist,
+            out SecondLifeAnimationSample? resultBlended,
+            out SecondLifeSkeletonPose? resultPose)
+        {
+            var rotations = new Quaternion?[skeleton.Bones.Count];
+            if (blended is not null)
+            {
+                Array.Copy(blended.Rotations, rotations, rotations.Length);
+            }
+
+            rotations[shoulderIndex] = shoulder;
+            rotations[elbowIndex] = elbow;
+            rotations[wristIndex] = wrist;
+            resultBlended = new SecondLifeAnimationSample(
+                rotations,
+                blended?.Positions ?? new Vector3?[skeleton.Bones.Count]);
+            resultPose = SecondLifeAvatarGeometryBuilder.BuildPoseDefault(
+                parameters,
+                resultBlended,
+                weightOverrides: weightOverrides,
+                baseWeightOverrides: baseWeightOverrides,
+                jointOverrides: jointOverrides);
+            return true;
+        }
+
+        /// <summary>
+        /// LLVOAvatar::reloadAvatar: restart the avatar's baked and attachment texture fetches and
+        /// rebuild its body from the last appearance. Self is excluded, as the official early-returns.
+        /// </summary>
+        public void ReloadAvatar(Guid avatarId)
+        {
+            var client = _session.Client;
+            if (client is null || avatarId == Guid.Empty || avatarId == _selfId)
+            {
+                return;
+            }
+
+            if (RenderScene.TryGetObject(avatarId, out var avatar) == false
+                || avatar is null
+                || avatar.Shape != WorldPrimitiveShape.Avatar)
+            {
+                return;
+            }
+
+            var forest = new List<WorldSceneObject>();
+            RenderScene.CaptureAvatarForest(forest);
+            var targets = new List<WorldSceneObject> { avatar };
+            foreach (var candidate in forest)
+            {
+                if (candidate.Id == avatarId
+                    || candidate.Id == _selfId
+                    || candidate.ParentLocalId == 0
+                    || RenderScene.HasAvatarAncestor(candidate.Id, avatarId) == false)
+                {
+                    continue;
+                }
+
+                targets.Add(candidate);
+            }
+
+            var textures = new HashSet<Guid>();
+            foreach (var worldObject in targets)
+            {
+                foreach (var face in worldObject.FaceMaterials)
+                {
+                    AddTexture(face.TextureId);
+                    AddTexture(face.NormalTextureId);
+                    AddTexture(face.SpecularTextureId);
+                    AddTexture(face.PbrMetallicRoughnessTextureId);
+                    AddTexture(face.PbrEmissiveTextureId);
+                    AddTexture(face.OcclusionTextureId);
+                }
+            }
+
+            var forgotten = 0;
+            foreach (var textureId in textures)
+            {
+                if (RenderScene.ForgetTexture(textureId) == true)
+                {
+                    forgotten++;
+                }
+
+                _worldTextureAssets.Forget(textureId);
+            }
+
+            // Re-queue now for a prompt reload; the missing-texture sweep would also catch these.
+            foreach (var worldObject in targets)
+            {
+                QueueRenderAssets(client, worldObject);
+            }
+
+            // Rebuild the body and its morphs from the still-cached appearance on the next animation tick.
+            _avatarPhysicsGeometryPending.Add(avatarId);
+            DiagnosticsHub.Record("avatar-reload", "Avatar textures restarted.", new
+            {
+                avatarId,
+                objects = targets.Count,
+                textures = textures.Count,
+                forgotten,
+            });
+
+            void AddTexture(Guid textureId)
+            {
+                if (textureId != Guid.Empty)
+                {
+                    textures.Add(textureId);
+                }
+            }
+        }
+
+        /// <summary>Diagnostics: loads (or returns the cached) .anm asset for inspection via GET /animation.</summary>
+        public Task<SecondLifeAnimation?> GetAnimationAsync(Guid animationId, CancellationToken cancellationToken = default)
+        {
+            return Client is { } client
+                ? _worldAnimations.GetAsync(client, animationId, cancellationToken)
+                : Task.FromResult<SecondLifeAnimation?>(null);
+        }
+
+        /// <summary>
+        /// Diagnostics: the last composed skeleton pose for one avatar (animation + point-at blend), or
+        /// the list of avatars with a pose when no id is given. GET /skeleton exposes this so an agent
+        /// can inspect joint positions/rotations and attachment anchors without a capture.
+        /// </summary>
+        public object CaptureAvatarSkeleton(Guid avatarId)
+        {
+            if (avatarId == Guid.Empty)
+            {
+                return new
+                {
+                    available = false,
+                    avatars = _avatarSkeletonPoses.Keys
+                        .Select(id => new { avatarId = id, self = id == _selfId })
+                        .OrderByDescending(row => row.self)
+                        .ThenBy(row => row.avatarId)
+                        .ToArray(),
+                };
+            }
+
+            if (_avatarSkeletonPoses.TryGetValue(avatarId, out var pose) == false)
+            {
+                return new
+                {
+                    available = false,
+                    avatarId,
+                };
+            }
+
+            var skeleton = SecondLifeAvatarGeometryBuilder.Skeleton;
+            var bones = new object[skeleton.Bones.Count];
+            for (var index = 0; index < bones.Length; index++)
+            {
+                var worldRotation = Quaternion.Normalize(Quaternion.CreateFromRotationMatrix(pose.WorldRotations[index]));
+                var localRotation = Quaternion.Normalize(Quaternion.CreateFromRotationMatrix(pose.LocalRotations[index]));
+                var worldPosition = pose.WorldPositions[index];
+                var localPosition = pose.LocalPositions[index];
+                var scale = pose.LocalScales[index];
+                bones[index] = new
+                {
+                    index,
+                    name = skeleton.Bones[index].Name,
+                    parent = skeleton.Bones[index].ParentIndex,
+                    position = new[] { worldPosition.X, worldPosition.Y, worldPosition.Z },
+                    rotation = new[] { worldRotation.X, worldRotation.Y, worldRotation.Z, worldRotation.W },
+                    localPosition = new[] { localPosition.X, localPosition.Y, localPosition.Z },
+                    localRotation = new[] { localRotation.X, localRotation.Y, localRotation.Z, localRotation.W },
+                    scale = new[] { scale.X, scale.Y, scale.Z },
+                };
+            }
+
+            return new
+            {
+                available = true,
+                avatarId,
+                self = avatarId == _selfId,
+                boneCount = bones.Length,
+                handPose = _avatarHandPoses.GetValueOrDefault(avatarId, DefaultHandPose),
+                handPoseName = HandPoseName(_avatarHandPoses.GetValueOrDefault(avatarId, DefaultHandPose)),
+                pointAt = _avatarPointAt.TryGetValue(avatarId, out var pointAt)
+                    ? new
+                    {
+                        targetId = pointAt.TargetId,
+                        offset = new[] { pointAt.LocalOffset.X, pointAt.LocalOffset.Y, pointAt.LocalOffset.Z },
+                        targetType = pointAt.TargetType,
+                    }
+                    : null,
+                bones,
+            };
         }
 
         /// <summary>Driven physics morph weights for one avatar, for live diagnostics.</summary>
@@ -2933,20 +4250,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             RefreshTerrainMaterial(client);
-            if (_environmentSettings is null || _environmentRegionHandle != location.RegionHandle)
-            {
-                var changedRegion = _environmentRegionHandle != 0 && _environmentRegionHandle != location.RegionHandle;
-                _environmentRegionHandle = location.RegionHandle;
-                if (changedRegion)
-                {
-                    // Do not keep the previous region's sky while the new document loads.
-                    _environmentSettings = null;
-                    _lastEnvironmentPosition = double.NaN;
-                    RenderEnvironmentLighting = null;
-                }
-
-                _ = LoadEnvironmentLightingAsync(client, _sessionLifetime.Token);
-            }
+            // Login's first full snapshot; crossings are handled immediately by HandleRegionEntered,
+            // which also knows whether the entry is a walk (5 s blend) or a teleport (1 s blend).
+            RefreshRenderEnvironmentRegion(client, location.RegionHandle);
         }
 
         private void HandleRenderObjectChanged(ObjectChangedEvent changed)
@@ -2957,9 +4263,27 @@ namespace LibFopSLop.Avalonia.ViewModels
                 RenderScene.Remove(changed.Object.Id);
                 return;
             }
-            if (location is null || changed.Object.RegionHandle != location.RegionHandle)
+            if (location is null)
             {
                 return;
+            }
+
+            // Objects from the eight adjacent regions are streamed through child agents and belong in the
+            // scene too: shift them from their own region frame into the current region's frame so the
+            // border view shows the neighbouring region's contents. Updates from unknown/farther regions
+            // are still ignored.
+            var regionOffset = Vector3.Zero;
+            if (changed.Object.RegionHandle != location.RegionHandle)
+            {
+                if (WorldTerrainCoordinates.TryGetSceneOffset(
+                        location.RegionHandle,
+                        changed.Object.RegionHandle,
+                        out var neighbourOffset) == false)
+                {
+                    return;
+                }
+
+                regionOffset = neighbourOffset;
             }
 
             // Cost attribution for the login/streaming object flood: material decode, scene apply and
@@ -2968,7 +4292,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             var decodeStarted = Stopwatch.GetTimestamp();
             var decodeAllocated = GC.GetAllocatedBytesForCurrentThread();
             var materialOverride = _session.Client?.Objects.GetMaterialOverride(changed.Object.RegionHandle, changed.Object.LocalId);
-            var renderObject = ToRenderObject(changed.Object, materialOverride);
+            var renderObject = ToRenderObject(changed.Object, materialOverride, regionOffset);
             var decodeMicroseconds = (long)Stopwatch.GetElapsedTime(decodeStarted).TotalMicroseconds;
             var decodeBytes = GC.GetAllocatedBytesForCurrentThread() - decodeAllocated;
             if (renderObject is null)
@@ -3020,9 +4344,23 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             var client = _session.Client;
             var location = client?.Avatar.Location;
-            if (client is null || location is null || materialOverride.RegionHandle != location.RegionHandle)
+            if (client is null || location is null)
             {
                 return;
+            }
+
+            var regionOffset = Vector3.Zero;
+            if (materialOverride.RegionHandle != location.RegionHandle)
+            {
+                if (WorldTerrainCoordinates.TryGetSceneOffset(
+                        location.RegionHandle,
+                        materialOverride.RegionHandle,
+                        out var neighbourOffset) == false)
+                {
+                    return;
+                }
+
+                regionOffset = neighbourOffset;
             }
 
             var observed = client.Objects
@@ -3033,7 +4371,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            var renderObject = ToRenderObject(observed, materialOverride);
+            var renderObject = ToRenderObject(observed, materialOverride, regionOffset);
             if (renderObject is null)
             {
                 return;
@@ -3865,10 +5203,67 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         /// <summary>
-        /// Reads the region's EEP/Windlight environment once per region entry. The day cycle is resolved
-        /// locally after this; the grid only supplies the document.
+        /// Starts tracking the region environment of the region the agent is now in. The destination
+        /// region usually ran as a child agent until the crossing, so its ExtEnvironment document is
+        /// already loaded and can seed the border blend immediately; otherwise the agent capability
+        /// supplies it. The previous region's sample stays on screen until then (the official viewer
+        /// keeps the current sky until the new document is applied) and then blends over
+        /// TRANSITION_DEFAULT (5 s) on a crossing or TRANSITION_FAST (1 s) during a teleport.
         /// </summary>
-        private async Task LoadEnvironmentLightingAsync(SecondLifeClient client, CancellationToken cancellationToken)
+        private void RefreshRenderEnvironmentRegion(SecondLifeClient client, ulong regionHandle)
+        {
+            if (regionHandle == 0 || _environmentRequestHandle == regionHandle)
+            {
+                return;
+            }
+
+            var changedRegion = _environmentRegionHandle != 0 && _environmentRegionHandle != regionHandle;
+            _environmentRegionHandle = regionHandle;
+            _environmentRequestHandle = regionHandle;
+            if (changedRegion)
+            {
+                // Keep the presented lighting while the new region's document loads: clearing the
+                // document stops RefreshEnvironmentLighting from advancing the outgoing sample. The
+                // parcel layer belonged to the previous region's parcels as well.
+                _environmentSettings = null;
+                _regionEnvironmentSettings = null;
+                _parcelEnvironmentSettings = null;
+                _parcelEnvironmentId = null;
+                _parcelEnvironmentRequestId = 0;
+                _lastEnvironmentPosition = double.NaN;
+                _lastEnvironmentTrack = -1;
+            }
+
+            EnvironmentSettings? cached = null;
+            try
+            {
+                cached = client.Regions.GetEnvironment(regionHandle);
+            }
+            catch (InvalidOperationException)
+            {
+                // The event pump can deliver RegionEntered while the session's Connected task is
+                // still completing; the async fetch below runs once the session settles.
+            }
+
+            if (cached is not null)
+            {
+                _regionEnvironmentSettings = cached;
+                ApplyEnvironmentSelection();
+            }
+
+            _ = LoadEnvironmentLightingAsync(client, regionHandle, cached, _sessionLifetime.Token);
+        }
+
+        /// <summary>
+        /// Fetches the active region's ExtEnvironment document and installs it when the cached child
+        /// document did not already cover the crossing. A failure with no cached document falls back
+        /// to the fixed daylight instead of holding the previous region's sky indefinitely.
+        /// </summary>
+        private async Task LoadEnvironmentLightingAsync(
+            SecondLifeClient client,
+            ulong regionHandle,
+            EnvironmentSettings? cached,
+            CancellationToken cancellationToken)
         {
             try
             {
@@ -3878,21 +5273,703 @@ namespace LibFopSLop.Avalonia.ViewModels
                     return;
                 }
 
-                _environmentSettings = settings;
-                _environmentTextureRequests.Clear();
-                _lastEnvironmentPosition = double.NaN;
-                await Dispatcher.UIThread.InvokeAsync(RefreshEnvironmentLighting);
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (_environmentRegionHandle == regionHandle)
+                    {
+                        _regionEnvironmentSettings = settings;
+                        ApplyEnvironmentSelection();
+                    }
+                });
             }
             catch (Exception exception) when (exception is EnvironmentException or GridException or InvalidOperationException or OperationCanceledException)
             {
-                // The region may not grant ExtEnvironment; the renderer keeps its default daylight.
+                var retry = exception is InvalidOperationException or OperationCanceledException;
+                // A region that does not grant ExtEnvironment may still serve the legacy Windlight
+                // EnvironmentSettings document; the official viewer switches to it when the EEP capability is
+                // absent (llenvironment.cpp:1871-1895). Only a successful install keeps the fixed-daylight
+                // fallback below from clearing the lighting.
+                var legacyInstalled = retry == false
+                    && await TryLoadLegacyEnvironmentLightingAsync(client, regionHandle, cancellationToken).ConfigureAwait(false);
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (_environmentRegionHandle != regionHandle)
+                    {
+                        return;
+                    }
+
+                    if (retry)
+                    {
+                        // The session or capabilities were not ready for this request; allow the next
+                        // region refresh (the login snapshot) to try again.
+                        _environmentRequestHandle = 0;
+                        return;
+                    }
+
+                    // The region may not grant ExtEnvironment; a parcel environment can still apply,
+                    // and otherwise the renderer falls back to fixed daylight.
+                    if (legacyInstalled == false
+                        && cached is null
+                        && _regionEnvironmentSettings is null
+                        && _parcelEnvironmentSettings is null)
+                    {
+                        RenderEnvironmentLighting = null;
+                    }
+                });
             }
         }
 
         /// <summary>
-        /// Re-resolves the active sky frame from the cached environment document. Called from the 1 s world
-        /// timer; the position only advances enough to matter every few seconds, so sub-threshold ticks skip
-        /// the resolve and the property change.
+        /// Fetches the legacy Windlight document through the EnvironmentSettings capability and converts it
+        /// into the day-cycle model the renderer consumes (LLEnvironmentRequest + buildFromLegacyMessage,
+        /// llwlhandlers.cpp:75-149, llsettingsvo.cpp:1320-1374). Best effort: a missing grant, a document for
+        /// another region or a conversion without sky keyframes leaves the caller on the fixed-daylight path.
+        /// </summary>
+        private async Task<bool> TryLoadLegacyEnvironmentLightingAsync(
+            SecondLifeClient client,
+            ulong regionHandle,
+            CancellationToken cancellationToken)
+        {
+            GridHttp.LegacyEnvironmentSettings? legacy;
+            try
+            {
+                legacy = await client.Environment.GetLegacyAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or EnvironmentException)
+            {
+                return false;
+            }
+
+            if (legacy is null || EnvironmentSettings.FromLegacy(legacy) is not { } settings)
+            {
+                DiagnosticsHub.Record("environment", "Legacy Windlight environment unavailable.", new
+                {
+                    regionHandle,
+                    regionId = legacy?.RegionId,
+                    matchesRegion = legacy?.MatchesRegion,
+                });
+                return false;
+            }
+
+            var installed = false;
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (_environmentRegionHandle != regionHandle)
+                {
+                    return;
+                }
+
+                _regionEnvironmentSettings = settings;
+                ApplyEnvironmentSelection();
+                installed = true;
+                DiagnosticsHub.Record("environment", "Legacy Windlight environment applied.", new
+                {
+                    regionHandle,
+                    regionId = legacy.RegionId,
+                    frames = settings.FrameCount,
+                    tracks = settings.Tracks.Count,
+                    dayLength = settings.DayLength,
+                    dayOffset = settings.DayOffset,
+                });
+            });
+            return installed;
+        }
+
+        /// <summary>
+        /// Starts tracking the environment of the agent's current parcel. The viewer selects a parcel
+        /// environment over the region one when the parcel defines its own day cycle
+        /// (LLEnvironment::getSelectedEnvironmentInstance walks ENV_PARCEL before ENV_REGION), and
+        /// clears the parcel selection when the document says it inherits. The change blends with the
+        /// same TRANSITION_DEFAULT as a region crossing.
+        /// </summary>
+        internal void RefreshRenderParcelEnvironment(SecondLifeClient client, int parcelId)
+        {
+            if (parcelId <= 0 || _parcelEnvironmentRequestId == parcelId)
+            {
+                return;
+            }
+
+            _parcelEnvironmentRequestId = parcelId;
+            var regionHandle = _environmentRegionHandle;
+            _parcelEnvironmentRequestRegionHandle = regionHandle;
+            _ = LoadParcelEnvironmentAsync(client, parcelId, regionHandle, _sessionLifetime.Token);
+        }
+
+        private async Task LoadParcelEnvironmentAsync(
+            SecondLifeClient client,
+            int parcelId,
+            ulong regionHandle,
+            CancellationToken cancellationToken)
+        {
+            try
+            {
+                var settings = await client.Environment.GetParcelAsync(parcelId, cancellationToken).ConfigureAwait(false);
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (_parcelEnvironmentRequestId != parcelId
+                        || _environmentRegionHandle != regionHandle
+                        || regionHandle != _parcelEnvironmentRequestRegionHandle)
+                    {
+                        return;
+                    }
+
+                    // A document without a usable day cycle (or one the server reports for the region
+                    // rather than this parcel) means the parcel inherits the region environment; the
+                    // viewer clears ENV_PARCEL in that case (llenvironment.cpp:1790-1810).
+                    var definesEnvironment = ParcelEnvironmentDefinesItsOwnDayCycle(settings, parcelId);
+                    _parcelEnvironmentId = parcelId;
+                    _parcelEnvironmentSettings = definesEnvironment ? settings : null;
+                    DiagnosticsHub.Record("environment", "Parcel environment resolved.", new
+                    {
+                        parcelId,
+                        regionHandle,
+                        name = settings.Name,
+                        documentParcelId = settings.ParcelId,
+                        ownsEnvironment = definesEnvironment,
+                        frames = settings.FrameCount,
+                        tracks = settings.Tracks.Count,
+                    });
+                    ApplyEnvironmentSelection();
+                });
+            }
+            catch (Exception exception) when (exception is EnvironmentException or GridException or InvalidOperationException or OperationCanceledException)
+            {
+                var retry = exception is InvalidOperationException or OperationCanceledException;
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (_parcelEnvironmentRequestId != parcelId
+                        || _environmentRegionHandle != regionHandle
+                        || regionHandle != _parcelEnvironmentRequestRegionHandle)
+                    {
+                        return;
+                    }
+
+                    if (retry)
+                    {
+                        // The session or capabilities were not ready; the periodic parcel refresh
+                        // re-requests the same parcel instead of stranding it on the region sky.
+                        _parcelEnvironmentRequestId = 0;
+                        return;
+                    }
+
+                    // The request failed: fall back to the region document rather than keeping a
+                    // previous parcel's sky over this one.
+                    _parcelEnvironmentId = parcelId;
+                    _parcelEnvironmentSettings = null;
+                    DiagnosticsHub.Record("environment", "Parcel environment unavailable.", new
+                    {
+                        parcelId,
+                        regionHandle,
+                        code = exception is EnvironmentException environmentError
+                            ? environmentError.Code
+                            : exception.GetType().Name,
+                    });
+                    ApplyEnvironmentSelection();
+                });
+            }
+        }
+
+        /// <summary>
+        /// True when an ExtEnvironment response is this parcel's own day cycle. The server marks the
+        /// owning parcel in <c>parcel_id</c> and the viewer requires both the water and sky tracks
+        /// (llenvironment.cpp:1760-1785); responses that omit or negate the id describe the region.
+        /// </summary>
+        internal static bool ParcelEnvironmentDefinesItsOwnDayCycle(EnvironmentSettings settings, int parcelId)
+        {
+            if (settings.ParcelId != parcelId)
+            {
+                return false;
+            }
+
+            var hasSky = false;
+            var hasWater = false;
+            foreach (var track in settings.Tracks)
+            {
+                foreach (var keyframe in track.Keyframes)
+                {
+                    if (string.Equals(keyframe.Type, "sky", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasSky = true;
+                    }
+                    else if (string.Equals(keyframe.Type, "water", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasWater = true;
+                    }
+                }
+            }
+
+            return hasSky && hasWater;
+        }
+
+        /// <summary>
+        /// Installs the environment the viewer would select for the agent: an experience push when one
+        /// is active, otherwise the parcel's own document, otherwise the region's
+        /// (ENV_PUSH before ENV_PARCEL before ENV_REGION).
+        /// </summary>
+        private void ApplyEnvironmentSelection(double? transitionSeconds = null)
+        {
+            var effective = BuildPushedEnvironmentSettings()
+                ?? _parcelEnvironmentSettings
+                ?? _regionEnvironmentSettings;
+            if (effective is not null)
+            {
+                InstallEnvironmentSettings(effective, transitionSeconds);
+            }
+        }
+
+        /// <summary>
+        /// Applies one PushExpEnvironment generic message (llenvironment.cpp:2455-2490): a clear removes
+        /// the experience layer, a partial push injects the inline sky/water maps, and a full push loads
+        /// the named settings asset through ViewerAsset first. A newer push or clear supersedes an asset
+        /// that is still downloading.
+        /// </summary>
+        internal void HandleEnvironmentPush(EnvironmentPushReceivedEvent push)
+        {
+            _environmentPushGeneration++;
+            var generation = _environmentPushGeneration;
+            DiagnosticsHub.Record("environment", "Experience environment push received.", new
+            {
+                experienceId = push.ExperienceId,
+                action = push.Action.ToString(),
+                transitionSeconds = push.TransitionSeconds,
+                assetId = push.AssetId,
+                objectName = push.ObjectName,
+                parcelName = push.ParcelName,
+                settingsType = push.Settings is LlsdXml.Map root ? SettingsCodec.ReadType(root) : null,
+                hasSky = PushContainsSection(push.Settings, "sky"),
+                hasWater = PushContainsSection(push.Settings, "water"),
+            });
+
+            switch (push.Action)
+            {
+                case EnvironmentPushAction.ClearEnvironment:
+                    // A clear only removes that experience's injection (llenvironment.cpp:3329-3373).
+                    if (_pushedEnvironment is { } active && active.ExperienceId == push.ExperienceId)
+                    {
+                        _pushedEnvironment = null;
+                        ApplyEnvironmentSelection(push.TransitionSeconds);
+                    }
+
+                    break;
+                case EnvironmentPushAction.PushPartialEnvironment:
+                    if (push.Settings is LlsdXml.Map partial)
+                    {
+                        _pushedEnvironment = new PushedEnvironment(push.ExperienceId, partial, Partial: true);
+                        ApplyEnvironmentSelection(push.TransitionSeconds);
+                    }
+
+                    break;
+                case EnvironmentPushAction.PushFullEnvironment:
+                    if (push.AssetId is { } assetId && _session.Client is { } client)
+                    {
+                        _ = LoadPushedEnvironmentAsync(client, push.ExperienceId, assetId, generation, push.TransitionSeconds, _sessionLifetime.Token);
+                    }
+
+                    break;
+            }
+        }
+
+        private static bool PushContainsSection(LlsdXml.Value? settings, string name)
+        {
+            return settings is LlsdXml.Map map && map.Entries.ContainsKey(name);
+        }
+
+        /// <summary>
+        /// Clears an active environment push when the resident blocks or forgets that experience. The
+        /// viewer's experience_permission pump maps Block to an instant clear and Forget to
+        /// TRANSITION_FAST (1 s) (llenvironment.cpp:2612-2621).
+        /// </summary>
+        internal void HandleExperiencePermissionChanged(ExperiencePermissionChangedEvent change)
+        {
+            if (_pushedEnvironment is not { } active || active.ExperienceId != change.ExperienceId)
+            {
+                return;
+            }
+
+            if (string.Equals(change.Permission, "Block", StringComparison.OrdinalIgnoreCase))
+            {
+                _pushedEnvironment = null;
+                _environmentPushGeneration++;
+                ApplyEnvironmentSelection(0);
+            }
+            else if (string.Equals(change.Permission, "Forget", StringComparison.OrdinalIgnoreCase))
+            {
+                _pushedEnvironment = null;
+                _environmentPushGeneration++;
+                ApplyEnvironmentSelection(1);
+            }
+        }
+
+        private async Task LoadPushedEnvironmentAsync(
+            SecondLifeClient client,
+            Guid experienceId,
+            Guid assetId,
+            int generation,
+            double transitionSeconds,
+            CancellationToken cancellationToken)
+        {
+            try
+            {
+                var bytes = await client.Inventory.GetAssetAsync(assetId, ViewerAssetType.Settings, cancellationToken).ConfigureAwait(false);
+                var value = SettingsCodec.Decode(bytes);
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (generation != _environmentPushGeneration || value is not LlsdXml.Map root)
+                    {
+                        return;
+                    }
+
+                    _pushedEnvironment = new PushedEnvironment(experienceId, root, Partial: false);
+                    ApplyEnvironmentSelection(transitionSeconds);
+                });
+            }
+            catch (Exception exception) when (exception is GridException or FormatException or InvalidOperationException or OperationCanceledException or ArgumentException)
+            {
+                DiagnosticsHub.Record("environment", "Experience environment asset unavailable.", new
+                {
+                    assetId,
+                    code = exception is EnvironmentException environmentError
+                        ? environmentError.Code
+                        : exception is GridException gridError ? gridError.Code.ToString() : exception.GetType().Name,
+                });
+            }
+        }
+
+        /// <summary>
+        /// Builds the effective document for the active experience push, layered over the current base
+        /// (parcel or region). A full push replaces its sky/water setting statically; a partial push
+        /// merges its keys into every base frame so the base animation is retained under the overrides.
+        /// </summary>
+        private EnvironmentSettings? BuildPushedEnvironmentSettings()
+        {
+            if (_pushedEnvironment is not { } pushed)
+            {
+                return null;
+            }
+
+            var baseSettings = _parcelEnvironmentSettings ?? _regionEnvironmentSettings;
+            var dayLength = baseSettings?.DayLength ?? EnvironmentSettings.DefaultDayLength;
+            var dayOffset = baseSettings?.DayOffset ?? EnvironmentSettings.DefaultDayOffset;
+            var type = SettingsCodec.ReadType(pushed.Root);
+            if (string.Equals(type, "daycycle", StringComparison.OrdinalIgnoreCase))
+            {
+                return EnvironmentSettings.ReadDayCycle(pushed.Root, dayLength, dayOffset) is { } day
+                    ? day with { Name = day.Name ?? "Experience environment" }
+                    : null;
+            }
+
+            var sky = string.Equals(type, "sky", StringComparison.OrdinalIgnoreCase)
+                ? pushed.Root
+                : pushed.Root.Entries.GetValueOrDefault("sky") as LlsdXml.Map;
+            var water = string.Equals(type, "water", StringComparison.OrdinalIgnoreCase)
+                ? pushed.Root
+                : pushed.Root.Entries.GetValueOrDefault("water") as LlsdXml.Map;
+            if (sky is null && water is null)
+            {
+                return null;
+            }
+
+            return pushed.Partial
+                ? MergePartialEnvironment(baseSettings, sky, water, dayLength, dayOffset)
+                : MergePushedEnvironment(baseSettings, sky, water, dayLength, dayOffset);
+        }
+
+        internal static EnvironmentSettings MergePushedEnvironment(
+            EnvironmentSettings? baseSettings,
+            LlsdXml.Map? sky,
+            LlsdXml.Map? water,
+            double dayLength,
+            double dayOffset)
+        {
+            var tracks = baseSettings is null ? [] : new List<EnvironmentTrack>(baseSettings.Tracks);
+            var frames = CopyFrames(baseSettings);
+            if (sky is not null)
+            {
+                ReplaceTrackOfType(tracks, "sky", new EnvironmentKeyframe(0, "$push-sky", "sky", null));
+                frames["$push-sky"] = sky;
+            }
+
+            if (water is not null)
+            {
+                ReplaceTrackOfType(tracks, "water", new EnvironmentKeyframe(0, "$push-water", "water", null));
+                frames["$push-water"] = water;
+            }
+
+            return CreatePushedSettings(tracks, frames, baseSettings, dayLength, dayOffset);
+        }
+
+        internal static EnvironmentSettings MergePartialEnvironment(
+            EnvironmentSettings? baseSettings,
+            LlsdXml.Map? sky,
+            LlsdXml.Map? water,
+            double dayLength,
+            double dayOffset)
+        {
+            var tracks = baseSettings is null ? [] : new List<EnvironmentTrack>(baseSettings.Tracks);
+            var frames = CopyFrames(baseSettings);
+            MergePartialSection(tracks, frames, "sky", sky);
+            MergePartialSection(tracks, frames, "water", water);
+            return CreatePushedSettings(tracks, frames, baseSettings, dayLength, dayOffset);
+        }
+
+        private static EnvironmentSettings CreatePushedSettings(
+            List<EnvironmentTrack> tracks,
+            Dictionary<string, LlsdXml.Value> frames,
+            EnvironmentSettings? baseSettings,
+            double dayLength,
+            double dayOffset)
+        {
+            return new EnvironmentSettings
+            {
+                Name = "Experience environment",
+                IsDefault = false,
+                DayLength = dayLength,
+                DayOffset = dayOffset,
+                Tracks = tracks.AsReadOnly(),
+                Frames = frames,
+                FrameCount = frames.Count,
+                TrackAltitudes = baseSettings?.TrackAltitudes ?? Array.Empty<double>(),
+            };
+        }
+
+        private static Dictionary<string, LlsdXml.Value> CopyFrames(EnvironmentSettings? settings)
+        {
+            var frames = new Dictionary<string, LlsdXml.Value>(StringComparer.Ordinal);
+            if (settings is not null)
+            {
+                foreach (var (name, frame) in settings.Frames)
+                {
+                    frames[name] = frame;
+                }
+            }
+
+            return frames;
+        }
+
+        private static void ReplaceTrackOfType(List<EnvironmentTrack> tracks, string type, EnvironmentKeyframe keyframe)
+        {
+            tracks.RemoveAll(track => track.Keyframes.Any(existing =>
+                string.Equals(existing.Type, type, StringComparison.OrdinalIgnoreCase)));
+            tracks.Add(new EnvironmentTrack([keyframe]));
+        }
+
+        private static void MergePartialSection(
+            List<EnvironmentTrack> tracks,
+            Dictionary<string, LlsdXml.Value> frames,
+            string type,
+            LlsdXml.Map? overrides)
+        {
+            if (overrides is null)
+            {
+                return;
+            }
+
+            var merged = false;
+            foreach (var track in tracks)
+            {
+                if (track.Keyframes.Any(keyframe => string.Equals(keyframe.Type, type, StringComparison.OrdinalIgnoreCase)) == false)
+                {
+                    continue;
+                }
+
+                foreach (var keyframe in track.Keyframes)
+                {
+                    if (string.Equals(keyframe.Type, type, StringComparison.OrdinalIgnoreCase) == false
+                        || frames.TryGetValue(keyframe.KeyName, out var existing) == false
+                        || existing is not LlsdXml.Map existingMap)
+                    {
+                        continue;
+                    }
+
+                    frames[keyframe.KeyName] = MergeLlsdMaps(existingMap, overrides);
+                    merged = true;
+                }
+            }
+
+            if (merged == false)
+            {
+                // No base frame of this type: the overrides form a static frame of their own.
+                var keyName = "$push-" + type;
+                frames[keyName] = overrides;
+                tracks.Add(new EnvironmentTrack([new EnvironmentKeyframe(0, keyName, type, null)]));
+            }
+        }
+
+        private static LlsdXml.Map MergeLlsdMaps(LlsdXml.Map baseMap, LlsdXml.Map overrides)
+        {
+            var entries = new Dictionary<string, LlsdXml.Value>(StringComparer.Ordinal);
+            foreach (var (name, value) in baseMap.Entries)
+            {
+                entries[name] = value;
+            }
+
+            foreach (var (name, value) in overrides.Entries)
+            {
+                entries[name] = value;
+            }
+
+            return new LlsdXml.Map(entries);
+        }
+
+        /// <summary>
+        /// Installs one environment document on the dispatcher. Installing a document equal to the one
+        /// already in use does not restart the blend (the cached child document and the agent capability
+        /// return the same region document). A push's own transition time overrides the region default.
+        /// </summary>
+        private void InstallEnvironmentSettings(EnvironmentSettings settings, double? transitionSeconds = null)
+        {
+            if (_environmentSettings is not null && EnvironmentDocumentsMatch(_environmentSettings, settings))
+            {
+                return;
+            }
+
+            var from = _renderEnvironmentLighting;
+            _environmentSettings = settings;
+            _environmentTextureRequests.Clear();
+            _lastEnvironmentPosition = double.NaN;
+            _lastEnvironmentTrack = -1;
+            var duration = transitionSeconds is { } requested
+                ? Math.Clamp(requested, 0, 30)
+                : _nextEnvironmentTransitionDuration;
+            if (from is not null && duration > 0)
+            {
+                _environmentTransitionFrom = from;
+                _environmentTransitionStartedAt = DateTimeOffset.UtcNow;
+                _environmentTransitionDuration = duration;
+                _environmentTransitionTimer.Start();
+            }
+            else
+            {
+                _environmentTransitionFrom = null;
+                _environmentTransitionTimer.Stop();
+                // No fade: the sky is about to change immediately, so the reflection probes must
+                // recapture (the viewer resets its reflection maps on a sky/water environment change).
+                RenderScene.MarkProbesStale();
+            }
+
+            // Both sky frames' textures are needed across the blend; request the incoming set now so
+            // it is resident when the ids switch at the blend's break point.
+            if (Client is { } client
+                && WorldEnvironment.Resolve(settings, DateTimeOffset.UtcNow, EffectiveForcedEnvironmentPosition, CurrentEnvironmentAltitude) is { } incoming)
+            {
+                QueueEnvironmentTextures(client, ApplyAtmosphereOverrides(incoming));
+            }
+
+            RefreshEnvironmentLighting();
+        }
+
+        /// <summary>
+        /// True when two parsed documents describe the same region environment. The child seed and
+        /// the agent capability return the same JSON document, but their resolved frame collections
+        /// are separate objects, so compare the identity fields and keyframe layout instead of
+        /// restarting a transition for an identical document.
+        /// </summary>
+        internal static bool EnvironmentDocumentsMatch(EnvironmentSettings current, EnvironmentSettings next)
+        {
+            if (current.AssetId != next.AssetId
+                || current.EnvironmentVersion != next.EnvironmentVersion
+                || current.IsDefault != next.IsDefault
+                || current.DayAssetId != next.DayAssetId
+                || current.DayLength != next.DayLength
+                || current.DayOffset != next.DayOffset
+                || current.FrameCount != next.FrameCount
+                || current.Tracks.Count != next.Tracks.Count)
+            {
+                return false;
+            }
+
+            for (var index = 0; index < current.Tracks.Count; index++)
+            {
+                var currentKeyframes = current.Tracks[index].Keyframes;
+                var nextKeyframes = next.Tracks[index].Keyframes;
+                if (currentKeyframes.Count != nextKeyframes.Count)
+                {
+                    return false;
+                }
+
+                for (var keyframe = 0; keyframe < currentKeyframes.Count; keyframe++)
+                {
+                    if (currentKeyframes[keyframe] != nextKeyframes[keyframe])
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            // Identical keyframe layouts can still carry different frame values (a parcel environment
+            // may reuse the region's key names with its own sky/water settings), so compare the
+            // resolved frames structurally as well. LlsdXml maps use dictionary reference equality,
+            // which would otherwise make every pair of documents look identical.
+            if (current.Frames.Count != next.Frames.Count)
+            {
+                return false;
+            }
+
+            foreach (var (name, frame) in current.Frames)
+            {
+                if (next.Frames.TryGetValue(name, out var other) == false
+                    || LlsdValuesEqual(frame, other) == false)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static bool LlsdValuesEqual(LlsdXml.Value current, LlsdXml.Value next)
+        {
+            // Scalar<T> and Undefined are records whose value equality is exactly what is needed; the
+            // map and array records compare their collection references, so recurse into those.
+            if (current is LlsdXml.Array array)
+            {
+                if (next is not LlsdXml.Array otherArray || array.Items.Count != otherArray.Items.Count)
+                {
+                    return false;
+                }
+
+                for (var index = 0; index < array.Items.Count; index++)
+                {
+                    if (LlsdValuesEqual(array.Items[index], otherArray.Items[index]) == false)
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            }
+
+            if (current is LlsdXml.Map map)
+            {
+                if (next is not LlsdXml.Map otherMap || map.Entries.Count != otherMap.Entries.Count)
+                {
+                    return false;
+                }
+
+                foreach (var (key, value) in map.Entries)
+                {
+                    if (otherMap.Entries.TryGetValue(key, out var otherValue) == false
+                        || LlsdValuesEqual(value, otherValue) == false)
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            }
+
+            return Equals(current, next);
+        }
+
+        /// <summary>
+        /// Re-resolves the active sky frame from the cached environment document and advances any
+        /// active region-environment blend. Called from the 1 s world timer (sub-threshold day-cycle
+        /// ticks skip the resolve) and from the fade timer while a transition runs.
         /// </summary>
         private void RefreshEnvironmentLighting()
         {
@@ -3905,35 +5982,87 @@ namespace LibFopSLop.Avalonia.ViewModels
             var now = DateTimeOffset.UtcNow;
             var forcedPosition = EffectiveForcedEnvironmentPosition;
             var position = forcedPosition ?? WorldEnvironment.TrackPosition(settings.DayLength, settings.DayOffset, now);
-            if (forcedPosition is null
+            // The viewer selects the sky track from the agent's region-local altitude
+            // (LLEnvironment::onAgentPositionHasChanged); crossing a track threshold must re-resolve
+            // even when the day-cycle position has barely moved.
+            var altitude = CurrentEnvironmentAltitude;
+            var track = WorldEnvironment.CalculateSkyTrackForAltitude(settings.TrackAltitudes, altitude);
+            if (_environmentTransitionFrom is null
+                && forcedPosition is null
+                && track == _lastEnvironmentTrack
                 && double.IsFinite(position)
                 && Math.Abs(position - _lastEnvironmentPosition) < 0.0005)
             {
                 return;
             }
 
-            var lighting = WorldEnvironment.Resolve(settings, now, forcedPosition);
+            var lighting = WorldEnvironment.Resolve(settings, now, forcedPosition, altitude);
             if (lighting is null)
             {
+                // A document without a usable sky track cannot blend; keep the presented sample and
+                // end the transition instead of leaving the fade timer running forever.
+                _environmentTransitionFrom = null;
+                _environmentTransitionTimer.Stop();
                 return;
             }
 
             lighting = ApplyAtmosphereOverrides(lighting);
+            if (_environmentTransitionFrom is null
+                && _lastEnvironmentTrack >= 0
+                && track != _lastEnvironmentTrack
+                && _renderEnvironmentLighting is { } previousTrackSample)
+            {
+                // A sky-track change blends over LLEnvironment::TRANSITION_ALTITUDE (5 s) as the
+                // viewer's LLSettingsDay track blender does (llenvironment.cpp:256,2808-2825).
+                _environmentTransitionFrom = previousTrackSample;
+                _environmentTransitionStartedAt = now;
+                _environmentTransitionDuration = 5;
+                _environmentTransitionTimer.Start();
+            }
+
+            if (_environmentTransitionFrom is { } from)
+            {
+                var elapsed = (now - _environmentTransitionStartedAt).TotalSeconds;
+                var mix = elapsed / Math.Max(0.001, _environmentTransitionDuration);
+                if (mix >= 1)
+                {
+                    _environmentTransitionFrom = null;
+                    _environmentTransitionTimer.Stop();
+                    // The blended sky has settled; recapture the reflection probes once so their
+                    // cubemaps show the finished environment instead of the outgoing one.
+                    RenderScene.MarkProbesStale();
+                }
+                else
+                {
+                    lighting = WorldEnvironmentLighting.Lerp(from, lighting, (float)mix);
+                }
+            }
 
             RenderEnvironmentLighting = lighting;
             _lastEnvironmentPosition = lighting.Position;
+            _lastEnvironmentTrack = track;
             if (Client is { } client)
             {
-                // Load the sky frame's authored cloud, moon, rainbow and halo textures and the water
-                // normal map into the scene texture cache; the viewport keeps them resident through
-                // ActiveTextureIds and samples them in the sky and water passes.
-                QueueEnvironmentTexture(client, lighting.CloudTextureId);
-                QueueEnvironmentTexture(client, lighting.MoonTextureId);
-                QueueEnvironmentTexture(client, lighting.SunTextureId);
-                QueueEnvironmentTexture(client, lighting.WaterNormalTextureId);
-                QueueEnvironmentTexture(client, lighting.RainbowTextureId);
-                QueueEnvironmentTexture(client, lighting.HaloTextureId);
+                QueueEnvironmentTextures(client, lighting);
             }
+        }
+
+        /// <summary>The agent's region-local Z, the altitude the viewer selects the sky track with.</summary>
+        private double CurrentEnvironmentAltitude => Client?.Avatar.Location?.Position.Z ?? 0;
+
+        /// <summary>
+        /// Loads the sky frame's authored cloud, moon, rainbow and halo textures and the water normal
+        /// map into the scene texture cache; the viewport keeps them resident through ActiveTextureIds
+        /// and samples them in the sky and water passes.
+        /// </summary>
+        private void QueueEnvironmentTextures(SecondLifeClient client, WorldEnvironmentLighting lighting)
+        {
+            QueueEnvironmentTexture(client, lighting.CloudTextureId);
+            QueueEnvironmentTexture(client, lighting.MoonTextureId);
+            QueueEnvironmentTexture(client, lighting.SunTextureId);
+            QueueEnvironmentTexture(client, lighting.WaterNormalTextureId);
+            QueueEnvironmentTexture(client, lighting.RainbowTextureId);
+            QueueEnvironmentTexture(client, lighting.HaloTextureId);
         }
 
         private void QueueEnvironmentTexture(SecondLifeClient client, Guid textureId)
@@ -3953,6 +6082,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _forcedEnvironmentPosition = position is >= 0 and <= 1 ? position : null;
             _lastEnvironmentPosition = double.NaN;
             RefreshEnvironmentLighting();
+            RenderScene.MarkProbesStale();
         }
 
         /// <summary>
@@ -3966,6 +6096,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _forcedDropletRadius = dropletRadius is null ? null : Math.Clamp(dropletRadius.Value, 5f, 1000f);
             _lastEnvironmentPosition = double.NaN;
             RefreshEnvironmentLighting();
+            RenderScene.MarkProbesStale();
         }
 
         /// <summary>
@@ -3977,6 +6108,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _forcedSunTextureId = textureId;
             _lastEnvironmentPosition = double.NaN;
             RefreshEnvironmentLighting();
+            RenderScene.MarkProbesStale();
         }
 
         /// <summary>
@@ -4004,6 +6136,120 @@ namespace LibFopSLop.Avalonia.ViewModels
             };
         }
 
+        // Terrain materials by simulator handle. The agent region's entry also becomes the scene default;
+        // each child region gets its own material from its RegionHandshake so border patches use that
+        // region's detail textures and height bands (LLDrawPoolTerrain resolves regionp->getComposition()).
+        private readonly Dictionary<ulong, WorldTerrainMaterial> _terrainMaterialsByRegion = [];
+
+        private void SetActiveTerrainMaterial(SecondLifeClient client, WorldTerrainMaterial material)
+        {
+            RenderScene.SetTerrainMaterial(material);
+            var regionHandle = client.Regions.Current?.Handle ?? 0;
+            if (regionHandle == 0)
+            {
+                return;
+            }
+
+            _terrainMaterialsByRegion[regionHandle] = material;
+            RenderScene.SetTerrainMaterials(_terrainMaterialsByRegion);
+        }
+
+        /// <summary>
+        /// Builds a neighbour region's terrain material from its own handshake. Child-region PBR terrain
+        /// swatches are not fetched yet (ExtEnvironment/ModifyRegion are per-region capabilities); the
+        /// advertised flags let the legacy detail textures render until that fetch exists.
+        /// </summary>
+        private void RefreshNeighborTerrainMaterial(ulong regionHandle)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            if (client.Regions.GetHandshake(regionHandle) is not { } handshake)
+            {
+                return;
+            }
+
+            var features = client.Regions.GetSimulatorFeatures(regionHandle);
+            var detailIds = handshake.TerrainTextureIds.Skip(4).Take(4).ToArray();
+            _terrainMaterialsByRegion[regionHandle] = new WorldTerrainMaterial(
+                detailIds,
+                handshake.TerrainHeightStarts,
+                handshake.TerrainHeightRanges)
+            {
+                PbrAdvertised = features?.PbrTerrainEnabled == true,
+                PbrTransformsAdvertised = features?.PbrTerrainTransformsEnabled == true,
+            };
+            RenderScene.SetTerrainMaterials(_terrainMaterialsByRegion);
+            if (features?.PbrTerrainEnabled == true && detailIds.Any(id => id != Guid.Empty))
+            {
+                _ = LoadNeighborTerrainPbrMaterialsAsync(regionHandle, detailIds);
+            }
+        }
+
+        /// <summary>
+        /// Fetches a neighbour region's terrain PBR swatches: the detail assets are grid-wide GLTF materials
+        /// (cached), while its ModifyRegion overrides come from that region's own capability. The update only
+        /// applies while the region's material still describes the same detail set.
+        /// </summary>
+        private async Task LoadNeighborTerrainPbrMaterialsAsync(ulong regionHandle, IReadOnlyList<Guid> detailIds)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            try
+            {
+                var materials = await Task.WhenAll(detailIds.Select(id => id == Guid.Empty
+                    ? Task.FromResult<WorldSurfaceMaterial?>(null)
+                    : _worldPbrMaterialAssets.GetAsync(client, id, _sessionLifetime.Token))).ConfigureAwait(true);
+                if (materials.All(material => material is null) || _sessionLifetime.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                IReadOnlyList<ObjectMaterialFaceOverride> overrides = Array.Empty<ObjectMaterialFaceOverride>();
+                try
+                {
+                    overrides = await client.Objects.GetTerrainMaterialOverridesForRegionAsync(regionHandle, _sessionLifetime.Token).ConfigureAwait(true);
+                }
+                catch (GridException exception)
+                {
+                    DiagnosticsHub.Record("terrain", "Neighbour terrain material overrides could not be loaded.", new
+                    {
+                        regionHandle,
+                        code = exception.Code.ToString(),
+                        status = exception.HttpStatus,
+                    });
+                }
+
+                var resolved = materials
+                    .Select((material, index) =>
+                    {
+                        var swatchOverride = overrides.FirstOrDefault(entry => entry.Face == index);
+                        return material is null || swatchOverride is null ? material : ApplyPbrOverride(material, swatchOverride);
+                    })
+                    .ToArray();
+                if (_terrainMaterialsByRegion.TryGetValue(regionHandle, out var current) == false
+                    || current.LegacyTextureIds.SequenceEqual(detailIds) == false
+                    || _sessionLifetime.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                _terrainMaterialsByRegion[regionHandle] = current with { PbrMaterials = resolved };
+                RenderScene.SetTerrainMaterials(_terrainMaterialsByRegion);
+                QueueRenderTextures(client, resolved.OfType<WorldSurfaceMaterial>().ToArray(), prioritize: false);
+            }
+            catch (OperationCanceledException) when (_sessionLifetime.IsCancellationRequested)
+            {
+            }
+        }
+
         private void RefreshTerrainMaterial(SecondLifeClient client)
         {
             var handshake = client.Regions.Handshake;
@@ -4024,9 +6270,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                 PbrTransformsAdvertised = features?.PbrTerrainTransformsEnabled == true,
                 PbrMaterials = previous.LegacyTextureIds.SequenceEqual(detailIds) ? previous.PbrMaterials : Array.Empty<WorldSurfaceMaterial?>(),
             };
-            RenderScene.SetTerrainMaterial(material);
+            SetActiveTerrainMaterial(client, material);
             var waterHeight = handshake.WaterHeight > 0.01f ? handshake.WaterHeight : (float?)null;
             RenderScene.SetWaterHeight(waterHeight);
+            RefreshRenderWaterBodies();
             RenderWaterHeight = waterHeight;
             RefreshTerrainTextures(client);
             _ = LoadTerrainPbrMaterialsAsync(client, detailIds, _sessionLifetime.Token);
@@ -4076,7 +6323,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     return;
                 }
 
-                RenderScene.SetTerrainMaterial(current with { PbrMaterials = resolved });
+                SetActiveTerrainMaterial(client, current with { PbrMaterials = resolved });
                 QueueRenderTextures(client, resolved.OfType<WorldSurfaceMaterial>().ToArray(), prioritize: true);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -4089,6 +6336,37 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// Keep retrying any that are not in the texture cache yet; a completed download is applied without the
         /// scene-generation guard so a region-entry clear cannot permanently discard it.
         /// </summary>
+        /// <summary>
+        /// Rebuilds the connected regions' water bodies. Every simulator's handshake reports its own water
+        /// height (LLViewerRegion::getWaterHeight, llviewerregion.cpp:858-861); the agent region contributes
+        /// its 0..256 square at that height and each seeded neighbour its 256 m square placed by the region
+        /// handle delta. Empty means the fixture/pre-neighbour path falls back to one agent-height plane.
+        /// </summary>
+        private void RefreshRenderWaterBodies()
+        {
+            var location = _session.Client?.Avatar.Location;
+            if (location is null)
+            {
+                return;
+            }
+
+            var bodies = new List<WorldWaterBody>(_neighborWaterHeights.Count + 1);
+            if (RenderScene.WaterHeight is { } agentWaterHeight)
+            {
+                bodies.Add(new WorldWaterBody(agentWaterHeight, 0f, 0f, 256f, 256f));
+            }
+
+            foreach (var (handle, height) in _neighborWaterHeights)
+            {
+                if (WorldTerrainCoordinates.TryGetSceneOffset(location.RegionHandle, handle, out var offset) == true)
+                {
+                    bodies.Add(new WorldWaterBody(height, offset.X, offset.Y, offset.X + 256f, offset.Y + 256f));
+                }
+            }
+
+            RenderScene.SetWaterBodies(bodies);
+        }
+
         private void RefreshTerrainTextures(SecondLifeClient client)
         {
             var snapshot = RenderScene.Capture();
@@ -4224,13 +6502,15 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void HandleRegionWind(RegionWindReceivedEvent wind)
         {
-            // Flexible objects sample gAgent.getRegion()->mWind, so only the agent region's lattice is kept.
-            if (_session.Client?.Avatar.Location is not { } location || location.RegionHandle != wind.RegionHandle)
+            var field = new WorldWindField(wind.VelocityX, wind.VelocityY);
+            // Particles sample the wind of the region that owns their emitter (llviewerpartsim.cpp:347),
+            // so every connected region's lattice is kept. Flexible prims keep sampling the agent
+            // region's field, matching gAgent.getRegion()->mWind (llflexibleobject.cpp:534).
+            RenderScene.SetRegionWind(wind.RegionHandle, field);
+            if (_session.Client?.Avatar.Location is { } location && location.RegionHandle == wind.RegionHandle)
             {
-                return;
+                RenderScene.SetWind(field);
             }
-
-            RenderScene.SetWind(new WorldWindField(wind.VelocityX, wind.VelocityY));
         }
 
         private void HandleTerrainPatch(TerrainPatchReceivedEvent patch)
@@ -4254,16 +6534,33 @@ namespace LibFopSLop.Avalonia.ViewModels
                 patch.PatchX + offsetX,
                 patch.PatchY + offsetY,
                 patch.Size,
-                patch.Heights));
+                patch.Heights)
+            {
+                // Keep the source region so the renderer can use that region's detail textures and
+                // height bands for its own patches.
+                RegionHandle = patch.RegionHandle,
+            });
         }
 
-        private WorldSceneObject? ToRenderObject(WorldObjectSnapshot worldObject, ObjectMaterialOverrideEvent? materialOverride)
+        private WorldSceneObject? ToRenderObject(
+            WorldObjectSnapshot worldObject,
+            ObjectMaterialOverrideEvent? materialOverride,
+            Vector3 regionOffset = default)
         {
             if (worldObject.Pcode is not (9 or 47 or 95 or 111 or 255)
                 || worldObject.Position is not { } position
                 || worldObject.Scale is not { } scale)
             {
                 return null;
+            }
+
+            // Region-local positions are in the source region's frame; shift an adjacent region's
+            // objects into the current region's scene frame. Linked children store linkset-local
+            // positions and follow their translated root, so only unparented objects carry the offset.
+            // Region offsets are exact 256 m multiples, so rotations and scales are unchanged.
+            if (worldObject.ParentLocalId == 0)
+            {
+                position += regionOffset;
             }
 
             var rotation = worldObject.Rotation ?? Quaternion.Identity;
@@ -4301,6 +6598,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                 shape,
                 color)
             {
+                RegionHandle = worldObject.RegionHandle,
+                Flags = worldObject.Flags,
+                ClickAction = worldObject.ClickAction ?? ObjectClickAction.Touch,
                 Parameters = ToRenderParameters(worldObject.Shape),
                 Variant = variant,
                 GeometryAssetId = sculpt?.TextureId ?? Guid.Empty,

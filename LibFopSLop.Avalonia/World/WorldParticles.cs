@@ -104,7 +104,14 @@ namespace LibFopSLop.Avalonia.World
         Vector3 Position,
         Quaternion Rotation,
         WorldParticleSystem System,
-        Vector3 TargetPosition);
+        Vector3 TargetPosition)
+    {
+        /// <summary>
+        /// The simulator that owns the source object. Wind is sampled from this region's lattice
+        /// (llviewerpartsim.cpp:347); zero falls back to the agent region's field.
+        /// </summary>
+        public ulong RegionHandle { get; init; }
+    }
 
     /// <summary>A scripted local point light in render coordinates with intensity folded into the colour.</summary>
     public readonly record struct WorldPointLight(Vector3 Position, Vector3 Color, float Radius, float Cutoff, float Falloff);
@@ -237,17 +244,28 @@ namespace LibFopSLop.Avalonia.World
         /// <summary>Advances one render frame. Wind is in region coordinates.</summary>
         public void Update(float deltaSeconds, Vector3 wind)
         {
-            Update(deltaSeconds, wind, null);
+            Update(deltaSeconds, wind, null, null);
         }
 
-        /// <summary>Advances one frame, sampling the region wind at each particle's position.</summary>
+        /// <summary>Advances one frame, sampling the agent region wind at each particle's position.</summary>
         public void Update(float deltaSeconds, WorldWindField wind)
         {
             ArgumentNullException.ThrowIfNull(wind);
-            Update(deltaSeconds, Vector3.Zero, wind);
+            Update(deltaSeconds, Vector3.Zero, wind, null);
         }
 
-        private void Update(float deltaSeconds, Vector3 constantWind, WorldWindField? windField)
+        /// <summary>
+        /// Advances one frame. Each particle samples the wind lattice of the region that owns its
+        /// emitter (llviewerpartsim.cpp:347); sources from a region missing in
+        /// <paramref name="regionWinds"/> fall back to the agent region's field.
+        /// </summary>
+        public void Update(float deltaSeconds, WorldWindField wind, IReadOnlyDictionary<ulong, WorldWindField>? regionWinds)
+        {
+            ArgumentNullException.ThrowIfNull(wind);
+            Update(deltaSeconds, Vector3.Zero, wind, regionWinds);
+        }
+
+        private void Update(float deltaSeconds, Vector3 constantWind, WorldWindField? windField, IReadOnlyDictionary<ulong, WorldWindField>? regionWinds)
         {
             if (float.IsFinite(deltaSeconds) == false || deltaSeconds <= 0)
             {
@@ -274,7 +292,7 @@ namespace LibFopSLop.Avalonia.World
             for (var index = _particles.Count - 1; index >= 0; index--)
             {
                 var particle = _particles[index];
-                if (AdvanceParticle(particle, delta, constantWind, windField) == false)
+                if (AdvanceParticle(particle, delta, constantWind, windField, regionWinds) == false)
                 {
                     UnlinkRibbonParticle(particle);
                     _particles[index] = _particles[^1];
@@ -706,6 +724,7 @@ namespace LibFopSLop.Avalonia.World
             {
                 TextureId = system.TextureId,
                 EmitterId = state.ObjectId,
+                RegionHandle = state.RegionHandle,
                 SourcePosition = sourcePosition,
                 TargetPosition = state.TargetPosition,
                 Position = position,
@@ -729,7 +748,12 @@ namespace LibFopSLop.Avalonia.World
             };
         }
 
-        private bool AdvanceParticle(Particle particle, float delta, Vector3 constantWind, WorldWindField? windField)
+        private bool AdvanceParticle(
+            Particle particle,
+            float delta,
+            Vector3 constantWind,
+            WorldWindField? windField,
+            IReadOnlyDictionary<ulong, WorldWindField>? regionWinds)
         {
             particle.Age += delta;
             if (particle.Age > particle.MaxAge)
@@ -750,7 +774,16 @@ namespace LibFopSLop.Avalonia.World
 
             if ((particle.Flags & 0x08) != 0)
             {
-                var wind = windField is not null ? windField.VelocityAt(particle.Position) : constantWind;
+                // The owning region's lattice wins; a missing entry uses the agent region field.
+                var field = windField;
+                if (regionWinds is not null
+                    && particle.RegionHandle != 0
+                    && regionWinds.TryGetValue(particle.RegionHandle, out var regionWind))
+                {
+                    field = regionWind;
+                }
+
+                var wind = field is not null ? field.VelocityAt(particle.Position) : constantWind;
                 particle.Velocity *= 1 - 0.1f * delta;
                 particle.Velocity += 0.1f * delta * wind;
             }
@@ -839,10 +872,13 @@ namespace LibFopSLop.Avalonia.World
                 Spin = Quaternion.Identity;
                 TargetPosition = emitter.TargetPosition;
                 System = emitter.System;
+                RegionHandle = emitter.RegionHandle;
                 Random = new ParticleRandom(unchecked((ulong)emitter.System.Crc * 0x9E3779B97F4A7C15UL) ^ (ulong)sequence);
             }
 
             public Guid ObjectId { get; }
+
+            public ulong RegionHandle { get; }
 
             public WorldParticleSystem System { get; set; }
 
@@ -870,6 +906,9 @@ namespace LibFopSLop.Avalonia.World
             public Guid TextureId { get; init; }
 
             public Guid EmitterId { get; init; }
+
+            /// <summary>The emitter's simulator, selecting the wind lattice used during the wind flag.</summary>
+            public ulong RegionHandle { get; init; }
 
             public Vector3 SourcePosition { get; set; }
 

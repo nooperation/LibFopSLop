@@ -12,6 +12,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         private DateTimeOffset _nextTypingSignal = DateTimeOffset.MinValue;
         private DateTimeOffset _typingStopAt = DateTimeOffset.MinValue;
         private bool _typingSent;
+        // sLastSpecialChatChannel: the viewer's session-local channel reused by the "//text" form.
+        private int _lastSpecialChatChannel;
         private ConversationViewModel? _typingConversation;
         private readonly Dictionary<Guid, string> _conferenceTitles = new();
         private readonly Dictionary<Guid, Guid> _groupChatSessionIds = [];
@@ -165,6 +167,59 @@ namespace LibFopSLop.Avalonia.ViewModels
             OnPropertyChanged(nameof(ChatBubbleDirectory));
         }
 
+        /// <summary>
+        /// Diagnostics: sends one nearby chat line through the composer's own send path, including the
+        /// gesture chat-trigger rewrite, so the GUI input path is testable without UI automation.
+        /// </summary>
+        public async Task SendNearbyChatFromComposerAsync(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                return;
+            }
+
+            SelectedConversation = _nearbyConversation;
+            InputText = text;
+            await SendCurrentAsync().ConfigureAwait(true);
+        }
+
+        /// <summary>
+        /// Diagnostics: a snapshot of the open conversation list and each conversation's most recent
+        /// messages, drafts, unread counts and typing text. AI agents use this to verify the chat UI path
+        /// (gesture-trigger rewrites, local commands, typing indicators) without UI automation.
+        /// </summary>
+        public object CaptureChatDiagnostics(int messageCount)
+        {
+            var count = Math.Clamp(messageCount, 1, 200);
+            return new
+            {
+                selected = SelectedConversation is { } selected
+                    ? new { kind = selected.Kind.ToString(), selected.Title, targetId = selected.TargetId }
+                    : null,
+                conversations = Conversations.Select(conversation => new
+                {
+                    kind = conversation.Kind.ToString(),
+                    title = conversation.Title,
+                    targetId = conversation.TargetId,
+                    unread = conversation.UnreadCount,
+                    draft = conversation.Draft,
+                    typingText = conversation.TypingText,
+                    messages = conversation.Messages
+                        .TakeLast(count)
+                        .Select(message => new
+                        {
+                            timestamp = message.Timestamp,
+                            sender = message.SenderName,
+                            senderId = message.SenderId,
+                            kind = message.Kind.ToString(),
+                            isOwn = message.IsOwn,
+                            text = message.Text,
+                        })
+                        .ToArray(),
+                }).ToArray(),
+            };
+        }
+
         private async Task SendCurrentAsync()
         {
             var text = InputText.Trim();
@@ -173,13 +228,49 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            if (await TryHandleLocalCommandAsync(text))
+            var conversation = SelectedConversation ?? _nearbyConversation;
+            var channel = 0;
+            // The official strips a leading special channel number before any trigger
+            // (LLFloaterIMNearbyChat::sendChat, llfloaterimnearbychat.cpp:687), and only channel-zero
+            // text runs the gesture trigger and chat-type triggers.
+            var gestureTriggered = false;
+            if (conversation.Kind == ConversationKind.Nearby)
+            {
+                text = ChatChannelParser.Strip(text, ref _lastSpecialChatChannel, out channel);
+                if (text.Length == 0)
+                {
+                    conversation.Draft = string.Empty;
+                    InputText = string.Empty;
+                    return;
+                }
+
+                if (channel == 0)
+                {
+                    var gestureMatch = ApplyGestureTrigger(text);
+                    if (gestureMatch.Found)
+                    {
+                        gestureTriggered = true;
+                        text = gestureMatch.Text;
+                        if (text.Length == 0)
+                        {
+                            conversation.Draft = string.Empty;
+                            InputText = string.Empty;
+                            return;
+                        }
+                    }
+                }
+                else
+                {
+                    DiagnosticsHub.Record("chat", "Nearby chat sent on a special channel.", new { channel, text });
+                }
+            }
+
+            if (gestureTriggered == false && channel == 0 && await TryHandleLocalCommandAsync(text).ConfigureAwait(true))
             {
                 InputText = string.Empty;
                 return;
             }
 
-            var conversation = SelectedConversation ?? _nearbyConversation;
             var client = _session.Client;
             if (client is null)
             {
@@ -194,7 +285,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 switch (conversation.Kind)
                 {
                     case ConversationKind.Nearby:
-                        await client.Chat.SendNearbyAsync(text, token).ConfigureAwait(true);
+                        await client.Chat.SendNearbyAsync(text, NearbyChatKind.Normal, channel, token).ConfigureAwait(true);
                         break;
                     case ConversationKind.Direct:
                         await client.Chat.SendDirectAsync(conversation.TargetId, text, token).ConfigureAwait(true);
@@ -210,7 +301,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                         break;
                 }
 
-                AddOwnMessage(conversation, text, kind);
+                if (text.Length > 0)
+                {
+                    AddOwnMessage(conversation, text, kind);
+                }
+
                 conversation.Draft = string.Empty;
                 InputText = string.Empty;
             }
@@ -1163,6 +1258,12 @@ namespace LibFopSLop.Avalonia.ViewModels
                 case "jump":
                     await JumpAsync().ConfigureAwait(true);
                     return true;
+                case "gestures":
+                    await HandleGesturesCommandAsync(conversation).ConfigureAwait(true);
+                    return true;
+                case "gesture":
+                    await HandleGestureCommandAsync(argument, conversation).ConfigureAwait(true);
+                    return true;
                 default:
                     AddLocalInfo(conversation, $"Unknown command \"/{command}\". Use /help for the command list.");
                     return true;
@@ -1179,6 +1280,16 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             try
             {
+                // The official runs the gesture trigger on every channel-zero chat line
+                // (llfloaterimnearbychat.cpp:694-712), including /say, /shout and /whisper.
+                var gestureMatch = ApplyGestureTrigger(text);
+                text = gestureMatch.Text;
+                if (text.Length == 0)
+                {
+                    InputText = string.Empty;
+                    return;
+                }
+
                 await client.Chat.SendNearbyAsync(text, kind, _sessionLifetime.Token).ConfigureAwait(true);
                 var messageKind = kind switch
                 {
@@ -1204,7 +1315,77 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private string GetCommandHelp()
         {
-            return "Chat: /say text, /shout text, /whisper text. People: /im First Last [message], /reply text, /profile [name], /addfriend First Last, /friends, /groups, /search query. Movement: /tp Region/X/Y/Z, /tp home, /home, /sit, /stand, /fly, /run, /jump. Status: /pos, /region, /who, /balance, /clear, /next, /close, /help. Messages without a slash go to the selected conversation.";
+            return "Chat: /say text, /shout text, /whisper text. People: /im First Last [message], /reply text, /profile [name], /addfriend First Last, /friends, /groups, /search query. Movement: /tp Region/X/Y/Z, /tp home, /home, /sit, /stand, /fly, /run, /jump. Gestures: /gestures, /gesture name|trigger|number. Status: /pos, /region, /who, /balance, /clear, /next, /close, /help. Messages without a slash go to the selected conversation; a word matching an active gesture's trigger plays it.";
+        }
+
+        /// <summary>Lists the active gestures with their trigger, key and step count (agent/debug helper).</summary>
+        private async Task HandleGesturesCommandAsync(ConversationViewModel conversation)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            try
+            {
+                await client.Gestures.EnsureLoadedAsync(_sessionLifetime.Token).ConfigureAwait(true);
+            }
+            catch (Exception error)
+            {
+                AddLocalInfo(conversation, $"Could not load gestures: {ErrorText.Describe(error)}.", ChatMessageKind.Error);
+                return;
+            }
+
+            var active = client.Gestures.Active;
+            if (active.Count == 0)
+            {
+                AddLocalInfo(conversation, "No active gestures (the login gesture list and Current Outfit Folder gesture links are both empty).");
+                return;
+            }
+
+            var lines = active.Select((gesture, index) =>
+            {
+                var trigger = gesture.Trigger.Length > 0 ? $"trigger \"{gesture.Trigger}\"" : "no trigger";
+                var playing = client.Gestures.IsPlaying(gesture.ItemId) ? ", playing" : string.Empty;
+                return $"{index + 1}. {gesture.Name} — {trigger}, {DescribeGestureKey(gesture.Key, gesture.Mask)}, {gesture.Steps.Count} steps{playing}";
+            }).ToArray();
+            AddLocalInfo(conversation, string.Join('\n', lines));
+        }
+
+        /// <summary>Plays one active gesture by name, trigger, 1-based list index or item UUID.</summary>
+        private async Task HandleGestureCommandAsync(string argument, ConversationViewModel conversation)
+        {
+            if (argument.Length == 0)
+            {
+                AddLocalInfo(conversation, "Usage: /gesture <name|trigger|number|item-id>.");
+                return;
+            }
+
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            try
+            {
+                await client.Gestures.EnsureLoadedAsync(_sessionLifetime.Token).ConfigureAwait(true);
+            }
+            catch (Exception error)
+            {
+                AddLocalInfo(conversation, $"Could not load gestures: {ErrorText.Describe(error)}.", ChatMessageKind.Error);
+                return;
+            }
+
+            if (ResolveActiveGesture(client, argument) is not { } gesture)
+            {
+                AddLocalInfo(conversation, $"No active gesture matches \"{argument}\". Use /gestures to list them.");
+                return;
+            }
+
+            StartGesture(gesture);
+            AddLocalInfo(conversation, $"Playing gesture \"{gesture.Name}\".");
         }
 
         private string BuildNearbySummary()

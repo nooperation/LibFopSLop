@@ -41,6 +41,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private int _networkBandwidthIndex;
         private bool _qualityAuto;
         private bool _showNameTags;
+        private int _doubleClickActionIndex;
         private bool _avatarImpostors;
         private int _avatarComplexityIndex;
         private int _avatarComplexityModeIndex;
@@ -82,6 +83,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _networkBandwidthIndex = NearestBandwidthIndex(settings.NetworkBandwidthKbps);
             _qualityAuto = settings.WorldQualityAuto;
             _showNameTags = settings.WorldShowNameTags;
+            _doubleClickActionIndex = Math.Clamp(settings.WorldDoubleClickAction, 0, 2);
             _avatarImpostors = settings.WorldAvatarImpostors;
             _avatarComplexityIndex = NearestAvatarComplexityIndex(settings.WorldAvatarMaxComplexity);
             _avatarComplexityModeIndex = Math.Clamp((int)settings.WorldAvatarComplexityMode, 0, 2);
@@ -111,6 +113,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             VolumeLodOptions = ["0.5× (lowest detail)", "0.75× (reduced)", "1× (default)", "1.25× (higher)", "1.5× (high)", "2× (highest)"];
             AvatarComplexityOptions = ["Unlimited (default)", "50,000", "100,000", "150,000", "250,000", "500,000"];
             AvatarComplexityModeOptions = ["Everyone", "Always show friends", "Only show friends"];
+            DoubleClickActionOptions = ["No action (default)", "Move to clicked point", "Teleport to clicked point"];
             TestAnnouncementCommand = new RelayCommand(TestAnnouncement);
             ResetColorPaletteCommand = new RelayCommand(ResetColorPalette);
             LoadColorRows();
@@ -125,6 +128,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         public IReadOnlyList<string> VolumeLodOptions { get; }
         public IReadOnlyList<string> AvatarComplexityOptions { get; }
         public IReadOnlyList<string> AvatarComplexityModeOptions { get; }
+
+        /// <summary>The official Move preferences "Double click on land" choices (walk_to/teleport_to).</summary>
+        public IReadOnlyList<string> DoubleClickActionOptions { get; }
         public IReadOnlyList<string> Voices { get; }
         public RelayCommand TestAnnouncementCommand { get; }
         public RelayCommand ResetColorPaletteCommand { get; }
@@ -225,6 +231,13 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             get => _showNameTags;
             set => SetProperty(ref _showNameTags, value);
+        }
+
+        /// <summary>0 no action (official default), 1 walk to the clicked point, 2 teleport to it.</summary>
+        public int DoubleClickActionIndex
+        {
+            get => _doubleClickActionIndex;
+            set => SetProperty(ref _doubleClickActionIndex, Math.Clamp(value, 0, 2));
         }
 
         /// <summary>Use cached billboard impostors for distant remote avatars.</summary>
@@ -394,6 +407,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             settings.NetworkBandwidthKbps = NetworkBandwidthValues[NetworkBandwidthIndex];
             settings.WorldQualityAuto = QualityAuto;
             settings.WorldShowNameTags = ShowNameTags;
+            settings.WorldDoubleClickAction = DoubleClickActionIndex;
             settings.WorldAvatarImpostors = AvatarImpostors;
             settings.WorldAvatarMaxComplexity = AvatarComplexityValues[Math.Clamp(AvatarComplexityIndex, 0, AvatarComplexityValues.Length - 1)];
             settings.WorldAvatarColorizeJellyDolls = ColorizeJellyDolls;

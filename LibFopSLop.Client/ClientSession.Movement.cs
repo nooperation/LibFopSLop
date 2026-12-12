@@ -16,18 +16,38 @@ namespace LibFopSLop.Client
             private const uint Stop = 1 << 14;
             private const uint Stand = 1 << 16;
             private const uint SitOnGround = 1 << 17;
-            private static readonly Guid s_busyAnimation = new("efcf670c-2d18-8128-973a-034ebc806b67");
+            private static readonly Guid s_busyAnimation = AnimationsClient.DoNotDisturbAnimationId;
 
             // Only the queue count is shared across callers and the session actor.
             private int _queuedMotion;
 
             private MovementControls _heldControls;
             private bool _flying;
+            private bool _mouselook;
+            private bool _away;
+            // LLAgent::mCrouch (llagent.cpp:357-358): Shift+C latches it, jump and flying clear it, and
+            // while crouched the main loop sends a per-frame moveUp(-1) (llappviewer.cpp:1549-1552).
+            private bool _crouched;
             private long _agentUpdatesSent;
             private long _teleportSuppressedUpdates;
 
+            // AGENT_CONTROL_MOUSELOOK: the official viewer sets it while the camera is in first person.
+            private const uint MouseLookControl = 0x00040000;
+
+            // AGENT_CONTROL_AWAY: the viewer's idle AFK state (indra_constants.h).
+            private const uint AwayControl = 0x08000000;
+
+            // Script-grabbed left-click controls, one update per edge (indra_constants.h:354-357).
+            private const uint LeftButtonDown = 0x10000000;
+            private const uint LeftButtonUp = 0x20000000;
+            private const uint MouseLookLeftButtonDown = 0x40000000;
+            private const uint MouseLookLeftButtonUp = 0x80000000;
+
             public bool Flying => _flying;
             public Vector3 Heading => CreateHeading(_yaw, _pitch);
+
+            /// <summary>LLAgent::isCrouching: the latched crouch, inactive while flying.</summary>
+            public bool Crouching => _crouched && _flying == false;
 
             // LLAgent turns at YAW_RATE (90°/s) every rendered frame, while this controller only integrates the held turn
             // keys on its 100 ms tick. Publishing the turn state lets readers on other threads extrapolate the heading to
@@ -50,7 +70,8 @@ namespace LibFopSLop.Client
                 // Never run further ahead than a few missed ticks; a stalled session must not spin the avatar.
                 var seconds = (float)Math.Clamp((end - state.UpdatedAt).TotalSeconds, 0, 0.5);
                 var angle = seconds * (MathF.PI / 2);
-                var pitch = Math.Clamp(state.Pitch + angle * state.PitchAxis, -1.5f, 1.5f);
+                // The official pitch limits sit just inside the poles (89 degrees), mouselook clamp included.
+                var pitch = Math.Clamp(state.Pitch + angle * state.PitchAxis, -1.5533431f, 1.5533431f);
                 return CreateHeading(state.Yaw + angle * state.YawAxis, pitch);
             }
 
@@ -203,7 +224,7 @@ namespace LibFopSLop.Client
                     request.Completion.TrySetResult();
                     return;
                 }
-                if (request.Command != MotionCommand.Run)
+                if (request.Command != MotionCommand.Run && request.Command != MotionCommand.TypingState)
                 {
                     CancelApproach();
                 }
@@ -221,16 +242,92 @@ namespace LibFopSLop.Client
                         SendAgentUpdate(login, movement, false);
                         request.Completion.TrySetResult();
                         return;
+                    case MotionCommand.SetLook:
+                        _yaw = request.LookYaw;
+                        // The official mouselook pitch clamps just inside the poles (89 degrees).
+                        _pitch = Math.Clamp(request.LookPitch, -1.5533431f, 1.5533431f);
+                        _headingUpdated = now;
+                        SendAgentUpdate(login, movement, false);
+                        request.Completion.TrySetResult();
+                        return;
+                    case MotionCommand.Yaw:
+                        // LLAgent::yaw: a script holding either yaw control (bits 8/9) blocks the turn
+                        // entirely, even when the control is passed on to the agent
+                        // (llagent.cpp:1524-1530,3502-3506).
+                        if (session.IsControlGrabbed(8) == false && session.IsControlGrabbed(9) == false)
+                        {
+                            _yaw = MathF.IEEERemainder(_yaw + request.YawDelta, MathF.Tau);
+                            _headingUpdated = now;
+                            SendAgentUpdate(login, movement, false);
+                        }
+
+                        request.Completion.TrySetResult();
+                        return;
+                    case MotionCommand.SetMouselook:
+                        _mouselook = request.MouseLookEnabled;
+                        SendAgentUpdate(login, movement, false);
+                        request.Completion.TrySetResult();
+                        return;
+                    case MotionCommand.SetAway:
+                        _away = request.AwayEnabled;
+                        if (_away)
+                        {
+                            // LLAgent::setAFK also sends the stop control with the away bit.
+                            ClearHeldControls();
+                        }
+
+                        SendAgentUpdate(login, movement, false, _away ? Stop : 0);
+                        request.Completion.TrySetResult();
+                        return;
+                    case MotionCommand.MouseButton:
+                        // The official key handler sets the mode-appropriate button bit and lets the normal
+                        // per-frame AgentUpdate carry it (llviewerinput.cpp:942-961); the bit is ephemeral,
+                        // so the pulse rides exactly this one update.
+                        pulse = request.MouseButtonDown
+                            ? (_mouselook ? MouseLookLeftButtonDown : LeftButtonDown)
+                            : (_mouselook ? MouseLookLeftButtonUp : LeftButtonUp);
+                        SendAgentUpdate(login, movement, false, pulse);
+                        request.Completion.TrySetResult();
+                        return;
                     case MotionCommand.Move:
                         _heldControls = request.Controls;
                         _controlsExpire = request.Duration is { } duration ? now + duration : null;
+                        if ((request.Controls & MovementControls.Up) != 0)
+                        {
+                            // LLAgent::moveUp(positive) clears the crouch (llagent.cpp:798).
+                            _crouched = false;
+                        }
+
                         break;
                     case MotionCommand.Fly:
                         _flying = request.Enabled;
+                        if (request.Enabled)
+                        {
+                            // LLAgent::setFlying clears the crouch (llagent.cpp:931).
+                            _crouched = false;
+                        }
+
                         break;
+                    case MotionCommand.SetCrouch:
+                        // Shift+C (toggle_down): the viewer flips mCrouch and sends one moveUp(-1) on the
+                        // press; SendAgentUpdate keeps the down control held while crouched.
+                        _crouched = request.CrouchEnabled;
+                        SendAgentUpdate(login, movement, false, _crouched ? (uint)MovementControls.Down | FastVertical : 0);
+                        request.Completion.TrySetResult();
+                        return;
                     case MotionCommand.Run:
                         _running = request.Enabled;
                         UpdateRunMode(login);
+                        request.Completion.TrySetResult();
+                        return;
+                    case MotionCommand.TypingState:
+                        // LLAgent::startTyping/stopTyping set AGENT_STATE_TYPING (llagent.cpp:107); our
+                        // AgentUpdates are command-driven, so send one now and keep the latched state for
+                        // later updates. Preserve any other render-state bits (editing).
+                        _renderState = request.TypingEnabled
+                            ? (byte)(_renderState | AgentStateTyping)
+                            : (byte)(_renderState & ~AgentStateTyping);
+                        SendAgentUpdate(login, movement, false);
                         request.Completion.TrySetResult();
                         return;
                     case MotionCommand.UpdateState:
@@ -273,7 +370,9 @@ namespace LibFopSLop.Client
                     Interlocked.Read(ref _agentUpdatesSent),
                     Interlocked.Read(ref _teleportSuppressedUpdates),
                     _heldControls,
-                    controlsExpire);
+                    controlsExpire,
+                    Crouching,
+                    Volatile.Read(ref session._typing) != 0);
             }
 
             public void Tick(LoginData login, Movement movement, TimeSpan now)
@@ -407,6 +506,24 @@ namespace LibFopSLop.Client
                     controls |= Fly;
                 }
 
+                if (_mouselook == true)
+                {
+                    controls |= MouseLookControl;
+                }
+
+                if (_crouched && _flying == false)
+                {
+                    // LLAgent::isCrouching drives the viewer's per-frame moveUp(-1): the up-negative
+                    // control (with FAST_UP, as moveUp sets it) stays asserted while crouched
+                    // (llappviewer.cpp:1549-1552, llagent.cpp:787-800).
+                    controls |= (uint)MovementControls.Down | FastVertical;
+                }
+
+                if (_away == true)
+                {
+                    controls |= AwayControl;
+                }
+
                 // Flight follows the horizontal heading. The simulator applies the camera pitch to
                 // AT_POS/AT_NEG while flying, which makes forward/back move mostly vertically when
                 // the last look direction was pitched up or down. Up/Down are the flight altitude
@@ -416,6 +533,35 @@ namespace LibFopSLop.Client
                     MathF.Cos(_yaw) * MathF.Cos(movementPitch),
                     MathF.Sin(_yaw) * MathF.Cos(movementPitch),
                     MathF.Sin(movementPitch));
+
+                // LLAgent::getHeadRotation (llagent.cpp:3270): outside mouselook the head rotation is the
+                // body rotation, which the writer fills from the yaw; in mouselook it is the camera basis
+                // (look/left/up), so head-attached objects aim with the view even while the body stays
+                // upright. Only the pitch is taken from the look direction, not the level-flight override.
+                Quaternion? headRotation = null;
+                if (_mouselook == true)
+                {
+                    var look = new Vector3(
+                        MathF.Cos(_yaw) * MathF.Cos(_pitch),
+                        MathF.Sin(_yaw) * MathF.Cos(_pitch),
+                        MathF.Sin(_pitch));
+                    if (look.LengthSquared() > 0.000001f)
+                    {
+                        look = Vector3.Normalize(look);
+                        var cameraLeft = Vector3.Cross(Vector3.UnitZ, look);
+                        if (cameraLeft.LengthSquared() > 0.000001f)
+                        {
+                            cameraLeft = Vector3.Normalize(cameraLeft);
+                            var cameraUp = Vector3.Cross(look, cameraLeft);
+                            var basis = new Matrix4x4(
+                                look.X, look.Y, look.Z, 0,
+                                cameraLeft.X, cameraLeft.Y, cameraLeft.Z, 0,
+                                cameraUp.X, cameraUp.Y, cameraUp.Z, 0,
+                                0, 0, 0, 1);
+                            headRotation = Quaternion.Normalize(Quaternion.CreateFromRotationMatrix(basis));
+                        }
+                    }
+                }
                 var now = session.Now;
                 if (_flying == false && (_heldControls & MovementControls.Up) != 0)
                 {
@@ -423,9 +569,16 @@ namespace LibFopSLop.Client
                 }
 
                 var position = session._avatarPosition ?? movement.Position;
-                session._circuit.Send(MessageId.AgentUpdate, SimMessages.Update(login.Agent, login.Session, position, forward, controls, _renderState, _agentFlags, _drawDistance), reliable, true, now);
+                // AgentUpdate.CameraCenter is the viewer's camera, not the avatar: the Avalonia viewer and
+                // live checks set Camera.CenterOffset to report a real third-person camera.
+                var cameraCenter = position + session.CameraCenterOffset;
+                session._circuit.Send(MessageId.AgentUpdate, SimMessages.Update(login.Agent, login.Session, cameraCenter, forward, controls, _renderState, _agentFlags, _drawDistance, headRotation), reliable, true, now);
                 Interlocked.Increment(ref _agentUpdatesSent);
-                var active = _heldControls != MovementControls.None || _repeatNeutral;
+                // A latched crouch is a live movement input like a held key: keep asserting it at the
+                // tick rate instead of dropping to the 1 s idle heartbeat (the official resends it every frame).
+                var active = _heldControls != MovementControls.None
+                    || _repeatNeutral
+                    || (_crouched && _flying == false);
                 _nextAgentUpdate = now + (active ? s_tickInterval : TimeSpan.FromSeconds(1));
             }
         }
@@ -434,5 +587,8 @@ namespace LibFopSLop.Client
         {
             return _motion.GetDiagnostics();
         }
+
+        /// <summary>True while the latched crouch is active and the avatar is not flying.</summary>
+        internal bool Crouching => _motion.Crouching;
     }
 }

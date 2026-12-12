@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Numerics;
 using LibFopSLop.Avalonia.Models;
 using LibFopSLop.Avalonia.Services;
+using LibFopSLop.Avalonia.World;
 using LibFopSLop.Client;
 using LibFopSLop.Protocol.Wire;
 
@@ -59,6 +60,54 @@ namespace LibFopSLop.Avalonia.ViewModels
                 case NeighborRegionClosedEvent closed:
                     HandleNeighborClosed(closed);
                     break;
+                case NeighborSimulatorFeaturesReceivedEvent neighbourFeatures:
+                    // AI-first observability: each region advertises its own feature set, and the viewer uses
+                    // it for per-object decisions (physics shape types) across a border.
+                    DiagnosticsHub.Record("neighbor", "Child region simulator features received.", new
+                    {
+                        regionHandle = neighbourFeatures.RegionHandle,
+                        avatarHoverHeight = neighbourFeatures.Features.AvatarHoverHeightEnabled,
+                        pbrTerrain = neighbourFeatures.Features.PbrTerrainEnabled,
+                        gltf = neighbourFeatures.Features.GltfEnabled,
+                        physicsShapeTypes = neighbourFeatures.Features.PhysicsShapeTypes,
+                        maxMaterialsPerTransaction = neighbourFeatures.Features.MaxMaterialsPerTransaction,
+                    });
+                    break;
+                case NeighborSimulatorFeaturesUnavailableEvent neighbourFeaturesUnavailable:
+                    DiagnosticsHub.Record("neighbor", "Child region simulator features unavailable.", new
+                    {
+                        regionHandle = neighbourFeaturesUnavailable.RegionHandle,
+                        code = neighbourFeaturesUnavailable.Code,
+                    });
+                    break;
+                case NeighborEnvironmentReceivedEvent neighbourEnvironment:
+                    // Each region's ExtEnvironment document can differ. The renderer keeps the child
+                    // document on the neighbour link so a crossing can start its sky/water blend from
+                    // the destination region's own document instead of waiting for the agent capsule.
+                    DiagnosticsHub.Record("neighbor", "Child region environment received.", new
+                    {
+                        regionHandle = neighbourEnvironment.RegionHandle,
+                        name = neighbourEnvironment.Settings.Name,
+                        isDefault = neighbourEnvironment.Settings.IsDefault,
+                        dayLength = neighbourEnvironment.Settings.DayLength,
+                        dayOffset = neighbourEnvironment.Settings.DayOffset,
+                        tracks = neighbourEnvironment.Settings.Tracks.Count,
+                        dayAssetId = neighbourEnvironment.Settings.DayAssetId,
+                    });
+                    break;
+                case NeighborEnvironmentUnavailableEvent neighbourEnvironmentUnavailable:
+                    DiagnosticsHub.Record("neighbor", "Child region environment unavailable.", new
+                    {
+                        regionHandle = neighbourEnvironmentUnavailable.RegionHandle,
+                        code = neighbourEnvironmentUnavailable.Code,
+                    });
+                    break;
+                case EnvironmentPushReceivedEvent environmentPush:
+                    HandleEnvironmentPush(environmentPush);
+                    break;
+                case ExperiencePermissionChangedEvent experiencePermission:
+                    HandleExperiencePermissionChanged(experiencePermission);
+                    break;
                 case LogoutEvent logout:
                     HandleLogout(logout);
                     break;
@@ -113,6 +162,16 @@ namespace LibFopSLop.Avalonia.ViewModels
                     // A region crossing can deliver this after the new region's avatar updates. The
                     // radar and renderer are reset by RegionEntered instead, so leave current rows
                     // intact here instead of blanking them during the handoff.
+                    break;
+
+                case ViewerEffectReceivedEvent effect:
+                    HandleViewerEffect(effect);
+                    break;
+
+                case ObjectAnimationSignaledEvent objectAnimation:
+                    // Animesh/control-avatar animation state. Playback feeds GET /animesh and the
+                    // viewport's per-object skin palettes.
+                    HandleObjectAnimationSignal(objectAnimation.State);
                     break;
 
                 case NearbyChatEvent chat:
@@ -436,13 +495,74 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 _ = HandleForcedDisconnectAsync("The connection to the region closed.");
             }
+
+            // A WASD press made in the first moments after login can reach the session before the
+            // movement controller accepts input. The key stays physically held, so its auto-repeat is
+            // suppressed and the hold was never sent again; re-send it once movement is ready instead
+            // of requiring the resident to release the key (or jump) first.
+            if (connection.Stage is ConnectionStage.MovementConfirmed or ConnectionStage.RegionEntered)
+            {
+                ReapplyHeldMovementControls();
+            }
         }
+
+        // The handle whose frame the render scene is currently expressed in. Walking across a border
+        // re-bases the scene by the 256 m delta instead of clearing it; see HandleRegionEntered.
+        private ulong _renderRegionHandle;
 
         private void HandleRegionEntered(RegionEnteredEvent entered)
         {
             var previous = RegionName;
             RegionName = entered.Name;
-            RenderScene.ClearPreservingSelfAvatar(_selfId);
+            var previousRegionHandle = _renderRegionHandle;
+            _renderRegionHandle = entered.RegionHandle;
+            if (previousRegionHandle != 0
+                && previousRegionHandle != entered.RegionHandle
+                && WorldTerrainCoordinates.TryGetSceneOffset(
+                    entered.RegionHandle,
+                    previousRegionHandle,
+                    out var regionShift))
+            {
+                // The streamed world already contains the destination region through its child agent;
+                // shift it into the new region's frame so the crossing is seamless. Clearing here left
+                // an empty-looking border until the simulator re-streamed terrain and objects, which it
+                // does not do for data a child agent already received.
+                RenderScene.TranslateAll(regionShift);
+            }
+            else if (previousRegionHandle != entered.RegionHandle)
+            {
+                RenderScene.ClearPreservingSelfAvatar(_selfId);
+                // A non-adjacent entry discards the old patches, so their region materials go too. Adjacent
+                // crossings keep both: the streamed patches stay and their regions' materials remain valid.
+                _terrainMaterialsByRegion.Clear();
+                RenderScene.SetTerrainMaterials(_terrainMaterialsByRegion);
+            }
+
+            if (previousRegionHandle != 0 && previousRegionHandle != entered.RegionHandle)
+            {
+                // Viewer effects are short-lived positions in the old region's frame; the new region
+                // supplies its own spirals and beams once its circuit is confirmed.
+                ViewerEffects.Clear();
+            }
+
+            // The environment belongs to the region (LLEnvironment::onRegionChange requests the new
+            // region's document): a walk blends it over TRANSITION_DEFAULT (5 s), a teleport over
+            // TRANSITION_FAST (1 s). The destination region's child ExtEnvironment document is usually
+            // already loaded, so the blend can start with the crossing instead of a round trip.
+            _nextEnvironmentTransitionDuration = _nextRegionEntryIsTeleport == true ? 1.0 : 5.0;
+            if (_session.Client is { } environmentClient)
+            {
+                RefreshRenderEnvironmentRegion(environmentClient, entered.RegionHandle);
+            }
+
+            // The scene frame moved to the new region; re-place every connected region's water body.
+            RefreshRenderWaterBodies();
+            // Animesh playback is keyed by object id; drop the previous region's set and reseed from
+            // any ObjectAnimation states that arrived before this view model subscribed.
+            _animeshPlaybacks.Clear();
+            _animeshPalettes = s_emptyAnimeshPalettes;
+            Interlocked.Increment(ref _animeshPaletteRevision);
+            SeedObjectAnimations();
             BeginRenderLoadTimeline();
             if (_nextRegionEntryIsTeleport == true)
             {
@@ -607,10 +727,26 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
+            // Neighbour child circuits now dispatch their EventQueueGet ParcelProperties too. Those describe
+            // land across the border, so only the agent region's parcel may replace the current-parcel view
+            // (About Land, parcel music, HUD).
+            if (parcel.RegionHandle != 0
+                && _session.Client?.Avatar.Location is { } location
+                && parcel.RegionHandle != location.RegionHandle)
+            {
+                return;
+            }
+
             ParcelName = string.IsNullOrWhiteSpace(parcel.Parcel.Name) ? "Unnamed parcel" : parcel.Parcel.Name;
             ParcelSummary = $"{parcel.Parcel.Area:N0} m²";
             CurrentParcel = parcel.Parcel;
             OnPropertyChanged(nameof(ParcelMusicText));
+            if (_session.Client is { } parcelClient)
+            {
+                // A parcel may define its own environment; the viewer selects it over the region's
+                // and blends on the parcel change like a region crossing (LLEnvironment::onParcelChange).
+                RefreshRenderParcelEnvironment(parcelClient, parcel.Parcel.LocalId);
+            }
         }
 
         private void HandleHomeLocationUpdated(HomeLocationUpdatedEvent home)

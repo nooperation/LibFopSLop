@@ -122,6 +122,13 @@ namespace LibFopSLop.Protocol.Wire
                 _remaining = _remaining[value.Length..];
             }
 
+            public void Binary8(scoped ReadOnlySpan<byte> value)
+            {
+                UInt8(checked((byte)value.Length));
+                value.CopyTo(_remaining);
+                _remaining = _remaining[value.Length..];
+            }
+
             public void UInt16(ushort value)
             {
                 BinaryPrimitives.WriteUInt16LittleEndian(_remaining, value);

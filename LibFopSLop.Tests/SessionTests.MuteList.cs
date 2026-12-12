@@ -402,7 +402,7 @@ namespace LibFopSLop.Tests
             {
                 var mutedId = Guid.Parse("dddd1111-1111-1111-1111-111111111111");
                 var path = Path.Combine(directory, GridFixture.Agent.ToString("D") + ".cached_mute");
-                await File.WriteAllTextAsync(path, $"1 {mutedId:D} Cached Agent|0\n0 00000000-0000-0000-0000-000000000000 Legacy Name|0\n", token);
+                await File.WriteAllTextAsync(path, $"1 {mutedId:D} Cached Agent|0\n0 00000000-0000-0000-0000-000000000000 Legacy Name|\n", token);
                 using var grid = new NameGrid(GridFixture.Agent, "fixturebot") { MuteCacheDirectory = directory };
                 await using var client = grid.CreateClient(enableDisplayNames: false);
                 try
@@ -463,6 +463,73 @@ namespace LibFopSLop.Tests
                     var entry = Assert.Single(cached);
                     Assert.Equal("Saved Mute", entry.Name);
                     Assert.Equal(0u, entry.Flags);
+                }
+                finally
+                {
+                    grid.Simulator.ClosePeer();
+                }
+            }
+            finally
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+        }
+
+        [Fact]
+        public void ParseMuteListAcceptsLegacyEntriesWithoutFlags()
+        {
+            var bytes = Encoding.UTF8.GetBytes(
+                "0 00000000-0000-0000-0000-000000000000 Legacy Name|\n1 dddd1111-1111-1111-1111-111111111111 Agent Name|8\nbad line\n");
+            var entries = ClientSession.ParseMuteList(bytes);
+            Assert.Equal(2, entries.Count);
+            Assert.Equal(ObjectMuteType.ByName, entries[0].Type);
+            Assert.Equal(Guid.Empty, entries[0].Id);
+            Assert.Equal("Legacy Name", entries[0].Name);
+            Assert.Equal(0u, entries[0].Flags);
+            Assert.Equal(8u, entries[1].Flags);
+        }
+
+        [Fact]
+        public async Task DownloadedMuteListCacheMatchesTheViewerSerialization()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            var directory = Path.Combine(Path.GetTempPath(), "libfopslop-mute-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+            try
+            {
+                using var grid = new NameGrid(GridFixture.Agent, "fixturebot") { MuteCacheDirectory = directory };
+                await using var client = grid.CreateClient(enableDisplayNames: false);
+                try
+                {
+                    await grid.ConnectAsync(client, token);
+                    await grid.Simulator.ExpectAsync(MessageId.MuteListRequest, token);
+                    var downloading = client.Chat.DownloadServerMutesAsync("mutes.txt", token);
+                    var request = await grid.Simulator.ExpectAsync(MessageId.RequestXfer, token);
+                    var id = BinaryPrimitives.ReadUInt64LittleEndian(request.Body);
+                    // Server order is arbitrary; LLMuteList::saveToFile re-sorts legacy mutes by upper-case
+                    // name and regular mutes by the raw big-endian UUID, and legacy lines carry no flags.
+                    var payload = Encoding.UTF8.GetBytes(
+                        "3 44444444-4444-4444-4444-444444444444 Group mute|8\n"
+                        + "1 22222222-2222-2222-2222-222222222222 Agent mute|0\n"
+                        + "0 00000000-0000-0000-0000-000000000000 zed legacy|\n"
+                        + "0 00000000-0000-0000-0000-000000000000 Alpha legacy|\n");
+                    var data = new byte[sizeof(int) + payload.Length];
+                    BinaryPrimitives.WriteInt32LittleEndian(data, payload.Length);
+                    payload.CopyTo(data, sizeof(int));
+                    SendXferBody(grid, id, 200, 0, true, data);
+                    await grid.Simulator.ExpectAsync(MessageId.ConfirmXferPacket, token);
+                    Assert.Equal(4, (await downloading).Count);
+                    var cachePath = Path.Combine(directory, GridFixture.Agent.ToString("D") + ".cached_mute");
+                    var text = await File.ReadAllTextAsync(cachePath, token);
+                    Assert.Equal(
+                        "0 00000000-0000-0000-0000-000000000000 Alpha legacy|\n"
+                        + "0 00000000-0000-0000-0000-000000000000 zed legacy|\n"
+                        + "1 22222222-2222-2222-2222-222222222222 Agent mute|0\n"
+                        + "3 44444444-4444-4444-4444-444444444444 Group mute|8\n",
+                        text);
+                    var crc = ClientSession.Crc32(await File.ReadAllBytesAsync(cachePath, token));
+                    Assert.NotEqual(0u, crc);
                 }
                 finally
                 {

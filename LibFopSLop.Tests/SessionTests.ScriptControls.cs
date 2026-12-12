@@ -55,6 +55,43 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task LeftButtonGrabbedFollowsTheCameraModeSpecificControl()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var changes = client.Subscribe<ScriptControlsChangedEvent>();
+            await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+
+                // A script takes CONTROL_ML_LBUTTON_DOWN (bit 30) without passing it to the agent.
+                grid.Simulator.Send(MessageId.ScriptControlChange, 120, [1, 1, 0, 0, 0, 0x40, 0]);
+                await ExpectEventAsync<ScriptControlsChangedEvent>(reader, _ => true);
+                Assert.True(client.Scripts.LeftButtonGrabbed(mouselook: true));
+                Assert.False(client.Scripts.LeftButtonGrabbed(mouselook: false));
+
+                // Passing the plain left button on to the agent still counts as grabbed
+                // (LLAgent::leftButtonGrabbed includes mControlsTakenPassedOnCount, llagent.cpp:3493-3501).
+                grid.Simulator.Send(MessageId.ScriptControlChange, 121, [1, 1, 0, 0, 0, 0x10, 1]);
+                await ExpectEventAsync<ScriptControlsChangedEvent>(reader, _ => true);
+                Assert.True(client.Scripts.LeftButtonGrabbed(mouselook: false));
+
+                // Releasing the mouselook control clears only that camera mode.
+                grid.Simulator.Send(MessageId.ScriptControlChange, 122, [1, 0, 0, 0, 0, 0x40, 0]);
+                await ExpectEventAsync<ScriptControlsChangedEvent>(reader, _ => true);
+                Assert.False(client.Scripts.LeftButtonGrabbed(mouselook: true));
+                Assert.True(client.Scripts.LeftButtonGrabbed(mouselook: false));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public void ScriptControlsRejectTruncatedOrTrailingRows()
         {
             Assert.False(SimMessages.TryReadScriptControlChanges([1, 1, 1, 0, 0, 0], out _));

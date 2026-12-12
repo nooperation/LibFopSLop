@@ -72,6 +72,60 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task StreamingGrabSendsGrabUpdatesAndTheReleaseTouchForTheClickedPart()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var changes = client.Subscribe<ObjectChangedEvent>();
+            await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var start = new Vector3(120, 130, 25);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, start, ObjectFlags.None));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, _ => true);
+
+                // BeginGrab sends ObjectGrab immediately after a fresh state read, without the selection/
+                // property handshake DragAsync performs; the release is the touch a scripted object
+                // receives for a click.
+                var begin = client.Objects.BeginGrabAsync(s_objectId, cancellationToken: token);
+                var request = await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                Assert.Equal(43u, BinaryPrimitives.ReadUInt32LittleEndian(request.Body.AsSpan(34)));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 105, ObjectFull(43, s_objectId, start, ObjectFlags.None));
+                var grabbed = await begin;
+                Assert.Equal(s_objectId, grabbed.ObjectId);
+                Assert.Equal(43u, grabbed.LocalId);
+                Assert.Equal(s_objectId, grabbed.RootId);
+                Assert.Equal(Vector3.Zero, grabbed.GrabOffset);
+                var grab = await grid.Simulator.ExpectAsync(MessageId.ObjectGrab, token);
+                Assert.Equal(113, grab.Body.Length);
+                Assert.Equal(43u, BinaryPrimitives.ReadUInt32LittleEndian(grab.Body.AsSpan(32)));
+                Assert.Equal(Vector3.Zero, ReadVector(grab.Body.AsSpan(36)));
+
+                var target = start + new Vector3(1, 0, 0.5f);
+                await client.Objects.UpdateGrabAsync(grabbed, target, token);
+                var update = await grid.Simulator.ExpectAsync(MessageId.ObjectGrabUpdate, token);
+                Assert.Equal(141, update.Body.Length);
+                Assert.Equal(s_objectId, new Guid(update.Body.AsSpan(32, 16), bigEndian: true));
+                Assert.Equal(Vector3.Zero, ReadVector(update.Body.AsSpan(48)));
+                Assert.Equal(target, ReadVector(update.Body.AsSpan(60)));
+                Assert.Equal(0u, BinaryPrimitives.ReadUInt32LittleEndian(update.Body.AsSpan(72)));
+                Assert.Equal((byte)1, update.Body[76]);
+
+                await client.Objects.EndGrabAsync(grabbed, token);
+                var release = await grid.Simulator.ExpectAsync(MessageId.ObjectDeGrab, token);
+                Assert.Equal(101, release.Body.Length);
+                Assert.Equal(43u, BinaryPrimitives.ReadUInt32LittleEndian(release.Body.AsSpan(32)));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task DragReleasesTheGrabAndTimesOutWhenObservedStateNeverMoves()
         {
             using var deadline = Watchdog();

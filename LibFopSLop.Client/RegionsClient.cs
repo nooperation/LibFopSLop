@@ -54,6 +54,34 @@ namespace LibFopSLop.Client
         public IReadOnlyList<ulong> Neighbors => _client.GetConnectedSession().NeighborRegions;
 
         /// <summary>
+        /// The SimulatorFeatures document for one connected region (the active region or a seeded child
+        /// region), or null before that region reports it. Each simulator advertises its own feature set;
+        /// child regions are fetched from their EstablishAgentCommunication seed.
+        /// </summary>
+        public Protocol.Http.SimulatorFeatures? GetSimulatorFeatures(ulong regionHandle)
+        {
+            return _client.GetConnectedSession().GetSimulatorFeaturesForRegion(regionHandle);
+        }
+
+        /// <summary>
+        /// The RegionHandshake for one connected region: the active region or a child that answered its
+        /// handshake. Its terrain detail textures and height bands describe that region's ground.
+        /// </summary>
+        public Protocol.Wire.SimRegionHandshake? GetHandshake(ulong regionHandle)
+        {
+            return _client.GetConnectedSession().GetRegionHandshakeForRegion(regionHandle);
+        }
+
+        /// <summary>
+        /// The ExtEnvironment day cycle for one connected region, or null before that region's document
+        /// loads. Sky and water settings are per region.
+        /// </summary>
+        public Protocol.Http.EnvironmentSettings? GetEnvironment(ulong regionHandle)
+        {
+            return _client.GetConnectedSession().GetEnvironmentForRegion(regionHandle);
+        }
+
+        /// <summary>
         /// Resolves a region UUID to its handle through the landmark path. A null id returns zero, the active region and
         /// replies from the last ten minutes resolve locally, and one request is shared by concurrent callers.
         /// </summary>

@@ -276,7 +276,7 @@ namespace LibFopSLop.Avalonia.Controls
                 1f);
             api.DepthMask(true);
             api.Clear(OpenGlApi.ColorBufferBit | OpenGlApi.DepthBufferBit);
-            DrawSky(api, reflectedEye, reflectedFocus, aspect, MathF.PI / 3f);
+            DrawSky(api, reflectedEye, reflectedFocus, Vector3.UnitY, aspect, MathF.PI / 3f);
             api.UseProgram(_program);
             api.BindVertexArray(_vertexArray);
             api.UniformMatrix4fv(_viewProjectionLocation, 1, false, MatrixToOpenGlColumnMajor(viewProjection));
@@ -626,6 +626,19 @@ namespace LibFopSLop.Avalonia.Controls
         {
             EnsureUiThread();
             _waterExclusionDebugEnabled = enabled;
+            RequestNextFrameRendering();
+        }
+
+        /// <summary>
+        /// Diagnostics: paints the depth-based shoreline inputs over the water surface (red = the
+        /// refracted-scene depth copy sampled at the undistorted screen UV, green = the shoreline fade,
+        /// blue = the distortion strength). Two captures that disagree here isolate the scene-depth copy
+        /// from the rest of the water shading.
+        /// </summary>
+        public void SetWaterDepthDebugEnabled(bool enabled)
+        {
+            EnsureUiThread();
+            _waterDepthDebugEnabled = enabled;
             RequestNextFrameRendering();
         }
 

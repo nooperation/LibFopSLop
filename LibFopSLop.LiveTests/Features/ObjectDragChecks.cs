@@ -44,7 +44,50 @@ namespace LibFopSLop.LiveTests.Features
             }));
 
             await VerifyTerseMotionAsync(owner, observer, objectId, before.Flags & ObjectFlags.Physics, position, token);
+            await VerifyStreamingGrabAsync(owner, observer, objectId, token);
             await VerifyLinkedChildDragAsync(owner, observer, objectId, token);
+        }
+
+        /// <summary>
+        /// Streams the viewer's pointer grab (BeginGrab -> ObjectGrab, repeated ObjectGrabUpdate, EndGrab ->
+        /// ObjectDeGrab) instead of the high-level DragAsync, and requires both bots to observe the movement.
+        /// </summary>
+        private static async Task VerifyStreamingGrabAsync(SecondLifeClient owner, SecondLifeClient observer, Guid objectId, CancellationToken token)
+        {
+            var before = await owner.Objects.GetStateAsync(objectId, token);
+            var start = before.Position ?? throw new LiveCheckException("GrabStartPositionUnavailable");
+            var target = start + new Vector3(0.5f, -0.5f, 0);
+            var grabbed = await owner.Objects.BeginGrabAsync(objectId, cancellationToken: token);
+            try
+            {
+                if (grabbed.ObjectId != objectId || Vector3.DistanceSquared(grabbed.GrabOffset, Vector3.Zero) >= 0.0001f)
+                {
+                    throw new LiveCheckException("GrabSessionShapeMismatch");
+                }
+
+                for (var step = 1; step <= 4; step++)
+                {
+                    await owner.Objects.UpdateGrabAsync(grabbed, Vector3.Lerp(start, target, step / 4f), token);
+                    await Task.Delay(120, token);
+                }
+            }
+            finally
+            {
+                await owner.Objects.EndGrabAsync(grabbed, token);
+            }
+
+            var ownerState = await ObservePositionAsync(owner, objectId, target, token);
+            var observed = await ObservePositionAsync(observer, objectId, target, token);
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                kind = "object-drag",
+                code = "StreamingGrabObserverConfirmed",
+                objectId,
+                start = start.ToString(),
+                target = target.ToString(),
+                owner = ownerState.Position?.ToString(),
+                observer = observed.Position?.ToString(),
+            }));
         }
 
         /// <summary>The viewer's grab tool can pick a linked child in Edit Linked Parts; send its local id and root-relative offset.</summary>

@@ -99,6 +99,27 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task TerrainNavMeshPropertiesUsesDefaultsForAnUndefinedAnswer()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            grid.TerrainNavMeshPropertiesHandler = (_, _) => Task.FromResult(GridFixture.Ok("<llsd><undef /></llsd>"));
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                // LLPathfindingLinkset's terrain constructor defaults to unknown use and zero coefficients.
+                Assert.Equal(new PathfindingTerrainLinkset(PathfindingLinksetUse.Unknown, false, 0, 0, 0, 0),
+                    await client.Features.GetPathfindingTerrainLinksetAsync(token));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task TerrainNavMeshPropertiesWithoutTheCapabilityReportsCapabilityNotGranted()
         {
             using var deadline = Watchdog();

@@ -337,12 +337,17 @@ namespace LibFopSLop.Avalonia.Services
             Subscribe<NeighborRegionAnnouncedEvent>(client, token);
             Subscribe<NeighborRegionReadyEvent>(client, token);
             Subscribe<NeighborRegionClosedEvent>(client, token);
+            Subscribe<NeighborSimulatorFeaturesReceivedEvent>(client, token);
+            Subscribe<NeighborSimulatorFeaturesUnavailableEvent>(client, token);
+            Subscribe<NeighborEnvironmentReceivedEvent>(client, token);
+            Subscribe<NeighborEnvironmentUnavailableEvent>(client, token);
             Subscribe<LogoutEvent>(client, token);
             Subscribe<SimulatorKickEvent>(client, token);
             Subscribe<FrozenStateChangedEvent>(client, token);
             Subscribe<AvatarPositionEvent>(client, token);
             Subscribe<AvatarChangedEvent>(client, token, capacity: 16384);
             Subscribe<AvatarAnimationStateEvent>(client, token, capacity: 2048);
+            Subscribe<ObjectAnimationSignaledEvent>(client, token, capacity: 4096);
             Subscribe<ObjectChangedEvent>(client, token, capacity: 16384);
             Subscribe<ObjectMaterialOverrideEvent>(client, token);
             Subscribe<TerrainPatchReceivedEvent>(client, token, capacity: 4096);
@@ -357,6 +362,7 @@ namespace LibFopSLop.Avalonia.Services
             Subscribe<LocalTeleportCompletedEvent>(client, token);
             Subscribe<LocalTeleportUnconfirmedEvent>(client, token);
             Subscribe<RegionTransitionStartedEvent>(client, token);
+            Subscribe<ViewerEffectReceivedEvent>(client, token);
 
             // Conversations.
             Subscribe<NearbyChatEvent>(client, token, capacity: 2048);
