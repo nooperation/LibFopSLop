@@ -168,6 +168,21 @@ namespace LibFopSLop.Client
         {
         }
 
+        /// <summary>
+        /// Inputs queued for the session reader. A large value during a region load means the reader is
+        /// behind the simulator and the queue itself is retaining datagram buffers.
+        /// </summary>
+        public int InboxPending
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _session?.InboxPending ?? 0;
+                }
+            }
+        }
+
         internal ClientSession GetConnectedSession()
         {
             lock (_gate)

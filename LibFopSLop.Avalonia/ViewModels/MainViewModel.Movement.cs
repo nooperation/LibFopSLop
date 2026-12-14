@@ -4,6 +4,7 @@ using System.Numerics;
 using LibFopSLop.Avalonia.Models;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Client;
+using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Avalonia.ViewModels
 {
@@ -42,6 +43,12 @@ namespace LibFopSLop.Avalonia.ViewModels
         public AsyncRelayCommand LocalTeleportCommand { get; private set; } = null!;
         public AsyncRelayCommand RegionTeleportCommand { get; private set; } = null!;
         public AsyncRelayCommand HomeCommand { get; private set; } = null!;
+
+        /// <summary>
+        /// Writes the avatar's current region position and heading as home (World &gt; Set home to
+        /// here; menu_viewer.xml's Set home to here). The capability echoes the accepted position.
+        /// </summary>
+        public AsyncRelayCommand SetHomeCommand { get; private set; } = null!;
 
         public string MovementStatus
         {
@@ -156,6 +163,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             LocalTeleportCommand = new AsyncRelayCommand(LocalTeleportAsync, () => IsConnected, ReportError);
             RegionTeleportCommand = new AsyncRelayCommand(RegionTeleportAsync, () => IsConnected, ReportError);
             HomeCommand = new AsyncRelayCommand(GoHomeAsync, () => IsConnected, ReportError);
+            SetHomeCommand = new AsyncRelayCommand(SetHomeToHereAsync, () => IsConnected, ReportError);
             StopFollowingCommand = new RelayCommand(StopFollowing);
         }
 
@@ -176,6 +184,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             LocalTeleportCommand.RaiseCanExecuteChanged();
             RegionTeleportCommand.RaiseCanExecuteChanged();
             HomeCommand.RaiseCanExecuteChanged();
+            SetHomeCommand.RaiseCanExecuteChanged();
         }
 
         private AsyncRelayCommand CreateMovementCommand(MovementControls controls, string direction)
@@ -191,6 +200,21 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             StopResidentPursuitForManualMovement();
             _ = SetMovementHoldAsync(controls, pressed: true);
+        }
+
+        /// <summary>
+        /// Starts a held jump (LLViewerInput::agent_jump's per-frame moveUp(1)). The Up control stays
+        /// held until <see cref="EndJumpHold"/>, and moveUp clears the crouch (llagent.cpp:798).
+        /// </summary>
+        public void BeginJumpHold()
+        {
+            BeginMovementHold(MovementControls.Up);
+            IsCrouching = false;
+        }
+
+        public void EndJumpHold()
+        {
+            EndMovementHold(MovementControls.Up);
         }
 
         /// <summary>Removes one held movement control and stops when no controls remain.</summary>
@@ -878,11 +902,13 @@ namespace LibFopSLop.Avalonia.ViewModels
                 _mouselookYaw = MathF.Atan2(heading.Y, heading.X);
                 _mouselookPitch = Math.Clamp(MathF.Asin(Math.Clamp(heading.Z / length, -1f, 1f)), -MaximumMouselookPitch, MaximumMouselookPitch);
                 _mouselookLookTimestamp = 0;
+                UpdateMouselookLookAt(client);
                 MovementStatus = "Mouselook.";
                 Announcer.Announce("Mouselook. Press Escape or M to return to third person.", AnnouncementPriority.Polite);
             }
             else
             {
+                ClearLookAt(client);
                 MovementStatus = "Third person.";
                 Announcer.Announce("Third-person camera.", AnnouncementPriority.Polite);
             }
@@ -907,7 +933,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             _mouselookYaw = MathF.IEEERemainder(_mouselookYaw - deltaX * MouselookRadiansPerPixel, MathF.Tau);
-            _mouselookPitch = Math.Clamp(_mouselookPitch - deltaY * MouselookRadiansPerPixel, -MaximumMouselookPitch, MaximumMouselookPitch);
+            // Inverted pitch: pointer-down (positive deltaY) raises the view, matching the user's
+            // requested mouse look direction.
+            _mouselookPitch = Math.Clamp(_mouselookPitch + deltaY * MouselookRadiansPerPixel, -MaximumMouselookPitch, MaximumMouselookPitch);
             var client = _session.Client;
             if (client is null)
             {
@@ -922,7 +950,72 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             _mouselookLookTimestamp = now;
+            UpdateMouselookLookAt(client);
             _ = PushMouselookLookAsync(client);
+        }
+
+        /// <summary>
+        /// Broadcasts the mouselook gaze as LL_HUD_EFFECT_LOOKAT (LLAgentCamera::setLookAt with
+        /// LOOKAT_TARGET_MOUSELOOK) and applies it locally so the third-person self avatar looks where
+        /// the first-person view does. The client keeps the effect id stable and gates updates to the
+        /// official 4 Hz / 5 cm rule. Disabled hints clear the effect.
+        /// </summary>
+        private void UpdateMouselookLookAt(SecondLifeClient client)
+        {
+            if (_isMouselook == false || _settings.WorldLookAtHints == false)
+            {
+                ClearLookAt(client);
+                return;
+            }
+
+            // The official sender caps hint targets at 2 m from the head (LimitLookAtTarget,
+            // llhudeffectlookat.cpp:428-449); the eye is at the head in mouselook.
+            var target = RenderCamera.CapturePose().Eye + (MouselookHeading * 2f);
+            var selfId = _selfId;
+            if (selfId != Guid.Empty)
+            {
+                InjectLookAt(selfId, Guid.Empty, target, SimMessages.LookAtTargetMouselook);
+            }
+
+            _ = SendLookAtAsync(client, ViewerEffectLookAtTarget.Mouselook, Guid.Empty, target);
+        }
+
+        /// <summary>Removes the self look-at pose and clears the broadcast effect.</summary>
+        private void ClearLookAt(SecondLifeClient client)
+        {
+            var selfId = _selfId;
+            if (selfId != Guid.Empty)
+            {
+                RemoveAvatarLookAt(selfId);
+            }
+
+            _ = SendLookAtClearAsync(client);
+        }
+
+        private async Task SendLookAtAsync(
+            SecondLifeClient client,
+            ViewerEffectLookAtTarget target,
+            Guid targetObjectId,
+            Vector3 position)
+        {
+            try
+            {
+                await client.Effects.LookAtAsync(target, targetObjectId, position, _sessionLifetime.Token).ConfigureAwait(true);
+            }
+            catch (Exception exception) when (exception is OperationCanceledException or InvalidOperationException)
+            {
+            }
+        }
+
+        private async Task SendLookAtClearAsync(SecondLifeClient client)
+        {
+            try
+            {
+                await client.Effects.ClearLookAtAsync(_sessionLifetime.Token).ConfigureAwait(true);
+            }
+            catch (Exception exception) when (exception is OperationCanceledException or InvalidOperationException)
+            {
+            }
         }
 
         private async Task PushMouselookLookAsync(SecondLifeClient client)
@@ -946,6 +1039,35 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// first sample starts from the current body heading. A script holding either yaw control blocks
         /// the turn entirely, matching LLAgent::yaw (llagent.cpp:1524-1530,3502-3506).
         /// </summary>
+        /// <summary>
+        /// Grab edge auto-rotation: LLAgent::yaw through the movement controller (script yaw
+        /// controls still block it). Quiet when the session is closing.
+        /// </summary>
+        public void YawBy(float deltaYaw)
+        {
+            if (float.IsFinite(deltaYaw) == false || _session.Client is not { } client)
+            {
+                return;
+            }
+
+            _ = YawByCoreAsync(client, deltaYaw);
+        }
+
+        private async Task YawByCoreAsync(SecondLifeClient client, float deltaYaw)
+        {
+            try
+            {
+                await client.Movement.YawAsync(deltaYaw, _sessionLifetime.Token).ConfigureAwait(true);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception exception)
+            {
+                DiagnosticsHub.Record("grab", "Grab edge turn ignored.", new { error = exception.Message });
+            }
+        }
+
         public void SteerCameraBy(float deltaYaw)
         {
             if (float.IsFinite(deltaYaw) == false)
@@ -1490,6 +1612,29 @@ namespace LibFopSLop.Avalonia.ViewModels
                 await client.Teleport.ToLandmarkAsync(Guid.Empty, _sessionLifetime.Token).ConfigureAwait(true);
                 MovementStatus = "Arrived home.";
                 Announcer.Announce("Arrived home.", AnnouncementPriority.Polite);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        private async Task SetHomeToHereAsync()
+        {
+            var client = _session.Client;
+            if (client?.Avatar.Location is not { } location)
+            {
+                return;
+            }
+
+            try
+            {
+                MovementStatus = "Setting home…";
+                var accepted = await client.Agent
+                    .SetHomeLocationAsync(location.Position, client.Avatar.Heading, _sessionLifetime.Token)
+                    .ConfigureAwait(true);
+                MovementStatus = accepted ? "Home set." : "Home was not updated.";
+                Announcer.Announce(MovementStatus, AnnouncementPriority.Polite);
             }
             catch (Exception exception)
             {

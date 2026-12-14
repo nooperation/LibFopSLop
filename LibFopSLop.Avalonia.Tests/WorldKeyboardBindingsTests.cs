@@ -52,6 +52,14 @@ namespace LibFopSLop.Avalonia.Tests
         [InlineData(Key.PageDown, KeyModifiers.Alt, WorldCameraInput.OrbitDown)]
         [InlineData(Key.W, KeyModifiers.Alt | KeyModifiers.Control, WorldCameraInput.OrbitUp)]
         [InlineData(Key.S, KeyModifiers.Alt | KeyModifiers.Control, WorldCameraInput.OrbitDown)]
+        // Extra modifiers fall through to the less specific Alt binding, like the official subset
+        // match (llviewerinput.cpp): Ctrl+Alt+Left orbits and Ctrl+Alt+PageUp pitches.
+        [InlineData(Key.Left, KeyModifiers.Alt | KeyModifiers.Control, WorldCameraInput.OrbitLeft)]
+        [InlineData(Key.Right, KeyModifiers.Alt | KeyModifiers.Control, WorldCameraInput.OrbitRight)]
+        [InlineData(Key.PageUp, KeyModifiers.Alt | KeyModifiers.Control, WorldCameraInput.OrbitUp)]
+        [InlineData(Key.PageDown, KeyModifiers.Alt | KeyModifiers.Control, WorldCameraInput.OrbitDown)]
+        [InlineData(Key.A, KeyModifiers.Alt | KeyModifiers.Control, WorldCameraInput.OrbitLeft)]
+        [InlineData(Key.E, KeyModifiers.Alt | KeyModifiers.Control | KeyModifiers.Shift, WorldCameraInput.OrbitUp)]
         [InlineData(Key.A, KeyModifiers.Alt | KeyModifiers.Control | KeyModifiers.Shift, WorldCameraInput.PanLeft)]
         [InlineData(Key.Right, KeyModifiers.Alt | KeyModifiers.Control | KeyModifiers.Shift, WorldCameraInput.PanRight)]
         [InlineData(Key.W, KeyModifiers.Alt | KeyModifiers.Control | KeyModifiers.Shift, WorldCameraInput.PanUp)]
@@ -81,8 +89,10 @@ namespace LibFopSLop.Avalonia.Tests
         [InlineData(Key.Q, KeyModifiers.Shift, WorldCameraInput.RollLeft)]
         [InlineData(Key.E, KeyModifiers.Shift, WorldCameraInput.RollRight)]
         [InlineData(Key.Q, KeyModifiers.None, WorldCameraInput.None)]
-        [InlineData(Key.Q, KeyModifiers.Shift | KeyModifiers.Alt, WorldCameraInput.None)]
-        [InlineData(Key.Q, KeyModifiers.Shift | KeyModifiers.Control, WorldCameraInput.None)]
+        // Extra modifiers do not cancel a binding (subset matching); the world handler resolves
+        // Ctrl+Shift+Q/E to roll_reset before asking for a held roll.
+        [InlineData(Key.Q, KeyModifiers.Shift | KeyModifiers.Alt, WorldCameraInput.RollLeft)]
+        [InlineData(Key.Q, KeyModifiers.Shift | KeyModifiers.Control, WorldCameraInput.RollLeft)]
         public void OfficialRollKeysMapToCameraRoll(Key key, KeyModifiers modifiers, WorldCameraInput expected)
         {
             Assert.Equal(expected, WorldKeyboardBindings.RollForKey(key, modifiers));
@@ -93,6 +103,7 @@ namespace LibFopSLop.Avalonia.Tests
         {
             Assert.True(WorldKeyboardBindings.IsRollResetKey(Key.Q, KeyModifiers.Control | KeyModifiers.Shift));
             Assert.True(WorldKeyboardBindings.IsRollResetKey(Key.E, KeyModifiers.Control | KeyModifiers.Shift));
+            Assert.True(WorldKeyboardBindings.IsRollResetKey(Key.Q, KeyModifiers.Control | KeyModifiers.Shift | KeyModifiers.Alt));
             Assert.False(WorldKeyboardBindings.IsRollResetKey(Key.Q, KeyModifiers.Shift));
             Assert.False(WorldKeyboardBindings.IsRollResetKey(Key.E, KeyModifiers.Control));
         }
@@ -116,7 +127,8 @@ namespace LibFopSLop.Avalonia.Tests
         {
             Assert.True(WorldKeyboardBindings.IsCrouchToggleKey(Key.C, KeyModifiers.Shift));
             Assert.False(WorldKeyboardBindings.IsCrouchToggleKey(Key.C, KeyModifiers.None));
-            Assert.False(WorldKeyboardBindings.IsCrouchToggleKey(Key.C, KeyModifiers.Shift | KeyModifiers.Control));
+            // Ctrl+Shift+C still matches toggle_down under the official subset rule.
+            Assert.True(WorldKeyboardBindings.IsCrouchToggleKey(Key.C, KeyModifiers.Shift | KeyModifiers.Control));
             // The plain C push-down binding is unchanged.
             Assert.Null(WorldKeyboardBindings.MovementForKey(Key.C, shift: true));
             Assert.True(WorldKeyboardBindings.IsDownKey(Key.C));
@@ -163,6 +175,11 @@ namespace LibFopSLop.Avalonia.Tests
         [InlineData(Key.D, KeyModifiers.Shift, WorldCameraInput.None)]
         // Alt and Ctrl keep the third-person camera bindings.
         [InlineData(Key.W, KeyModifiers.Alt, WorldCameraInput.None)]
+        // Ctrl+Alt + E/C/PageUp/PageDown are spin_over/spin_under (camera pitch), not jump/down.
+        [InlineData(Key.E, KeyModifiers.Control | KeyModifiers.Alt, WorldCameraInput.OrbitUp)]
+        [InlineData(Key.PageUp, KeyModifiers.Control | KeyModifiers.Alt, WorldCameraInput.OrbitUp)]
+        [InlineData(Key.C, KeyModifiers.Control | KeyModifiers.Alt, WorldCameraInput.OrbitDown)]
+        [InlineData(Key.PageDown, KeyModifiers.Control | KeyModifiers.Alt, WorldCameraInput.OrbitDown)]
         public void OfficialSittingCameraKeysMapToTheOrbitCamera(Key key, KeyModifiers modifiers, WorldCameraInput expected)
         {
             Assert.Equal(expected, WorldKeyboardBindings.SittingCameraForKey(key, modifiers));

@@ -21,6 +21,9 @@ namespace LibFopSLop.Avalonia.Controls
         public const uint DepthBufferBit = 0x00000100;
         public const uint DepthTest = 0x0B71;
         public const uint LessOrEqual = 0x0203;
+        public const uint Greater = 0x0204;
+        public const uint GreaterOrEqual = 0x0206;
+        public const uint Always = 0x0207;
         public const uint CullFaceCapability = 0x0B44;
         public const uint Front = 0x0404;
         public const uint Back = 0x0405;
@@ -45,6 +48,7 @@ namespace LibFopSLop.Avalonia.Controls
         public const uint TextureMinFilter = 0x2801;
         public const uint TextureMagFilter = 0x2800;
         public const uint TextureMaxLevel = 0x813D;
+        public const uint TextureBaseLevel = 0x813C;
         // EXT_texture_filter_anisotropic: texture parameter and the advertised maximum query.
         public const uint TextureMaxAnisotropy = 0x84FE;
         public const uint MaxTextureMaxAnisotropy = 0x84FF;
@@ -54,6 +58,7 @@ namespace LibFopSLop.Avalonia.Controls
         public const int LinearMipmapLinear = 0x2703;
         public const int Rgba = 0x1908;
         public const int Rgba32F = 0x8814;
+        public const int Rgba16F = 0x881A;
         public const uint UnsignedByte = 0x1401;
         public const uint Texture0 = 0x84C0;
         public const uint Blend = 0x0BE2;

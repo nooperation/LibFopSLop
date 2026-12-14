@@ -20,7 +20,14 @@ namespace LibFopSLop.Avalonia.World
         /// signaled ANIM_AGENT_AWAY / ANIM_AGENT_DO_NOT_DISTURB animations as LLVOAvatar::idleUpdateNameTagText
         /// does, not the AgentUpdate control flags; the title is the avatar's Title name-value pair.
         /// </summary>
-        public static WorldAvatarNameTag? Create(string? displayName, string? username, string? legacyName, bool away = false, bool busy = false, string? title = null)
+        public static WorldAvatarNameTag? Create(
+            string? displayName,
+            string? username,
+            string? legacyName,
+            bool away = false,
+            bool busy = false,
+            string? title = null,
+            bool loading = false)
         {
             var display = Clean(displayName);
             var legacy = Clean(legacyName);
@@ -49,13 +56,25 @@ namespace LibFopSLop.Avalonia.World
                 secondary = string.Empty;
             }
 
-            var status = (away, busy) switch
+            // The official status line joins every active state in this order (llvoavatar.cpp:
+            // 3721-3753). Loading is getHasMissingParts, i.e. the avatar still shows the cloud.
+            var statusParts = new List<string>(3);
+            if (away)
             {
-                (true, true) => "Away, Do Not Disturb",
-                (true, false) => "Away",
-                (false, true) => "Do Not Disturb",
-                _ => string.Empty,
-            };
+                statusParts.Add("Away");
+            }
+
+            if (busy)
+            {
+                statusParts.Add("Do Not Disturb");
+            }
+
+            if (loading)
+            {
+                statusParts.Add("Loading");
+            }
+
+            var status = string.Join(", ", statusParts);
             return new WorldAvatarNameTag(primary, secondary, status, CleanTitle(title));
         }
 
@@ -128,7 +147,8 @@ namespace LibFopSLop.Avalonia.World
         string? LegacyName,
         bool Away = false,
         bool Busy = false,
-        string? Title = null);
+        string? Title = null,
+        bool Loading = false);
 
     /// <summary>
     /// Immutable id-to-name snapshot the viewport queries while drawing floating name tags. The
@@ -152,6 +172,9 @@ namespace LibFopSLop.Avalonia.World
 
         public int Count => _tags.Count;
 
+        /// <summary>The residents this snapshot has tags for.</summary>
+        public IEnumerable<Guid> AvatarIds => _tags.Keys;
+
         public bool TryGet(Guid avatarId, out WorldAvatarNameTag tag)
         {
             return _tags.TryGetValue(avatarId, out tag!);
@@ -174,7 +197,7 @@ namespace LibFopSLop.Avalonia.World
                     continue;
                 }
 
-                if (WorldAvatarNameTag.Create(entry.DisplayName, entry.Username, entry.LegacyName, entry.Away, entry.Busy, entry.Title) is { } tag)
+                if (WorldAvatarNameTag.Create(entry.DisplayName, entry.Username, entry.LegacyName, entry.Away, entry.Busy, entry.Title, entry.Loading) is { } tag)
                 {
                     tags[entry.AvatarId] = tag;
                 }
@@ -216,7 +239,7 @@ namespace LibFopSLop.Avalonia.World
     /// </summary>
     public static class WorldAvatarNameTagLayout
     {
-        /// <summary>The world view's vertical field of view (60 degrees, matching CreateViewProjection).</summary>
+        /// <summary>The default vertical field of view (60 degrees); callers pass the current FOV when zoomed.</summary>
         public const float VerticalFieldOfViewRadians = MathF.PI / 3f;
 
         /// <summary>Height of the tag in metres before the pixel clamp. At 3 m this is about 52 DIP.</summary>
@@ -226,8 +249,21 @@ namespace LibFopSLop.Avalonia.World
         public const float MinimumHeightDip = 20f;
         public const float MaximumHeightDip = 52f;
 
-        /// <summary>The tag fades linearly over the last fraction of the draw distance.</summary>
-        public const float FadeStartFraction = 0.8f;
+        /// <summary>
+        /// LLVOAvatar::idleUpdateNameTagText sets the name tag fade distance to CHAT_NORMAL_RADIUS
+        /// (20 m) with a 5 m range, and to twice that (40 m) while chat is visible
+        /// (llvoavatar.cpp:3658,3822,3893; indra_constants.h:266).
+        /// </summary>
+        public const float FadeDistanceMeters = 20f;
+        public const float FadeRangeMeters = 5f;
+        public const float BubbleFadeDistanceMeters = FadeDistanceMeters * 2f;
+
+        /// <summary>
+        /// The official alpha additionally ramps by the avatar's apparent angle: full at 5 degrees,
+        /// zero at 2 degrees (llvoavatar.cpp:3618-3636).
+        /// </summary>
+        public const float ApparentAngleFullDegrees = 5f;
+        public const float ApparentAngleZeroDegrees = 2f;
 
         /// <summary>Head-top height above the avatar root for full character geometry, in metres.</summary>
         public const float FullGeometryHeadHeightMeters = 1.95f;
@@ -290,7 +326,33 @@ namespace LibFopSLop.Avalonia.World
             float viewportHeight,
             out Vector2 screen)
         {
+            return TryProjectToScreen(
+                renderPosition,
+                viewProjection,
+                viewportWidth,
+                viewportHeight,
+                out screen,
+                out _);
+        }
+
+        /// <summary>
+        /// Projects a render-space point and also returns its window-space depth in [0, 1]. The
+        /// official HUD passes depth-test name tags and hover text against the scene
+        /// (llhudnametag.cpp:294-308, llhudtext.cpp:100-107); the depth is the same value the
+        /// perspective divide writes for a scene fragment at that point, so the HUD quads can be
+        /// compared against the scene depth buffer. A camera-facing billboard sits on a plane of
+        /// constant view depth, so one anchor depth represents the whole tag.
+        /// </summary>
+        public static bool TryProjectToScreen(
+            Vector3 renderPosition,
+            Matrix4x4 viewProjection,
+            float viewportWidth,
+            float viewportHeight,
+            out Vector2 screen,
+            out float windowDepth)
+        {
             screen = default;
+            windowDepth = 1f;
             if (float.IsFinite(renderPosition.X) == false
                 || float.IsFinite(renderPosition.Y) == false
                 || float.IsFinite(renderPosition.Z) == false
@@ -309,7 +371,10 @@ namespace LibFopSLop.Avalonia.World
             var inverseW = 1f / clip.W;
             var ndcX = clip.X * inverseW;
             var ndcY = clip.Y * inverseW;
-            if (float.IsFinite(ndcX) == false || float.IsFinite(ndcY) == false)
+            var ndcZ = clip.Z * inverseW;
+            if (float.IsFinite(ndcX) == false
+                || float.IsFinite(ndcY) == false
+                || float.IsFinite(ndcZ) == false)
             {
                 return false;
             }
@@ -317,6 +382,7 @@ namespace LibFopSLop.Avalonia.World
             screen = new Vector2(
                 (ndcX * 0.5f + 0.5f) * viewportWidth,
                 (0.5f - ndcY * 0.5f) * viewportHeight);
+            windowDepth = Math.Clamp(ndcZ * 0.5f + 0.5f, 0f, 1f);
             return true;
         }
 
@@ -327,9 +393,10 @@ namespace LibFopSLop.Avalonia.World
         public static float HeightPixelsForDistance(
             float distanceMeters,
             float viewportHeightPixels,
-            float pixelScale)
+            float pixelScale,
+            float fieldOfViewRadians = VerticalFieldOfViewRadians)
         {
-            var focalLength = viewportHeightPixels * 0.5f / MathF.Tan(VerticalFieldOfViewRadians * 0.5f);
+            var focalLength = viewportHeightPixels * 0.5f / MathF.Tan(fieldOfViewRadians * 0.5f);
             var height = WorldHeightMeters * focalLength / MathF.Max(distanceMeters, 0.001f);
             var scale = MathF.Max(pixelScale, 0.01f);
             var minimum = MinimumHeightDip * scale;
@@ -337,24 +404,59 @@ namespace LibFopSLop.Avalonia.World
             return Math.Clamp(height, minimum, maximum);
         }
 
-        /// <summary>1 near the camera, ramping to 0 across the last fifth of the draw distance.</summary>
-        public static float FadeAlpha(float distanceMeters, float drawDistanceMeters)
+        /// <summary>
+        /// LLHUDText's fade alpha: full until the fade distance (20 m, or 40 m while chat is shown),
+        /// then linearly to zero over the 5 m range (llhudtext.cpp:124-135).
+        /// </summary>
+        public static float FadeAlpha(float distanceMeters, bool chatBubble = false)
         {
-            if (drawDistanceMeters <= 0 || distanceMeters >= drawDistanceMeters)
+            if (float.IsFinite(distanceMeters) == false)
             {
                 return 0;
             }
 
-            var fadeStart = drawDistanceMeters * FadeStartFraction;
+            var fadeStart = chatBubble ? BubbleFadeDistanceMeters : FadeDistanceMeters;
             if (distanceMeters <= fadeStart)
             {
                 return 1;
             }
 
-            return Math.Clamp(
-                (drawDistanceMeters - distanceMeters) / (drawDistanceMeters - fadeStart),
-                0,
-                1);
+            var fadeEnd = fadeStart + FadeRangeMeters;
+            if (distanceMeters >= fadeEnd)
+            {
+                return 0;
+            }
+
+            return Math.Clamp((fadeEnd - distanceMeters) / FadeRangeMeters, 0, 1);
+        }
+
+        /// <summary>
+        /// The apparent-angle alpha from LLVOAvatar::idleUpdateNameTagText: the angle is
+        /// atan2(avatar bounding radius, distance) in degrees, full above 5 degrees and zero below 2.
+        /// </summary>
+        public static float ApparentAngleAlpha(float avatarRadiusMeters, float distanceMeters)
+        {
+            if (float.IsFinite(avatarRadiusMeters) == false
+                || float.IsFinite(distanceMeters) == false)
+            {
+                return 0;
+            }
+            if (distanceMeters <= 0.001f)
+            {
+                return 1;
+            }
+
+            var angle = MathF.Atan2(MathF.Max(avatarRadiusMeters, 0.01f), distanceMeters) * (180f / MathF.PI);
+            if (angle >= ApparentAngleFullDegrees)
+            {
+                return 1;
+            }
+            if (angle <= ApparentAngleZeroDegrees)
+            {
+                return 0;
+            }
+
+            return (angle - ApparentAngleZeroDegrees) / (ApparentAngleFullDegrees - ApparentAngleZeroDegrees);
         }
     }
 

@@ -14,9 +14,34 @@ namespace LibFopSLop.Avalonia.Character
         IReadOnlyList<SecondLifePositionKey> PositionKeys);
 
     /// <summary>
+    /// One LLKeyframeMotion joint constraint: an IK chain that steers the chain's joints toward a
+    /// target volume over the given time window. Solved each avatar tick by
+    /// <see cref="SecondLifeConstraintSolver"/>.
+    /// </summary>
+    public sealed record SecondLifeAnimationConstraint(
+        int ChainLength,
+        byte ConstraintType,
+        string SourceVolume,
+        Vector3 SourceOffset,
+        string TargetVolume,
+        Vector3 TargetOffset,
+        Vector3 TargetDirection,
+        float EaseInStart,
+        float EaseInStop,
+        float EaseOutStart,
+        float EaseOutStop)
+    {
+        /// <summary>The target volume name GROUND selects the ground target type (llkeyframemotion.cpp:1899).</summary>
+        public bool IsGroundTarget => string.Equals(TargetVolume, "GROUND", StringComparison.Ordinal);
+
+        /// <summary>A non-zero target direction marks mUseTargetOffset in the viewer's constraint setup.</summary>
+        public bool UsesTargetDirection => TargetDirection != Vector3.Zero;
+    }
+
+    /// <summary>
     /// One Linden keyframe animation (.anm) decoded from the viewer's LLKeyframeMotion binary format.
-    /// Only joint rotation and position curves are used; constraints, hand pose morphs and scale curves
-    /// are not applied (the hand pose value is parsed for diagnostics and future morph support).
+    /// Joint rotation and position curves drive the skeleton; the hand pose header drives morphs and
+    /// constraints drive <see cref="SecondLifeConstraintSolver"/>. Scale curves are not applied.
     /// </summary>
     public sealed class SecondLifeAnimation
     {
@@ -53,7 +78,8 @@ namespace LibFopSLop.Avalonia.Character
             float easeInDuration,
             float easeOutDuration,
             uint handPose,
-            IReadOnlyList<SecondLifeJointAnimation> joints)
+            IReadOnlyList<SecondLifeJointAnimation> joints,
+            IReadOnlyList<SecondLifeAnimationConstraint> constraints)
         {
             BasePriority = basePriority;
             Duration = duration;
@@ -64,6 +90,7 @@ namespace LibFopSLop.Avalonia.Character
             EaseOutDuration = easeOutDuration;
             HandPose = handPose;
             Joints = joints;
+            Constraints = constraints;
         }
 
         public int BasePriority { get; }
@@ -84,6 +111,23 @@ namespace LibFopSLop.Avalonia.Character
         public uint HandPose { get; }
 
         public IReadOnlyList<SecondLifeJointAnimation> Joints { get; }
+
+        /// <summary>The animation's joint constraints, solved each tick by <see cref="SecondLifeConstraintSolver"/>.</summary>
+        public IReadOnlyList<SecondLifeAnimationConstraint> Constraints { get; }
+
+        /// <summary>Rough managed bytes of the decoded curves, used by the /memory census.</summary>
+        public long EstimateMemoryBytes()
+        {
+            long bytes = 0;
+            foreach (var joint in Joints)
+            {
+                bytes += (long)joint.JointName.Length * 2;
+                bytes += joint.RotationKeys.Count * (sizeof(float) + 16);
+                bytes += joint.PositionKeys.Count * (sizeof(float) + 12);
+            }
+
+            return bytes;
+        }
 
         public static SecondLifeAnimation Load(byte[] data)
         {
@@ -150,7 +194,7 @@ namespace LibFopSLop.Avalonia.Character
                 joints.Add(new SecondLifeJointAnimation(jointName, priority, rotationKeys, positionKeys));
             }
 
-            SkipConstraints(reader);
+            var constraints = ReadConstraints(reader);
             return new SecondLifeAnimation(
                 basePriority,
                 duration,
@@ -160,7 +204,8 @@ namespace LibFopSLop.Avalonia.Character
                 easeInDuration,
                 easeOutDuration,
                 handPose,
-                joints.AsReadOnly());
+                joints.AsReadOnly(),
+                constraints);
         }
 
         /// <summary>Maps elapsed playback seconds into the animation's loop window (LLKeyframeMotion::update).</summary>
@@ -582,12 +627,17 @@ namespace LibFopSLop.Avalonia.Character
             return byTime.Values.OrderBy(key => key.Time).ToArray();
         }
 
-        private static void SkipConstraints(BinaryReader reader)
+        /// <summary>
+        /// Reads the LLKeyframeMotion constraint block (llkeyframemotion.cpp:1807-1930). Volume names
+        /// are 16-byte fixed strings; each constraint is 86 bytes. The values are exposed to the
+        /// joint constraint solver and to diagnostics.
+        /// </summary>
+        private static IReadOnlyList<SecondLifeAnimationConstraint> ReadConstraints(BinaryReader reader)
         {
             var count = ReadInt32(reader);
             if (count <= 0 || count > 10)
             {
-                return;
+                return Array.Empty<SecondLifeAnimationConstraint>();
             }
 
             const int ConstraintBytes = 1 + 1 + 16 + 12 + 16 + 12 + 12 + 4 * 4;
@@ -597,7 +647,61 @@ namespace LibFopSLop.Avalonia.Character
                 throw new InvalidDataException("The animation constraints are truncated.");
             }
 
-            reader.BaseStream.Seek(required, SeekOrigin.Current);
+            var constraints = new List<SecondLifeAnimationConstraint>(count);
+            for (var index = 0; index < count; index++)
+            {
+                var chainLength = reader.ReadByte();
+                var constraintType = reader.ReadByte();
+                var sourceVolume = ReadFixedVolumeName(reader);
+                var sourceOffset = ReadVector3(reader);
+                var targetVolume = ReadFixedVolumeName(reader);
+                var targetOffset = ReadVector3(reader);
+                var targetDirection = ReadVector3(reader);
+                var easeInStart = ReadSingle(reader);
+                var easeInStop = ReadSingle(reader);
+                var easeOutStart = ReadSingle(reader);
+                var easeOutStop = ReadSingle(reader);
+                constraints.Add(new SecondLifeAnimationConstraint(
+                    chainLength,
+                    constraintType,
+                    sourceVolume,
+                    sourceOffset,
+                    targetVolume,
+                    targetOffset,
+                    targetDirection,
+                    easeInStart,
+                    easeInStop,
+                    easeOutStart,
+                    easeOutStop));
+            }
+
+            return constraints.AsReadOnly();
+        }
+
+        private static string ReadFixedVolumeName(BinaryReader reader)
+        {
+            var bytes = reader.ReadBytes(16);
+            if (bytes.Length != 16)
+            {
+                throw new InvalidDataException("The animation constraint volume name is truncated.");
+            }
+
+            var terminator = Array.IndexOf(bytes, (byte)0);
+            var length = terminator >= 0 ? terminator : bytes.Length;
+            return Encoding.UTF8.GetString(bytes, 0, length);
+        }
+
+        private static Vector3 ReadVector3(BinaryReader reader)
+        {
+            var value = new Vector3(ReadSingle(reader), ReadSingle(reader), ReadSingle(reader));
+            if (float.IsFinite(value.X) == false
+                || float.IsFinite(value.Y) == false
+                || float.IsFinite(value.Z) == false)
+            {
+                throw new InvalidDataException("An animation constraint vector is not finite.");
+            }
+
+            return value;
         }
 
         private static Quaternion CreateEulerZyx(float xDegrees, float yDegrees, float zDegrees)

@@ -128,6 +128,35 @@ namespace LibFopSLop.Avalonia.Tests
             Assert.Equal(height, width, 3);
         }
 
+        [Fact]
+        public void CaptureHudIncludesOnlyTheSelfAvatarAndItsHudSubtrees()
+        {
+            var scene = new WorldScene();
+            var avatarId = Guid.NewGuid();
+            var hudId = Guid.NewGuid();
+            var hudChildId = Guid.NewGuid();
+            var handId = Guid.NewGuid();
+            var otherAvatarId = Guid.NewGuid();
+            scene.AddOrUpdate(CreateAvatar(avatarId));
+            scene.AddOrUpdate(CreateAvatar(otherAvatarId));
+            scene.AddOrUpdate(CreateAttachment(hudId, WorldHudLayout.Center));
+            scene.AddOrUpdate(CreateAttachment(hudChildId, 0) with { LocalId = 44, ParentLocalId = 43 });
+            scene.AddOrUpdate(CreateAttachment(handId, 6) with { LocalId = 45 });
+
+            var hudSnapshot = scene.CaptureHud(avatarId);
+
+            Assert.NotNull(hudSnapshot);
+            Assert.Contains(hudSnapshot.Objects, item => item.Id == avatarId);
+            Assert.Contains(hudSnapshot.Objects, item => item.Id == hudId);
+            Assert.Contains(hudSnapshot.Objects, item => item.Id == hudChildId);
+            Assert.DoesNotContain(hudSnapshot.Objects, item => item.Id == handId);
+            Assert.DoesNotContain(hudSnapshot.Objects, item => item.Id == otherAvatarId);
+            var mesh = WorldHudOverlayBuilder.Build(hudSnapshot, avatarId, 16f / 9f);
+            Assert.NotNull(mesh);
+            Assert.NotEmpty(mesh!.Vertices);
+            Assert.Null(scene.CaptureHud(Guid.NewGuid()));
+        }
+
         private static WorldSceneObject CreateAttachment(Guid attachmentId, byte attachmentPoint)
         {
             return new WorldSceneObject(

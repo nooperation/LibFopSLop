@@ -190,6 +190,14 @@ namespace LibFopSLop.Avalonia.World
 
         public int TextureCoordinateSet { get; init; }
 
+        /// <summary>
+        /// True when the base texture transform was baked into UV0 at build time. UV1 then carries
+        /// the authored surface coordinate, which picking reports as llDetectedTouchST; UV0 is the
+        /// texture-space coordinate (llDetectedTouchUV). This lets model-space faces that differ only
+        /// by their texture scale/offset share one draw batch.
+        /// </summary>
+        public bool TextureTransformBaked { get; init; }
+
         public bool Fullbright { get; init; }
 
         public float Glow { get; init; }
@@ -260,6 +268,12 @@ namespace LibFopSLop.Avalonia.World
         public float AlphaCutoff { get; init; } = 0.5f;
 
         public bool DoubleSided { get; init; }
+
+        /// <summary>
+        /// Classic hair/skirt material: drawn with LLViewerJoint's transparent sequence (three passes
+        /// above 64x64 px, inside/outside culling below) instead of one blended pass.
+        /// </summary>
+        public bool AvatarTransparent { get; init; }
 
         public bool IsUnlit { get; init; }
 

@@ -23,6 +23,34 @@ namespace LibFopSLop.Avalonia.World
         Vector2[] TextureCoordinates,
         uint[] Indices)
     {
+        /// <summary>Rough managed bytes of the decoded arrays, used by the /memory census.</summary>
+        public long EstimateMemoryBytes()
+        {
+            long bytes = (Positions.LongLength * 12)
+                + (Normals.LongLength * 12)
+                + (TextureCoordinates.LongLength * 8)
+                + (Indices.LongLength * 4)
+                + ((MaterialSlots?.LongLength ?? 0) * 4)
+                + ((TextureCoordinates1?.LongLength ?? 0) * 8)
+                + ((TextureCoordinates2?.LongLength ?? 0) * 8)
+                + ((TextureCoordinates3?.LongLength ?? 0) * 8)
+                + ((VertexColors?.LongLength ?? 0) * 16)
+                + (Materials.Count * 256);
+            if (SkinWeights is { } weights)
+            {
+                bytes += weights.JointIndices.LongLength + (weights.Weights.LongLength * 16);
+            }
+
+            if (Skin is { } skin)
+            {
+                bytes += (skin.InverseBindMatrices.LongLength * 64)
+                    + ((skin.AltInverseBindMatrices?.LongLength ?? 0) * 64)
+                    + skin.JointNames.Sum(name => (long)name.Length * 2);
+            }
+
+            return bytes;
+        }
+
         public int[]? MaterialSlots { get; init; }
 
         /// <summary>When set, Positions/Indices are empty and the volume builder samples this map.</summary>
@@ -127,6 +155,19 @@ namespace LibFopSLop.Avalonia.World
         /// </summary>
         public LibFopSLop.Client.ObjectClickAction ClickAction { get; init; }
 
+        /// <summary>
+        /// The object's owner from the object update. Used to skip particle sources owned by a muted
+        /// resident (llviewerpartsim.cpp:743-746); worn attachments carry the avatar's id.
+        /// </summary>
+        public Guid OwnerId { get; init; }
+
+        /// <summary>
+        /// False while an avatar's shape or essential baked textures have not arrived, so the
+        /// overlay draws the official particle cloud instead of a default body
+        /// (LLVOAvatar::getHasMissingParts / idleUpdateLoadingEffect).
+        /// </summary>
+        public bool AppearanceLoaded { get; init; } = true;
+
         public byte Variant { get; init; }
 
         /// <summary>
@@ -188,6 +229,12 @@ namespace LibFopSLop.Avalonia.World
 
         /// <summary>The simulator's last reported acceleration.</summary>
         public Vector3 Acceleration { get; init; }
+
+        /// <summary>
+        /// Angular velocity in Second Life axes (radians/second) from the last terse update, used by
+        /// the viewer-side motion interpolation (LLViewerObject::applyAngularVelocity).
+        /// </summary>
+        public Vector3 AngularVelocity { get; init; }
 
         /// <summary>The <see cref="System.Diagnostics.Stopwatch"/> timestamp of the update that carried the motion above.</summary>
         public long MotionTimestamp { get; init; }
@@ -322,6 +369,9 @@ namespace LibFopSLop.Avalonia.World
         long AvatarVersionChangesFromGeometry,
         long AvatarVersionChangesFromMaterials,
         long AvatarVersionChangesFromBulk,
+        long StaticCellEpochBumps,
+        long StaticCellUnresolvedChildMarks,
+        long StaticCellMarks,
         string LastStaticUpdateDetail);
 
     public sealed class WorldScene
@@ -399,6 +449,10 @@ namespace LibFopSLop.Avalonia.World
         // Capture-cache invalidators for state that has no public revision of its own.
         private long _attachmentStateVersion;
         private long _objectTransformVersion;
+        // Advances when viewer-side motion interpolation moves objects. Kept out of _revision so the
+        // mesh rebuild scheduler does not rebuild static geometry on every dead-reckoned frame, but
+        // included in the snapshot cache key so diagnostics/picking captures see live positions.
+        private long _motionRevision;
         private long _snapshotContentVersion;
         private WorldSceneSnapshot? _cachedStaticSnapshot;
         private WorldSceneSnapshot? _cachedFullSnapshot;
@@ -415,6 +469,7 @@ namespace LibFopSLop.Avalonia.World
             long AvatarGeometryVersion,
             long ObjectTransformVersion,
             long ContentVersion,
+            long MotionRevision,
             float? WaterHeight,
             WorldWindField Wind,
             WorldTerrainMaterial TerrainMaterial);
@@ -442,6 +497,9 @@ namespace LibFopSLop.Avalonia.World
         private long _textureRevisionChanges;
         private long _avatarVersionChanges;
         private string _lastStaticUpdateDetail = string.Empty;
+        private long _staticCellEpochBumps;
+        private long _staticCellUnresolvedChildMarks;
+        private long _staticCellMarks;
 
         public long Revision
         {
@@ -450,6 +508,18 @@ namespace LibFopSLop.Avalonia.World
                 lock (_gate)
                 {
                     return _revision;
+                }
+            }
+        }
+
+        /// <summary>Advances when terrain patches, the terrain material or the water height change.</summary>
+        public long TerrainRevision
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _terrainRevision;
                 }
             }
         }
@@ -514,7 +584,12 @@ namespace LibFopSLop.Avalonia.World
         /// <summary>Textures whose RGBA/mip pixels were released after a compressed GPU upload.</summary>
         public long ReleasedTexturePixels => Interlocked.Read(ref _releasedTexturePixels);
 
-        /// <summary>CPU bytes the decoded scene textures currently hold (RGBA plus mip levels).</summary>
+        /// <summary>
+        /// CPU bytes the decoded scene textures currently hold: resident RGBA, the mip chain and the
+        /// compressed BC payload retained for a later GPU re-upload. The compressed payload must count
+        /// here or a released texture looks free while its BC levels stay resident, and the cache grows
+        /// past its byte budget.
+        /// </summary>
         public long TextureBytes
         {
             get
@@ -523,6 +598,43 @@ namespace LibFopSLop.Avalonia.World
                 {
                     return _textureBytes;
                 }
+            }
+        }
+
+        /// <summary>Of <see cref="TextureBytes"/>: the compressed BC payload currently retained.</summary>
+        public long TextureCompressedBytes
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    long bytes = 0;
+                    foreach (var texture in _textures.Values)
+                    {
+                        bytes += texture.Compressed?.ByteCount ?? 0;
+                    }
+
+                    return bytes;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Drops every decoded scene texture. Diagnostics only: the renderer's missing-texture sweep
+        /// re-requests what is still visible on the next frame.
+        /// </summary>
+        public int ForgetAllTextures()
+        {
+            lock (_gate)
+            {
+                var count = _textures.Count;
+                _textures.Clear();
+                _textureLru.Clear();
+                _textureLruNodes.Clear();
+                _textureBytes = 0;
+                _textureRevision++;
+                _textureRevisionChanges++;
+                return count;
             }
         }
 
@@ -544,12 +656,14 @@ namespace LibFopSLop.Avalonia.World
                     return false;
                 }
 
-                _textureBytes -= texture.ByteCount;
-                _textures[textureId] = texture with
+                _textureBytes -= texture.RetainedByteCount;
+                var released = texture with
                 {
                     Rgba = [],
                     MipLevels = null,
                 };
+                _textures[textureId] = released;
+                _textureBytes += released.RetainedByteCount;
                 _snapshotContentVersion++;
                 Interlocked.Increment(ref _releasedTexturePixels);
                 return true;
@@ -679,6 +793,138 @@ namespace LibFopSLop.Avalonia.World
                 transform = Matrix4x4.CreateScale(worldObject.Scale) * local;
                 return true;
             }
+        }
+
+        // LLViewerObject motion interpolation constants (llviewerobject.cpp:129-143).
+        private const float MotionPhysicsTimestep = 1f / 45f;
+        private const double MotionPhaseOutSeconds = 2.0;
+        private const double MotionStopSeconds = 3.0;
+
+        /// <summary>
+        /// Viewer-side dead reckoning for moving prims, porting LLViewerObject::idleUpdate ->
+        /// applyAngularVelocity + interpolateLinearMotion: terse updates carry velocity, acceleration and
+        /// angular velocity, and the renderer predicts each root's transform every frame until the next
+        /// update. Prediction tapers between 2 s and 3 s without an update, matching the official
+        /// phase-out. Selected roots are skipped like the official <c>!isSelected()</c> gate. Scene
+        /// revisions are deliberately untouched: moving roots are already on the dynamic mesh, whose
+        /// model transforms are resolved per draw.
+        /// </summary>
+        public int AdvanceMovingObjectMotion(
+            float deltaSeconds,
+            Func<Guid, bool>? isSelected = null,
+            long? nowTimestamp = null)
+        {
+            if (float.IsFinite(deltaSeconds) == false || deltaSeconds <= 0f)
+            {
+                return 0;
+            }
+
+            var stepSeconds = Math.Clamp(deltaSeconds, 0f, 0.1f);
+            if (stepSeconds <= 0f)
+            {
+                return 0;
+            }
+
+            var now = nowTimestamp ?? Stopwatch.GetTimestamp();
+            var advanced = 0;
+            lock (_gate)
+            {
+                if (_movingObjectCount == 0)
+                {
+                    return 0;
+                }
+
+                foreach (var pair in _objects)
+                {
+                    var worldObject = pair.Value;
+                    if (worldObject.IsMoving == false
+                        || worldObject.Shape == WorldPrimitiveShape.Avatar
+                        || (isSelected is not null && isSelected(worldObject.Id)))
+                    {
+                        continue;
+                    }
+
+                    // Linked children store linkset-local positions, so their linear motion is
+                    // composed through the root and must not be integrated here. Angular velocity is
+                    // a local rotation and is safe for children and attachments (the official applies
+                    // it before its attachment early-out).
+                    var linearRoot = worldObject.ParentLocalId == 0 && worldObject.AttachmentPoint == 0;
+                    var velocity = worldObject.Velocity;
+                    var acceleration = worldObject.Acceleration;
+                    var angularVelocity = worldObject.AngularVelocity;
+                    var spins = angularVelocity.LengthSquared() > 0.00000001f;
+                    if (linearRoot == false && spins == false)
+                    {
+                        continue;
+                    }
+
+                    if (velocity.LengthSquared() < 0.00000001f
+                        && acceleration.LengthSquared() < 0.00000001f
+                        && spins == false)
+                    {
+                        continue;
+                    }
+
+                    // Linear prediction needs a recent update and is phased out; angular velocity
+                    // (llTargetOmega) keeps spinning without further simulator packets, exactly like
+                    // LLViewerObject::applyAngularVelocity running before interpolateLinearMotion.
+                    var linearStep = 0f;
+                    if (linearRoot && worldObject.MotionTimestamp != 0)
+                    {
+                        var sinceUpdate = Stopwatch.GetElapsedTime(worldObject.MotionTimestamp, now).TotalSeconds;
+                        if (sinceUpdate <= MotionStopSeconds)
+                        {
+                            var phase = sinceUpdate > MotionPhaseOutSeconds
+                                ? (float)Math.Clamp(
+                                    (MotionStopSeconds - sinceUpdate) / (MotionStopSeconds - MotionPhaseOutSeconds),
+                                    0.0,
+                                    1.0)
+                                : 1f;
+                            linearStep = stepSeconds * phase;
+                        }
+                    }
+
+                    if (linearStep <= 0f && spins == false)
+                    {
+                        continue;
+                    }
+
+                    var position = worldObject.Position;
+                    var nextVelocity = velocity;
+                    if (linearStep > 0f)
+                    {
+                        position += (velocity + (0.5f * (linearStep - MotionPhysicsTimestep) * acceleration)) * linearStep;
+                        nextVelocity = velocity + (acceleration * linearStep);
+                    }
+
+                    var rotation = worldObject.Rotation;
+                    if (spins)
+                    {
+                        var omega = angularVelocity.Length();
+                        var delta = Quaternion.CreateFromAxisAngle(angularVelocity / omega, omega * stepSeconds);
+                        // LLViewerObject does new_rot * dQ; System.Numerics Multiply(a, b) applies b
+                        // first, so Multiply(delta, rotation) spins the existing pose by the delta.
+                        rotation = Quaternion.Normalize(Quaternion.Multiply(delta, rotation));
+                    }
+
+                    // Overwriting an existing value during enumeration does not invalidate the
+                    // dictionary enumerator, and this avoids a per-frame snapshot list.
+                    _objects[pair.Key] = worldObject with
+                    {
+                        Position = position,
+                        Rotation = rotation,
+                        Velocity = nextVelocity,
+                    };
+                    advanced++;
+                }
+            }
+
+            if (advanced > 0)
+            {
+                _motionRevision++;
+            }
+
+            return advanced;
         }
 
         /// <summary>
@@ -850,6 +1096,13 @@ namespace LibFopSLop.Avalonia.World
                     };
                     _movingObjectCount++;
                 }
+                else if (existing is null && worldObject.IsMoving == true)
+                {
+                    // A new object that is already moving (scripted movers and animesh arrive this
+                    // way) must count toward the motion gate that AdvanceMovingObjectMotion uses to
+                    // skip the per-frame scan; otherwise its prediction never starts.
+                    _movingObjectCount++;
+                }
 
                 var movingOnlyUpdate = existing is not null
                     && IsAvatarOrAttachmentLocked(existing) == false
@@ -913,7 +1166,33 @@ namespace LibFopSLop.Avalonia.World
 
                     if (IsAvatarOrAttachmentLocked(worldObject) == false)
                     {
-                        MarkObjectStaticCellsLocked(existing?.Position, worldObject);
+                        var parentTransformChanged = existing is not null
+                            && worldObject.IsMoving != true
+                            && (existing.Position != worldObject.Position
+                                || existing.Rotation != worldObject.Rotation
+                                || existing.Scale != worldObject.Scale);
+                        if (parentTransformChanged == true)
+                        {
+                            // A non-motion update that also moved the root could swing its children
+                            // into cells this snapshot does not know; keep the conservative clear.
+                            MarkAllStaticCellsLocked();
+                        }
+                        else
+                        {
+                            MarkObjectStaticCellsLocked(
+                                existing?.Position,
+                                worldObject,
+                                parentChanged: existing is not null && existing.ParentLocalId != worldObject.ParentLocalId);
+                            if (existing is null)
+                            {
+                                // Children can stream before their parent. Their earlier fallback
+                                // geometry and their now-resolved cells both need a rebuild.
+                                MarkChildStaticCellsLocked(
+                                    worldObject.LocalId,
+                                    resolveCurrent: true,
+                                    markFallback: true);
+                            }
+                        }
                     }
                 }
             }
@@ -952,6 +1231,9 @@ namespace LibFopSLop.Avalonia.World
                     _avatarVersionChangesFromGeometry,
                     _avatarVersionChangesFromMaterials,
                     _avatarVersionChangesFromBulk,
+                    _staticCellEpochBumps,
+                    _staticCellUnresolvedChildMarks,
+                    _staticCellMarks,
                     _lastStaticUpdateDetail);
             }
         }
@@ -1244,25 +1526,86 @@ namespace LibFopSLop.Avalonia.World
             var x = Math.Clamp((int)MathF.Floor(position.X / StaticCellSize), 0, StaticCellGrid - 1);
             var y = Math.Clamp((int)MathF.Floor(position.Y / StaticCellSize), 0, StaticCellGrid - 1);
             _staticCellSerials[y * StaticCellGrid + x] = ++_staticCellSerial;
+            _staticCellMarks++;
         }
 
         /// <summary>Invalidates every cached static cell. Caller holds the lock.</summary>
         private void MarkAllStaticCellsLocked()
         {
             _staticCellEpoch++;
+            _staticCellEpochBumps++;
             Array.Fill(_staticCellSerials, 0);
         }
 
         /// <summary>
-        /// Marks the static cells affected by an object add, update or removal. Linked children store
-        /// linkset-local positions, so their world cell is not known here; those rare changes invalidate
-        /// every cell rather than risking a stale cached copy. Caller holds the lock.
+        /// Resolves a prim's region-space world origin through the linkset parent chain. Child prims
+        /// store linkset-local transforms, so their cell cannot be read from <see cref="WorldSceneObject.Position"/>
+        /// directly; the composition matches <c>SecondLifeCoordinates.ResolveRigidTransform</c>.
+        /// Caller holds the lock. Returns false when an ancestor has not streamed yet (or the chain cycles).
         /// </summary>
-        private void MarkObjectStaticCellsLocked(Vector3? oldPosition, WorldSceneObject updated)
+        private bool TryResolveWorldPositionLocked(
+            WorldSceneObject worldObject,
+            Vector3? localPositionOverride,
+            out Vector3 worldPosition)
         {
-            if (updated.ParentLocalId != 0)
+            var current = worldObject;
+            var transform = Matrix4x4.CreateFromQuaternion(current.Rotation)
+                * Matrix4x4.CreateTranslation(localPositionOverride ?? current.Position);
+            for (var depth = 0; depth < 64; depth++)
+            {
+                if (current.ParentLocalId == 0)
+                {
+                    worldPosition = transform.Translation;
+                    return true;
+                }
+
+                if (_objectIdsByLocalId.TryGetValue(current.ParentLocalId, out var parentId) == false
+                    || _objects.TryGetValue(parentId, out var parent) == false)
+                {
+                    worldPosition = default;
+                    return false;
+                }
+
+                transform *= Matrix4x4.CreateFromQuaternion(parent.Rotation)
+                    * Matrix4x4.CreateTranslation(parent.Position);
+                current = parent;
+            }
+
+            worldPosition = default;
+            return false;
+        }
+
+        /// <summary>
+        /// Marks the static cells affected by an object add, update or removal. A linked child's
+        /// linkset-local transform is resolved through its ancestors so a child edit only rebuilds the
+        /// cells that actually held its old and new geometry. When an ancestor has not streamed yet the
+        /// builder falls back to the linkset-local transform, so the fallback cells are marked instead
+        /// of clearing the whole cache; the parent's own add/remove invalidates the descendant subtree
+        /// (<see cref="MarkChildStaticCellsLocked"/>), so a later-resolved position is rebuilt too.
+        /// Reparenting keeps the clear-everything fallback. Caller holds the lock.
+        /// </summary>
+        private void MarkObjectStaticCellsLocked(Vector3? oldPosition, WorldSceneObject updated, bool parentChanged = false)
+        {
+            if (parentChanged == true)
             {
                 MarkAllStaticCellsLocked();
+                return;
+            }
+
+            if (updated.ParentLocalId != 0)
+            {
+                if (TryResolveWorldPositionLocked(updated, oldPosition, out var oldWorldPosition)
+                    && TryResolveWorldPositionLocked(updated, null, out var newWorldPosition))
+                {
+                    MarkStaticCellLocked(oldWorldPosition);
+                    MarkStaticCellLocked(newWorldPosition);
+                    return;
+                }
+
+                // Parent chain incomplete: this is the position the builder uses for the prim too.
+                _staticCellUnresolvedChildMarks++;
+                MarkStaticCellLocked(oldPosition ?? updated.Position);
+                MarkStaticCellLocked(updated.Position);
                 return;
             }
 
@@ -1271,6 +1614,48 @@ namespace LibFopSLop.Avalonia.World
                 MarkStaticCellLocked(oldValue);
             }
             MarkStaticCellLocked(updated.Position);
+        }
+
+        /// <summary>
+        /// Invalidates the static cells of every descendant of <paramref name="parentLocalId"/> after the
+        /// parent is added, removed or changes linkset structure. Descendants store linkset-local
+        /// transforms, so they can appear in a different cell than their parent; marking both the cell
+        /// resolved through the current chain and the linkset-local fallback cell covers the geometry
+        /// that was cached before and after the change. Caller holds the lock.
+        /// </summary>
+        private void MarkChildStaticCellsLocked(
+            uint parentLocalId,
+            bool resolveCurrent,
+            bool markFallback,
+            int depth = 0)
+        {
+            if (depth >= 64
+                || _childIdsByParentLocalId.TryGetValue(parentLocalId, out var childIds) == false)
+            {
+                return;
+            }
+
+            foreach (var childId in childIds)
+            {
+                if (_objects.TryGetValue(childId, out var child) == false
+                    || IsAvatarOrAttachmentLocked(child) == true)
+                {
+                    continue;
+                }
+
+                if (markFallback == true)
+                {
+                    MarkStaticCellLocked(child.Position);
+                }
+
+                if (resolveCurrent == true
+                    && TryResolveWorldPositionLocked(child, null, out var worldPosition))
+                {
+                    MarkStaticCellLocked(worldPosition);
+                }
+
+                MarkChildStaticCellsLocked(child.LocalId, resolveCurrent, markFallback, depth + 1);
+            }
         }
 
         private bool IsAvatarOrAttachmentLocked(WorldSceneObject worldObject)
@@ -1379,10 +1764,19 @@ namespace LibFopSLop.Avalonia.World
         {
             lock (_gate)
             {
-                if (_objects.Remove(id, out var removed) == false)
+                if (_objects.TryGetValue(id, out var removed) == false)
                 {
                     return false;
                 }
+
+                if (IsAvatarOrAttachmentLocked(removed) == false)
+                {
+                    // Descendants were cached at cells resolved through this parent; mark those before
+                    // the parent disappears and the chain falls back to linkset-local transforms.
+                    MarkChildStaticCellsLocked(removed.LocalId, resolveCurrent: true, markFallback: false);
+                }
+
+                _objects.Remove(id);
 
                 if (_objectIdsByLocalId.TryGetValue(removed.LocalId, out var mappedId) == true && mappedId == id)
                 {
@@ -1390,6 +1784,12 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 RemoveChildLocked(removed.ParentLocalId, id);
+                if (IsAvatarOrAttachmentLocked(removed) == false)
+                {
+                    // With the parent gone the static builder places the remaining descendants at their
+                    // linkset-local transforms, so those fallback cells must rebuild too.
+                    MarkChildStaticCellsLocked(removed.LocalId, resolveCurrent: false, markFallback: true);
+                }
                 // Children keyed by this object's local id stay in the object table but are no longer
                 // reachable from an avatar; a later parent update reattaches them.
                 _childIdsByParentLocalId.Remove(removed.LocalId);
@@ -2426,6 +2826,20 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
+        /// <summary>
+        /// True when the renderer drew a mesh referencing this texture in its last main pass. The
+        /// missing-texture scan uses this to avoid re-requesting textures for off-screen objects that
+        /// the cache deliberately evicted; reloading those is what turned a busy region into an
+        /// evict/re-decode loop.
+        /// </summary>
+        public bool IsTextureActive(Guid textureId)
+        {
+            lock (_gate)
+            {
+                return _activeTextureIds?.Contains(textureId) == true;
+            }
+        }
+
         private bool ApplyTextureCore(long? generation, WorldTextureAsset texture)
         {
             ArgumentNullException.ThrowIfNull(texture);
@@ -2448,20 +2862,21 @@ namespace LibFopSLop.Avalonia.World
                     {
                         texture = texture with { Retain = true };
                     }
-                    _textureBytes -= previous.ByteCount;
+                    _textureBytes -= previous.RetainedByteCount;
                 }
 
                 _textures[texture.Id] = texture;
                 TouchTextureLocked(texture.Id);
-                _textureBytes += texture.ByteCount;
+                _textureBytes += texture.RetainedByteCount;
                 while (_textures.Count > MaximumTextureCount || _textureBytes > MaximumTextureBytes)
                 {
-                    // Prefer textures no active mesh references; an active texture dropped here is
-                    // immediately re-requested and re-decoded by the renderer's missing-texture
-                    // sweep, which used to make the cache oscillate during streaming. The LRU list
-                    // is ordered by last use, so the first suitable node is the oldest candidate.
+                    // Only evict textures no active mesh references. Evicting an active texture made the
+                    // renderer's missing-texture sweep re-request and re-decode it immediately: a busy
+                    // region whose active set is larger than the byte budget spent all its time in an
+                    // evict/reload loop (hundreds of MB/s of decode churn and a multi-GB GC heap).
+                    // When every resident texture is active the cache stays over budget until some of
+                    // them go out of view; that is bounded by the active set, not by session length.
                     var candidate = Guid.Empty;
-                    var fallback = Guid.Empty;
                     var node = _textureLru.First;
                     while (node is not null)
                     {
@@ -2475,36 +2890,24 @@ namespace LibFopSLop.Avalonia.World
                             continue;
                         }
 
-                        if (resident.Retain == false)
+                        if (resident.Retain == false && _activeTextureIds?.Contains(textureId) != true)
                         {
-                            if (fallback == Guid.Empty)
-                            {
-                                fallback = textureId;
-                            }
-                            if (_activeTextureIds?.Contains(textureId) != true)
-                            {
-                                candidate = textureId;
-                                break;
-                            }
+                            candidate = textureId;
+                            break;
                         }
 
                         node = next;
                     }
 
-                    var victim = candidate != Guid.Empty
-                        ? candidate
-                        : fallback != Guid.Empty
-                            ? fallback
-                            : Guid.Empty;
-                    if (victim == Guid.Empty)
+                    if (candidate == Guid.Empty)
                     {
                         break;
                     }
 
-                    RemoveTextureLocked(victim);
-                    if (_textures.Remove(victim, out var removed) == true)
+                    RemoveTextureLocked(candidate);
+                    if (_textures.Remove(candidate, out var removed) == true)
                     {
-                        _textureBytes -= removed.ByteCount;
+                        _textureBytes -= removed.RetainedByteCount;
                     }
                 }
 
@@ -2551,7 +2954,7 @@ namespace LibFopSLop.Avalonia.World
                     return false;
                 }
 
-                _textureBytes -= removed.ByteCount;
+                _textureBytes -= removed.RetainedByteCount;
                 _textureRevision++;
                 _textureRevisionChanges++;
                 return true;
@@ -2958,7 +3361,7 @@ namespace LibFopSLop.Avalonia.World
                     {
                         _textures[texture.Id] = texture;
                         TouchTextureLocked(texture.Id);
-                        _textureBytes += texture.ByteCount;
+                        _textureBytes += texture.RetainedByteCount;
                     }
 
                     MarkAllStaticCellsLocked();
@@ -3046,6 +3449,114 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
+        /// <summary>
+        /// Capture only the self avatar and its HUD attachment subtrees for the screen-space HUD
+        /// builder. The full Capture() copies every object, texture and avatar skin and was allocating
+        /// ~0.5 MB per HUD rebuild in a busy region; the builder only needs these objects.
+        /// </summary>
+        public WorldSceneSnapshot? CaptureHud(Guid selfAvatarId)
+        {
+            lock (_gate)
+            {
+                if (_objects.TryGetValue(selfAvatarId, out var avatar) == false
+                    || avatar.Shape != WorldPrimitiveShape.Avatar)
+                {
+                    return null;
+                }
+
+                var included = new HashSet<Guid> { avatar.Id };
+                var chain = new List<WorldSceneObject>();
+                foreach (var worldObject in _objects.Values)
+                {
+                    if (worldObject.Shape == WorldPrimitiveShape.Avatar)
+                    {
+                        continue;
+                    }
+
+                    chain.Clear();
+                    var current = worldObject;
+                    var isHud = false;
+                    for (var depth = 0; depth < 16; depth++)
+                    {
+                        chain.Add(current);
+                        if (current.ParentLocalId == avatar.LocalId)
+                        {
+                            isHud = WorldHudLayout.IsHudPoint(current.AttachmentPoint);
+                            break;
+                        }
+
+                        if (current.ParentLocalId == 0
+                            || _objectIdsByLocalId.TryGetValue(current.ParentLocalId, out var parentId) == false
+                            || _objects.TryGetValue(parentId, out var parent) == false)
+                        {
+                            break;
+                        }
+
+                        current = parent;
+                    }
+
+                    if (isHud == false)
+                    {
+                        continue;
+                    }
+
+                    foreach (var part in chain)
+                    {
+                        included.Add(part.Id);
+                    }
+                }
+
+                if (included.Count <= 1)
+                {
+                    // No HUD attachments: an avatar-only snapshot makes the builder return null.
+                    return new WorldSceneSnapshot(
+                        _revision,
+                        _generation,
+                        [avatar],
+                        Array.Empty<WorldTerrainPatch>(),
+                        EmptyTextures,
+                        _terrainMaterial)
+                    {
+                        TextureRevision = _textureRevision,
+                    };
+                }
+
+                var objects = new List<WorldSceneObject>(included.Count);
+                foreach (var worldObject in _objects.Values)
+                {
+                    if (included.Contains(worldObject.Id))
+                    {
+                        objects.Add(worldObject);
+                    }
+                }
+
+                return new WorldSceneSnapshot(
+                    _revision,
+                    _generation,
+                    objects,
+                    Array.Empty<WorldTerrainPatch>(),
+                    EmptyTextures,
+                    _terrainMaterial)
+                {
+                    WaterHeight = _waterHeight,
+                    Wind = _wind,
+                    AvatarAttachmentTransforms = _avatarAttachmentTransforms
+                        .Where(entry => included.Contains(entry.Key))
+                        .ToDictionary(entry => entry.Key, entry => entry.Value),
+                    AvatarAttachmentLocalTransforms = _avatarAttachmentLocalTransforms
+                        .Where(entry => included.Contains(entry.Key))
+                        .ToDictionary(entry => entry.Key, entry => entry.Value),
+                    AvatarAttachmentSkins = _avatarAttachmentSkins
+                        .Where(entry => included.Contains(entry.Key))
+                        .ToDictionary(entry => entry.Key, entry => entry.Value),
+                    TextureRevision = _textureRevision,
+                };
+            }
+        }
+
+        private static readonly IReadOnlyDictionary<Guid, WorldTextureAsset> EmptyTextures =
+            new Dictionary<Guid, WorldTextureAsset>();
+
         private SnapshotBaseKey CaptureKeyLocked()
         {
             return new SnapshotBaseKey(
@@ -3057,6 +3568,7 @@ namespace LibFopSLop.Avalonia.World
                 _avatarGeometryVersion,
                 _objectTransformVersion,
                 _snapshotContentVersion,
+                _motionRevision,
                 _waterHeight,
                 _wind,
                 _terrainMaterial);
@@ -3269,6 +3781,18 @@ namespace LibFopSLop.Avalonia.World
         private static readonly float s_rearViewMaximumDistance = s_defaultDistance * RearViewMaximumFraction;
         private static readonly Vector3 s_defaultOffset = new(-RearViewHorizontalOffset - 1, 0, RearViewVerticalOffset - 1);
 
+        /// <summary>
+        /// DEFAULT_FIELD_OF_VIEW (llcamera.h): the vertical field of view the viewer starts with and
+        /// restores with View.ZoomDefault.
+        /// </summary>
+        public const float DefaultFieldOfView = MathF.PI / 3f;
+
+        /// <summary>MIN_FIELD_OF_VIEW (llcamera.h), five degrees of vertical field of view.</summary>
+        public const float MinimumFieldOfView = 5f * MathF.PI / 180f;
+
+        /// <summary>MAX_FIELD_OF_VIEW (llcamera.h), 175 degrees of vertical field of view.</summary>
+        public const float MaximumFieldOfView = 175f * MathF.PI / 180f;
+
         private readonly Lock _gate = new();
         private Vector3 _position = new(128, 128, 25);
         private Vector3 _heading = Vector3.UnitX;
@@ -3288,6 +3812,8 @@ namespace LibFopSLop.Avalonia.World
         private float _flycamPitch;
         private float _focusHeightOffset;
         private float _cameraHeightOffset;
+        private float _fieldOfView = DefaultFieldOfView;
+        private float _flycamFieldOfView = DefaultFieldOfView;
 
         // LLAgentCamera CAMERA_MODE_MOUSELOOK: the eye sits at the avatar's animated head (the official
         // camera uses the eye joint world position, llagentcamera.cpp:1862-1898). The viewport measures the
@@ -3342,6 +3868,138 @@ namespace LibFopSLop.Avalonia.World
                     _focus = null;
                     _hasSmoothedOffset = false;
                 }
+            }
+        }
+
+        /// <summary>
+        /// The main camera's vertical field of view in radians (LLViewerCamera::mView). View.ZoomIn,
+        /// View.ZoomOut and View.ZoomDefault change it through <see cref="ZoomFieldOfView"/> and
+        /// <see cref="ResetFieldOfView"/>; the default is 60 degrees.
+        /// </summary>
+        public float FieldOfView
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _fieldOfView;
+                }
+            }
+            set
+            {
+                lock (_gate)
+                {
+                    _fieldOfView = ClampFieldOfView(value);
+                }
+            }
+        }
+
+        /// <summary>
+        /// The free-fly camera's vertical field of view (LLFlycam::mView). The official flycam keeps
+        /// its own view angle, changed by the scroll wheel and applied while the flycam is active.
+        /// </summary>
+        public float FlycamFieldOfView
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _flycamFieldOfView;
+                }
+            }
+            set
+            {
+                lock (_gate)
+                {
+                    _flycamFieldOfView = ClampFieldOfView(value);
+                }
+            }
+        }
+
+        /// <summary>
+        /// The vertical field of view the renderer should use right now. The flycam applies its own
+        /// view angle while it owns the camera (llagentcamera.cpp:3225,3405); everything else uses the
+        /// main camera's field of view.
+        /// </summary>
+        public float CaptureFieldOfView()
+        {
+            lock (_gate)
+            {
+                return _flycam ? _flycamFieldOfView : _fieldOfView;
+            }
+        }
+
+        /// <summary>Clamps a field of view to the official 5..175 degree range (llcamera.h:51-52).</summary>
+        public static float ClampFieldOfView(float radians)
+        {
+            return float.IsFinite(radians) == false
+                ? DefaultFieldOfView
+                : Math.Clamp(radians, MinimumFieldOfView, MaximumFieldOfView);
+        }
+
+        /// <summary>
+        /// The effective vertical field of view for a viewport aspect ratio. LLCamera::getMinView and
+        /// getMaxView additionally bound the vertical angle so a narrow window cannot go below
+        /// five degrees horizontally and a wide one cannot exceed 175 degrees horizontally
+        /// (llcamera.cpp:80-94).
+        /// </summary>
+        public static float FieldOfViewForAspect(float radians, float aspectRatio)
+        {
+            var fieldOfView = ClampFieldOfView(radians);
+            if (float.IsFinite(aspectRatio) == false || aspectRatio <= 0f)
+            {
+                return fieldOfView;
+            }
+
+            var minimum = aspectRatio > 1f
+                ? MinimumFieldOfView
+                : MinimumFieldOfView / aspectRatio;
+            var maximum = aspectRatio > 1f
+                ? MaximumFieldOfView / aspectRatio
+                : MaximumFieldOfView;
+            return Math.Clamp(fieldOfView, minimum, maximum);
+        }
+
+        /// <summary>
+        /// View.ZoomIn/ZoomOut (LLZoomer, llviewermenu.cpp:10031-10046): multiplies the main camera's
+        /// field of view. The official handler also stores the clamped angle as the new default.
+        /// </summary>
+        public void ZoomFieldOfView(float multiplier)
+        {
+            if (float.IsFinite(multiplier) == false || multiplier <= 0f)
+            {
+                return;
+            }
+
+            lock (_gate)
+            {
+                _fieldOfView = ClampFieldOfView(_fieldOfView * multiplier);
+            }
+        }
+
+        /// <summary>View.ZoomDefault: restores the 60 degree field of view.</summary>
+        public void ResetFieldOfView()
+        {
+            lock (_gate)
+            {
+                _fieldOfView = DefaultFieldOfView;
+            }
+        }
+
+        /// <summary>
+        /// The flycam's scroll-wheel zoom (llagentcamera.cpp:2165-2180): each notch scales its view
+        /// angle by 0.9 in the scroll-up (zoom-in) direction.
+        /// </summary>
+        public void ZoomFlycamFieldOfView(float multiplier)
+        {
+            if (float.IsFinite(multiplier) == false || multiplier <= 0f)
+            {
+                return;
+            }
+
+            lock (_gate)
+            {
+                _flycamFieldOfView = ClampFieldOfView(_flycamFieldOfView * multiplier);
             }
         }
 
@@ -3421,7 +4079,8 @@ namespace LibFopSLop.Avalonia.World
 
                 const float RadiansPerPixel = 0.0025f;
                 _flycamYaw = MathF.IEEERemainder(_flycamYaw - deltaX * RadiansPerPixel, MathF.Tau);
-                _flycamPitch = Math.Clamp(_flycamPitch - deltaY * RadiansPerPixel, -MaximumOrbitPitch, MaximumOrbitPitch);
+                // Inverted pitch, like mouselook: pointer-down (positive deltaY) looks up.
+                _flycamPitch = Math.Clamp(_flycamPitch + deltaY * RadiansPerPixel, -MaximumOrbitPitch, MaximumOrbitPitch);
             }
         }
 

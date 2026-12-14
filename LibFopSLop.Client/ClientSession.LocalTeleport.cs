@@ -40,7 +40,7 @@ namespace LibFopSLop.Client
                     throw new LocalTeleportException("LocalTeleportCommandQueueFull");
                 }
                 var request = new LocalTeleportRequest(id, position, lookAt, stop.Token, completion);
-                if (_inbox.Writer.TryWrite(request) == false)
+                if (WriteInbox(request) == false)
                 {
                     Interlocked.Decrement(ref _queuedObjectCommands);
                     throw new LocalTeleportException("LocalTeleportSessionClosed");
@@ -61,7 +61,7 @@ namespace LibFopSLop.Client
             }
             finally
             {
-                _inbox.Writer.TryWrite(new CancelLocalTeleport(id));
+                WriteInbox(new CancelLocalTeleport(id));
                 _localTeleports.Release();
             }
         }

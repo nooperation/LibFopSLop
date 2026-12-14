@@ -42,6 +42,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                 case RegionEnteredEvent entered:
                     HandleRegionEntered(entered);
                     break;
+                case ParcelOverlayUpdatedEvent parcelOverlay:
+                    HandleParcelOverlayUpdated(parcelOverlay);
+                    break;
                 case OutfitInitializationEvent outfit:
                     DiagnosticsHub.Record("outfit", "Outfit initialization stage changed.", new
                     {
@@ -373,7 +376,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                     break;
                 case RegionTransitionStartedEvent transition:
                     // Crossings are seamless and must not raise the teleport cover; a simulator
-                    // teleport re-streams the whole scene and does.
+                    // teleport re-streams the whole scene and does. Collision walls describe the
+                    // region being left, so they go with it.
+                    RenderBanLines = null;
                     _nextRegionEntryIsTeleport = transition.Kind.Contains("Teleport", StringComparison.OrdinalIgnoreCase);
                     StatusDetail = $"Entering a new region ({transition.Kind}).";
                     break;
@@ -387,6 +392,9 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 case ParcelPropertiesReceivedEvent parcel:
                     HandleParcelProperties(parcel);
+                    break;
+                case ParcelCollisionReceivedEvent collision:
+                    HandleParcelCollision(collision);
                     break;
                 case SimStatsReceivedEvent stats:
                     HandleSimStats(stats);
@@ -532,10 +540,20 @@ namespace LibFopSLop.Avalonia.ViewModels
             else if (previousRegionHandle != entered.RegionHandle)
             {
                 RenderScene.ClearPreservingSelfAvatar(_selfId);
+                // Client-side derender ids belong to the replaced region's object set.
+                ClearDerenderedObjects();
                 // A non-adjacent entry discards the old patches, so their region materials go too. Adjacent
                 // crossings keep both: the streamed patches stay and their regions' materials remain valid.
                 _terrainMaterialsByRegion.Clear();
                 RenderScene.SetTerrainMaterials(_terrainMaterialsByRegion);
+            }
+
+            if (previousRegionHandle != entered.RegionHandle)
+            {
+                // The overlay belongs to one region; use the destination's cached snapshot when its
+                // chunks arrived while it was a child region, otherwise wait for the new chunks.
+                ResetRenderParcelOverlay();
+                RefreshRenderParcelOverlay(entered.RegionHandle);
             }
 
             if (previousRegionHandle != 0 && previousRegionHandle != entered.RegionHandle)
@@ -747,6 +765,68 @@ namespace LibFopSLop.Avalonia.ViewModels
                 // and blends on the parcel change like a region crossing (LLEnvironment::onParcelChange).
                 RefreshRenderParcelEnvironment(parcelClient, parcel.Parcel.LocalId);
             }
+        }
+
+        /// <summary>
+        /// A collision parcel reply carries the sim's 64x64 blocked-cell bitmap. LLViewerParcelMgr
+        /// turns it into boundary segments and draws them for ten seconds; the renderer does the
+        /// same, placed at the colliding region's scene offset so a neighbour-region crossing works.
+        /// </summary>
+        private void HandleParcelCollision(ParcelCollisionReceivedEvent collision)
+        {
+            var parcel = collision.Parcel;
+            var agentHandle = _session.Client?.Avatar.Location?.RegionHandle ?? 0;
+            var origin = Vector3.Zero;
+            if (collision.RegionHandle != 0 && agentHandle != 0)
+            {
+                if (WorldTerrainCoordinates.TryGetSceneOffset(agentHandle, collision.RegionHandle, out var offset) == false)
+                {
+                    // A region outside the eight children we stream cannot be placed in the scene.
+                    return;
+                }
+
+                origin = offset;
+            }
+
+            var banned = parcel.SequenceId == ParcelCollisionSequenceIds.Banned;
+            var usePassList = parcel.SequenceId == ParcelCollisionSequenceIds.NotOnList
+                && parcel.UsesPassList;
+            RenderBanLines = new WorldParcelBanLines(
+                parcel.Bitmap,
+                origin,
+                banned,
+                usePassList,
+                System.Diagnostics.Stopwatch.GetTimestamp());
+            DiagnosticsHub.Record("parcel", "Parcel collision walls received.", new
+            {
+                regionHandle = collision.RegionHandle.ToString("X16"),
+                localId = parcel.LocalId,
+                sequenceId = parcel.SequenceId,
+                banned,
+                usePassList,
+                origin = new[] { origin.X, origin.Y, origin.Z },
+                bitmapBytes = parcel.Bitmap.Length,
+            });
+        }
+
+        /// <summary>
+        /// Sets or clears the ban-line render state for diagnostics (`banLines` input action). The
+        /// bitmap is placed at the agent region's origin; passing null clears.
+        /// </summary>
+        public void InjectBanLines(byte[]? bitmap, bool banned = false, bool usePassList = false)
+        {
+            if (bitmap is null)
+            {
+                RenderBanLines = null;
+                return;
+            }
+
+            RenderBanLines = new WorldParcelBanLines(
+                bitmap,
+                Vector3.Zero,
+                banned,
+                usePassList,
+                System.Diagnostics.Stopwatch.GetTimestamp());
         }
 
         private void HandleHomeLocationUpdated(HomeLocationUpdatedEvent home)

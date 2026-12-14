@@ -32,6 +32,10 @@
   Sets LIBFOPSLOP_WORLD_FIXTURE_FOLIAGE=1: one species-textured grass object is planted behind the
   default regression camera so the foliage path can be inspected without changing the five standard views.
 
+.PARAMETER Grab
+  Sets LIBFOPSLOP_WORLD_FIXTURE_GRAB=1: three prims in front of the spawn camera exercise the grab
+  cursor modes (physical movable, non-physical touchable, and locked/no-move-rights).
+
 .EXAMPLE
   tools/start-world-fixture.ps1
   tools/start-world-fixture.ps1 -Port 18766 -Density 24 -Avatars 16
@@ -43,7 +47,8 @@ param(
     [int]$Particles = 0,
     [switch]$Moving,
     [switch]$Edit,
-    [switch]$Foliage
+    [switch]$Foliage,
+    [switch]$Grab
 )
 
 $ErrorActionPreference = 'Stop'
@@ -64,6 +69,7 @@ if ($Particles -gt 0) { $env:LIBFOPSLOP_WORLD_FIXTURE_PARTICLES = [string]$Parti
 if ($Moving) { $env:LIBFOPSLOP_WORLD_FIXTURE_MOVING = '1' }
 if ($Edit) { $env:LIBFOPSLOP_WORLD_FIXTURE_EDIT = '1' }
 if ($Foliage) { $env:LIBFOPSLOP_WORLD_FIXTURE_FOLIAGE = '1' }
+if ($Grab) { $env:LIBFOPSLOP_WORLD_FIXTURE_GRAB = '1' }
 
 $process = Start-Process -FilePath $exe -PassThru
 "pid=$($process.Id) port=$Port settings=$settingsPath"

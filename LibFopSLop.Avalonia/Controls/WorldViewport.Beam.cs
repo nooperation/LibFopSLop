@@ -1,4 +1,5 @@
 using System.Numerics;
+using Avalonia;
 using Avalonia.OpenGL;
 using LibFopSLop.Avalonia.World;
 
@@ -12,6 +13,15 @@ namespace LibFopSLop.Avalonia.Controls
     /// </summary>
     public sealed partial class WorldViewport
     {
+        /// <summary>ShowSelectionBeam (official default on): the grab particle beam.</summary>
+        public static readonly StyledProperty<bool> ShowSelectionBeamProperty =
+            AvaloniaProperty.Register<WorldViewport, bool>(nameof(ShowSelectionBeam), defaultValue: true);
+
+        public bool ShowSelectionBeam
+        {
+            get => GetValue(ShowSelectionBeamProperty);
+            set => SetValue(ShowSelectionBeamProperty, value);
+        }
         private const float BeamSourceHeight = 1.05f;
         private static readonly Vector4 BeamColor = Vector4.One;
 
@@ -174,7 +184,7 @@ namespace LibFopSLop.Avalonia.Controls
         /// </summary>
         private void DrawSelectionBeam(OpenGlApi api, Matrix4x4 viewProjection, Vector3 cameraPosition, Vector3 cameraFocus)
         {
-            if (_objectGrabActive == false || _beamProgram == 0)
+            if (_objectGrabActive == false || _beamProgram == 0 || ShowSelectionBeam == false)
             {
                 _beamLastVertexCount = 0;
                 return;
@@ -268,9 +278,9 @@ namespace LibFopSLop.Avalonia.Controls
             api.DepthMask(false);
             api.Enable(OpenGlApi.Blend);
             api.BlendFunc(OpenGlApi.SourceAlpha, OpenGlApi.OneMinusSourceAlpha);
-            api.Disable(OpenGlApi.CullFaceCapability);
+            SetCullFace(api, false);
             api.DrawArrays(OpenGlApi.Triangles, 0, vertexCount);
-            api.Enable(OpenGlApi.CullFaceCapability);
+            SetCullFace(api, true);
             api.DepthMask(true);
             api.Disable(OpenGlApi.Blend);
             api.UseProgram(_program);

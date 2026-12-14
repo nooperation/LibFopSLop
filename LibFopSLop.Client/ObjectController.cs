@@ -16,8 +16,10 @@ namespace LibFopSLop.Client
         Func<Guid>? trash = null,
         Func<Guid, ulong>? groupPowers = null,
         Action<Guid>? objectRemoved = null,
-        IObjectCacheStore? objectCache = null)
+        IObjectCacheStore? objectCache = null,
+        Func<uint>? avatarLocalId = null)
     {
+        private readonly Func<uint>? _avatarLocalId = avatarLocalId;
         /// <summary>lltoolplacer.cpp:255-291 sets a 90-degree Y rotation for sphere, torus, tube and ring presets.</summary>
         private static Quaternion DefaultCreationRotation(PrimitiveKind kind)
         {
@@ -701,7 +703,25 @@ namespace LibFopSLop.Client
             await _mutations.WaitAsync(linked.Token).ConfigureAwait(false);
             try
             {
-                await EnsureOwnedAsync(id, linked.Token, requireModify: true).ConfigureAwait(false);
+                // Move/rotate need the simulator's effective move flag (LLViewerObject::permMove);
+                // size needs modify (permModify). A combined update keeps the modify gate, matching
+                // the existing batch path and the old behaviour. Group-owned objects edited under
+                // the active group are covered by both helpers.
+                var needsMove = transform.Position is not null || transform.Rotation is not null;
+                var needsModify = transform.Scale is not null;
+                if (needsMove == false && needsModify == false)
+                {
+                    throw new ArgumentException("Supply a position, rotation or scale.", nameof(transform));
+                }
+
+                if (needsModify)
+                {
+                    await EnsureCanModifyAsync(id, linked.Token).ConfigureAwait(false);
+                }
+                else
+                {
+                    await EnsureCanMoveAsync(id, linked.Token).ConfigureAwait(false);
+                }
                 var observed = Find(id);
                 if (observed.ParentLocalId != 0)
                 {
@@ -752,7 +772,22 @@ namespace LibFopSLop.Client
                     {
                         throw new ObjectException("TransformRequiresRootObject", id);
                     }
-                    await EnsureCanModifyAsync(id, linked.Token).ConfigureAwait(false);
+
+                    var needsMove = transform.Position is not null || transform.Rotation is not null;
+                    var needsModify = transform.Scale is not null;
+                    if (needsMove == false && needsModify == false)
+                    {
+                        throw new ArgumentException("Supply a position, rotation or scale.", nameof(transforms));
+                    }
+
+                    if (needsModify)
+                    {
+                        await EnsureCanModifyAsync(id, linked.Token).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await EnsureCanMoveAsync(id, linked.Token).ConfigureAwait(false);
+                    }
                     if (transform.Position is { } position)
                     {
                         ObjectsClient.ValidatePosition(position);
@@ -853,7 +888,8 @@ namespace LibFopSLop.Client
                 }
 
                 // Linked-set permissions are checked on the root, which owns the whole object.
-                await EnsureOwnedAsync(parentId, linked.Token, requireModify: true).ConfigureAwait(false);
+                // Effective modify rights include group-owned objects edited under the active group.
+                await EnsureCanModifyAsync(parentId, linked.Token).ConfigureAwait(false);
                 var agent = login();
                 // The viewer's linked-part edit sends only the selected part and omits the linked-set flag.
                 var separateRotation = transform.UniformScale == true && transform.Rotation is not null;
@@ -2252,6 +2288,27 @@ namespace LibFopSLop.Client
             }
         }
 
+        private bool IsPermissionRoot(WorldObjectSnapshot state)
+        {
+            if (state.ParentLocalId == 0)
+            {
+                return true;
+            }
+
+            // A worn attachment's linkset root is parented directly to its avatar. Its children are
+            // parented to prims and still reject permission edits, matching the viewer's root-only
+            // selection semantics.
+            if (_avatarLocalId?.Invoke() is uint avatarLocalId
+                && avatarLocalId != 0
+                && state.ParentLocalId == avatarLocalId)
+            {
+                return true;
+            }
+
+            var parent = GetByLocalId(state.RegionHandle, state.ParentLocalId);
+            return parent is { Pcode: 47 };
+        }
+
         public async Task<ObjectProperties> SetPermissionsAsync(Guid id, ObjectPermissionChange change, CancellationToken token)
         {
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, sessionToken);
@@ -2260,7 +2317,7 @@ namespace LibFopSLop.Client
             {
                 var properties = await EnsureOwnedAsync(id, linked.Token).ConfigureAwait(false);
                 var state = await GetStateAsync(id, linked.Token).ConfigureAwait(false);
-                if (state.ParentLocalId != 0)
+                if (IsPermissionRoot(state) == false)
                 {
                     throw new ObjectException("PermissionsRequireRootObject", id);
                 }
@@ -2328,7 +2385,7 @@ namespace LibFopSLop.Client
                 {
                     var properties = await EnsureOwnedAsync(id, linked.Token).ConfigureAwait(false);
                     var state = await GetStateAsync(id, linked.Token).ConfigureAwait(false);
-                    if (state.ParentLocalId != 0)
+                    if (IsPermissionRoot(state) == false)
                     {
                         throw new ObjectException("PermissionsRequireRootObject", id);
                     }

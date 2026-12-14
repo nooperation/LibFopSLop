@@ -74,6 +74,91 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task RootTransformUsesEffectiveModifyRightsWithoutAnOwnerOnlyGate()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var changes = client.Subscribe<ObjectChangedEvent>();
+            await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var original = new Vector3(120, 130, 25);
+                var moved = original + Vector3.UnitY;
+                var scale = Vector3.One;
+                // The update says the agent has effective modify rights (for example through the active
+                // group) but not ownership. SetTransformAsync must not demand a property round-trip.
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, original, ObjectFlags.CanModify, scale));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, value => value.Object.Id == s_objectId);
+
+                var edit = client.Objects.SetTransformAsync(s_objectId, new ObjectTransform(moved, Quaternion.Identity, scale), token);
+                var update = await grid.Simulator.ExpectAsync(MessageId.MultipleObjectUpdate, token);
+                Assert.Equal(43u, BinaryPrimitives.ReadUInt32LittleEndian(update.Body.AsSpan(33)));
+                grid.Simulator.Ack(105, update.Sequence);
+                await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                Assert.False(edit.IsCompleted);
+                // The first readback still shows the old transform, so SetTransformAsync waits one
+                // retry interval before asking again.
+                grid.Simulator.Send(MessageId.ObjectUpdate, 106, ObjectFull(43, s_objectId, original, ObjectFlags.CanModify, scale));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, value => value.Object.Id == s_objectId);
+                while (grid.Clock.HasOneShotTimer(TimeSpan.FromMilliseconds(200)) == false)
+                {
+                    token.ThrowIfCancellationRequested();
+                    await Task.Yield();
+                }
+
+                grid.Clock.Advance(TimeSpan.FromMilliseconds(200));
+                await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 107, ObjectFull(43, s_objectId, moved, ObjectFlags.CanModify, scale));
+                var confirmed = await edit;
+                Assert.Equal(moved, confirmed.Position);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task PositionOnlyTransformUsesMoveRightsWithoutAModifyGate()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var changes = client.Subscribe<ObjectChangedEvent>();
+            await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var original = new Vector3(120, 130, 25);
+                var moved = original + Vector3.UnitZ;
+                // Move rights without modify: the simulator sets FLAGS_OBJECT_MOVE for this case.
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, original, ObjectFlags.CanMove));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, value => value.Object.Id == s_objectId);
+
+                var edit = client.Objects.SetTransformAsync(s_objectId, new ObjectTransform(Position: moved), token);
+                var update = await grid.Simulator.ExpectAsync(MessageId.MultipleObjectUpdate, token);
+                Assert.Equal(43u, BinaryPrimitives.ReadUInt32LittleEndian(update.Body.AsSpan(33)));
+                Assert.Equal(9, update.Body[37]); // UPD_POSITION | UPD_LINKED_SETS
+                Assert.Equal(12, update.Body[38]);
+                Assert.Equal(moved.X, BinaryPrimitives.ReadSingleLittleEndian(update.Body.AsSpan(39)));
+                grid.Simulator.Ack(105, update.Sequence);
+                await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                Assert.False(edit.IsCompleted);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 106, ObjectFull(43, s_objectId, moved, ObjectFlags.CanMove));
+                var confirmed = await edit;
+                Assert.Equal(moved, confirmed.Position);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task NewerTerseTransformPreservesOlderFullMetadataAndCannotResurrectKilledObjects()
         {
             using var deadline = Watchdog();

@@ -55,7 +55,7 @@ namespace LibFopSLop.Client
             }
 
             var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            if (_inbox.Writer.TryWrite(new ObjectCommand(packets, token, completion)) == false)
+            if (WriteInbox(new ObjectCommand(packets, token, completion)) == false)
             {
                 Interlocked.Decrement(ref _queuedObjectCommands);
                 throw new ObjectException("ObjectSessionClosed");

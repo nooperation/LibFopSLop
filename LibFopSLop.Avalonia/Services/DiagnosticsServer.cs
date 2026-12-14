@@ -3,11 +3,14 @@ using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Numerics;
+using System.Runtime;
 using System.Text;
 using System.Text.Json;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using LibFopSLop.Avalonia.Character;
@@ -68,6 +71,21 @@ namespace LibFopSLop.Avalonia.Services
         public int Port { get; }
 
         public string Url => $"http://127.0.0.1:{Port}/";
+
+        /// <summary>Set by the main window; focuses the World tab's bottom nearby-chat bar.</summary>
+        public Action? FocusWorldChat { get; set; }
+
+        /// <summary>Set by the main window; reports whether the world chat bar owns keyboard focus.</summary>
+        public Func<bool>? WorldChatFocused { get; set; }
+
+        /// <summary>Set by the app; the main window for UI-tree diagnostics even when the World tab is not attached.</summary>
+        public Func<TopLevel?>? TopLevelAccessor { get; set; }
+
+        private TopLevel? GetUiTopLevel()
+        {
+            return TopLevelAccessor?.Invoke()
+                ?? (_viewportAccessor() is { } viewport ? TopLevel.GetTopLevel(viewport) : null);
+        }
 
         public static DiagnosticsServer? StartFromEnvironment(
             MainViewModel viewModel,
@@ -227,15 +245,22 @@ namespace LibFopSLop.Avalonia.Services
                 return (request.Method, request.Path) switch
                 {
                     ("GET", "/") or ("GET", "/status") or ("GET", "/health") => JsonResponse(200, await BuildStatusAsync().ConfigureAwait(false)),
+                    ("GET", "/memory") => await MemoryResponse().ConfigureAwait(false),
                     ("GET", "/world") => JsonResponse(200, BuildWorldSnapshot(request.Query)),
                     ("GET", "/environment") => await EnvironmentResponse(request.Query, token).ConfigureAwait(false),
                     ("GET", "/events") or ("GET", "/logs") => JsonResponse(200, BuildEventSnapshot(request.Query)),
                     ("GET", "/chat") => await ChatResponseAsync(request.Query).ConfigureAwait(false),
+                    ("GET", "/ui") => await UiResponseAsync(request.Query).ConfigureAwait(false),
                     ("GET", "/screenshot") or ("GET", "/screenshot.png") => await CaptureScreenshotAsync(token).ConfigureAwait(false),
                     ("GET", "/texture") => await TextureResponse(request.Query, token).ConfigureAwait(false),
                     ("GET", "/material") => await MaterialAssetResponse(request.Query, token).ConfigureAwait(false),
+                    ("GET", "/pbr") => await PbrMaterialResponse(request.Query, token).ConfigureAwait(false),
                     ("GET", "/textures") => await TexturesResponse(request.Query).ConfigureAwait(false),
                     ("GET", "/avatars") => await AvatarsResponse(request.Query).ConfigureAwait(false),
+                    ("GET", "/pathfinding") => await PathfindingResponse(request.Query).ConfigureAwait(false),
+                    ("GET", "/avatarxml") => AvatarXmlResponse(request.Query),
+                    ("GET", "/objects") => await ObjectsResponse(request.Query).ConfigureAwait(false),
+                    ("GET", "/parcel") => await ParcelResponse().ConfigureAwait(false),
                     ("GET", "/scriptprompts") => await ScriptPromptsResponseAsync().ConfigureAwait(false),
                     ("GET", "/offers") => await OffersResponseAsync().ConfigureAwait(false),
                     ("GET", "/gestures") => GesturesResponse(),
@@ -244,6 +269,18 @@ namespace LibFopSLop.Avalonia.Services
                     ("GET", "/animation") => await AnimationInspectionResponseAsync(request.Query).ConfigureAwait(false),
                     ("GET", "/skeleton") => await SkeletonResponseAsync(request.Query).ConfigureAwait(false),
                     ("GET", "/effects") => EffectsResponse(),
+                    ("GET", "/hover") => HoverResponse(),
+                    ("GET", "/lookat") => JsonResponse(200, new
+                    {
+                        rows = _viewModel.CaptureLookAtStates().Select(row => new
+                        {
+                            avatarId = row.AvatarId,
+                            targetId = row.TargetId,
+                            targetType = row.TargetType,
+                            usesObjectTarget = row.UsesObjectTarget,
+                            hasHeadMotion = row.HasHeadMotion,
+                        }).ToArray(),
+                    }),
                     ("GET", "/inventory") => await InventoryResponseAsync(request.Query, token).ConfigureAwait(false),
                     ("GET", "/sculptmap") => SculptMapResponse(request.Query),
                     ("GET", "/object") => ObjectResponse(request.Query),
@@ -286,6 +323,21 @@ namespace LibFopSLop.Avalonia.Services
             {
                 return JsonResponse(400, new { error = exception.Message });
             }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                // Grid/Object/Protocol failures used to escape the dispatcher, which closed the
+                // connection with an empty body and left the agent with no diagnostic. Answer with
+                // the exception type and message instead (loopback-only, token-gated endpoint).
+                return JsonResponse(500, new
+                {
+                    error = exception.Message,
+                    type = exception.GetType().Name,
+                });
+            }
         }
 
         private async Task<object> BuildStatusAsync()
@@ -301,7 +353,50 @@ namespace LibFopSLop.Avalonia.Services
                     failureDetail = viewport?.FailureDetail,
                     selectedObjectText = viewport?.SelectedObjectText,
                     selectedObjectId = viewport?.SelectedObjectId,
+                    selectedObjectIds = viewport?.SelectedRootIds,
+                    selectionFamilyIds = viewport?.SelectionFamilyIds,
+                    selectionRootCount = viewport?.SelectedRootCount,
                     hasSelection = viewport?.HasSelectedObject,
+                    selectionContext = viewport?.SelectionIsContext,
+                    selectionGeometryIndices = viewport?.SelectionIndexCount,
+                    selectionGeometryTriangles = viewport?.SelectionTriangleIndexCount,
+                    selectionGeometryLineIndices = viewport?.SelectionLineIndexCount,
+                    selectionGeometryLines = viewport?.SelectionUsesLines,
+                    selectionClearReason = viewport?.LastSelectionClearReason,
+                    editLinkedParts = viewport?.EditLinkedParts,
+                    faceSelection = viewport?.FaceSelectionEnabled,
+                    selectedFaces = viewport?.SelectedFaces,
+                    selectedFaceCount = viewport?.SelectedFaceCount,
+                    faceHighlightIndices = viewport?.FaceHighlightIndexCount,
+                    faceHighlightStaticExtractions = viewport?.FaceHighlightStaticExtractionCount,
+                    showHiddenSelection = viewport?.ShowHiddenSelection,
+                    highlightTransparent = viewport?.HighlightTransparent,
+                    transparentHighlightBatches = viewport?.TransparentHighlightBatchCount,
+                    showLightRadius = viewport?.ShowLightRadius,
+                    lightRadiusSpheres = viewport?.LightRadiusSphereCount,
+                    showReflectionProbeVolumes = viewport?.ShowReflectionProbeVolumes,
+                    reflectionProbeVolumeCount = viewport?.ReflectionProbeVolumeCount,
+                    showSelectionOutlines = viewport?.ShowSelectionOutlines,
+                    showSelectionBeam = viewport?.ShowSelectionBeam,
+                    mouselookAltGrab = viewport?.MouselookAltGrab,
+                    rectSelectActive = viewport?.RectangleSelectionActive,
+                    rectSelectEngaged = viewport?.RectangleSelectionEngaged,
+                    rectSelectCandidates = viewport?.RectangleSelectionCandidateCount,
+                    rectSelectHighlighted = viewport?.RectangleSelectionHighlightCount,
+                    rectSelectCommit = viewport?.LastRectangleSelectionCommit,
+                    manipulator = viewport?.DescribeManipulator(),
+                    derenderedObjectCount = viewport?.HiddenObjects?.Count ?? 0,
+                    showPropertyLines = viewport?.ShowParcelPropertyLines,
+                    propertyLineOverlayAvailable = viewport?.PropertyLineOverlayAvailable,
+                    propertyLineOverlayRevision = viewport?.PropertyLineOverlayRevision,
+                    propertyLineOverlayChunks = viewport?.PropertyLineOverlayChunks,
+                    propertyLineVertices = viewport?.PropertyLineVertexCount,
+                    propertyLineIndices = viewport?.PropertyLineIndexCount,
+                    propertyLineGroups = viewport?.PropertyLineGroupCount,
+                    showParcelOwners = viewport?.ShowParcelOwners,
+                    parcelOwnersTextureReady = viewport?.ParcelOwnersTextureReady,
+                    parcelOwnersTerrainBatches = viewport?.ParcelOwnersTerrainBatchCount,
+                    parcelOwnersOverlayRevision = viewport?.ParcelOwnersOverlayRevision,
                     frameCount = viewport?.RenderedFrameCount,
                     meshUploads = viewport?.MeshUploadCount,
                     meshBuilds = viewport?.MeshBuildDiagnostics,
@@ -311,7 +406,11 @@ namespace LibFopSLop.Avalonia.Services
                     // Since the last resetPerformance action: the mean CPU stage timings and the
                     // frame-timing percentiles above cover the same measurement window.
                     stagesAverage = viewport?.StageAverages,
+                    stageSamples = viewport?.StageSampleCount,
                     gpuStages = viewport?.GpuStageTimings,
+                    // Mean GPU stages since the same reset window; use this (not the instantaneous
+                    // gpuStages) for effect-by-effect A/Bs while gpuTiming is enabled.
+                    gpuStagesAverage = viewport?.GpuStageAverages,
                     gpuTiming = viewport?.GpuTimingDiagnostics,
                     showPerformanceDetails = viewport?.ShowPerformanceDetails,
                     performanceText = viewport?.PerformanceText,
@@ -412,6 +511,13 @@ namespace LibFopSLop.Avalonia.Services
                     pauseTimePercent = GC.GetGCMemoryInfo().PauseTimePercentage,
                     workingSetBytes = Environment.WorkingSet,
                     threadPoolThreads = ThreadPool.ThreadCount,
+                    // Session caches with bounded entries; watch these plus scene.textureBytes when
+                    // diagnosing long-session growth.
+                    textureImageDownloads = _viewModel.Textures.CachedDownloadCount,
+                    mapTiles = _viewModel.MapTiles.CachedTileCount,
+                    // Generation sizes, LOH and fragmentation split a large heap into small-object
+                    // retention versus large-array churn/fragmentation (texture decodes, mesh builds).
+                    gc = CaptureGcInfo(),
                     window = CapturePerformanceWindow(),
                 },
                 renderer,
@@ -448,6 +554,7 @@ namespace LibFopSLop.Avalonia.Services
                         .ToArray(),
                     textures = scene.Textures.Count,
                     textureBytes = _viewModel.RenderScene.TextureBytes,
+                    textureCompressedBytes = _viewModel.RenderScene.TextureCompressedBytes,
                     texturesReleased = _viewModel.RenderScene.ReleasedTexturePixels,
                     waterHeight = scene.WaterHeight,
                     waterBodies = scene.WaterBodies.Count,
@@ -769,6 +876,47 @@ namespace LibFopSLop.Avalonia.Services
                 .OrderBy(group => group.Key, StringComparer.Ordinal)
                 .ToDictionary(group => group.Key, group => group.Count(), StringComparer.Ordinal);
             var camera = _viewModel.RenderCamera.Capture().Position;
+            // Child prims store linkset-local positions. /world's nearby/geometry lists sort and
+            // report where things render, so compose the region-scoped parent chain for them
+            // (TryGetObjectByLocalId is deliberately not used: local ids repeat across regions).
+            var sceneByRegionLocalId = new Dictionary<(ulong RegionHandle, uint LocalId), WorldSceneObject>();
+            foreach (var candidate in scene.Objects)
+            {
+                if (candidate.LocalId != 0)
+                {
+                    sceneByRegionLocalId[(candidate.RegionHandle, candidate.LocalId)] = candidate;
+                }
+            }
+
+            var worldPositionCache = new Dictionary<Guid, Vector3>();
+            Vector3 ResolveWorldPosition(WorldSceneObject candidate)
+            {
+                if (worldPositionCache.TryGetValue(candidate.Id, out var cached))
+                {
+                    return cached;
+                }
+
+                var matrix = Matrix4x4.CreateScale(candidate.Scale)
+                    * Matrix4x4.CreateFromQuaternion(candidate.Rotation)
+                    * Matrix4x4.CreateTranslation(candidate.Position);
+                var parentLocalId = candidate.ParentLocalId;
+                var visited = new HashSet<uint>();
+                while (parentLocalId != 0
+                    && visited.Add(parentLocalId)
+                    && sceneByRegionLocalId.TryGetValue(
+                        (candidate.RegionHandle, parentLocalId),
+                        out var parent))
+                {
+                    matrix *= Matrix4x4.CreateFromQuaternion(parent.Rotation)
+                        * Matrix4x4.CreateTranslation(parent.Position);
+                    parentLocalId = parent.ParentLocalId;
+                }
+
+                var position = matrix.Translation;
+                worldPositionCache[candidate.Id] = position;
+                return position;
+            }
+
             var avatarGeometry = _viewModel.RenderScene.CaptureAvatarGeometry();
             var avatars = scene.Objects
                 .Where(worldObject => worldObject.Shape == WorldPrimitiveShape.Avatar)
@@ -806,7 +954,13 @@ namespace LibFopSLop.Avalonia.Services
                     geometryLod = worldObject.GeometryLod,
                     hasGeometry = worldObject.Geometry is not null,
                     position = new[] { worldObject.Position.X, worldObject.Position.Y, worldObject.Position.Z },
-                    distance = Vector3.Distance(worldObject.Position, camera),
+                    displayPosition = new[]
+                    {
+                        ResolveWorldPosition(worldObject).X,
+                        ResolveWorldPosition(worldObject).Y,
+                        ResolveWorldPosition(worldObject).Z,
+                    },
+                    distance = Vector3.Distance(ResolveWorldPosition(worldObject), camera),
                 })
                 .OrderBy(worldObject => worldObject.distance)
                 .Take(64)
@@ -815,10 +969,11 @@ namespace LibFopSLop.Avalonia.Services
                 .Select(worldObject =>
                 {
                     // Attachment objects keep their pre-attach position; the posed transform is where they render.
+                    // Linkset children keep linkset-local positions; compose their parent chain.
                     var displayPosition = scene.AvatarAttachmentTransforms.TryGetValue(worldObject.Id, out var posedTransform)
                         && Matrix4x4.Decompose(posedTransform, out _, out _, out var posedTranslation) == true
                         ? posedTranslation
-                        : worldObject.Position;
+                        : ResolveWorldPosition(worldObject);
                     return new
                     {
                         worldObject.Id,
@@ -1475,6 +1630,67 @@ namespace LibFopSLop.Avalonia.Services
             });
         }
 
+        /// <summary>
+        /// Memory census: managed heap composition plus the retained bytes of every large cache the
+        /// viewer owns. Use it with the collectGarbage action; a cache that keeps growing across a
+        /// session points at the leak, and the gap between the sum and runtime.gc.heapSizeBytes names
+        /// the size of the still-unattributed retention.
+        /// </summary>
+        private async Task<HttpResponse> MemoryResponse()
+        {
+            var renderer = await Dispatcher.UIThread.InvokeAsync(() => _viewportAccessor()?.CaptureRenderMemoryDiagnostics());
+            var avatars = await Dispatcher.UIThread.InvokeAsync(() => _viewModel.CaptureAvatarMemoryDiagnostics());
+            var scene = _viewModel.RenderScene;
+            var textures = _viewModel.WorldTextureAssets;
+            return JsonResponse(200, new
+            {
+                managed = new
+                {
+                    heapBytes = GC.GetTotalMemory(forceFullCollection: false),
+                    workingSetBytes = Environment.WorkingSet,
+                    gc = CaptureGcInfo(),
+                },
+                scene = new
+                {
+                    textures = scene.TextureCount,
+                    textureBytes = scene.TextureBytes,
+                    textureCompressedBytes = scene.TextureCompressedBytes,
+                    texturesReleased = scene.ReleasedTexturePixels,
+                },
+                textureService = new
+                {
+                    entries = textures.CachedEntryCount,
+                    bytes = textures.CachedBytes,
+                    upgradedBytes = textures.UpgradedBytes,
+                    liveResultBytes = textures.LiveResultBytes,
+                },
+                geometryService = new
+                {
+                    entries = _viewModel.WorldGeometryAssets.CachedEntryCount,
+                    liveResultBytes = _viewModel.WorldGeometryAssets.LiveResultBytes,
+                },
+                animationService = new
+                {
+                    entries = _viewModel.WorldAnimations.CachedEntryCount,
+                    liveResultBytes = _viewModel.WorldAnimations.LiveResultBytes,
+                },
+                renderer,
+                avatars,
+                meshAssets = _viewModel.CaptureMeshAssetMemoryDiagnostics(),
+                client = new
+                {
+                    // A large reader backlog means the client is behind the simulator and the queue
+                    // itself holds datagram buffers; it is not scene memory.
+                    inboxPending = _viewModel.Client?.InboxPending ?? 0,
+                },
+                aux = new
+                {
+                    textureImageDownloads = _viewModel.Textures.CachedDownloadCount,
+                    mapTiles = _viewModel.MapTiles.CachedTileCount,
+                },
+            });
+        }
+
         private async Task<HttpResponse> PickResponse(IReadOnlyDictionary<string, string> query)
         {
             var x = query.TryGetValue("x", out var xText)
@@ -1908,9 +2124,11 @@ namespace LibFopSLop.Avalonia.Services
 
         /// <summary>
         /// Diagnostics: the built draw batches with material identity and sizes. `?limit=N` (default 64,
-        /// max 1024) caps the returned rows; `?sort=index|triangles` orders them (triangles descending is
-        /// the default). Totals include per-kind counts, distinct/shared material counts and tiny batches,
-        /// which indicate how much batch merging or instancing could remove.
+        /// max 1024) caps the returned rows; `?sort=triangles|index|smallest` orders them (triangles
+        /// descending is the default, smallest ascending shows the tiny-batch tail); `?kind=static|self|
+        /// remote|flexible` narrows both the totals and the rows to one mesh. Totals include per-kind
+        /// counts, distinct/shared material counts and tiny batches, which indicate how much batch
+        /// merging or instancing could remove.
         /// </summary>
         private async Task<HttpResponse> DrawBatchesResponse(IReadOnlyDictionary<string, string> query)
         {
@@ -1922,14 +2140,47 @@ namespace LibFopSLop.Avalonia.Services
             }
 
             var sort = query.TryGetValue("sort", out var sortText) == true ? sortText : null;
+            var kind = query.TryGetValue("kind", out var kindText) == true ? kindText : null;
             var result = await Dispatcher.UIThread.InvokeAsync(() =>
             {
                 var viewport = _viewportAccessor();
                 return viewport is null
                     ? (object)new { available = false, batches = Array.Empty<object>() }
-                    : viewport.DescribeDrawBatches(limit, sort);
+                    : viewport.DescribeDrawBatches(limit, sort, kind);
             });
             return JsonResponse(200, result);
+        }
+
+        /// <summary>
+        /// The editor's shape fields in display units, with the shape-dependent scale label (top
+        /// size for box/cylinder/prism, dimple for a sphere, hole size otherwise).
+        /// </summary>
+        private static object DescribeShapeDisplay(ObjectShapeParameters shape, PrimitiveKind? kind)
+        {
+            return new
+            {
+                pathCutBegin = ObjectShapeParameterConversion.CutBegin(shape),
+                pathCutEnd = ObjectShapeParameterConversion.CutEnd(shape),
+                sliceBegin = ObjectShapeParameterConversion.SliceBegin(shape),
+                sliceEnd = ObjectShapeParameterConversion.SliceEnd(shape),
+                hollow = ObjectShapeParameterConversion.Hollow(shape),
+                holeShape = ObjectShapeParameterConversion.HoleShape(shape),
+                twistBeginDegrees = ObjectShapeParameterConversion.TwistBeginDegrees(shape),
+                twistDegrees = ObjectShapeParameterConversion.TwistDegrees(shape),
+                twistMaxDegrees = ObjectShapeParameterConversion.TwistMaxDegrees(shape),
+                taperX = ObjectShapeParameterConversion.TaperX(shape),
+                taperY = ObjectShapeParameterConversion.TaperY(shape),
+                shearX = ObjectShapeParameterConversion.ShearX(shape),
+                shearY = ObjectShapeParameterConversion.ShearY(shape),
+                scaleX = ObjectShapeParameterConversion.DisplayScaleX(shape, kind),
+                scaleY = ObjectShapeParameterConversion.DisplayScaleY(shape, kind),
+                scaleLabel = ObjectShapeParameterConversion.ScaleIsTopSize(kind)
+                    ? "topSize"
+                    : kind == PrimitiveKind.Sphere ? "dimple" : "holeSize",
+                revolutions = ObjectShapeParameterConversion.Revolutions(shape),
+                skew = ObjectShapeParameterConversion.Skew(shape),
+                radiusOffset = ObjectShapeParameterConversion.RadiusOffset(shape),
+            };
         }
 
         /// <summary>
@@ -2045,6 +2296,8 @@ namespace LibFopSLop.Avalonia.Services
                 // The default line/square shape is what the decoder produced when it silently skipped the
                 // volume block; a sculpted object still on the defaults is the signature of that bug.
                 shapeIsDefault = shape is null || shape == new ObjectShapeParameters(),
+                // The same values the editor's shape fields show (display units, not wire quanta).
+                shapeDisplay = shape is null ? null : DescribeShapeDisplay(shape, snapshot.Kind),
                 sculpt = sculpt is null ? null : new
                 {
                     textureId = sculpt.TextureId,
@@ -2400,6 +2653,166 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
+        /// <summary>
+        /// Diagnostics: the base PBR material and any live override for each face of one object.
+        /// This is the read path an agent needs before editing: overrides are only applied to faces
+        /// that already have a base material, and a face's alpha mode uses the glTF wire enum
+        /// (OPAQUE=0, BLEND=1, MASK=2). Pass ?asset=1 to fetch each material asset's raw glTF.
+        /// </summary>
+        private async Task<HttpResponse> PbrMaterialResponse(
+            IReadOnlyDictionary<string, string> query,
+            CancellationToken token)
+        {
+            if (query.TryGetValue("object", out var objectText) == false
+                || Guid.TryParse(objectText, out var objectId) == false
+                || objectId == Guid.Empty)
+            {
+                return JsonResponse(400, new { error = "Pass the object id as ?object=<uuid>." });
+            }
+
+            var client = _viewModel.Client;
+            if (client is null)
+            {
+                return JsonResponse(503, new { error = "The viewer is not connected." });
+            }
+
+            var snapshot = client.Objects.GetObserved().FirstOrDefault(candidate => candidate.Id == objectId);
+            if (snapshot is null)
+            {
+                return JsonResponse(404, new { error = "The object is not observed in this region.", objectId });
+            }
+
+            var includeAsset = query.TryGetValue("asset", out var assetText)
+                && (assetText == "1" || assetText.Equals("true", StringComparison.OrdinalIgnoreCase));
+            var includeCodec = query.TryGetValue("codec", out var codecText)
+                && (codecText == "1" || codecText.Equals("true", StringComparison.OrdinalIgnoreCase));
+            var assetCache = new Dictionary<Guid, string?>();
+            var faces = client.Objects.GetPbrMaterialFaces(objectId);
+            var overrideEvent = client.Objects.GetMaterialOverride(objectId);
+            var rows = new List<object>(faces.Count);
+            foreach (var face in faces)
+            {
+                string? assetJson = null;
+                string? assetError = null;
+                if ((includeAsset || includeCodec)
+                    && face.MaterialId != Guid.Empty
+                    && face.MaterialId != MaterialCodec.BlankAssetId)
+                {
+                    if (assetCache.TryGetValue(face.MaterialId, out var cachedAsset) == false)
+                    {
+                        try
+                        {
+                            cachedAsset = await _viewModel.LoadDiagnosticMaterialAssetAsync(face.MaterialId, token)
+                                .ConfigureAwait(false);
+                        }
+                        catch (Exception exception) when (exception is GridException or FormatException
+                            or InvalidDataException or HttpRequestException or InvalidOperationException
+                            or OperationCanceledException)
+                        {
+                            assetError = $"{exception.GetType().Name}: {exception.Message}";
+                        }
+
+                        assetCache[face.MaterialId] = cachedAsset;
+                    }
+
+                    assetJson = cachedAsset;
+                }
+
+                var faceOverride = overrideEvent?.Faces.FirstOrDefault(candidate => candidate.Face == face.Face);
+                string? effectiveJson = null;
+                string? codecError = null;
+                if (includeCodec)
+                {
+                    if (face.MaterialId == Guid.Empty || face.MaterialId == MaterialCodec.BlankAssetId)
+                    {
+                        codecError = "BaseMaterialMissing";
+                    }
+                    else if (assetJson is null)
+                    {
+                        codecError = assetError ?? "BaseMaterialUnavailable";
+                    }
+                    else
+                    {
+                        try
+                        {
+                            // The editor loads the base asset and applies the simulator's override
+                            // delta; the encoded result is the document it would send back.
+                            var baseMaterial = PbrMaterialOverrideCodec.Decode(assetJson);
+                            effectiveJson = PbrMaterialOverrideCodec.Encode(
+                                PbrMaterialMerge.Apply(baseMaterial, faceOverride));
+                        }
+                        catch (FormatException exception)
+                        {
+                            codecError = $"BaseMaterialInvalid: {exception.Message}";
+                        }
+                    }
+                }
+
+                rows.Add(new
+                {
+                    face = (int)face.Face,
+                    materialId = face.MaterialId,
+                    blank = face.MaterialId == MaterialCodec.BlankAssetId,
+                    hasBaseMaterial = true,
+                    hasOverride = faceOverride is not null,
+                    @override = DescribePbrOverride(faceOverride),
+                    assetJson,
+                    assetError,
+                    effectiveJson,
+                    codecError,
+                });
+            }
+
+            var baseFaces = faces.Select(face => face.Face).ToHashSet();
+            var overrideOnlyFaces = overrideEvent?.Faces
+                .Where(face => baseFaces.Contains(face.Face) == false)
+                .Select(face => new { face = (int)face.Face, @override = DescribePbrOverride(face) })
+                .ToArray();
+
+            return JsonResponse(200, new
+            {
+                ok = true,
+                objectId,
+                name = snapshot.Properties?.Name,
+                regionHandle = snapshot.RegionHandle,
+                localId = snapshot.LocalId,
+                canModify = snapshot.Flags.HasFlag(ObjectFlags.CanModify),
+                hasBaseMaterial = faces.Count > 0,
+                alphaModeWireValues = new Dictionary<string, int>
+                {
+                    ["opaque"] = 0,
+                    ["blend"] = 1,
+                    ["mask"] = 2,
+                },
+                faces = rows,
+                overrideOnlyFaces,
+            });
+        }
+
+        private static object? DescribePbrOverride(ObjectMaterialFaceOverride? face)
+        {
+            return face is null
+                ? null
+                : new
+                {
+                    alphaMode = face.AlphaMode,
+                    alphaModeName = face.AlphaMode switch
+                    {
+                        0 => "Opaque",
+                        1 => "Blend",
+                        2 => "Mask",
+                        _ => null,
+                    },
+                    alphaCutoff = face.AlphaCutoff,
+                    doubleSided = face.DoubleSided,
+                    textures = face.Textures.ToArray(),
+                    baseColor = face.BaseColor.ToArray(),
+                    emissiveColor = face.EmissiveColor.ToArray(),
+                    metallicFactor = face.MetallicFactor,
+                    roughnessFactor = face.RoughnessFactor,
+                };
+        }
+
         /// <summary>One row of the texture residency inspector.</summary>
         private readonly record struct TextureInspectionEntry(
             Guid Id,
@@ -2562,6 +2975,183 @@ namespace LibFopSLop.Avalonia.Services
                 && (value == "1" || string.Equals(value, "true", StringComparison.OrdinalIgnoreCase));
         }
 
+        /// <summary>
+        /// Diagnostics: the region object list the Objects window shows, joined with owner and flags.
+        /// <c>owned=1</c> keeps the agent's own roots (find content to attach/duplicate), <c>worn=1</c>
+        /// keeps worn attachments, <c>name</c> filters by display name and <c>limit</c> caps the rows
+        /// (default 200, max 5000). Use this to locate test content before driving the context menu.
+        /// </summary>
+        private async Task<HttpResponse> ObjectsResponse(IReadOnlyDictionary<string, string> query)
+        {
+            var limit = 200;
+            if (query.TryGetValue("limit", out var limitText) == true && int.TryParse(limitText, out var parsedLimit))
+            {
+                limit = Math.Clamp(parsedLimit, 1, 5000);
+            }
+
+            var ownedOnly = query.TryGetValue("owned", out var ownedText) == true
+                && (ownedText == "1" || ownedText.Equals("true", StringComparison.OrdinalIgnoreCase));
+            var wornOnly = query.TryGetValue("worn", out var wornText) == true
+                && (wornText == "1" || wornText.Equals("true", StringComparison.OrdinalIgnoreCase));
+            // ?observed=1 ignores the radar's 300-row window and scans every observed object, so an
+            // agent can find owned/scripted content anywhere in the region, not just the nearest 300.
+            var observedScan = query.TryGetValue("observed", out var observedText) == true
+                && (observedText == "1" || observedText.Equals("true", StringComparison.OrdinalIgnoreCase));
+            query.TryGetValue("name", out var nameFilter);
+
+            var (total, rows) = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (observedScan)
+                {
+                    var selfId = _viewModel.SelfId;
+                    var observed = _viewModel.Client?.Objects.GetObserved()
+                        ?? Array.Empty<WorldObjectSnapshot>();
+                    var observedRows = new List<object>();
+                    foreach (var item in observed)
+                    {
+                        var ownerId = item.Properties?.OwnerId ?? item.OwnerId;
+                        var ownedBySelf = item.Flags.HasFlag(ObjectFlags.OwnedByYou)
+                            || (selfId != Guid.Empty && ownerId == selfId);
+                        var worn = item.AttachmentState is > 0;
+                        if (ownedOnly && ownedBySelf == false)
+                        {
+                            continue;
+                        }
+
+                        if (wornOnly && worn == false)
+                        {
+                            continue;
+                        }
+
+                        var name = item.Properties?.Name ?? string.Empty;
+                        if (string.IsNullOrWhiteSpace(nameFilter) == false
+                            && name.Contains(nameFilter, StringComparison.OrdinalIgnoreCase) == false)
+                        {
+                            continue;
+                        }
+
+                        observedRows.Add(new
+                        {
+                            id = item.Id,
+                            localId = item.LocalId,
+                            name,
+                            ownerId,
+                            ownedBySelf,
+                            wornBySelf = worn && ownedBySelf,
+                            wornByOther = worn && ownedBySelf == false,
+                            scripted = item.Flags.HasFlag(ObjectFlags.Scripted),
+                            attachmentPoint = item.AttachmentState,
+                            flags = (uint)item.Flags,
+                            parentLocalId = item.ParentLocalId,
+                            position = item.Position is { } observedPosition
+                                ? FormattableString.Invariant(
+                                    $"{observedPosition.X:0.###}, {observedPosition.Y:0.###}, {observedPosition.Z:0.###}")
+                                : null,
+                            rotation = item.Rotation is { } observedRotation
+                                ? new[] { observedRotation.X, observedRotation.Y, observedRotation.Z, observedRotation.W }
+                                : null,
+                            scale = item.Scale is { } observedScale
+                                ? new[] { observedScale.X, observedScale.Y, observedScale.Z }
+                                : null,
+                        });
+                        if (observedRows.Count >= limit)
+                        {
+                            break;
+                        }
+                    }
+
+                    return (Total: observed.Count, Rows: observedRows);
+                }
+
+                var source = _viewModel.NearbyObjects;
+                var result = new List<object>();
+                foreach (var item in source)
+                {
+                    if (ownedOnly && item.IsOwnedByMe == false)
+                    {
+                        continue;
+                    }
+
+                    if (wornOnly && item.IsWornByMe == false && item.IsWornByOther == false)
+                    {
+                        continue;
+                    }
+
+                    if (string.IsNullOrWhiteSpace(nameFilter) == false
+                        && item.DisplayName.Contains(nameFilter, StringComparison.OrdinalIgnoreCase) == false)
+                    {
+                        continue;
+                    }
+
+                    result.Add(new
+                    {
+                        id = item.ObjectId,
+                        localId = item.LocalId,
+                        name = item.DisplayName,
+                        ownerId = item.OwnerId,
+                        ownerName = item.OwnerName,
+                        ownedBySelf = item.IsOwnedByMe,
+                        wornBySelf = item.IsWornByMe,
+                        wornByOther = item.IsWornByOther,
+                        clickable = item.IsClickable,
+                        sittable = item.IsSittable,
+                        takesMoney = item.TakesMoney,
+                        distance = item.Distance,
+                        position = item.PositionText,
+                    });
+                    if (result.Count >= limit)
+                    {
+                        break;
+                    }
+                }
+
+                return (Total: source.Count, Rows: result);
+            });
+
+            return JsonResponse(200, new
+            {
+                total,
+                returned = rows.Count,
+                rows,
+            });
+        }
+
+        /// <summary>
+        /// The agent's current parcel and its build flags. Agents use this before attempting
+        /// createObject: an infohub parcel usually denies PF_ALLOW_CREATE_OBJECTS, which surfaces as
+        /// ObjectCreationTimeout rather than a simulator error.
+        /// </summary>
+        private async Task<HttpResponse> ParcelResponse()
+        {
+            var payload = await Dispatcher.UIThread.InvokeAsync<object?>(() =>
+            {
+                var parcel = _viewModel.CurrentParcel;
+                if (parcel is null)
+                {
+                    return null;
+                }
+
+                return new
+                {
+                    canBuild = _viewModel.ResolveLandInteraction().CanBuild,
+                    localId = parcel.LocalId,
+                    name = parcel.Name,
+                    ownerId = parcel.OwnerId,
+                    groupOwned = parcel.IsGroupOwned,
+                    flags = parcel.ParcelFlags,
+                    allowsCreateObjects = parcel.AllowsCreateObjects,
+                    allowsGroupObjects = parcel.AllowsGroupObjects,
+                    allowsAllObjectEntry = parcel.AllowsAllObjectEntry,
+                    maxPrims = parcel.MaxPrims,
+                    totalPrims = parcel.TotalPrims,
+                    ownerPrims = parcel.OwnerPrims,
+                    groupPrims = parcel.GroupPrims,
+                    otherPrims = parcel.OtherPrims,
+                };
+            });
+            return JsonResponse(200, new { parcel = payload });
+        }
+
         /// <summary>One row of the avatar render-state inspector.</summary>
         private readonly record struct AvatarInspectionRow(
             Guid Id,
@@ -2582,13 +3172,139 @@ namespace LibFopSLop.Avalonia.Services
             float HoverHeight,
             IReadOnlyDictionary<string, string>? NameValues,
             Vector3? RenderRoot,
-            Vector3? FrameRoot);
+            Vector3? FrameRoot,
+            bool Clouded);
 
         /// <summary>
         /// Diagnostics: every avatar in the scene joined with its render tier (self/full/impostor/proxy/none),
         /// full-overlay batch/index counts, impostor bake age, proxy vertices, worn-object count and name.
         /// Sorted nearest first; <c>limit</c> (default 100, max 1000) caps the rows.
         /// </summary>
+        /// <summary>
+        /// menu_avatar_*.xml "Dump XML": returns the avatar's genepool XML (and optionally writes it
+        /// to the account logs directory) without opening the context menu.
+        /// </summary>
+        private HttpResponse AvatarXmlResponse(IReadOnlyDictionary<string, string> query)
+        {
+            if (query.TryGetValue("id", out var idText) == false
+                || Guid.TryParse(idText, out var avatarId) == false
+                || avatarId == Guid.Empty)
+            {
+                return JsonResponse(400, new { error = "Pass the avatar id as ?id=<uuid>." });
+            }
+
+            var writeFile = query.TryGetValue("write", out var writeText)
+                && (writeText == "1" || writeText.Equals("true", StringComparison.OrdinalIgnoreCase));
+            var dump = Dispatcher.UIThread.InvokeAsync(
+                () => _viewModel.DumpAvatarXml(avatarId, writeFile)).GetAwaiter().GetResult();
+            if (dump is null)
+            {
+                return JsonResponse(404, new { error = "The avatar is not in the rendered scene.", avatarId });
+            }
+
+            return JsonResponse(200, new
+            {
+                ok = true,
+                avatarId = dump.AvatarId,
+                name = dump.Name,
+                parameters = dump.ParameterCount,
+                textures = dump.TextureCount,
+                path = dump.Path,
+                xml = dump.Xml,
+            });
+        }
+
+        /// <summary>
+        /// Pathfinding inspector: the region's linksets (RegionObjects) or characters
+        /// (CharacterProperties), the same data behind the object menu's "Show in Region
+        /// Objects"/"Show in characters". A region without RetrieveNavMeshSrc reports available=false
+        /// instead of an error so agents can distinguish unsupported land from a failed fetch.
+        /// </summary>
+        private async Task<HttpResponse> PathfindingResponse(IReadOnlyDictionary<string, string> query)
+        {
+            var client = _viewModel.Client;
+            if (client is null)
+            {
+                return JsonResponse(503, new { error = "The viewer is not connected." });
+            }
+
+            var kind = query.TryGetValue("kind", out var kindText)
+                ? kindText.ToLowerInvariant()
+                : "linksets";
+            var available = _viewModel.IsPathfindingEnabled;
+            try
+            {
+                if (kind is "characters" or "character")
+                {
+                    var characters = await client.Features.GetPathfindingCharactersAsync()
+                        .ConfigureAwait(false);
+                    return JsonResponse(200, new
+                    {
+                        ok = true,
+                        kind = "characters",
+                        available,
+                        count = characters.Count,
+                        rows = characters.Select(character => new
+                        {
+                            id = character.Id,
+                            name = character.Name,
+                            description = character.Description,
+                            ownerId = character.OwnerId,
+                            ownerIsGroup = character.OwnerIsGroup,
+                            position = new[] { character.Position.X, character.Position.Y, character.Position.Z },
+                            cpuTime = character.CpuTime,
+                            horizontal = character.Horizontal,
+                            length = character.Length,
+                            radius = character.Radius,
+                        }).ToArray(),
+                    });
+                }
+
+                var linksets = await client.Features.GetPathfindingLinksetsAsync()
+                    .ConfigureAwait(false);
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    kind = "linksets",
+                    available,
+                    count = linksets.Count,
+                    rows = linksets.Select(linkset => new
+                    {
+                        id = linkset.Id,
+                        name = linkset.Name,
+                        description = linkset.Description,
+                        ownerId = linkset.OwnerId,
+                        ownerIsGroup = linkset.OwnerIsGroup,
+                        position = new[] { linkset.Position.X, linkset.Position.Y, linkset.Position.Z },
+                        landImpact = linkset.LandImpact,
+                        modifiable = linkset.Modifiable,
+                        isScripted = linkset.IsScripted,
+                        phantom = linkset.Phantom,
+                        navMeshCategory = linkset.NavMeshCategory,
+                        canBeVolume = linkset.CanBeVolume,
+                        use = linkset.Use.ToString(),
+                        walkability = new[]
+                        {
+                            linkset.WalkabilityA,
+                            linkset.WalkabilityB,
+                            linkset.WalkabilityC,
+                            linkset.WalkabilityD,
+                        },
+                    }).ToArray(),
+                });
+            }
+            catch (Exception exception) when (exception is GridException or InvalidOperationException)
+            {
+                return JsonResponse(200, new
+                {
+                    ok = false,
+                    kind,
+                    available,
+                    error = exception.Message,
+                });
+            }
+        }
+
         private async Task<HttpResponse> AvatarsResponse(IReadOnlyDictionary<string, string> query)
         {
             var limit = 100;
@@ -2788,7 +3504,8 @@ namespace LibFopSLop.Avalonia.Services
                         avatar.AvatarHoverHeight,
                         _viewModel.GetAvatarNameValues(avatar.Id),
                         renderRoots.TryGetValue(avatar.Id, out var renderRoot) ? renderRoot : null,
-                        frameRoots.TryGetValue(avatar.Id, out var frameRoot) ? frameRoot : null));
+                        frameRoots.TryGetValue(avatar.Id, out var frameRoot) ? frameRoot : null,
+                        avatar.AppearanceLoaded == false));
                 }
 
                 rows.Sort(static (left, right) => left.Distance.CompareTo(right.Distance));
@@ -2879,6 +3596,7 @@ namespace LibFopSLop.Avalonia.Services
                         lastBakeAgeMs = row.LastBakeAgeMs is { } age ? Math.Round(age, 1) : (double?)null,
                         proxyVertices = row.ProxyVertices,
                         wornObjects = row.WornObjects,
+                        clouded = row.Clouded,
                         jelly = _viewModel.JellyAvatarColors.ContainsKey(row.Id),
                         hidden = _viewModel.HiddenAvatars.Contains(row.Id),
                         renderMode = _viewModel.AvatarRenderModeFor(row.Id).ToString(),
@@ -2991,6 +3709,18 @@ namespace LibFopSLop.Avalonia.Services
                 });
             }
 
+            SecondLifeSkeleton? skeleton = null;
+            try
+            {
+                skeleton = SecondLifeSkeleton.LoadDefault();
+            }
+            catch (Exception exception) when (exception is IOException or InvalidDataException)
+            {
+            }
+            var animatedJointNames = animation.Joints
+                .Select(joint => joint.JointName)
+                .ToHashSet(StringComparer.Ordinal);
+
             return JsonResponse(200, new
             {
                 id = animationId,
@@ -3013,6 +3743,45 @@ namespace LibFopSLop.Avalonia.Services
                     joint.Priority,
                     rotationKeys = joint.RotationKeys.Count,
                     positionKeys = joint.PositionKeys.Count,
+                }).ToArray(),
+                // LLKeyframeMotion joint constraints (IK chains). Parsed for inspection; the renderer
+                // does not solve them yet, so constrained animations play their keyframes unmodified.
+                constraintCount = animation.Constraints.Count,
+                constraints = animation.Constraints.Select(constraint =>
+                {
+                    // The solver's chain comes from the source volume's parent joints, which must all
+                    // be animated by this motion (LLKeyframeMotion::deserialize). Null means the
+                    // constraint could not be resolved against the default skeleton.
+                    IReadOnlyList<string>? resolvedChain = null;
+                    if (skeleton is not null
+                        && SecondLifeConstraintChain.TryResolve(
+                            skeleton,
+                            constraint.SourceVolume,
+                            constraint.ChainLength,
+                            animatedJointNames,
+                            out var chain) == true)
+                    {
+                        resolvedChain = chain!.JointNames;
+                    }
+
+                    return new
+                    {
+                        chainLength = constraint.ChainLength,
+                        constraintType = constraint.ConstraintType,
+                        sourceVolume = constraint.SourceVolume,
+                        sourceOffset = new[] { constraint.SourceOffset.X, constraint.SourceOffset.Y, constraint.SourceOffset.Z },
+                        targetVolume = constraint.TargetVolume,
+                        targetType = constraint.IsGroundTarget ? "ground" : "body",
+                        // A non-zero target direction is the viewer's mUseTargetOffset flag.
+                        useTargetOffset = constraint.UsesTargetDirection,
+                        targetOffset = new[] { constraint.TargetOffset.X, constraint.TargetOffset.Y, constraint.TargetOffset.Z },
+                        targetDirection = new[] { constraint.TargetDirection.X, constraint.TargetDirection.Y, constraint.TargetDirection.Z },
+                        easeInStart = constraint.EaseInStart,
+                        easeInStop = constraint.EaseInStop,
+                        easeOutStart = constraint.EaseOutStart,
+                        easeOutStop = constraint.EaseOutStop,
+                        resolvedChain,
+                    };
                 }).ToArray(),
             });
         }
@@ -3138,6 +3907,35 @@ namespace LibFopSLop.Avalonia.Services
         }
 
         /// <summary>
+        /// Diagnostics: the last hovered target and the tooltip text the shell showed. Null when the
+        /// pointer is not over a tooltip target (or hover tips are disabled).
+        /// </summary>
+        private HttpResponse HoverResponse()
+        {
+            var hover = _viewModel.LastHoverTip;
+            return JsonResponse(200, new
+            {
+                enabled = _viewModel.HoverTipsEnabled,
+                landEnabled = _viewModel.LandHoverTipsEnabled,
+                hovering = hover is not null,
+                objectId = hover?.ObjectId,
+                isLand = hover?.IsLand ?? false,
+                position = hover is not null
+                    ? new[] { hover.Position.X, hover.Position.Y, hover.Position.Z }
+                    : null,
+                text = hover?.Text,
+                name = hover?.Name,
+                description = hover?.Description,
+                ownerName = hover?.OwnerName,
+                forSale = hover?.ForSale ?? false,
+                salePrice = hover?.SalePrice,
+                ageSeconds = hover is null
+                    ? (double?)null
+                    : Math.Round(Stopwatch.GetElapsedTime(hover.Timestamp).TotalSeconds, 2),
+            });
+        }
+
+        /// <summary>
         /// Diagnostics: received ViewerEffect rows (teleport spirals, inventory/texture beams) in render
         /// scene coordinates, plus the renderer's live particle/vertex counts.
         /// </summary>
@@ -3257,6 +4055,154 @@ namespace LibFopSLop.Avalonia.Services
             return JsonResponse(200, snapshot);
         }
 
+        /// <summary>
+        /// Diagnostics: the main window's visual tree with automation names/ids, x:Name, focus state,
+        /// visibility, top-level bounds and text, plus the currently focused control. Filters:
+        /// <c>?name=</c> (contains, automation name or x:Name) and <c>?id=</c> (automation id or
+        /// x:Name), <c>?limit=</c>. This is how agents find and verify UI elements (composer focus,
+        /// menu bars, the world chat bar) without external UI Automation.
+        /// </summary>
+        private async Task<HttpResponse> UiResponseAsync(IReadOnlyDictionary<string, string> query)
+        {
+            var nameFilter = query.TryGetValue("name", out var nameValue) ? nameValue : null;
+            var idFilter = query.TryGetValue("id", out var idValue) ? idValue : null;
+            var limit = 200;
+            if (query.TryGetValue("limit", out var limitText)
+                && int.TryParse(limitText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedLimit))
+            {
+                limit = Math.Clamp(parsedLimit, 1, 2000);
+            }
+
+            var snapshot = await Dispatcher.UIThread.InvokeAsync(() => DescribeUi(nameFilter, idFilter, limit));
+            return JsonResponse(200, snapshot);
+        }
+
+        private object DescribeUi(string? nameFilter, string? idFilter, int limit)
+        {
+            var top = GetUiTopLevel();
+            if (top is not Visual root)
+            {
+                return new { available = false, error = "The main window is not available." };
+            }
+
+            var nodes = new List<object>();
+            Control? focused = null;
+            void Walk(Visual visual, int depth)
+            {
+                if (depth > 64)
+                {
+                    return;
+                }
+
+                if (visual is Control control)
+                {
+                    var automationName = AutomationProperties.GetName(control);
+                    var automationId = AutomationProperties.GetAutomationId(control);
+                    var xName = control.Name;
+                    if (control is InputElement { IsFocused: true })
+                    {
+                        focused ??= control;
+                    }
+
+                    var matchesId = string.IsNullOrEmpty(idFilter)
+                        || string.Equals(automationId, idFilter, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(xName, idFilter, StringComparison.OrdinalIgnoreCase);
+                    var matchesName = string.IsNullOrEmpty(nameFilter)
+                        || (automationName?.Contains(nameFilter, StringComparison.OrdinalIgnoreCase) ?? false)
+                        || (xName?.Contains(nameFilter, StringComparison.OrdinalIgnoreCase) ?? false);
+                    if (matchesId && matchesName && nodes.Count < limit)
+                    {
+                        var origin = control.TranslatePoint(new Point(0, 0), root) ?? default;
+                        nodes.Add(new
+                        {
+                            type = control.GetType().Name,
+                            name = string.IsNullOrEmpty(automationName) ? xName : automationName,
+                            automationName,
+                            automationId,
+                            xName,
+                            focused = control is InputElement input && input.IsFocused,
+                            visible = control.IsEffectivelyVisible,
+                            bounds = new[] { origin.X, origin.Y, control.Bounds.Width, control.Bounds.Height },
+                            text = control switch
+                            {
+                                TextBox textBox => TruncateUiText(textBox.Text),
+                                TextBlock textBlock => TruncateUiText(textBlock.Text),
+                                _ => null,
+                            },
+                        });
+                    }
+                }
+
+                foreach (var child in visual.GetVisualChildren())
+                {
+                    Walk(child, depth + 1);
+                }
+            }
+
+            Walk(root, 0);
+            var focusedInfo = focused is null
+                ? null
+                : new
+                {
+                    type = focused.GetType().Name,
+                    name = AutomationProperties.GetName(focused),
+                    automationId = AutomationProperties.GetAutomationId(focused),
+                    xName = focused.Name,
+                };
+            return new { available = true, nodeCount = nodes.Count, focused = focusedInfo, nodes };
+        }
+
+        private static string? TruncateUiText(string? text)
+        {
+            return string.IsNullOrEmpty(text)
+                ? text
+                : text.Length <= 120 ? text : text[..120];
+        }
+
+        /// <summary>Finds the first control matching an automation id/x:Name and/or automation name.</summary>
+        private Control? FindUiControl(string? id, string? name)
+        {
+            var top = GetUiTopLevel();
+            if (top is not Visual root || (string.IsNullOrEmpty(id) && string.IsNullOrEmpty(name)))
+            {
+                return null;
+            }
+
+            Control? found = null;
+            void Walk(Visual visual, int depth)
+            {
+                if (found is not null || depth > 64)
+                {
+                    return;
+                }
+
+                if (visual is Control control)
+                {
+                    var automationName = AutomationProperties.GetName(control);
+                    var automationId = AutomationProperties.GetAutomationId(control);
+                    var matchesId = string.IsNullOrEmpty(id)
+                        || string.Equals(automationId, id, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(control.Name, id, StringComparison.OrdinalIgnoreCase);
+                    var matchesName = string.IsNullOrEmpty(name)
+                        || (automationName?.Contains(name, StringComparison.OrdinalIgnoreCase) ?? false)
+                        || (control.Name?.Contains(name, StringComparison.OrdinalIgnoreCase) ?? false);
+                    if (matchesId && matchesName)
+                    {
+                        found = control;
+                        return;
+                    }
+                }
+
+                foreach (var child in visual.GetVisualChildren())
+                {
+                    Walk(child, depth + 1);
+                }
+            }
+
+            Walk(root, 0);
+            return found;
+        }
+
         private async Task<HttpResponse> HandleInputAsync(HttpRequest request, CancellationToken token)
         {
             using var document = JsonDocument.Parse(request.Body);
@@ -3267,6 +4213,40 @@ namespace LibFopSLop.Avalonia.Services
             }
 
             var action = ReadString(root, "action");
+            if (string.Equals(action, "dumpAvatarXml", StringComparison.Ordinal) == true)
+            {
+                // menu_avatar_*.xml "Dump XML": write the appearance genepool XML for an avatar
+                // (default: self) to the account logs directory.
+                var dumpId = Guid.Empty;
+                if (Guid.TryParse(ReadString(root, "id", string.Empty), out var parsedDumpId))
+                {
+                    dumpId = parsedDumpId;
+                }
+
+                if (dumpId == Guid.Empty)
+                {
+                    dumpId = _viewModel.SelfId;
+                }
+
+                var writeFile = root.TryGetProperty("write", out var writeProperty) == false
+                    || writeProperty.ValueKind != JsonValueKind.False;
+                var dump = await Dispatcher.UIThread.InvokeAsync(
+                    () => _viewModel.DumpAvatarXml(dumpId, writeFile));
+                return dump is null
+                    ? JsonResponse(404, new { error = "The avatar is not in the rendered scene.", avatarId = dumpId })
+                    : JsonResponse(200, new
+                    {
+                        ok = true,
+                        action = "dumpAvatarXml",
+                        avatarId = dump.AvatarId,
+                        name = dump.Name,
+                        parameters = dump.ParameterCount,
+                        textures = dump.TextureCount,
+                        path = dump.Path,
+                        xml = dump.Xml,
+                    });
+            }
+
             if (string.Equals(action, "teleport", StringComparison.Ordinal) == true)
             {
                 return await HandleTeleportAsync(root, token).ConfigureAwait(false);
@@ -3339,11 +4319,970 @@ namespace LibFopSLop.Avalonia.Services
                 return JsonResponse(200, new { ok = true, action = "say", kind = sayKind.ToString() });
             }
 
+            if (string.Equals(action, "worldChat", StringComparison.Ordinal) == true)
+            {
+                // The World tab's bottom nearby-chat bar: {text?, focus?, send?}. Text and send go
+                // through the bar's own view-model path; focus uses the window delegate so an agent can
+                // verify the Enter-from-world target without UI automation.
+                if (root.TryGetProperty("text", out _) == true)
+                {
+                    var worldChatText = ReadString(root, "text");
+                    await Dispatcher.UIThread.InvokeAsync(() => _viewModel.WorldChatText = worldChatText);
+                }
+
+                if (root.TryGetProperty("focus", out var worldChatFocusProperty) == true
+                    && worldChatFocusProperty.ValueKind == JsonValueKind.True)
+                {
+                    await Dispatcher.UIThread.InvokeAsync(() => FocusWorldChat?.Invoke());
+                }
+
+                if (root.TryGetProperty("send", out var worldChatSendProperty) == true
+                    && worldChatSendProperty.ValueKind == JsonValueKind.True)
+                {
+                    await Dispatcher.UIThread.InvokeAsync(() => _viewModel.SendWorldChatAsync());
+                }
+
+                var worldChatFocused = await Dispatcher.UIThread.InvokeAsync(
+                    () => WorldChatFocused?.Invoke() ?? false);
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "worldChat",
+                    text = _viewModel.WorldChatText,
+                    focused = worldChatFocused,
+                    open = _viewModel.WorldChatOpen,
+                    canSend = _viewModel.CanSendWorldChat,
+                });
+            }
+
+            if (string.Equals(action, "exposure", StringComparison.Ordinal) == true)
+            {
+                // On-demand 1x1 readback of the HDR eye-adaptation map plus the fixed RenderExposure.
+                // The read stalls the GL pipeline; do not poll this per frame.
+                var viewport = _viewportAccessor()
+                    ?? throw new HttpRequestException(503, "The 3D viewport is not available.");
+                var requestedAt = viewport.AutoExposureSampleTimestamp;
+                // RequestNextFrameRendering touches Avalonia state and must run on the UI thread.
+                await Dispatcher.UIThread.InvokeAsync(viewport.RequestAutoExposureReadback);
+                // The GL read runs on the render thread; wait for a sample newer than the request.
+                for (var attempt = 0; attempt < 100; attempt++)
+                {
+                    if (viewport.AutoExposureSampleTimestamp > requestedAt)
+                    {
+                        break;
+                    }
+
+                    await Task.Delay(20).ConfigureAwait(false);
+                }
+
+                var value = viewport.ReadAutoExposureValue();
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "exposure",
+                    active = viewport.AutoExposureActive,
+                    value,
+                });
+            }
+
+            if (string.Equals(action, "uiFocus", StringComparison.Ordinal) == true)
+            {
+                // Focus the first control matching {id (automation id/x:Name) or name (automation
+                // name contains)}. Lets agents verify the composer/world-bar focus paths with the
+                // `key` action without external UI Automation.
+                var uiId = root.TryGetProperty("id", out _) ? ReadString(root, "id") : null;
+                var uiName = root.TryGetProperty("name", out _) ? ReadString(root, "name") : null;
+                if (string.IsNullOrWhiteSpace(uiId) && string.IsNullOrWhiteSpace(uiName))
+                {
+                    throw new HttpRequestException(400, "uiFocus needs id or name.");
+                }
+
+                var focused = await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    var control = FindUiControl(uiId, uiName);
+                    return control?.Focus() == true;
+                });
+                return JsonResponse(200, new
+                {
+                    ok = focused,
+                    action = "uiFocus",
+                    id = uiId,
+                    name = uiName,
+                    focused,
+                });
+            }
+
+            if (string.Equals(action, "composer", StringComparison.Ordinal) == true)
+            {
+                // Drives the main Chat composer: {text?, focus?, send?}. Text sets the bound
+                // InputText, focus targets the composer TextBox, and send runs SendCommand. Pair it
+                // with `key key=Enter sourceId=MessageComposer` to verify the Enter tunnel handler.
+                if (root.TryGetProperty("text", out _))
+                {
+                    var composerText = ReadString(root, "text");
+                    await Dispatcher.UIThread.InvokeAsync(() => _viewModel.InputText = composerText);
+                }
+
+                if (root.TryGetProperty("focus", out var composerFocus) && composerFocus.ValueKind == JsonValueKind.True)
+                {
+                    await Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        FindUiControl("MessageComposer", null)?.Focus();
+                    });
+                }
+
+                if (root.TryGetProperty("send", out var composerSend) && composerSend.ValueKind == JsonValueKind.True)
+                {
+                    await Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        if (_viewModel.SendCommand.CanExecute(null))
+                        {
+                            _viewModel.SendCommand.Execute(null);
+                        }
+                    });
+                }
+
+                var composerFocused = await Dispatcher.UIThread.InvokeAsync(
+                    () => FindUiControl("MessageComposer", null) is InputElement { IsFocused: true });
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "composer",
+                    text = _viewModel.InputText,
+                    focused = composerFocused,
+                    canSend = _viewModel.CanSend,
+                });
+            }
+
+            if (string.Equals(action, "derender", StringComparison.Ordinal) == true)
+            {
+                // Client-side Derender: {id} or {localId} hides the object's observed linkset family;
+                // {clear:true} restores everything. Reports the resulting hidden-object count.
+                var derenderClear = root.TryGetProperty("clear", out var clearProperty)
+                    && clearProperty.ValueKind == JsonValueKind.True;
+                var derenderIdText = root.TryGetProperty("id", out _) ? ReadString(root, "id")
+                    : root.TryGetProperty("objectId", out _) ? ReadString(root, "objectId")
+                    : null;
+                var derenderLocalId = root.TryGetProperty("localId", out _)
+                    ? (uint)ReadNumber(root, "localId")
+                    : (uint?)null;
+                var derenderResult = await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (derenderClear)
+                    {
+                        _viewModel.ClearDerenderedObjects();
+                        return (Ok: true, Id: Guid.Empty, Error: (string?)null);
+                    }
+
+                    var objectId = Guid.Empty;
+                    if (string.IsNullOrWhiteSpace(derenderIdText) == false
+                        && Guid.TryParse(derenderIdText, out var parsedId))
+                    {
+                        objectId = parsedId;
+                    }
+                    else if (derenderLocalId is { } localId && _viewModel.Client is { } derenderClient)
+                    {
+                        objectId = derenderClient.Objects.GetObserved()
+                            .FirstOrDefault(candidate => candidate.LocalId == localId)?.Id ?? Guid.Empty;
+                    }
+
+                    if (objectId == Guid.Empty)
+                    {
+                        return (Ok: false, Id: Guid.Empty, Error: (string?)"No object matched id/localId.");
+                    }
+
+                    _viewModel.DerenderObject(objectId);
+                    return (Ok: true, Id: objectId, Error: (string?)null);
+                });
+                return JsonResponse(200, new
+                {
+                    ok = derenderResult.Ok,
+                    action = "derender",
+                    id = derenderResult.Id == Guid.Empty ? (Guid?)null : derenderResult.Id,
+                    error = derenderResult.Error,
+                    count = _viewModel.DerenderedObjects.Count,
+                    cleared = derenderClear,
+                });
+            }
+
+            if (string.Equals(action, "contextMenu", StringComparison.Ordinal) == true)
+            {
+                // Resolve the object menu without opening the UI: {id}. Verifies entry order, labels
+                // and predicates for agents (the `context-menu` event only covers real right-clicks).
+                // selection:true feeds the viewport's current multi-selection into the menu so the
+                // combined/separate take variants are testable.
+                if (Guid.TryParse(ReadString(root, "id"), out var contextMenuId) == false)
+                {
+                    throw new HttpRequestException(400, "contextMenu needs an object id GUID.");
+                }
+
+                var useContextSelection = root.TryGetProperty("selection", out var selectionProperty)
+                    && selectionProperty.ValueKind == JsonValueKind.True;
+                var contextItems = await Dispatcher.UIThread.InvokeAsync(
+                    () => _viewModel.BuildObjectContextMenu(
+                        contextMenuId,
+                        useContextSelection ? _viewportAccessor()?.SelectedRootIds : null));
+                if (contextItems.Count == 0)
+                {
+                    throw new HttpRequestException(404, "No observed non-avatar object matched that id.");
+                }
+
+                // Nested entries (Put on > Attach > Head) are flattened depth-first, so an agent can
+                // assert on the leaves and their attachment points.
+                static object[] Flatten(IReadOnlyList<WorldContextMenuItem> items)
+                {
+                    var flat = new List<object>(items.Count);
+                    foreach (var item in items)
+                    {
+                        if (item.Action == WorldContextMenuAction.Separator)
+                        {
+                            continue;
+                        }
+
+                        flat.Add(new
+                        {
+                            action = item.Action.ToString(),
+                            item.Label,
+                            item.IsEnabled,
+                            item.IsChecked,
+                            attachPoint = item.AttachPoint?.ToString(),
+                            primitive = item.Primitive?.ToString(),
+                        });
+                        if (item.Children is { Count: > 0 } children)
+                        {
+                            flat.AddRange(Flatten(children));
+                        }
+                    }
+
+                    return [.. flat];
+                }
+
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "contextMenu",
+                    id = contextMenuId,
+                    items = Flatten(contextItems),
+                });
+            }
+
+            if (string.Equals(action, "transform", StringComparison.Ordinal) == true)
+            {
+                // Applies an absolute linkset-root transform through the Edit window's library path:
+                // {id, x/y/z?, rx/ry/rz? degrees, sx/sy/sz?}. Omitted groups keep the observed value.
+                var transformClient = _viewModel.Client
+                    ?? throw new HttpRequestException(503, "Not connected.");
+                if (Guid.TryParse(ReadString(root, "id", string.Empty), out var transformId) == false
+                    || transformId == Guid.Empty)
+                {
+                    throw new HttpRequestException(400, "transform needs an object id GUID.");
+                }
+
+                var observed = transformClient.Objects.GetObserved()
+                    .FirstOrDefault(candidate => candidate.Id == transformId)
+                    ?? throw new HttpRequestException(404, "No observed object matched that id.");
+                if (observed.ParentLocalId != 0)
+                {
+                    throw new HttpRequestException(400, "transform needs a linkset root id.");
+                }
+
+                var currentPosition = observed.Position ?? Vector3.Zero;
+                var currentScale = observed.Scale ?? Vector3.One;
+                var currentEuler = SecondLifeRotation.ToEulerDegrees(observed.Rotation ?? Quaternion.Identity);
+                var hasPosition = root.TryGetProperty("x", out _)
+                    || root.TryGetProperty("y", out _)
+                    || root.TryGetProperty("z", out _);
+                var hasRotation = root.TryGetProperty("rx", out _)
+                    || root.TryGetProperty("ry", out _)
+                    || root.TryGetProperty("rz", out _);
+                var hasScale = root.TryGetProperty("sx", out _)
+                    || root.TryGetProperty("sy", out _)
+                    || root.TryGetProperty("sz", out _);
+                if (hasPosition == false && hasRotation == false && hasScale == false)
+                {
+                    throw new HttpRequestException(400, "transform needs x/y/z, rx/ry/rz or sx/sy/sz.");
+                }
+
+                var position = new Vector3(
+                    TryReadNumber(root, "x", out var transformX) ? (float)transformX : currentPosition.X,
+                    TryReadNumber(root, "y", out var transformY) ? (float)transformY : currentPosition.Y,
+                    TryReadNumber(root, "z", out var transformZ) ? (float)transformZ : currentPosition.Z);
+                var euler = new Vector3(
+                    TryReadNumber(root, "rx", out var transformRx) ? (float)transformRx : currentEuler.X,
+                    TryReadNumber(root, "ry", out var transformRy) ? (float)transformRy : currentEuler.Y,
+                    TryReadNumber(root, "rz", out var transformRz) ? (float)transformRz : currentEuler.Z);
+                var scale = new Vector3(
+                    TryReadNumber(root, "sx", out var transformSx) ? (float)transformSx : currentScale.X,
+                    TryReadNumber(root, "sy", out var transformSy) ? (float)transformSy : currentScale.Y,
+                    TryReadNumber(root, "sz", out var transformSz) ? (float)transformSz : currentScale.Z);
+                // Optional {ids:[...]} edits a whole Shift selection: the anchor keeps the requested
+                // absolute values and every other root receives the same delta, matching the window.
+                var transformRoots = new List<Guid> { transformId };
+                if (root.TryGetProperty("ids", out var idsProperty) && idsProperty.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var element in idsProperty.EnumerateArray())
+                    {
+                        if (element.ValueKind == JsonValueKind.String
+                            && Guid.TryParse(element.GetString(), out var parsedId)
+                            && parsedId != Guid.Empty)
+                        {
+                            transformRoots.Add(parsedId);
+                        }
+                    }
+                }
+
+                transformRoots = transformRoots
+                    .Distinct()
+                    .OrderBy(id => id == transformId ? 0 : 1)
+                    .ToList();
+                var rotation = SecondLifeRotation.FromEulerDegrees(euler);
+                if (transformRoots.Count > 1)
+                {
+                    var batch = await _viewModel.ApplyObjectGroupTransformAsync(
+                        transformId,
+                        transformRoots,
+                        position,
+                        rotation,
+                        scale).ConfigureAwait(false);
+                    return JsonResponse(batch.Success ? 200 : 409, new
+                    {
+                        ok = batch.Success,
+                        action = "transform",
+                        id = transformId,
+                        ids = transformRoots,
+                        rootCount = transformRoots.Count,
+                        position = new[] { position.X, position.Y, position.Z },
+                        rotationDegrees = new[] { euler.X, euler.Y, euler.Z },
+                        scale = new[] { scale.X, scale.Y, scale.Z },
+                        localIds = batch.Snapshots?.Select(snapshot => snapshot.LocalId).ToArray(),
+                        error = batch.Error,
+                    });
+                }
+
+                var outcome = await _viewModel.ApplyObjectTransformAsync(
+                    transformId,
+                    position,
+                    rotation,
+                    scale).ConfigureAwait(false);
+                return JsonResponse(outcome.Success ? 200 : 409, new
+                {
+                    ok = outcome.Success,
+                    action = "transform",
+                    id = transformId,
+                    position = new[] { position.X, position.Y, position.Z },
+                    rotationDegrees = new[] { euler.X, euler.Y, euler.Z },
+                    scale = new[] { scale.X, scale.Y, scale.Z },
+                    localId = outcome.Snapshot?.LocalId,
+                    flags = outcome.Snapshot?.Flags.ToString(),
+                    error = outcome.Error,
+                });
+            }
+
+            if (string.Equals(action, "mouselook", StringComparison.Ordinal) == true)
+            {
+                // Enters/leaves first person without relying on the M key route. Matches the key
+                // binding's preconditions: entering clears the world selection and pointer mode.
+                var mouselookEnabled = root.TryGetProperty("enabled", out var mouselookEnabledProperty) == false
+                    || mouselookEnabledProperty.ValueKind != JsonValueKind.False;
+                var mouselookState = await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    var viewport = _viewportAccessor()
+                        ?? throw new HttpRequestException(503, "The 3D viewport is not available.");
+                    if (mouselookEnabled)
+                    {
+                        viewport.ClearSelection();
+                    }
+
+                    _viewModel.SetMouselook(mouselookEnabled);
+                    viewport.MouselookMode = mouselookEnabled;
+                    return new
+                    {
+                        enabled = viewport.MouselookMode,
+                        selectionRootCount = viewport.SelectedRootCount,
+                    };
+                });
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "mouselook",
+                    mouselook = mouselookState,
+                });
+            }
+
+            if (string.Equals(action, "linkedParts", StringComparison.Ordinal) == true)
+            {
+                // Build-floater Tools.EditLinkedParts switch. Toggling clears the selection because the
+                // stored selection topology (root vs child prim) changes with the tool.
+                var linkedEnabled = root.TryGetProperty("enabled", out var linkedEnabledProperty) == false
+                    || linkedEnabledProperty.ValueKind != JsonValueKind.False;
+                var linkedParts = await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    var viewport = _viewportAccessor()
+                        ?? throw new HttpRequestException(503, "The 3D viewport is not available.");
+                    viewport.EditLinkedParts = linkedEnabled;
+                    return new
+                    {
+                        enabled = viewport.EditLinkedParts,
+                        selectionRootCount = viewport.SelectedRootCount,
+                        selectedObjectIds = viewport.SelectedRootIds,
+                    };
+                });
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "linkedParts",
+                    linkedParts,
+                });
+            }
+
+            if (string.Equals(action, "faceMode", StringComparison.Ordinal) == true)
+            {
+                // Build-floater Select Face tool switch (LLToolFace / Tools.SelectFace).
+                var faceModeEnabled = root.TryGetProperty("enabled", out var faceModeProperty) == false
+                    || faceModeProperty.ValueKind != JsonValueKind.False;
+                var faceMode = await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    var viewport = _viewportAccessor()
+                        ?? throw new HttpRequestException(503, "The 3D viewport is not available.");
+                    viewport.FaceSelectionEnabled = faceModeEnabled;
+                    return new
+                    {
+                        enabled = viewport.FaceSelectionEnabled,
+                        selectedFaceCount = viewport.SelectedFaceCount,
+                        selectedFaces = viewport.SelectedFaces,
+                    };
+                });
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "faceMode",
+                    faceMode,
+                });
+            }
+
+            if (string.Equals(action, "faceSelect", StringComparison.Ordinal) == true)
+            {
+                // Selects a texture entry without a pointer pick, for agents driving LLToolFace.
+                // id defaults to the current selection's object; extend toggles like Shift+click.
+                var clearFaces = root.TryGetProperty("clear", out var clearFacesProperty)
+                    && clearFacesProperty.ValueKind == JsonValueKind.True;
+                var faceExtend = root.TryGetProperty("extend", out var faceExtendProperty)
+                    && faceExtendProperty.ValueKind == JsonValueKind.True;
+                Guid faceObjectId = Guid.Empty;
+                if (root.TryGetProperty("id", out var faceIdProperty) && faceIdProperty.ValueKind == JsonValueKind.String)
+                {
+                    Guid.TryParse(faceIdProperty.GetString(), out faceObjectId);
+                }
+
+                var hasFace = TryReadNumber(root, "face", out var faceNumber);
+                var faceSelection = await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    var viewport = _viewportAccessor()
+                        ?? throw new HttpRequestException(503, "The 3D viewport is not available.");
+                    if (clearFaces)
+                    {
+                        viewport.ClearSelectedFaces();
+                    }
+                    else
+                    {
+                        var targetId = faceObjectId != Guid.Empty ? faceObjectId : viewport.SelectedObjectId ?? Guid.Empty;
+                        if (hasFace == false || targetId == Guid.Empty)
+                        {
+                            throw new HttpRequestException(400, "faceSelect needs a face index and an object id (or a current selection).");
+                        }
+
+                        if (viewport.SelectFace(targetId, (int)faceNumber, faceExtend) == false)
+                        {
+                            throw new HttpRequestException(409, "The object is not selectable for face selection (missing, avatar, or negative face).");
+                        }
+                    }
+
+                    return new
+                    {
+                        enabled = viewport.FaceSelectionEnabled,
+                        selectedFaceCount = viewport.SelectedFaceCount,
+                        selectedFaces = viewport.SelectedFaces,
+                        highlightIndices = viewport.FaceHighlightIndexCount,
+                        selectedObjectIds = viewport.SelectedRootIds,
+                    };
+                });
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "faceSelect",
+                    faceSelection,
+                });
+            }
+
+            if (string.Equals(action, "manipulator", StringComparison.Ordinal) == true)
+            {
+                // Toggles the build move axes and returns the same diagnostics the status block carries.
+                var enabled = root.TryGetProperty("enabled", out var enabledProperty) == false
+                    || enabledProperty.ValueKind != JsonValueKind.False;
+                // Diagnostics-only: allow the gizmo to capture a drag even without effective move
+                // rights; the commit still goes through the library permission gate and rolls back.
+                var forceDrag = root.TryGetProperty("forceDrag", out var forceProperty)
+                    && forceProperty.ValueKind == JsonValueKind.True;
+                int? modeIndex = null;
+                if (root.TryGetProperty("mode", out var modeProperty) && modeProperty.ValueKind == JsonValueKind.String)
+                {
+                    modeIndex = modeProperty.GetString()?.ToLowerInvariant() switch
+                    {
+                        "rotate" or "rotation" => 1,
+                        "stretch" or "scale" => 2,
+                        "move" or "translate" => 0,
+                        _ => null,
+                    };
+                }
+
+                if (root.TryGetProperty("modeIndex", out var modeIndexProperty)
+                    && modeIndexProperty.ValueKind == JsonValueKind.Number
+                    && modeIndexProperty.TryGetInt32(out var parsedModeIndex))
+                {
+                    modeIndex = Math.Clamp(parsedModeIndex, 0, 2);
+                }
+
+                bool? snap = null;
+                if (root.TryGetProperty("snap", out var snapProperty)
+                    && snapProperty.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                {
+                    snap = snapProperty.ValueKind == JsonValueKind.True;
+                }
+
+                var manipulator = await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    var viewport = _viewportAccessor()
+                        ?? throw new HttpRequestException(503, "The 3D viewport is not available.");
+                    viewport.ManipulatorEnabled = enabled;
+                    viewport.ManipulatorForceDrag = forceDrag;
+                    if (modeIndex is { } index)
+                    {
+                        viewport.ManipulatorModeIndex = index;
+                    }
+
+                    if (snap is { } snapEnabled)
+                    {
+                        viewport.ManipulatorSnapEnabled = snapEnabled;
+                    }
+
+                    return viewport.DescribeManipulator();
+                });
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "manipulator",
+                    manipulator,
+                });
+            }
+
+            if (string.Equals(action, "openObjects", StringComparison.Ordinal) == true)
+            {
+                // Agent tooling: open the Nearby Objects window so Edit/Properties can be exercised
+                // through UI Automation without a world right-click.
+                await Dispatcher.UIThread.InvokeAsync(() => _viewModel.ShowObjectsCommand.Execute(null));
+                return JsonResponse(200, new { ok = true, action = "openObjects" });
+            }
+
+            if (string.Equals(action, "edit", StringComparison.Ordinal) == true)
+            {
+                // Opens the scoped object Edit window for the current selection (or an explicit {id}).
+                // The viewport selection accessor and the window event must run on the UI thread.
+                Guid? editId = null;
+                if (Guid.TryParse(ReadString(root, "id", string.Empty), out var requestedEditId)
+                    && requestedEditId != Guid.Empty)
+                {
+                    editId = requestedEditId;
+                }
+
+                var editInfo = await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    var viewport = _viewportAccessor();
+                    var roots = _viewModel.ResolveTransformRootIds(
+                        viewport?.SelectedRootIds ?? [],
+                        includeParts: viewport?.EditLinkedParts == true);
+                    if (editId is { } explicitRoot && roots.Contains(explicitRoot) == false)
+                    {
+                        roots = _viewModel.ResolveTransformRootIds(
+                            [explicitRoot],
+                            includeParts: viewport?.EditLinkedParts == true);
+                    }
+
+                    var target = editId
+                        ?? (viewport?.SelectedObjectId is { } selected && roots.Contains(selected)
+                            ? selected
+                            : roots.Count > 0
+                                ? roots[0]
+                                : viewport?.SelectedObjectId);
+                    if (target is not { } editTarget || editTarget == Guid.Empty)
+                    {
+                        return (Opened: false, Id: Guid.Empty, Roots: (IReadOnlyList<Guid>)Array.Empty<Guid>(), Name: string.Empty);
+                    }
+
+                    var ordered = roots.Where(id => id != editTarget).Prepend(editTarget).ToArray();
+                    var name = _viewModel.ResolveObjectDisplayName(editTarget);
+                    _viewModel.RequestObjectEdit(
+                        editTarget,
+                        string.IsNullOrWhiteSpace(name) ? "object" : name,
+                        ordered);
+                    return (Opened: true, Id: editTarget, Roots: (IReadOnlyList<Guid>)ordered, Name: name);
+                });
+                if (editInfo.Opened == false)
+                {
+                    throw new HttpRequestException(400, "edit needs an id or a selected object.");
+                }
+
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "edit",
+                    id = editInfo.Id,
+                    selectedObjectIds = editInfo.Roots,
+                    selectionRootCount = editInfo.Roots.Count,
+                    name = editInfo.Name,
+                });
+            }
+
+            if (string.Equals(action, "pbrOverride", StringComparison.Ordinal) == true)
+            {
+                // Agent-facing PBR write path: a full glTF override document (or clear:true) for
+                // one face. The codec validates the document first, then the library sends
+                // ModifyMaterialParams. Read it back with /pbr?object=...&codec=1.
+                var pbrClient = _viewModel.Client
+                    ?? throw new HttpRequestException(503, "Not connected.");
+                if (Guid.TryParse(ReadString(root, "objectId"), out var pbrObjectId) == false
+                    || pbrObjectId == Guid.Empty)
+                {
+                    throw new HttpRequestException(400, "pbrOverride needs objectId.");
+                }
+
+                var pbrFace = TryReadNumber(root, "face", out var pbrFaceValue) ? (int)pbrFaceValue : 0;
+                if (pbrFace is < 0 or > 255)
+                {
+                    throw new HttpRequestException(400, "face must be 0-255.");
+                }
+
+                var pbrClear = ReadFlag(root, "clear");
+                if (Guid.TryParse(ReadString(root, "materialId", string.Empty), out var pbrMaterialId)
+                    && pbrMaterialId != Guid.Empty)
+                {
+                    // Base-material assignment (the editor's material picker): replaces the face's
+                    // material asset and clears any override.
+                    await pbrClient.Objects.ApplyMaterialAssetAsync(
+                        pbrObjectId,
+                        pbrFace,
+                        pbrMaterialId,
+                        null,
+                        token).ConfigureAwait(false);
+                    return JsonResponse(200, new
+                    {
+                        ok = true,
+                        action = "pbrOverride",
+                        objectId = pbrObjectId,
+                        face = pbrFace,
+                        assignedMaterialId = pbrMaterialId,
+                    });
+                }
+
+                var pbrJson = ReadString(root, "json", string.Empty);
+                object? decoded = null;
+                if (pbrClear == false)
+                {
+                    if (string.IsNullOrWhiteSpace(pbrJson))
+                    {
+                        throw new HttpRequestException(400, "pbrOverride needs json or clear:true.");
+                    }
+
+                    var material = PbrMaterialOverrideCodec.Decode(pbrJson);
+                    decoded = new
+                    {
+                        alphaMode = material.AlphaMode.ToString(),
+                        alphaCutoff = material.AlphaCutoff,
+                        doubleSided = material.DoubleSided,
+                        metallic = material.MetallicFactor,
+                        roughness = material.RoughnessFactor,
+                        baseColorTexture = material.BaseColorTexture.State.ToString(),
+                        normalTexture = material.NormalTexture.State.ToString(),
+                        metallicRoughnessTexture = material.MetallicRoughnessTexture.State.ToString(),
+                        emissiveTexture = material.EmissiveTexture.State.ToString(),
+                    };
+                }
+
+                if (pbrClear)
+                {
+                    await pbrClient.Objects.ClearMaterialOverrideAsync(pbrObjectId, pbrFace, token).ConfigureAwait(false);
+                }
+                else
+                {
+                    await pbrClient.Objects.SetMaterialOverrideAsync(pbrObjectId, pbrFace, pbrJson, token).ConfigureAwait(false);
+                }
+
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "pbrOverride",
+                    objectId = pbrObjectId,
+                    face = pbrFace,
+                    cleared = pbrClear,
+                    jsonLength = pbrJson.Length,
+                    decoded,
+                });
+            }
+
+            if (string.Equals(action, "shapeParams", StringComparison.Ordinal) == true)
+            {
+                // Agent-facing volume-parameter write path: display-unit values matching the Object
+                // Edit Features tab. Missing fields keep the observed value, so a single parameter can
+                // be changed at a time. Read the wire result with /object?id=...
+                var shapeClient = _viewModel.Client
+                    ?? throw new HttpRequestException(503, "Not connected.");
+                if (Guid.TryParse(ReadString(root, "objectId"), out var shapeObjectId) == false
+                    || shapeObjectId == Guid.Empty)
+                {
+                    throw new HttpRequestException(400, "shapeParams needs objectId.");
+                }
+
+                var observed = shapeClient.Objects.GetObserved().FirstOrDefault(snapshot => snapshot.Id == shapeObjectId)
+                    ?? throw new HttpRequestException(400, "The object is not observed.");
+                if (observed.Shape is not { } baseline)
+                {
+                    throw new HttpRequestException(400, "The object's shape parameters are not observed yet.");
+                }
+
+                float ReadShape(string key, Func<ObjectShapeParameters, float> read)
+                {
+                    return TryReadNumber(root, key, out var value) ? (float)value : read(baseline);
+                }
+
+                var newShape = baseline with
+                {
+                    PathBegin = ObjectShapeParameterConversion.WireCutBegin(
+                        ReadShape("pathCutBegin", ObjectShapeParameterConversion.CutBegin)),
+                    PathEnd = ObjectShapeParameterConversion.WireCutEnd(
+                        ReadShape("pathCutEnd", ObjectShapeParameterConversion.CutEnd)),
+                    ProfileBegin = ObjectShapeParameterConversion.WireSliceBegin(
+                        ReadShape("sliceBegin", ObjectShapeParameterConversion.SliceBegin)),
+                    ProfileEnd = ObjectShapeParameterConversion.WireSliceEnd(
+                        ReadShape("sliceEnd", ObjectShapeParameterConversion.SliceEnd)),
+                    ProfileHollow = ObjectShapeParameterConversion.WireHollow(
+                        ReadShape("hollow", ObjectShapeParameterConversion.Hollow)),
+                    PathTwistBegin = ObjectShapeParameterConversion.WireTwistBegin(
+                        ReadShape("twistBegin", ObjectShapeParameterConversion.TwistBeginDegrees),
+                        ObjectShapeParameterConversion.TwistMaxDegrees(baseline)),
+                    PathTwist = ObjectShapeParameterConversion.WireTwist(
+                        ReadShape("twist", ObjectShapeParameterConversion.TwistDegrees),
+                        ObjectShapeParameterConversion.TwistMaxDegrees(baseline)),
+                    PathTaperX = ObjectShapeParameterConversion.WireTaperX(
+                        ReadShape("taperX", ObjectShapeParameterConversion.TaperX)),
+                    PathTaperY = ObjectShapeParameterConversion.WireTaperY(
+                        ReadShape("taperY", ObjectShapeParameterConversion.TaperY)),
+                    PathShearX = ObjectShapeParameterConversion.WireShearX(
+                        ReadShape("shearX", ObjectShapeParameterConversion.ShearX)),
+                    PathShearY = ObjectShapeParameterConversion.WireShearY(
+                        ReadShape("shearY", ObjectShapeParameterConversion.ShearY)),
+                    PathScaleX = ObjectShapeParameterConversion.WireDisplayScaleX(
+                        ReadShape("holeSizeX", snapshot => ObjectShapeParameterConversion.DisplayScaleX(snapshot, observed.Kind)),
+                        observed.Kind),
+                    PathScaleY = ObjectShapeParameterConversion.WireDisplayScaleY(
+                        ReadShape("holeSizeY", snapshot => ObjectShapeParameterConversion.DisplayScaleY(snapshot, observed.Kind)),
+                        observed.Kind),
+                    PathRevolutions = ObjectShapeParameterConversion.WireRevolutions(
+                        ReadShape("revolutions", ObjectShapeParameterConversion.Revolutions)),
+                    PathSkew = ObjectShapeParameterConversion.WireSkew(
+                        ReadShape("skew", ObjectShapeParameterConversion.Skew)),
+                    PathRadiusOffset = ObjectShapeParameterConversion.WireRadiusOffset(
+                        ReadShape("radiusOffset", ObjectShapeParameterConversion.RadiusOffset)),
+                };
+                if (TryReadNumber(root, "holeShape", out var holeShapeValue))
+                {
+                    newShape = ObjectShapeParameterConversion.WithHoleShape(
+                        newShape,
+                        (int)Math.Clamp(Math.Round(holeShapeValue), 0, 3));
+                }
+
+                var outcome = await _viewModel.ApplyObjectShapeParametersAsync(shapeObjectId, newShape);
+                if (outcome.Success == false)
+                {
+                    throw new HttpRequestException(409, outcome.Error ?? "The shape update failed.");
+                }
+
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "shapeParams",
+                    objectId = shapeObjectId,
+                    shape = new
+                    {
+                        pathCurve = newShape.PathCurve,
+                        profileCurve = newShape.ProfileCurve,
+                        pathBegin = newShape.PathBegin,
+                        pathEnd = newShape.PathEnd,
+                        pathScaleX = newShape.PathScaleX,
+                        pathScaleY = newShape.PathScaleY,
+                        pathShearX = newShape.PathShearX,
+                        pathShearY = newShape.PathShearY,
+                        pathTwist = newShape.PathTwist,
+                        pathTwistBegin = newShape.PathTwistBegin,
+                        pathRadiusOffset = newShape.PathRadiusOffset,
+                        pathTaperX = newShape.PathTaperX,
+                        pathTaperY = newShape.PathTaperY,
+                        pathRevolutions = newShape.PathRevolutions,
+                        pathSkew = newShape.PathSkew,
+                        profileBegin = newShape.ProfileBegin,
+                        profileEnd = newShape.ProfileEnd,
+                        profileHollow = newShape.ProfileHollow,
+                    },
+                    display = DescribeShapeDisplay(newShape, observed.Kind),
+                });
+            }
+
+            if (string.Equals(action, "createObject", StringComparison.Ordinal) == true)
+            {
+                // Agent fixture setup: rez an owned cube at {x?, y?, z?} (default two metres in front
+                // of the avatar) and optionally create an enabled script inside it with {script}.
+                // Uses the same Raycast placement as the live lifecycle checks; the region still
+                // enforces rez rights. Delete it afterwards through the normal Take/Delete actions.
+                var createClient = _viewModel.Client
+                    ?? throw new HttpRequestException(503, "Not connected.");
+                var avatarPosition = createClient.Avatar.Location?.Position ?? new Vector3(128, 128, 20);
+                var target = new Vector3(
+                    TryReadNumber(root, "x", out var createX) ? (float)createX : avatarPosition.X + 2,
+                    TryReadNumber(root, "y", out var createY) ? (float)createY : avatarPosition.Y,
+                    TryReadNumber(root, "z", out var createZ) ? (float)createZ : avatarPosition.Z);
+                var createKindText = ReadString(root, "kind", "Cube");
+                if (Enum.TryParse<PrimitiveKind>(createKindText, ignoreCase: true, out var createKind) == false
+                    || Enum.IsDefined(createKind) == false)
+                {
+                    throw new HttpRequestException(400, $"Unknown primitive kind '{createKindText}'.");
+                }
+
+                var created = await createClient.Objects.CreateAsync(
+                    new ObjectCreation(target - new Vector3(0, 0, 10))
+                    {
+                        Kind = createKind,
+                        Placement = ObjectPlacement.Raycast,
+                        RayStart = target + new Vector3(0, 0, 2),
+                    },
+                    token).ConfigureAwait(false);
+                Guid? createdScriptId = null;
+                if (root.TryGetProperty("script", out _) == true)
+                {
+                    var scriptName = ReadString(root, "script", "LibFopSLop test script");
+                    var script = await createClient.Objects.CreateScriptAsync(
+                        created.Id,
+                        scriptName,
+                        description: "Created by the diagnostics fixture action.",
+                        enabled: ReadFlag(root, "scriptEnabled") != false,
+                        cancellationToken: token).ConfigureAwait(false);
+                    createdScriptId = script.Details.Item.Id;
+                }
+
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "createObject",
+                    id = created.Id,
+                    kind = createKind.ToString(),
+                    scriptId = createdScriptId,
+                    target = new[] { target.X, target.Y, target.Z },
+                    position = created.Position is { } createdPosition
+                        ? new[] { createdPosition.X, createdPosition.Y, createdPosition.Z }
+                        : null,
+                });
+            }
+
+            if (string.Equals(action, "buildPrimitive", StringComparison.Ordinal) == true)
+            {
+                // Runs the context menu's Build leaf path (not the createObject Raycast fixture):
+                // {x,y,z,kind}. ObjectAdd uses SurfacePoint/BypassRaycast like lltoolplacer's land
+                // hit, so this verifies exactly what right-click > Build > Cube executes.
+                if (TryReadNumber(root, "x", out var buildX) == false
+                    || TryReadNumber(root, "y", out var buildY) == false
+                    || TryReadNumber(root, "z", out var buildZ) == false)
+                {
+                    throw new HttpRequestException(400, "buildPrimitive needs x, y and z.");
+                }
+
+                var buildKindText = ReadString(root, "kind", "Cube");
+                if (Enum.TryParse<PrimitiveKind>(buildKindText, ignoreCase: true, out var buildKind) == false
+                    || Enum.IsDefined(buildKind) == false)
+                {
+                    throw new HttpRequestException(400, $"Unknown primitive kind '{buildKindText}'.");
+                }
+
+                var buildPoint = new Vector3((float)buildX, (float)buildY, (float)buildZ);
+                var built = await Dispatcher.UIThread.InvokeAsync(
+                    () => _viewModel.CreatePrimitiveAsync(buildPoint, buildKind));
+                return JsonResponse(built is null ? 409 : 200, new
+                {
+                    ok = built is not null,
+                    action = "buildPrimitive",
+                    kind = buildKind.ToString(),
+                    id = built?.Id,
+                    position = built?.Position is { } builtPosition
+                        ? new[] { builtPosition.X, builtPosition.Y, builtPosition.Z }
+                        : null,
+                });
+            }
+
+            if (string.Equals(action, "scripts", StringComparison.Ordinal) == true)
+            {
+                // Bulk Tools > Scripts action without the UI: {id, op=reset|start|stop}. Applies to
+                // every scripted, modifiable part of the clicked linkset, exactly like the context
+                // menu leaves, so an agent can verify ScriptReset/SetScriptRunning round trips.
+                if (Guid.TryParse(ReadString(root, "id"), out var scriptsObjectId) == false)
+                {
+                    throw new HttpRequestException(400, "scripts needs an object id GUID.");
+                }
+
+                var scriptOp = ReadString(root, "op", "reset").ToLowerInvariant() switch
+                {
+                    "reset" => ObjectScriptAction.Reset,
+                    "start" or "running" => ObjectScriptAction.Start,
+                    "stop" or "notrunning" => ObjectScriptAction.Stop,
+                    _ => throw new HttpRequestException(400, "scripts op must be reset, start or stop."),
+                };
+                var scriptOutcome = await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    var objectName = _viewModel.ResolveObjectDisplayName(scriptsObjectId);
+                    return _viewModel.ApplyObjectScriptActionAsync(scriptsObjectId, objectName, scriptOp);
+                });
+                return JsonResponse(200, new
+                {
+                    ok = scriptOutcome.Applied > 0,
+                    action = "scripts",
+                    id = scriptsObjectId,
+                    op = scriptOp.ToString(),
+                    parts = scriptOutcome.Parts,
+                    scripts = scriptOutcome.Scripts,
+                    applied = scriptOutcome.Applied,
+                    failed = scriptOutcome.Failed,
+                    error = scriptOutcome.Error,
+                });
+            }
+
             if (string.Equals(action, "quality", StringComparison.Ordinal) == true)
             {
                 var level = (int)Math.Clamp(ReadNumber(root, "level"), 0, 3);
                 await Dispatcher.UIThread.InvokeAsync(() => _viewModel.WorldQualityLevel = level);
                 return JsonResponse(200, new { ok = true, action = "quality", level });
+            }
+
+            if (string.Equals(action, "renderScale", StringComparison.Ordinal) == true)
+            {
+                // Perf A/B: 0.5-1.0 scene-target scale. If FPS scales with the pixel count the frame is
+                // GPU-bound; if it does not, the cost is CPU/mesh-build/upload side.
+                var scale = (double)Math.Clamp(ReadNumber(root, "scale"), 0.5, 1.0);
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    var viewport = _viewportAccessor();
+                    if (viewport is null)
+                    {
+                        throw new HttpRequestException(503, "The 3D viewport is not available.");
+                    }
+
+                    viewport.RenderResolutionScale = scale;
+                });
+                return JsonResponse(200, new { ok = true, action = "renderScale", scale });
             }
 
             if (string.Equals(action, "frameCap", StringComparison.Ordinal) == true)
@@ -3658,6 +5597,77 @@ namespace LibFopSLop.Avalonia.Services
                 });
             }
 
+            if (string.Equals(action, "antiAliasing", StringComparison.Ordinal) == true)
+            {
+                // Diagnostics: switch the world anti-aliasing filter, matching RenderFSAAType
+                // (0 none, 1 FXAA, 2 SMAA). Accepts "mode":"none"/"fxaa"/"smaa" or 0/1/2 and
+                // persists the value like the Preferences > World drop-down.
+                var mode = 1;
+                if (root.TryGetProperty("mode", out var modeProperty))
+                {
+                    if (modeProperty.ValueKind == JsonValueKind.String)
+                    {
+                        mode = (modeProperty.GetString() ?? string.Empty).ToLowerInvariant() switch
+                        {
+                            "none" or "off" => 0,
+                            "smaa" => 2,
+                            _ => 1,
+                        };
+                    }
+                    else if (modeProperty.ValueKind == JsonValueKind.Number && modeProperty.TryGetInt32(out var numericMode))
+                    {
+                        mode = Math.Clamp(numericMode, 0, 2);
+                    }
+                }
+
+                await Dispatcher.UIThread.InvokeAsync(() => _viewModel.WorldAntiAliasing = mode);
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "antiAliasing",
+                    mode = ((WorldAntiAliasing)mode).ToString(),
+                    value = mode,
+                });
+            }
+
+            if (string.Equals(action, "antiAliasingDebug", StringComparison.Ordinal) == true)
+            {
+                // Diagnostics: 0 off, 1 edge-detect buffer, 2 blend-weight buffer (R horizontal,
+                // G vertical). Only visible while the SMAA mode is active; restores automatically
+                // with mode "off". Uses the same viewport state as meshBuilds.antiAliasing.debugMode.
+                var debugMode = 1;
+                if (root.TryGetProperty("mode", out var debugModeProperty))
+                {
+                    if (debugModeProperty.ValueKind == JsonValueKind.String)
+                    {
+                        debugMode = (debugModeProperty.GetString() ?? string.Empty).ToLowerInvariant() switch
+                        {
+                            "off" or "none" => 0,
+                            "blend" or "weights" => 2,
+                            _ => 1,
+                        };
+                    }
+                    else if (debugModeProperty.ValueKind == JsonValueKind.Number && debugModeProperty.TryGetInt32(out var numericMode))
+                    {
+                        debugMode = Math.Clamp(numericMode, 0, 2);
+                    }
+                }
+
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    var viewport = _viewportAccessor()
+                        ?? throw new HttpRequestException(503, "The 3D viewport is not available.");
+                    viewport.SetSmaaDebugMode(debugMode);
+                });
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "antiAliasingDebug",
+                    mode = debugMode switch { 1 => "edges", 2 => "blend", _ => "off" },
+                    value = debugMode,
+                });
+            }
+
             if (string.Equals(action, "cloudModel", StringComparison.Ordinal) == true)
             {
                 // Diagnostics: 0 = the default authored-map smoothstep, 1 = the official cloudsF.glsl
@@ -3873,6 +5883,106 @@ namespace LibFopSLop.Avalonia.Services
                 });
             }
 
+            if (string.Equals(action, "clearSceneTextures", StringComparison.Ordinal) == true)
+            {
+                // Diagnostics: drop the scene's decoded textures and collect. The renderer re-requests
+                // visible textures on the next frame, so read the heap immediately to attribute the
+                // scene texture cache's share of the live heap.
+                var cleared = _viewModel.RenderScene.ForgetAllTextures();
+                GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+                GC.WaitForPendingFinalizers();
+                GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "clearSceneTextures",
+                    cleared,
+                    heapBytes = GC.GetTotalMemory(forceFullCollection: false),
+                    workingSetBytes = Environment.WorkingSet,
+                    gc = CaptureGcInfo(),
+                });
+            }
+
+            if (string.Equals(action, "clearAssetCaches", StringComparison.Ordinal) == true)
+            {
+                // Diagnostics: drop every decoded-asset cache and force a collection. The scene keeps
+                // its own texture references, so this isolates the service caches from scene retention.
+                var textures = _viewModel.WorldTextureAssets.ClearCache();
+                var meshes = _viewModel.WorldGeometryAssets.ClearCache();
+                var animations = _viewModel.WorldAnimations.ClearCache();
+                GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+                GC.WaitForPendingFinalizers();
+                GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "clearAssetCaches",
+                    textures,
+                    meshes,
+                    animations,
+                    heapBytes = GC.GetTotalMemory(forceFullCollection: false),
+                    workingSetBytes = Environment.WorkingSet,
+                    gc = CaptureGcInfo(),
+                });
+            }
+
+            if (string.Equals(action, "clearTextureCache", StringComparison.Ordinal) == true)
+            {
+                // Diagnostics: drop the decoded-asset cache and force a collection. A heap that stays
+                // high afterwards rules the decoded-texture pipeline out as the retention source.
+                var cleared = _viewModel.WorldTextureAssets.ClearCache();
+                GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "clearTextureCache",
+                    cleared,
+                    heapBytes = GC.GetTotalMemory(forceFullCollection: false),
+                    workingSetBytes = Environment.WorkingSet,
+                    gc = CaptureGcInfo(),
+                });
+            }
+
+            if (string.Equals(action, "collectGarbage", StringComparison.Ordinal) == true)
+            {
+                // Agent-first memory debugging: a compacting full collection separates live retention
+                // from large-object churn. Compare heapBytesBefore/After and gcAfter.generationSizes
+                // ([gen0, gen1, gen2, LOH]) with /status.runtime.heapBytes; a heap that stays high
+                // after this points at retained objects (caches, diagnostics, scene state), while a
+                // large drop points at transient decode/mesh-build allocations and LOH fragmentation.
+                var heapBefore = GC.GetTotalMemory(forceFullCollection: false);
+                var workingSetBefore = Environment.WorkingSet;
+                var gcBefore = CaptureGcInfo();
+                // Drop garbage first, then force the large-object heap to compact. A background gen0
+                // GC can consume a single CompactOnce request, so retry the compacting collection a
+                // few times; otherwise the reported heap can include LOH free space and look like a
+                // leak when it is churn.
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: false);
+                GC.WaitForPendingFinalizers();
+                for (var attempt = 0; attempt < 3; attempt++)
+                {
+                    GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+                    GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+                }
+
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "collectGarbage",
+                    heapBytesBefore = heapBefore,
+                    heapBytesAfter = GC.GetTotalMemory(forceFullCollection: false),
+                    workingSetBytesBefore = workingSetBefore,
+                    workingSetBytesAfter = Environment.WorkingSet,
+                    gcBefore,
+                    gcAfter = CaptureGcInfo(),
+                });
+            }
+
             if (string.Equals(action, "resetPerformance", StringComparison.Ordinal) == true)
             {
                 // AI-first benchmark window: reset the frame-timing samples, CPU stage averages, GPU
@@ -3935,6 +6045,7 @@ namespace LibFopSLop.Avalonia.Services
                     frameTiming = viewport.FrameTiming,
                     stagesAverage = viewport.StageAverages,
                     gpuStages = viewport.GpuStageTimings,
+                    gpuStagesAverage = viewport.GpuStageAverages,
                 });
                 return JsonResponse(200, new
                 {
@@ -3945,6 +6056,7 @@ namespace LibFopSLop.Avalonia.Services
                     sample.frameTiming,
                     sample.stagesAverage,
                     sample.gpuStages,
+                    sample.gpuStagesAverage,
                     allocationWindow = CapturePerformanceWindow(),
                 });
             }
@@ -4049,7 +6161,55 @@ namespace LibFopSLop.Avalonia.Services
                 });
             }
 
-            var result = await Dispatcher.UIThread.InvokeAsync(() =>
+            // Animation control works without the 3D viewport being attached: it only queues
+            // AgentAnimation updates, so an agent can drive content playback from the CLI.
+            if (string.Equals(action, "playAnimation", StringComparison.Ordinal) == true)
+            {
+                var client = _viewModel.Client ?? throw new HttpRequestException(503, "The viewer is not connected.");
+                if (Guid.TryParse(ReadString(root, "id", string.Empty), out var animationId) == false || animationId == Guid.Empty)
+                {
+                    throw new ArgumentException("playAnimation needs id=<animation-uuid>.");
+                }
+
+                var state = await client.Animations.StartAsync(animationId, token).ConfigureAwait(false);
+                DiagnosticsHub.Record("animation", "Animation requested to play.", new { animationId });
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "playAnimation",
+                    id = animationId,
+                    signaled = state.Animations.Count,
+                });
+            }
+
+            if (string.Equals(action, "stopAnimation", StringComparison.Ordinal) == true)
+            {
+                var client = _viewModel.Client ?? throw new HttpRequestException(503, "The viewer is not connected.");
+                if (Guid.TryParse(ReadString(root, "id", string.Empty), out var animationId) == false || animationId == Guid.Empty)
+                {
+                    throw new ArgumentException("stopAnimation needs id=<animation-uuid>.");
+                }
+
+                var state = await client.Animations.StopAsync(animationId, token).ConfigureAwait(false);
+                DiagnosticsHub.Record("animation", "Animation requested to stop.", new { animationId });
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "stopAnimation",
+                    id = animationId,
+                    signaled = state.Animations.Count,
+                });
+            }
+
+            if (string.Equals(action, "stopAllAnimations", StringComparison.Ordinal) == true)
+            {
+                var client = _viewModel.Client ?? throw new HttpRequestException(503, "The viewer is not connected.");
+                await client.Animations.StopAllAsync(revokePermissions: false, token).ConfigureAwait(false);
+                DiagnosticsHub.Record("animation", "All animations requested to stop.", new { });
+                return JsonResponse(200, new { ok = true, action = "stopAllAnimations" });
+            }
+
+            var result = await Dispatcher.UIThread.InvokeAsync(async () =>
             {
                 var viewport = _viewportAccessor();
                 if (action is "selectWorld" or "selectChat")
@@ -4073,11 +6233,270 @@ namespace LibFopSLop.Avalonia.Services
                 object? keyResult = null;
                 object? chatResult = null;
                 object? effectResult = null;
+                object? selectionResult = null;
+                object? motionStateResult = null;
+                object? beaconResult = null;
+                object? beaconCategoryResult = null;
+                object? permissionResult = null;
+                object? saleResult = null;
                 switch (action)
                 {
                     case "selectWorld":
                     case "selectChat":
                         break;
+                    case "showBeacons":
+                        // Opens the official Beacons floater-style window; its category toggles drive
+                        // the debug beacon overlay. Pair with beaconCategories for headless control.
+                        _viewModel.RequestBeaconsWindow();
+                        break;
+                    case "showObjectProperties":
+                    {
+                        // Opens the in-world Object properties window (permissions, sale, flags) for
+                        // an observed object without going through the right-click menu.
+                        if (Guid.TryParse(ReadString(root, "id"), out var propertiesObjectId) == false
+                            || propertiesObjectId == Guid.Empty)
+                        {
+                            throw new HttpRequestException(400, "showObjectProperties needs an object id.");
+                        }
+
+                        _viewModel.RequestObjectProperties(
+                            propertiesObjectId,
+                            _viewModel.ResolveObjectDisplayName(propertiesObjectId));
+                        break;
+                    }
+                    case "setObjectPermission":
+                    {
+                        // Agent write path for the object-permission checkboxes: field = owner, group,
+                        // everyone or nextOwner; permissions = comma-separated move/copy/modify/transfer;
+                        // enabled defaults to true.
+                        if (Guid.TryParse(ReadString(root, "id"), out var permissionObjectId) == false
+                            || permissionObjectId == Guid.Empty)
+                        {
+                            throw new HttpRequestException(400, "setObjectPermission needs an object id.");
+                        }
+
+                        if (Enum.TryParse<ObjectPermissionField>(
+                                ReadString(root, "field"),
+                                ignoreCase: true,
+                                out var permissionField) == false)
+                        {
+                            throw new HttpRequestException(400, "field must be owner, group, everyone or nextOwner.");
+                        }
+
+                        var permissionMask = ObjectPermissionBits.None;
+                        foreach (var token in ReadString(root, "permissions").Split(
+                            ',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                        {
+                            if (Enum.TryParse<ObjectPermissionBits>(token, ignoreCase: true, out var permission) == false
+                                || permission == ObjectPermissionBits.None)
+                            {
+                                throw new HttpRequestException(400, $"Unknown permission '{token}'.");
+                            }
+
+                            permissionMask |= permission;
+                        }
+
+                        if (permissionMask == ObjectPermissionBits.None)
+                        {
+                            throw new HttpRequestException(400, "permissions must name move, copy, modify or transfer.");
+                        }
+
+                        var permissionEnabled = root.TryGetProperty("enabled", out _) ? ReadFlag(root, "enabled") : true;
+                        var permissionOutcome = await _viewModel.ApplyObjectPermissionAsync(
+                            permissionObjectId,
+                            permissionField,
+                            permissionMask,
+                            permissionEnabled);
+                        permissionResult = new
+                        {
+                            updated = permissionOutcome.Success,
+                            field = permissionField.ToString(),
+                            permissions = permissionMask.ToString(),
+                            enabled = permissionEnabled,
+                            error = permissionOutcome.Error,
+                        };
+                        break;
+                    }
+                    case "setObjectSale":
+                    {
+                        // ObjectSaleInfo write: type = notForSale/original/copy/contents, price >= 0.
+                        // The library requires self-ownership, modify and a root object.
+                        if (Guid.TryParse(ReadString(root, "id"), out var saleObjectId) == false
+                            || saleObjectId == Guid.Empty)
+                        {
+                            throw new HttpRequestException(400, "setObjectSale needs an object id.");
+                        }
+
+                        if (Enum.TryParse<ObjectSaleType>(
+                                ReadString(root, "type"),
+                                ignoreCase: true,
+                                out var saleType) == false)
+                        {
+                            throw new HttpRequestException(400, "type must be notForSale, original, copy or contents.");
+                        }
+
+                        var salePrice = TryReadNumber(root, "price", out var salePriceValue)
+                            ? (int)Math.Clamp(salePriceValue, 0, int.MaxValue)
+                            : 0;
+                        var saleOutcome = await _viewModel.ApplyObjectSaleAsync(
+                            saleObjectId,
+                            new ObjectSale(saleType, salePrice));
+                        saleResult = new
+                        {
+                            updated = saleOutcome.Success,
+                            type = saleType.ToString(),
+                            price = salePrice,
+                            error = saleOutcome.Error,
+                        };
+                        break;
+                    }
+                    case "select":
+                    {
+                        // Object selection without a pointer pick: {id} or {ids:[...]}, add:true extends
+                        // the selection like Shift+click, clear:true deselects everything. Agents use this
+                        // to build multi-object selections and exercise the combined/separate take menus.
+                        var selectViewport = RequireViewport();
+                        if (root.TryGetProperty("clear", out var selectClear)
+                            && selectClear.ValueKind == JsonValueKind.True)
+                        {
+                            selectViewport.ClearSelection();
+                            selectionResult = new { cleared = true };
+                            break;
+                        }
+
+                        var selectIds = new List<Guid>();
+                        if (root.TryGetProperty("ids", out var selectIdsProperty))
+                        {
+                            if (selectIdsProperty.ValueKind == JsonValueKind.Array)
+                            {
+                                foreach (var idElement in selectIdsProperty.EnumerateArray())
+                                {
+                                    if (idElement.ValueKind == JsonValueKind.String
+                                        && Guid.TryParse(idElement.GetString(), out var parsedArrayId))
+                                    {
+                                        selectIds.Add(parsedArrayId);
+                                    }
+                                }
+                            }
+                            else if (selectIdsProperty.ValueKind == JsonValueKind.String
+                                && selectIdsProperty.GetString() is { } idText)
+                            {
+                                foreach (var part in idText.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                                {
+                                    if (Guid.TryParse(part, out var parsedTextId))
+                                    {
+                                        selectIds.Add(parsedTextId);
+                                    }
+                                }
+                            }
+                        }
+                        else if (root.TryGetProperty("id", out _)
+                            && Guid.TryParse(ReadString(root, "id"), out var selectId))
+                        {
+                            selectIds.Add(selectId);
+                        }
+
+                        if (selectIds.Count == 0)
+                        {
+                            throw new HttpRequestException(400, "select needs an id or ids array.");
+                        }
+
+                        var extendSelection = root.TryGetProperty("add", out var selectAdd)
+                            && selectAdd.ValueKind == JsonValueKind.True;
+                        var missing = new List<Guid>();
+                        var extendNext = extendSelection;
+                        foreach (var id in selectIds.Distinct())
+                        {
+                            if (selectViewport.SelectObject(id, extendNext))
+                            {
+                                // After the first successful selection, additional ids extend the set
+                                // (add:true toggles each, add:false replaces once then accumulates).
+                                extendNext = true;
+                            }
+                            else
+                            {
+                                missing.Add(id);
+                            }
+                        }
+
+                        selectionResult = new
+                        {
+                            selectedObjectIds = selectViewport.SelectedRootIds,
+                            selectionRootCount = selectViewport.SelectedRootCount,
+                            focusedObjectId = selectViewport.SelectedObjectId,
+                            missing,
+                        };
+                        break;
+                    }
+                    case "objectMotion":
+                    {
+                        // Diagnostics: give a scene object simulator-style motion so the viewer-side
+                        // interpolation (LLViewerObject::idleUpdate) is testable offline. Components
+                        // vx/vy/vz, ax/ay/az and wx/wy/wz are region-space; omitted groups keep the
+                        // object's current values.
+                        var motionViewport = RequireViewport();
+                        var motionId = Guid.Empty;
+                        if (root.TryGetProperty("id", out var motionIdProperty)
+                            && motionIdProperty.ValueKind == JsonValueKind.String)
+                        {
+                            Guid.TryParse(motionIdProperty.GetString(), out motionId);
+                        }
+
+                        if (motionId == Guid.Empty)
+                        {
+                            motionId = motionViewport.SelectedObjectId ?? Guid.Empty;
+                        }
+
+                        var velocity = ReadOptionalVector(root, "vx", "vy", "vz");
+                        var acceleration = ReadOptionalVector(root, "ax", "ay", "az");
+                        var angularVelocity = ReadOptionalVector(root, "wx", "wy", "wz");
+                        if (motionViewport.SetObjectMotion(motionId, velocity, acceleration, angularVelocity) == false)
+                        {
+                            throw new HttpRequestException(409, "objectMotion needs an observed object id (or a current selection).");
+                        }
+
+                        break;
+                    }
+                    case "objectState":
+                    {
+                        // Read back a render-scene object's live motion state (server fields plus the
+                        // viewer-side interpolation bookkeeping), for motion/dead-reckoning debugging.
+                        var stateId = Guid.Empty;
+                        if (root.TryGetProperty("id", out var stateIdProperty)
+                            && stateIdProperty.ValueKind == JsonValueKind.String)
+                        {
+                            Guid.TryParse(stateIdProperty.GetString(), out stateId);
+                        }
+
+                        if (stateId == Guid.Empty)
+                        {
+                            stateId = RequireViewport().SelectedObjectId ?? Guid.Empty;
+                        }
+
+                        var scene = _viewModel.RenderScene;
+                        if (stateId == Guid.Empty || scene.TryGetObject(stateId, out var stateObject) == false || stateObject is null)
+                        {
+                            throw new HttpRequestException(404, "objectState needs an observed object id (or a current selection).");
+                        }
+
+                        var motionAge = stateObject.MotionTimestamp == 0
+                            ? (double?)null
+                            : Stopwatch.GetElapsedTime(stateObject.MotionTimestamp).TotalSeconds;
+                        motionStateResult = new
+                        {
+                            id = stateObject.Id,
+                            isMoving = stateObject.IsMoving,
+                            position = new[] { stateObject.Position.X, stateObject.Position.Y, stateObject.Position.Z },
+                            rotation = new[] { stateObject.Rotation.X, stateObject.Rotation.Y, stateObject.Rotation.Z, stateObject.Rotation.W },
+                            velocity = new[] { stateObject.Velocity.X, stateObject.Velocity.Y, stateObject.Velocity.Z },
+                            acceleration = new[] { stateObject.Acceleration.X, stateObject.Acceleration.Y, stateObject.Acceleration.Z },
+                            angularVelocity = new[] { stateObject.AngularVelocity.X, stateObject.AngularVelocity.Y, stateObject.AngularVelocity.Z },
+                            motionAgeSeconds = motionAge,
+                            sceneRevision = scene.Revision,
+                            movingInterpolatedObjects = RequireViewport().MovingInterpolatedObjects,
+                        };
+                        break;
+                    }
                     case "hitTest":
                         // Which control does Avalonia's hit testing return for a viewport-relative point?
                         // Missing pointer diagnostics while clicks still reach the window usually means the
@@ -4159,22 +6578,57 @@ namespace LibFopSLop.Avalonia.Services
                         var keyDown = root.TryGetProperty("down", out var downProperty) == false
                             || downProperty.ValueKind != JsonValueKind.False;
                         var keyViewport = RequireViewport();
-                        var keyWindow = TopLevel.GetTopLevel(keyViewport)
+                        // Use the window accessor: the World viewport is unattached while the Chat tab
+                        // is selected, which made TopLevel.GetTopLevel(viewport) return null.
+                        var keyWindow = GetUiTopLevel()
                             ?? throw new InvalidOperationException("The window is not available.");
+                        // Optional event source: sourceId (automation id/x:Name) or sourceName
+                        // (automation name contains) targets a control such as MessageComposer; the
+                        // default remains the world viewport. The event is raised on the window, so
+                        // window tunnel handlers (composer Enter, world keys) are exercised.
+                        Visual keySource = keyViewport;
+                        if (root.TryGetProperty("sourceId", out _) || root.TryGetProperty("sourceName", out _))
+                        {
+                            var sourceId = root.TryGetProperty("sourceId", out _) ? ReadString(root, "sourceId") : null;
+                            var sourceName = root.TryGetProperty("sourceName", out _) ? ReadString(root, "sourceName") : null;
+                            // Already on the Avalonia UI thread inside this dispatcher callback.
+                            var sourceControl = FindUiControl(sourceId, sourceName);
+                            keySource = sourceControl
+                                ?? throw new HttpRequestException(400, "No control matched sourceId/sourceName.");
+                        }
                         var keyEvent = new KeyEventArgs
                         {
                             RoutedEvent = keyDown ? InputElement.KeyDownEvent : InputElement.KeyUpEvent,
                             Key = injectedKey,
                             KeyModifiers = ReadCameraModifiers(root),
-                            Source = keyViewport,
+                            Source = keySource,
                         };
-                        keyWindow.RaiseEvent(keyEvent);
+                        // Raise on the source, not the window: the route then runs the window's tunnel
+                        // handlers first and the source control's own KeyDown handlers after, which is
+                        // how a real focused control receives a key. Raising on the window alone never
+                        // reached e.g. the world chat bar's Enter-to-send handler. A detached source
+                        // (World viewport while the Chat tab is selected) falls back to the window.
+                        if (keySource is Visual keyVisual
+                            && keyVisual is Interactive keyInteractive
+                            && TopLevel.GetTopLevel(keyVisual) is not null)
+                        {
+                            keyInteractive.RaiseEvent(keyEvent);
+                        }
+                        else
+                        {
+                            keyWindow.RaiseEvent(keyEvent);
+                        }
+
                         keyResult = new
                         {
                             key = injectedKey.ToString(),
                             down = keyDown,
                             modifiers = keyEvent.KeyModifiers.ToString(),
                             handled = keyEvent.Handled,
+                            source = keySource is Control control ? control.GetType().Name : keySource.GetType().Name,
+                            sourceId = keySource is Control keyControl
+                                ? (object?)(AutomationProperties.GetAutomationId(keyControl) ?? keyControl.Name)
+                                : null,
                         };
                         break;
                     }
@@ -4209,9 +6663,36 @@ namespace LibFopSLop.Avalonia.Services
                     case "move":
                         RequireViewport().InjectPointerMoved(ReadNumber(root, "x"), ReadNumber(root, "y"), ReadCameraModifiers(root));
                         break;
-                    case "release":
-                        RequireViewport().InjectPointerReleased();
+                    case "rectSelect":
+                    {
+                        // Build-mode rectangle drag without OS input: real mouse motion can overwrite
+                        // an injected drag, so both corners and the commit decision are explicit.
+                        var rectCommit = root.TryGetProperty("commit", out var rectCommitProperty) == false
+                            || rectCommitProperty.ValueKind != JsonValueKind.False;
+                        RequireViewport().InjectRectangleSelection(
+                            ReadNumber(root, "x1"),
+                            ReadNumber(root, "y1"),
+                            ReadNumber(root, "x2"),
+                            ReadNumber(root, "y2"),
+                            ReadCameraModifiers(root),
+                            rectCommit);
                         break;
+                    }
+                    case "release":
+                    {
+                        // Optional x/y pin the release point for an injected drag; without them the
+                        // last pointer position is used.
+                        var releaseX = TryReadNumber(root, "x", out var parsedReleaseX) ? parsedReleaseX : double.NaN;
+                        var releaseY = TryReadNumber(root, "y", out var parsedReleaseY) ? parsedReleaseY : double.NaN;
+                        RequireViewport().InjectPointerReleased(
+                            ReadString(root, "button", "left").Equals("right", StringComparison.OrdinalIgnoreCase)
+                                ? MouseButton.Right
+                                : MouseButton.Left,
+                            ReadCameraModifiers(root),
+                            double.IsFinite(releaseX) && double.IsFinite(releaseY) ? releaseX : null,
+                            double.IsFinite(releaseX) && double.IsFinite(releaseY) ? releaseY : null);
+                        break;
+                    }
                     case "wheel":
                         RequireViewport().InjectWheel(ReadNumber(root, "deltaY"));
                         break;
@@ -4221,6 +6702,36 @@ namespace LibFopSLop.Avalonia.Services
                     case "zoom":
                         RequireViewport().Camera?.Zoom((float)ReadNumber(root, "amount"));
                         break;
+                    case "fieldOfView":
+                    {
+                        // View.ZoomIn/ZoomOut/ZoomDefault semantics without going through the keyboard:
+                        // degrees sets the main camera angle, flycamDegrees sets the free camera angle,
+                        // multiplier scales the main angle, and reset restores 60 degrees.
+                        var fovViewport = RequireViewport();
+                        if (TryReadNumber(root, "degrees", out var fovDegrees))
+                        {
+                            fovViewport.SetFieldOfViewDegrees((float)fovDegrees);
+                        }
+                        else if (TryReadNumber(root, "flycamDegrees", out var flycamFovDegrees))
+                        {
+                            fovViewport.SetFlycamFieldOfViewDegrees((float)flycamFovDegrees);
+                        }
+                        else if (TryReadNumber(root, "multiplier", out var fovMultiplier))
+                        {
+                            fovViewport.ZoomFieldOfView((float)fovMultiplier);
+                        }
+                        else if (ReadFlag(root, "reset"))
+                        {
+                            fovViewport.ResetFieldOfView();
+                        }
+                        else
+                        {
+                            throw new ArgumentException(
+                                "Pass \"degrees\", \"flycamDegrees\", \"multiplier\" or \"reset\":true.");
+                        }
+
+                        break;
+                    }
                     case "resetCamera":
                         RequireViewport().Camera?.ResetView();
                         break;
@@ -4269,6 +6780,142 @@ namespace LibFopSLop.Avalonia.Services
                             ? pickedAvatarId
                             : null;
                         break;
+                    case "beacon":
+                    {
+                        // Debug beacon overlay (LLViewerObjectList::addDebugBeacon): a position in
+                        // region-local coordinates or an observed object id, an optional label and
+                        // colour, and an expiry. clear:true removes every beacon.
+                        var beaconViewport = RequireViewport();
+                        if (ReadFlag(root, "clear") == true)
+                        {
+                            beaconViewport.ClearDebugBeacons(WorldDebugBeaconSource.Manual);
+                            beaconResult = new { cleared = true, count = 0 };
+                            break;
+                        }
+
+                        Vector3 beaconPosition;
+                        if (Guid.TryParse(ReadString(root, "objectId", string.Empty), out var beaconObjectId)
+                            && beaconObjectId != Guid.Empty)
+                        {
+                            var observed = _viewModel.Client?.Objects.GetObserved()
+                                .FirstOrDefault(candidate => candidate.Id == beaconObjectId)
+                                ?? throw new HttpRequestException(400, "The object is not observed.");
+                            if (observed.AttachmentState is > 0 || observed.Position is not { } observedPosition)
+                            {
+                                throw new HttpRequestException(400, "The object has no region position (attachments are avatar-local).");
+                            }
+
+                            beaconPosition = observedPosition;
+                        }
+                        else
+                        {
+                            if (TryReadNumber(root, "x", out var beaconX) == false
+                                || TryReadNumber(root, "y", out var beaconY) == false
+                                || TryReadNumber(root, "z", out var beaconZ) == false)
+                            {
+                                throw new HttpRequestException(400, "beacon needs x, y and z, or objectId.");
+                            }
+
+                            beaconPosition = new Vector3((float)beaconX, (float)beaconY, (float)beaconZ);
+                        }
+
+                        var beaconLabel = ReadString(root, "label", string.Empty);
+                        var beaconColor = new Vector4(1f, 0.2f, 0.2f, 1f);
+                        if (root.TryGetProperty("color", out _))
+                        {
+                            if (TryParseBeaconColor(ReadString(root, "color", string.Empty), out var parsedColor) == false)
+                            {
+                                throw new HttpRequestException(400, "color must be RRGGBB or RRGGBBAA hex.");
+                            }
+
+                            beaconColor = parsedColor;
+                        }
+
+                        var beaconTextColor = new Vector4(1f, 1f, 1f, 1f);
+                        if (root.TryGetProperty("textColor", out _))
+                        {
+                            if (TryParseBeaconColor(ReadString(root, "textColor", string.Empty), out var parsedTextColor) == false)
+                            {
+                                throw new HttpRequestException(400, "textColor must be RRGGBB or RRGGBBAA hex.");
+                            }
+
+                            beaconTextColor = parsedTextColor;
+                        }
+
+                        var beaconWidth = TryReadNumber(root, "width", out var beaconWidthValue)
+                            ? (float)Math.Clamp(beaconWidthValue, 1, 32)
+                            : 6f;
+                        var beaconSeconds = TryReadNumber(root, "seconds", out var beaconSecondsValue)
+                            ? (float)beaconSecondsValue
+                            : 30f;
+                        beaconViewport.AddDebugBeacon(
+                            new WorldDebugBeacon
+                            {
+                                Position = beaconPosition,
+                                Label = beaconLabel,
+                                Color = beaconColor,
+                                TextColor = beaconTextColor,
+                                WidthPixels = beaconWidth,
+                            },
+                            beaconSeconds);
+                        beaconResult = new
+                        {
+                            count = beaconViewport.DebugBeaconCount,
+                            x = beaconPosition.X,
+                            y = beaconPosition.Y,
+                            z = beaconPosition.Z,
+                            label = beaconLabel,
+                            width = beaconWidth,
+                            seconds = beaconSeconds,
+                        };
+                        break;
+                    }
+                    case "beaconCategories":
+                    {
+                        // Beacons-window categories without the UI. Omitted fields keep the current
+                        // value; clear:true disables the master switch. The world tick rescans the
+                        // observed set once per second while a category is enabled.
+                        var current = _viewModel.BeaconOptions;
+                        var categories = new WorldBeaconOptions(
+                            Enabled: ReadFlag(root, "clear") ? false
+                                : root.TryGetProperty("enabled", out _) ? ReadFlag(root, "enabled") : current.Enabled,
+                            Physical: root.TryGetProperty("physical", out _) ? ReadFlag(root, "physical") : current.Physical,
+                            Scripted: root.TryGetProperty("scripted", out _) ? ReadFlag(root, "scripted") : current.Scripted,
+                            ScriptedTouch: root.TryGetProperty("touch", out _) ? ReadFlag(root, "touch") : current.ScriptedTouch,
+                            Sound: root.TryGetProperty("sound", out _) ? ReadFlag(root, "sound") : current.Sound,
+                            Particles: root.TryGetProperty("particles", out _) ? ReadFlag(root, "particles") : current.Particles,
+                            Media: root.TryGetProperty("media", out _) ? ReadFlag(root, "media") : current.Media,
+                            WidthPixels: TryReadNumber(root, "width", out var beaconCategoryWidth)
+                                ? (float)beaconCategoryWidth
+                                : current.WidthPixels,
+                            Highlights: root.TryGetProperty("highlights", out _) ? ReadFlag(root, "highlights") : current.Highlights);
+                        _viewModel.SetBeaconOptions(categories);
+                        var categoryBeacons = _viewModel.CategoryBeacons;
+                        beaconCategoryResult = new
+                        {
+                            enabled = _viewModel.BeaconOptions.Enabled,
+                            physical = _viewModel.BeaconOptions.Physical,
+                            scripted = _viewModel.BeaconOptions.Scripted,
+                            touch = _viewModel.BeaconOptions.ScriptedTouch,
+                            sound = _viewModel.BeaconOptions.Sound,
+                            particles = _viewModel.BeaconOptions.Particles,
+                            media = _viewModel.BeaconOptions.Media,
+                            width = _viewModel.BeaconOptions.WidthPixels,
+                            highlights = _viewModel.BeaconOptions.Highlights,
+                            highlightObjects = RequireViewport().CategoryHighlightObjectCount,
+                            highlightIndices = RequireViewport().CategoryHighlightIndexCount,
+                            count = categoryBeacons.Count,
+                            viewportBeaconCount = RequireViewport().DebugBeaconCount,
+                            beacons = categoryBeacons.Take(32).Select(beacon => new
+                            {
+                                x = beacon.Position.X,
+                                y = beacon.Position.Y,
+                                z = beacon.Position.Z,
+                                color = new[] { beacon.Color.X, beacon.Color.Y, beacon.Color.Z, beacon.Color.W },
+                            }).ToArray(),
+                        };
+                        break;
+                    }
                     case "pointShadows":
                         var pointShadowsEnabled = root.TryGetProperty("enabled", out var enabledProperty) == true
                             && enabledProperty.ValueKind == JsonValueKind.True;
@@ -4323,6 +6970,56 @@ namespace LibFopSLop.Avalonia.Services
                         // A/B the nearby-chat bubble pass.
                         RequireViewport().ShowChatBubbles = root.TryGetProperty("enabled", out var chatBubblesProperty) == true
                             && chatBubblesProperty.ValueKind == JsonValueKind.True;
+                        break;
+                    case "nameTagDepth":
+                        // A/B the official HUD depth test for name tags and hover text
+                        // (enabled=false draws them through walls for comparison captures).
+                        RequireViewport().NameTagDepthTesting = root.TryGetProperty("enabled", out var nameTagDepthProperty) == true
+                            && nameTagDepthProperty.ValueKind == JsonValueKind.True;
+                        break;
+                    case "lookAt":
+                        // Inject a LOOK_AT row locally (no simulator round trip) so the head motion is
+                        // checkable offline and on live avatars: {avatar: guid, targetId?: guid,
+                        // x,y,z?, type?, clear?}. Coordinates are an object-local offset when targetId
+                        // is set and region metres otherwise. clear=true drops the target.
+                        if (Guid.TryParse(ReadString(root, "avatar"), out var lookAtAvatarId) == false
+                            || lookAtAvatarId == Guid.Empty)
+                        {
+                            throw new HttpRequestException(400, "lookAt needs an avatar GUID.");
+                        }
+
+                        var lookAtClear = root.TryGetProperty("clear", out var lookAtClearProperty) == true
+                            && lookAtClearProperty.ValueKind == JsonValueKind.True;
+                        var lookAtTargetId = root.TryGetProperty("targetId", out var lookAtTargetProperty) == true
+                            && lookAtTargetProperty.ValueKind == JsonValueKind.String
+                            && Guid.TryParse(lookAtTargetProperty.GetString(), out var parsedLookAtTarget)
+                                ? parsedLookAtTarget
+                                : Guid.Empty;
+                        var lookAtType = lookAtClear
+                            ? SimMessages.LookAtTargetNone
+                            : (byte)(TryReadNumber(root, "type", out var lookAtTypeNumber) ? (int)lookAtTypeNumber : SimMessages.LookAtTargetFocus);
+                        _viewModel.InjectLookAt(
+                            lookAtAvatarId,
+                            lookAtTargetId,
+                            new Vector3(
+                                TryReadNumber(root, "x", out var lookAtX) ? (float)lookAtX : 0f,
+                                TryReadNumber(root, "y", out var lookAtY) ? (float)lookAtY : 0f,
+                                TryReadNumber(root, "z", out var lookAtZ) ? (float)lookAtZ : 0f),
+                            lookAtType);
+                        break;
+                    case "avatarCloud":
+                        // Force the loading-cloud state for one avatar (enabled=true) or a loaded body
+                        // (enabled=false), so the cloud/tag path is testable offline and live.
+                        if (Guid.TryParse(ReadString(root, "avatar"), out var cloudAvatarId) == false
+                            || cloudAvatarId == Guid.Empty)
+                        {
+                            throw new HttpRequestException(400, "avatarCloud needs an avatar GUID.");
+                        }
+
+                        _viewModel.SetAvatarCloudOverride(
+                            cloudAvatarId,
+                            root.TryGetProperty("enabled", out var cloudProperty) == true
+                                && cloudProperty.ValueKind == JsonValueKind.True);
                         break;
                     case "chatBubble":
                         // Inject one nearby-chat utterance for a live capture: {avatar: guid, text: string}.
@@ -4443,8 +7140,53 @@ namespace LibFopSLop.Avalonia.Services
                         break;
                     case "environmentMaps":
                         // A/B for the reflection-probe cubemaps: off samples the analytic sky gradient on
-                        // every env-mapped surface (including the water's non-planar reflection).
+                        // every env-mapped surface (including the water's non-planar reflection). The
+                        // camera-following default probe is disabled by this flag too; use
+                        // `defaultProbe` to A/B it independently.
                         RequireViewport().SetEnvironmentMapsEnabled(ReadFlag(root, "enabled"));
+                        break;
+                    case "defaultProbe":
+                        // A/B for the camera-following default reflection probe (official mDefaultProbe):
+                        // it is the environment/ambient fallback only where no region probe cube is
+                        // bound. `frameLoop.defaultProbe` reports enabled/ready/mipReady/captures.
+                        RequireViewport().SetDefaultProbeEnabled(ReadFlag(root, "enabled"));
+                        break;
+                    case "probeIrradiance":
+                        // A/B for the diffuse-irradiance convolution: on (default) the captured probe
+                        // cubes' top mips are cosine-convolved so ambient is direction-aware; off keeps
+                        // the plain mip chain. `frameLoop.probeIrradiance` reports the state/updates.
+                        RequireViewport().SetProbeIrradianceEnabled(ReadFlag(root, "enabled"));
+                        break;
+                    case "shadowTaps":
+                        // Shadow PCF A/B: taps 0 = quality tier default (9 on High/Ultra, 5 on
+                        // Balanced/Low), 1 = single tap, 2 = 5-tap cross, 3 = 9-tap 3x3. The effective
+                        // mode is reported as meshBuilds.shadowDrawStats.tapCount.
+                        var shadowTapMode = TryReadNumber(root, "taps", out var shadowTapValue) ? (int)shadowTapValue : 0;
+                        RequireViewport().SetShadowTapCountOverride(shadowTapMode);
+                        break;
+                    case "dof":
+                        // Official RenderDepthOfField A/B and lens setup. `enabled` switches the effect;
+                        // optional `focus` (metres), `fnumber`, `focalLength` (mm), `maxCof` (px) and
+                        // `resScale` override the camera/lens defaults; `debug` shows the CoC map.
+                        // `frameLoop.dof` reports the effective focus and lens parameters.
+                        var dofEnabled = ReadFlag(root, "enabled");
+                        var dofFocus = TryReadNumber(root, "focus", out var dofFocusValue) ? (float)dofFocusValue : 0f;
+                        var dofFNumber = TryReadNumber(root, "fnumber", out var dofFNumberValue) ? (int)dofFNumberValue : 0;
+                        var dofFocalLength = TryReadNumber(root, "focalLength", out var dofFocalValue) ? (int)dofFocalValue : 0;
+                        var dofMaxCof = TryReadNumber(root, "maxCof", out var dofCofValue) ? (float)dofCofValue : 0f;
+                        var dofResScale = TryReadNumber(root, "resScale", out var dofScaleValue) ? (float)dofScaleValue : 0f;
+                        var dofDebug = ReadFlag(root, "debug");
+                        RequireViewport().SetDepthOfFieldEnabled(dofEnabled);
+                        if (root.TryGetProperty("autoFocus", out var dofAutoFocusProperty) == true)
+                        {
+                            RequireViewport().SetDepthOfFieldAutoFocus(dofAutoFocusProperty.ValueKind != JsonValueKind.False);
+                        }
+                        if (dofFocus > 0f)
+                        {
+                            RequireViewport().SetDepthOfFieldFocus(dofFocus);
+                        }
+                        RequireViewport().SetDepthOfFieldLens(dofFNumber, dofFocalLength, dofMaxCof, dofResScale);
+                        RequireViewport().SetDepthOfFieldDebug(dofDebug);
                         break;
                     case "materialDebug":
                         // Tint PBR faces magenta so live PBR content is findable in a capture.
@@ -4493,10 +7235,168 @@ namespace LibFopSLop.Avalonia.Services
                         // green = shoreline fade, blue = distortion strength.
                         RequireViewport().SetWaterDepthDebugEnabled(ReadFlag(root, "enabled"));
                         break;
+                    case "legacyBump":
+                        // Forces the legacy TextureEntry emboss bump on every classic material
+                        // (mode 0 = off/material default, 1 = brightness, 2 = darkness, 3 = both)
+                        // for an A/B capture; drawStats.legacyBumpOverride echoes the mode.
+                        RequireViewport().SetLegacyBumpOverride(
+                            TryReadNumber(root, "mode", out var legacyBumpMode) ? (int)legacyBumpMode : 0);
+                        break;
+                    case "tonemap":
+                        // HDR scene target + tonemap A/B. `enabled` switches to the RGBA16F linear
+                        // path (quality > Low); `mode` 1 = ACES Hill, 2 = Khronos Neutral; `exposure`
+                        // and `mix` (0.7 default) tune the operator. frameLoop reports the effective
+                        // hdrSceneActive/tonemap fields, including the LDR fallback.
+                        RequireViewport().SetTonemap(
+                            ReadFlag(root, "enabled"),
+                            TryReadNumber(root, "mode", out var tonemapModeValue) ? (int)tonemapModeValue : 1,
+                            TryReadNumber(root, "exposure", out var tonemapExposureValue) ? (float)tonemapExposureValue : 1f,
+                            TryReadNumber(root, "mix", out var tonemapMixValue) ? (float)tonemapMixValue : 0.7f);
+                        break;
+                    case "cas":
+                        // AMD FidelityFX contrast-adaptive sharpening A/B (RenderCASSharpness). Only
+                        // active with the HDR tonemap path; `sharpness` 0..1, default 0.4 when the
+                        // action omits it, `enabled:false` or sharpness 0 turns the pass off.
+                        RequireViewport().SetCasSharpness(ReadFlag(root, "enabled")
+                            ? TryReadNumber(root, "sharpness", out var casSharpnessValue) ? (float)casSharpnessValue : WorldViewport.OfficialCasSharpness
+                            : 0f);
+                        break;
                     case "avatarAnimation":
                         // A/B switch for frame-pacing work: stop or resume the 30 Hz pose tick while
                         // leaving the 3D view rendering.
                         _viewModel.PauseAvatarAnimation = ReadFlag(root, "enabled") == false;
+                        break;
+                    case "constraintsEnabled":
+                        // A/B switch for the joint-constraint solver: off leaves constrained .anm
+                        // content on its keyframe curves for a numeric before/after via /skeleton.
+                        _viewModel.ConstraintSolvingEnabled = ReadFlag(root, "enabled");
+                        break;
+                    case "banLines":
+                    {
+                        // Synthetic parcel-collision state for offline/live inspection. mode is
+                        // blocked (yellow), banned (5000 m wall) or pass (green); cellX/cellY and
+                        // cellWidth/cellHeight choose the blocked rectangle (4 m cells), defaulting
+                        // to a 16 m block around the avatar. clear=true removes it.
+                        if (ReadFlag(root, "clear") == true)
+                        {
+                            _viewModel.InjectBanLines(null);
+                            break;
+                        }
+
+                        var mode = ReadString(root, "mode", "blocked");
+                        var position = _viewModel.Client?.Avatar.Location?.Position ?? new Vector3(128, 128, 0);
+                        var cellX = TryReadNumber(root, "cellX", out var requestedX)
+                            ? (int)requestedX
+                            : (int)MathF.Floor(position.X / WorldParcelBanLines.GridStepMeters) - 2;
+                        var cellY = TryReadNumber(root, "cellY", out var requestedY)
+                            ? (int)requestedY
+                            : (int)MathF.Floor(position.Y / WorldParcelBanLines.GridStepMeters) - 2;
+                        var cellWidth = TryReadNumber(root, "cellWidth", out var requestedWidth) ? (int)requestedWidth : 4;
+                        var cellHeight = TryReadNumber(root, "cellHeight", out var requestedHeight) ? (int)requestedHeight : 4;
+                        var banned = string.Equals(mode, "banned", StringComparison.OrdinalIgnoreCase);
+                        var pass = string.Equals(mode, "pass", StringComparison.OrdinalIgnoreCase);
+                        _viewModel.InjectBanLines(
+                            WorldParcelBanLines.CreateBitmap(cellX, cellY, cellWidth, cellHeight),
+                            banned,
+                            pass);
+                        break;
+                    }
+                    case "propertyLines":
+                        // ShowPropertyLines: draw the ownership-coloured parcel boundary ribbons
+                        // decoded from the simulator's ParcelOverlay chunks. Goes through the view
+                        // model so the persisted preference and the UI toggle stay in sync.
+                        _viewModel.WorldShowPropertyLines = ReadFlag(root, "enabled");
+                        break;
+                    case "parcelOwners":
+                        // ShowParcelOwners: tint terrain with the ParcelOverlay ownership texture.
+                        _viewModel.WorldShowParcelOwners = ReadFlag(root, "enabled");
+                        break;
+                    case "hiddenSelection":
+                        // RenderHiddenSelections: additive GEQUAL silhouette pass behind occluders.
+                        _viewModel.WorldShowHiddenSelection = ReadFlag(root, "enabled");
+                        break;
+                    case "highlightTransparent":
+                        // View.HighlightTransparent (Ctrl+Alt+T): red alpha, green invisiprims.
+                        _viewModel.WorldHighlightTransparent = ReadFlag(root, "enabled");
+                        break;
+                    case "lightRadius":
+                        // RenderLightRadius: selected prims with a local light draw its influence sphere
+                        // while the build manipulator is active.
+                        _viewModel.WorldShowLightRadius = ReadFlag(root, "enabled");
+                        break;
+                    case "probeVolumes":
+                        // RenderReflectionProbeVolumes: outline active reflection probe volumes.
+                        _viewModel.WorldShowReflectionProbeVolumes = ReadFlag(root, "enabled");
+                        break;
+                    case "selectionOutlines":
+                        // RenderHighlightSelections: show/hide selection silhouettes.
+                        _viewModel.WorldShowSelectionOutlines = ReadFlag(root, "enabled");
+                        break;
+                    case "selectionBeam":
+                        // ShowSelectionBeam: the grab beam particle trail.
+                        _viewModel.WorldShowSelectionBeam = ReadFlag(root, "enabled");
+                        break;
+                    case "skyBeacons":
+                        // Beacons floater "Show direction to: Sun/Moon" (official sunbeacon and
+                        // moonbeacon settings); omitted fields keep their state.
+                        if (root.TryGetProperty("sun", out _))
+                        {
+                            _viewModel.WorldSunBeacon = ReadFlag(root, "sun");
+                        }
+
+                        if (root.TryGetProperty("moon", out _))
+                        {
+                            _viewModel.WorldMoonBeacon = ReadFlag(root, "moon");
+                        }
+
+                        break;
+                    case "parcelOverlay":
+                    {
+                        // Offline/fixture seed for the property-line pass: writes self, group and
+                        // for-sale 4x4-cell blocks (west/south flags on their edges and the matching
+                        // flags on the outside neighbours) and hands it to the viewport. clear:true
+                        // restores the simulator-provided overlay.
+                        if (ReadFlag(root, "clear") == true)
+                        {
+                            // Restore the simulator-provided overlay rather than clearing to null.
+                            RequireViewport().SetParcelOverlay(_viewModel.RenderParcelOverlay);
+                            break;
+                        }
+
+                        var avatarPosition = _viewModel.Client?.Avatar.Location?.Position ?? new Vector3(128, 128, 0);
+                        var seedX = TryReadNumber(root, "cellX", out var requestedCellX)
+                            ? Math.Clamp((int)requestedCellX, 0, 63)
+                            : Math.Clamp((int)(avatarPosition.X / 4f) - 2, 0, 63);
+                        var seedY = TryReadNumber(root, "cellY", out var requestedCellY)
+                            ? Math.Clamp((int)requestedCellY, 0, 63)
+                            : Math.Clamp((int)(avatarPosition.Y / 4f) - 2, 0, 63);
+                        var cells = new byte[ParcelOverlaySnapshot.CellsPerEdge * ParcelOverlaySnapshot.CellsPerEdge];
+                        SeedParcelBlock(cells, seedX, seedY, 4, 4, ParcelOwnershipCell.Self);
+                        SeedParcelBlock(cells, seedX + 6, seedY, 3, 3, ParcelOwnershipCell.Group);
+                        SeedParcelBlock(cells, seedX, seedY + 6, 3, 3, ParcelOwnershipCell.ForSale);
+                        RequireViewport().SetParcelOverlay(
+                            ParcelOverlaySnapshot.FromCells(
+                                regionHandle: 0,
+                                cells,
+                                revision: Environment.TickCount64));
+                        _viewModel.WorldShowPropertyLines = true;
+                        break;
+                    }
+                    case "hoverTips":
+                        // A/B switch for the hover tooltip (ShowHoverTips): off resolves no text, so
+                        // the next pointer move closes the shell tooltip. `land` toggles land tips,
+                        // which default off like ShowLandHoverTip.
+                        _viewModel.HoverTipsEnabled = ReadFlag(root, "enabled");
+                        if (root.TryGetProperty("land", out _) == true)
+                        {
+                            _viewModel.LandHoverTipsEnabled = ReadFlag(root, "land");
+                        }
+
+                        if (_viewModel.HoverTipsEnabled == false)
+                        {
+                            _viewModel.UpdateHoverTip(Guid.Empty, false, Vector3.Zero, false);
+                        }
+
                         break;
                     case "avatarDebug":
                         WorldAvatarOverlayBuilder.DebugHideClassicBody = ReadFlag(root, "hideClassic");
@@ -5038,17 +7938,76 @@ namespace LibFopSLop.Avalonia.Services
                     key = keyResult,
                     chat = chatResult,
                     effect = effectResult,
+                    selection = selectionResult,
+                    motionState = motionStateResult,
+                    beacon = beaconResult,
+                    beaconCategories = beaconCategoryResult,
+                    permission = permissionResult,
+                    sale = saleResult,
                     selectedObjectText = viewport?.SelectedObjectText,
                     selectedObjectId = viewport?.SelectedObjectId,
+                    selectedObjectIds = viewport?.SelectedRootIds,
+                    selectionFamilyIds = viewport?.SelectionFamilyIds,
+                    selectionRootCount = viewport?.SelectedRootCount,
                     hasSelection = viewport?.HasSelectedObject,
+                    selectionContext = viewport?.SelectionIsContext,
+                    selectionGeometryIndices = viewport?.SelectionIndexCount,
+                    selectionGeometryTriangles = viewport?.SelectionTriangleIndexCount,
+                    selectionGeometryLineIndices = viewport?.SelectionLineIndexCount,
+                    selectionGeometryLines = viewport?.SelectionUsesLines,
+                    selectionClearReason = viewport?.LastSelectionClearReason,
+                    editLinkedParts = viewport?.EditLinkedParts,
+                    faceSelection = viewport?.FaceSelectionEnabled,
+                    selectedFaces = viewport?.SelectedFaces,
+                    selectedFaceCount = viewport?.SelectedFaceCount,
+                    faceHighlightIndices = viewport?.FaceHighlightIndexCount,
+                    faceHighlightStaticExtractions = viewport?.FaceHighlightStaticExtractionCount,
+                    showHiddenSelection = viewport?.ShowHiddenSelection,
+                    highlightTransparent = viewport?.HighlightTransparent,
+                    transparentHighlightBatches = viewport?.TransparentHighlightBatchCount,
+                    showLightRadius = viewport?.ShowLightRadius,
+                    lightRadiusSpheres = viewport?.LightRadiusSphereCount,
+                    showReflectionProbeVolumes = viewport?.ShowReflectionProbeVolumes,
+                    reflectionProbeVolumeCount = viewport?.ReflectionProbeVolumeCount,
+                    showSelectionOutlines = viewport?.ShowSelectionOutlines,
+                    showSelectionBeam = viewport?.ShowSelectionBeam,
+                    mouselookAltGrab = viewport?.MouselookAltGrab,
+                    manipulator = viewport?.DescribeManipulator(),
+                    derenderedObjectCount = viewport?.HiddenObjects?.Count ?? 0,
+                    showPropertyLines = viewport?.ShowParcelPropertyLines,
+                    propertyLineOverlayAvailable = viewport?.PropertyLineOverlayAvailable,
+                    propertyLineOverlayRevision = viewport?.PropertyLineOverlayRevision,
+                    propertyLineVertices = viewport?.PropertyLineVertexCount,
+                    propertyLineIndices = viewport?.PropertyLineIndexCount,
+                    showParcelOwners = viewport?.ShowParcelOwners,
+                    parcelOwnersTextureReady = viewport?.ParcelOwnersTextureReady,
+                    parcelOwnersTerrainBatches = viewport?.ParcelOwnersTerrainBatchCount,
                     // The grab tool's state after press/move/release, so an agent can verify click-touch
                     // and drag wiring without a live session.
                     objectGrabActive = viewport?.ObjectGrabActive,
                     grabRejection = viewport?.LastGrabRejection,
+                    grabCursorKind = viewport?.GrabCursorKindName,
+                    dragCursorLocked = viewport?.DragCursorLocked,
+                    grabFailureCursor = viewport?.GrabFailureCursorShown,
+                    // Build-mode rectangle selection state after press/move/release, so an agent can
+                    // verify the 5 px slop, the highlight set and the add/subtract commit.
+                    rectSelectActive = viewport?.RectangleSelectionActive,
+                    rectSelectEngaged = viewport?.RectangleSelectionEngaged,
+                    rectSelectSubtract = viewport?.RectangleSelectionSubtract,
+                    rectSelectCandidates = viewport?.RectangleSelectionCandidateCount,
+                    rectSelectHighlighted = viewport?.RectangleSelectionHighlightCount,
+                    rectSelectCandidateIds = viewport?.RectangleSelectionCandidateIds,
+                    rectSelectHighlightIds = viewport?.RectangleSelectionHighlightIds,
+                    rectSelectBounds = viewport is { } rectBoundsViewport
+                        ? FormatRectangleSelectionBounds(rectBoundsViewport.CaptureRectangleSelectionBounds())
+                        : null,
+                    rectSelectCommit = viewport?.LastRectangleSelectionCommit,
                     lastClickAction = viewport?.LastClickAction,
                     avatarObjectId = avatarPickId,
                     hitTest = hitTestResult,
                     status = viewport?.StatusText,
+                    fieldOfViewDegrees = viewport?.FieldOfViewDegrees,
+                    effectiveFieldOfViewDegrees = viewport?.EffectiveFieldOfViewDegrees,
                     camera = viewport?.Camera is { } camera ? CaptureCameraStatus(camera) : null,
                 };
             });
@@ -5466,6 +8425,76 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
+        /// <summary>
+        /// Seeds a rectangular parcel in a raw overlay: ownership in the low bits, west/south line flags
+        /// on the block's left/bottom edges, and the matching flags on the outside right/top neighbours
+        /// so the renderer derives the block's east and north edges.
+        /// </summary>
+        private static void SeedParcelBlock(
+            byte[] cells,
+            int left,
+            int bottom,
+            int width,
+            int height,
+            ParcelOwnershipCell ownership)
+        {
+            const int Edge = ParcelOverlaySnapshot.CellsPerEdge;
+            const byte WestLine = 0x40;
+            const byte SouthLine = 0x80;
+            for (var row = bottom; row < bottom + height; row++)
+            {
+                for (var column = left; column < left + width; column++)
+                {
+                    if (row < 0 || column < 0 || row >= Edge || column >= Edge)
+                    {
+                        continue;
+                    }
+
+                    var flags = (byte)ownership;
+                    if (column == left)
+                    {
+                        flags |= WestLine;
+                    }
+
+                    if (row == bottom)
+                    {
+                        flags |= SouthLine;
+                    }
+
+                    cells[(row * Edge) + column] = flags;
+                }
+
+                if (left + width < Edge && row >= 0 && row < Edge)
+                {
+                    cells[(row * Edge) + left + width] |= WestLine;
+                }
+            }
+
+            for (var column = left; column < left + width; column++)
+            {
+                if (bottom + height < Edge && column >= 0 && column < Edge)
+                {
+                    cells[((bottom + height) * Edge) + column] |= SouthLine;
+                }
+            }
+        }
+
+        private static Vector3? ReadOptionalVector(JsonElement root, string xName, string yName, string zName)
+        {
+            var hasX = TryReadNumber(root, xName, out var x);
+            var hasY = TryReadNumber(root, yName, out var y);
+            var hasZ = TryReadNumber(root, zName, out var z);
+            if (hasX == false && hasY == false && hasZ == false)
+            {
+                return null;
+            }
+
+            return new Vector3(
+                hasX ? (float)x : 0f,
+                hasY ? (float)y : 0f,
+                hasZ ? (float)z : 0f);
+        }
+
         private static KeyModifiers ReadCameraModifiers(JsonElement root)
         {
             var value = ReadString(root, "modifiers", "None");
@@ -5475,6 +8504,11 @@ namespace LibFopSLop.Avalonia.Services
                 throw new ArgumentException("Camera modifiers must be comma-separated Alt, Control, Shift, or Meta names.");
             }
             return modifiers;
+        }
+
+        private static object FormatRectangleSelectionBounds((double X, double Y, double Width, double Height) bounds)
+        {
+            return new { x = bounds.X, y = bounds.Y, width = bounds.Width, height = bounds.Height };
         }
 
         private static object CaptureCameraStatus(WorldCamera camera)
@@ -5492,6 +8526,12 @@ namespace LibFopSLop.Avalonia.Services
                 eye = new[] { pose.Eye.X, pose.Eye.Y, pose.Eye.Z },
                 focus = new[] { pose.Focus.X, pose.Focus.Y, pose.Focus.Z },
                 followingAvatar = camera.IsFollowingAvatar,
+                fieldOfView = camera.FieldOfView,
+                fieldOfViewDegrees = camera.FieldOfView * (180f / MathF.PI),
+                flycamFieldOfView = camera.FlycamFieldOfView,
+                flycamFieldOfViewDegrees = camera.FlycamFieldOfView * (180f / MathF.PI),
+                activeFieldOfView = camera.CaptureFieldOfView(),
+                activeFieldOfViewDegrees = camera.CaptureFieldOfView() * (180f / MathF.PI),
             };
         }
 
@@ -5574,10 +8614,67 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
+        private static object CaptureGcInfo()
+        {
+            var info = GC.GetGCMemoryInfo();
+            var generationInfo = info.GenerationInfo;
+            var generationSizes = new long[generationInfo.Length];
+            var generationFragmentation = new long[generationInfo.Length];
+            for (var index = 0; index < generationInfo.Length; index++)
+            {
+                generationSizes[index] = generationInfo[index].SizeAfterBytes;
+                generationFragmentation[index] = generationInfo[index].FragmentationAfterBytes;
+            }
+
+            return new
+            {
+                index = info.Index,
+                generation = info.Generation,
+                compacted = info.Compacted,
+                concurrent = info.Concurrent,
+                // [gen0, gen1, gen2, LOH]
+                generationSizes,
+                generationFragmentation,
+                heapSizeBytes = info.HeapSizeBytes,
+                fragmentedBytes = info.FragmentedBytes,
+                committedBytes = info.TotalCommittedBytes,
+                promotedBytes = info.PromotedBytes,
+                pinnedObjects = info.PinnedObjectsCount,
+                finalizationPending = info.FinalizationPendingCount,
+                pauseTimePercent = info.PauseTimePercentage,
+                totalAvailableMemoryBytes = info.TotalAvailableMemoryBytes,
+                highMemoryLoadThresholdBytes = info.HighMemoryLoadThresholdBytes,
+                memoryLoadBytes = info.MemoryLoadBytes,
+            };
+        }
+
         private static bool ReadFlag(JsonElement element, string name)
         {
             return element.TryGetProperty(name, out var property) == true
                 && property.ValueKind == JsonValueKind.True;
+        }
+
+        /// <summary>Parses RRGGBB or RRGGBBAA (with an optional leading '#') for beacon colours.</summary>
+        private static bool TryParseBeaconColor(string text, out Vector4 color)
+        {
+            color = default;
+            var trimmed = text.Trim().TrimStart('#');
+            if (trimmed.Length is not (6 or 8)
+                || uint.TryParse(
+                    trimmed.Length == 6 ? trimmed + "ff" : trimmed,
+                    NumberStyles.HexNumber,
+                    CultureInfo.InvariantCulture,
+                    out var packed) == false)
+            {
+                return false;
+            }
+
+            color = new Vector4(
+                ((packed >> 24) & 0xFF) / 255f,
+                ((packed >> 16) & 0xFF) / 255f,
+                ((packed >> 8) & 0xFF) / 255f,
+                (packed & 0xFF) / 255f);
+            return true;
         }
 
         private static async Task RunLocalTeleportAsync(

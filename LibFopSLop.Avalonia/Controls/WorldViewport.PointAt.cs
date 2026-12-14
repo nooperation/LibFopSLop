@@ -18,6 +18,16 @@ namespace LibFopSLop.Avalonia.Controls
         /// </summary>
         public event EventHandler<WorldPointAtRequest>? PointAtChanged;
 
+        /// <summary>
+        /// A selection look-at change: the newly selected object (or empty when the selection cleared)
+        /// and the local hit offset. LLAgentCamera::setLookAt is driven by the selection
+        /// (LOOKAT_TARGET_SELECT) independently of the point-at hint, and avatars are valid targets.
+        /// </summary>
+        public sealed record WorldLookAtRequest(Guid ObjectId, Vector3 LocalOffset);
+
+        /// <summary>Raised whenever <see cref="SetSelectedObject"/> changes the selection.</summary>
+        public event EventHandler<WorldLookAtRequest>? LookAtChanged;
+
         internal void PublishPointAt(WorldSceneObject? worldObject, Vector3? localOffset = null, bool grab = false)
         {
             Func<uint, WorldSceneObject?>? parentResolver = Scene is { } scene

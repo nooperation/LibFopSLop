@@ -22,6 +22,9 @@ namespace LibFopSLop.Avalonia.Controls
         private uint _nameTagProgram;        private int _nameTagViewportLocation = -1;
         private int _nameTagTextureLocation = -1;
         private int _nameTagAlphaLocation = -1;
+        private int _nameTagDepthLocation = -1;
+        private int _nameTagDepthTestLocation = -1;
+        private int _nameTagSceneDepthLocation = -1;
         private uint _nameTagVertexArray;
         private uint _nameTagVertexBuffer;
         private bool _nameTagShaderFailed;
@@ -37,9 +40,10 @@ namespace LibFopSLop.Avalonia.Controls
         // llSetText hover text shares the tag program, VAO and draw list. The object list is rebuilt
         // only when the scene revision/generation changes; the textures are keyed by text + color.
         private readonly Dictionary<(string Text, uint Color), NameTagTexture> _hoverTextTextures = [];
-        private readonly List<WorldSceneObject> _hoverTextObjects = [];
+        private readonly List<Guid> _hoverTextObjectIds = [];
         private long _hoverTextRevision = -1;
         private long _hoverTextGeneration = -1;
+        private long _hoverTextScanTimestamp;
         private bool _hoverTextVisible = true;
 
         /// <summary>
@@ -58,6 +62,28 @@ namespace LibFopSLop.Avalonia.Controls
                 }
 
                 _hoverTextVisible = value;
+                RequestNextFrameRendering();
+            }
+        }
+
+        private bool _nameTagDepthTesting = true;
+
+        /// <summary>
+        /// Depth-tests tags and hover text against the scene like the official HUD passes
+        /// (llhudnametag.cpp:294-308, llhudtext.cpp:100-107); on by default. The diagnostics
+        /// <c>nameTagDepth</c> action turns it off to A/B occlusion in captures.
+        /// </summary>
+        public bool NameTagDepthTesting
+        {
+            get => _nameTagDepthTesting;
+            set
+            {
+                if (_nameTagDepthTesting == value)
+                {
+                    return;
+                }
+
+                _nameTagDepthTesting = value;
                 RequestNextFrameRendering();
             }
         }
@@ -128,14 +154,16 @@ namespace LibFopSLop.Avalonia.Controls
         }
 
         private readonly record struct NameTagDrawItem(
-            Guid AvatarId,
+            Guid SourceId,
             uint Texture,
             float X,
             float Y,
             float Width,
             float Height,
             float Alpha,
-            float Distance);
+            float Distance,
+            float WindowDepth,
+            bool DepthTest);
 
         /// <summary>GLSL for the screen-space name-tag pass, with the same dialect fallbacks as the sky pass.</summary>
         internal static IReadOnlyList<(string Name, string VertexShader, string FragmentShader)> GetNameTagShaderSources(
@@ -145,23 +173,49 @@ namespace LibFopSLop.Avalonia.Controls
                 in vec2 aPosition;
                 in vec2 aTextureCoordinate;
                 uniform vec2 uViewportSize;
+                uniform float uTagDepth;
                 out vec2 vTextureCoordinate;
+                out vec2 vScreenUv;
                 void main()
                 {
                     vec2 normalized = vec2(
                         aPosition.x / uViewportSize.x * 2.0 - 1.0,
                         1.0 - aPosition.y / uViewportSize.y * 2.0);
-                    gl_Position = vec4(normalized, 0.0, 1.0);
+                    // uTagDepth is the anchor's window depth in [0, 1]; the fixed-function path
+                    // depth-tests the quad against the backbuffer when no scene-depth texture is
+                    // available, and the sampled path ignores z because depth testing is off.
+                    gl_Position = vec4(normalized, uTagDepth * 2.0 - 1.0, 1.0);
                     vTextureCoordinate = aTextureCoordinate;
+                    // Normalized framebuffer coordinates for the scene-depth lookup (the depth
+                    // target shares the framebuffer's bottom-left origin).
+                    vScreenUv = normalized * 0.5 + 0.5;
                 }
                 """;
             const string ModernFragment = """
                 uniform sampler2D uTagTexture;
+                uniform sampler2D uSceneDepth;
                 uniform float uAlpha;
+                uniform float uDepthTest;
                 in vec2 vTextureCoordinate;
+                in vec2 vScreenUv;
                 out vec4 outputColor;
                 void main()
                 {
+                    // The official HUD passes depth-test tags and hover text against the scene
+                    // (llhudnametag.cpp:294-308, llhudtext.cpp:100-107). The HUD draws after the
+                    // scene resolves to the backbuffer, so its depth attachment is gone; sample
+                    // the scene target's depth instead. Every fragment of a camera-facing quad
+                    // shares the anchor depth, which is also gl_FragCoord.z (the vertex shader
+                    // wrote it). The 16-bit target needs a small bias so a tag anchored just
+                    // above a head is not eaten by quantization.
+                    if (uDepthTest > 0.5)
+                    {
+                        float sceneDepth = texture(uSceneDepth, vScreenUv).r;
+                        if (sceneDepth < gl_FragCoord.z - 0.00003)
+                        {
+                            discard;
+                        }
+                    }
                     // The bitmap is premultiplied alpha; scaling the whole vector fades it correctly.
                     outputColor = texture(uTagTexture, vTextureCoordinate) * uAlpha;
                 }
@@ -170,22 +224,36 @@ namespace LibFopSLop.Avalonia.Controls
                 attribute vec2 aPosition;
                 attribute vec2 aTextureCoordinate;
                 uniform vec2 uViewportSize;
+                uniform float uTagDepth;
                 varying vec2 vTextureCoordinate;
+                varying vec2 vScreenUv;
                 void main()
                 {
                     vec2 normalized = vec2(
                         aPosition.x / uViewportSize.x * 2.0 - 1.0,
                         1.0 - aPosition.y / uViewportSize.y * 2.0);
-                    gl_Position = vec4(normalized, 0.0, 1.0);
+                    gl_Position = vec4(normalized, uTagDepth * 2.0 - 1.0, 1.0);
                     vTextureCoordinate = aTextureCoordinate;
+                    vScreenUv = normalized * 0.5 + 0.5;
                 }
                 """;
             const string CompatibilityFragment = """
                 uniform sampler2D uTagTexture;
+                uniform sampler2D uSceneDepth;
                 uniform float uAlpha;
+                uniform float uDepthTest;
                 varying vec2 vTextureCoordinate;
+                varying vec2 vScreenUv;
                 void main()
                 {
+                    if (uDepthTest > 0.5)
+                    {
+                        float sceneDepth = texture2D(uSceneDepth, vScreenUv).r;
+                        if (sceneDepth < gl_FragCoord.z - 0.00003)
+                        {
+                            discard;
+                        }
+                    }
                     gl_FragColor = texture2D(uTagTexture, vTextureCoordinate) * uAlpha;
                 }
                 """;
@@ -209,13 +277,21 @@ namespace LibFopSLop.Avalonia.Controls
         /// Draws one billboarded quad per remote resident after the HUD pass: the display name in
         /// pale green over the smaller username line inside a translucent rounded bubble. The quad
         /// tracks the avatar's presented (dead-reckoned) head, has a fixed world height clamped to a
-        /// 20-52 DIP pixel range, fades over the last fifth of the draw distance, and is skipped for
-        /// the self avatar, behind-camera points and off-screen points. World-geometry occlusion is
-        /// intentionally not tested, matching the official viewer's HUD-depth name tags.
+        /// 20-52 DIP pixel range, and fades like LLHUDText: full to the official 20 m tag distance
+        /// (40 m while chat is shown), linearly to zero over 5 m, with the avatar's apparent-angle
+        /// ramp on top. The self avatar gets a tag in third person and loses it in mouselook; behind-
+        /// camera and off-screen points are skipped.
+        /// Tags and hover text are depth-tested against the scene like the official HUD passes
+        /// (llhudnametag.cpp:294-308, llhudtext.cpp:100-107): with a scene target the drawer samples
+        /// its depth texture; without one (Low quality renders straight to the backbuffer) it falls
+        /// back to a fixed-function depth test against that buffer. A tag whose resident is below
+        /// the water while the camera is above it renders over the water (NametagOverWater).
         /// </summary>
-        private void DrawNameTags(OpenGlApi api, int framebuffer, int pixelWidth, int pixelHeight)
+        private void DrawNameTags(OpenGlApi api, int framebuffer, int pixelWidth, int pixelHeight, bool sceneDepthAvailable)
         {
-            if ((ShowNameTags == false && ShowHoverText == false) || pixelWidth <= 0 || pixelHeight <= 0)
+            if (((ShowNameTags == false && ShowHoverText == false) && _debugBeacons.Count == 0)
+                || pixelWidth <= 0
+                || pixelHeight <= 0)
             {
                 return;
             }
@@ -254,7 +330,6 @@ namespace LibFopSLop.Avalonia.Controls
                 _remoteSkin.State,
                 _nameTagRigidSlots,
                 _nameTagHeadHeights);
-            var drawDistance = GetDrawDistance();
             var pixelScale = Bounds.Width > 0.5 ? pixelWidth / (float)Bounds.Width : 1f;
             var now = Stopwatch.GetTimestamp();
             if (now < _nameTagRasterRetryAfter)
@@ -269,7 +344,9 @@ namespace LibFopSLop.Avalonia.Controls
                 foreach (var avatar in avatars)
                 {
                     if (avatar.Shape != WorldPrimitiveShape.Avatar
-                        || avatar.Id == selfId
+                        // The official viewer draws your own tag in third person and hides it with the
+                        // avatar in first person (llvoavatar.cpp:3580-3588).
+                        || (avatar.Id == selfId && _mouselookMode)
                         || (hiddenAvatars is not null && hiddenAvatars.Contains(avatar.Id))
                         || tags.TryGet(avatar.Id, out var tag) == false
                         || tag.IsEmpty)
@@ -294,20 +371,46 @@ namespace LibFopSLop.Avalonia.Controls
                         : WorldAvatarNameTagLayout.EstimateHeadHeight(avatar);
                     var headPosition = SecondLifeCoordinates.ToRenderPosition(
                         rootPosition + new Vector3(0, 0, headHeight));
+                    // Chat keeps the name text visible to 40 m (LLVOAvatar sets CHAT_NORMAL_RADIUS * 2
+                    // while chat is shown); otherwise tags fade from 20 m to 25 m. The apparent-angle
+                    // ramp applies on top of the distance fade.
+                    WorldAvatarChatBubble? bubble = null;
+                    if (ShowChatBubbles
+                        && ChatBubbleDirectory is { Count: > 0 } chatDirectory
+                        && chatDirectory.TryGet(avatar.Id, out var foundBubble)
+                        && foundBubble.Text.Length > 0)
+                    {
+                        bubble = foundBubble;
+                    }
+
                     var distance = Vector3.Distance(headPosition, cameraRender);
-                    var alpha = WorldAvatarNameTagLayout.FadeAlpha(distance, drawDistance);
+                    var avatarRadius = MathF.Max(0.5f, headHeight * 0.55f);
+                    var alpha = WorldAvatarNameTagLayout.FadeAlpha(distance, bubble is not null)
+                        * WorldAvatarNameTagLayout.ApparentAngleAlpha(avatarRadius, distance);
+                    // The official tag pass draws through the water for a resident below the water
+                    // height while the camera is above water and transparent water is enabled
+                    // (NametagOverWater, llhudnametag.cpp:294-308).
+                    var renderOverWater = _waterEnabled
+                        && _underwater == false
+                        && WaterHeight is { } waterHeight
+                        && avatar.Position.Z < waterHeight;
                     if (alpha <= 0.01f
                         || WorldAvatarNameTagLayout.TryProjectToScreen(
                             headPosition,
                             viewProjection,
                             pixelWidth,
                             pixelHeight,
-                            out var screen) == false)
+                            out var screen,
+                            out var windowDepth) == false)
                     {
                         continue;
                     }
 
-                    var height = WorldAvatarNameTagLayout.HeightPixelsForDistance(distance, pixelHeight, pixelScale);
+                    var height = WorldAvatarNameTagLayout.HeightPixelsForDistance(
+                        distance,
+                        pixelHeight,
+                        pixelScale,
+                        _currentFieldOfView);
                     if (GetOrCreateNameTagTexture(api, avatar.Id, tag, pixelScale, now) is not { } texture)
                     {
                         continue;
@@ -332,15 +435,14 @@ namespace LibFopSLop.Avalonia.Controls
                         width,
                         height,
                         alpha,
-                        distance));
+                        distance,
+                        windowDepth,
+                        renderOverWater == false));
 
                     // Nearby-chat bubble lines sit just below the name tag, like LLVOAvatar's chat
                     // lines under the name text. The line fades in three steps over BUBBLE_CHAT_TIME
                     // as the official color ramp does (new -> normal -> old).
-                    if (ShowChatBubbles
-                        && ChatBubbleDirectory is { Count: > 0 } chatDirectory
-                        && chatDirectory.TryGet(avatar.Id, out var bubble)
-                        && bubble.Text.Length > 0)
+                    if (bubble is not null)
                     {
                         var age = (DateTimeOffset.UtcNow - bubble.UpdatedAt).TotalSeconds;
                         var chatFade = age < 8 ? 1f : age < 16 ? 0.78f : 0.55f;
@@ -361,7 +463,9 @@ namespace LibFopSLop.Avalonia.Controls
                                 bubbleWidth,
                                 bubbleHeight,
                                 alpha * chatFade,
-                                distance + 0.001f));
+                                distance + 0.001f,
+                                windowDepth,
+                                renderOverWater == false));
                         }
                     }
                 }
@@ -370,6 +474,11 @@ namespace LibFopSLop.Avalonia.Controls
             if (ShowHoverText)
             {
                 CollectHoverTextItems(api, scene, cameraRender, viewProjection, pixelWidth, pixelHeight, pixelScale, now, items);
+            }
+
+            if (_debugBeacons.Count > 0)
+            {
+                CollectDebugBeaconLabels(api, cameraRender, viewProjection, pixelWidth, pixelHeight, pixelScale, now, items);
             }
 
             if (items.Count == 0)
@@ -409,14 +518,36 @@ namespace LibFopSLop.Avalonia.Controls
 
             api.BindFramebuffer(OpenGlApi.Framebuffer, checked((uint)framebuffer));
             api.Viewport(0, 0, pixelWidth, pixelHeight);
-            api.Disable(OpenGlApi.DepthTest);
             api.DepthMask(false);
-            api.Disable(OpenGlApi.CullFaceCapability);
+            SetCullFace(api, false);
             api.Enable(OpenGlApi.Blend);
             api.BlendFunc(OpenGlApi.One, OpenGlApi.OneMinusSourceAlpha);
             api.UseProgram(_nameTagProgram);
             api.Uniform2f(_nameTagViewportLocation, pixelWidth, pixelHeight);
             api.Uniform1i(_nameTagTextureLocation, 0);
+            // Two depth paths, chosen by what the HUD framebuffer carries. With a scene target the
+            // scene depth lives in its own texture (the HUD framebuffer has no scene depth
+            // attachment), so the fragment shader compares against a sample of it. On Low quality
+            // the scene rendered straight to the backbuffer, so its depth buffer is current and
+            // the fixed-function test compares the quad's anchor depth directly.
+            var depthTest = NameTagDepthTesting;
+            var sampleSceneDepth = depthTest && sceneDepthAvailable && _sceneDepthTexture != 0;
+            if (sampleSceneDepth)
+            {
+                api.ActiveTexture(OpenGlApi.Texture0 + 1);
+                api.BindTexture(OpenGlApi.Texture2D, _sceneDepthTexture);
+                api.Uniform1i(_nameTagSceneDepthLocation, 1);
+                api.Disable(OpenGlApi.DepthTest);
+            }
+            else if (depthTest)
+            {
+                api.Enable(OpenGlApi.DepthTest);
+                api.DepthFunc(OpenGlApi.LessOrEqual);
+            }
+            else
+            {
+                api.Disable(OpenGlApi.DepthTest);
+            }
             api.ActiveTexture(OpenGlApi.Texture0);
             api.BindVertexArray(_nameTagVertexArray);
             api.BindBuffer(OpenGlApi.ArrayBuffer, _nameTagVertexBuffer);
@@ -435,16 +566,28 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 api.BindTexture(OpenGlApi.Texture2D, item.Texture);
                 api.Uniform1f(_nameTagAlphaLocation, item.Alpha);
+                api.Uniform1f(_nameTagDepthLocation, item.WindowDepth);
+                if (sampleSceneDepth)
+                {
+                    // Over-water tags skip the depth compare; official uses GL_ALWAYS for them.
+                    api.Uniform1f(_nameTagDepthTestLocation, item.DepthTest ? 1f : 0f);
+                }
+                else
+                {
+                    api.Uniform1f(_nameTagDepthTestLocation, 0f);
+                    api.DepthFunc(item.DepthTest ? OpenGlApi.LessOrEqual : OpenGlApi.Always);
+                }
                 api.DrawArrays(OpenGlApi.Triangles, firstVertex, 6);
                 firstVertex += 6;
             }
 
             // Restore the state the next frame's scene pass expects and drop the material binding
             // cache, which does not know about the textures bound directly above.
+            api.DepthFunc(OpenGlApi.LessOrEqual);
             api.BindVertexArray(_vertexArray);
             api.DepthMask(true);
             api.Enable(OpenGlApi.DepthTest);
-            api.Enable(OpenGlApi.CullFaceCapability);
+            SetCullFace(api, true);
             api.Disable(OpenGlApi.Blend);
             _activeMaterialTextureUnit = -1;
             InvalidateMaterialTextureBindings();
@@ -566,7 +709,10 @@ namespace LibFopSLop.Avalonia.Controls
         /// <summary>
         /// Collects the llSetText quads. The anchor and fade follow the official viewer: render
         /// position + scale.z * 0.6 (LLViewerObject::updateText) and LLHUDText's 8 m fade distance with
-        /// a 4 m range. The list of objects with text is rebuilt only when the scene revision changes.
+        /// a 4 m range. The id set is rescanned at most once per second (and immediately on a region
+        /// generation change); each frame resolves current objects by id, because a busy region's
+        /// revision changes almost every frame and a full Capture() each time allocated hundreds of
+        /// kilobytes per frame.
         /// </summary>
         private void CollectHoverTextItems(
             OpenGlApi api,
@@ -580,11 +726,17 @@ namespace LibFopSLop.Avalonia.Controls
             List<NameTagDrawItem> items)
         {
             var version = scene.CaptureVersion();
-            if (version.Revision != _hoverTextRevision || version.Generation != _hoverTextGeneration)
+            var generationChanged = version.Generation != _hoverTextGeneration;
+            var scanDue = _hoverTextScanTimestamp == 0
+                || generationChanged
+                || (version.Revision != _hoverTextRevision
+                    && Stopwatch.GetElapsedTime(_hoverTextScanTimestamp, now).TotalSeconds >= 1.0);
+            if (scanDue)
             {
                 _hoverTextRevision = version.Revision;
                 _hoverTextGeneration = version.Generation;
-                _hoverTextObjects.Clear();
+                _hoverTextScanTimestamp = now;
+                _hoverTextObjectIds.Clear();
                 var snapshot = scene.Capture(includeAttachmentState: false);
                 foreach (var worldObject in snapshot.Objects)
                 {
@@ -592,13 +744,18 @@ namespace LibFopSLop.Avalonia.Controls
                         && worldObject.Shape != WorldPrimitiveShape.Avatar
                         && worldObject.AttachmentPoint == 0)
                     {
-                        _hoverTextObjects.Add(worldObject);
+                        _hoverTextObjectIds.Add(worldObject.Id);
                     }
                 }
             }
 
-            foreach (var worldObject in _hoverTextObjects)
+            foreach (var objectId in _hoverTextObjectIds)
             {
+                if (scene.TryGetObject(objectId, out var worldObject) == false || worldObject is null)
+                {
+                    continue;
+                }
+
                 var text = worldObject.HoverText;
                 if (string.IsNullOrEmpty(text))
                 {
@@ -615,7 +772,8 @@ namespace LibFopSLop.Avalonia.Controls
                         viewProjection,
                         pixelWidth,
                         pixelHeight,
-                        out var screen) == false)
+                        out var screen,
+                        out var windowDepth) == false)
                 {
                     continue;
                 }
@@ -648,7 +806,9 @@ namespace LibFopSLop.Avalonia.Controls
                     width,
                     height,
                     alpha,
-                    distance));
+                    distance,
+                    windowDepth,
+                    true));
             }
         }
 
@@ -739,6 +899,9 @@ namespace LibFopSLop.Avalonia.Controls
             _nameTagViewportLocation = api.GetUniformLocation(_nameTagProgram, "uViewportSize");
             _nameTagTextureLocation = api.GetUniformLocation(_nameTagProgram, "uTagTexture");
             _nameTagAlphaLocation = api.GetUniformLocation(_nameTagProgram, "uAlpha");
+            _nameTagDepthLocation = api.GetUniformLocation(_nameTagProgram, "uTagDepth");
+            _nameTagDepthTestLocation = api.GetUniformLocation(_nameTagProgram, "uDepthTest");
+            _nameTagSceneDepthLocation = api.GetUniformLocation(_nameTagProgram, "uSceneDepth");
             api.GenVertexArrays(1, out _nameTagVertexArray);
             api.GenBuffers(1, out _nameTagVertexBuffer);
             api.BindVertexArray(_nameTagVertexArray);
@@ -853,6 +1016,9 @@ namespace LibFopSLop.Avalonia.Controls
             _nameTagViewportLocation = -1;
             _nameTagTextureLocation = -1;
             _nameTagAlphaLocation = -1;
+            _nameTagDepthLocation = -1;
+            _nameTagDepthTestLocation = -1;
+            _nameTagSceneDepthLocation = -1;
             _nameTagVertexArray = 0;
             _nameTagVertexBuffer = 0;
             _nameTagShaderFailed = false;
@@ -865,9 +1031,10 @@ namespace LibFopSLop.Avalonia.Controls
             _nameTagHeadHeights.Clear();
             _nameTagRigidSlotLayout = null;
             _hoverTextTextures.Clear();
-            _hoverTextObjects.Clear();
+            _hoverTextObjectIds.Clear();
             _hoverTextRevision = -1;
             _hoverTextGeneration = -1;
+            _hoverTextScanTimestamp = 0;
         }
     }
 }

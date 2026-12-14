@@ -1,0 +1,31 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="LibFopSLop.Avalonia.Views.InventoryItemPickerWindow"
+        Title="Pick inventory item"
+        Width="760"
+        Height="560"
+        MinWidth="520"
+        MinHeight="340"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Inventory item picker">
+  <Grid Margin="16" RowDefinitions="Auto,Auto,*,Auto" RowSpacing="8">
+    <TextBlock x:Name="HeadingText" Text="Pick inventory item" FontSize="20" FontWeight="SemiBold"
+               AutomationProperties.HeadingLevel="1" />
+    <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="8">
+      <Button Content="Up" Click="OnUpClick" AutomationProperties.Name="Go to parent folder" />
+      <Button Content="Refresh" Click="OnRefreshClick" AutomationProperties.Name="Refresh picker folder" />
+      <TextBlock x:Name="PathText" Classes="muted" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+    </StackPanel>
+    <ListBox x:Name="ItemList" Grid.Row="2" DoubleTapped="OnItemDoubleTapped"
+             AutomationProperties.Name="Picker items" />
+    <DockPanel Grid.Row="3">
+      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8">
+        <Button Content="Use selected" Click="OnUseSelectedClick" AutomationProperties.Name="Use selected inventory item" />
+        <Button Content="Cancel" Click="OnCancelClick" AutomationProperties.Name="Cancel inventory picker" />
+      </StackPanel>
+      <TextBlock x:Name="StatusText" Classes="muted" VerticalAlignment="Center" TextWrapping="Wrap"
+                 AutomationProperties.LiveSetting="Polite" AutomationProperties.Name="Inventory picker status" />
+    </DockPanel>
+  </Grid>
+</Window>

@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.InteropServices;
 using LibFopSLop.Avalonia.Controls;
 using LibFopSLop.Avalonia.World;
 
@@ -6,6 +7,29 @@ namespace LibFopSLop.Avalonia.Tests;
 
 public sealed class WorldParticleTests
 {
+    [Fact]
+    public void CapturedVerticesCarryTheViewNormalInTheGpuLayout()
+    {
+        var system = CreateSystem();
+        var emitter = new WorldParticleEmitter(Guid.NewGuid(), Vector3.Zero, Quaternion.Identity, system, Vector3.Zero);
+        var simulator = new WorldParticleSimulator();
+        simulator.SyncEmitters([emitter], generation: 1);
+        simulator.Update(0.05f, Vector3.Zero);
+
+        var viewNormal = Vector3.Normalize(new Vector3(0.3f, 1f, -0.2f));
+        var batches = simulator.CaptureBatches(new Vector3(0, 0, 10), 1000, viewNormal);
+        var vertices = batches
+            .SelectMany(batch => batch.Vertices.Take(batch.VertexCount))
+            .ToArray();
+        Assert.NotEmpty(vertices);
+        Assert.All(vertices, vertex =>
+            Assert.InRange(Vector3.Distance(vertex.Normal, viewNormal), 0f, 0.0005f));
+
+        // The renderer uploads this struct as-is (position, normal, UV, colour), so its size is
+        // part of the GPU contract: 12 floats = the particle shader's vertex stride.
+        Assert.Equal(12 * sizeof(float), Marshal.SizeOf<WorldParticleVertex>());
+    }
+
     [Fact]
     public void EmitterBurstsGenerateCameraFacingBillboardsAndExpire()
     {
@@ -52,6 +76,113 @@ public sealed class WorldParticleTests
         simulator.SyncEmitters([emitter], generation: 2);
         Assert.Equal(1, simulator.EmitterCount);
         Assert.Equal(0, simulator.ParticleCount);
+    }
+
+    [Fact]
+    public void EmittersOwnedByMutedResidentsStopAndResume()
+    {
+        // LLViewerPartSim stops updating a source whose owner is on the mute list
+        // (llviewerpartsim.cpp:738-746). Worn attachments carry the avatar's owner id.
+        var mutedOwner = new Guid("11111111-2222-3333-4444-555555555555");
+        var openOwner = new Guid("66666666-7777-8888-9999-aaaaaaaaaaaa");
+        var system = CreateSystem();
+        var muted = new WorldParticleEmitter(Guid.NewGuid(), Vector3.Zero, Quaternion.Identity, system, Vector3.Zero)
+        {
+            OwnerId = mutedOwner,
+        };
+        var open = new WorldParticleEmitter(Guid.NewGuid(), new Vector3(4, 0, 0), Quaternion.Identity, system, Vector3.Zero)
+        {
+            OwnerId = openOwner,
+        };
+        var mutedOwners = new HashSet<Guid> { mutedOwner };
+        var simulator = new WorldParticleSimulator();
+
+        simulator.SyncEmitters([muted, open], generation: 1, mutedOwners);
+        simulator.Update(0.01f, Vector3.Zero);
+        Assert.Equal(1, simulator.EmitterCount);
+        Assert.Equal(5, simulator.ParticleCount);
+
+        // Unmuting brings the source back on the next sync without a scene generation change.
+        simulator.SyncEmitters([muted, open], generation: 1);
+        Assert.Equal(2, simulator.EmitterCount);
+
+        // Owner-less sources (fixture/local content) are never filtered.
+        var ownerless = new WorldParticleEmitter(Guid.NewGuid(), Vector3.Zero, Quaternion.Identity, system, Vector3.Zero);
+        simulator.SyncEmitters([ownerless], generation: 2, mutedOwners);
+        Assert.Equal(1, simulator.EmitterCount);
+    }
+
+    [Fact]
+    public void ParticleRaysReportTheSourceOwner()
+    {
+        // The right-click particle pick walks the live particles and returns the source owner for
+        // Block Particle Owner (LLViewerWindow's mParticleOwnerID).
+        var ownerId = new Guid("12345678-1234-1234-1234-123456789abc");
+        var system = CreateSystem();
+        var emitter = new WorldParticleEmitter(
+            Guid.NewGuid(),
+            new Vector3(10, 20, 30),
+            Quaternion.Identity,
+            system,
+            new Vector3(10, 20, 30))
+        {
+            OwnerId = ownerId,
+        };
+        var simulator = new WorldParticleSimulator();
+        simulator.SyncEmitters([emitter], generation: 1);
+        simulator.Update(0.01f, Vector3.Zero);
+        Assert.True(simulator.ParticleCount > 0);
+
+        // A ray through the burst (region coords, looking along +Y) hits the particles.
+        Assert.True(simulator.TryPickParticleOwner(
+            new WorldRay(new Vector3(10, 10, 30), Vector3.UnitY),
+            out var pickedOwner));
+        Assert.Equal(ownerId, pickedOwner);
+
+        // A ray far to the side misses every billboard.
+        Assert.False(simulator.TryPickParticleOwner(
+            new WorldRay(new Vector3(90, 10, 30), Vector3.UnitY),
+            out _));
+    }
+
+    [Fact]
+    public void TargetsPositionParticlesFollowAMovingSource()
+    {
+        // A source with no target object targets its own render position every frame
+        // (llviewerpartsource.cpp:187-190), so existing particles must follow the source too.
+        var system = CreateSystem() with
+        {
+            Pattern = 0x01,
+            BurstRate = 100f,
+            Particle = new WorldParticleData
+            {
+                MaxAge = 2f,
+                Flags = 0x40,
+                StartColor = Vector4.One,
+                EndColor = Vector4.One,
+                StartScale = new Vector2(0.1f, 0.1f),
+                EndScale = new Vector2(0.1f, 0.1f),
+            },
+        };
+        var emitter = new WorldParticleEmitter(Guid.NewGuid(), Vector3.Zero, Quaternion.Identity, system, Vector3.Zero);
+        var simulator = new WorldParticleSimulator();
+        simulator.SyncEmitters([emitter], generation: 1);
+        simulator.Update(0.01f, Vector3.Zero);
+        Assert.True(simulator.ParticleCount > 0);
+
+        simulator.MoveEmitter(emitter.ObjectId, new Vector3(4, 0, 0), Quaternion.Identity);
+        for (var step = 0; step < 20; step++)
+        {
+            simulator.Update(0.05f, Vector3.Zero);
+        }
+
+        var positions = simulator.CaptureBatches(new Vector3(0, 0, 100), 1000)
+            .SelectMany(batch => batch.Vertices.Take(batch.VertexCount))
+            .Select(vertex => vertex.Position)
+            .ToArray();
+        Assert.NotEmpty(positions);
+        // The particles started at the origin and must now be pulled toward the moved source (+X).
+        Assert.All(positions, position => Assert.True(position.X > 0.5f, $"position was {position}"));
     }
 
     [Fact]

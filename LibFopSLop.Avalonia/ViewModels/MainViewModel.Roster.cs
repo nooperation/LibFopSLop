@@ -33,6 +33,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         private bool _groupRosterSynced;
         private string _nearbyFilter = string.Empty;
         private WorldAvatarNameTagDirectory _nameTagDirectory = WorldAvatarNameTagDirectory.Empty;
+        // The offline fixture has no roster; the synthetic crowd gets tag names so the tag pass is
+        // renderable (and its depth test inspectable) without a login.
+        private WorldAvatarNameTagDirectory? _fixtureNameTagDirectory;
         private DateTimeOffset _lastNameTagDisplayNameFetch = DateTimeOffset.MinValue;
 
         private void InitializeGroupRosterSync()
@@ -108,6 +111,19 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void RefreshNameTagDirectory()
         {
+            if (_fixtureNameTagDirectory is not null)
+            {
+                // The fixture crowd has no roster; rebuild its synthetic tags so diagnostics
+                // overrides (the loading cloud) reach the tag's status line.
+                var clouded = _avatarCloudOverrides
+                    .Where(pair => pair.Value == true)
+                    .Select(pair => pair.Key)
+                    .ToHashSet();
+                _nameTagDirectory = WorldSceneFixture.CreateCrowdNameTagDirectory(clouded);
+                OnPropertyChanged(nameof(NameTagDirectory));
+                return;
+            }
+
             var entries = new List<WorldAvatarNameTagEntry>(_avatarMap.Count);
             foreach (var avatar in _avatarMap.Values)
             {
@@ -123,7 +139,29 @@ namespace LibFopSLop.Avalonia.ViewModels
                     avatar.LegacyName,
                     away,
                     busy,
-                    _avatarTitles.GetValueOrDefault(avatar.AgentId)));
+                    _avatarTitles.GetValueOrDefault(avatar.AgentId),
+                    IsAvatarAppearanceClouded(avatar.AgentId)));
+            }
+
+            // The self avatar is not in the roster map, but the official viewer shows your own name
+            // tag in third person (RenderNameShowSelf + AvatarNameTagMode) and hides it in first
+            // person. FirstName/LastName/Title arrive in the self avatar's full ObjectUpdate.
+            if (_selfNameValues is { } selfValues
+                && selfValues.TryGetValue("FirstName", out var selfFirst)
+                && selfValues.TryGetValue("LastName", out var selfLast))
+            {
+                var selfLegacyName = (selfFirst + " " + selfLast).Trim();
+                if (selfLegacyName.Length > 0)
+                {
+                    entries.Add(new WorldAvatarNameTagEntry(
+                        _selfId,
+                        DisplayName: null,
+                        Username: null,
+                        LegacyName: selfLegacyName,
+                        Away: IsAway,
+                        Busy: false,
+                        Title: selfValues.TryGetValue("Title", out var selfTitle) ? selfTitle : null));
+                }
             }
 
             var next = WorldAvatarNameTagDirectory.Create(_nameTagDirectory, entries);
@@ -228,6 +266,8 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public event EventHandler<ProfileRequest>? ResidentProfileRequested;
         public event EventHandler<ObjectPropertiesRequest>? ObjectPropertiesRequested;
+        /// <summary>Raised for the context menu's Edit action; the shell owns the editor window.</summary>
+        public event EventHandler<ObjectEditRequest>? ObjectEditRequested;
         public event EventHandler<GroupRequest>? GroupInfoRequested;
         public event EventHandler<GroupRequest>? GroupNoticesRequested;
         public event EventHandler<PayRequest>? PayRequested;
@@ -236,6 +276,15 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public sealed record ProfileRequest(Guid AgentId, string Name);
         public sealed record ObjectPropertiesRequest(Guid ObjectId, string Name);
+        /// <summary>
+        /// Opens the scoped transform editor. <paramref name="RootIds"/> carries the whole Shift
+        /// selection so one field change can be applied to every selected root; the object id stays
+        /// first as the anchor whose values the fields show.
+        /// </summary>
+        public sealed record ObjectEditRequest(Guid ObjectId, string Name, IReadOnlyList<Guid>? RootIds = null)
+        {
+            public IReadOnlyList<Guid> EffectiveRootIds => RootIds is { Count: > 0 } ? RootIds : [ObjectId];
+        }
         public sealed record GroupRequest(Guid GroupId, string Name);
         public sealed record PayRequest(Guid TargetId, string TargetName, bool IsObject, int SuggestedAmount = 0);
         public sealed record GroupNoticesPayload(Guid GroupId, string GroupName, IReadOnlyList<GroupNoticeSummary> Notices);
@@ -725,12 +774,15 @@ namespace LibFopSLop.Avalonia.ViewModels
                     _selfNameValues = null;
                     ForgetAvatarAnimationState(changed.Entity.Id);
                     RenderScene.Remove(changed.Entity.Id);
+                    RefreshNameTagDirectory();
                     return;
                 }
 
                 if (changed.Entity.NameValues is { } selfNameValues)
                 {
                     _selfNameValues = selfNameValues;
+                    // The third-person self name tag reads these values (RenderNameShowSelf).
+                    RefreshNameTagDirectory();
                 }
 
                 UpsertRenderAvatar(changed.Entity, isSelf: true);
@@ -1788,12 +1840,54 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        /// <summary>
+        /// menu_attachment_self.xml "Detach item": ObjectDetach for the worn linkset root
+        /// (Attachment.Detach / LLSelectMgr::sendDetach). The object id is the attachment root.
+        /// </summary>
+        public async Task DetachAttachmentAsync(Guid objectId, string displayName)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            try
+            {
+                await client.Objects
+                    .DetachAttachmentsAsync([objectId], _sessionLifetime.Token)
+                    .ConfigureAwait(true);
+                DiagnosticsHub.Record("attachment", "Attachment detach requested.", new { objectId });
+                AddSystemMessage($"Detached {displayName}.", ChatMessageKind.System);
+            }
+            catch (Exception exception)
+            {
+                DiagnosticsHub.Record("attachment", "Attachment detach failed.", new
+                {
+                    objectId,
+                    type = exception.GetType().Name,
+                    message = exception.Message,
+                });
+                ReportError(exception);
+            }
+        }
+
         public Task SitOnObjectAsync(RadarObjectViewModel radarObject)
         {
             return SitOnObjectAsync(radarObject.ObjectId, radarObject.DisplayName);
         }
 
         public async Task SitOnObjectAsync(Guid objectId, string displayName)
+        {
+            await SitOnObjectAsync(objectId, displayName, Vector3.Zero).ConfigureAwait(true);
+        }
+
+        /// <summary>
+        /// Requests a seat on an object with the clicked surface offset (LLViewerObject::sitOnObject /
+        /// handle_object_sit sends pick.mObjectOffset). The offset is in the clicked prim's local frame;
+        /// a prim without a sit target can then still place the avatar near the clicked point.
+        /// </summary>
+        public async Task SitOnObjectAsync(Guid objectId, string displayName, Vector3 offset)
         {
             StopResidentPursuitForManualMovement();
             var client = _session.Client;
@@ -1804,13 +1898,414 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             try
             {
-                await client.Movement.SitOnAsync(objectId, _sessionLifetime.Token).ConfigureAwait(true);
+                await client.Movement.SitOnAsync(objectId, offset, _sessionLifetime.Token).ConfigureAwait(true);
                 AddSystemMessage($"Requested to sit on {displayName}.", ChatMessageKind.System);
             }
             catch (Exception exception)
             {
                 ReportError(exception);
             }
+        }
+
+        /// <summary>
+        /// Converts a region-space hit point into the clicked prim's local frame for AgentRequestSit.
+        /// Returns zero when the scene no longer holds the object or its transform is not invertible.
+        /// </summary>
+        public Vector3 ResolveObjectSitOffset(Guid objectId, Vector3 regionPosition)
+        {
+            if (objectId == Guid.Empty)
+            {
+                return Vector3.Zero;
+            }
+
+            var snapshot = RenderScene.Capture();
+            var target = snapshot.Objects.FirstOrDefault(candidate => candidate.Id == objectId);
+            if (target is null)
+            {
+                return Vector3.Zero;
+            }
+
+            var objectsByLocalId = WorldSnapshotIndex.ObjectsByLocalId(snapshot);
+            var transform = SecondLifeCoordinates.ResolveObjectTransform(target, objectsByLocalId);
+            return Matrix4x4.Invert(transform, out var inverse)
+                ? Vector3.Transform(regionPosition, inverse)
+                : Vector3.Zero;
+        }
+
+        /// <summary>
+        /// Return-to-owner for someone else's object (LLObjectReturn / DeRez DRD_RETURN_TO_OWNER).
+        /// The confirmation keeps a destructive parcel action explicit; the simulator enforces rights.
+        /// </summary>
+        public async Task ReturnObjectAsync(Guid objectId, string displayName)
+        {
+            var client = _session.Client;
+            if (client is null || ConfirmAsync is null)
+            {
+                return;
+            }
+
+            var confirmed = await ConfirmAsync(
+                $"Return {displayName}?",
+                "Returning sends the object back to its owner if you have parcel return rights.").ConfigureAwait(true);
+            if (!confirmed)
+            {
+                return;
+            }
+
+            try
+            {
+                await client.Objects.DeRezAsync(
+                    [objectId],
+                    ObjectDeRezDestination.ReturnToOwner,
+                    cancellationToken: _sessionLifetime.Token).ConfigureAwait(true);
+                AddSystemMessage($"Requested return of {displayName}.", ChatMessageKind.System);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        /// <summary>
+        /// Attaches an owned world root to the agent (menu_object.xml "Put on"; ObjectAttach).
+        /// <paramref name="addToExisting"/> maps to the ATTACHMENT_ADD flag, so Add keeps what is
+        /// already at the point while Wear replaces it (LLSelectMgr::sendAttach).
+        /// </summary>
+        public async Task AttachObjectAsync(Guid objectId, AttachmentPoint point, bool addToExisting)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            try
+            {
+                await client.Objects.AttachAsync(
+                    objectId,
+                    point,
+                    rotation: null,
+                    addToExisting: addToExisting,
+                    cancellationToken: _sessionLifetime.Token).ConfigureAwait(true);
+                AddSystemMessage(
+                    point == AttachmentPoint.Default
+                        ? (addToExisting ? "Added attachment." : "Wearing object.")
+                        : $"Attached object to {point}.",
+                    ChatMessageKind.System);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        /// <summary>
+        /// menu_land.xml/menu_object.xml Build: rezzes one volume shape at the clicked surface. The
+        /// point comes from the right-click pick; SurfacePoint sets ObjectAdd's BypassRaycast, which
+        /// is what the official create tool does for a land hit (lltoolplacer.cpp:98-148). The
+        /// simulator still enforces parcel build rights.
+        /// </summary>
+        public async Task<WorldObjectSnapshot?> CreatePrimitiveAsync(Vector3? surfacePoint, PrimitiveKind kind)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return null;
+            }
+
+            if (surfacePoint is not { } surface)
+            {
+                AddSystemMessage("Click a surface to build on.", ChatMessageKind.System);
+                return null;
+            }
+
+            try
+            {
+                var created = await client.Objects.CreateAsync(
+                    new ObjectCreation(surface)
+                    {
+                        Kind = kind,
+                        Placement = ObjectPlacement.SurfacePoint,
+                    },
+                    _sessionLifetime.Token).ConfigureAwait(true);
+                AddSystemMessage($"Created {kind}.", ChatMessageKind.System);
+                return created;
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Tools > Scripts (menu_viewer.xml Tools.SelectedScriptAction): applies one script action to
+        /// every modifiable script in the clicked linkset. The official queue first requires each
+        /// selected object to be scripted and modifiable (QueueObjects, llviewermenu.cpp:8070-8106),
+        /// then reads its task inventory and sends ScriptReset/SetScriptRunning per script item.
+        /// </summary>
+        public Task<ObjectScriptActionOutcome> ApplyObjectScriptActionAsync(
+            Guid objectId,
+            string displayName,
+            ObjectScriptAction action)
+        {
+            return ApplyObjectScriptActionAsync([objectId], displayName, action);
+        }
+
+        /// <summary>
+        /// Applies one Tools > Scripts bulk action to every selected linkset. The official queue walks
+        /// the whole object selection (llviewermenu.cpp QueueObjects), so a multi-object selection
+        /// reaches every scripted, modifiable part across all selected roots.
+        /// </summary>
+        public async Task<ObjectScriptActionOutcome> ApplyObjectScriptActionAsync(
+            IReadOnlyList<Guid> objectIds,
+            string displayName,
+            ObjectScriptAction action)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return new ObjectScriptActionOutcome(0, 0, 0, 0);
+            }
+
+            try
+            {
+                var observed = client.Objects.GetObserved();
+                var parts = new HashSet<Guid>();
+                foreach (var objectId in objectIds.Where(id => id != Guid.Empty).Distinct())
+                {
+                    var entity = observed.FirstOrDefault(candidate => candidate.Id == objectId);
+                    if (entity is null)
+                    {
+                        continue;
+                    }
+
+                    var root = ResolveObservedRoot(entity, observed);
+                    foreach (var part in ResolveObservedLinkset(entity, observed))
+                    {
+                        if (part.Flags.HasFlag(ObjectFlags.Scripted) && IsModifiable(part, root))
+                        {
+                            parts.Add(part.Id);
+                        }
+                    }
+                }
+
+                if (parts.Count == 0)
+                {
+                    AddSystemMessage($"No editable scripts on {displayName}.", ChatMessageKind.System);
+                    return new ObjectScriptActionOutcome(0, 0, 0, 0);
+                }
+
+                var partIds = parts.ToList();
+                var token = _sessionLifetime.Token;
+                var results = await Task.WhenAll(partIds.Select(part => ApplyScriptActionToPartAsync(
+                    client,
+                    part,
+                    action,
+                    token))).ConfigureAwait(true);
+                var scripts = results.Sum(result => result.Scripts);
+                var applied = results.Sum(result => result.Applied);
+                var failed = scripts - applied;
+                var error = results.Select(result => result.Error).FirstOrDefault(candidate => candidate is not null);
+                var outcome = new ObjectScriptActionOutcome(
+                    partIds.Count,
+                    scripts,
+                    applied,
+                    failed,
+                    error?.Message);
+                if (applied == 0)
+                {
+                    AddSystemMessage(
+                        error is null
+                            ? $"No editable scripts on {displayName}."
+                            : $"Could not apply script action: {error.Message}",
+                        ChatMessageKind.System);
+                    return outcome;
+                }
+
+                var verb = action switch
+                {
+                    ObjectScriptAction.Reset => "Reset",
+                    ObjectScriptAction.Start => "Set running",
+                    _ => "Set not running",
+                };
+                var failure = failed > 0 ? $" ({failed} not editable)" : string.Empty;
+                AddSystemMessage(
+                    $"{verb} {applied} script(s) on {displayName}{failure}.",
+                    ChatMessageKind.System);
+                return outcome;
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+                return new ObjectScriptActionOutcome(0, 0, 0, 0);
+            }
+        }
+
+        private static async Task<(int Scripts, int Applied, Exception? Error)> ApplyScriptActionToPartAsync(
+            SecondLifeClient client,
+            Guid objectId,
+            ObjectScriptAction action,
+            CancellationToken token)
+        {
+            try
+            {
+                var inventory = await client.Objects.GetInventoryAsync(objectId, token).ConfigureAwait(false);
+                // Asset type 10 is LSL source and 11 LSL bytecode (llcommon/llassettype.h);
+                // newer Lua scripts use the same source item with a compiler target.
+                var scripts = inventory.Items
+                    .Where(item => item.Details.Item.AssetType is 10 or 11)
+                    .Select(item => item.Details.Item.Id)
+                    .Distinct()
+                    .ToList();
+                var applied = 0;
+                Exception? firstError = null;
+                foreach (var itemId in scripts)
+                {
+                    try
+                    {
+                        switch (action)
+                        {
+                            case ObjectScriptAction.Reset:
+                                await client.Objects.RequestScriptResetAsync(objectId, itemId, token)
+                                    .ConfigureAwait(false);
+                                break;
+                            case ObjectScriptAction.Start:
+                                await client.Objects.SetScriptRunningAsync(objectId, itemId, true, token)
+                                    .ConfigureAwait(false);
+                                break;
+                            case ObjectScriptAction.Stop:
+                                await client.Objects.SetScriptRunningAsync(objectId, itemId, false, token)
+                                    .ConfigureAwait(false);
+                                break;
+                        }
+
+                        applied++;
+                    }
+                    catch (Exception exception) when (token.IsCancellationRequested == false)
+                    {
+                        // The simulator enforces the same item-permission gate; one unwritable
+                        // script must not stop the queue for the rest of the linkset.
+                        firstError ??= exception;
+                    }
+                }
+
+                return (scripts.Count, applied, firstError);
+            }
+            catch (Exception exception) when (token.IsCancellationRequested == false)
+            {
+                return (0, 0, exception);
+            }
+        }
+
+        /// <summary>Mutes one object by UUID (Object Mute, llviewermenu.cpp:3743+).</summary>
+        public async Task MuteObjectAsync(Guid objectId, string displayName)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            try
+            {
+                await client.Chat.AddServerMuteAsync(
+                    objectId,
+                    displayName,
+                    ObjectMuteType.Object,
+                    0,
+                    _sessionLifetime.Token).ConfigureAwait(true);
+                AddSystemMessage($"Muted {displayName}.", ChatMessageKind.System);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        /// <summary>Removes an object mute (Object Unmute, menu_object.xml).</summary>
+        public async Task UnmuteObjectAsync(Guid objectId, string displayName)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return;
+            }
+
+            try
+            {
+                await client.Chat.RemoveServerMuteAsync(objectId, displayName, _sessionLifetime.Token).ConfigureAwait(true);
+                AddSystemMessage($"Unmuted {displayName}.", ChatMessageKind.System);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        /// <summary>True when the object is observed and has a known position for navigation.</summary>
+        public bool CanNavigateToObject(Guid objectId)
+        {
+            return objectId != Guid.Empty
+                && _session.Client is { } client
+                && client.Objects.GetObserved().Any(candidate =>
+                    candidate.Id == objectId && candidate.Position is not null);
+        }
+
+        /// <summary>Opens the world map focused on an observed object's region position.</summary>
+        public void FocusObjectOnMap(Guid objectId, string name)
+        {
+            var client = _session.Client;
+            var region = client?.Regions.Current;
+            var entity = client?.Objects.GetObserved().FirstOrDefault(candidate => candidate.Id == objectId);
+            if (client is null || region is null || entity?.Position is not { } position)
+            {
+                Announcer.Announce($"{name} is not on the map.", AnnouncementPriority.Polite);
+                return;
+            }
+
+            var (gridX, gridY) = RegionDistance.GridFromHandle(region.Handle);
+            RequestMapFocus(new LandmarkTarget(
+                name,
+                region.Name,
+                region.Handle,
+                gridX,
+                gridY,
+                position.X,
+                position.Y,
+                position.Z)
+            {
+                MarkerLabel = $"Object: {name}",
+            });
+        }
+
+        /// <summary>
+        /// Teleports within the current region to a point 1.5 m from the object toward the agent, so
+        /// the avatar does not land inside the prim (the alternate-viewer object teleport).
+        /// </summary>
+        public async Task TeleportToObjectAsync(Guid objectId, string name)
+        {
+            var client = _session.Client;
+            var entity = client?.Objects.GetObserved().FirstOrDefault(candidate => candidate.Id == objectId);
+            if (client is null || entity?.Position is not { } position)
+            {
+                Announcer.Announce($"{name} is not available to teleport to.", AnnouncementPriority.Polite);
+                return;
+            }
+
+            var self = client.Avatar.Location?.Position ?? position;
+            var away = self - position;
+            away.Z = 0;
+            if (away.LengthSquared() < 0.0001f)
+            {
+                away = Vector3.UnitX;
+            }
+            else
+            {
+                away = Vector3.Normalize(away);
+            }
+
+            await TeleportToWorldPointAsync(position + away * 1.5f).ConfigureAwait(true);
         }
 
         public Task TakeObjectAsync(RadarObjectViewModel radarObject)
@@ -1908,6 +2403,433 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        /// <summary>
+        /// Takes or copies a multi-object selection. Combined sends every selected root in one
+        /// DeRezObject transaction (a single coalesced inventory item); separate sends one transaction
+        /// per root, matching derez_objects_separate (llviewermenu.cpp:5220-5236). Take uses
+        /// TAKE_INTO_AGENT_INVENTORY and copy uses SAVE_INTO_AGENT_INVENTORY like handle_take and
+        /// handle_take_copy.
+        /// </summary>
+        public async Task TakeObjectsAsync(IReadOnlyList<Guid> objectIds, bool copy, bool separate)
+        {
+            var client = _session.Client;
+            if (client is null || ConfirmAsync is null)
+            {
+                return;
+            }
+
+            var ids = objectIds.Where(id => id != Guid.Empty).Distinct().ToArray();
+            if (ids.Length == 0)
+            {
+                return;
+            }
+
+            var count = ids.Length;
+            var title = copy
+                ? (separate ? $"Take copies of {count} objects?" : $"Take a copy of {count} objects?")
+                : $"Take {count} objects?";
+            var message = copy
+                ? (separate
+                    ? "Each object is saved separately to your inventory if you have permission. This does not remove them from the region."
+                    : "The objects are saved to your inventory as one item if you have permission. This does not remove them from the region.")
+                : (separate
+                    ? "Every object is transferred to your inventory as its own item if you have permission. This can remove them from the region."
+                    : "The objects are transferred to your inventory as one combined item if you have permission. This can remove them from the region.");
+            var confirmed = await ConfirmAsync(title, message).ConfigureAwait(true);
+            if (!confirmed)
+            {
+                return;
+            }
+
+            var destination = copy
+                ? ObjectDeRezDestination.SaveIntoAgentInventory
+                : ObjectDeRezDestination.TakeIntoAgentInventory;
+            try
+            {
+                if (separate == true)
+                {
+                    var applied = 0;
+                    Exception? firstError = null;
+                    foreach (var id in ids)
+                    {
+                        try
+                        {
+                            await client.Objects.DeRezAsync(
+                                [id],
+                                destination,
+                                cancellationToken: _sessionLifetime.Token).ConfigureAwait(true);
+                            applied++;
+                        }
+                        catch (Exception exception)
+                        {
+                            firstError ??= exception;
+                        }
+                    }
+
+                    if (applied > 0)
+                    {
+                        AddSystemMessage(
+                            copy
+                                ? $"Requested copies of {applied} of {count} objects separately. Check your inventory."
+                                : $"Requested to take {applied} of {count} objects separately. Check your inventory.",
+                            ChatMessageKind.System);
+                    }
+
+                    if (firstError is not null)
+                    {
+                        ReportError(firstError);
+                    }
+                }
+                else
+                {
+                    await client.Objects.DeRezAsync(
+                        ids,
+                        destination,
+                        cancellationToken: _sessionLifetime.Token).ConfigureAwait(true);
+                    AddSystemMessage(
+                        copy
+                            ? $"Requested a copy of {count} objects as one item. Check your inventory."
+                            : $"Requested to take {count} objects as one item. Check your inventory.",
+                        ChatMessageKind.System);
+                }
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        /// <summary>Deletes every selected root to Trash in one DeRezObject transaction.</summary>
+        public async Task DeleteObjectsAsync(IReadOnlyList<Guid> objectIds)
+        {
+            var client = _session.Client;
+            if (client is null || ConfirmAsync is null)
+            {
+                return;
+            }
+
+            var ids = objectIds.Where(id => id != Guid.Empty).Distinct().ToArray();
+            if (ids.Length == 0)
+            {
+                return;
+            }
+
+            var confirmed = await ConfirmAsync(
+                $"Delete {ids.Length} objects?",
+                "Deleting moves the objects to your Trash if you have permission. This can remove them from the region.").ConfigureAwait(true);
+            if (!confirmed)
+            {
+                return;
+            }
+
+            try
+            {
+                await client.Objects.DeRezAsync(
+                    ids,
+                    ObjectDeRezDestination.Trash,
+                    cancellationToken: _sessionLifetime.Token).ConfigureAwait(true);
+                AddSystemMessage($"Requested to delete {ids.Length} objects.", ChatMessageKind.System);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        /// <summary>Returns every selected root to its owner in one DeRezObject transaction.</summary>
+        public async Task ReturnObjectsAsync(IReadOnlyList<Guid> objectIds)
+        {
+            var client = _session.Client;
+            if (client is null || ConfirmAsync is null)
+            {
+                return;
+            }
+
+            var ids = objectIds.Where(id => id != Guid.Empty).Distinct().ToArray();
+            if (ids.Length == 0)
+            {
+                return;
+            }
+
+            var confirmed = await ConfirmAsync(
+                $"Return {ids.Length} objects?",
+                "Returning sends the objects back to their owners if you have parcel return rights.").ConfigureAwait(true);
+            if (!confirmed)
+            {
+                return;
+            }
+
+            try
+            {
+                await client.Objects.DeRezAsync(
+                    ids,
+                    ObjectDeRezDestination.ReturnToOwner,
+                    cancellationToken: _sessionLifetime.Token).ConfigureAwait(true);
+                AddSystemMessage($"Requested return of {ids.Length} objects.", ChatMessageKind.System);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        /// <summary>
+        /// Applies the Edit window's absolute root transform (MultipleObjectUpdate). The library gates
+        /// on effective modify rights, including group-owned objects edited under the active group.
+        /// </summary>
+        public async Task<ObjectTransformOutcome> ApplyObjectTransformAsync(
+            Guid objectId,
+            Vector3 position,
+            Quaternion rotation,
+            Vector3 scale,
+            bool move = true,
+            bool resize = true)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return new ObjectTransformOutcome(false, null, "Not connected.");
+            }
+
+            if (move == false && resize == false)
+            {
+                return new ObjectTransformOutcome(false, null, "You cannot move or resize this object.");
+            }
+
+            try
+            {
+                // Only send the components the caller may change: move/rotate need move rights,
+                // size needs modify rights, and the library keeps the same per-field gate.
+                var observed = client.Objects.GetObserved().FirstOrDefault(snapshot => snapshot.Id == objectId);
+                WorldObjectSnapshot snapshot;
+                if (observed is { ParentLocalId: not 0 })
+                {
+                    // The editor's fields are the stored transform: parent-relative for a linked
+                    // part, which is exactly what SetPartTransformAsync sends.
+                    snapshot = await client.Objects.SetPartTransformAsync(
+                        objectId,
+                        new ObjectPartTransform(
+                            move ? position : null,
+                            move ? rotation : null,
+                            resize ? scale : null),
+                        _sessionLifetime.Token).ConfigureAwait(true);
+                }
+                else
+                {
+                    var transform = new ObjectTransform(
+                        move ? position : null,
+                        move ? rotation : null,
+                        resize ? scale : null);
+                    snapshot = await client.Objects.SetTransformAsync(
+                        objectId,
+                        transform,
+                        _sessionLifetime.Token).ConfigureAwait(true);
+                }
+
+                DiagnosticsHub.Record("object-transform", "Object transform applied.", new
+                {
+                    objectId,
+                    move,
+                    resize,
+                    part = observed is { ParentLocalId: not 0 },
+                    position = new[] { position.X, position.Y, position.Z },
+                    rotation = new[] { rotation.X, rotation.Y, rotation.Z, rotation.W },
+                    scale = new[] { scale.X, scale.Y, scale.Z },
+                    success = true,
+                });
+                return new ObjectTransformOutcome(true, snapshot);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                DiagnosticsHub.Record("object-transform", "Object transform rejected.", new
+                {
+                    objectId,
+                    move,
+                    resize,
+                    error = exception.Message,
+                    success = false,
+                });
+                return new ObjectTransformOutcome(false, null, exception.Message);
+            }
+        }
+
+        /// <summary>
+        /// Applies one Edit-window field change to every selected root. The anchor's displayed values
+        /// define the delta (move by the same offset, rotate by the same world-space delta, scale by
+        /// the same per-axis factor); the batch is sent as one MultipleObjectUpdate per region and
+        /// every root is confirmed from its ObjectUpdate.
+        /// </summary>
+        public async Task<ObjectTransformBatchOutcome> ApplyObjectGroupTransformAsync(
+            Guid anchorId,
+            IReadOnlyList<Guid> rootIds,
+            Vector3 position,
+            Quaternion rotation,
+            Vector3 scale,
+            bool move = true,
+            bool resize = true)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return new ObjectTransformBatchOutcome(false, null, "Not connected.");
+            }
+
+            if (move == false && resize == false)
+            {
+                return new ObjectTransformBatchOutcome(false, null, "You cannot move or resize the selection.");
+            }
+
+            var ids = rootIds
+                .Where(id => id != Guid.Empty)
+                .Distinct()
+                .OrderBy(id => id == anchorId ? 0 : 1)
+                .ToArray();
+            if (ids.Length == 0)
+            {
+                ids = [anchorId];
+            }
+
+            try
+            {
+                var observedList = client.Objects.GetObserved();
+                var observed = observedList.ToDictionary(snapshot => snapshot.Id);
+                var resolver = new ObjectWorldPoseResolver(observedList);
+                if (observed.TryGetValue(anchorId, out var anchor) == false
+                    || anchor.Position is not { } anchorPosition
+                    || anchor.Rotation is not { } anchorRotation
+                    || anchor.Scale is not { } anchorScale)
+                {
+                    return new ObjectTransformBatchOutcome(
+                        false,
+                        null,
+                        "The anchor object is no longer observed in this region.");
+                }
+
+                // The editor shows each object's stored transform: region-space for a root and
+                // parent-relative for a linked part. The group delta is computed in world space, so
+                // convert the anchor and the entered target first.
+                var anchorWorldPosition = anchorPosition;
+                var anchorWorldRotation = anchorRotation;
+                var enteredWorldPosition = position;
+                var enteredWorldRotation = rotation;
+                if (anchor.ParentLocalId != 0)
+                {
+                    if (resolver.TryGetWorldPose(anchorId, out anchorWorldPosition, out anchorWorldRotation) == false
+                        || resolver.TryToWorld(anchorId, position, rotation, out enteredWorldPosition, out enteredWorldRotation) == false)
+                    {
+                        return new ObjectTransformBatchOutcome(
+                            false,
+                            null,
+                            $"The parent of selected part {anchorId:D} is not observed in this region.");
+                    }
+                }
+
+                if (ObjectGroupTransform.TryCreateDelta(
+                        anchorWorldPosition,
+                        anchorWorldRotation,
+                        anchorScale,
+                        enteredWorldPosition,
+                        enteredWorldRotation,
+                        scale,
+                        out var delta,
+                        out var error) == false)
+                {
+                    return new ObjectTransformBatchOutcome(false, null, error);
+                }
+
+                var rootTransforms = new List<ObjectBatchTransform>(ids.Length);
+                var partTargets = new List<PartTransformTarget>(ids.Length);
+                foreach (var id in ids)
+                {
+                    if (observed.TryGetValue(id, out var snapshot) == false
+                        || snapshot.Position is not { } storedPosition
+                        || snapshot.Rotation is not { } storedRotation
+                        || snapshot.Scale is not { } storedScale)
+                    {
+                        return new ObjectTransformBatchOutcome(
+                            false,
+                            null,
+                            $"Selected object {id:D} is no longer observed in this region.");
+                    }
+
+                    var worldPosition = storedPosition;
+                    var worldRotation = storedRotation;
+                    if (snapshot.ParentLocalId != 0
+                        && resolver.TryGetWorldPose(id, out worldPosition, out worldRotation) == false)
+                    {
+                        return new ObjectTransformBatchOutcome(
+                            false,
+                            null,
+                            $"The parent of selected part {id:D} is not observed in this region.");
+                    }
+
+                    if (ObjectGroupTransform.TryApply(
+                            worldPosition,
+                            worldRotation,
+                            storedScale,
+                            delta,
+                            out var targetPosition,
+                            out var targetRotation,
+                            out var targetScale,
+                            out error) == false)
+                    {
+                        return new ObjectTransformBatchOutcome(
+                            false,
+                            null,
+                            $"{ResolveObjectDisplayName(id)}: {error}");
+                    }
+
+                    if (snapshot.ParentLocalId == 0)
+                    {
+                        rootTransforms.Add(new ObjectBatchTransform(
+                            id,
+                            new ObjectTransform(
+                                move ? targetPosition : null,
+                                move ? targetRotation : null,
+                                resize ? targetScale : null)));
+                    }
+                    else
+                    {
+                        partTargets.Add(new PartTransformTarget(
+                            id,
+                            WorldPosition: move ? targetPosition : null,
+                            WorldRotation: move ? targetRotation : null,
+                            Scale: resize ? targetScale : null));
+                    }
+                }
+
+                var confirmed = await ApplyMixedTransformTargetsAsync(
+                    resolver,
+                    rootTransforms,
+                    partTargets,
+                    _sessionLifetime.Token).ConfigureAwait(true);
+                DiagnosticsHub.Record("object-transform", "Group object transform applied.", new
+                {
+                    anchorId,
+                    roots = ids,
+                    parts = partTargets.Select(part => part.Id).ToArray(),
+                    move,
+                    resize,
+                    position = new[] { position.X, position.Y, position.Z },
+                    rotation = new[] { rotation.X, rotation.Y, rotation.Z, rotation.W },
+                    scale = new[] { scale.X, scale.Y, scale.Z },
+                    success = true,
+                });
+                return new ObjectTransformBatchOutcome(true, confirmed);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                DiagnosticsHub.Record("object-transform", "Group object transform rejected.", new
+                {
+                    anchorId,
+                    roots = ids,
+                    error = exception.Message,
+                    success = false,
+                });
+                return new ObjectTransformBatchOutcome(false, null, exception.Message);
+            }
+        }
+
         public void RequestObjectProperties(Guid objectId, string name)
         {
             if (objectId == Guid.Empty)
@@ -1916,6 +2838,49 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             ObjectPropertiesRequested?.Invoke(this, new ObjectPropertiesRequest(objectId, name));
+        }
+
+        /// <summary>
+        /// Filters a selection down to objects a transform can address. Avatars are included in
+        /// the viewport's selection so they move with the build tools, but they are not prim roots and
+        /// have no multiple-object transform. Child parts are excluded unless
+        /// <paramref name="includeParts"/> is set (Edit Linked Parts), in which case they go through
+        /// SetPartTransformAsync.
+        /// </summary>
+        public IReadOnlyList<Guid> ResolveTransformRootIds(IEnumerable<Guid> objectIds, bool includeParts = false)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return [];
+            }
+
+            var observed = client.Objects.GetObserved().ToDictionary(snapshot => snapshot.Id);
+            return objectIds
+                .Where(id => id != Guid.Empty)
+                .Distinct()
+                .Where(id => observed.TryGetValue(id, out var snapshot)
+                    && snapshot.Pcode != 47
+                    && (includeParts || snapshot.ParentLocalId == 0))
+                .ToArray();
+        }
+
+        /// <summary>Opens the scoped object transform editor for one linkset root or a root selection.</summary>
+        public void RequestObjectEdit(Guid objectId, string name, IReadOnlyList<Guid>? rootIds = null)
+        {
+            if (objectId == Guid.Empty)
+            {
+                return;
+            }
+
+            var normalized = rootIds is { Count: > 0 }
+                ? rootIds
+                    .Where(id => id != Guid.Empty)
+                    .Distinct()
+                    .OrderBy(id => id == objectId ? 0 : 1)
+                    .ToArray()
+                : [objectId];
+            ObjectEditRequested?.Invoke(this, new ObjectEditRequest(objectId, name, normalized));
         }
 
         /// <summary>The radar name for an object, used by the viewport context menu and object windows.</summary>
@@ -1957,6 +2922,17 @@ namespace LibFopSLop.Avalonia.ViewModels
             var canModify = entity.Flags.HasFlag(ObjectFlags.CanModify) || entity.Flags.HasFlag(ObjectFlags.OwnedByYou);
             var canTake = canModify && entity.Flags.HasFlag(ObjectFlags.CanTransfer);
             var canDelete = canModify && entity.Flags.HasFlag(ObjectFlags.Character) == false;
+            var root = ResolveObservedRoot(entity, observed);
+            // Tools.EnableTakeCopy requires copy permission on every selected root and rejects
+            // attachments (llviewermenu.cpp enable_object_take_copy).
+            var canCopy = entity.Flags.HasFlag(ObjectFlags.CanCopy) || root.Flags.HasFlag(ObjectFlags.CanCopy);
+            // EnablePayObject checks the picked part and its root (llviewermenu.cpp:7097-7116).
+            var takesMoney = entity.Flags.HasFlag(ObjectFlags.TakesMoney)
+                || root.Flags.HasFlag(ObjectFlags.TakesMoney);
+            // Tools > Scripts enablement mirrors QueueObjects (llviewermenu.cpp:8070-8106): every
+            // selected linkset part must be scripted and modifiable before the queue runs.
+            var canScript = ResolveObservedLinkset(entity, observed).Any(part =>
+                part.Flags.HasFlag(ObjectFlags.Scripted) && IsModifiable(part, root));
             return new ObjectInteractionState(
                 entity.Flags.HasFlag(ObjectFlags.HandlesTouch),
                 entity.ClickAction,
@@ -1964,9 +2940,73 @@ namespace LibFopSLop.Avalonia.ViewModels
                 IsSeatedOnObservedObject(entity, observed),
                 saleType,
                 entity.Properties?.SalePrice ?? 0,
-                WorldObjectOpenRules.CanOpen(ResolveObservedRoot(entity, observed).Flags),
+                WorldObjectOpenRules.CanOpen(root.Flags),
                 canTake,
-                canDelete);
+                canDelete,
+                takesMoney,
+                entity.Flags.HasFlag(ObjectFlags.OwnedByYou),
+                client.Chat.IsMuted(entity.Id),
+                canScript,
+                canCopy);
+        }
+
+        private static bool IsModifiable(WorldObjectSnapshot part, WorldObjectSnapshot root)
+        {
+            return part.Flags.HasFlag(ObjectFlags.CanModify)
+                || part.Flags.HasFlag(ObjectFlags.OwnedByYou)
+                || root.Flags.HasFlag(ObjectFlags.CanModify)
+                || root.Flags.HasFlag(ObjectFlags.OwnedByYou);
+        }
+
+        /// <summary>
+        /// The observed linkset parts that share <paramref name="entity"/>'s resolved root. Children can
+        /// stream before their parent, so an unresolved chain falls back to the deepest observed part,
+        /// the same partial-family rule Derender and the static-cell invalidation use.
+        /// </summary>
+        private static IReadOnlyList<WorldObjectSnapshot> ResolveObservedLinkset(
+            WorldObjectSnapshot entity,
+            IReadOnlyList<WorldObjectSnapshot> observed)
+        {
+            var byLocalId = new Dictionary<(ulong Region, uint LocalId), WorldObjectSnapshot>();
+            foreach (var candidate in observed)
+            {
+                if (candidate.LocalId != 0)
+                {
+                    byLocalId[(candidate.RegionHandle, candidate.LocalId)] = candidate;
+                }
+            }
+
+            var root = ResolveObservedRoot(entity, byLocalId);
+            var parts = new List<WorldObjectSnapshot>();
+            foreach (var candidate in observed)
+            {
+                if (ResolveObservedRoot(candidate, byLocalId).Id == root.Id)
+                {
+                    parts.Add(candidate);
+                }
+            }
+
+            return parts;
+        }
+
+        private static WorldObjectSnapshot ResolveObservedRoot(
+            WorldObjectSnapshot entity,
+            IReadOnlyDictionary<(ulong Region, uint LocalId), WorldObjectSnapshot> byLocalId)
+        {
+            var root = entity;
+            var current = entity;
+            for (var depth = 0; depth < 64 && current.ParentLocalId != 0; depth++)
+            {
+                if (byLocalId.TryGetValue((current.RegionHandle, current.ParentLocalId), out var parent) == false)
+                {
+                    break;
+                }
+
+                root = parent;
+                current = parent;
+            }
+
+            return root;
         }
 
         /// <summary>The linkset root of an observed part; allowOpen and the root's click action read it.</summary>
@@ -2355,6 +3395,26 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
     }
 
+    /// <summary>The three bulk script actions in menu_viewer.xml Tools > Scripts.</summary>
+    public enum ObjectScriptAction
+    {
+        Reset,
+        Start,
+        Stop,
+    }
+
+    /// <summary>Result of one bulk script action: parts read, script items found, applied and skipped, plus the first failure.</summary>
+    public sealed record ObjectScriptActionOutcome(int Parts, int Scripts, int Applied, int Failed, string? Error = null);
+
+    /// <summary>Result of an Edit-window transform application; the confirmed snapshot on success.</summary>
+    public sealed record ObjectTransformOutcome(bool Success, WorldObjectSnapshot? Snapshot = null, string? Error = null);
+
+    /// <summary>Result of a multi-root Edit-window transform; every root is confirmed on success.</summary>
+    public sealed record ObjectTransformBatchOutcome(
+        bool Success,
+        IReadOnlyList<WorldObjectSnapshot>? Snapshots = null,
+        string? Error = null);
+
     /// <summary>Context-menu metadata for one observed object.</summary>
     public readonly record struct ObjectInteractionState(
         bool HandlesTouch,
@@ -2365,5 +3425,10 @@ namespace LibFopSLop.Avalonia.ViewModels
         int SalePrice = 0,
         bool CanOpen = false,
         bool CanTake = false,
-        bool CanDelete = false);
+        bool CanDelete = false,
+        bool TakesMoney = false,
+        bool OwnedBySelf = false,
+        bool IsMuted = false,
+        bool CanScript = false,
+        bool CanCopy = false);
 }

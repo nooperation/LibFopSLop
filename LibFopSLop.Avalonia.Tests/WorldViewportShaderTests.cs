@@ -98,6 +98,72 @@ public sealed class WorldViewportShaderTests
     }
 
     [Fact]
+    public void DefaultProbeFallbackReusesTheEnvironmentSampler()
+    {
+        var shader = GetShaderSources(GlProfileType.OpenGL)[0].FragmentShader;
+        Assert.Contains("uniform int uDefaultEnvironmentEnabled;", shader, StringComparison.Ordinal);
+        Assert.Contains("uniform float uDefaultEnvironmentMaxLod;", shader, StringComparison.Ordinal);
+        // The fallback must reuse uEnvironmentMap0 so the shader stays at 16 samplers.
+        Assert.Contains("textureLod(uEnvironmentMap0, direction, defaultLod)", shader, StringComparison.Ordinal);
+        Assert.DoesNotContain("uDefaultEnvironmentMap", shader, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DepthOfFieldPortsTheOfficialCocBlurAndCombine()
+    {
+        var cof = WorldViewport.GetDofCofShaderSources(GlProfileType.OpenGLES);
+        Assert.Equal(2, cof.Count);
+        Assert.Contains("uniform sampler2D uDepthTexture;", cof[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("uniform mat4 uInverseProjection;", cof[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("float calcCoc(float depth)", cof[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("sc /= uMagnification;", cof[0].FragmentShader, StringComparison.Ordinal);
+
+        var blur = WorldViewport.GetDofBlurShaderSources(GlProfileType.OpenGLES);
+        Assert.Contains("dofSampleNear(inout vec4 diff", blur[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("float sc = (diff.a * 2.0 - 1.0) * uMaxCof;", blur[0].FragmentShader, StringComparison.Ordinal);
+
+        var combine = WorldViewport.GetDofCombineShaderSources(GlProfileType.OpenGLES);
+        Assert.Contains("uniform sampler2D uBlurTexture;", combine[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("uniform sampler2D uCocTexture;", combine[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("uniform int uDebugCoc;", combine[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("mix(diff, blurred, a)", combine[0].FragmentShader, StringComparison.Ordinal);
+
+        // The standalone FXAA pass runs after DoF (official order: DoF before AA).
+        var fxaa = WorldViewport.GetFxaaShaderSources(GlProfileType.OpenGLES);
+        Assert.Equal(2, fxaa.Count);
+        Assert.Contains("uniform sampler2D uSceneTexture;", fxaa[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("float lumaRange = lumaMax - lumaMin;", fxaa[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("outputColor = vec4(finalColor, 1.0);", fxaa[0].FragmentShader, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ShadowPcfTapsScaleWithQuality()
+    {
+        var shader = GetShaderSources(GlProfileType.OpenGL)[0].FragmentShader;
+        Assert.Contains("uniform int uShadowTapCount;", shader, StringComparison.Ordinal);
+        // 5-tap cross skips the four corners; single tap skips everything but the centre.
+        Assert.Contains("uShadowTapCount == 2 && x != 0 && y != 0", shader, StringComparison.Ordinal);
+        Assert.Contains("uShadowTapCount == 1 && (x != 0 || y != 0)", shader, StringComparison.Ordinal);
+        Assert.Contains("visible / (uShadowTapCount == 3 ? 9.0", shader, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ProbeIrradianceConvolvesTheTopMips()
+    {
+        var shaders = WorldViewport.GetProbeIrradianceShaderSources(GlProfileType.OpenGLES);
+        Assert.Equal(2, shaders.Count);
+        var shader = shaders[0].FragmentShader;
+        Assert.Contains("uniform samplerCube uSourceCube;", shader, StringComparison.Ordinal);
+        Assert.Contains("uniform int uFace;", shader, StringComparison.Ordinal);
+        Assert.Contains("vec3 cubeDirection(int face, vec2 uv)", shader, StringComparison.Ordinal);
+        Assert.Contains("float cosTheta = sqrt(u1);", shader, StringComparison.Ordinal);
+        Assert.Contains("outputColor = vec4(irradiance(direction), 1.0);", shader, StringComparison.Ordinal);
+        // The convolution is a separate program, so it may use its own cube sampler without
+        // affecting the world shader's 16-sampler budget.
+        Assert.Contains("textureLod(uSourceCube, direction, uSampleLod)", shader, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void WaterShaderSupportsTheExclusionMask()
     {
         var shader = GetShaderSources(GlProfileType.OpenGL)[0].FragmentShader;
@@ -123,7 +189,9 @@ public sealed class WorldViewportShaderTests
         // texels; disabling it is the raw-sample A/B for grazing-angle aliasing.
         Assert.Contains("uniform float uWaterRefractionBlur;", shader, StringComparison.Ordinal);
         Assert.Contains("vec2 refractionTexel = uWaterScreenTexelSize * 2.0;", shader, StringComparison.Ordinal);
-        Assert.Contains("vec3 refracted = srgbToLinear(refractedSample.rgb);", shader, StringComparison.Ordinal);
+        // The refraction copy comes from the scene target, which holds linear colour in HDR mode;
+        // decodeSceneColor is a no-op there and converts sRGB otherwise.
+        Assert.Contains("vec3 refracted = decodeSceneColor(refractedSample.rgb);", shader, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -137,7 +205,7 @@ public sealed class WorldViewportShaderTests
         Assert.Contains("uniform int uWaterReflectionEnabled;", shader, StringComparison.Ordinal);
         Assert.Contains("uniform mat4 uWaterReflectionViewProjection;", shader, StringComparison.Ordinal);
         Assert.Contains("uniform vec2 uWaterClip;", shader, StringComparison.Ordinal);
-        Assert.Contains("waterReflection = srgbToLinear(texture(uSpecularTexture, reflectionUv).rgb);", shader, StringComparison.Ordinal);
+        Assert.Contains("waterReflection = decodeSceneColor(texture(uSpecularTexture, reflectionUv).rgb);", shader, StringComparison.Ordinal);
         Assert.Contains("uWaterClip.y > 0.5 && vPosition.y < uWaterClip.x", shader, StringComparison.Ordinal);
     }
 
@@ -219,7 +287,13 @@ public sealed class WorldViewportShaderTests
         Assert.Contains("uniform float uSsaoDebug;", shader, StringComparison.Ordinal);
         Assert.Contains("float ao = mix(1.0, texture(uSsaoTexture, vUv).r, uSsaoStrength);", shader, StringComparison.Ordinal);
         Assert.Contains("outputColor = vec4(vec3(texture(uSsaoTexture, vUv).r), 1.0);", shader, StringComparison.Ordinal);
-        Assert.Contains("outputColor = vec4(rgbM * ao + bloom, 1.0);", shader, StringComparison.Ordinal);
+        Assert.Contains("finalColor = rgbM * ao + bloom;", shader, StringComparison.Ordinal);
+        // HDR scenes tone map the AO/bloom result before writing it; LDR keeps the FXAA output.
+        Assert.Contains("finalColor *= uExposure * autoExposure;", shader, StringComparison.Ordinal);
+        Assert.Contains("outputColor = vec4(finalColor, 1.0);", shader, StringComparison.Ordinal);
+        // srgbF.glsl linear_to_srgb: exact piecewise transfer, not pow(1/2.2).
+        Assert.Contains("1.055 * pow(color, vec3(0.41666)) - 0.055", shader, StringComparison.Ordinal);
+        Assert.Contains("step(vec3(0.0031308), color)", shader, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -339,9 +413,134 @@ public sealed class WorldViewportShaderTests
             data);
     }
 
+    [Fact]
+    public void AutoExposureShadersPortTheOfficialLuminanceAndAdaptation()
+    {
+        var luminance = GetLuminanceShaderSources(GlProfileType.OpenGL)[0].FragmentShader;
+        Assert.Contains("vec2 tc = vec2(0.2) + (vec2(float(x), float(y)) + 0.5) * 0.075;", luminance, StringComparison.Ordinal);
+        Assert.Contains("tc.y -= 0.1;", luminance, StringComparison.Ordinal);
+        Assert.Contains("return dot(vec3(0.2126, 0.7152, 0.0722), max(color, vec3(0.0)));", luminance, StringComparison.Ordinal);
+        Assert.Contains("color *= uDiffuseLuminanceScale;", luminance, StringComparison.Ordinal);
+        Assert.Contains("depth < 0.9999", luminance, StringComparison.Ordinal);
+
+        var exposure = GetExposureShaderSources(GlProfileType.OpenGL)[0].FragmentShader;
+        Assert.Contains("l = clamp(l, 0.0, maxL) / maxL;", exposure, StringComparison.Ordinal);
+        Assert.Contains("float value = mix(uExposureParams.z, uExposureParams.y, l);", exposure, StringComparison.Ordinal);
+        Assert.Contains("float speed = -log(clamp(uExposureParams.w, 0.001, 0.999))", exposure, StringComparison.Ordinal);
+        Assert.Contains("value = mix(previous, value, 1.0 - exp(-speed * uDeltaSeconds));", exposure, StringComparison.Ordinal);
+
+        var post = GetPostShaderSources(GlProfileType.OpenGL)[0].FragmentShader;
+        Assert.Contains("uniform sampler2D uExposureTexture;", post, StringComparison.Ordinal);
+        Assert.Contains("uniform int uAutoExposure;", post, StringComparison.Ordinal);
+        Assert.Contains("finalColor *= uExposure * autoExposure;", post, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ContrastAdaptiveSharpeningPortsTheOfficialFilter()
+    {
+        var shaders = GetCasShaderSources(GlProfileType.OpenGL);
+        Assert.Equal(4, shaders.Count);
+        var shader = shaders[0].FragmentShader;
+        Assert.Contains("uniform sampler2D uCasTexture;", shader, StringComparison.Ordinal);
+        Assert.Contains("uniform vec2 uCasTexelSize;", shader, StringComparison.Ordinal);
+        Assert.Contains("uniform float uCasSharpness;", shader, StringComparison.Ordinal);
+        // CasSetup: sharp = -1 / mix(8, 5, sat(sharpness)); CAS_SLOW keeps per-channel weights.
+        Assert.Contains("float peak = -1.0 / mix(8.0, 5.0, clamp(uCasSharpness, 0.0, 1.0));", shader, StringComparison.Ordinal);
+        Assert.Contains("mnR += min3(min3(mnR, a.r, c.r), g.r, i.r);", shader, StringComparison.Ordinal);
+        Assert.Contains("clamp((b.r * wR + d.r * wR + f.r * wR + h.r * wR + e.r) / (1.0 + 4.0 * wR), 0.0, 1.0)", shader, StringComparison.Ordinal);
+        // CASF.glsl applies linear_to_srgb itself because the tonemap pass skipped the encode.
+        Assert.Contains("outputColor = vec4(srgbEncode(vec3(pixR, pixG, pixB)), 1.0);", shader, StringComparison.Ordinal);
+        Assert.Contains("texture2D", shaders[3].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("gl_FragColor", shaders[3].FragmentShader, StringComparison.Ordinal);
+
+        var post = GetPostShaderSources(GlProfileType.OpenGL)[0].FragmentShader;
+        Assert.Contains("uniform int uLinearOutput;", post, StringComparison.Ordinal);
+        Assert.Contains("? clamp(finalColor, 0.0, 1.0)", post, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SmaaPortsTheOfficialThreePassPipelineAndLookupTables()
+    {
+        var esShaders = WorldViewport.GetSmaaShaderSources(GlProfileType.OpenGLES);
+        Assert.Equal(3, esShaders.Count);
+        Assert.All(esShaders, shader =>
+        {
+            Assert.Contains("#version 300 es", shader.VertexShader, StringComparison.Ordinal);
+            Assert.Contains("#define SMAA_GLSL_3 1", shader.VertexShader, StringComparison.Ordinal);
+            Assert.Contains("#define SMAA_PRESET_HIGH 1", shader.FragmentShader, StringComparison.Ordinal);
+            Assert.Contains("uniform vec4 SMAA_RT_METRICS;", shader.FragmentShader, StringComparison.Ordinal);
+        });
+        Assert.Contains("SMAAEdgeDetectionVS", esShaders[0].VertexShader, StringComparison.Ordinal);
+        Assert.Contains("SMAAColorEdgeDetectionPS", esShaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("uniform sampler2D diffuseRect;", esShaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("SMAABlendingWeightCalculationVS", esShaders[1].VertexShader, StringComparison.Ordinal);
+        Assert.Contains("SMAABlendingWeightCalculationPS", esShaders[1].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("uniform sampler2D edgesTex;", esShaders[1].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("uniform sampler2D areaTex;", esShaders[1].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("uniform sampler2D searchTex;", esShaders[1].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("SMAANeighborhoodBlendingVS", esShaders[2].VertexShader, StringComparison.Ordinal);
+        Assert.Contains("SMAANeighborhoodBlendingPS", esShaders[2].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("uniform sampler2D blendTex;", esShaders[2].FragmentShader, StringComparison.Ordinal);
+        // The shared SMAA.glsl must be assembled after each stage entry shader.
+        Assert.Contains("SMAA_AREATEX_PIXEL_SIZE", esShaders[1].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("textureLodOffset", esShaders[1].FragmentShader, StringComparison.Ordinal);
+
+        // Desktop profiles add the GLSL 1.50 fallbacks after the three ES 3.00 programs.
+        Assert.Equal(6, WorldViewport.GetSmaaShaderSources(GlProfileType.OpenGL).Count);
+
+        var assembly = typeof(WorldViewport).Assembly;
+        using var area = assembly.GetManifestResourceStream("LibFopSLop.Avalonia.Shaders.smaa-area.bin");
+        using var search = assembly.GetManifestResourceStream("LibFopSLop.Avalonia.Shaders.smaa-search.bin");
+        Assert.NotNull(area);
+        Assert.NotNull(search);
+        Assert.Equal(WorldViewport.SmaaAreaTextureWidth * WorldViewport.SmaaAreaTextureHeight * 2, area.Length);
+        Assert.Equal(WorldViewport.SmaaSearchTextureWidth * WorldViewport.SmaaSearchTextureHeight, search.Length);
+
+        // The post shader keeps FXAA behind a uniform so SMAA/none can skip it.
+        var post = GetPostShaderSources(GlProfileType.OpenGL)[0].FragmentShader;
+        Assert.Contains("uniform int uFxaaEnabled;", post, StringComparison.Ordinal);
+        Assert.Contains("if (uFxaaEnabled == 0)", post, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SmaaDebugShadersPresentTheIntermediateBuffers()
+    {
+        var shaders = WorldViewport.GetSmaaDebugShaderSources(GlProfileType.OpenGLES);
+        Assert.Equal(2, shaders.Count);
+        Assert.Contains("uniform sampler2D uDebugTexture;", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("uniform int uDebugMode;", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("vec3(value.r)", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("vec4(value.r, value.g, 0.0, 1.0)", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("gl_FragColor", shaders[1].FragmentShader, StringComparison.Ordinal);
+    }
+
+    private static IReadOnlyList<(string Name, string VertexShader, string FragmentShader)> GetLuminanceShaderSources(GlProfileType profileType)
+    {
+        var method = typeof(WorldViewport).GetMethod("GetLuminanceShaderSources", BindingFlags.NonPublic | BindingFlags.Static);
+        Assert.NotNull(method);
+        return Assert.IsAssignableFrom<IReadOnlyList<(string Name, string VertexShader, string FragmentShader)>>(
+            method.Invoke(null, [profileType]));
+    }
+
+    private static IReadOnlyList<(string Name, string VertexShader, string FragmentShader)> GetExposureShaderSources(GlProfileType profileType)
+    {
+        var method = typeof(WorldViewport).GetMethod("GetExposureShaderSources", BindingFlags.NonPublic | BindingFlags.Static);
+        Assert.NotNull(method);
+        return Assert.IsAssignableFrom<IReadOnlyList<(string Name, string VertexShader, string FragmentShader)>>(
+            method.Invoke(null, [profileType]));
+    }
+
     private static IReadOnlyList<(string Name, string VertexShader, string FragmentShader)> GetShaderSources(GlProfileType profileType)
     {
         var method = typeof(WorldViewport).GetMethod("GetShaderSources", BindingFlags.NonPublic | BindingFlags.Static);
+        Assert.NotNull(method);
+        return Assert.IsAssignableFrom<IReadOnlyList<(string Name, string VertexShader, string FragmentShader)>>(
+            method.Invoke(null, [profileType]));
+    }
+
+    private static IReadOnlyList<(string Name, string VertexShader, string FragmentShader)> GetCasShaderSources(GlProfileType profileType)
+    {
+        var method = typeof(WorldViewport).GetMethod("GetCasShaderSources", BindingFlags.NonPublic | BindingFlags.Static);
         Assert.NotNull(method);
         return Assert.IsAssignableFrom<IReadOnlyList<(string Name, string VertexShader, string FragmentShader)>>(
             method.Invoke(null, [profileType]));

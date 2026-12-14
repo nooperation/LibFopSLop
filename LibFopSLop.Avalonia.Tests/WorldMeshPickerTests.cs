@@ -20,6 +20,220 @@ public sealed class WorldMeshPickerTests
     }
 
     [Fact]
+    public void PickSurfaceReportsAuthoredStFromUv1ForBakedTextureTransforms()
+    {
+        var objectId = Guid.NewGuid();
+        var material = new WorldSurfaceMaterial
+        {
+            TextureTransformBaked = true,
+            Color = Vector4.One,
+            TextureId = Guid.NewGuid(),
+        };
+        WorldVertex[] vertices =
+        [
+            new(new Vector3(0, 0, 2), Vector3.UnitZ, new Vector2(0.25f, 0.25f), Vector4.One)
+            {
+                TextureCoordinate1 = Vector2.Zero,
+                ObjectId = objectId,
+                MaterialSlot = 0,
+            },
+            new(new Vector3(2, 0, 2), Vector3.UnitZ, new Vector2(0.75f, 0.25f), Vector4.One)
+            {
+                TextureCoordinate1 = Vector2.UnitX,
+                ObjectId = objectId,
+                MaterialSlot = 0,
+            },
+            new(new Vector3(0, 2, 2), Vector3.UnitZ, new Vector2(0.25f, 0.75f), Vector4.One)
+            {
+                TextureCoordinate1 = Vector2.UnitY,
+                ObjectId = objectId,
+                MaterialSlot = 0,
+            },
+        ];
+        var batch = new WorldDrawBatch(
+            0,
+            3,
+            material,
+            new Vector3(0.5f, 0.5f, 2),
+            false,
+            Array.Empty<Guid>(),
+            Array.Empty<float>(),
+            Array.Empty<float>());
+        var mesh = new WorldMesh(
+            vertices,
+            [0u, 1u, 2u],
+            [batch],
+            new Dictionary<Guid, WorldTextureAsset>(),
+            0);
+
+        var picked = WorldMeshPicker.TryPickSurface(
+            mesh,
+            new WorldRay(new Vector3(0.5f, 0.5f, 0), Vector3.UnitZ),
+            out var pick);
+
+        Assert.True(picked);
+        // Baked UV0 is texture-space (0.375), UV1 keeps the authored surface coordinate (0.25).
+        Assert.Equal(0.25f, pick.StCoordinate.X, 4);
+        Assert.Equal(0.25f, pick.StCoordinate.Y, 4);
+        Assert.Equal(0.375f, pick.UvCoordinate.X, 4);
+        Assert.Equal(0.375f, pick.UvCoordinate.Y, 4);
+    }
+
+    [Fact]
+    public void PackedStaticCellSurfacePickReportsAuthoredStForBakedTransforms()
+    {
+        var objectId = Guid.NewGuid();
+        var material = new WorldSurfaceMaterial
+        {
+            TextureTransformBaked = true,
+            Color = Vector4.One,
+            TextureId = Guid.NewGuid(),
+        };
+        WorldVertex[] vertices =
+        [
+            new(new Vector3(0, 0, 2), Vector3.UnitZ, new Vector2(0.25f, 0.25f), Vector4.One)
+            {
+                TextureCoordinate1 = Vector2.Zero,
+                ObjectId = objectId,
+                MaterialSlot = 0,
+            },
+            new(new Vector3(2, 0, 2), Vector3.UnitZ, new Vector2(0.75f, 0.25f), Vector4.One)
+            {
+                TextureCoordinate1 = Vector2.UnitX,
+                ObjectId = objectId,
+                MaterialSlot = 0,
+            },
+            new(new Vector3(0, 2, 2), Vector3.UnitZ, new Vector2(0.25f, 0.75f), Vector4.One)
+            {
+                TextureCoordinate1 = Vector2.UnitY,
+                ObjectId = objectId,
+                MaterialSlot = 0,
+            },
+        ];
+        var packed = new byte[vertices.Length * WorldVertexPacker.Stride];
+        for (var index = 0; index < vertices.Length; index++)
+        {
+            WorldVertexPacker.Write(packed, index * WorldVertexPacker.Stride, vertices[index]);
+        }
+
+        var cell = new WorldStaticCellLayout(
+            0,
+            0,
+            0,
+            [],
+            [0u, 1u, 2u],
+            [],
+            new Vector3(0.5f, 0.5f, 2),
+            4,
+            Reused: false)
+        {
+            PackedVertices = packed,
+            PickTags = [1u << 8, 1u << 8, 1u << 8],
+            PickVertexObjects = [new WorldPickVertexObject(objectId, 0)],
+            Materials = [material],
+            PickTable = new WorldPickTable(
+                [new WorldPickObject(objectId, new Vector3(0.5f, 0.5f, 2), 2f, 0, 3)],
+                [0u, 1u, 2u],
+                hasUntrackedTriangles: false),
+        };
+        var mesh = new WorldMesh([], [], [], new Dictionary<Guid, WorldTextureAsset>(), 0)
+        {
+            StaticCells = [cell],
+        };
+
+        var picked = WorldMeshPicker.TryPickSurface(
+            mesh,
+            new WorldRay(new Vector3(0.5f, 0.5f, 0), Vector3.UnitZ),
+            out var pick);
+
+        Assert.True(picked);
+        Assert.Equal(0.25f, pick.StCoordinate.X, 4);
+        Assert.Equal(0.25f, pick.StCoordinate.Y, 4);
+        Assert.Equal(0.375f, pick.UvCoordinate.X, 4);
+        Assert.Equal(0.375f, pick.UvCoordinate.Y, 4);
+    }
+
+    [Fact]
+    public void TryPickSurfaceMapsTheGlobalMaterialSlotToTheTextureEntry()
+    {
+        var objectId = new Guid("cccccccc-cccc-cccc-cccc-cccccccccccc");
+        var mesh = new WorldMesh(
+            [
+                new WorldVertex(new Vector3(0, 0, 2), Vector3.UnitZ, Vector2.Zero, Vector4.One) { ObjectId = objectId, MaterialSlot = 4 },
+                new WorldVertex(new Vector3(2, 0, 2), Vector3.UnitZ, Vector2.UnitX, Vector4.One) { ObjectId = objectId, MaterialSlot = 4 },
+                new WorldVertex(new Vector3(0, 2, 2), Vector3.UnitZ, Vector2.UnitY, Vector4.One) { ObjectId = objectId, MaterialSlot = 4 },
+            ],
+            [0u, 1u, 2u],
+            Array.Empty<WorldDrawBatch>(),
+            new Dictionary<Guid, WorldTextureAsset>(),
+            0)
+        {
+            // Vertex slot 4 renders texture entry 1 for this object.
+            MaterialFaceIndices = [-1, -1, -1, -1, 1],
+        };
+
+        var picked = WorldMeshPicker.TryPickSurface(
+            mesh,
+            new WorldRay(new Vector3(0.5f, 0.5f, 0), Vector3.UnitZ),
+            out var pick);
+
+        Assert.True(picked);
+        Assert.Equal(objectId, pick.ObjectId);
+        Assert.Equal(1, pick.FaceIndex);
+    }
+
+    [Fact]
+    public void PickSurfaceResolvesPackedCellFaceFromTheTagNotTheMaterialSlot()
+    {
+        var objectId = new Guid("dddddddd-dddd-dddd-dddd-dddddddddddd");
+        WorldVertex[] vertices =
+        [
+            new(new Vector3(0, 0, 2), Vector3.UnitZ, Vector2.Zero, Vector4.One) { ObjectId = objectId, MaterialSlot = 5 },
+            new(new Vector3(2, 0, 2), Vector3.UnitZ, Vector2.UnitX, Vector4.One) { ObjectId = objectId, MaterialSlot = 5 },
+            new(new Vector3(0, 2, 2), Vector3.UnitZ, Vector2.UnitY, Vector4.One) { ObjectId = objectId, MaterialSlot = 5 },
+        ];
+        var packed = new byte[vertices.Length * WorldVertexPacker.Stride];
+        for (var index = 0; index < vertices.Length; index++)
+        {
+            WorldVertexPacker.Write(packed, index * WorldVertexPacker.Stride, vertices[index]);
+        }
+
+        var cell = new WorldStaticCellLayout(
+            0,
+            0,
+            0,
+            [],
+            [0u, 1u, 2u],
+            [],
+            new Vector3(0.5f, 0.5f, 2),
+            4,
+            Reused: false)
+        {
+            PackedVertices = packed,
+            // Face 1 relative to the object's first material slot (5), i.e. cell slot 6.
+            PickTags = [(1u << 8) | 1u, (1u << 8) | 1u, (1u << 8) | 1u],
+            PickVertexObjects = [new WorldPickVertexObject(objectId, 5)],
+            PickTable = new WorldPickTable(
+                [new WorldPickObject(objectId, new Vector3(0.5f, 0.5f, 2), 2f, 0, 3)],
+                [0u, 1u, 2u],
+                hasUntrackedTriangles: false),
+        };
+        var mesh = new WorldMesh([], [], [], new Dictionary<Guid, WorldTextureAsset>(), 0)
+        {
+            StaticCells = [cell],
+        };
+
+        var picked = WorldMeshPicker.TryPickSurface(
+            mesh,
+            new WorldRay(new Vector3(0.5f, 0.5f, 0), Vector3.UnitZ),
+            out var pick);
+
+        Assert.True(picked);
+        Assert.Equal(objectId, pick.ObjectId);
+        Assert.Equal(1, pick.FaceIndex);
+    }
+
+    [Fact]
     public void TryPickSelectsNearestObjectAndIgnoresTerrain()
     {
         var farId = new Guid("11111111-1111-1111-1111-111111111111");
@@ -238,6 +452,247 @@ public sealed class WorldMeshPickerTests
         Assert.Equal(2f, pick.Distance, 0.001f);
         Assert.True(Vector2.Distance(new Vector2(0.25f, 0.25f), pick.StCoordinate) < 0.001f, $"st was {pick.StCoordinate}");
         Assert.True(Vector2.Distance(new Vector2(0.1f, 0.2f), pick.UvCoordinate) < 0.001f, $"uv was {pick.UvCoordinate}");
+    }
+
+    [Fact]
+    public void TryPickSurfaceSkipsObjectsTheFilterRejects()
+    {
+        // CLICK_ACTION_IGNORE is transparent to picking (llvovolume.cpp:4758-4761): the ray must
+        // fall through to the object behind it.
+        var nearId = new Guid("12121212-1212-1212-1212-121212121212");
+        var farId = new Guid("34343434-3434-3434-3434-343434343434");
+        var mesh = new WorldMesh(
+            [
+                new WorldVertex(new Vector3(0, 0, 2), Vector3.UnitZ, Vector2.Zero, Vector4.One) { ObjectId = nearId },
+                new WorldVertex(new Vector3(2, 0, 2), Vector3.UnitZ, Vector2.UnitX, Vector4.One) { ObjectId = nearId },
+                new WorldVertex(new Vector3(0, 2, 2), Vector3.UnitZ, Vector2.UnitY, Vector4.One) { ObjectId = nearId },
+                new WorldVertex(new Vector3(0, 0, 4), Vector3.UnitZ, Vector2.Zero, Vector4.One) { ObjectId = farId },
+                new WorldVertex(new Vector3(2, 0, 4), Vector3.UnitZ, Vector2.UnitX, Vector4.One) { ObjectId = farId },
+                new WorldVertex(new Vector3(0, 2, 4), Vector3.UnitZ, Vector2.UnitY, Vector4.One) { ObjectId = farId },
+                // Terrain (Guid.Empty) sits behind everything and has no click action.
+                new WorldVertex(new Vector3(0, 0, 6), Vector3.UnitZ, Vector2.Zero, Vector4.One),
+                new WorldVertex(new Vector3(2, 0, 6), Vector3.UnitZ, Vector2.UnitX, Vector4.One),
+                new WorldVertex(new Vector3(0, 2, 6), Vector3.UnitZ, Vector2.UnitY, Vector4.One),
+            ],
+            [0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u],
+            Array.Empty<WorldDrawBatch>(),
+            new Dictionary<Guid, WorldTextureAsset>(),
+            0);
+        var ray = new WorldRay(new Vector3(0.5f, 0.5f, 0), Vector3.UnitZ);
+
+        Assert.True(WorldMeshPicker.TryPickSurface(mesh, ray, out var unfiltered));
+        Assert.Equal(nearId, unfiltered.ObjectId);
+
+        Assert.True(WorldMeshPicker.TryPickSurface(mesh, ray, out var filtered, ignoreObject: id => id == nearId));
+        Assert.Equal(farId, filtered.ObjectId);
+
+        Assert.False(WorldMeshPicker.TryPickSurface(mesh, ray, out _, ignoreObject: _ => true));
+        // Terrain ids are never passed to the filter, so the terrain behind both objects is found.
+        Assert.True(WorldMeshPicker.TryPickSurface(
+            mesh,
+            ray,
+            out var terrain,
+            includeTerrain: true,
+            ignoreObject: id => id == nearId || id == farId));
+        Assert.Equal(Guid.Empty, terrain.ObjectId);
+        Assert.Equal(6f, terrain.Distance, 0.001f);
+    }
+
+    [Fact]
+    public void TryPickSurfaceSkipsFullyTransparentFaces()
+    {
+        // A face whose texture-entry colour alpha is zero is unpickable unless transparent picking
+        // is requested (llvovolume.cpp:4847-4851).
+        var invisibleId = new Guid("56565656-5656-5656-5656-565656565656");
+        var visibleId = new Guid("78787878-7878-7878-7878-787878787878");
+        var mesh = new WorldMesh(
+            [
+                new WorldVertex(new Vector3(0, 0, 2), Vector3.UnitZ, Vector2.Zero, Vector4.One) { ObjectId = invisibleId, MaterialSlot = 0 },
+                new WorldVertex(new Vector3(2, 0, 2), Vector3.UnitZ, Vector2.UnitX, Vector4.One) { ObjectId = invisibleId, MaterialSlot = 0 },
+                new WorldVertex(new Vector3(0, 2, 2), Vector3.UnitZ, Vector2.UnitY, Vector4.One) { ObjectId = invisibleId, MaterialSlot = 0 },
+                new WorldVertex(new Vector3(0, 0, 4), Vector3.UnitZ, Vector2.Zero, Vector4.One) { ObjectId = visibleId, MaterialSlot = 1 },
+                new WorldVertex(new Vector3(2, 0, 4), Vector3.UnitZ, Vector2.UnitX, Vector4.One) { ObjectId = visibleId, MaterialSlot = 1 },
+                new WorldVertex(new Vector3(0, 2, 4), Vector3.UnitZ, Vector2.UnitY, Vector4.One) { ObjectId = visibleId, MaterialSlot = 1 },
+            ],
+            [0u, 1u, 2u, 3u, 4u, 5u],
+            [
+                new WorldDrawBatch(
+                    0,
+                    3,
+                    new WorldSurfaceMaterial { Color = new Vector4(1, 1, 1, 0) },
+                    Vector3.Zero,
+                    false,
+                    Array.Empty<Guid>(),
+                    Array.Empty<float>(),
+                    Array.Empty<float>()),
+                new WorldDrawBatch(
+                    3,
+                    3,
+                    new WorldSurfaceMaterial { Color = Vector4.One },
+                    Vector3.Zero,
+                    false,
+                    Array.Empty<Guid>(),
+                    Array.Empty<float>(),
+                    Array.Empty<float>()),
+            ],
+            new Dictionary<Guid, WorldTextureAsset>(),
+            0);
+        var ray = new WorldRay(new Vector3(0.5f, 0.5f, 0), Vector3.UnitZ);
+
+        Assert.True(WorldMeshPicker.TryPickSurface(mesh, ray, out var pick));
+        Assert.Equal(visibleId, pick.ObjectId);
+        Assert.Equal(4f, pick.Distance, 0.001f);
+    }
+
+    [Fact]
+    public void TryPickSurfaceSamplesTheTexturePickMask()
+    {
+        // The official pick mask treats texels with alpha <= 32/255 as transparent, sampled with the
+        // shader's V flip for legacy textures (llimagegl.cpp:2494-2584, llvovolume.cpp:4882-4885).
+        var textureId = new Guid("c9c9c9c9-c9c9-c9c9-c9c9-c9c9c9c9c9c9");
+        var nearId = new Guid("dadadada-dada-dada-dada-dadadadadada");
+        var farId = new Guid("ecececec-ecec-ecec-ecec-ecececececec");
+        // Row 0 (top of the decoded image), column 0 is fully transparent; every other texel is opaque.
+        var rgba = new byte[2 * 2 * 4];
+        for (var offset = 0; offset < rgba.Length; offset += 4)
+        {
+            rgba[offset] = 255;
+            rgba[offset + 1] = 255;
+            rgba[offset + 2] = 255;
+            rgba[offset + 3] = 255;
+        }
+
+        rgba[3] = 0;
+        var textures = new Dictionary<Guid, WorldTextureAsset>
+        {
+            [textureId] = new WorldTextureAsset(textureId, 2, 2, rgba, HasAlpha: true),
+        };
+
+        WorldMesh CreateMesh(bool flipTextureV)
+        {
+            return new WorldMesh(
+                [
+                    new WorldVertex(new Vector3(0, 0, 2), Vector3.UnitZ, Vector2.Zero, Vector4.One) { ObjectId = nearId, MaterialSlot = 0 },
+                    new WorldVertex(new Vector3(2, 0, 2), Vector3.UnitZ, Vector2.UnitX, Vector4.One) { ObjectId = nearId, MaterialSlot = 0 },
+                    new WorldVertex(new Vector3(0, 2, 2), Vector3.UnitZ, Vector2.UnitY, Vector4.One) { ObjectId = nearId, MaterialSlot = 0 },
+                    new WorldVertex(new Vector3(0, 0, 4), Vector3.UnitZ, Vector2.Zero, Vector4.One) { ObjectId = farId, MaterialSlot = 1 },
+                    new WorldVertex(new Vector3(2, 0, 4), Vector3.UnitZ, Vector2.UnitX, Vector4.One) { ObjectId = farId, MaterialSlot = 1 },
+                    new WorldVertex(new Vector3(0, 2, 4), Vector3.UnitZ, Vector2.UnitY, Vector4.One) { ObjectId = farId, MaterialSlot = 1 },
+                ],
+                [0u, 1u, 2u, 3u, 4u, 5u],
+                [
+                    new WorldDrawBatch(
+                        0,
+                        3,
+                        new WorldSurfaceMaterial
+                        {
+                            TextureId = textureId,
+                            AlphaMode = WorldAlphaMode.Blend,
+                            FlipTextureV = flipTextureV,
+                        },
+                        Vector3.Zero,
+                        false,
+                        Array.Empty<Guid>(),
+                        Array.Empty<float>(),
+                        Array.Empty<float>()),
+                    new WorldDrawBatch(
+                        3,
+                        3,
+                        new WorldSurfaceMaterial(),
+                        Vector3.Zero,
+                        false,
+                        Array.Empty<Guid>(),
+                        Array.Empty<float>(),
+                        Array.Empty<float>()),
+                ],
+                textures,
+                0);
+        }
+
+        var ray = new WorldRay(new Vector3(0.5f, 0.5f, 0), Vector3.UnitZ);
+        // The hit interpolates to ST (0.25, 0.25): with the legacy V flip that samples row 1 (opaque),
+        // without it row 0 column 0 (alpha 0, so the ray falls through).
+        Assert.True(WorldMeshPicker.TryPickSurface(CreateMesh(flipTextureV: true), ray, out var flipped));
+        Assert.Equal(nearId, flipped.ObjectId);
+
+        Assert.True(WorldMeshPicker.TryPickSurface(CreateMesh(flipTextureV: false), ray, out var unfipped));
+        Assert.Equal(farId, unfipped.ObjectId);
+    }
+
+    [Fact]
+    public void PickTransparentIncludesTexelsTheVisiblePickSkips()
+    {
+        // Left clicks take both picks: the transparent pick must keep the near surface whose
+        // texture alpha is below the pick-mask threshold (lltoolpie.cpp:118-169).
+        var textureId = new Guid("f0f0f0f0-f0f0-f0f0-f0f0-f0f0f0f0f0f0");
+        var nearId = new Guid("0a0a0a0a-0a0a-0a0a-0a0a-0a0a0a0a0a0a");
+        var farId = new Guid("0b0b0b0b-0b0b-0b0b-0b0b-0b0b0b0b0b0b");
+        var textures = new Dictionary<Guid, WorldTextureAsset>
+        {
+            [textureId] = new WorldTextureAsset(textureId, 1, 1, [255, 255, 255, 0], HasAlpha: true),
+        };
+        var mesh = new WorldMesh(
+            [
+                new WorldVertex(new Vector3(0, 0, 2), Vector3.UnitZ, Vector2.Zero, Vector4.One) { ObjectId = nearId, MaterialSlot = 0 },
+                new WorldVertex(new Vector3(2, 0, 2), Vector3.UnitZ, Vector2.UnitX, Vector4.One) { ObjectId = nearId, MaterialSlot = 0 },
+                new WorldVertex(new Vector3(0, 2, 2), Vector3.UnitZ, Vector2.UnitY, Vector4.One) { ObjectId = nearId, MaterialSlot = 0 },
+                new WorldVertex(new Vector3(0, 0, 4), Vector3.UnitZ, Vector2.Zero, Vector4.One) { ObjectId = farId, MaterialSlot = 1 },
+                new WorldVertex(new Vector3(2, 0, 4), Vector3.UnitZ, Vector2.UnitX, Vector4.One) { ObjectId = farId, MaterialSlot = 1 },
+                new WorldVertex(new Vector3(0, 2, 4), Vector3.UnitZ, Vector2.UnitY, Vector4.One) { ObjectId = farId, MaterialSlot = 1 },
+            ],
+            [0u, 1u, 2u, 3u, 4u, 5u],
+            [
+                new WorldDrawBatch(
+                    0,
+                    3,
+                    new WorldSurfaceMaterial { TextureId = textureId, AlphaMode = WorldAlphaMode.Blend },
+                    Vector3.Zero,
+                    false,
+                    Array.Empty<Guid>(),
+                    Array.Empty<float>(),
+                    Array.Empty<float>()),
+                new WorldDrawBatch(
+                    3,
+                    3,
+                    new WorldSurfaceMaterial(),
+                    Vector3.Zero,
+                    false,
+                    Array.Empty<Guid>(),
+                    Array.Empty<float>(),
+                    Array.Empty<float>()),
+            ],
+            textures,
+            0);
+        var ray = new WorldRay(new Vector3(0.5f, 0.5f, 0), Vector3.UnitZ);
+
+        Assert.True(WorldMeshPicker.TryPickSurface(mesh, ray, out var visible));
+        Assert.Equal(farId, visible.ObjectId);
+
+        Assert.True(WorldMeshPicker.TryPickSurface(mesh, ray, out var transparent, pickTransparent: true));
+        Assert.Equal(nearId, transparent.ObjectId);
+        Assert.Equal(2f, transparent.Distance, 0.001f);
+    }
+
+    [Theory]
+    [InlineData(true, false, false, false, true)]   // 1. transparent attachment
+    [InlineData(false, true, true, true, true)]     // 2. transparent actionable
+    [InlineData(false, false, true, false, false)]  // 3. visible attachment
+    [InlineData(false, false, false, true, false)]  // 4. visible actionable
+    [InlineData(false, false, false, false, true)]  // 5. default transparent
+    public void TransparentPickPriorityMatchesTheToolPie(
+        bool transparentIsAttachment,
+        bool transparentActionable,
+        bool visibleIsAttachment,
+        bool visibleActionable,
+        bool expectedTransparent)
+    {
+        Assert.Equal(
+            expectedTransparent,
+            WorldPickPriority.ChooseTransparentPick(
+                transparentIsAttachment,
+                transparentActionable,
+                visibleIsAttachment,
+                visibleActionable));
     }
 
     [Fact]

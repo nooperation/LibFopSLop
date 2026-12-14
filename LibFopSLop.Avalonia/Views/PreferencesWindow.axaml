@@ -245,6 +245,30 @@
                       IsChecked="{Binding AvatarImpostors}"
                       AutomationProperties.Name="Distant avatar impostors"
                       AutomationProperties.HelpText="Renders the farthest residents beyond 18 metres as cached pictures instead of fully animated avatars. Saves rendering work in crowds; turn off to keep every resident fully animated at any distance." />
+            <CheckBox Content="Use HDR tone mapping"
+                      IsChecked="{Binding Tonemap}"
+                      AutomationProperties.Name="HDR tone mapping"
+                      AutomationProperties.HelpText="Renders the 3D scene to a half-float target and applies exposure plus ACES filmic tone mapping before converting to sRGB, as the official viewer's post pipeline does. Improves the treatment of bright skies and water highlights; unsupported GPUs fall back to the standard target automatically." />
+            <TextBlock Text="Anti-aliasing" FontWeight="SemiBold" />
+            <TextBlock Text="The official RenderFSAAType. FXAA is the single-pass post filter this client has always used. SMAA runs the official three-pass edge-detect, blend-weight and neighborhood-blend chain after tone mapping and sharpening; it keeps more edge detail without FXAA's blur. A GPU or context that cannot compile the SMAA shaders falls back to FXAA automatically."
+                       Classes="muted"
+                       TextWrapping="Wrap" />
+            <ComboBox ItemsSource="{Binding AntiAliasingOptions}"
+                      SelectedIndex="{Binding AntiAliasingIndex}"
+                      AutomationProperties.Name="Anti-aliasing mode"
+                      AutomationProperties.HelpText="Chooses the world anti-aliasing filter: none, FXAA (the default single-pass filter) or SMAA (the official multi-pass morphological filter)." />
+            <CheckBox Content="Use depth of field"
+                      IsChecked="{Binding DepthOfField}"
+                      AutomationProperties.Name="Depth of field"
+                      AutomationProperties.HelpText="Applies the official post-process depth-of-field effect: a circle-of-confusion map from the scene depth, a circular bokeh blur and a combine pass focused on the camera's focus point (the alt-zoom target). Off by default; costs GPU fill rate while enabled." />
+            <TextBlock Text="Sharpening (HDR post)" FontWeight="SemiBold" />
+            <TextBlock Text="Contrast-adaptive sharpening (AMD FidelityFX CAS) applied to the tone-mapped image before the sRGB conversion, as the official viewer's post pipeline does. The official default is 0.4; this client ships off by default. Only active while HDR tone mapping is on."
+                       Classes="muted"
+                       TextWrapping="Wrap" />
+            <ComboBox ItemsSource="{Binding CasSharpnessOptions}"
+                      SelectedIndex="{Binding CasSharpnessIndex}"
+                      AutomationProperties.Name="Contrast adaptive sharpening"
+                      AutomationProperties.HelpText="Chooses the sharpening strength after the HDR tone map: off, 0.2, the official 0.4, 0.7 or maximum 1.0. Requires HDR tone mapping." />
             <TextBlock Text="Maximum avatar complexity" FontWeight="SemiBold" />
             <TextBlock Text="Residents whose estimated render cost exceeds this limit appear as flat-coloured jelly dolls with their attachments hidden, as in the official viewer. Unlimited is the official default."
                        Classes="muted"

@@ -71,6 +71,34 @@ public sealed class ViewerSettingsTests
     }
 
     [Fact]
+    public void TonemapIsOffByDefaultAndRoundTrips()
+    {
+        Assert.False(new ViewerSettings().WorldTonemap);
+        Assert.False(JsonSerializer.Deserialize<ViewerSettings>("{}")!.WorldTonemap);
+
+        var json = JsonSerializer.Serialize(
+            new ViewerSettings { WorldTonemap = true },
+            ViewerSettings.SerializerOptions);
+        Assert.Contains("\"worldTonemap\": true", json, StringComparison.Ordinal);
+        Assert.True(JsonSerializer.Deserialize<ViewerSettings>(json, ViewerSettings.SerializerOptions)!.WorldTonemap);
+    }
+
+    [Fact]
+    public void CasSharpnessIsOffByDefaultAndRoundTrips()
+    {
+        Assert.Equal(0.0, new ViewerSettings().WorldCasSharpness);
+        Assert.Equal(0.0, JsonSerializer.Deserialize<ViewerSettings>("{}")!.WorldCasSharpness);
+
+        var json = JsonSerializer.Serialize(
+            new ViewerSettings { WorldCasSharpness = 0.4 },
+            ViewerSettings.SerializerOptions);
+        Assert.Contains("\"worldCasSharpness\": 0.4", json, StringComparison.Ordinal);
+        Assert.Equal(
+            0.4,
+            JsonSerializer.Deserialize<ViewerSettings>(json, ViewerSettings.SerializerOptions)!.WorldCasSharpness);
+    }
+
+    [Fact]
     public void SettingsStorageIsCamelCaseAndAcceptsEitherSpelling()
     {
         var json = JsonSerializer.Serialize(

@@ -1,5 +1,1298 @@
 # World renderer TODO
 
+## Static texture-transform baking (2026-12-13)
+
+- [x] **Static prim/sculpt legacy base-texture transforms bake into UV0.** `BuildBatchSet` groups
+  static faces by material, so a prim face that differs only by its TextureEntry scale/offset/rotation
+  stayed its own draw. That transform is the dominant per-face difference: one Ahern cell had 1,021
+  static batches but only ~160 distinct texture/state groups once the transform was taken out of the
+  key. World-space prim and sculpt faces now use the same bake the model-space/worn path already used
+  (`BakeLegacyTextureTransform`): the legacy transform is applied to UV0 at build time, the authored
+  surface coordinate moves to UV1, the material transform becomes identity and `TextureTransformBaked`
+  marks the convention. Both the flat/non-cell build and the per-cell static loop apply it; cells keep
+  the baked packed vertices and normalized materials in the cache. Blended faces bake too: the
+  world-space batch still splits on the existing 8 m sort bucket, so a merged transparent batch keeps
+  its local back-to-front ordering (583 of 916 sampled static batches were Blend, collapsing to ~94
+  texture/state groups once their transforms are baked). Faces with normal/specular/PBR/emissive/occlusion
+  maps, planar mapping, texture animation, a non-legacy transform, coordinate set 1 or the
+  water/exclusion/terrain materials keep their transform live. Picking now reads UV1 as llDetectedTouchST and UV0 as llDetectedTouchUV in the packed
+  static-cell surface picker too (the non-cell path already did); `WorldVertexPacker.ReadTextureCoordinate1`
+  reads the half-float UV1, and a new unit test pins a packed-cell pick to baked UV1/UV0. Unit tests also
+  cover the flat build, the cell build (packed UVs and normalized batch material), the blend merge and
+  the non-bakeable material exclusions.
+  Live Ahern at the spawn camera: the first settled sample after the change had 1,061 built static
+  batches / 451 distinct materials and 151 visible static-opaque draws (scene 7.3 ms = submit 5.1 +
+  setup 2.2 + cull 1.0), versus 2,512 built / 1,164 materials and 828 visible static-opaque draws
+  before it; after more content streamed (1,706 built / 724 materials) static opaque stayed at 489
+  visible submissions with the scene at 12-36 ms submit on the debug build. The live runs are not a
+  controlled A/B (different streamed object counts), but the material count and direct submission
+  reduction are. The six-view fixture regression passes (default mean 0.108, water 0.089, mask 0.140,
+  hud 0.112, reflection 0.000, beam 0.003; changed pixels ≤0.33%), a live `/pick` on a static prim
+  returned authored ST 0.162 with UV 2.44×ST, and 1,141 Avalonia tests pass. Transparent static faces
+  merge through the same bake, with the 8 m bucket retaining local sort order.
+
+## Scene submit attribution and alpha batching (2026-12-13)
+
+- [x] **Scene pass sub-stage attribution.** The main view's `sceneMs` is now split into
+  `sceneCullMs` (per-batch frustum/distance/pixel scan plus transparent-list collection),
+  `sceneOtherMs` (pass setup, parcel owners, water copy, occlusion query issue), `sceneDrawMs`
+  (`DrawBatch` submission), `sceneSetupMs` (material uniforms, texture binds, model/skin and
+  blend/cull state inside `DrawBatch`), `sceneSubmitMs` (the `glDrawElements` calls), and
+  `sceneSortMs` (transparent depth sort). They appear per frame in `/frames` and as the last-frame
+  split in `/status.renderer.frameLoop`. Live Ahern (677 visible draws, 620×568 target) measured
+  scene 28.5 ms = submit 17.5 + setup 3.9 + cull 2.7 + other 3.9 + sort 0.1, while the GPU scene
+  stage was only 14.5 ms. The scene is ANGLE draw-call-bound; cheaper per-batch uniforms cannot
+  recover the cost, only fewer draws can.
+- [x] **Model-space blended faces merge by material.** `BuildBatchSet` canonicalizes blend slots
+  by material, but `GroupSlot` keeps world-space (empty `ModelObjectId`) blend faces one batch
+  per slot so each retains its own back-to-front sort key (official per-face alpha draw infos).
+  Model-space faces (moving prims, animesh and worn glTF/dynamic attachments) belong to one
+  object drawn as a unit, so same-material faces of that object merge into one batch. Ahern had
+  636 dynamic-mesh batches, 631 of them blended, spanning two model-object ids and three
+  materials: 588+33+10 slots collapsed into individual per-face draws because each slot differed
+  only by sort key. Live Ahern after the change: ~650 visible batches instead of ~1,400,
+  `sceneDrawMs` 27.7 → 12–14 ms, scene 36.7 → 17–24 ms (streaming dependent), screenshot
+  verified, six-view render regression passes, 1,121 Avalonia tests pass.
+- [x] **`_movingObjectCount` counted new moving objects.** A brand-new object arriving with
+  `IsMoving = true` (scripted movers, animesh) was not counted, so the `AdvanceMovingObjectMotion`
+  fast-path gate skipped the whole scan and its prediction never started. `AddOrUpdate` now
+  increments for new already-moving objects that are not in a moving parent chain. This surfaced
+  as seven failing `WorldSceneMotionTests`; now nine motion tests pass.
+- [x] **Remaining per-face dynamic blend draws (UV baking).** Model-space and worn volume prims now
+  bake their legacy base-texture transform into UV0 and keep the authored surface coordinate in
+  UV1; the material is normalized to identity and flagged `TextureTransformBaked`. Faces of one
+  object/texture that differed only by scale/offset now share a batch. Picking reports
+  `llDetectedTouchST` from UV1 and `llDetectedTouchUV` from UV0 for baked batches
+  (`WorldMeshPicker`), and `/batches` exposes `textureTransformBaked`, `textureCoordinateSet` and
+  `planarMapping` for diagnosis. Faces with other texture maps, non-legacy/KHR transforms,
+  animation, planar mapping, water or terrain are left untouched. The live Ahern case was a worn
+  attachment (avatar-root `ModelObjectId`) rather than a free-moving prim: the first bake only
+  covered the `modelSpace` branch, so the worn branch now calls the same helper. Flexible batches
+  fell from 138–181 to **23** (12 baked, 7 blend) and visible flexible draws from ~119 to **5**;
+  unit tests cover the bake equality and the UV1→ST picker mapping.
+
+## Blend shadows and official input parity (2026-12-13)
+
+- [x] **Alpha-blended faces cast shadows.** The shadow pass used to skip every `AlphaMode.Blend`
+  batch, so foliage/curtains/hair cast nothing. Official renders them with
+  `ALPHA_BLEND_CUTOFF = 0.598f` through `LLPipeline::renderAlphaObjects`
+  (`pipeline.cpp:239,6886-6963,9604-9608`). The shadow shader already had a texture-sampling alpha
+  path for Mask materials; Blend casters now bind the base texture and use 0.598 as the cutoff
+  (`ShadowBlendAlphaCutoff`). Water and water-exclusion faces stay non-casters. Live Ahern: one
+  directional capture submitted **712 blend casters** (`shadowDrawStats.blendCasters`), the scene
+  rendered normally and the six-view regression passes. Shadow CPU rose from ~4.3 to ~8.2 ms in a
+  heavy streaming window because captures now draw those casters; cascades are cached and refreshed
+  one per capture, so this is the official cost of correct alpha shadows.
+- [x] **Held jump takes off.** E/PageUp now starts a held `MovementControls.Up` instead of one
+  200 ms pulse, is cleared on release, and after 500 ms of holding engages automatic fly
+  (`LLViewerInput::agent_jump`, `llviewerinput.cpp:90-115`). Live Ahern: z 40.6 → 62.8 during a
+  1.5 s hold, `movement.flying` true, then held controls 0 and the avatar settled at 70.65.
+- [x] **Subset modifier matching.** Camera, roll, reset and crouch helpers now match when the
+  binding's modifiers are a subset of the pressed ones, like `LLViewerInput`
+  (`llviewerinput.cpp:1878-1901`): Ctrl+Alt+Left orbits, Ctrl+Alt+PageUp pitches, Ctrl+Alt+Shift+E
+  falls back to Alt+E, Ctrl+Shift+C still toggles crouch, and Ctrl+Shift+Q/E still resets roll.
+  Covered by six new `WorldKeyboardBindingsTests` cases.
+- [x] **Build accelerators and Link/Unlink.** Ctrl+B toggles the build manipulator, G toggles
+  snapping, Ctrl+1 focus / Ctrl+2 move / Ctrl+3 edit open the closest equivalents of
+  `menu_viewer.xml`'s Build tools; Ctrl+L links the selected roots and Ctrl+Shift+L unlinks them
+  (`llviewermenu.cpp:10150-10151`). Verified with injected `key` events: manipulator/snap state
+  toggles and the fixtures' link/unlink events route. Ctrl+4 Create and Ctrl+5 Land have no
+  equivalent tool and stay unbound.
+- [x] **Modifier changes while a key is held.** The official rescans held keys against the current
+  modifier mask every frame (`llkeyboardwin32`/`llviewerinput`), so releasing Shift while A is held
+  switches strafe to turn. The World tab now tracks physically held modifier keys independently of
+  `KeyEventArgs.KeyModifiers` (synthetic events carry none, and backends disagree on pre/post
+  state), keeps a set of held world keys, and rebuilds movement, camera, jump and down holds on
+  every Shift/Ctrl/Alt/Meta transition using the same handler priority as key-down. Movement is
+  diffed as an aggregate so shared controls cannot be released by one key while another still holds
+  them. Alt is consumed while the 3D view has focus so it does not activate the menu bar and steal
+  focus from the camera. Live Ahern with injected keys: A 256 (turn) → Shift 4 (strafe) → Shift
+  release 256; W 1 → Alt 0 (camera) → Alt release 1; Ctrl+Alt+Left orbits (yaw 0 → −1.717, held
+  0) and resume turns on release; Ctrl+Shift+C crouches; E 16 (jump) → Alt 0 → Alt release 16.
+- [x] **Probe radiance mips for roughness.** Captured probe cubes were single-level and
+  `sampleEnvironment` always returned the sharp level 0, then scaled it down by roughness — official
+  reflection maps carry a radiance mip chain sampled by roughness
+  (`llreflectionmapmanager.cpp:776-780,1460`, `reflectionProbeF.glsl:531`). Each cube now gets
+  `GenerateMipmap` after its sixth face (min filter `LinearMipmapLinear`), the fragment shader
+  samples `textureLod(direction, clamp(roughness * uEnvironmentMaxLod, 0, maxLod))` (GLSL ≥130;
+  the ES 1.00 fallback keeps plain cube sampling), ambient uses the blurred end (0.9), water
+  specular 0.08, and other specular passes the material roughness. A cube's mip flag clears when a
+  recapture starts, so level 0 is used until the chain is regenerated and stale mips never mix with
+  new faces. `uEnvironmentMaxLod` is zero unless every bound cube is mip-ready. This is the
+  radiance-blur half of the official probe model; the remaining gaps are the camera-following
+  default probe, a true diffuse irradiance cube (ambient approximates it with the lowest mip),
+  rough prefiltering quality, and the 256-probe cap.
+  Visual review: the fixture's reflective glass now shows a blurred environment instead of a sharp
+  mirrored checkerboard. Baselines were re-saved and the harness changed-pixel tolerance moved from
+  0.5% to 1% because incremental probe recaptures give sub-1% variance on reflective views; real
+  regressions observed here changed 5%+.
+- [x] **Pre-water/post-water alpha split.** Alpha submissions were one globally depth-sorted
+  list drawn after the refraction copy, so underwater transparency never entered the refraction
+  image and above-water transparency could be tinted by the surface. The main view now partitions
+  entries by their sort-center side of the water plane and draws the far-side (pre-water) list
+  before the water-exclusion mask and refraction copy, then the near side plus the water surface
+  after it (`LLDrawPoolAlpha::renderAlpha`, `lldrawpoolalpha.cpp:592-596`; pool order in
+  `pipeline.cpp:4165-4176`). When the eye is below the plane the roles flip, as official does.
+  Mirror/probe captures keep the single sorted list because they have no refraction copy.
+  `drawStats.transparentPreWaterBatches`/`transparentPostWaterBatches` expose the split; live Ahern
+  above water reported 0 pre / 179 post and an underwater camera rendered correctly.
+- [ ] **Renderer gaps found by the official-source audit, not yet implemented:** screen-space
+  reflections. The camera-following default reflection probe and a cosine-convolved diffuse
+  irradiance approximation (stored in the probe cubes' top mips) are implemented. SSR is gated by
+  the forward renderer's lack of a G-buffer/scene-color sampler: the world shader is at the ES 3.0
+  16-sampler limit, so a faithful screen-space march needs an architecture change (deferred buffer or
+  a freed sampler), not a drop-in pass. (FXAA and SMAA are implemented; the official
+  `RenderFSAASamples` selects the SMAA quality preset, not hardware MSAA, and the deferred pipeline
+  has no multisampled target path, so MSAA is not an official feature to port.)
+
+## User-requested UI round
+
+- [x] **Object right-click first slice and selection lifetime.** Deep dive done against the official
+  object pie/gear/icon menus and handlers (`newview/skins/default/xui/en/menu_object.xml`,
+  `menu_inspect_object_gear.xml`, `menu_object_icon.xml`, `llviewermenu.cpp`, `lltoolpie.cpp`).
+  Implemented and verified offline:
+  - Right-click selects the clicked prim and keeps the transient highlight while the menu is open;
+    selection is no longer dropped when a static rebuild excludes the picked prim (merged
+    duplicates/outside-cell objects), which was the cause of the highlight vanishing. Clicking
+    ground or empty space clears it; selecting another object replaces it. The context silhouette
+    color was brightened from the official's near-black emphasis blue to a legible cyan; the
+    persistent selection keeps the official yellow.
+  - Every world (non-attachment) object now offers "Sit here", matching the official
+    `is_object_sittable` (any volume) rather than our previous sit-target-only predicate, and the
+    clicked surface point is converted to the prim's local frame and sent with AgentRequestSit
+    (`ResolveObjectSitOffset`).
+  - Plain left click is touch-only by user request: `TryPerformClickAction` consumes Disabled and
+    falls through everything else to the grab/touch path; typed Sit/Pay/Buy/Open/Zoom actions are
+    only in the right-click menu. This intentionally diverges from `LLToolPie`'s left-click action
+    routing.
+  - Added Return… (return-to-owner via `DeRezAsync(ReturnToOwner)`, offered when the current parcel
+    is agent-owned and the object is not, with a confirmation) and Mute object / Unmute object
+    (`ObjectMuteType.Object`; the label follows `ChatClient.IsMuted`, matching menu_object.xml's
+    Object Mute/Object Unmute pair). Derender… hides the clicked object and its observed linkset family
+    entirely client-side (no simulator message): the ids feed `WorldViewport.HiddenObjects`, which
+    excludes them from the static/dynamic meshes, picking, lights and particles, resets the per-cell
+    cache and cancels in-flight builds; the set clears when the region is replaced. The `derender`
+    input action takes `id` or `localId` and `clear:true`, `/status.renderer.derenderedObjectCount`
+    reports the count, and the fixture verified hide (pick fell through to the object behind, 15% of
+    pixels changed) and restore (pick returned to the object). For observed objects the menu adds
+    the object-icon navigation trio: Show in Region Objects (opens the region object list filtered
+    to the name), Show on Map (opens the world map focused on the object's region position through
+    `MapFocusRequested`) and Teleport to Object Location (within-region teleport to a point 1.5 m
+    from the object toward the agent, so the avatar does not land inside the prim). `CanNavigate`
+    requires an observed position, so the fixture's synthetic prims hide the trio while a live
+    Ahern object menu showed all three enabled. The object menu now builds Touch/Sit here/Stand
+    up/Buy/Pay/Take/Take copy/Delete/Return/Mute object/Derender/Properties/Zoom/navigation.
+  - Diagnostics: `/status.renderer` now reports `selectionContext`, `selectionGeometryIndices`,
+    `selectionGeometryLines` and `selectionClearReason` (`scene-missing`, `context-ground`,
+    `left-click-miss`), and the existing `context-menu` event carries every entry and enable state.
+    The `contextMenu` input action resolves the menu for an observed non-avatar object id without
+    opening the UI (`id` -> ordered entries with action/label/enabled/checked), so predicates are
+    agent-testable; live Ahern returned the full 11-entry list including the navigation trio.
+  - Fixture verification: right-click at a DIP point produced Sit here/Take copy/Delete/Mute
+    object/Properties/Zoom, selection stayed `hasSelection:true` with 24 line-indices after 3 s,
+    and the cyan box was visible in the viewport capture. 951 Avalonia tests pass.
+- [x] **Nested context menus and Put on.** `WorldContextMenuItem` now carries optional `Children`
+  (a `Submenu` entry) plus `AttachPoint`/`AddToExisting`; the shell builds recursive Avalonia
+  `MenuItem`s and the `context-menu` event plus the `contextMenu` action flatten the tree
+  depth-first with each leaf's attachment point named. The object menu offers menu_object.xml's
+  "Put on" for owned, non-worn world roots when the agent is not sitting on them
+  (`object_is_wearable`): Wear/Add (default point, Add sets ATTACHMENT_ADD) and Attach/Attach HUD
+  submenus whose leaves send `ObjectsClient.AttachAsync` -> ObjectAttach. The body-point groups
+  (Right Arm, Head, Left Arm, Torso, Left Leg, Right Leg, Enhanced Skeleton) mirror
+  `llvoavatarself.cpp buildMenus`; Attach HUD lists the eight screen points. Unit-tested in
+  `WorldObjectContextMenuTests`; the live attach path is pending an owned world root under the
+  smoke accounts. The new `GET /objects?owned=1&worn=1&name=...` endpoint exposes the region
+  object list with owner/worn flags so an agent can locate owned test content first; live Ahern
+  confirmed the recursive menu opens and the event flattens correctly (no Put on for unowned
+  objects), and `owned=1` returned zero for the 300 nearest roots.
+- [x] **Scripts submenu and object Report Abuse.** The object menu now carries a Scripts submenu for
+  scripted, modifiable world linksets with menu_viewer.xml Tools > Scripts' three bulk actions (Reset
+  Scripts, Set Scripts to Running, Set Scripts to Not Running). Each leaf resolves the observed
+  linkset family, applies the action to every scripted, modifiable part (LSL asset types 10/11) via
+  the library's ScriptReset/SetScriptRunning APIs, reports applied/failed counts, and surfaces the
+  first error (for example `ObjectScriptNotModifiable`). menu_object.xml's Manage > Report Abuse is
+  now offered for world objects; the reporter dialog preselects "Object or parcel" and the
+  UserReport/SendUserReport payload carries `object_id` with an empty `abuser_id`, using the object's
+  region-local position like `LLFloaterReporter::getObjectInfo`. Diagnostics: `/input scripts`
+  (`id`, `op=reset|start|stop`) runs the same path, `/parcel` reports build flags, `/objects?observed=1`
+  scans every observed object (with `scripted`/`attachmentPoint`/`flags`), and `/input createObject`
+  rezzes a cube (optionally with a script) for fixture setup; dispatcher failures now return 500
+  `{error,type}` instead of an empty body. Offline: 956 Avalonia tests pass, including the new menu
+  shape tests. Live Ahern: contextMenu and a real right-click both list Report Abuse…; a scripted
+  attachment correctly has no Scripts submenu, and `/input scripts` reached the permission gate with
+  `ObjectScriptNotModifiable` (the body's scripts are no-modify). World-root script execution remains
+  blocked: Ahern and Dore are protected welcome-area parcels with `allowsCreateObjects:false`, and
+  the user asked us not to use Sandbox Island. The diagnostics `key` action now raises synthetic keys
+  on the source control so control-level handlers run (used to verify the world chat bar's Enter).
+- [x] **Build primitive submenu.** The ground menu and world-object menu now offer "Build" when the
+  current parcel allows the agent to build (`LLViewerParcelMgr::allowAgentBuild` approximation:
+  parcel owner, cached group membership on group land, or PF_ALLOW_CREATE_OBJECTS). Its leaves are
+  the official build tool's 13 volume shapes in floater_tools.xml order (Cube, Prism, Pyramid,
+  Tetrahedron, Cylinder, Hemicylinder, Cone, Hemicone, Sphere, Hemisphere, Torus, Tube, Ring).
+  Selecting a leaf rezzes that shape at the right-click surface point through ObjectAdd with
+  BypassRaycast (the official land-hit create path, lltoolplacer.cpp:98-148) and reports
+  "Created <shape>." or the creation error. `LandInteractionState` now carries `CanBuild`;
+  `contextMenu`/`context-menu` flatten leaves with `primitive`; `/input buildPrimitive` (`x`,`y`,`z`,
+  `kind`) runs the exact menu path, and `/input createObject` accepts `kind`. Offline: 958 Avalonia
+  tests pass, including the 13-shape order and the no-parcel/attachment gates. Live Ahern: ground
+  right-click produced About Land/Sit here/Zoom with no Build, matching the protected welcome parcel
+  (`allowsCreateObjects:false`); the successful build path still needs build-enabled land (Ahern's
+  other parcels could not be reached because same-region teleport was not confirmed, and Sandbox
+  Island is off-limits).
+- [x] **Multi-object selection and take variants.** Shift+click now extends/toggles one linkset family
+  per click (LLToolSelect::handleObjectSelection's extend_select path), a plain click on an already
+  selected object keeps the rest of the selection, and right-clicking a selected object preserves the
+  multi-selection so the menu can act on it. The highlight extracts every selected family into one
+  silhouette and gives selected avatars or non-extractable roots their own bounds boxes. With more than
+  one root, Take/Take copy are replaced by Take as combined item, Take copy as combined item, Take as
+  separate items and Take copies as separate items (menu_object.xml multiple-selection variants);
+  combined sends all roots in one DeRezObject transaction, separate sends one per root, copy uses
+  SAVE_INTO_AGENT_INVENTORY. Take now stays visible but disabled without permission (its official
+  on_enable), and Take copy follows copy permission (`CanCopy`, ObjectFlags.CanCopy) instead of the
+  take predicate. Delete/Return act on the whole selection, and Tools > Scripts walks every selected
+  root's scripted, modifiable parts. Diagnostics: `/input select` (`id` or `ids`, `add:true`,
+  `clear:true`) selects without pixels, `/status.renderer` reports `selectedObjectIds`/`selectionRootCount`,
+  and `/input contextMenu selection=true` builds the menu from the live multi-selection. Offline: 965
+  Avalonia tests pass (new family-union, viewport toggle and menu-variant tests); live Ahern: Shift+click
+  added a second family, plain click kept both, Shift+click toggled one off, and a real right-click
+  preserved both roots with the four combined/separate menu entries (disabled: the welcome-area objects
+  are not modifiable or copyable). Success paths for take/delete remain blocked on owned, build-enabled
+  land.
+- [x] **Packed static-cell selection silhouettes.** Static-builder cells release their full
+  `WorldVertex[]` after upload and keep only 44-byte packed vertices plus the pick tags; the selection
+  extractor still walked `cell.Vertices`, found nothing, and silently fell back to a bounding box for
+  every live prim. `WorldSelectionGeometry` now reads packed positions/normals through
+  `WorldVertexPacker` and filters triangles through `PickTags`/`PickVertexObjects`, so live prims draw
+  the real two-shell silhouette. The highlight also tracks triangle and line ranges separately now, so
+  a mixed selection (prim family + avatar bounds) draws both primitives instead of feeding line indices
+  to the triangle pass; `/status.renderer` exposes `selectionGeometryTriangles` and
+  `selectionGeometryLineIndices`. Live Ahern: a static box produced 1,728 triangle indices (previously
+  24 bounds lines); adding the self avatar produced 1,728 triangles + 24 line indices and the screenshot
+  showed the yellow platform silhouette and the avatar's bounds box together.
+- [x] **Scoped object Edit window and transform diagnostics.** The object menu now offers Edit for a
+  single selected linkset root (menu_object.xml Object.Edit/EnableEdit). The window shows region-local
+  position, roll/pitch/yaw degrees via a direct port of LLQuaternion::getEulerAngles and
+  LLMatrix3::setRot, and scale; fields are read-only without effective modify rights; Apply sends
+  MultipleObjectUpdate through `MainViewModel.ApplyObjectTransformAsync` and refreshes the confirmed
+  snapshot. Rotation conversion has round-trip/axis/gimbal tests; field parsing matches the library's
+  position/scale limits. The menu is withheld for multi-root selections in this first slice (the full
+  build floater/manipulator and multi-object edit remain). Diagnostics: `/input edit` opens the window
+  for the current selection (or an `id`) and `/input transform` applies an absolute transform with
+  optional `x/y/z`, `rx/ry/rz` degrees and `sx/sy/sz`, returning the confirmed position/rotation/scale
+  or a 409 library error; `/objects?observed=1` now includes `parentLocalId`, `rotation` and `scale`.
+  Also fixed a library permission bug found during the pass: `SetTransformAsync` used the owner-only
+  `EnsureOwnedAsync` gate while `SetTransformsAsync` used the group-aware effective-modify gate, so
+  group-owned objects edited under the active group were rejected; `SetTransformAsync` and
+  `SetPartTransformAsync` now both use `EnsureCanModifyAsync` (new wire test proves a CanModify update
+  no longer triggers an ObjectSelect/property round-trip).
+  Offline: 989 Avalonia + 1,213 core tests pass. Live Ahern: Edit appeared for a selected single root
+  and the editor showed the observed position (13.691, 13.769, 45.164), rotation (180/0/180) and scale
+  (0.5/0.5/0.38) with Apply disabled and the no-modify message; `/input transform` returned 409
+  `ObjectNotOwned` without mutating the object. A successful live apply still needs owned or
+  group-modified build land.
+- [x] **Full object-editor tabs and the Nearby Objects entry point (2026-12-13).** The Edit window is
+  now the build floater's five panels in one dialog. Object adds Locked (owner move/modify bits,
+  self-owned only), Physical, Temporary, Phantom, Show in search, Click to
+  (Touch/Sit/Buy/Pay/Open/Zoom/Ignore/None), surface material and primitive shape beside the
+  transform fields; a Shift selection keeps the anchor's displayed values and applies the same
+  move/rotation/size delta to every root in one batched MultipleObjectUpdate. Features edits point
+  lights and flexible paths (including enable/clear). Texture loads one face through
+  GetSurfaceFaceAsync and edits texture UUID, RGBA, glow, fullbright, shiny, bump, mapping, offsets,
+  scale and rotation through SetSurfaceFaceAsync. Content opens the task-inventory window. General
+  edits name/description through SetNameAsync/SetDescriptionAsync and shows owner/creator/group from
+  ObjectProperties; Link selected roots and Unlink use LinkAsync/UnlinkAsync. Field access is now
+  per right: position/rotation require the simulator's effective CanMove, size and every other
+  property require CanModify, and every selected root must grant it. `ObjectEditPermissions` mirrors
+  the flag checks with an owner/group mask fallback; Locked also requires self-ownership. A
+  move-only transform sends position/rotation without scale and the library now gates that path on
+  `EnsureCanMoveAsync` (new `PositionOnlyTransformUsesMoveRightsWithoutAModifyGate` wire test)
+  instead of requiring modify. The General identity section resolves owner/creator UUIDs through
+  `ResolveResidentNamesAsync` and renders them as accent-coloured profile links; clicking opens the
+  profile and the standard `ResidentMenu` context menu opens on right-click. Actions are recorded as
+  `object-edit-action` diagnostics. The Nearby Objects browser's context
+  menu now starts with Edit… and double-clicking a row retargets the single open editor (unlike the
+  old one-window-per-object behaviour and the official single build floater). Diagnostics:
+  `/input openObjects` opens the browser for UI-Automation-driven tests, and `/input transform`
+  accepts `ids` for a group delta.
+  Live Ahern: a two-root selection showed every tab, loaded face 0 (texture UUID, offset T 655,
+  scale 3.02/5, rotation 8192), fetched owner/creator/group, and kept every field read-only with
+  Apply disabled. Double-clicking the "Tree" row in the nearby browser retargeted the open editor to
+  Tree/local ID 491 and logged the retarget event. The final build showed Governor Linden and
+  Alexandre Alexander as resolved link buttons; Shift+F10 on the owner link exposed the full resident
+  menu (View profile, IM, Add friend, teleport actions, Report abuse, Block and copy actions), and
+  invoking the link opened the Governor Linden profile window. Offline: 1,003 Avalonia + 1,214 core
+  tests pass.
+- [x] **Build move/rotate/stretch handles with plane drags and snapping (manipulator slices, 2026-12-13).**
+  The World view's Move axes toggle (auto-enabled by every object Edit) draws the official gizmo on
+  the prim selection. Move: X red, Y green, Z blue 50-pixel screen-constant shafts with cone heads at
+  the single-root pivot or selection-bounds centre, a 10-pixel projected-segment hotspot and a
+  camera-facing axis drag plane, plus three two-colour plane handles (YZ green/blue, XZ blue/red,
+  XY red/green) offset 1.5 arrow lengths, flipped to the camera-facing quadrant, hidden below a 0.25
+  camera/normal dot product and hit-tested with a 20-pixel quad hotspot. Rotate (mode box): three
+  100-pixel rings with an 8-pixel band, hit-tested by projecting each 64-segment outline; drags orbit
+  every root around the shared pivot and apply the world-space rotation after each root's own
+  rotation. Stretch (mode box): the oriented selection box in the anchor root's rotation frame,
+  unioning every selected prim's **composed world corners** (children store linkset-local transforms,
+  so they are composed through the parent chain before the union), drawn as a wireframe with
+  11-pixel corner boxes and six axis-coloured face handles. Corner drags use the unclamped
+  screen-line parameter from the opposite corner (1 at the corner), clamped to 0.01–64× and applied
+  uniformly about that oriented corner. Face drags intersect a camera-facing plane containing the
+  face normal, adjust each root's local scale axis nearest the face direction by the world-space
+  delta, and shift by half the delta so the opposite face stays fixed. Snap (toggle): move deltas
+  quantize to 0.5 m, rotation to 5.625° detents (otherwise 1°), corner-stretch diagonals to the
+  0.5 m build grid, and face-stretch sizes to the nearest 0.5 m.
+  All modes use a dedicated position/colour program, the official two-pass depth draw (GREATER at
+  0.35 alpha for occluded parts, LEQUAL at full alpha for visible parts) and hover/active
+  brightening. Pointer press is intercepted before click action/grab/selection; drags update a local
+  `RenderScene.AddOrUpdate` preview (position for move, position+rotation for rotate, scale about
+  the opposite oriented corner or one local axis about the opposite face). Corner stretch also
+  rewrites each linkset child's linkset-local position and size by the factor, because
+  `TryGetRenderTransform` composes parent rotation/translation but not parent scale; move and rotate
+  leave child locals alone because the parent transform already carries them. Face stretch rewrites
+  every family member: its local axis nearest the face direction grows by the delta, and its local
+  position shifts by half the delta expressed in its parent's frame (the root uses world space),
+  matching `LLManipScale::stretchFace`'s per-node behavior. Release commits through
+  `ApplyObjectTranslationDeltaAsync`, `ApplyObjectRotationDeltaAsync`,
+  `ApplyObjectScaleDeltaAsync` (corner, with `UniformScale = true` and the library's linked-set
+  flag) or `ApplyObjectFaceScaleDeltaAsync`; a rejection restores the preview. Handles are dimmed
+  and non-interactive without the mode's rights (move, or modify for stretch). The top-centre
+  readout shows X/Y/Z, the anchor Euler rotation in rotate mode, the scale factor and resulting size
+  in corner-stretch mode, the face name/signed delta/resulting size in face-stretch mode, and the
+  active axis/plane delta. Diagnostics:
+  `/input {"action":"manipulator","enabled":true|false,"mode":"move"|"rotate"|"stretch",
+  "modeIndex":0|1|2,"snap":true|false,"forceDrag":true?}` (`forceDrag` is a test-only capture
+  override; the commit still uses the library permission gate), `/status.renderer.manipulator`
+  (mode, snap, enabled/visible/canMove/canModify, hover/drag axes, planes, corners and faces,
+  arrow/ring sizes, scale factor, face delta, pivot and pivot screen point, delta/rotation degrees,
+  readout, last error, projected axis endpoints, ring aim points, plane centers, corner screen
+  points, face screen points and one-metre face aim points, scale diagonal, plus vector fields as
+  arrays, the box center/half extents, member count and farthest member), the `manipulator` event
+  category, and the frame-loop `manipulator*` fields.
+  Tests: 19 `WorldManipulatorMathTests` (screen-constant size, projection, hotspots, drag plane,
+  ray/plane, pivot, translation, axis hit, ring hit, angle wrap/quantize, rotate-about-pivot, quad
+  distance/snap, unclamped segment parameter, oriented bounds, face-scale clamp/one-sided shift,
+  rotated face directions, child world-rotation composition and corner-diagonal snapping). Live Ahern: forced Z move drag showed Z 39.467 -> 39.889 with ΔZ
+  0.422 m, then `ObjectNotOwned` and rollback; forced X-ring drag showed R 0/0/225 -> 30/0/225 (30°
+  snapped) with a visibly rotated platform and rollback; XY plane drag showed Δ(-0.266, 0.022,
+  0.000) m and rollback; snap moved ΔZ to exactly 0.500 m and snapped a 28.1° rotate to 28.125°
+  (5×5.625°); a forced corner stretch drag showed S 1.300× and Size 11.86/6.32/0.42, then
+  `ObjectNotOwned` and rollback; after the oriented-box rewrite the same camera-framed corner drag
+  still previewed S 1.300× / Size 11.86/6.32/0.42 and rolled back. A forced +X face drag to the
+  one-metre aim point showed Δ +1.000 m, Size 10.13/4.86/0.32 and a half-delta centre shift along
+  the box's rotated +X direction, then `ObjectNotOwned` and rollback; with snap on the same drag
+  quantized to Δ +0.875 m and Size 10.00/4.86/0.32. A 38-child Ahern linkset root (local 425) showed
+  a compact oriented box (center 13.678/13.685/42.728 SL, half extents 3.317/3.059/3.055, farthest
+  member 7.17 m); a forced 1.3× corner drag grew the box to half extents 4.313/3.976/3.971 (exactly
+  1.300×), preview-scaled the child linkset-local positions/sizes, then `ObjectNotOwned` and
+  rollback restored the exact box. The same root's +X face drag (+0.9997 m) kept Y/Z half extents
+  unchanged while X half grew 3.3174 -> 3.8168 (exactly +0.5) and grew the root scale 1.000 ->
+  1.9997, shifted the root -0.4998 along the face direction, and changed child 401's local X by
+  +0.4998 and its nearest local axis Z from 0.7 to 1.6997; rollback restored everything exactly.
+  `/world` now composes child `displayPosition` through the parent chain, so linkset children appear
+  at their true distance instead of near the region origin. With snap on, the same corner drag's raw
+  1.3 factor quantized to 1.284645: diagonal 10.89795, factor×diagonal = 14.000000 (nearest 0.5 m
+  grid, error 8.4e-7), box half extents ×1.2846, then rollback. The first stretch live run exposed two bugs:
+  `DistanceToSegment` clamped the factor at 1, and the readout used the unset translation anchor
+  (X/Y/Z 0.000); both are fixed. The first face live run exposed a third: the drag plane and dot
+  product mixed the SL axis with render-space vectors, so the aim point produced 0.161 m instead of
+  1 m; the viewport now stores SL and render face axes separately. The linkset run exposed two more:
+  `TryGetRenderTransform` returns an SL-space matrix (converting it again with
+  `ToSecondLifePosition` produced a giant misplaced box), it composes parent rotation/translation
+  but not parent scale, so corner/face preview must rewrite child linkset-local transforms; a first
+  attempt that assumed parent scale would apply produced a box that was only partly scaled; and
+  `CollectFamilies` keyed only by local id, so a neighbouring region's prim could join the family.
+  Family collection and the box/preview parent lookups now use `(RegionHandle, LocalId)`, and
+  unresolved parent chains are skipped instead of placing a child's local position as world space.
+  Vector diagnostics also serialized as empty objects; `Pivot`, `DragDelta`, box center/half extents
+  and the farthest-member position are now arrays. Near-edge-on rings (Y/Z from the test camera)
+  hovered but refused the drag because the ray/plane intersection was unstable. Remaining:
+  linked-part editing and Shift-copy; decoded-mesh/planar prims await the simulator echo because the
+  dynamic preview path excludes them. Transform batches stay
+  root-only with the library's linked-set flag, which is the official
+  `SEND_ONLY_ROOTS | UPD_LINKED_SETS` path; the client-side per-child preview follows the official
+  local manipulation code, while the simulator's linked-set result remains authoritative.
+- [x] **Viewer input-control parity audit (2026-12-13).** Read-only comparison against
+  `lltoolpie/lltoolgrab/lltoolfocus/lltoolselectrect/llviewerinput` found ten gaps. Fixed this round:
+  first person no longer swallows Alt+WASD in the camera-key path (live: Alt+W moved the avatar
+  5.87 m in 1.5 s, `heldCameraInput=None`, matching `key_bindings.xml`'s first-person map);
+  entering mouselook clears the world selection and closes the open context menu
+  (`LLAgentCamera::changeCameraToMouselook`); avatar/worn-attachment left picks no longer select a
+  yellow bounds silhouette (camera tool semantics, `lltoolpie.cpp:433-458`); and a right-click that
+  hits neither an object nor a particle owner opens **no** pie (official empty-sky path,
+  `lltoolpie.cpp:1895-2018`) — live: sky press produced 0 `context-menu` events while a terrain
+  press still produced the land menu. Also fixed: Ctrl now extends the selection like Shift, and
+  `CLICK_ACTION_IGNORE` stays pickable while the manipulator/build toolbar is enabled
+  (`lltoolselect.cpp:95`; `llvovolume.cpp:4758-4761`). Hover cursor priority now follows
+  `LLToolPie::handleHover`: typed action first (Pay requires TakesMoney), physics on the picked part
+  **or root without a CanMove gate**, touch on either, Disabled suppresses touch, HUDs show Hand.
+  `/status.renderer.frameLoop.hoverCursor`/`hoverObjectId`/`hoverIsLand` expose the result, and
+  `WorldViewportHoverCursorTests` pins the rules. Ctrl outside build mode now consumes a failed grab
+  instead of falling through to camera focus (live: Ctrl+terrain left the camera focus/orbit
+  unchanged, `grabRejection=no-pick`), while build mode still lets Ctrl extend the selection. Ground
+  right-clicks resolve the parcel at the clicked point through `Parcels.GetParcelAtAsync` rather
+  than always using the agent's current parcel (`LLToolPie::selectParcelAt`). Holding the right
+  button during an Alt camera drag now pushes the avatar forward and suppresses the pie
+  (`LLToolFocus`); live: `Camera drag forward held/released` pointer events fired, no context-menu
+  event, and the movement controller reported stopped after release (the avatar then coasted on the
+  downhill slope). Grab auto-rotation now matches `LLToolGrabBase`: while the projected grab point
+  is inside width/20 of an edge it turns the avatar (following) or orbits the camera at 30°/s, and
+  `ObjectGrabUpdate` is suppressed unless the projected point is inside the 24 px top / 6 px bottom
+  band. Live: a forced grab projected at screen x=-13°, 14 edge samples accumulated 9° of rotation
+  and the avatar heading changed (`-0.365,-0.931` → `-0.265,-0.964`); diagnostics expose
+  `grabAutoRotateDegrees`, `grabSuppressedUpdates`, `grabTarget` and `grabPointScreen*`. Injected
+  pointer moves now follow the real third-person grab path too (previously diagnostics could arm a
+  grab but never move or rotate it). H/Shift+H focus/zoom-to-selection are bound (live: H moved the
+  focus to the selected Box's exact position, Shift+H framed it at ~25 m). Ctrl+Z/Y undo/redo,
+  Ctrl+Del delete-with-confirmation, Ctrl+E editor and Ctrl+D duplicate are now routed from the
+  world selection; Ctrl+D still disconnects when nothing is selected. Live: Ctrl+E produced the
+  `object-edit` window event, and Ctrl+D on a non-owned Box produced a clean
+  `Duplicate rejected: ObjectNotOwned` diagnostic instead of a crash.
+  The World zoom and flycam-FOV items are now fixed. Ctrl+8/9/0 run the official `LLZoomer` path
+  (`menu_viewer.xml:738-764`) — 1.2x steps around 60° with the 5°/175° limits and the
+  `LLCamera::getMinView/getMaxView` aspect clamp — instead of orbiting the camera. The flycam keeps
+  its own `LLFlycam::mView` and its wheel scales that angle by 0.9 per scroll-up notch
+  (`llagentcamera.cpp:2165-2180`); Ctrl+8/9/0 change the main camera angle even while the flycam owns
+  the view, matching `setDefaultFOV`. The main pass, sky, water and mirror reflections, SSAO,
+  selection outline, name-tag sizing, navigate marker, manipulator handles and click-action framing all
+  use the frame's effective FOV. Live: Ctrl+0 60°→50°, Ctrl+8 →60°, Numpad8 →72°, Ctrl+9 →60° and
+  effective FOV followed each step; a 170° request reported 126.9° effective under the 1.38:1 viewport
+  clamp; the flycam wheel went 60°→54° while the main angle stayed 60°; Ctrl+8 in flycam took the main
+  angle to 72° with the flycam still 54°, and exiting flycam restored 72°. Diagnostics: the
+  `fieldOfView` input action (`degrees`/`flycamDegrees`/`multiplier`/`reset`), `/status.camera` FOV
+  fields and the input response's `fieldOfViewDegrees`/`effectiveFieldOfViewDegrees`.
+  The grab/camera cursor item is also fixed. `TryLockDragCursor` hides the cursor, warps it to the
+  viewport centre and reads raw cursor deltas scaled back to DIP, matching `LLToolCamera`'s
+  hide/moveCursorToCenter (`lltoolfocus.cpp:146,165,398,426,457`) and `GRAB_ACTIVE_CENTER`
+  (`lltoolgrab.cpp:257-260,726`). Grabs choose the official mode from the picked flags:
+  physical + CanMove → hidden centered grab; non-physical touchable → hand cursor, no hide; physical
+  or character without move rights → `GRAB_LOCKED`, which sends no `ObjectGrabUpdate` and shows the
+  no-entry cursor after the 2 px slop (`lltoolgrab.cpp:237-286,931-966`); a Ctrl grab on empty space
+  holds UI_CURSOR_NO until release (`GRAB_NOOBJECT`, lltoolgrab.cpp:933-936). Arcball mouse steering
+  stays on the visible absolute cursor because it uses absolute positions
+  (`lltoolpie.cpp:2106-2183`).
+  Live on the new offline grab fixture: green physical movable → `ActiveCenter`, `dragCursorLocked`
+  true, a real 100.7 px cursor move (1.5 render scale) moved the grab target 0.755 m
+  (0.0075 m/px), and release unlocked; orange touchable → `NonPhysical`, no lock; red physical
+  without CanMove → `Locked`, no lock, `Grab locked: no move permission.` after 17 px, no updates.
+  A Ctrl grab on empty sky reported `no-pick`, held `grabFailureCursor:true` through a move and
+  cleared it on release. An Alt camera drag locked the cursor, a 100 px real move orbited the
+  focus-local eye (5.544 m focus distance preserved), and release unlocked. The fixture gained
+  `LIBFOPSLOP_WORLD_FIXTURE_GRAB=1`
+  (launcher `-Grab`) with these three prims (local ids 300-302) so the paths stay testable offline.
+  Diagnostics: `grabCursorKind`, `dragCursorLocked`, `grabFailureCursor`, and throttled
+  `Locked cursor delta.` events. Injected `move` events bypass the raw path and use their logical
+  positions (live: a 20 px injected move moved the active grab 0.15 m with the cursor still locked),
+  so existing automation and the streaming-grab observer keep working.
+  The right-click HUD/attachment item is fixed. A right-click first runs the screen-space HUD pick
+  (when HUDs are visible), then the world pick; an own worn attachment or HUD produces
+  `IsSelfAttachment` plus `AttachmentObjectId` and opens the attachment-self menu
+  (`LLToolPie::handleRightClickPick`'s avatar/other-attachment/self-attachment order,
+  `lltoolpie.cpp:1922-1993`). The executable `menu_attachment_self.xml` subset is Touch item (picked
+  part and HUD face/ST/UV), Detach item (`ObjectDetach` on the linkset root via
+  `DetachAttachmentsAsync`), Sit/Stand, Fly/Land, Stop animations and the two skeleton resets;
+  wardrobe/inventory/favorites/material entries remain out of scope. Attachment selection now stops at
+  the prim attached to the avatar instead of selecting the avatar (`ResolveSelectionRoot`). Live
+  offline: right-clicking the fixture's top-left HUD requested the self attachment menu with
+  `attachmentObjectId` 20202020…, Touch disabled (no handler), Detach enabled and an empty world
+  selection. Live Ahern: right-clicking the self right-hand attachment reported
+  `isSelfAttachment:true`, `attachmentObjectId` 5b2e78b0…, `selectionRootIds:[5b2e78b0…]` and the
+  attachment-self entries; the event now logs both fields. Other residents' attachments still
+  resolve to the owner avatar menu.
+  The screen-space rectangle selection item is fixed. Build mode's left button now runs the inspect
+  select tool instead of the pie/grab paths: a press tracks a pending click, a drag past the official
+  5 px `SLOP_RADIUS` starts rectangle selection, a plain drag deselects all first, Shift adds and Ctrl
+  (without Shift) subtracts on release (`LLToolSelectRect::handleHover`/`handleMouseUp` and
+  `LLToolSelect::handleObjectSelection`; `llglsandbox.cpp`'s inclusive grow/shrink frustum cull). The
+  UI overlay draws the official 1 px yellow outline with a 10% fill (red while subtracting), and
+  candidates get `LLSelectMgr::updateSilhouettes`' light-blue highlight (red when subtracting).
+  Candidates project each prim's oriented bounding box and skip avatars and worn attachments
+  (reflection probes are not filtered: `SelectReflectionProbes` only gates picks), honour the 128 m
+  `MaxSelectDistance`, and select through occluders. Already-selected roots are excluded from the add highlight, and only
+  selected roots highlight while subtracting, like
+  `selectHighlightedObjects`/`deselectHighlightedObjects`. Live offline: a 500x350 px plain drag
+  highlighted and committed 9 roots (including the fixture's probe prims); a 3 px move released as
+  a click selected the picked box on release (5 px slop); a Ctrl drag over a selected grab prim
+  reported `subtract: 1 intersecting, 1 removed` with the red overlay; a Shift drag kept the
+  existing root and added another. Diagnostics:
+  `rectSelectActive`/`Engaged`/`Subtract`/`Candidates`/`Highlighted`/`CandidateIds`/`HighlightIds`/
+  `Bounds`/`Commit`, and the press/move/release input actions now accept modifiers; the
+  `rectSelect` action pins both corners (with `commit:false` to hold the overlay) so OS mouse
+  motion cannot perturb an automated drag.
+  The Edit Linked Parts selection item is fixed. The build bar gained an **Edit linked** toggle
+  (`WorldViewport.EditLinkedParts`, Tools.EditLinkedParts). Click and rectangle selection then store
+  the picked child prim instead of resolving to its linkset root (`LLToolSelect::handleMouseUp` passes
+  the setting as `ignore_group` to `handleObjectSelection`); Shift/Ctrl toggle individual parts,
+  silhouettes are extracted for exactly the selected parts, and rectangle add/subtract works on parts
+  (`LLSelectMgr::updateSilhouettes`/`deselectHighlightedObjects` check `EditLinkedParts`). The
+  manipulator box and pivot compose each part's world pose and the move gate now requires move **and**
+  modify on the part (`selectGetEditMoveLinksetPermissions`). Move/rotate/stretch send one
+  `SetPartTransformAsync` per selected part (parent-relative position/rotation, no linked-set flag;
+  the library checks modify on the root), and the Object editor opens on the part with its
+  parent-relative fields. `ObjectWorldPoseResolver` converts world deltas into the parent frame, with
+  unit tests for rotated/nested parents. Live offline: linked selection of child 102 reported
+  `selectedObjectIds`/`selectionFamilyIds` both `[102]`; a 500x350 rectangle selected 10 individual
+  prims (including root 100 and child 101) with an identical family list; with the toggle off the same
+  child resolved to root 100 with family `[100,101,102]`; the gizmo box/pivot sat on child 203's world
+  pose (member count 1) and a forced X-axis drag previewed parent-local X 0.020 -> 0.023 before the
+  offline commit reported `Not connected.`; `/input action=edit` opened the editor with roots `[203]`.
+  Diagnostics: `editLinkedParts`, `selectionFamilyIds`, and `/input action=linkedParts`.
+  The mouselook Alt+click item is fixed. Holding Alt in first person switches `LLToolCompGun` from
+  the gun to the grab tool: pointer motion stops turning the view, a left press runs the grab/touch
+  path at the free pointer (script-grabbed buttons still send the script click), and the Alt-started
+  grab keeps the view frozen until release even if Alt is released first. Injected mouselook moves
+  follow the same switch so agents can drag the grab with logical deltas. Live offline: Alt+left on
+  the orange grab prim produced `objectGrabActive:true`, `grabCursorKind:NonPhysical`,
+  `mouselookAltGrab:true`; the camera focus/orbit stayed at `[129,128,25]`/0/0.245 through an Alt
+  move and an Alt-less move kept the grab active; release ended it. Diagnostics:
+  `mouselookAltGrab` and `/input action=mouselook`. Remaining: none from the input-control audit.
+- [x] **Remaining context-menu parity.** The PBR editor's texture/material pickers landed:
+  `InventoryItemPickerWindow` browses the inventory from the system Textures (folder type 0) or
+  Materials (57) folder, filters items by asset/inventory type through `InventoryPickerRules`, and
+  returns the asset UUID. The PBR tab's four texture rows have **Pick…** buttons and the Base
+  material row has Pick material…/Assign (`MainViewModel.AssignPbrBaseMaterialAsync` ->
+  `ApplyMaterialAssetsAsync`, replacing the base material and clearing the override); the agent
+  write action accepts `materialId` too. Live Ahern inventory: Textures folder 7 items, all
+  pickable; Materials folder existed with 0 items for this account. Pathfinding "Show in Region
+  Objects"/"Show in characters" is
+  implemented: the object menu now offers both when `RetrieveNavMeshSrc` is granted, enabled by the
+  `selectGetEditableLinksets`/`selectGetViewableCharacters` gates
+  (`MainViewModel.ResolvePathfindingSelectionState`), and opens a read-only `PathfindingWindow`
+  backed by RegionObjects/CharacterProperties that marks selected rows with `*`. `GET
+  /pathfinding?kind=linksets|characters` exposes the same rows; the `contextMenu` diagnostics action
+  reports the entries. Menu order/labels/predicates are unit-tested. Live Ahern: `available:true`,
+  9 linksets with use/land impact/phantom/category/walkability fields, 0 characters; the live menu
+  click path could not be exercised because the landing view had no pickable scene object at the
+  sampled points, so gate behavior is covered by tests. Linkset-use editing and beacons are not
+  implemented. Avatar "Dump XML" is now
+  implemented: `MainViewModel.DumpAvatarXml` emits the `linden_genepool` document from the received
+  appearance (visual-parameter bytes by transmission index plus texture-entry face UUIDs), writes it
+  to `ViewerPaths.LogsDirectory/<account>/avatar_<name>_<id8>.xml`, and is offered on the self,
+  other-avatar and attachment-self menus (menu_avatar_*.xml "Dump XML"). `GET
+  /avatarxml?id=<uuid>&write=1` and `/input action=dumpAvatarXml` expose the same dump to agents,
+  with `avatar-dump` diagnostics events. Live Ahern: the self avatar produced 253 parameter rows and
+  one texture row and wrote
+  `...\viewer\badcoder.resident\logs\avatar_badcoder_(badcoder)_bb20ed0c.xml`. Limitation: the
+  client has no LLVisualParam dictionary, so params carry index+u8 instead of the official
+  id/name/display/min/max/wearable fields. Build linked-part editing
+  landed with the Edit Linked Parts audit item above, and Shift-copy is now implemented:
+  Shift+dragging a Move axis (or plane) past the official 2 px slop sends
+  `DuplicateObjectsAsync(..., selectCopies:false)` (the official
+  `selectDuplicate(zero, select_copy=false)` in `LLManipTranslate::handleHover`'s `MASK_COPY` path),
+  then the drag moves the originals and leaves the copies at their pre-drag position. Only translate
+  drags copy; a rejected copy is announced and still lets the drag move the originals. Shift on a
+  manipulator handle is checked before rectangle selection, so Shift elsewhere still rectangles.
+  Live offline: Shift+press on the X axis started the drag with `ShiftCopy:true`; a 20 px move
+  emitted `Shift drag copy requested.` for the selected prim; release reset the flags. The actual
+  duplicate commit uses the library's existing live-tested duplicate path; a live end-to-end copy
+  needs a build-enabled parcel (Ahern and Dore welcome areas are protected, canBuild=false).
+  Scoping notes from the
+  official tree: "Object profile" is `task_properties`, i.e. the Properties window we already have;
+  there is no official Save-as linkset backup (only glTF Save As and save-back-to-task-inventory);
+  "Show in …" are pathfinding list shortcuts requiring `RetrieveNavMeshSrc` plus
+  `CharacterProperties`/`RegionObjects`; "Dump XML" dumps avatar appearance archetype XML to the
+  logs, not prim/scene XML. Shape parameters have now landed too (next bullet); sphere/torus share
+  the same volume block, so the remaining Object-tab gap is live write verification, not UI.
+  The PBR editor's serialization layer is now implemented. `PbrMaterialOverrideCodec` models a
+  complete face override (three-state textures, transforms, factors, alpha mode/cutoff,
+  double-sided) and encodes the official document: epsilon-nudged default factors, the
+  `ffffffff-…` cleared-texture sentinel, UUID image URIs with textures/images arrays, the
+  duplicated occlusion entry for ORM materials, `KHR_texture_transform`, and the
+  `override_alpha_mode`/`override_double_sided` extras; decoding snaps the sentinels back and
+  preserves whether default OPAQUE/single-sided values were explicit. `PbrMaterialMerge` applies
+  the simulator's override delta over a fetched base asset
+  (`LLGLTFMaterial::applyOverrideLLSD` semantics). `GET /pbr?object=<uuid>&codec=1` now returns the
+  merged `effectiveJson` per face. Eleven unit tests cover encode/decode/merge. The Object editor
+  now has a **PBR** tab: it loads the base asset + streamed delta (`MainViewModel.LoadPbrFaceMaterialAsync`),
+  edits base color, metallic/roughness, emissive, alpha mode/cutoff, double-sided and the four
+  texture slots (Inherit/None/Texture UUID; transforms preserved), applies the encoded document to
+  every selected object's face (`ApplyPbrFaceMaterialAsync`) and clears overrides; faces without a
+  base material are refused and disable the controls. `POST /input action=pbrOverride` provides the
+  same write path for agents with codec validation, and load/apply outcomes are recorded as
+  `pbr-material` events. Live write verification for both PBR and shape parameters still needs a
+  build-enabled owned object. A live Ahern attempt found the renderer's PBR asset fetches returning HTTP 403
+  for the sampled material ids and no editable PBR face under the landing area, so the tab's load
+  path ran only against the no-base-material diagnostic in this session.
+
+- [x] **Shape parameter editor (2026-12-13).** The Features tab now edits the complete
+  ObjectShape volume block through `MainViewModel.ApplyObjectShapeParametersAsync` ->
+  `SetShapeParametersAsync`: path cut begin/end, slice begin/end, hollow, hole shape, twist
+  begin/end, taper X/Y, top shear X/Y, hole size X/Y, revolutions, skew and radius offset, plus
+  read-only PathCurve/ProfileCurve bytes. `ObjectShapeParameterConversion` maps display values to
+  the wire quanta read from `llvolumemessage.cpp`: cut/hollow 0.00002, scale/shear/taper/twist
+  0.01, revolutions 0.015, the inverted PathEnd/ProfileEnd packing (`50000 - value/quanta`) and
+  the inverted PathScale packing (`200 - value/0.01`); shears are signed bytes stored in the
+  unsigned record fields. Twist is a fraction of 180° on linear/flexible paths and of 360° on
+  circular paths, and the scale fields are labelled/displayed as top size for box/cylinder/prism
+  (1 - scale), dimple for spheres and hole size for torus/tube/ring, matching llpanelobject.cpp.
+  The hole-shape combo writes the ProfileCurve high nibble while
+  preserving the profile low nibble. The editor reads the observed `snapshot.Shape`, refuses while
+  it is absent, disables the block for sculpted prims (the official MI_SCULPT branch hides every
+  shape control), and gates every control on effective modify rights. `POST /input
+  action=shapeParams` exposes the same display-unit write path to agents (omitted fields keep the
+  observed value) and returns the wire block; `/object?id=` reads it back. Nine conversion tests
+  (inverted ends, hollow/hole size, top-size inversion, signed shear, twist maxima, taper/skew/radius,
+  revolutions, hole nibble) join the Avalonia suite (1,073 passing). Live Ahern: the edit window
+  opened on a worn attachment with the new panel; it showed cut 0/1, hole size 1, revolutions 1,
+  curves 0x20/0x05 and every shape field read-only, with **Apply shape parameters** disabled
+  because the attachment's owner mask lacks Modify (`shapeParams` returned `ObjectNotModifiable`).
+  A writable test still needs a modifiable owned object, which Ahern/Dore's protected land prevents
+  creating; the write shares the existing ObjectShape edit transaction with the primitive-kind
+  switch.
+
+- [x] **Official debug beacons (2026-12-13).** `WorldViewport` now renders
+  `LLViewerObjectList::renderObjectBeacons` (`llglsandbox.cpp:706-796`): the depth-disabled
+  25%-alpha pass with the 2 m X/Y cross, 50 m Z line and 0.1 m cube, then the depth-tested crisp
+  0.5 m cross and cube, plus the LLHUDText label (z-compare off). Lines are camera-facing ribbons
+  width-sized in screen pixels and drawn through the selection shader with `uThickness=0`; labels
+  reuse the hover-text rasterizer and name-tag batch. The pathfinding window's **Show beacons**
+  checkbox feeds matched rows through `MainViewModel.RequestDebugBeacons` (blue linksets, red
+  characters). `POST /input action=beacon` adds a marker at region-local `x`/`y`/`z` or an observed
+  `objectId` with `label`, `color`/`textColor` (RRGGBB/A), `width`, `seconds` (0 = until cleared)
+  and `clear:true`; status exposes `debugBeaconReady/Count/Vertices/Min/Max/CrispNdc*`. Two units
+  bugs found during live verification: cross offsets must be converted from SL Z-up to render
+  Y-up per endpoint, and `_currentFieldOfView` is radians, not degrees (the first meant a dot,
+  the second a sub-pixel ribbon). Fixture A/B at eye (125,128,45): the full magenta cross and
+  label appeared, `debugBeaconVertices=180` (15 segments × 6 vertices × 2 passes), and clear plus
+  the 1-second expiry returned the count to 0. The six-view render regression still passes with no
+  beacons active (largest mean 0.365 on reflection, within tolerance). Five `WorldDebugBeaconTests`
+  cover the segment layout, crisp extents, pixel-width ribbon math, degenerate segments and
+  defaults; 1,078 Avalonia tests pass. This overlay is the rendering primitive for the Beacons
+  window categories, which landed in the next bullet.
+
+- [x] **Beacons floater categories (2026-12-13).** The View > Beacons window (Ctrl+Alt+Shift+N,
+  `showBeacons` action) now ports `floater_beacons.xml`/`llfloaterbeacons.cpp`: Beacons master
+  switch, width 1–16, and Physical, Scripted, Touch only, Sound sources, Particle sources and Media
+  sources checkboxes, with Scripted/Touch mutually exclusive.
+  `WorldBeaconCategoryScanner` scans `Objects.GetObserved()` once per world tick while the window is
+  open and applies the pipeline predicates (`renderPhysicalBeacons`, `renderScriptedBeacons`/
+  `renderScriptedTouchBeacons`, `renderMOAPBeacons`, `renderParticleBeacons`, and the audio-source
+  loop): green physical, red scripted/touch, white media, light-blue particles, yellow sound, all
+  at alpha 0.5 and no labels (matching `addDebugBeacon(..., "")`). Scripted/touch mark roots only;
+  physical/media/particle/sound include linkset children with composed region positions (no
+  inherited scale, avatar-parent/attachment subtrees skipped). Beacons exist only while the window
+  is open, matching the pipeline's `instanceVisible("beacons")` gate. `beaconCategories` drives the
+  same options headlessly and returns the scan count plus up to 32 positions. Rendering
+  optimizations after live measurement: ribbons are bucketed by colour/pass (761 scripted beacons
+  → 2 draw calls), only beacons inside draw distance and the view frustum are built (unculled cost
+  was ~58 ms/frame), and the nearest 256 visible markers are kept. Status exposes
+  `debugBeaconRenderedCount/DroppedCount/CulledByDistance/CulledByFrustum/DrawGroups/BuildMs/
+  DrawMs`; a live 167-visible-marker frame measured ~8.5 ms build + ~3.5 ms draw. Six scanner tests
+  cover category predicates, linkset composition, root-only scripting, avatar/attachment skips and
+  disabled states; 1,084 Avalonia tests pass. Live Ahern: the window opened via the action, its
+  UIA checkboxes toggled Physical (30 beacons) and Scripted (724 beacons), and the captured
+  pavilion view showed the red crosses with two batched draws.
+
+  **Highlights mode (2026-12-13).** The window now also has a Highlights checkbox: it feeds the
+  distinct `ObjectId`s carried by the category beacons to `WorldViewport.SetCategoryHighlights`
+  (nearest 128), which extracts their triangles with `WorldSelectionGeometry` and draws them
+  through the selection shader with `uThickness=0`, 50%-alpha red, LEQUAL depth, depth writes off
+  and back-face culling on — the port of `pipeline.cpp` renderHighlights -> `LLFace::renderSelected`
+  (`LLGLSPipelineAlpha` only enables blending; the renderer's normal culling still applies). The
+  set comparison avoids re-extracting on the once-per-second rescan. Both the highlight and the
+  selection static caches now key on the `_meshUploads` serial instead of `WorldMesh.Generation`:
+  the generation is the region id and never changes across streaming rebuilds, so an extraction
+  made against an early partial mesh stayed pinned (observed as a 216-index highlight in one run).
+  The extractor also pre-filters packed cells by their pick tables and matches per-vertex pick tags
+  against a precomputed object-index set, so re-extracting after an incremental cell upload does
+  not hash a Guid per triangle or scan cells that cannot contain a selected object. The
+  bounds-fallback pass captures the scene only when a selected root's own triangles are absent,
+  rather than on every re-extraction. Status adds
+  `categoryHighlightObjects/categoryHighlightIndices/categoryHighlightStaticExtractions` and
+  `beaconCategories` accepts/returns `highlights`. Live Ahern A/B (forced daytime, scripted
+  category): 40,218 pixels changed with a visible red tint on the scripted furniture (20,373 after
+  the culling fix); physical highlights changed 242,193 pixels at the underwater vehicle view;
+  toggling the UIA Highlights checkbox drove `categoryHighlightObjects` 128 → 0 → 128. The
+  serial-keyed run kept 128 objects / 35,103 indices through static uploads 73→74, and the
+  extraction counter advanced 2→3 exactly with that upload; a selected scripted object kept
+  11,880 selection indices across upload 85→86. 1,091 Avalonia tests pass (category beacons now
+  carry their object id).
+
+- [x] **Editable object permissions (2026-12-13).** The in-world Object properties window now has
+  the official `LLPanelPermissions` edit rows below the read-only matrix: **Share with group**
+  (sets Group Move|Modify|Copy together), **Anyone: Move/Copy**, and **Next owner:
+  Modify/Copy/Transfer**. `ObjectPermissionEditRules` ports the enable gates: self-owned, or
+  group-owned under the active group with GP_OBJECT_MANIPULATE (1 << 38); everyone move needs owner
+  move, everyone copy needs owner copy+transfer, next-owner modify/copy need the base mask bits, and
+  next-owner transfer needs next-owner copy. Each click calls
+  `MainViewModel.ApplyObjectPermissionAsync` -> `Objects.SetPermissionsAsync`
+  (`ObjectPermissions`); failed changes re-sync the checkboxes with the last readback. The window's
+  rows now carry unique `Change …` automation names so they do not collide with the read-only
+  matrix. Diagnostics: `/input showObjectProperties id=` opens the window, and
+  `/input setObjectPermission id= field=owner|group|everyone|nextOwner permissions=move,copy,… enabled=`
+  drives the same path and returns `permission.updated/error`. Library fix found live: the
+  root-object gate rejected every worn attachment because its root is parented to the avatar; the
+  controller now accepts a linkset root whose parent is the self avatar (via a new
+  `SelfAvatarLocalId` delegate) while still rejecting child prims. Five rule tests (ownership, group
+  power, mask gates, group sharing) pass. Live Ahern: the window showed all six editable rows with
+  the expected gates for the account's no-modify attachment; enabling everyone move now reaches the
+  simulator and times out as `ObjectPermissionsReadbackTimeout` (the item ignores permission
+  changes), instead of the old `PermissionsRequireRootObject`. 1,089 Avalonia + 1,225 core tests
+  pass.
+
+- [x] **Sale editing in Object properties (2026-12-13).** The properties window now has the official
+  sale controls: **For sale**, **Price (L$)**, **Sell as** (Original/Copy/Contents) and **Save
+  sale**, backed by `MainViewModel.ApplyObjectSaleAsync` -> `Objects.SetSaleInfoAsync`
+  (ObjectSaleInfo). Gates mirror `LLPanelPermissions`: self-owned, or group-owned under the active
+  group with GP_OBJECT_SET_SALE (1 << 39), plus owner transfer; this client's library also requires
+  owner modify and a root object. The library already rewrites Buy/Touch across the linkset when
+  the for-sale state flips and confirms properties. Failed saves re-sync the fields from the last
+  readback. Diagnostics: `/input setObjectSale id= type=notForSale|original|copy|contents price=`
+  returns `sale.updated/error`. New rule test for the set-sale power. Live Ahern: all four controls
+  rendered disabled for the account's no-modify attachment, and `setObjectSale` returned
+  `ObjectNotModifiable`; a successful sale needs a modifiable owned object. 1,091 Avalonia tests
+  pass.
+
+- [x] **Render allocation profiling and HUD overlay throttle (2026-12-13).** The live Ahern crowd
+  frame was profiled at quality 1: render CPU ~40–55 ms, scene ~20–29 ms, mesh upload ~5–8 ms, and
+  ~0.5–0.75 MB allocated per frame. `renderScale` (0.5-1.0 scene target) is a new perf A/B action;
+  half resolution changed 8.2 → 8.6 FPS in the same view, so the frame is CPU-submission/upload
+  bound rather than GPU raster bound (FPS is also compositor-sensitive; foregrounding the window
+  roughly doubled it, so benchmarks must activate it). New last-frame stage allocation counters
+  (`frameLoop.sceneAllocatedBytesLastFrame`, `meshUpload…`, `particle…`, `hud…`, plus static/self
+  avatar/remote avatar/flexible/HUD-mesh upload splits) traced the churn to `UpdateHudMesh`: the
+  wide scene revision changed almost every frame, so the HUD overlay rebuilt from a full
+  `Scene.Capture()` each time (340–540 KB/frame). Fixes: HUD rebuilds are capped at 4 Hz (immediate
+  on a region/self-avatar/aspect change), and `WorldScene.CaptureHud` now captures only the self
+  avatar and its HUD attachment subtrees (ancestors included, unrelated prims/avatars/skins
+  excluded) instead of the whole scene. Live after: most frames allocate <100 bytes; a rebuild
+  frame ~0.33 MB (down from ~0.57 MB), and the worn HUD panel still renders. Hover-text collection
+  also had a full-capture-per-revision path; it now rescans ids at most once per second and resolves
+  current objects by id (positions still update). New `CaptureHudIncludesOnlyTheSelfAvatarAndItsHudSubtrees`
+  test; 1,090 Avalonia tests pass, and all six render-regression views (including `hud`) still
+  pass. Deeper CPU-submission/static-batch merging remains open.
+
+- [x] **World chat bar hidden until Enter.** The World tab's nearby-chat bar is now bound to
+  `MainViewModel.WorldChatOpen` (false by default), so it no longer covers the bottom of the 3D view
+  until needed. Enter from the world sets the property before focusing; a successful send clears the
+  line and folds the bar away; Escape folds it away without sending (the draft survives for the next
+  open); a property-change hook returns focus to the viewport so movement keys are not routed into
+  the hidden text box. `worldChat` reports `open` in addition to `text`/`focused`/`canSend`. Live
+  Ahern: initial `open:false`; `key key=Enter` produced `focused:true, open:true`; typing and Enter
+  sent "world chat hide live test" (own Nearby line confirmed in `/chat`) and returned
+  `focused:false, open:false`; Escape closed with the draft retained. The diagnostics `key` action
+  now raises injected key events on the source control — the window tunnel handlers still run first —
+  instead of raising only on the window, which previously never reached control-level KeyDown
+  handlers such as the world bar's Enter-to-send (the response's `handled` flag had masked this).
+- [x] **World-view chat bar at the bottom of the screen.** Implemented a themed nearby-chat bar
+  docked to the bottom edge of the 3D World tab (`WorldChatBar`/`WorldChatComposer`, always
+  visible). Enter from the world focuses the bar without switching tabs (the old behaviour switched
+  to the Chat tab); Enter in the bar sends through the normal nearby-chat path (channels, gestures,
+  commands) via `MainViewModel.SendWorldChatAsync`, which saves and restores the selected
+  conversation and its draft, then clears the bar. Escape returns focus to the viewport, and the
+  window tunnel handler also handles Escape when the bar is focused so injected-key diagnostics
+  behave. Typing is gated by the existing text-entry check, so movement/camera/gesture keys do not
+  fire. `worldChat` input action: `text` sets the bar, `focus:true` selects the World tab and
+  focuses it, `send:true` sends, and the response reports text/focused/canSend. Live Ahern:
+  `focused:true` after `key key=Enter`, Escape focused false, sent "world chat bar live test"
+  appeared as an own Nearby message and the bar cleared. 941 Avalonia tests pass.
+- [x] **Inverted mouse pitch.** Mouselook, flycam and third-person/Alt-drag orbit now raise the view
+  when the pointer moves down (`deltaY` positive): the mouselook/flycam pitch terms add the delta,
+  the orbit delta is no longer negated, and `WorldSceneTests.FlycamMousePitchIsInverted` pins the
+  direction. Yaw and dolly are unchanged; this intentionally diverges from the official mouse
+  binding at the user's request.
+
+## Static rebuild invalidation round (2026-12-12)
+
+- [x] **Linked-child updates no longer clear the whole static cache.** `MarkObjectStaticCellsLocked`
+  used to treat every child-prim update as unknown (`ParentLocalId != 0`) and bump the static-cell
+  epoch, so one child edit forced `WorldStaticCellCache.BeginBuild` to drop all 64 cells. In a busy
+  region whose mesh LOD/geometry updates arrive for linkset children, the renderer never converged:
+  live Ahern rebuilt 8 cells (~813k vertices, 326 MB, 3.1 s static-object phase) every few seconds.
+  The scene now resolves a child's world origin through its parent chain
+  (`TryResolveWorldPositionLocked`, the same local*parent composition as
+  `SecondLifeCoordinates.ResolveRigidTransform`) and marks only the old and new containing cells.
+  Children can stream before their parent, so an unresolved chain marks the linkset-local fallback
+  cells the builder uses, and a parent add/remove walks the descendant subtree
+  (`MarkChildStaticCellsLocked`) to invalidate the resolved and fallback cells. Only reparenting and
+  bulk operations (clear/replace/translate) still clear every cell.
+  Diagnostics: `renderer.scene.updates` now carries `StaticCellEpochBumps`,
+  `StaticCellUnresolvedChildMarks` and `StaticCellMarks`. Live Ahern after the change: the epoch
+  stayed at the two bulk bumps for the whole session (was +99 from late-arriving linksets), the
+  static-object phase dropped to ~110–500 ms and cells were reused (4–6 per build); during the
+  initial streaming burst the interval was ~86–99 ms and it improved as the region settled. The
+  earlier session with only the first half of the fix measured 8.2 → 13.7 FPS and scene CPU
+  59.6 → 32.9 ms. The fixture is unchanged (p50 16.69 ms, scene 1.06 ms) and all six regression
+  views pass. Tests: `WorldSceneTests` covers cross-cell child resolution, same-cell updates, the
+  orphan fallback, parent-arrival subtree invalidation, parent removal and the existing bulk-clear
+  paths; 940 Avalonia tests pass.
+- [x] **Draw-batch diagnostics for agent triage.** `/batches` accepts
+  `?kind=static|self|remote|flexible`, narrowing both the totals and rows to one mesh, and each row
+  now carries the material tint colour, texture scale/offset/rotation and normal/specular texture
+  ids in addition to the texture/alpha/flags it already reported. This makes it possible to tell
+  whether the tiny batches reported by `sort=smallest` share a real material or differ in a field
+  the old row hid. Live Ahern sample: 766 flexible batches for 5,476 triangles (239 distinct
+  materials, 758 tiny), plus roughly 2.4k static batches. The tiny tail is dominated by Blend
+  slots that `BuildBatchSet` intentionally keeps per-slot (each face is an alpha-sort unit, like
+  `LLDrawPoolAlpha::renderAlpha`), not an accidental split; several avatar-material texture scales
+  are very large (e.g. 8.6e6), which is expected for mesh UV compensation but worth remembering
+  when judging merge candidates.
+
+## Renderer parity audit round 2 (2026-12-13)
+
+A second read-only audit compared the main render path against `newview`/`llrender`. One item landed
+and four are recorded with source references:
+
+- [x] **Terrain detail is per patch, not per draw distance.** The static build chose one render
+  stride for every patch from the draw distance and applied it to the whole region, so at the
+  fixture's 128 m draw distance the ground under the camera was built on a 2 m grid (4 m at 192 m),
+  flattening small terrain features. `WorldMeshBuilder.TerrainDetailStepForDistance` now ports
+  LLPatchVertexArray's render-level table with `DEFAULT_DELTA_ANGLE 0.15` over 1 m per grid
+  (llsurfacepatch.cpp:1015-1054): under 26.7 m keeps the 1 m grid, 26.7–53.3 m uses 2 m, and
+  beyond that 4 m. The 4 m cap is deliberate until edge stitching exists, because our patch builder
+  only welds shared edges at equal steps (the viewer's 8/16 m strides would open T-junctions).
+  `WorldTerrainGeometryCache` already keys on the step, so near and far patches cache independently.
+  Density-24 fixture: static vertices 248,768 → 239,648, visible static triangles 51,098 → 34,394,
+  and the terrain build phase 58 → 44 ms, while the near ground gained detail. All six regression
+  views still pass (largest delta: reflection mean 0.365, well under tolerance), so the baselines
+  did not need replacing. Tests: `TerrainDetailTests` pins the distance thresholds and the NaN
+  fallback, and `WorldSceneTests` covers near detail at long draw distances and far coarsening.
+- [x] **Parcel ban/access lines now render.** `ParcelCollisionReceivedEvent` carries the collision
+  reply's `RegionHandle` (and the public `ParcelCollisionSequenceIds`), the view model converts the
+  64x64 blocked-cell bitmap into a `WorldParcelBanLines` state placed at the region's scene offset,
+  and `WorldViewport.BanLines.cs` ports `writeSegmentsFromBitmap` (XOR south/west edges on a 65x65
+  grid, shared edges cancel) and `renderCollisionSegments`/`renderOneSegment`: vertical walls from
+  the terrain to +50 m, or +5000 m for a banned sequence, with the official 5–13 m alpha ramp
+  around the avatar, 2 m UV tiling for the diagonal stripe band, depth test on and depth write off,
+  cull off, drawn after particles. The 10-second `ShowBanLines` window is enforced; state clears on
+  region transitions and session end. Textures are procedural stand-ins for the viewer's local
+  `world/NoEntryLines.png` / `NoEntryPassLines.png` (yellow blocked / green pass, matching the band
+  layout; the pass image omits the painted "L$" glyphs). Diagnostics: the `banLines` input action
+  injects a synthetic block (`mode=blocked|pass|banned`, `cellX/cellY/cellWidth/cellHeight`,
+  `clear=true`) since the fixture has no simulator to refuse entry; `/status.renderer.frameLoop`
+  reports `banLineReady/Visible/Banned/Segments/Vertices`. Offline fixture: a 4x4-cell block
+  produced 16 boundary segments / 78 visible vertices, yellow blocked, green pass, 5000 m banned
+  walls, and expired to invisible after ten seconds; screenshots `agent-temp/ban-lines-*.png`.
+  Tests: `WorldParcelBanLinesTests` covers LSB-first packing, one-cell edge extraction, shared-edge
+  cancellation and the empty bitmap; 930 Avalonia tests pass.
+- [x] **Classic hair/skirt transparent three-pass draw.** Hair and skirt faces are marked
+  `WorldSurfaceMaterial.AvatarTransparent`; the main-view transparent pass applies
+  LLViewerJoint's sequence (llviewerjoint.cpp:95-130): above `MIN_PIXEL_AREA_3PASS_HAIR` (64x64 px,
+  from the batch's projected bounding radius) a colour pass with depth writes and culling off, a
+  depth-only pass with the colour mask off, and a second colour pass; below it, an inside
+  front-culled pass and an outside back-culled pass that writes depth. `DrawBatch` gained an
+  `avatarTransparentPass` override for the blend/depth/cull/colour-mask state, the cull mode is
+  restored to back afterwards, and mirror/probe captures keep the single-pass draw like
+  `sReflectionRender`. `drawStats.avatarTransparentThreePassBatches`/`TwoPassBatches` report the
+  last main pass. Live Ahern: 2 three-pass batches on screen; 933 Avalonia tests pass.
+- [x] **Legacy TextureEntry emboss bump.** Materials already carried the `Bump` byte (1-3); the
+  shader now uses it for classic materials with no normal map or PBR data. Instead of generating
+  separate brightness/darkness textures like LLDrawPoolBump, the fragment shader samples the
+  diffuse texture's luminance at four neighbouring texels (using the uploaded texture's texel
+  size as `uBaseTexel`) and builds a tangent-space normal, with darkness (2) flipping the polarity
+  and both (3) using a softer strength; `cotangentFrame` then maps it into world space, with the
+  old profile fallback left untouched. New uniforms are cached through the material-uniform slots.
+  Diagnostics: the `legacyBump` input action (`mode` 0-3) forces a mode for A/B captures and
+  `drawStats.legacyBumpOverride` echoes it; `/materials?feature=bump` located 54 objects / 2,425
+  bump faces in Ahern. Live A/B: brightness vs darkness captures changed 37.75% of pixels
+  (mean 30), proving the path is active; mode 0 restores the material's own values.
+  933 Avalonia tests pass.
+- [x] **HDR scene target and tonemapping.** The official defaults to HDR with ACES tonemapping
+  (mix 0.7) and `RenderExposure` (settings.xml:16718/10384/10395, pipeline.cpp:7294-7303,
+  postDeferredTonemap.glsl:38-52), so bright surfaces roll off instead of clipping. The scene
+  target can now be RGBA16F (`EnsureSceneTarget`/`CreateSceneTarget`), the world and sky shaders
+  write linear colour under `uHdrScene`, refraction/water/reflection/probe samples decode the
+  scene copy through `decodeSceneColor` (a no-op in HDR), and the post shader applies exposure,
+  ACES Hill (mode 1) or Khronos Neutral (mode 2), `tonemap_mix` (0.7) and the sRGB encode when
+  `uLinearInput > 0`. Bloom uses the HDR threshold (1.0/0.5) when the target is active and the
+  LDR threshold (0.9/0.1) otherwise. The preference is `WorldTonemap` (Preferences > World, off by
+  default) and the `tonemap` input action drives enabled/mode/exposure/mix for live A/B; the
+  status frame loop reports `hdrTonemapRequested`/`hdrSceneActive`/`tonemapMode/Exposure/Mix`.
+  ANGLE finding: `glTexImage2D` with `internalFormat=RGBA16F` and a null data pointer still
+  validates the external type on Intel D3D11; passing `GL_UNSIGNED_BYTE` left the texture
+  incomplete (`GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT`, status 0x8CD6) while `GL_HALF_FLOAT`
+  succeeds. GPUs that still reject the format fall back to RGBA8 and log "Scene target format
+  unsupported". Live Ahern: RGBA16F active, exposure 1 vs 4 moved mean luminance 26.7 → 47.7
+  (tonemap off: 30.2), water/reflections intact; fixture regression passes and the LDR path
+  stays the default. The HDR encode now uses srgbF.glsl's exact piecewise `linear_to_srgb`
+  (1.055·pow(c, 0.41666) − 0.055 with the 12.92 linear toe) instead of the pow(1/2.2)
+  approximation; the LDR path keeps the historical approximation so existing baselines hold.
+  940 Avalonia tests pass.
+- [x] **Dynamic exposure (eye adaptation).** Implemented with the official parameters
+  (`generateLuminance`/`generateExposure`, pipeline.cpp:7128-7239, 8054-8056; exposureF.glsl;
+  tonemapUtilF.glsl:121-151): coefficient 0.175, speed error 0.1, speed target 2 s, exposure range
+  `1/(sqrt(2.2)*2)` … `sqrt(2.2)*2` (≈0.337…2.966). The post tonemap multiplies `RenderExposure`
+  (our `uExposure`) by the sampled 1x1 exposure map. ANGLE rejects `glGenerateMipmap` on RGBA16F
+  with `INVALID_OPERATION` (0x502), so instead of the official 32x32→mip chain the luminance shader
+  averages an 8x8 grid over the same centre-60% window (with the downward nudge and the
+  diffuse-luminance 0.5 scale for non-sky pixels) into one 1x1 texel in a single pass; the exposure
+  pass ping-pongs 1x1 RGBA16F textures for temporal history and samples the luminance texel
+  directly (no mip sampling, so the compatibility shaders stay ES 1.00-safe). Diagnostics:
+  `frameLoop.autoExposureActive` and the on-demand `exposure` input action, which requests a
+  render-thread `glReadPixels` of the 1x1 map and returns `{active, value}` (the read stalls, so it
+  is not per-frame). Live Ahern night: `autoExposureActive:true`, value settled 2.93→2.91 (near
+  expMax), screenshot mean luminance 20.2 versus 9.5 with fixed exposure 1 and 24.1 for the LDR
+  legacy path; the scene looks properly exposed instead of near-black. The official
+  `RenderHDREnabled` still defaults to 1 while our `WorldTonemap` preference stays off by default,
+  since making it on would change stored regression baselines.
+
+- [x] **Contrast adaptive sharpening (CAS).** Ported from `LLPipeline::applyCAS`
+  (`pipeline.cpp:7477-7529`) and `CASF.glsl`. When the HDR tone-map path is active and the sharpness
+  is above zero, the post pass now renders tone-mapped *linear* colour into a full-resolution
+  RGBA16F target (`uLinearOutput` skips the sRGB encode, exactly like the official tonemap with
+  `gamma_correct=false`); a second pass ports CASF's non-scaling 3x3 filter with
+  `CAS_BETTER_DIAGONALS` and the per-channel `CAS_SLOW` weights, the `CasSetup` sharpness curve
+  (`sharp = -1/mix(8, 5, sat(sharpness))`), point-sampled texel centres, and then applies
+  `linear_to_srgb` itself. The LDR path never CASes, matching the official `hdr` branch. The exact
+  reciprocal is guarded for black pixels (0/0), which the reference avoids through its approximate
+  reciprocal. Decisions: shipped **off by default** (`ViewerSettings.WorldCasSharpness = 0`) so the
+  six stored regression baselines keep their look; the Preferences > World "Sharpening (HDR post)"
+  choice offers Off/0.2/Official 0.4/0.7/1.0, and the `cas` input action sets it live
+  (`enabled`, `sharpness`; default 0.4). `/status.renderer.frameLoop` reports `casSharpness` and
+  `casActive`. Fixture verification: `casActive:true` with `hdrSceneActive:true`, on/off captures
+  differ (mean 1.26, 1.3% of samples at 0.4), sharpness 1.0 still renders a full image (mean
+  luminance 144.7, no NaN/black), and disabling the tonemap flips `casActive` false. 953 Avalonia
+  tests pass.
+
+## Input interaction round (2026-12-13)
+
+A read-only comparison against `newview`'s tools and menus found five gaps. The three small ones
+landed:
+
+- [x] **Official global chords.** Alt+Shift+S toggles sit/stand (`LLSelfToggleSitStand`),
+  Alt+Shift+A stops the avatar's animations, Ctrl+R toggles always-run and Ctrl+Shift+H teleports
+  home, matching `menu_viewer.xml`'s accelerators; the World menu now carries Teleport home and
+  Set home to here, the latter writing the current position and heading through
+  `AgentClient.SetHomeLocationAsync`. The F1 shortcut list includes the new chords. Preferences
+  also accepts the official Ctrl+P accelerator and Exit accepts Ctrl+Q (menu_viewer.xml), while
+  Ctrl+, and Ctrl+D remain.
+- [x] **Pay is offered for residents and money-taking objects.** Other avatars get the
+  `menu_avatar_other.xml` Pay entry, and any part or linkset root with `FLAGS_TAKES_MONEY` gets
+  Pay even when its click action is not Pay (`EnablePayObject`, llviewermenu.cpp:7097-7116); the
+  dialog action now passes `isObject: false` for avatars.
+- [x] **Land context menu.** A ground right-click now resolves the agent's current parcel
+  (`MainViewModel.ResolveLandInteraction`, the synchronous stand-in for `LLToolPie::selectParcelAt`)
+  and adds About Land…, Buy This Land… (with the sale price) and Buy Pass… (with the pass price)
+  when the parcel is not agent-owned and carries the matching flags, before Sit here/Zoom. About
+  Land reuses the existing window; the two purchases confirm through `ConfirmAsync` and then call
+  `ParcelClient.BuyParcelAsync`/`BuyPassAsync`, so no purchase happens without a dialog. Live Ahern:
+  right-clicking protected ground recorded `AboutLand, SitHere, ZoomIn` in the context-menu
+  diagnostics (no buy entries on non-sale public land). Tests cover the full entry order, labels and
+  the owned/not-for-sale suppressions; 935 Avalonia tests pass.
+- [x] **Hover tooltips (LLToolPie::handleToolTip).** The throttled hover pick now publishes an
+  object/land target with its pointer position; the view model resolves the official text — object
+  name with the `L$price: ` prefix when for sale or `(no name)` (TooltipPrice/TooltipNoName),
+  attachment → wearer's resident name, avatar → display name, and `Land: name` / `Owner: owner`
+  with Public/(Group) forms for land, gated by `ShowLandHoverTip` (default off). Object identity
+  comes from `RequestObjectPropertiesFamily` (cached, one request per object per minute; the old
+  radar/observed properties are fallbacks), and resident owner names resolve through the name
+  service into a small cache. The shell draws a click-through dark overlay at the pointer (not an
+  Avalonia ToolTip: a popup steals pointer-over and broke the hover state) and re-resolves it twice
+  a second so late property/name replies replace the placeholder. The real source shows only the
+  price prefix + name for objects (not description/owner); `/hover` still reports name,
+  description, owner, forSale and salePrice for agents. `hoverTips` (`enabled`, `land`) A/Bs the
+  feature and land tips. Live Ahern: "Telehub (Do Not Delete)", "BadCoder (badcoder)", "WA_Floor_Trans",
+  "(no name)" → "Object" after the family reply, and "Land: Ahern Welcome Area - Protected Land /
+  Owner: Governor Linden (governor.linden)" with the owner resolved asynchronously; overlay
+  screenshots `agent-temp/hover-overlay2.png`, `agent-temp/hover-land.png`. The synthetic `move`
+  action now also runs the hover path. Tests: `WorldHoverTipTests` pins the price prefix, the
+  `(no name)` fallback and the land/owner forms; 933 Avalonia tests pass.
+
+## Performance measurement and particle upload round (2026-12-13)
+
+- [x] **The world-fixture benchmark was reporting the load phase, not steady state.** The script
+  warmed up but never reset the frame-timing window, so the 600-frame percentiles still contained
+  the one-off static build/upload hitch (dense fixture: `lastStaticMs` 350–390 ms, 85 MB allocated)
+  and the reported CPU stage means covered the whole session. It now POSTs `resetPerformance`
+  after warmup, samples the reset window, and reports `renderer.stagesAverage` (plus `stagesLast`
+  for the single-frame view). `/status` also exposes `renderer.stageSamples` so a reader can tell
+  how many frames the average covers. With the fix, the density-24 fixture holds **P50 16.7 ms,
+  P95 33.1 ms with 92% of frames under 18 ms, CPU render 3.0 ms** on the Intel Iris Xe host; the
+  earlier 32 ms P50 readings were the pre-reset window. A second cause was found in the same run:
+  the benchmark did not set an isolated settings file, so it benchmarked the developer's saved
+  quality/resolution/window preferences rather than the defaults. It now writes a throwaway `{}`
+  settings file exactly like `start-world-fixture.ps1` (and deletes it), so runs are comparable and
+  the real settings file is never read or modified. Per-stage means in the steady state: scene
+  1.7 ms, particles 0.5 ms, spot shadows 0.2 ms.
+- [x] **Particle vertex path: removed the per-frame staging copy.** `CaptureBatches` used to build
+  `WorldParticleVertex` pools and `DrawParticles` then copied every vertex into an 18-float
+  interleaved `float[]` before upload. Measured at ~2,550 live particles from the fixture's
+  stress emitter (`LIBFOPSLOP_WORLD_FIXTURE_PARTICLES`): collect 0.7 ms, vertex/sort 2.3 ms,
+  staging 1.2 ms, submit 0.5 ms, simulator 0.8 ms. The vertex struct is now the GPU layout itself
+  (position, normal, UV, colour = **12 floats**, normal carried by the vertex instead of a shader
+  constant), and each batch's pool uploads directly with `BufferSubData`. Staging is gone, the
+  upload is 33% smaller, and there is no growing float buffer. New diagnostics split the capture
+  into `particleCollectMilliseconds`, `particleSortMilliseconds` and
+  `particleVertexMilliseconds`; `stagesAverage.ParticleMilliseconds` tracks the total. The
+  simulator's per-frame `_emitters.Values.ToArray()` was also replaced with a reused snapshot
+  list. `CapturedVerticesCarryTheViewNormalInTheGpuLayout` pins the 12-float contract and normal;
+  915 Avalonia tests pass and all six render-regression views still match (beam view within the
+  0.5% tolerance).
+
+## Viewer parity audit (2026-12-12)
+
+A read-only audit compared the official viewer against our renderer/input and produced this
+priority list. Two items were fixed immediately; the rest are open with evidence.
+
+- [x] **Mouselook hides the world avatar; right-click is inert.** First person now builds the self
+  overlay with an empty id (LLAgent::needsRenderAvatar hides the body, hair and attachments), and the
+  effective id is tracked so toggling mouselook rebuilds the overlay. The right-button branch returns
+  early in mouselook (LLToolPie only opens the pie outside mouselook). Live: self overlay
+  22,127 vertices / 36,874 triangles → 0/0 in mouselook, right-click left `selectedObjectId` and
+  `lastClickAction` null, Escape restored the overlay. Worn flexible/glTF-animated attachments are
+  emitted by the dynamic prim mesh, which now takes the mouselook self avatar id and skips that
+  avatar's worn dynamic objects; remote residents' flexible attachments stay visible, and toggling
+  mouselook is part of the dynamic rebuild key (`WorldMeshBuilder.Build`'s `excludeWornAvatarId`,
+  unit test `DynamicBuildCanExcludeOneAvatarsWornObjectsForMouselook`).
+- [x] **Seated Ctrl+Alt pitch chords.** key_bindings.xml sitting maps Ctrl+Alt+E/C and
+  Ctrl+Alt+PageUp/PageDown to spin_over/spin_under, but `SittingCameraForKey` returned None and the
+  handler fell through to jump/down. It now maps those chords to OrbitUp/OrbitDown
+  (`OfficialSittingCameraKeysMapToTheOrbitCamera`); 882 Avalonia tests pass.
+- [x] **Name tags and hover text are depth-occluded like the official HUD (medium).** Official
+  LLHUDNameTag renders with GL_LEQUAL depth test and writes no depth, disabling depth only for a tag
+  whose object is below the region's water while the camera is above (NametagOverWater,
+  llhudnametag.cpp:294-308); LLHUDText is depth-tested too (llhudtext.cpp:100-107). Our pass now
+  depth-tests both. With a scene target, the fragment shader samples the scene target's depth
+  (`_sceneDepthTexture`, the same 16-bit target SSAO/water use) because the HUD draws after the scene
+  resolves to the backbuffer; without a scene target (Low quality) it falls back to a fixed-function
+  GL_LEQUAL test against the backbuffer using the anchor's window depth. Every quad carries its
+  anchor's window depth (a camera-facing billboard is a plane of constant view depth), underwater
+  resident tags skip the compare (`uDepthTest` = 0, like GL_ALWAYS), and hover text always tests.
+  `TryProjectToScreen` gained a window-depth out; `nameTagDepth` A/Bs the test at runtime. Live
+  fixture (7 crowd avatars behind the fixture wall): depth on hides all seven
+  (`agent-temp/tagdepth-wall-on.png`), off draws them through the wall
+  (`agent-temp/tagdepth-wall-off.png`); a clear view renders them (`agent-temp/tagview.png`); the
+  live self tag still renders in third person (`agent-temp/live-tagdepth.png`). The six render
+  baselines stayed byte-identical; 883 Avalonia tests pass.
+- [x] **Name tag distance/range and self tag (small).** Official fades tags at CHAT_NORMAL_RADIUS 20 m
+  (5 m fade, indra_constants.h:266; llvoavatar.cpp:3658,3893; llhudtext.cpp:124-135,385), chat bubbles
+  at 40 m (llvoavatar.cpp:3822), and fades by apparent angle 5°→2° (llvoavatar.cpp:3618-3636). Ours
+  faded only over the last 20% of draw distance, so tags stayed large to ~77-96 m, and self was always
+  skipped although official shows the self tag in third person (RenderNameShowSelf=1) and hides it
+  only in first person. `WorldNameTags.FadeAlpha`/`ApparentAngleAlpha` now implement the 20/5 m and
+  40 m chat ramps plus the 5°→2° angle ramp; `MainViewModel.Roster` adds a self directory entry from
+  the self name values, and `WorldViewport.NameTags` draws it in third person only. Live: "BadCoder
+  Resident" tag above the avatar in third person (`agent-temp/selftag-thirdperson.png`), absent in
+  mouselook (`agent-temp/selftag-mouselook.png`); `NameTagFadeMatchesTheOfficialDistanceAndAngleRamps`
+  unit-tested, 882 Avalonia tests pass.
+- [x] **Head look-at from incoming LOOK_AT rows (large; eyes open).** `DisableLookAtAnimation`
+  defaults to **0** (enabled, settings.xml:14933-14943), contrary to an earlier assumption. Official
+  packs 57 bytes of LOOK_AT TypeData (source, target, position, type; llhudeffectlookat.cpp:50-54),
+  applies the row every frame, then LLHeadRotMotion turns torso/neck/head with 0.35/0.5 shares,
+  0.15 s/0.27 s half-lives and a 72-degree constraint (llheadrotmotion.cpp:42-47,176-255).
+  Implemented: `SimMessages.TryReadLookAtEffectData` plus LOOK_AT parsing in
+  `TryReadViewerEffects` (a targetless row's position is global and the client converts it to region
+  metres); the view model stores per-avatar targets (object target with a local offset rotated by the
+  target's orientation, absolute for mouselook/freelook, or a region position) and
+  `SecondLifeHeadMotion.TrySolve` reproduces the head/torso/neck split, smoothing and constraint on
+  top of the animated pose, composing with the point-at arm overrides in one pose rebuild. A cleared
+  row eases the head back for 0.25 s instead of snapping. The torso override replaces the animated
+  torso like the official motion, and the neck/head split strips the chest computed with the new
+  torso rotation so the final head reaches the constrained target exactly.
+  Diagnostics: `/lookat` lists retained rows and whether each is posing; the `lookAt` input action
+  injects or clears a row locally (`avatar`, optional `targetId`, `x/y/z`, `type`, `clear`) so the
+  path is testable offline. The fixture now starts the animation timer and poses avatars without a
+  login (`_renderFixtureActive`). Live fixture verification: injecting a +Y look point turned the
+  guest's head to a 71.6-degree yaw (constraint 72), `/lookat` reported `hasHeadMotion: true`, and a
+  clear returned the head to identity; the six render baselines still pass (beam mean 0.018,
+  within tolerance). Unit tests: 4 head-motion math tests, the LOOK_AT codec, and the receive-side
+  session test; 891 Avalonia and 7 effect session tests pass.
+  **Sending (mouselook):** the client now has `Effects.LookAtAsync`/`ClearLookAtAsync` with the
+  official attention priorities, per-type timeouts, one stable effect id and the 4 Hz / 5 cm gate
+  (llhudeffectlookat.cpp:394-466); a targetless row's region position gains the region origin
+  because the wire position is global. Entering or moving in mouselook broadcasts
+  `LOOKAT_TARGET_MOUSELOOK` with the target capped 2 m from the head (LimitLookAtTarget) and also
+  applies the row locally so the third-person self avatar follows; leaving mouselook sends the NONE
+  clear row. `WorldLookAtHints` (the official EnableLookAtTarget, default true) gates it. Live:
+  entering mouselook produced a `/lookat` self row (targetType 9, `hasHeadMotion:true`) with posed
+  neck/head rotations in `/skeleton`, and Escape cleared the row. New session test
+  `LookAtSendsGlobalTargetsKeepsTheIdAndHonorsPriority`.
+  **Eyes:** `SecondLifeEyeMotion` ports LLEyeMotion (llheadrotmotion.cpp:373-541): the gaze target
+  converted to head-local space with roll stripped, the 27-degree eye limit
+  (`F_PI_BY_TWO * 0.3`), the interocular vergence minus the 4-degree foveal offset, per-pair
+  vergence for the mEyeLeft/Right and mFaceEyeAltLeft/Right joints, and the 0.3-2.5 s jitter /
+  5-15 s look-away random motion with its shared timer. The solve runs with the head override so
+  the eyes aim with the post-look-at head orientation and composes into the same pose rebuild;
+  blinks stay on the existing Blink_Left/Right morph path. Unit tests:
+  `EyesTurnTowardASideTargetInsideTheAngleLimit`, `NearTargetsConvergeTheEyesInward`,
+  `JitterIsDeterministicForTheSameSeed`, `NoTargetLooksStraightAhead`. Live fixture: a +Y look
+  point produced a 26.6-degree left-eye rotation with a smaller right-eye vergence, and a clear
+  returned both eyes and the head to identity.
+  **Selection look-at:** `SetSelectedObject` now raises a `LookAtChanged` request (independent of
+  the point-at refusal rules, so avatars are valid targets), and the view model's
+  `UpdateSelectionLookAt` applies it locally and broadcasts `LOOKAT_TARGET_SELECT` with the object
+  and its local offset; a cleared selection clears the row, and mouselook keeps ownership while
+  active. Live: right-clicking an object produced a self `/lookat` row
+  (`targetType:7`, `usesObjectTarget:true`, `hasHeadMotion:true`) and posed head rotation. Note on
+  `LimitLookAtTarget`: the official clamp happens on the sender before packing (it resolves the
+  object to a position, clamps it to 2 m from the head and sends a targetless row); our mouselook
+  target is already capped at 2 m, while Select rows keep the object target (the receiver aims at
+  the true position). **Open:** jitter/look-away only run while a look-at row (or its fade) is
+  active, so avatars without look-at effects keep the animated eyes (a performance trade-off; the
+  official runs the eye motion for every avatar), and the idle/freelook/respond attention choices
+  for third person and chat (beyond the new selection path).
+- [x] **Picking ignores texture alpha, transparent faces and CLICK_ACTION_IGNORE (medium).** Official
+  rejects Ignore objects (llvovolume.cpp:4739-4761), alpha-0 faces (4847-4851) and transparent texels
+  (4882-4885), with separate transparent/visible picks for left click (lltoolpie.cpp:106-169) and a
+  transparent-refusing right click (183-193). **Done:** `TryPickSurface` takes an `ignoreObject`
+  predicate (cached per object so whole-mesh picks do not look up the scene every triangle);
+  `WorldViewport.IsPickingIgnored` feeds every interactive surface pick in `TryPickAt` (click
+  actions, grab, context menu, double-click navigation, hover/selection), so Ignore objects are
+  transparent to the ray and the object behind wins, like the official `lineSegmentIntersect`
+  rejection with the build tools closed. Faces whose texture-entry colour alpha is 0 are skipped
+  (`material.Color.W <= 0`, the official pre-hit check). `DescribePickAt` intentionally bypasses
+  the filter so diagnostics still show why a click was ignored. The decoded texture's pick mask is
+  now sampled too: `IsPickMaskOpaque` wraps the post-transform UV, applies the shader's legacy V
+  flip, and skips texels with alpha <= 32/255, matching `LLImageGL::getMask` (llimagegl.cpp:2494-2584);
+  opaque materials and hits without decoded texture data accept, like the official
+  ignore_alpha/no_texture branches. The transparent/visible pick pair is implemented too:
+  `TryPickSurface` takes `pickTransparent`, which skips both alpha checks; the left mouse-down path
+  (`TryPickForLeftClick`) computes both picks and applies LLToolPie's five-rule priority list
+  (`WorldPickPriority`, `lltoolpie.cpp:118-169`), including attachment and resolved-click-action/
+  handles-touch tests over the linkset root. Right clicks, hover, selection and double-click
+  navigation keep the visible (transparent-refusing) pick like `handleRightMouseDown`
+  (`lltoolpie.cpp:183-193`). Unit tests: the three picker cases above plus
+  `PickTransparentIncludesTexelsTheVisiblePickSkips` and a five-row
+  `TransparentPickPriorityMatchesTheToolPie` theory. **Open:** special-hover-cursor picks through
+  transparent faces and the build-tools behavior (we have no build tools, so Ignore/transparent
+  rejection is always on).
+- [x] **Incomplete avatars show the official loading cloud and tag line (medium).** With
+  RenderUnloadedAvatar off the official suppresses a not-fully-loaded avatar's body and draws a
+  cloud particle source (llvoavatar.cpp:3436-3497, lldrawpoolavatar.cpp:709-728) plus a "Loading"
+  status line (llvoavatar.cpp:3691-3753). Implemented: `WorldSceneObject.AppearanceLoaded` is the
+  inverse of `LLVOAvatar::getHasMissingParts` as our data allows (missing visual params or a
+  head/upper/lower baked texture id that is empty, invisible or the default avatar). The overlay
+  skips the body and attachments for such an avatar and emits the official angle-cone cloud
+  (inner π, outer 0, 0.02 s rate, 0.1-1 m/s, 0.8×1.0 → 0.02 scale, white 0.5 → 0 alpha, four-second
+  life, TARGET_POS + emissive) using a procedurally generated puff (`WorldCloudParticleTexture`)
+  installed once in the scene texture cache. `WorldParticleSimulator` now keeps a self-targeted
+  source's target (and existing particles' targets) on the moving source, matching
+  llviewerpartsource.cpp:187-190; proxy mannequins are skipped for clouded avatars. The name tag
+  gains the official "Loading" status word (joined after Away/Busy) and refreshes when the avatar
+  enters or leaves the cloud. `WorldRenderUnloadedAvatars` is the RenderUnloadedAvatar switch
+  (default false); the self avatar and the offline fixture always render. Diagnostics: `/avatars`
+  rows report `clouded`, and the `avatarCloud` input action forces or suppresses the state for one
+  avatar. Live fixture: forcing a guest clouded replaced its body with the puff, tagged it
+  "Loading" and reported `clouded:true`/`tier:none`; disabling restored the body and tag
+  (`agent-temp/cloud-on2.png`, `cloud-off.png`). Unit tests: loading tag line, cloud overlay
+  emitter, moving self-targeted particles; 894 Avalonia tests pass and the six render baselines are
+  byte-identical. **Texture-download completeness:** the cloud now also waits for the head/upper/
+  lower bakes to be decoded in the scene texture cache, capped at the official
+  MAX_TEXTURE_WAIT_TIME_SEC (60 s, llvoavatar.cpp:8647-8697). A 4 Hz `RefreshCloudAppearanceStates`
+  pass in the avatar tick re-evaluates every avatar (textures finish outside the appearance event)
+  and updates the scene flag/tag line; a per-avatar "textures loaded once" latch keeps a later cache
+  eviction from re-clouding a visible avatar, and a changed appearance resets the latch for the new
+  bake ids. **Impostor suppression:** `UpdateImpostorBakes` skips clouded avatars and
+  `PruneImpostorCards` deletes their cards, so a loading avatar never shows a stale body card
+  (lldrawpoolavatar.cpp:709-731). Live fixture: a forced cloud survived the periodic refresh for
+  several seconds, disabling restored `tier:full`, and the six render baselines stayed
+  byte-identical.
+- [x] **Muted residents' particle sources stop emitting (small-medium).** Official skips a source
+  when the source avatar is muted or its owner is on the mute list (llviewerpartsim.cpp:736-746).
+  `WorldSceneObject` now carries the update's `OwnerId`, `WorldParticleEmitter.OwnerId` is filled
+  for scenery and worn attachments (the latter with the avatar's id), and
+  `WorldParticleSimulator.SyncEmitters` takes the blocked-resident set and drops matching sources,
+  removing their live particles until unmuted. `WorldViewport.SyncParticleEmitters` passes its
+  `HiddenAvatars` set on both the static-only and merged paths. Unit test
+  `EmittersOwnedByMutedResidentsStopAndResume`; 887 Avalonia tests pass.
+  **Block Particle Owner is implemented too:** the right-click ray now runs a particle pick
+  (`WorldParticleSimulator.TryPickParticleOwner`) that intersects the live billboards and resolves
+  the source's owner, mirroring LLViewerWindow's `mParticleOwnerID`
+  (llviewerwindow.cpp:6575-6585); the owner rides on `WorldObjectContextRequest.ParticleOwnerId`
+  into the context menu, which appends "Block Particle Owner" for the land, object, avatar and self
+  menus when the owner is someone other than self (menu_land.xml:68-76,
+  menu_avatar_other.xml:185-193). Choosing it adds that resident's server mute without a dialog
+  (LLMuteParticle, llviewermenu.cpp:7495-7520), which the existing mute pipeline applies to both
+  avatars and particle sources. The fixture emitter now carries a stable non-self owner so the path
+  is testable offline. Unit tests: `ParticleRaysReportTheSourceOwner`,
+  `ParticleOwnersGetTheBlockParticleOwnerEntry`; live fixture right-click on the particle burst
+  produced `BlockParticleOwner` in the `/events` context-menu row.
+- [x] **Reproduce the official cloud state / test look-at etc. with fixtures.** The audit's source
+  references above are the starting points; verify each behavior live before changing defaults.
+  The fixture now covers the tag depth pass (`nameTagDepth`), crowd name tags, posed avatars,
+  look-at head/eye motion (`lookAt` + `/lookat` + `/skeleton`), the loading cloud and its tag line
+  (`avatarCloud`), and Block Particle Owner (a stable emitter owner). The remaining audit extras
+  are the minor items noted in the look-at/picking entries (idle/freelook/respond attention and
+  special-hover-cursor/build-tools pick behavior).
+
+## Texture-queue scratch crash fixed (2026-12-12)
+
+- [x] **Concurrent texture-queue scratch corrupted a HashSet.** Live teleport to Zoobyville crashed the
+  viewer with `InvalidOperationException: Operations that change non-concurrent collections must have
+  exclusive access` at `HashSet.Add` in `QueueMaterialTexture`. `_queuedTextureScratch` was a single
+  reusable instance set, but texture queuing runs both on the UI event pump (material overrides) and
+  from background texture-demand callers; concurrent `Clear`/`Add` corrupted the set. It is now a
+  `[ThreadStatic]` per-thread scratch rented through `RentTextureScratch()`, keeping the
+  allocation-free hot path without sharing. Re-ran the exact teleport: the viewer survived at 615
+  frames / 24.5 FPS in Zoobyville with `doctor: PASS`. 877 Avalonia tests pass.
+- [x] **Zoobyville worn-animesh check (same run).** 7 ObjectAnimation states, **none worn**; one
+  region display object (71 verts, 21 joints) animated with a palette. Combined with the earlier
+  Zoobyland result, worn skinned animesh content still has not appeared live; the path remains
+  unit-tested only.
+
+## Animation constraints: parsed and solved (2026-12-12)
+
+- [x] **Expose the LLKeyframeMotion constraint block.** The `.anm` parser used to skip the 86-byte
+  constraint records. It now decodes chain length, constraint type, the 16-byte source/target volume
+  names, their offsets, the target direction and the four ease times into
+  `SecondLifeAnimation.Constraints`, and `/animation?id=` reports `constraintCount`/`constraints`.
+  Wire layout validated by `DecoderReadsAnimationConstraints` (synthetic constraint round-trip); the
+  built-in stand animation reports 0 constraints. 876 Avalonia tests pass.
+- [x] **Resolve the constraint chain like the viewer does.** `SecondLifeConstraintChain.TryResolve`
+  finds the source collision volume (e.g. `L_HAND`) and walks up `chainLength + 1` parent joints,
+  requiring each to be animated by the motion, exactly as `LLKeyframeMotion::deserialize`
+  (llkeyframemotion.cpp:1977-2022) builds `mJointStateIndices`. `/animation` now reports each
+  constraint's `resolvedChain` (joint names, or null when it cannot resolve against the default
+  skeleton). Test `ConstraintChainWalksUpFromTheSourceVolume` covers the wrist/elbow chain and the
+  unanimated-parent rejection; 877 Avalonia tests pass.
+- [x] **Constraint volume positions.** `SecondLifeConstraintChain.TryFindVolume` resolves a
+  collision-volume bone by name and `VolumePosition` ports
+  `LLAvatarJointCollisionVolume::getVolumePos` (offset scaled by the volume's scale, rotated by its
+  world rotation, added to its world position) against a pose's world matrices. Test
+  `VolumePositionAppliesScaleThenRotation` covers the scale-then-rotate order and lookup; 878
+  Avalonia tests pass. This is the last primitive the chain solver needs besides the pose/ground
+  inputs.
+- [x] **Constrained content found, and playback tooling added.** Auditing all 20 built-in animations
+  through `/animation?id=` found constraints in the idle stand variants: **stand_2
+  (`370f3a20-…`, 2 constraints)** and **stand_3 (`42b46214-…`, 1 constraint)**. Both are chain-length-2
+  point constraints aimed at `BELLY`: the right hand (offset 0,0,-1.01 toward BELLY 0,-0.9,-0.2) and,
+  in stand_2, the left hand (BELLY 0,+0.9,-0.2), with ease-in 0→0.3 s and ease-out 10→10 s; the
+  resolved chains are `mWristRight/mElbowRight/mShoulderRight` and the left equivalents. The other 18
+  built-ins report 0 constraints. `/animation` now also reports each constraint's `targetType`
+  (ground/body from the `GROUND` target-volume name) and `useTargetOffset` (non-zero target
+  direction). New diagnostics `playAnimation`/`stopAnimation`/`stopAllAnimations` queue the real
+  AgentAnimation updates and wait for the echoed state; live: `playAnimation` on stand_2 signaled 2
+  animations and the pose was captured to `agent-temp/stand2-before-solver.png` for a future
+  before/after. 878 Avalonia tests pass.
+- [x] **Solve joint constraints.** `SecondLifeConstraintSolver` ports
+  `initializeConstraint`/`applyConstraint` (llkeyframemotion.cpp:826-1210). It derives the segment
+  lengths from the volume's parent chain (`lengths[0] = dist(stateIndices[1], sourcePos)`,
+  `lengths[j] = dist(stateIndices[j], stateIndices[j+1])`, total = sum + dist(source,
+  stateIndices[0])), lays out `positions[0]` as the source volume position lerped toward the target
+  by the weight, `positions[1..chainLength-1]` as the animated positions plus their share of the
+  source-to-target offset (smoothed against the stored pelvis-space history), and
+  `positions[chainLength]` as the chain root. The verlet pass (JOINT_LENGTH_K 0.7, 1-20 iterations
+  by camera distance, MIN_ITERATION_COUNT 2, velocity damping 0.7) relaxes those positions, then
+  rotations are fixed from `chainLength` down to 1 with a shortest-arc from the current child
+  direction to the new one, converted to local with the parent world rotation; stateIndices[0]
+  restores its old world rotation. Weight = the smoothed reach check (lerp 0.1/0.3) times the
+  ease-in/out `clamp_rescale` window, and the `time > easeOutStop` guard deactivates a finished
+  constraint. PLANE targets project onto the target/source normal; GROUND targets sample the land
+  height and gradient under the source volume through `RenderScene.TryGetLandHeight` and rotate the
+  result back into the avatar-local pose frame.
+  `MainViewModel.ApplyAvatarConstraints` runs before the point-at/look-at motions, solving each
+  chain and rebuilding the pose so a later chain sees the earlier rotations; solver state is keyed
+  by (avatar, animation id, constraint index), pruned when a playback changes, and exposed per
+  avatar by `/animations` (`constraints`: joints, totalLength, weight, fixupRms, lastSolve).
+  tests `SecondLifeConstraintSolverTests` cover chain initialization and rejection, a rest-pose arm
+  bent toward the belly (hand distance improves >25%, weight >0.9), the ease-window guards,
+  shortest-arc orientation and clamp_rescale. 914 Avalonia tests pass. Live verification (Ahern,
+  self playing stand_2 via `playAnimation`, `/skeleton` + the new `constraintsEnabled` A/B):
+  both chains initialized with weight 1 on the right/left `mWrist/mElbow/mShoulder` chains and
+  fixup RMS 0.0003–0.003; the constrained source-volume points end up 3.6–5.1 cm from the authored
+  belly targets versus 8.1–8.2 cm with the solver disabled, and the hand bones 5.2–7.1 cm away.
+  Render regression stays byte-identical (the fixture plays unconstrained stand_1).
+- [x] **Quaternion composition order bug (found live).** The first live stand_2 run pushed the
+  hands *away* from the belly. The fixup assumed `Quaternion.Multiply(a, b)` composes "a then b",
+  but System.Numerics applies the right operand first, while LLQuaternion's row-vector `a * b`
+  applies the left operand first (`a * b` == `Quaternion.Multiply(b, a)`). The solver now routes
+  every composition through `SecondLifeConstraintSolver.ComposeRow`, and `QuaternionConventionTests`
+  pins the convention. The same reversed order existed in `SecondLifeEyeMotion`'s
+  vergence/jitter/target product; it now also uses `ComposeRow`, matching
+  `lleyemotion`'s `vergence_quat * eye_jitter_rot * target_eye_rot`.
+- [x] **Agent A/B toggle for the solver.** The `constraintsEnabled` input action
+  (`enabled=false`) turns constraint solving off, and `/animations` echoes
+  `playback.constraintSolving`. This is how the live before/after above was measured.
+
 ## Animesh static-cell reuse and dynamic-build cost (2026-12-12)
 
 - [x] **Static cells reuse while animesh palettes exist.** The static build skipped palette objects, but
@@ -51,9 +1344,32 @@
   across frames (`_lastModelUniform`/`_lastWaterExclusionMaskUniform`, invalidated on program
   creation), removing ~2 GL calls per batch. Live Zoobyland: `drawStats.modelUniformSkips=641`,
   `modelUniformCalls=0`, `exclusionMaskUniformSkips=641`, `exclusionMaskUniformCalls=0` for 641
-  visible batches in a steady frame. The six render-regression views (including the mirrored water
-  reflection and planar reflection paths that reuse the same uniforms) stay byte-identical; 875
-  Avalonia tests pass.
+  visible batches in a steady frame. The shadow program received the same cache: the most recent
+  directional capture reported `modelUniformSkips=2087`, `modelUniformCalls=0` (`shadowDrawStats`
+  gained `modelUniformCalls`/`modelUniformSkips`). The six render-regression views (including the
+  mirrored water reflection and planar reflection paths that reuse the same uniforms) stay
+  byte-identical; 875 Avalonia tests pass.
+- [x] **Value-cache the shadow program's material uniforms.** Each shadow caster previously uploaded
+  its texture transform (2 calls), coordinate set, flags, alpha cutoff, material alpha and base
+  sampler — seven GL calls per caster, repeated for every cascade and light face. The base sampler is
+  now set once per program, and the remaining values follow the main pass's value-tracking approach
+  (invalidate on program creation, compare before uploading). Live Zoobyland's most recent directional
+  capture: **228 uniform uploads vs 3,312 skips** across 634 casters (≈94% removed), alongside 604
+  model-matrix skips; `shadowDrawStats` reports `uniformCalls`/`uniformSkips`. The six regression
+  views stay byte-identical (alpha-masked shadow casters included); 875 Avalonia tests pass.
+- Dogfooding the new CLI during this round also fixed `tools/sl.ps1 wait`: it now retries `/status`
+  while the viewer's diagnostics endpoint is still binding instead of failing on the first transient
+  HTTP error during start-up.
+- [x] **Track the cull-face capability instead of setting it per batch.** All 36
+  `Enable/Disable(CullFace)` sites across the viewport partial classes now go through
+  `SetCullFace(api, enabled)`, which skips the GL call when the tracked state already matches; the
+  tracked value is cleared on GL context creation/destruction. Single-sided batches dominate most
+  runs, so this removes a call for those runs while remaining exact for water, beams, HUD cards and
+  other double-sided passes. Live Zoobyland: 814 skips vs 1,228 calls in the sampled window at 583
+  visible batches (the counters include the post-scene HUD/effects/reflection passes as well as the
+  main scene); `drawStats` reports `cullFaceCalls`/`cullFaceSkips`. Six render-regression views stay
+  byte-identical, including water, HUD, beam and planar reflection. **Invariant:** every cull-face
+  toggle in the viewport must use `SetCullFace`; bypassing it would desynchronize the tracked state.
 
 ## Dense-scene shadow capture check (2026-12-12)
 
@@ -1396,9 +2712,10 @@
   duplicated front/back leaf and blade quads. Masked foliage is now an opaque batch with depth
   writes, back-face culling relies on the duplicated official windings, and the shadow passes draw
   cutout foliage instead of skipping it as blended. Live foliage fixture: the tree crown renders as a
-  solid masked canopy, the spot-shadow pass reports 4,714 triangles with only the one remaining
-  blended prim in `skippedBlend`, and the opaque batch count absorbs the foliage
-  (`agent-temp/tree-mask.png`). 655 Avalonia tests and all five render-regression views pass
+  solid masked canopy, the spot-shadow pass reports 4,714 triangles, and the opaque batch count
+  absorbs the foliage (`agent-temp/tree-mask.png`). Alpha-blended prims also cast alpha-tested
+  shadows now (2026-12-13, see the top section), so `skippedBlend` stays zero rather than counting
+  them. 655 Avalonia tests and all five render-regression views pass
   (default 0.027, water 0.025, mask 0.027, hud 0.027, reflection 0.003, 0.0000 changed).
 - [x] Debug render views for AI inspection (2026-12-11). The diagnostics `debugView` action
   (`{"mode":N}`) sets a global `uDebugView` uniform on the main scene program: 1 outputs the
@@ -2365,8 +3682,8 @@ These are verified repairs, not a claim of full viewer parity. PBR terrain, GLTF
   present to capture — the path is unit-tested and awaits such content.
 - [ ] Live-verify a worn skinned animesh attachment in a region that has one. Zoobyland's wearers do
   not currently carry animated mesh pets (the animated pets there are region display objects; its one
-  worn animation state is a HUD/attachment box prim with no mesh). `/animesh` `worn`/`avatarId` makes
-  such content identifiable when it appears.
+  worn animation state is a HUD/attachment box prim with no mesh), and Zoobyville's 7 states are all
+  region objects too. `/animesh` `worn`/`avatarId` makes such content identifiable when it appears.
 - [x] **Skeleton pose inspector (2026-12-12).** The avatar tick now retains the last fully composed
   `SecondLifeSkeletonPose` per avatar (animation blend + point-at IK), and `GET /skeleton?id=` returns
   every joint's world/local position, world/local rotation quaternion and local scale, plus the applied
@@ -2386,3 +3703,399 @@ These are verified repairs, not a claim of full viewer parity. PBR terrain, GLTF
   reports `blinkLeft`/`blinkRight`. Tests cover the close/lead/hold/open curve. Live verified in
   Sandbox Island: a poll caught the closed-hold weights (1/1) and the client stayed at ~59.6 FPS with
   zero hitches while blinking.
+
+- [x] **Select Face build tool (2026-12-13).** Ports `LLToolFace` (`lltoolface.cpp`): the build bar's
+  **Select face** toggle routes left clicks through `WorldViewport.TrySelectFaceAt`, storing
+  `(object id, texture-entry index)` pairs. A plain click replaces the face set; Shift/Ctrl toggles one
+  entry; clicking an avatar is consumed; an empty pick clears the selection unless Shift is held.
+  The object selection stores the exact picked prim (`selectObjectOnly(hit_obj, face)`), and disabling
+  the tool clears only the TE-level set, matching `setTEMode(false)`. Selected faces are filled with
+  the official 50%-alpha white (`pipeline.cpp` renderHighlights -> `renderSelectedFaces`; the
+  official samples the `IMG_FACE_SELECT` stipple texture, this port uses a flat tint); the shader
+  reuses the selection geometry layer and `WorldSelectionGeometry.ExtractFaces` filters triangles by
+  object id plus texture-entry index on both flat/dynamic vertices and packed static cells (relative
+  face slot `tag & 0xFF`), with the same mesh-upload-serial cache invalidation as the other
+  selection passes. This surfaced a pre-existing pick bug: `WorldSurfacePick.FaceIndex` returned the
+  global/cell material slot, so every object after the first in a cell/mesh reported the wrong face
+  (Touch/face selection included). `WorldMesh.MaterialFaceIndices` now maps flat/dynamic slots to
+  texture entries, packed cells resolve `tag & 0xFF`, legacy cell vertices subtract the object's
+  `FirstMaterialSlot`, and `MergeDynamicMeshes` gives the avatar proxy a disjoint slot range with a
+  combined map. Opening the Object editor with exactly one face selected retargets the Texture tab
+  and pre-fills both face boxes. Diagnostics: `/input action=faceMode` and `faceSelect` (`id`, `face`,
+  `extend`, `clear`), plus `/status.renderer.faceSelection`, `selectedFaces`, `selectedFaceCount`,
+  `faceHighlightIndices` and `faceHighlightStaticExtractions`. Tests: face extraction for legacy and
+  packed cells (including the first-material-slot offset) and viewport face select/extend/toggle/clear
+  semantics; 1,099 Avalonia tests pass. Live offline fixture: a real centre click selected the box's
+  face 0 with 216 tint indices, a Shift click toggled it off and cleared the selection with reason
+  `face-deselect`, the UIA **Select face tool** toggle drove `faceSelection` on/off while retaining
+  the object selection, and the object editor opened on the Texture tab with "Texture face index" = 0
+  (verified through Windows UI Automation).
+
+- [x] **Show Property Lines (2026-12-13).** Ports `LLViewerParcelOverlay::renderPropertyLines`
+  (`newview/llviewerparceloverlay.cpp`): ownership-coloured boundary ribbons that follow the terrain,
+  built from the simulator's ParcelOverlay cells. `WorldParcelPropertyLines` reproduces the official
+  west/south flag scan plus the derived east/north edges from the outside neighbour flags, the
+  0.0625 m `LINE_WIDTH`, and the `PropertyColor*` palette (green self, cyan group, red other, orange
+  for sale, purple auction, alpha 0.4). Water/unknown-height points clamp to the water surface, the
+  draw reuses the selection shader with a `uModel` camera pull of 1 cm per metre of camera height
+  plus 1 cm vertical (no z-fighting), depth test LEQUAL with depth writes off and culling off, and
+  at most five colour-grouped draws share one buffer. `WorldViewport.PropertyLines.cs` rebuilds only
+  when the overlay `Revision` or `WorldScene.TerrainRevision` changes. The library snapshot now
+  exposes `Cells`, `CellsPerEdge`, per-chunk `Revision` and a public `FromCells` factory;
+  `MainViewModel` publishes the current region's overlay through `ParcelOverlayUpdatedEvent`.
+  Diagnostics: `/input action=propertyLines` (`enabled`), `parcelOverlay` (synthetic self/group/
+  for-sale blocks around the avatar for offline checks, `cellX`/`cellY`/`clear`), status
+  `showPropertyLines`, `propertyLineOverlayAvailable/Revision/Chunks/...Vertices/Indices/Groups`,
+  and the persisted World-tab **Property lines** toggle. Tests: empty/public skip, west/south and
+  derived east/north edges, the five colour groups, terrain-slope sampling, below-water clamping,
+  missing-terrain fallback and the snapshot factory; 1,107 Avalonia tests pass and the core parcel
+  overlay tests pass. Neighbour regions' overlays are not drawn yet (the official keeps one per
+  region); adding them needs the child-region scene offsets. Live offline: a seeded 3-block overlay
+  built 400 vertices / 960 indices / 3
+  groups; a top-down A/B changed 1,382 sampled pixels with visible green self and cyan/orange
+  neighbour boxes, and the UIA **Show property lines** toggle drove `showPropertyLines` off/on.
+
+- [x] **Land Owners terrain tint (2026-12-13).** Companion to Show Property Lines, porting
+  `LLDrawPoolTerrain::hilightParcelOwners` and `LLViewerParcelOverlay::updateOverlayTexture`
+  (`newview/lldrawpoolterrain.cpp`, `llviewerparceloverlay.cpp`). `WorldParcelOwnershipTexture`
+  builds the 64x64 RGBA image — one texel per 4 m ParcelOverlay cell, PropertyColor* palette, alpha
+  0.4, public land transparent. `WorldViewport.ParcelOwners.cs` compiles a dedicated small shader
+  (ES 3.00/1.00 and desktop 1.50/1.20 fallbacks) that derives region UV as `vec2(x, -z) / 256` and
+  samples the texture with a camera-pull vertex offset (1 cm per metre of camera height + 2 cm up),
+  depth LEQUAL, depth writes off, alpha blending and no culling. It runs inside `DrawSceneBatches`
+  for the main view right after the opaque terrain/objects and before the transparent pass (as the
+  official deferred terrain pass does), so water and glass blend over the tint; the material texture
+  bind cache is invalidated afterwards. It re-draws only the terrain
+  batches (`batch.IsTerrain`) from each static cell (or the flat mesh), so one terrain batch is one
+  draw; the texture re-uploads only when the overlay revision changes. Toggle: persisted
+  `WorldShowParcelOwners`, World-tab **Land owners**, `/input action=parcelOwners` (`enabled`);
+  status `showParcelOwners`, `parcelOwnersTextureReady`, `parcelOwnersTerrainBatches`,
+  `parcelOwnersOverlayRevision`. Tests pin the RGBA palette/transparency output; 1,108 Avalonia
+  tests pass and the render regression passes with the toggle off. Live offline (seeded overlay,
+  top-down camera): the green self-parcel block tinted the terrain clearly, the A/B changed 56,800
+  sampled pixels (mean delta 23.2) with one terrain batch drawn, and the UIA **Show land owners**
+  toggle drove the state off/on. Neighbour-region tints still need the child-region offsets.
+
+- [x] **RenderHiddenSelections (2026-12-13).** Ports the hidden-selection branch of
+  `LLSelectMgr::renderOneSilhouette` (`newview/llselectmgr.cpp:7337-7356`, preference
+  `RenderHiddenSelections`, default off). With `WorldViewport.ShowHiddenSelection` on, the committed
+  selection's already-cached silhouette geometry is drawn a second time after the normal visible
+  pass: depth test `GEQUAL` (so only fragments behind scene depth pass), blend
+  `SourceColor`/`One` (additive) and the yellow parent colour, using the thin 0.35 shell for
+  triangles plus the bounds-box lines. The rectangle highlight does not get the pass, matching the
+  official transient-selection skip. Chose the official additive X-ray over a plain depth-disable so
+  the occluder stays readable. Diagnostics: persisted `WorldShowHiddenSelection`, World-tab
+  **Hidden sel.** toggle, `/input action=hiddenSelection` (`enabled`) and
+  `/status.renderer.showHiddenSelection`. No unit test (GPU state), verified live offline: selecting
+  the 1.2 m box at (120,128) behind the big wall showed no silhouette with the toggle off and a
+  bright yellow outline through the wall with it on (A/B 491 sampled pixels, mean delta 0.79); the
+  UIA toggle drove the state off/on. 1,108 Avalonia tests pass; render regression passes with the
+  pass off. The official also disables hidden silhouettes while dragging/hovering transient
+  selections; our rectangle layer already matches by omission.
+
+- [x] **Sun/Moon direction beacons (2026-12-13).** The Beacons window's official "Show direction to:
+  Sun / Moon" checkboxes were missing. Ports `LLSky::addSunMoonBeacons` / `LLSky::renderSunMoonBeacons`
+  (`newview/llsky.cpp:231-245`, `newview/llglsandbox.cpp:798-825`): from the agent position a 50 m
+  line along the current sky sun/moon direction (the renderer's converted environment directions),
+  a 0.5 m three-axis cross at the agent and a 2 m cross at the end, drawn depth-disabled with
+  screen-space ribbons at the official colours (sun 1/0.5/0/0.25, moon 1/0/0.8/0.25). The agent
+  position falls back from the self presentation pose to the self scene object when the fixture has
+  no login pose. Both markers are persisted `WorldSunBeacon`/`WorldMoonBeacon` settings (official
+  `sunbeacon`/`moonbeacon`) backed by Beacons-window checkboxes, and render even while the window is
+  closed. Diagnostics: `/input action=skyBeacons` (`sun`, `moon`; omitted fields keep) and frameLoop
+  `showSunBeacon/showMoonBeacon/skyBeaconEnabled/skyBeaconVertices/skyBeaconGroups/
+  skyBeaconSunDirection/skyBeaconMoonDirection`. Live offline: with the camera aimed along the sun,
+  the A/B changed 571 sampled pixels and the screenshot showed the orange cross at the avatar, the
+  50 m line and the 2 m cross centred on the sun disc; the moon group also built (48 vertices /
+  2 groups when both are on). 1,108 Avalonia tests pass; six-view render regression passes with the
+  markers off.
+
+- [x] **Highlight Transparent (2026-12-13).** Ports View > Highlight Transparent (Ctrl+Alt+T,
+  `LLDrawPoolAlpha::sShowDebugAlpha` / `renderDebugAlpha`, `newview/llviewermenu.cpp:9310-9320`,
+  `lldrawpoolalpha.cpp:281-330`): a main-view pass after the transparent batch loop repaints
+  alpha-blended faces red and invisiprim/water-exclusion faces green at 50% alpha, so transparent
+  and invisible geometry is visible (and remains pickable through the existing transparent left-click
+  pick pair). The pass reuses the selection shader with flat tints over static cells, the flat mesh
+  and the flexible mesh (per-batch uModel), culling by frustum/draw distance/projected radius; the
+  official smoke texture is not replayed, and GPU-skinned avatar batches are skipped. Toggle is
+  session-only like the official flag, with the World-tab **Transparent** toggle, the
+  Ctrl+Alt+T shortcut (also added the official Ctrl+Alt+Shift+P for Property Lines), and
+  `/input action=highlightTransparent`; status `highlightTransparent` and
+  `transparentHighlightBatches`. The first live attempt drew nothing because the pass never set
+  `uViewProjection`; the fix was confirmed live offline: the fixture's invisiprim wall turned bright
+  green (A/B 8,612 sampled pixels, mean delta 11.16, 1 batch) and both Ctrl+Alt+T injection and the
+  UIA toggle drove the state. 1,108 Avalonia tests pass; six-view render regression passes with the
+  pass off.
+
+- [x] **Show Light Radius for Selection (2026-12-13).** Ports View > Show Light Radius for Selection
+  (official `RenderLightRadius`, `llviewerwindow.cpp:4418-4455`): while the build manipulator is
+  active, every selected root with a `WorldLocalLight` draws a translucent sphere at its position,
+  scaled to the light radius and tinted by the light colour at alpha 0.5. The official draws the
+  sphere twice (outside then inside with front culling); this pass disables culling for the same
+  visible result. `WorldLightRadiusSphere` builds the interleaved position/normal unit sphere (12
+  stacks × 24 slices) and is unit-tested. Toggle: persisted `WorldShowLightRadius`, World-tab
+  **Light radius**, `/input action=lightRadius`; status `showLightRadius` and `lightRadiusSpheres`.
+  **Crash found and fixed during the first live run:** the interleaving loop iterated
+  `positions.Count` (floats) instead of vertex count and threw `ArgumentOutOfRangeException` out of
+  the render callback, killing the process; moving generation into the tested builder fixed it.
+  Live offline: selecting the 10 m-radius light on the fixture box showed the orange influence
+  sphere around it (from outside), UIA **Show light radius** drove it off (0 spheres) and on
+  (1 sphere), and the camera-inside case correctly tints the view. 1,110 Avalonia tests pass;
+  six-view render regression passes with the option off.
+
+- [x] **Show Reflection Probe Volumes (2026-12-13).** Ports View > Show Reflection Probe Volumes
+  (official `RenderReflectionProbeVolumes`, session-only, `pipeline.cpp:4830-4845`): draws every
+  active `WorldMesh.ReflectionProbes` entry from its position, oriented axes and half extents as a
+  depth-disabled camera-facing wireframe box, coloured yellow for box probes, cyan for sphere probes
+  and magenta for mirrors (the official deferred debug pass tints the volumes screen-space; this
+  outlines the same volume directly). Toggle: World-tab **Probe volumes**, `/input action=probeVolumes`
+  (`enabled`); status `showReflectionProbeVolumes` and `reflectionProbeVolumeCount`. Live offline:
+  the fixture's 3 probes appeared (magenta mirror box around the wall, yellow box around the main
+  box; A/B 3,049 sampled pixels, mean delta 3.29) and the UIA toggle drove off (0 volumes) / on
+  (3 volumes). 1,110 Avalonia tests pass; six-view render regression passes with it off.
+
+- [x] **Selection outline and beam toggles (2026-12-13).** Added the two remaining official View
+  checkboxes: **Show Selection Outlines** (`RenderHighlightSelections`, default on, session-only,
+  `WorldViewport.ShowSelectionOutlines`) gates the committed silhouette, the hidden-selection pass
+  and the rectangle highlight; **Show Selection Beam** (`ShowSelectionBeam`, default on, persisted
+  `WorldShowSelectionBeam`, `WorldViewport.ShowSelectionBeam`) gates the grab particle trail at the
+  top of `DrawSelectionBeam`. Both have World-tab toggles, `/input action=selectionOutlines` /
+  `selectionBeam` (`enabled`) and status `showSelectionOutlines`/`showSelectionBeam` (also echoed in
+  input responses). Live offline: silhouettes disappeared with outlines off (A/B 1,610 sampled
+  pixels, mean delta 1.18) while the selection geometry count stayed cached; the beam action flipped
+  the persisted setting and the UIA toggles drove both fields. 1,110 Avalonia tests pass; six-view
+  render regression passes at their defaults.
+
+- [x] **Moving-prim motion interpolation (2026-12-13).** Ordinary moving prims previously snapped at
+  every terse update: `ToRenderObject` dropped the velocity/acceleration/angular-velocity fields, so
+  `WorldSceneObject` never carried them for non-avatars. Ports the viewer-side prediction in
+  `LLViewerObject::idleUpdate` → `applyAngularVelocity` + `interpolateLinearMotion`
+  (`newview/llviewerobject.cpp:2499-2530,7351-7370`): `WorldScene.AdvanceMovingObjectMotion` runs
+  every rendered frame after `Camera.Advance`, integrating velocity and the `1/45 s` physics-timestep
+  acceleration correction for roots only (children compose the parent), applying angular velocity
+  to every moving prim including children and attachments (a local rotation, matching the official
+  `applyAngularVelocity` before its attachment early-out), skipping avatars and selected roots
+  (`!isSelected()`), phasing linear prediction out between 2 s and 3 s without an update (stopped
+  after 3 s), and keeping `llTargetOmega` spins running indefinitely (the official applies them
+  before the linear phase-out). It mutates the presented
+  scene transform without bumping `_revision`; a separate `_motionRevision` joins the snapshot cache
+  key so `/world` and selection captures see live positions without triggering static rebuilds (the
+  dynamic mesh resolves model transforms per draw). Diagnostics: `/input action=objectMotion` injects
+  `vx/vy/vz`, `ax/ay/az`, `wx/wy/wz`; `objectState` reads back the live transform, velocity,
+  angular velocity, `motionAgeSeconds`, `sceneRevision` and `movingInterpolatedObjects`; frameLoop
+  exposes `movingInterpolatedObjects`. Tests: velocity advance without a revision bump, acceleration
+  correction, angular spin (including children/attachments), selected/parent linear skips, 2–3 s
+  phase-out/stop, angular continuing past the stop, and snapshot freshness after interpolation;
+  1,119 Avalonia tests pass. Live offline (render pump on): the box at 2 m/s read 129.27 at 0.62 s,
+  131.03 at 1.51 s (both `/world` and `objectState`), then stopped at 133.01 with 0 interpolated
+  objects after 3 s; an angular-only injection kept spinning past 3.6 s. Live Ahern: a linkset
+  child prim first showed no rotation (children were skipped entirely), which led to the
+  angular-only sub-prim path; after the fix the child's rotation advanced with its position
+  unchanged, a root prim translated 0.56 m in 0.7 s at the injected 0.5 m/s, and
+  `movingInterpolatedObjects` reported both. Six-view render regression passes.
+
+- [x] **Per-frame diagnostic timeline extended (2026-12-13).** `GET /frames` already preserved frame
+  order (interval/render/scene/upload/gen0) but hid the stages agents need to attribute a hitch.
+  `RecordFrameTimeline` now also stores sky, shadow (directional+spot), particle, mesh-upload and
+  texture-upload (with their sum), post and HUD milliseconds, the frame's managed `allocatedBytes`,
+  `visibleBatches` and `movingObjects`; the main render path computes its allocation total before
+  recording, so the sample matches `_renderAllocatedBytesPerFrame`. JSON adds `skyMs`, `shadowMs`,
+  `particleMs`, `meshUploadMs`, `textureUploadMs`, `postMs`, `hudMs`, `allocatedBytes`,
+  `visibleBatches`, `movingObjects` (existing fields unchanged, so
+  `tools/benchmark-world-fixture.ps1` keeps working). Live fixture sample:
+  `{renderMs 99.56, sceneMs 20.05, skyMs 4.31, shadowMs 8.12, particleMs 4.32, meshUploadMs 28.65,
+  textureUploadMs 2.28, postMs 3.29, hudMs 4.57, allocatedBytes 2411664, visibleBatches 8,
+  movingObjects 0}`. 1,119 Avalonia tests pass; docs updated.
+
+- [x] **World-space alpha sort batching (2026-12-13).** `BuildBatchSet` kept every world-space blend
+  slot as its own batch so each face had an individual back-to-front key. Live Ahern showed the cost:
+  845 visible static alpha draw calls for 14.2k triangles in one frame (plus 1,443 blend shadow
+  casters), each a full `glDrawElements`, in a region where the scene pass was already draw-call
+  bound (~26-45 µs per submission on ANGLE). World-space blend faces now merge by canonical material
+  within `BlendSortBucketSize` (8 m) spatial sort buckets keyed by the object's origin: all faces of
+  one prim share a batch (a face straddling a bucket boundary cannot split), nearby same-material
+  prims merge, and the batch center remains a meaningful sort key. Buckets are built in both the
+  static-cell path (per rebuilt cell, from each object's resolved origin) and the legacy non-cell
+  build path. Model-space batches keep their existing whole-object merge. Fixture regression passes
+  (default mean 0.201, water 0.151, mask 0.156, hud 0.276, reflection 0.000, beam 0.003); live Ahern
+  at the same spawn camera dropped static transparent batches from 845 to 11 in the last frame, static
+  draws from 1,516 to 433 and visible batches from 1,556 to 586, with the scene pass falling from
+  roughly 50-150 ms to 11-27 ms. The two live runs are not a controlled A/B (the scene had streamed
+  16,284 objects in the first and 6,135 in the second), but the batching change is direct: `/batches`
+  now shows 327 static blend batches covering 4,672 triangles, and the pre-change layout submitted
+  one draw per blend face regardless of triangle count. Tests cover one object
+  merging into one batch and two same-material objects in different 8 m buckets staying separate;
+  1,130 Avalonia tests pass.
+
+- [x] **Merged opaque shadow caster runs (2026-12-13).** The depth-only shadow program ignores the base
+  texture and material alpha for opaque materials (`uAlphaCutoff < 0` skips the texture/discard branch
+  in the shadow fragment shader), so every opaque static caster is state-identical except its cull
+  facing. Static-cell shadow submission previously issued one draw per material batch: a live Ahern
+  directional capture drew 2,547 batches (plus 647 blend casters) even though the broad far cascade
+  culled nothing. `DrawShadowBatches` now accumulates contiguous visible opaque static batches
+  (`ModelObjectId == Guid.Empty`, `AlphaMode == Opaque`) into index runs, flushing on a culling skip,
+  a material/alpha-test switch or a double-sided cull-state change, and submits each run with one
+  `SetShadowBatchState` + `glDrawElements`. Blend and masked casters keep their per-batch texture and
+  cutoff state. Stats: `shadowDrawStats.batches` now counts submissions, and the new `mergedOpaqueRuns`
+  field records how many were merged runs. Live Ahern: the directional capture now reports 480-512
+  submissions (18-30 merged runs) for ~385k caster triangles; the pre-change run reported one
+  submission per material batch (2,547 batches for ~514k triangles with a larger streamed scene), and
+  `shadowMs` on capture frames measured 4-11 ms after the change versus 14-19 ms in the earlier,
+  larger scene. The live runs were not a controlled A/B, but the draw-call reduction is direct: the
+  same per-cell index ranges are submitted, just coalesced. Six-view fixture
+  regression passes; 1,130 Avalonia tests pass.
+
+- [x] **SMAA anti-aliasing (2026-12-13).** The official viewer supports three AA filters
+  (`RenderFSAAType` 0 none, 1 FXAA, 2 SMAA) and ships the full SMAA 1x chain; this client only had the
+  single-pass FXAA built into the post shader. Ported the official pipeline
+  (`LLPipeline::generateSMAABuffers`/`applySMAA`, `pipeline.cpp`) with its shaders
+  (`deferred/SMAAEdgeDetect*`, `SMAABlendWeights*`, `SMAANeighborhoodBlend*`, shared `SMAA.glsl`) and
+  the embedded area/search lookup tables (`SMAAAreaTex.h`, `SMAASearchTex.h`; 160x560 RG and 64x16 R,
+  row-flipped and expanded to RGBA8 on upload so both the ES and desktop paths use core formats). The
+  three programs are assembled in the official file order with `SMAA_GLSL_3`, `SMAA_PRESET_HIGH`,
+  `SMAA_PREDICATION 0` and `SMAA_REPROJECTION 0`; the vertex entry shaders were adapted from the
+  official `position` attribute to our `aPosition` full-screen triangle. Two ES 3.00 incompatibilities
+  surfaced live and were fixed: the official `SMAATexture2DMS2`/`SMAALoad` macros pull in the unused
+  SMAA 2x helper whose `sampler2DMS` type ES 3.00 rejects (macros omitted, helper skipped), and the
+  official prelude's `srgb_to_linear`/`linear_to_srgb` helpers are now supplied from
+  `environment/srgbF.glsl` (SMAA blends in linear space). The post pass gained `uFxaaEnabled` and,
+  when SMAA is active, writes the tone-mapped LDR image into an output-sized target (through the CAS
+  pass when sharpening is on) before edge detection, blend weights and neighborhood blending. A
+  context whose SMAA programs or targets fail falls back to FXAA and logs `SMAA shaders unavailable`.
+  Setting: persisted `WorldAntiAliasing` (default 1 = FXAA so existing baselines keep their look),
+  Preferences > World **Anti-aliasing**, diagnostics `/input action=antiAliasing` with
+  `mode` none/fxaa/smaa, `/status.renderer.meshBuilds.antiAliasing`
+  (`mode`, `value`, `smaaAvailable`, `smaaProgramsCompiled`), and the status line now appends
+  `SMAA` instead of `FXAA`. Fixture verification: the ES 3.00 programs compile on ANGLE, the SMAA
+  status flips and the screenshot renders correctly; SMAA vs FXAA A/B changed 90,998 pixels (mean
+  5.09) with visibly smoother edges; the HDR tone map + CAS + SMAA combination also renders
+  correctly; the six-view regression passes in the default FXAA mode. 1,131 Avalonia tests pass.
+
+- [x] **SMAA buffer debug view (2026-12-13).** Agent feedback for the new SMAA pass: the edge-detect
+  and blend-weight buffers can be presented fullscreen instead of the final image, so a live agent can
+  see whether SMAA is finding geometry edges and producing sensible subpixel weights. `DrawSmaa` runs
+  a small passthrough program after the first two passes when a debug mode is set (edge buffer as
+  white, blend weights as R=horizontal/G=vertical) and skips neighborhood blending. Diagnostics:
+  `/input action=antiAliasingDebug` with `mode` `off`/`edges`/`blend` (or 0/1/2, session-only) and
+  `meshBuilds.antiAliasing.debugMode`; it has no effect unless the SMAA mode is active. Fixture
+  verification: the edge view showed clean white outlines on the pillars, wall, checker box grid and
+  terrain creases over black; the blend view showed red/green weight fringes on those edges with the
+  dense checker grid resolving into distinct weights. Debug source tests added; 1,132 Avalonia tests
+  pass, and the six-view regression is unaffected (debug off by default).
+
+- [x] **Camera-following default reflection probe (2026-12-13).** The official
+  `LLReflectionMapManager` always keeps a default probe at index 0: `touch_default_probe` places it
+  64 m above the camera origin, updates one face at a time, and refreshes it every
+  `RenderDefaultProbeUpdatePeriod` (2 s), with a 12-pass radiance+irradiance cycle. This client only
+  captured region probes, so a region without reflection probes fell back to the analytic sky
+  gradient. Added a built-in default probe in `WorldViewport`: a 64² cube 64 m above the render
+  camera with its own depth renderbuffer/framebuffer (the region probe framebuffer's attachments are
+  128/256²), captured one face per frame, mipmapped with `GenerateMipmap`, and refreshed when the
+  camera crosses a 16 m origin cell, the environment revision changes, or 30 s pass (a compromise
+  between the official 2 s cadence and the six-scene-pass cost). It only supplies the environment
+  and ambient fallback while `uEnvironmentMapCount == 0`, so regions with reflection probes keep
+  their existing look. To stay within the ES 3.0 16-sampler budget the fallback reuses
+  `uEnvironmentMap0`'s sampler unit (free while no region probe is bound) rather than adding a
+  seventeenth sampler; `uDefaultEnvironmentEnabled`/`uDefaultEnvironmentMaxLod` select the cube and
+  its roughness mip. Ambient uses `sampleEnvironment(direction, 0.9)`, i.e. the radiance cube's
+  blurred end as the diffuse approximation (a true irradiance convolution remains open). Also
+  relaxed the probe-capture flexible-rebuild guard: it still waits for the canonical rebuild after a
+  frozen clock (fixture determinism), but live captures no longer require a completely idle flexible
+  mesh — live Ahern previously captured zero region probes because the dynamic mesh rebuilt
+  continuously. Diagnostics: `frameLoop.defaultProbe` (`enabled`/`ready`/`mipReady`/`face`/
+  `captures`/`pending`), `/input action=defaultProbe` (`enabled`) for A/Bs, and the default probe
+  reports a `renderer` event when a cube completes. Fixture: captured six faces with mips, and the
+  six-view regression passes unchanged because the fixture's region probe still takes precedence.
+  Live Ahern (no region probes): the cube completed within ~9 s while the scene was still streaming;
+  enabling/disabling it changed 472,480 sampled pixels (mean 59.8) and visibly lifted the night
+  scene's ambient/reflection level; the captures counter reached 12 (a second six-face refresh had
+  run) during the session. 1,133 Avalonia tests pass (new default-probe sampler-budget test
+  included).
+
+- [x] **Non-finite material transforms: render fix and /batches robustness (2026-12-13).** While
+  profiling live Ahern, `GET /batches?kind=flexible` returned a serialization error instead of rows:
+  39 flexible batches (all worn by one resident) carried a non-finite TextureEntry repeat, and
+  System.Text.Json refuses NaN/infinity. The root cause is also a rendering bug — `ToWorldMaterial`
+  copied the raw `ScaleS`/`ScaleT` into `WorldSurfaceMaterial`, so those faces' UVs became NaN in the
+  shader. `ToWorldMaterial` now clamps a non-finite repeat to 1, offset to 0 and rotation to 0;
+  `ApplyPbrOverride`/`OverrideTransform` sanitize non-finite LLSD glTF scale/offset/rotation against
+  the previous material value, so malformed material overrides cannot produce NaN UVs either. The
+  `/batches` diagnostic now sets a per-row `nonFinite` flag and emits sanitized zeroes for bound/material
+  values instead of failing the whole response, so an agent can still fetch the batch list and locate
+  the bad geometry/material. Live verification: the same Ahern flexible list returned 238 rows with
+  0 `nonFinite` batches after the fix (39 before); the endpoint is usable for flexible-batch analysis
+  again. Unit test `NonFiniteTextureEntryTransformsAreSanitized` pins the neutral transform; 1,134
+  Avalonia tests pass.
+
+- [x] **Probe diffuse irradiance convolution (2026-12-13).** The official reflection manager renders
+  a separate irradiance cube in its 12-pass update cycle and ambient samples it; this port previously
+  approximated it with the radiance cube's lowest mip (a directionless average). The world shader is
+  exactly at the ES 3.0 16-sampler limit, so an extra irradiance sampler is not available. Instead,
+  after a captured probe's six faces are mipmapped, a dedicated convolution program copies level 0
+  into a scratch cube (sampling the captured cube while writing a different texture) and then
+  cosine-convolves it into the three smallest mip levels of the captured cube itself: 64
+  cosine-weighted hemisphere samples per output texel, sampled at a blurred LOD
+  (`topLevel - 4`). Ambient calls `sampleEnvironment(direction, 0.9)`, which lands in those levels, so
+  it now receives direction-aware irradiance (up-facing surfaces see sky, undersides see ground)
+  without a new texture unit; rough reflections also sample the convolved end, which is close to the
+  radiance blur they expect. The convolution runs for region probes and the default probe, has its
+  own FBO/program/scratch cube, and is skipped when the context cannot compile it. Diagnostics:
+  `/input action=probeIrradiance` (`enabled`, default true) and `frameLoop.probeIrradiance`
+  (`enabled`/`available`/`programCompiled`/`updates`/`lastMs`); note that toggling it does not restore
+  a cube's old mips, so an A/B needs a `recaptureProbes` after each toggle. Fixture verification: the
+  program compiled and ran for both the region and default probe, and an off/on A/B with forced
+  recaptures changed 3.6% of sampled pixels (mean 3.186) with no artifacts. The irradiance change
+  invalidated the stored render baselines, which were re-saved after visual review; the six-view
+  regression then passes (default mean 0.160, water 0.159, mask 0.218, hud 0.217, reflection 0.000,
+  beam 0.022). 1,135 Avalonia tests pass.
+
+- [x] **GPU stage averages and quality-scaled shadow PCF (2026-12-13).** GPU timer queries
+  (`EXT_disjoint_timer_query`) were already implemented and toggleable, but only the instantaneous
+  last sample was exposed, which is dominated by scene streaming and is useless for effect-by-effect
+  A/Bs. `BeginGpuStage` now accumulates per-stage totals and sample counts into the same reset window
+  as the CPU timings; `/status.renderer.gpuStagesAverage` (and the `benchmark` action's
+  `gpuStagesAverage`) reports the means, `gpuTiming.samples` the per-stage counts, and
+  `resetPerformance` clears both CPU and GPU windows. Live Ahern confirmed the queries work through
+  ANGLE (`usingExt:true`, begins/results counters advancing) and exposed the current split: at
+  Balanced quality roughly 11-18 ms GPU scene versus 20-30 ms CPU scene, with shadow-map rendering
+  under 1 ms GPU. The world shader's shadow PCF was a fixed 9-tap 3x3 kernel for the directional
+  cascades, both spot slots and the point light; it now takes `uShadowTapCount`: 3 = 3x3 (9 taps, the
+  High/Ultra default), 2 = a 5-tap cross (Balanced/Low default), 1 = single tap (diagnostics). The
+  loop shape is unchanged and the unused taps `continue` before their texture fetch, so only sample
+  cost is removed; `SetShadowTapCountOverride` plus `/input action=shadowTaps` (`taps` 0-3, 0 =
+  quality default) enables live A/Bs, and `shadowDrawStats.tapCount`/`tapOverride` report the mode.
+  Averaged live A/Bs at Balanced: at equivalent scene sizes, 5 taps saved ~1.4 ms GPU scene versus a
+  single tap, and 9 taps cost ~1.7 ms more than 5 (a ~3 ms spread from 9 to 1); the CPU scene and
+  draw counts did not change. A live capture showed no shadow artifacts, and the six-view fixture
+  regression (quality pinned to High, still 9 taps) passes unchanged. 1,136 Avalonia tests pass
+  (new shadow-tap shader test included). Further CPU-side draw reduction remains the dominant lever
+  in crowded Ahern (scene CPU 20-30 ms for 570-770 visible batches).
+
+- [x] **Depth of field (2026-12-13).** The official viewer has `RenderDepthOfField` (default off)
+  implemented in `LLPipeline::renderDoF` with `deferred/cofF.glsl`, `postDeferredF.glsl` and
+  `dofCombineF.glsl`; this client had no DoF at all. Ported the three passes:
+  - **CoC**: reconstruct view-space depth through the inverse scene projection, convert the camera
+    circle of confusion with the official `focal_length² / (f-number · (subject − focal_length))`
+    model (`CameraFNumber` 9, `CameraFocalLength` 50 mm, `CameraFieldOfView` 60° reference), clamp
+    to `CameraMaxCoF` (10 px) and store `sc/maxCof*0.5+0.5` in alpha.
+  - **Bokeh blur**: the official circular sample loop (`dofSample`/`dofSampleNear`, weights
+    `0.25 + r + g + b`, rotary perturbation) at `CameraDoFResScale` (0.7), sampling the full-res CoF
+    texture with normalized pixel offsets.
+  - **Combine**: mix sharp and blurred by `abs(a*2−1)*maxCof*resScale²`, with the official
+    four-sample transition band; `debug` shows the CoC map.
+  The subject distance follows the camera focus point (alt-zoom target / avatar focus) with the
+  official 0.5 s smoothing; diagnostics can pin a focus distance. The effect runs in the official
+  order — the post pass writes the LDR image into the DoF input, the CoC/blur/combine chain follows,
+  and a standalone FXAA pass (or SMAA) consumes the DoF result before presentation; when AA is off
+  the combine writes straight to the window. (The first port ran DoF after AA; that was corrected the
+  same day to match the official `renderDoF` → FXAA/SMAA order.) Persisted `WorldDepthOfField` (default false), Preferences > World
+  "Use depth of field", diagnostics `/input action=dof` (`enabled`, `focus`, `autoFocus`, `fnumber`,
+  `focalLength`, `maxCof`, `resScale`, `debug`), and `frameLoop.dof`
+  (`enabled`/`available`/`autoFocus`/`focusDistance`/lens/frames/lastMs). Fixture verification: the
+  three ES 3.00 programs compiled, the CoC debug map showed the expected depth ordering (far sky
+  ~0.35 at f/2, closer wall darker), a wide-aperture capture (f/2, maxCoF 16) changed 10.2% of
+  pixels versus DoF off (mean 4.37) with no artifacts, pinned focus reported
+  `autoFocus:false, focusDistance:4`, and DoF combined with SMAA rendered correctly. The default
+  f/9/50 mm lens produces the subtle effect the official defaults imply. The six-view regression
+  passes with DoF off (the default and baseline state); 1,137 Avalonia tests pass (new DoF shader
+  source test included).

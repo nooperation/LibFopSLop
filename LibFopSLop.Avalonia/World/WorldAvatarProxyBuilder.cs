@@ -55,6 +55,13 @@ namespace LibFopSLop.Avalonia.World
                     continue;
                 }
 
+                if (avatar.AppearanceLoaded == false)
+                {
+                    // A loading avatar is drawn as the cloud particle source, never as a proxy body
+                    // (lldrawpoolavatar.cpp:709-731).
+                    continue;
+                }
+
                 var transform = Matrix4x4.CreateScale(1f, 1f, 1.35f)
                     * SecondLifeCoordinates.ResolveObjectTransform(avatar, objectsByLocalId);
                 var proxy = avatar with

@@ -24,12 +24,16 @@
     <KeyBinding Gesture="Ctrl+Shift+C" Command="{Binding CopyTranscriptCommand}" />
     <KeyBinding Gesture="Ctrl+D" Command="{Binding DisconnectCommand}" />
     <KeyBinding Gesture="Ctrl+," Command="{Binding ShowPreferencesCommand}" />
+    <!-- Official menu_viewer.xml aliases: Ctrl+P preferences, Ctrl+Q exit. -->
+    <KeyBinding Gesture="Ctrl+P" Command="{Binding ShowPreferencesCommand}" />
+    <KeyBinding Gesture="Ctrl+Q" Command="{Binding ExitCommand}" />
     <KeyBinding Gesture="Ctrl+I" Command="{Binding ShowInventoryCommand}" />
     <KeyBinding Gesture="Ctrl+M" Command="{Binding ShowMapCommand}" />
     <KeyBinding Gesture="Ctrl+Shift+P" Command="{Binding ShowSelfProfileCommand}" />
     <KeyBinding Gesture="Ctrl+F" Command="{Binding ShowTranscriptFindCommand}" />
     <KeyBinding Gesture="Ctrl+Shift+F" Command="{Binding ShowSearchCommand}" />
     <KeyBinding Gesture="F1" Command="{Binding ShowShortcutsCommand}" />
+    <KeyBinding Gesture="Ctrl+Alt+Shift+N" Command="{Binding ShowBeaconsCommand}" />
   </Window.KeyBindings>
 
   <DockPanel>
@@ -41,7 +45,7 @@
                   IsVisible="{Binding ShowTestDisconnect}" />
         <MenuItem Header="_Upload asset…" Command="{Binding ShowUploadCommand}" />
         <Separator />
-        <MenuItem Header="E_xit" Command="{Binding ExitCommand}" />
+        <MenuItem Header="E_xit" Command="{Binding ExitCommand}" InputGesture="Ctrl+Q" />
       </MenuItem>
       <MenuItem Header="_View">
         <MenuItem Header="Focus _message box" Command="{Binding FocusComposerCommand}" InputGesture="F8" />
@@ -54,10 +58,15 @@
         <MenuItem Header="Find in _transcript" Command="{Binding ShowTranscriptFindCommand}" InputGesture="Ctrl+F" />
         <MenuItem Header="_Search directory" Command="{Binding ShowSearchCommand}" InputGesture="Ctrl+Shift+F" />
         <MenuItem Header="Mute _list" Command="{Binding ShowMutesCommand}" />
+        <MenuItem Header="B_eacons…" Command="{Binding ShowBeaconsCommand}" InputGesture="Ctrl+Alt+Shift+N" />
         <Separator />
         <MenuItem Header="Close conversation" Command="{Binding CloseConversationCommand}" />
         <Separator />
         <MenuItem Header="P_references" Command="{Binding ShowPreferencesCommand}" InputGesture="Ctrl+," />
+      </MenuItem>
+      <MenuItem Header="_World">
+        <MenuItem Header="Teleport _home" Command="{Binding HomeCommand}" InputGesture="Ctrl+Shift+H" />
+        <MenuItem Header="_Set home to here" Command="{Binding SetHomeCommand}" />
       </MenuItem>
       <MenuItem Header="_Help">
         <MenuItem Header="Keyboard _shortcuts" Command="{Binding ShowShortcutsCommand}" InputGesture="F1" />
@@ -407,36 +416,30 @@
                            FontStyle="Italic" />
               </Grid>
 
-              <Border Grid.Row="4" Classes="panel" Padding="12" CornerRadius="0,0,8,8">
-                <StackPanel Spacing="6">
-                  <TextBlock Text="{Binding InputLabel}" FontWeight="SemiBold" AutomationProperties.Name="Message destination" />
-                  <Grid ColumnDefinitions="*,Auto">
-                    <TextBox x:Name="Composer"
-                             Text="{Binding InputText, Mode=TwoWay}"
-                             AcceptsReturn="False"
-                             TextWrapping="Wrap"
-                             MinHeight="56"
-                             MaxHeight="140"
-                             VerticalContentAlignment="Top"
-                             AutomationProperties.AutomationId="MessageComposer"
-                             AutomationProperties.Name="{Binding InputLabel}"
-                             AutomationProperties.HelpText="Type a message and press Enter to send. Start with a slash for commands. Press F1 for keyboard shortcuts."
-                             KeyDown="OnComposerKeyDown" />
-                    <Button Grid.Column="1"
-                            Content="Send"
-                            Command="{Binding SendCommand}"
-                            IsDefault="True"
-                            Margin="8,0,0,0"
-                            MinWidth="90"
-                            VerticalAlignment="Stretch"
-                            AutomationProperties.Name="Send message"
-                            AutomationProperties.HelpText="Sends the typed message to the selected conversation." />
-                  </Grid>
-                  <TextBlock Text="Enter sends · drag to select across messages · click a sender name for their profile · Ctrl+F finds · F8 focuses this box"
-                             Classes="muted"
-                             FontSize="12"
-                             TextWrapping="Wrap" />
-                </StackPanel>
+              <Border Grid.Row="4" Classes="panel" Padding="6" CornerRadius="0,0,8,8">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                  <TextBox x:Name="Composer"
+                           Text="{Binding InputText, Mode=TwoWay}"
+                           AcceptsReturn="True"
+                           TextWrapping="Wrap"
+                           ScrollViewer.VerticalScrollBarVisibility="Auto"
+                           MinHeight="34"
+                           MaxHeight="112"
+                           VerticalContentAlignment="Center"
+                           AutomationProperties.AutomationId="MessageComposer"
+                           AutomationProperties.Name="{Binding InputLabel}"
+                           AutomationProperties.HelpText="Type a message and press Enter to send. Ctrl+Enter starts a new line (up to five lines visible). Start with /number to speak on a chat channel; emoji shortcodes such as :smile: are expanded."
+                           KeyDown="OnComposerKeyDown" />
+                  <Button Grid.Column="1"
+                          Content="Send"
+                          Command="{Binding SendCommand}"
+                          IsDefault="True"
+                          Margin="0"
+                          MinWidth="64"
+                          VerticalAlignment="Stretch"
+                          AutomationProperties.Name="Send message"
+                          AutomationProperties.HelpText="Sends the typed message to the selected conversation." />
+                </Grid>
               </Border>
             </Grid>
           </TabItem>
@@ -459,9 +462,25 @@
                                       ShowNameTags="{Binding WorldShowNameTags}"
                                       DoubleClickAction="{Binding WorldDoubleClickAction}"
                                       AvatarImpostors="{Binding WorldAvatarImpostors}"
+                                      Tonemap="{Binding WorldTonemap}"
+                                      AntiAliasingMode="{Binding WorldAntiAliasing}"
+                                      DepthOfField="{Binding WorldDepthOfField}"
+                                      CasSharpness="{Binding WorldCasSharpness}"
                                       JellyAvatars="{Binding JellyAvatarColors}"
                                       HiddenAvatars="{Binding HiddenAvatars}"
+                                      HiddenObjects="{Binding DerenderedObjects}"
                                       NameTagDirectory="{Binding NameTagDirectory}"
+                                      BanLines="{Binding RenderBanLines}"
+                                      ShowParcelPropertyLines="{Binding WorldShowPropertyLines}"
+                                      ShowParcelOwners="{Binding WorldShowParcelOwners}"
+                                      ShowHiddenSelection="{Binding WorldShowHiddenSelection}"
+                                      ShowSunBeacon="{Binding WorldSunBeacon}"
+                                      ShowMoonBeacon="{Binding WorldMoonBeacon}"
+                                      HighlightTransparent="{Binding WorldHighlightTransparent}"
+                                      ShowLightRadius="{Binding WorldShowLightRadius}"
+                                      ShowReflectionProbeVolumes="{Binding WorldShowReflectionProbeVolumes}"
+                                      ShowSelectionOutlines="{Binding WorldShowSelectionOutlines}"
+                                      ShowSelectionBeam="{Binding WorldShowSelectionBeam}"
                                       ChatBubbleDirectory="{Binding ChatBubbleDirectory}"
                                       IsSettling="{Binding IsWorldSettling}"
                                       HorizontalAlignment="Stretch"
@@ -563,13 +582,122 @@
                 <ComboBoxItem Content="Sunset" />
                 <ComboBoxItem Content="Night" />
               </ComboBox>
-              <ToggleButton Content="Perf"
+              <ToggleButton x:Name="WorldViewMenuButton"
+                            Content="View ▾"
                             Margin="8,188,8,8"
                             HorizontalAlignment="Right"
                             VerticalAlignment="Top"
-                            IsChecked="{Binding ShowPerformanceDetails, ElementName=WorldViewport, Mode=TwoWay}"
-                            AutomationProperties.Name="Performance overlay"
-                            ToolTip.Tip="Shows per-stage CPU and GPU frame timings above the renderer status bar." />
+                            AutomationProperties.Name="World view options"
+                            ToolTip.Tip="Build tools, selection highlights, parcel overlays and performance diagnostics." />
+              <Border IsVisible="{Binding IsChecked, ElementName=WorldViewMenuButton}"
+                      Background="#F21F2933"
+                      BorderBrush="#55606C"
+                      BorderThickness="1"
+                      CornerRadius="8"
+                      Padding="12"
+                      Margin="8,224,8,8"
+                      Width="280"
+                      HorizontalAlignment="Right"
+                      VerticalAlignment="Top"
+                      ZIndex="20"
+                      AutomationProperties.Name="World view options panel">
+                <ScrollViewer MaxHeight="520" VerticalScrollBarVisibility="Auto">
+                  <StackPanel Spacing="3">
+                    <TextBlock Text="Build"
+                               Foreground="#9FB3C8"
+                               FontSize="11"
+                               FontWeight="SemiBold"
+                               Margin="0,0,0,2" />
+                    <CheckBox Content="Move/rotate gizmo"
+                              Foreground="#DDE7F0"
+                              IsChecked="{Binding ManipulatorEnabled, ElementName=WorldViewport, Mode=TwoWay}"
+                              AutomationProperties.Name="Move axes"
+                              ToolTip.Tip="Shows the build manipulator on the selected prims. Drag a red (X), green (Y) or blue (Z) arrow to move; choose Rotate for rings, Stretch for corners and faces. Opening the object editor turns this on automatically." />
+                    <ComboBox SelectedIndex="{Binding ManipulatorModeIndex, ElementName=WorldViewport, Mode=TwoWay}"
+                              HorizontalAlignment="Stretch"
+                              Margin="24,0,0,2"
+                              AutomationProperties.Name="Manipulator mode"
+                              ToolTip.Tip="Move shows the translate arrows; Rotate shows the rotation rings; Stretch shows the corner and face handles.">
+                      <ComboBoxItem Content="Move" />
+                      <ComboBoxItem Content="Rotate" />
+                      <ComboBoxItem Content="Stretch" />
+                    </ComboBox>
+                    <CheckBox Content="Snap to grid"
+                              Foreground="#DDE7F0"
+                              IsChecked="{Binding ManipulatorSnapEnabled, ElementName=WorldViewport, Mode=TwoWay}"
+                              AutomationProperties.Name="Manipulator snap"
+                              ToolTip.Tip="Snaps moves to a 0.5 m grid and rotations to 5.625-degree detents." />
+                    <CheckBox Content="Edit linked parts"
+                              Foreground="#DDE7F0"
+                              IsChecked="{Binding EditLinkedParts, ElementName=WorldViewport, Mode=TwoWay}"
+                              AutomationProperties.Name="Edit linked parts"
+                              ToolTip.Tip="Selects and edits individual child prims of a linkset instead of the whole linkset (Tools.EditLinkedParts)." />
+                    <CheckBox Content="Select face"
+                              Foreground="#DDE7F0"
+                              IsChecked="{Binding FaceSelectionEnabled, ElementName=WorldViewport, Mode=TwoWay}"
+                              AutomationProperties.Name="Select face tool"
+                              ToolTip.Tip="Clicks select one texture entry (face) instead of the whole object; Shift toggles faces (Tools.SelectFace)." />
+                    <Separator Margin="0,6" />
+                    <TextBlock Text="Selection &amp; highlights"
+                               Foreground="#9FB3C8"
+                               FontSize="11"
+                               FontWeight="SemiBold"
+                               Margin="0,0,0,2" />
+                    <CheckBox Content="Hidden selection"
+                              Foreground="#DDE7F0"
+                              IsChecked="{Binding WorldShowHiddenSelection, Mode=TwoWay}"
+                              AutomationProperties.Name="Show hidden selection"
+                              ToolTip.Tip="Shows the selection silhouette through walls and other occluders with the official additive hidden-selection pass (RenderHiddenSelections)." />
+                    <CheckBox Content="Highlight transparent"
+                              Foreground="#DDE7F0"
+                              IsChecked="{Binding WorldHighlightTransparent, Mode=TwoWay}"
+                              AutomationProperties.Name="Highlight transparent"
+                              ToolTip.Tip="Paints alpha-blended faces red and invisiprim/water-exclusion faces green so they can be seen and selected, like the official Highlight Transparent view option (Ctrl+Alt+T)." />
+                    <CheckBox Content="Selection outlines"
+                              Foreground="#DDE7F0"
+                              IsChecked="{Binding WorldShowSelectionOutlines, Mode=TwoWay}"
+                              AutomationProperties.Name="Show selection outlines"
+                              ToolTip.Tip="Shows or hides the yellow selection silhouettes and the rectangle-selection highlight (RenderHighlightSelections)." />
+                    <CheckBox Content="Selection beam"
+                              Foreground="#DDE7F0"
+                              IsChecked="{Binding WorldShowSelectionBeam, Mode=TwoWay}"
+                              AutomationProperties.Name="Show selection beam"
+                              ToolTip.Tip="Shows the grab-beam particle trail while dragging an object (ShowSelectionBeam)." />
+                    <CheckBox Content="Light radius"
+                              Foreground="#DDE7F0"
+                              IsChecked="{Binding WorldShowLightRadius, Mode=TwoWay}"
+                              AutomationProperties.Name="Show light radius"
+                              ToolTip.Tip="While the build tool is active, draws a translucent sphere of the selected prim's local light radius (RenderLightRadius)." />
+                    <CheckBox Content="Reflection probe volumes"
+                              Foreground="#DDE7F0"
+                              IsChecked="{Binding WorldShowReflectionProbeVolumes, Mode=TwoWay}"
+                              AutomationProperties.Name="Show reflection probe volumes"
+                              ToolTip.Tip="Outlines every active reflection probe's oriented influence volume: yellow box, cyan sphere, magenta mirror (RenderReflectionProbeVolumes)." />
+                    <Separator Margin="0,6" />
+                    <TextBlock Text="Parcel overlays"
+                               Foreground="#9FB3C8"
+                               FontSize="11"
+                               FontWeight="SemiBold"
+                               Margin="0,0,0,2" />
+                    <CheckBox Content="Property lines"
+                              Foreground="#DDE7F0"
+                              IsChecked="{Binding WorldShowPropertyLines, Mode=TwoWay}"
+                              AutomationProperties.Name="Show property lines"
+                              ToolTip.Tip="Draws parcel boundary lines that follow the terrain, coloured by ownership: green yours, cyan group, red other, orange for sale, purple auction (ShowPropertyLines)." />
+                    <CheckBox Content="Land owners tint"
+                              Foreground="#DDE7F0"
+                              IsChecked="{Binding WorldShowParcelOwners, Mode=TwoWay}"
+                              AutomationProperties.Name="Show land owners"
+                              ToolTip.Tip="Tints the terrain with the parcel ownership overlay: green yours, cyan group, red other, orange for sale, purple auction (ShowParcelOwners)." />
+                    <Separator Margin="0,6" />
+                    <CheckBox Content="Performance overlay"
+                              Foreground="#DDE7F0"
+                              IsChecked="{Binding ShowPerformanceDetails, ElementName=WorldViewport, Mode=TwoWay}"
+                              AutomationProperties.Name="Performance overlay"
+                              ToolTip.Tip="Shows per-stage CPU and GPU frame timings above the renderer status bar." />
+                  </StackPanel>
+                </ScrollViewer>
+              </Border>
               <Border IsVisible="{Binding HasSelectedObject, ElementName=WorldViewport}"
                       Background="#CC131A22"
                       CornerRadius="5"
@@ -582,6 +710,20 @@
                            Foreground="White"
                            FontSize="12"
                            AutomationProperties.Name="Selected world object" />
+              </Border>
+              <Border IsVisible="{Binding ManipulatorReadoutVisible, ElementName=WorldViewport}"
+                      Background="#CC131A22"
+                      CornerRadius="5"
+                      Padding="8,4"
+                      Margin="8,48,8,8"
+                      HorizontalAlignment="Center"
+                      VerticalAlignment="Top"
+                      AutomationProperties.LiveSetting="Polite">
+                <TextBlock Text="{Binding ManipulatorReadoutText, ElementName=WorldViewport}"
+                           Foreground="White"
+                           FontSize="12"
+                           FontFamily="Consolas"
+                           AutomationProperties.Name="Move axes position" />
               </Border>
               <Border IsVisible="{Binding ShowPerformanceDetails, ElementName=WorldViewport}"
                       Background="#CC131A22"
@@ -629,6 +771,61 @@
                              FontSize="12"
                              HorizontalAlignment="Center" />
                 </StackPanel>
+              </Border>
+              <!-- Hover tooltip (LLToolPie::handleToolTip). Click-through so picking and camera
+                   input under the tooltip are unaffected. -->
+              <Canvas IsHitTestVisible="False">
+                <Border x:Name="HoverTipOverlay"
+                        IsVisible="False"
+                        Background="#E6131A22"
+                        BorderBrush="#55FFFFFF"
+                        BorderThickness="1"
+                        CornerRadius="3"
+                        Padding="7,4"
+                        MaxWidth="380">
+                  <TextBlock x:Name="HoverTipText"
+                             Foreground="#F2F5F8"
+                             FontSize="12"
+                             TextWrapping="Wrap"
+                             AutomationProperties.Name="Hover tooltip" />
+                </Border>
+              </Canvas>
+              <!-- Nearby chat bar docked to the bottom of the 3D view. Hidden until Enter opens it;
+                   it keeps its own draft so the main Chat composer's draft is untouched, and a send
+                   folds it away again. -->
+              <Border x:Name="WorldChatBar"
+                      Classes="panel"
+                      IsVisible="{Binding WorldChatOpen}"
+                      VerticalAlignment="Bottom"
+                      HorizontalAlignment="Stretch"
+                      Margin="10"
+                      Padding="8,6"
+                      CornerRadius="8"
+                      AutomationProperties.Name="Nearby chat bar">
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                  <TextBlock Text="Nearby chat"
+                             Classes="muted"
+                             FontSize="11"
+                             VerticalAlignment="Center"
+                             Margin="2,0,0,0" />
+                  <TextBox x:Name="WorldChatComposer"
+                           Grid.Column="1"
+                           Text="{Binding WorldChatText, Mode=TwoWay}"
+                           PlaceholderText="Message nearby chat"
+                           AcceptsReturn="False"
+                           FontSize="12"
+                           KeyDown="OnWorldChatKeyDown"
+                           AutomationProperties.AutomationId="WorldChatComposer"
+                           AutomationProperties.Name="Nearby chat message"
+                           AutomationProperties.HelpText="Type a message and press Enter to send nearby chat. Escape returns focus to the 3D view." />
+                  <Button Grid.Column="2"
+                          Classes="compact"
+                          Content="Send"
+                          IsEnabled="{Binding CanSendWorldChat}"
+                          Click="OnWorldChatSendClick"
+                          AutomationProperties.Name="Send nearby chat"
+                          AutomationProperties.HelpText="Sends the typed line to nearby chat." />
+                </Grid>
               </Border>
             </Grid>
           </TabItem>

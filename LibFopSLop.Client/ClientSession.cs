@@ -26,6 +26,25 @@ namespace LibFopSLop.Client
         private readonly bool _receiveNearbyChat;
         private readonly Func<Guid, bool> _isChatMuted;
         private readonly Channel<Input> _inbox = Channel.CreateUnbounded<Input>(new UnboundedChannelOptions { SingleReader = true });
+        private int _inboxPending;
+
+        /// <summary>
+        /// Inputs queued for the session reader. A large value during a region load means the packet
+        /// reader is falling behind the simulator and the queue is holding reference-type datagram
+        /// buffers; /memory reports it so that backlog is not mistaken for a scene leak.
+        /// </summary>
+        public int InboxPending => Volatile.Read(ref _inboxPending);
+
+        private bool WriteInbox(Input input)
+        {
+            if (_inbox.Writer.TryWrite(input) == false)
+            {
+                return false;
+            }
+
+            Interlocked.Increment(ref _inboxPending);
+            return true;
+        }
         private readonly Channel<Output> _outbox = Channel.CreateBounded<Output>(
             new BoundedChannelOptions(256)
             {
@@ -129,7 +148,8 @@ namespace LibFopSLop.Client
                 GetTrashId,
                 group => _groupMemberships.TryGetValue(group, out var membership) ? membership.GroupPowers : 0,
                 id => _objectAnimations.TryRemove(id, out _),
-                services.ObjectCache);
+                services.ObjectCache,
+                avatarLocalId: () => _avatarLocalId);
             GroupAdministration = new GroupAdministration(() => _login!, () => GetRegionContext().Token, QueueGroupCommandAsync, QueueGroupPacketAsync,
                 update => events.TryWrite(update), GetKnownGroupMemberIds);
             _events = events;
@@ -336,7 +356,7 @@ namespace LibFopSLop.Client
         {
             if (Interlocked.Exchange(ref _disconnectQueued, 1) == 0)
             {
-                _inbox.Writer.TryWrite(new Disconnect());
+                WriteInbox(new Disconnect());
             }
         }
 
@@ -372,7 +392,7 @@ namespace LibFopSLop.Client
             }
 
             var request = new SendChat(text, kind, target, conference, channel, cancellationToken, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)) { Offline = offline };
-            if (!_inbox.Writer.TryWrite(request))
+            if (!WriteInbox(request))
             {
                 Interlocked.Decrement(ref _queuedChat);
                 throw new InvalidOperationException("The session has closed.");
@@ -383,7 +403,7 @@ namespace LibFopSLop.Client
 
         private async Task<LogoutOutcome> RunAsync(string username, LoginCredential credential, string start)
         {
-            using var cancellation = _connectCancellation.Register(() => _inbox.Writer.TryWrite(new CancelConnect()));
+            using var cancellation = _connectCancellation.Register(() => WriteInbox(new CancelConnect()));
 
             Publish(ConnectionStage.Authenticating);
             var token = _stopToken;
@@ -398,6 +418,7 @@ namespace LibFopSLop.Client
                 while (_outcome is null)
                 {
                     var input = await _inbox.Reader.ReadAsync().ConfigureAwait(false);
+                    Interlocked.Decrement(ref _inboxPending);
                     Handle(input);
                     DrainOutput();
                 }
@@ -415,6 +436,7 @@ namespace LibFopSLop.Client
 
                 while (_inbox.Reader.TryRead(out var pending))
                 {
+                    Interlocked.Decrement(ref _inboxPending);
                     if (pending is SendChat chat)
                     {
                         Interlocked.Decrement(ref _queuedChat);
@@ -476,7 +498,7 @@ namespace LibFopSLop.Client
                     SeedBuddies(result.Login);
                     if (_services.Hub is { } hub)
                     {
-                        hub.Unrouted = (datagram, source) => _inbox.Writer.TryWrite(new UnroutedDatagram(datagram, source));
+                        hub.Unrouted = (datagram, source) => WriteInbox(new UnroutedDatagram(datagram, source));
                     }
 
                     Publish(ConnectionStage.LoginAccepted);
@@ -1597,11 +1619,11 @@ namespace LibFopSLop.Client
             try
             {
                 var login = await _services.Login(username, credential, start, token).ConfigureAwait(false);
-                _inbox.Writer.TryWrite(new LoggedIn(login));
+                WriteInbox(new LoggedIn(login));
             }
             catch (GridException error)
             {
-                _inbox.Writer.TryWrite(new NetworkFailed(error.Code.ToString(), true, error.HttpStatus, error.RequestError));
+                WriteInbox(new NetworkFailed(error.Code.ToString(), true, error.HttpStatus, error.RequestError));
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
@@ -1623,12 +1645,12 @@ namespace LibFopSLop.Client
                 if (_services.CapabilitiesHttp is { } http)
                 {
                     var caps = await http.DiscoverCapabilitiesAsync(login, _services.AdditionalCapabilities, token).ConfigureAwait(false);
-                    _inbox.Writer.TryWrite(new SeedGranted(caps, saved));
+                    WriteInbox(new SeedGranted(caps, saved));
                 }
                 else
                 {
                     await _services.GrantSeed(login, token).ConfigureAwait(false);
-                    _inbox.Writer.TryWrite(new SeedGranted(null, saved));
+                    WriteInbox(new SeedGranted(null, saved));
                 }
             }
             catch (GridException error) when (promotedKind is not null)
@@ -1639,7 +1661,7 @@ namespace LibFopSLop.Client
             }
             catch (GridException error)
             {
-                _inbox.Writer.TryWrite(new NetworkFailed(error.Code.ToString(), true, error.HttpStatus, error.RequestError));
+                WriteInbox(new NetworkFailed(error.Code.ToString(), true, error.HttpStatus, error.RequestError));
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
@@ -1655,7 +1677,7 @@ namespace LibFopSLop.Client
                 {
                     if (Interlocked.Exchange(ref _tickQueued, 1) == 0)
                     {
-                        _inbox.Writer.TryWrite(new ClockTick());
+                        WriteInbox(new ClockTick());
                     }
                 }
             }
@@ -1672,7 +1694,7 @@ namespace LibFopSLop.Client
                 {
                     var datagram = await transport.ReceiveAsync(token).ConfigureAwait(false);
                     var consumed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                    if (!_inbox.Writer.TryWrite(new Incoming(datagram, transport, consumed)))
+                    if (!WriteInbox(new Incoming(datagram, transport, consumed)))
                     {
                         return;
                     }
@@ -1685,7 +1707,7 @@ namespace LibFopSLop.Client
                 // A promotion disposes the previous transport; its receive loop ending is expected.
                 if (!token.IsCancellationRequested && ReferenceEquals(transport, Volatile.Read(ref _transport)))
                 {
-                    _inbox.Writer.TryWrite(new NetworkFailed("CircuitReceiveFailed", false, SocketError: (error as SocketException)?.SocketErrorCode));
+                    WriteInbox(new NetworkFailed("CircuitReceiveFailed", false, SocketError: (error as SocketException)?.SocketErrorCode));
                 }
             }
         }
@@ -1698,7 +1720,7 @@ namespace LibFopSLop.Client
                 {
                     if (output.Datagram is null)
                     {
-                        _inbox.Writer.TryWrite(new OutputFlushed());
+                        WriteInbox(new OutputFlushed());
                         return;
                     }
 
@@ -1716,7 +1738,7 @@ namespace LibFopSLop.Client
             {
                 if (!token.IsCancellationRequested)
                 {
-                    _inbox.Writer.TryWrite(new NetworkFailed("CircuitSendFailed", false, SocketError: (error as SocketException)?.SocketErrorCode));
+                    WriteInbox(new NetworkFailed("CircuitSendFailed", false, SocketError: (error as SocketException)?.SocketErrorCode));
                 }
             }
         }

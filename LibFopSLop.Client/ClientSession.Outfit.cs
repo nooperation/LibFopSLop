@@ -80,7 +80,7 @@ namespace LibFopSLop.Client
                 result = new OutfitInitializationEvent(stage, version, error.Code);
             }
 
-            _inbox.Writer.TryWrite(new OutfitBaked(context, result));
+            WriteInbox(new OutfitBaked(context, result));
         }
 
         /// <summary>

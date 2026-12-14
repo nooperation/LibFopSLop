@@ -199,7 +199,7 @@ namespace LibFopSLop.Client
         private Task SendRawAsync(MessageId kind, byte[] body, bool reliable, bool zeroCode, CancellationToken token)
         {
             var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            if (_inbox.Writer.TryWrite(new SendRaw(kind, body, reliable, zeroCode, completion)) == false)
+            if (WriteInbox(new SendRaw(kind, body, reliable, zeroCode, completion)) == false)
             {
                 return Task.FromException(new InvalidOperationException("The session has closed."));
             }

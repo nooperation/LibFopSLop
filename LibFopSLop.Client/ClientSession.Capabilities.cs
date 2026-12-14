@@ -465,7 +465,7 @@ namespace LibFopSLop.Client
                         failures = 0;
                         var duplicate = ack is not LlsdXml.Undefined && ack.Equals(batch.Id);
                         var consumed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                        if (!_inbox.Writer.TryWrite(new QueueBatch(context, batch, duplicate, consumed)))
+                        if (!WriteInbox(new QueueBatch(context, batch, duplicate, consumed)))
                         {
                             return;
                         }
@@ -504,7 +504,7 @@ namespace LibFopSLop.Client
                             return;
                         }
 
-                        _inbox.Writer.TryWrite(new QueueFailure(context, false, error));
+                        WriteInbox(new QueueFailure(context, false, error));
                         await Task.Delay(TimeSpan.FromSeconds(1 + 3 * failures), _services.Time, token).ConfigureAwait(false);
                         failures++;
                     }

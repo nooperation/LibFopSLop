@@ -72,7 +72,7 @@ namespace LibFopSLop.Client
                 throw new MoneyException("MoneyBalanceCommandQueueFull");
             }
             var completion = new TaskCompletionSource<uint?>(TaskCreationOptions.RunContinuationsAsynchronously);
-            if (_inbox.Writer.TryWrite(new MoneyBalanceQuery(token, completion)) == false)
+            if (WriteInbox(new MoneyBalanceQuery(token, completion)) == false)
             {
                 Interlocked.Decrement(ref _queuedObjectCommands);
                 throw new MoneyException("MoneyBalanceSessionClosed");

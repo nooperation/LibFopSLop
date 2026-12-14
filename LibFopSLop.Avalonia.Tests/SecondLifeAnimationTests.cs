@@ -103,6 +103,69 @@ namespace LibFopSLop.Avalonia.Tests
         }
 
         [Fact]
+        public void DecoderReadsAnimationConstraints()
+        {
+            var animation = SecondLifeAnimation.Load(CreatePelvisRotationAnimation(90, withConstraint: true));
+
+            var constraint = Assert.Single(animation.Constraints);
+            Assert.Equal(2, constraint.ChainLength);
+            Assert.Equal(1, constraint.ConstraintType);
+            Assert.Equal("L_HAND", constraint.SourceVolume);
+            Assert.Equal(new Vector3(1, 2, 3), constraint.SourceOffset);
+            Assert.Equal("GROUND", constraint.TargetVolume);
+            Assert.True(constraint.IsGroundTarget);
+            Assert.True(constraint.UsesTargetDirection);
+            Assert.Equal(new Vector3(0.5f, 0, 0), constraint.TargetOffset);
+            Assert.Equal(Vector3.UnitZ, constraint.TargetDirection);
+            Assert.Equal(0.1f, constraint.EaseInStart, 3);
+            Assert.Equal(0.2f, constraint.EaseInStop, 3);
+            Assert.Equal(0.3f, constraint.EaseOutStart, 3);
+            Assert.Equal(0.4f, constraint.EaseOutStop, 3);
+        }
+
+        [Fact]
+        public void ConstraintChainWalksUpFromTheSourceVolume()
+        {
+            var skeleton = SecondLifeSkeleton.LoadDefault();
+            var animated = new HashSet<string>(StringComparer.Ordinal) { "mWristLeft", "mElbowLeft" };
+
+            // LLKeyframeMotion starts at the collision volume and takes chainLength+1 parents; L_HAND
+            // is attached under mWristLeft, so a length-1 chain is wrist + elbow.
+            Assert.True(SecondLifeConstraintChain.TryResolve(skeleton, "L_HAND", 1, animated, out var chain));
+            Assert.Equal(["mWristLeft", "mElbowLeft"], chain!.JointNames);
+            Assert.Equal(2, chain.BoneIndexes.Count);
+
+            // The next parent (mShoulderLeft) is not animated by this motion, so the constraint fails.
+            Assert.False(SecondLifeConstraintChain.TryResolve(skeleton, "L_HAND", 2, animated, out _));
+            Assert.False(SecondLifeConstraintChain.TryResolve(skeleton, "NO_SUCH_VOLUME", 1, animated, out _));
+        }
+
+        [Fact]
+        public void VolumePositionAppliesScaleThenRotation()
+        {
+            var pose = new SecondLifeSkeletonPose(1);
+            var origin = new Vector3(10, 20, 30);
+            pose.WorldPositions[0] = origin;
+            pose.WorldMatrices[0] = Matrix4x4.CreateScale(2f, 3f, 4f)
+                * Matrix4x4.CreateRotationZ(MathF.PI / 2)
+                * Matrix4x4.CreateTranslation(origin);
+
+            // (1,0,0) scales to (2,0,0), rotates 90 degrees about Z to (0,2,0), then translates.
+            var position = SecondLifeConstraintChain.VolumePosition(pose, 0, new Vector3(1, 0, 0));
+            Assert.Equal(origin.X, position.X, 3);
+            Assert.Equal(origin.Y + 2f, position.Y, 3);
+            Assert.Equal(origin.Z, position.Z, 3);
+
+            // A zero offset is the volume's world position.
+            Assert.Equal(origin, SecondLifeConstraintChain.VolumePosition(pose, 0, Vector3.Zero));
+
+            var skeleton = SecondLifeSkeleton.LoadDefault();
+            Assert.True(SecondLifeConstraintChain.TryFindVolume(skeleton, "L_HAND", out var hand));
+            Assert.Equal("L_HAND", skeleton.Bones[hand].Name);
+            Assert.False(SecondLifeConstraintChain.TryFindVolume(skeleton, "NO_SUCH_VOLUME", out _));
+        }
+
+        [Fact]
         public void AnimationWeightEasesInAndOut()
         {
             var looping = SecondLifeAnimation.Load(CreatePelvisRotationAnimation(90, easeIn: 1f));
@@ -164,7 +227,8 @@ namespace LibFopSLop.Avalonia.Tests
             bool loop = true,
             float easeIn = 0f,
             float easeOut = 0f,
-            uint handPose = 0)
+            uint handPose = 0,
+            bool withConstraint = false)
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
@@ -201,9 +265,43 @@ namespace LibFopSLop.Avalonia.Tests
             writer.Write(EncodeRange(0, -5, 5));
             writer.Write(EncodeRange(0, -5, 5));
 
-            writer.Write(0);
+            if (withConstraint == false)
+            {
+                writer.Write(0);
+            }
+            else
+            {
+                // One LLKeyframeMotion constraint: chain length 2, body-target type, LEFT_HAND toward
+                // GROUND, with the four ease times.
+                writer.Write(1);
+                writer.Write((byte)2);
+                writer.Write((byte)1);
+                WriteFixedName(writer, "L_HAND");
+                writer.Write(1f);
+                writer.Write(2f);
+                writer.Write(3f);
+                WriteFixedName(writer, "GROUND");
+                writer.Write(0.5f);
+                writer.Write(0f);
+                writer.Write(0f);
+                writer.Write(0f);
+                writer.Write(0f);
+                writer.Write(1f);
+                writer.Write(0.1f);
+                writer.Write(0.2f);
+                writer.Write(0.3f);
+                writer.Write(0.4f);
+            }
+
             writer.Flush();
             return stream.ToArray();
+        }
+
+        private static void WriteFixedName(BinaryWriter writer, string name)
+        {
+            var bytes = new byte[16];
+            Encoding.UTF8.GetBytes(name, 0, name.Length, bytes, 0);
+            writer.Write(bytes);
         }
 
         private static ushort EncodeUnit(float value)

@@ -21,6 +21,24 @@ namespace LibFopSLop.Client
         Grab = 2,
     }
 
+    /// <summary>
+    /// ELookAtType in llhudeffectlookat.h. The type selects the attention priority and timeout;
+    /// <see cref="None"/> clears the effect, and Mouselook/Select/Focus are the useful sender states.
+    /// </summary>
+    public enum ViewerEffectLookAtTarget : byte
+    {
+        None = 0,
+        Idle = 1,
+        AutoListen = 2,
+        FreeLook = 3,
+        Respond = 4,
+        Hover = 5,
+        Conversation = 6,
+        Select = 7,
+        Focus = 8,
+        Mouselook = 9,
+    }
+
     public sealed class ViewerEffectsClient
     {
         // LLHUDEffectPointAt's MAX_TIMEOUT and update thresholds (llhudeffectpointat.cpp): selection and
@@ -29,6 +47,12 @@ namespace LibFopSLop.Client
         private const float PointAtMoveThresholdSquared = 0.05f * 0.05f;
         private const double PointAtResendIntervalSeconds = 1.0 / 4.0;
 
+        // LLHUDEffectLookAt's MAX_TIMEOUT and the same 4 Hz / 5 cm send gate
+        // (llhudeffectlookat.cpp:57-60,394-466).
+        private const float LookAtMaxTimeout = float.MaxValue / 2f;
+        private const float LookAtMoveThresholdSquared = 0.05f * 0.05f;
+        private const double LookAtResendIntervalSeconds = 1.0 / 4.0;
+
         private readonly SecondLifeClient _client;
         private readonly object _pointAtLock = new();
         private Guid _pointAtEffectId;
@@ -36,6 +60,13 @@ namespace LibFopSLop.Client
         private ViewerEffectPointAtTarget _pointAtTarget;
         private Vector3 _pointAtOffset;
         private long _pointAtLastSendTimestamp;
+
+        private readonly object _lookAtLock = new();
+        private Guid _lookAtEffectId;
+        private Guid _lookAtObjectId;
+        private ViewerEffectLookAtTarget _lookAtTarget = ViewerEffectLookAtTarget.None;
+        private Vector3 _lookAtPosition;
+        private long _lookAtLastSendTimestamp;
 
         internal ViewerEffectsClient(SecondLifeClient client)
         {
@@ -183,6 +214,138 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>
+        /// The effect id of the session's look-at state, or <see cref="Guid.Empty"/> before the first
+        /// send. Receivers key updates by this id (llhudeffectlookat.cpp), so it stays stable across
+        /// target changes until the client is recreated.
+        /// </summary>
+        public Guid LookAtEffectId
+        {
+            get
+            {
+                lock (_lookAtLock)
+                {
+                    return _lookAtEffectId;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Sends LL_HUD_EFFECT_LOOKAT, the head/eye look direction the official viewer broadcasts
+        /// from LLAgentCamera::setLookAt (llagentcamera.cpp:2896-2919). A non-empty target object
+        /// makes <paramref name="positionOrOffset"/> an object-local offset; otherwise it is a
+        /// region-space position (the client adds the region origin because the wire position is
+        /// global). Lower-priority targets are ignored while a higher one is active, and repeated
+        /// updates are gated to the official 4 Hz / 5 cm rule with a stable effect id.
+        /// </summary>
+        public Task LookAtAsync(
+            ViewerEffectLookAtTarget target,
+            Guid targetObjectId,
+            Vector3 positionOrOffset,
+            CancellationToken cancellationToken = default)
+        {
+            if (target == ViewerEffectLookAtTarget.None)
+            {
+                throw new ArgumentOutOfRangeException(nameof(target), "Use ClearLookAtAsync to clear.");
+            }
+
+            Guid effectId;
+            lock (_lookAtLock)
+            {
+                if (LookAtPriority(target) < LookAtPriority(_lookAtTarget))
+                {
+                    return Task.CompletedTask;
+                }
+
+                var now = Stopwatch.GetTimestamp();
+                var targetChanged = target != _lookAtTarget || targetObjectId != _lookAtObjectId;
+                var moved = Vector3.DistanceSquared(positionOrOffset, _lookAtPosition) > LookAtMoveThresholdSquared;
+                var elapsed = _lookAtLastSendTimestamp == 0
+                    ? double.PositiveInfinity
+                    : Stopwatch.GetElapsedTime(_lookAtLastSendTimestamp, now).TotalSeconds;
+                if (targetChanged == false && (moved == false || elapsed < LookAtResendIntervalSeconds))
+                {
+                    return Task.CompletedTask;
+                }
+
+                if (_lookAtEffectId == Guid.Empty)
+                {
+                    _lookAtEffectId = Guid.NewGuid();
+                }
+
+                effectId = _lookAtEffectId;
+                _lookAtTarget = target;
+                _lookAtObjectId = targetObjectId;
+                _lookAtPosition = positionOrOffset;
+                _lookAtLastSendTimestamp = now;
+            }
+
+            return _client.GetConnectedSession().SendLookAtEffectAsync(
+                effectId,
+                (byte)target,
+                targetObjectId,
+                positionOrOffset,
+                LookAtDuration(target),
+                cancellationToken);
+        }
+
+        /// <summary>
+        /// Clears an active look-at with the official NONE row: same effect id, null target, zero
+        /// position and duration (LLHUDEffectLookAt::clearLookAtTarget). Idempotent.
+        /// </summary>
+        public Task ClearLookAtAsync(CancellationToken cancellationToken = default)
+        {
+            Guid effectId;
+            lock (_lookAtLock)
+            {
+                if (_lookAtTarget == ViewerEffectLookAtTarget.None || _lookAtEffectId == Guid.Empty)
+                {
+                    return Task.CompletedTask;
+                }
+
+                effectId = _lookAtEffectId;
+                _lookAtTarget = ViewerEffectLookAtTarget.None;
+                _lookAtObjectId = Guid.Empty;
+                _lookAtPosition = Vector3.Zero;
+                _lookAtLastSendTimestamp = Stopwatch.GetTimestamp();
+            }
+
+            return _client.GetConnectedSession().SendLookAtEffectAsync(
+                effectId,
+                (byte)ViewerEffectLookAtTarget.None,
+                Guid.Empty,
+                Vector3.Zero,
+                0f,
+                cancellationToken);
+        }
+
+        /// <summary>Attention priorities from the official table (llhudeffectlookat.cpp:112-135).</summary>
+        private static float LookAtPriority(ViewerEffectLookAtTarget target)
+        {
+            return target switch
+            {
+                ViewerEffectLookAtTarget.FreeLook => 2f,
+                ViewerEffectLookAtTarget.AutoListen or ViewerEffectLookAtTarget.Respond => 3f,
+                ViewerEffectLookAtTarget.Hover => 4f,
+                ViewerEffectLookAtTarget.Select or ViewerEffectLookAtTarget.Focus => 6f,
+                ViewerEffectLookAtTarget.Mouselook => 7f,
+                _ => 0f,
+            };
+        }
+
+        /// <summary>Attention timeouts from the official table; long-lived states use MAX_TIMEOUT.</summary>
+        private static float LookAtDuration(ViewerEffectLookAtTarget target)
+        {
+            return target switch
+            {
+                ViewerEffectLookAtTarget.Idle => 3f,
+                ViewerEffectLookAtTarget.FreeLook => 2f,
+                ViewerEffectLookAtTarget.Hover => 1f,
+                ViewerEffectLookAtTarget.AutoListen or ViewerEffectLookAtTarget.Respond => 4f,
+                _ => LookAtMaxTimeout,
+            };
+        }
+
+        /// <summary>
         /// Sends LL_HUD_EFFECT_RESET_SKELETON, the avatar menu's "Reset Skeleton" (resetAnimations
         /// false) or "Reset Skeleton and Animations" (true) broadcast (llviewermenu.cpp;
         /// llhudeffectresetskeleton.cpp). Nearby viewers reset the target avatar's skeleton; with the
@@ -306,6 +469,34 @@ namespace LibFopSLop.Client
                 targetOffset.Z,
                 targetType);
             return SendViewerEffectCoreAsync(SimMessages.ViewerEffectPointAt, duration, Vector4.One, effectId, typeData, token, requireReady);
+        }
+
+        /// <summary>
+        /// Sends one LL_HUD_EFFECT_LOOKAT row. A target object makes the position an object-local
+        /// offset; a targetless row carries a global position, so a region-space position gains the
+        /// region origin here (llhudeffectlookat.cpp:472-484, packData).
+        /// </summary>
+        internal Task SendLookAtEffectAsync(
+            Guid effectId,
+            byte targetType,
+            Guid targetObjectId,
+            Vector3 position,
+            float duration,
+            CancellationToken token,
+            bool requireReady = true)
+        {
+            var login = _login ?? throw new InvalidOperationException("Sending a viewer effect requires a ready session.");
+            var x = (double)position.X;
+            var y = (double)position.Y;
+            var z = (double)position.Z;
+            if (targetObjectId == Guid.Empty)
+            {
+                x += (double)(login.RegionHandle >> 32);
+                y += (double)(login.RegionHandle & 0xFFFF_FFFF);
+            }
+
+            var typeData = SimMessages.LookAtEffectData(login.Agent, targetObjectId, x, y, z, targetType);
+            return SendViewerEffectCoreAsync(SimMessages.ViewerEffectLookAt, duration, Vector4.One, effectId, typeData, token, requireReady);
         }
 
         /// <summary>

@@ -223,8 +223,7 @@ namespace LibFopSLop.Avalonia.Controls
 
             // LLViewerCamera::getPixelVectors: the half-height at the dot's depth is
             // depth * tan(fov/2), over pixelHeight/2 pixels.
-            const float fieldOfView = MathF.PI / 3f;
-            var half = WorldNavigateMarker.HalfExtentMeters(depth, pixelHeight, fieldOfView);
+            var half = WorldNavigateMarker.HalfExtentMeters(depth, pixelHeight, _currentFieldOfView);
             if (half <= 0f)
             {
                 return;
@@ -281,9 +280,9 @@ namespace LibFopSLop.Avalonia.Controls
             api.DepthMask(false);
             api.Enable(OpenGlApi.Blend);
             api.BlendFunc(OpenGlApi.SourceAlpha, OpenGlApi.OneMinusSourceAlpha);
-            api.Disable(OpenGlApi.CullFaceCapability);
+            SetCullFace(api, false);
             api.DrawArrays(OpenGlApi.Triangles, 0, 6);
-            api.Enable(OpenGlApi.CullFaceCapability);
+            SetCullFace(api, true);
             api.Enable(OpenGlApi.DepthTest);
             api.DepthMask(true);
             api.Disable(OpenGlApi.Blend);

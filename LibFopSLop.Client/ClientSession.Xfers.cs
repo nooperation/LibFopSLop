@@ -115,7 +115,7 @@ namespace LibFopSLop.Client
             }
 
             var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            if (_inbox.Writer.TryWrite(new SendRawToNeighbor(regionHandle, kind, body, reliable, zeroCode, completion)) == false)
+            if (WriteInbox(new SendRawToNeighbor(regionHandle, kind, body, reliable, zeroCode, completion)) == false)
             {
                 return Task.FromException(new InvalidOperationException("The session has closed."));
             }

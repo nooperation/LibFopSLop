@@ -269,9 +269,9 @@ namespace LibFopSLop.Avalonia.Controls
             api.DepthMask(false);
             api.Enable(OpenGlApi.Blend);
             api.BlendFunc(OpenGlApi.SourceAlpha, OpenGlApi.OneMinusSourceAlpha);
-            api.Disable(OpenGlApi.CullFaceCapability);
+            SetCullFace(api, false);
             api.DrawArrays(OpenGlApi.Triangles, 0, vertexCount);
-            api.Enable(OpenGlApi.CullFaceCapability);
+            SetCullFace(api, true);
             api.DepthMask(true);
             api.Disable(OpenGlApi.Blend);
             api.UseProgram(_program);

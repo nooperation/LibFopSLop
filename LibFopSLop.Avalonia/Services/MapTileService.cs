@@ -13,8 +13,13 @@ namespace LibFopSLop.Avalonia.Services
     /// </summary>
     public sealed class MapTileService
     {
+        // The world map keeps panning as the user explores; without a bound every tile ever fetched
+        // stays decoded for the session (a 256 px RGBA tile is 256 KB, so a long panning session is GBs).
+        private const int MaximumCachedTiles = 512;
         private static readonly HttpClient HttpClient = CreateHttpClient();
         private readonly ConcurrentDictionary<(int Zoom, int X, int Y), Task<Bitmap?>> _tiles = new();
+        private readonly ConcurrentDictionary<(int Zoom, int X, int Y), long> _tileAccess = new();
+        private long _accessSequence;
 
         public MapTileService(string baseUrl = "https://map.secondlife.com/")
         {
@@ -31,14 +36,20 @@ namespace LibFopSLop.Avalonia.Services
             return GetTileAsync(level, tileX, tileY, cancellationToken);
         }
 
+        /// <summary>Decoded tiles currently retained by the service cache.</summary>
+        public int CachedTileCount => _tiles.Count;
+
         public async Task<Bitmap?> GetTileAsync(int zoom, int tileX, int tileY, CancellationToken cancellationToken)
         {
             var level = MapTileMath.ClampZoom(zoom);
             var alignedX = MapTileMath.AlignToTile(tileX, level);
             var alignedY = MapTileMath.AlignToTile(tileY, level);
+            var key = (level, alignedX, alignedY);
             var task = _tiles.GetOrAdd(
-                (level, alignedX, alignedY),
-                key => LoadTileAsync(key.Zoom, key.X, key.Y));
+                key,
+                tileKey => LoadTileAsync(tileKey.Zoom, tileKey.X, tileKey.Y));
+            _tileAccess[key] = Interlocked.Increment(ref _accessSequence);
+            TrimCompletedTiles();
 
             try
             {
@@ -47,6 +58,33 @@ namespace LibFopSLop.Avalonia.Services
             catch (OperationCanceledException)
             {
                 return null;
+            }
+        }
+
+        /// <summary>
+        /// Evicts the oldest completed tiles once the cache exceeds its cap. In-flight tasks are kept
+        /// (removing them would duplicate downloads); the callers hold their own Task reference, so
+        /// eviction never cancels a fetch that is already being awaited.
+        /// </summary>
+        private void TrimCompletedTiles()
+        {
+            if (_tiles.Count <= MaximumCachedTiles)
+            {
+                return;
+            }
+
+            foreach (var pair in _tileAccess.OrderBy(pair => pair.Value))
+            {
+                if (_tiles.Count <= MaximumCachedTiles)
+                {
+                    break;
+                }
+
+                if (_tiles.TryGetValue(pair.Key, out var task) == true && task.IsCompleted == true)
+                {
+                    _tiles.TryRemove(pair.Key, out _);
+                    _tileAccess.TryRemove(pair.Key, out _);
+                }
             }
         }
 

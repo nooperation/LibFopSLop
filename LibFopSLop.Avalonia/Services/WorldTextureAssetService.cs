@@ -158,6 +158,91 @@ namespace LibFopSLop.Avalonia.Services
         /// <summary>Textures that were re-decoded at a higher dimension after coming closer to the camera.</summary>
         public long TextureUpgrades => Interlocked.Read(ref _textureUpgrades);
 
+        /// <summary>Diagnostics: decoded assets currently retained by the session cache.</summary>
+        public int CachedEntryCount
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _cache.Count;
+                }
+            }
+        }
+
+        /// <summary>Diagnostics: completed decoded bytes the cache is budgeting against.</summary>
+        public long CachedBytes
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _completedBytes;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Diagnostics: bytes held by demand-upgraded replacements. Entries can retain both the
+        /// originally decoded asset and its upgrade, so this is the part the byte budget does not
+        /// otherwise see.
+        /// </summary>
+        public long UpgradedBytes
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    long bytes = 0;
+                    foreach (var entry in _cache.Values)
+                    {
+                        bytes += entry.UpgradedAsset?.RetainedByteCount ?? 0;
+                    }
+
+                    return bytes;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Diagnostics: bytes actually reachable from completed entry results. Compare with
+        /// <see cref="CachedBytes"/>; a much larger value means a completion path bypassed the byte
+        /// budget and the cache is over-retaining decoded assets.
+        /// </summary>
+        public long LiveResultBytes
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    long bytes = 0;
+                    foreach (var entry in _cache.Values)
+                    {
+                        if (entry.Task.IsCompletedSuccessfully == true
+                            && entry.Task.Result is { } asset)
+                        {
+                            bytes += asset.RetainedByteCount;
+                        }
+                    }
+
+                    return bytes;
+                }
+            }
+        }
+
+        /// <summary>Diagnostics: drops every cached download so the next request re-decodes.</summary>
+        public int ClearCache()
+        {
+            lock (_gate)
+            {
+                var count = _cache.Count;
+                _cache.Clear();
+                _downloads.Clear();
+                _completedBytes = 0;
+                return count;
+            }
+        }
+
         /// <summary>Raised when a demand upgrade replaces a texture with a higher-resolution decode.</summary>
         public event Action<WorldTextureAsset>? TextureUpgraded;
 

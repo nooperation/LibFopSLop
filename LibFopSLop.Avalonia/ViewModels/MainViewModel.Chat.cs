@@ -15,6 +15,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         // sLastSpecialChatChannel: the viewer's session-local channel reused by the "//text" form.
         private int _lastSpecialChatChannel;
         private ConversationViewModel? _typingConversation;
+        private string _worldChatText = string.Empty;
+        private bool _worldChatOpen;
         private readonly Dictionary<Guid, string> _conferenceTitles = new();
         private readonly Dictionary<Guid, Guid> _groupChatSessionIds = [];
 
@@ -184,6 +186,67 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         /// <summary>
+        /// Text in the World tab's bottom nearby-chat bar. Bound two-way so the bar keeps its own draft
+        /// instead of borrowing the main Chat composer.
+        /// </summary>
+        public string WorldChatText
+        {
+            get => _worldChatText;
+            set
+            {
+                if (SetProperty(ref _worldChatText, value))
+                {
+                    OnPropertyChanged(nameof(CanSendWorldChat));
+                }
+            }
+        }
+
+        public bool CanSendWorldChat => IsConnected && !string.IsNullOrWhiteSpace(WorldChatText);
+
+        /// <summary>
+        /// Whether the World tab's bottom chat bar is revealed. The bar stays hidden so the 3D view
+        /// keeps the full height; Enter in the world reveals and focuses it, and a send hides it again.
+        /// </summary>
+        public bool WorldChatOpen
+        {
+            get => _worldChatOpen;
+            set => SetProperty(ref _worldChatOpen, value);
+        }
+
+        /// <summary>
+        /// Sends the World bar's text as nearby chat through the same channel/gesture/command path as
+        /// the main composer, without disturbing the selected conversation or its draft.
+        /// </summary>
+        public async Task SendWorldChatAsync()
+        {
+            var text = WorldChatText.Trim();
+            if (text.Length == 0 || IsConnected == false)
+            {
+                return;
+            }
+
+            WorldChatText = string.Empty;
+            // A send consumes the line, so the bar folds away again and the viewport gets the height
+            // back; the shell moves focus out of the now-hidden text box.
+            WorldChatOpen = false;
+            var previousInput = InputText;
+            var previousConversation = SelectedConversation;
+            try
+            {
+                // SendCurrentAsync resolves the nearby branch from the selected conversation; the
+                // draft and selection are restored below so the bar is side-effect free.
+                SelectedConversation = _nearbyConversation;
+                SetInputWithoutTyping(text);
+                await SendCurrentAsync().ConfigureAwait(true);
+            }
+            finally
+            {
+                SelectedConversation = previousConversation;
+                SetInputWithoutTyping(previousInput);
+            }
+        }
+
+        /// <summary>
         /// Diagnostics: a snapshot of the open conversation list and each conversation's most recent
         /// messages, drafts, unread counts and typing text. AI agents use this to verify the chat UI path
         /// (gesture-trigger rewrites, local commands, typing indicators) without UI automation.
@@ -270,6 +333,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                 InputText = string.Empty;
                 return;
             }
+
+            // Emoji text activation triggers (e.g. ":)" -> 😊, ":smile:" -> 😄). Applied after the
+            // channel and gesture/command parsing so "/123 :)" speaks the emoji on channel 123.
+            text = EmojiShortcodes.Replace(text);
 
             var client = _session.Client;
             if (client is null)

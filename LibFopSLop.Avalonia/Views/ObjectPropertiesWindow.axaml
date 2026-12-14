@@ -162,7 +162,76 @@
               <CheckBox Grid.Row="3" Grid.Column="3" Content="Transfer" IsChecked="{Binding NextOwnerCanTransfer, Mode=OneWay}"
                         IsHitTestVisible="False" Focusable="False" AutomationProperties.Name="Next owner can transfer" />
             </Grid>
+            <TextBlock Text="Change permissions" FontWeight="SemiBold" Margin="0,8,0,0" />
+            <CheckBox x:Name="GroupShareCheck" Content="Share with group"
+                      IsChecked="{Binding GroupIsShared, Mode=OneWay}"
+                      IsEnabled="{Binding CanChangeGroupShare}"
+                      Click="OnGroupShareClick"
+                      AutomationProperties.Name="Change share with group" />
+            <TextBlock Text="Anyone:" Classes="muted" />
+            <WrapPanel>
+              <CheckBox x:Name="EveryoneMoveCheck" Content="Move" Margin="0,0,18,0"
+                        IsChecked="{Binding EveryoneCanMove, Mode=OneWay}"
+                        IsEnabled="{Binding CanChangeEveryoneMove}"
+                        Click="OnEveryoneMoveClick"
+                        AutomationProperties.Name="Change everyone can move" />
+              <CheckBox x:Name="EveryoneCopyCheck" Content="Copy"
+                        IsChecked="{Binding EveryoneCanCopy, Mode=OneWay}"
+                        IsEnabled="{Binding CanChangeEveryoneCopy}"
+                        Click="OnEveryoneCopyClick"
+                        AutomationProperties.Name="Change everyone can copy" />
+            </WrapPanel>
+            <TextBlock Text="Next owner:" Classes="muted" />
+            <WrapPanel>
+              <CheckBox x:Name="NextOwnerModifyCheck" Content="Modify" Margin="0,0,18,0"
+                        IsChecked="{Binding NextOwnerCanModify, Mode=OneWay}"
+                        IsEnabled="{Binding CanChangeNextOwnerModify}"
+                        Click="OnNextOwnerModifyClick"
+                        AutomationProperties.Name="Change next owner can modify" />
+              <CheckBox x:Name="NextOwnerCopyCheck" Content="Copy" Margin="0,0,18,0"
+                        IsChecked="{Binding NextOwnerCanCopy, Mode=OneWay}"
+                        IsEnabled="{Binding CanChangeNextOwnerCopy}"
+                        Click="OnNextOwnerCopyClick"
+                        AutomationProperties.Name="Change next owner can copy" />
+              <CheckBox x:Name="NextOwnerTransferCheck" Content="Transfer"
+                        IsChecked="{Binding NextOwnerCanTransfer, Mode=OneWay}"
+                        IsEnabled="{Binding CanChangeNextOwnerTransfer}"
+                        Click="OnNextOwnerTransferClick"
+                        AutomationProperties.Name="Change next owner can transfer" />
+            </WrapPanel>
+            <TextBlock Classes="muted" TextWrapping="Wrap"
+                       Text="Only the owner, or a group officer with object-manipulate powers, can change these." />
             <TextBlock Text="{Binding AttachmentText}" IsVisible="{Binding HasAttachmentText}" FontWeight="SemiBold" />
+          </StackPanel>
+        </Border>
+
+        <Border Classes="panel" Padding="10">
+          <StackPanel Spacing="8">
+            <TextBlock Text="Sale" FontWeight="SemiBold" />
+            <CheckBox x:Name="ForSaleCheck" Content="For sale"
+                      IsChecked="{Binding IsForSale, Mode=OneWay}"
+                      IsEnabled="{Binding CanChangeSale}"
+                      AutomationProperties.Name="Change for sale" />
+            <Grid ColumnDefinitions="120,150" ColumnSpacing="12">
+              <StackPanel>
+                <TextBlock Text="Price (L$)" Classes="muted" />
+                <TextBox x:Name="SalePriceBox" Text="{Binding SalePriceValue, Mode=OneWay}"
+                         IsEnabled="{Binding CanChangeSale}"
+                         AutomationProperties.Name="Sale price" />
+              </StackPanel>
+              <StackPanel Grid.Column="1">
+                <TextBlock Text="Sell as" Classes="muted" />
+                <ComboBox x:Name="SaleTypeBox"
+                          SelectedIndex="{Binding SaleTypeIndex, Mode=OneWay}"
+                          IsEnabled="{Binding CanChangeSale}"
+                          AutomationProperties.Name="Sale type" />
+              </StackPanel>
+            </Grid>
+            <Button x:Name="SaveSaleButton" Content="Save sale" Click="OnSaveSaleClick"
+                    IsEnabled="{Binding CanChangeSale}"
+                    AutomationProperties.Name="Save sale info" />
+            <TextBlock Classes="muted" TextWrapping="Wrap"
+                       Text="Selling needs owner transfer and modify rights; group-owned objects need the active group's set-sale power." />
           </StackPanel>
         </Border>
       </StackPanel>

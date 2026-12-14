@@ -264,7 +264,11 @@ namespace LibFopSLop.Avalonia.Controls
 
             var aspect = pixelWidth / (float)Math.Max(1, pixelHeight);
             var view = Matrix4x4.CreateLookAt(reflectedEye, reflectedFocus, up);
-            var projection = Matrix4x4.CreatePerspectiveFieldOfView(MathF.PI / 3f, aspect, 0.1f, drawDistance + 64f);
+            var projection = Matrix4x4.CreatePerspectiveFieldOfView(
+                _currentFieldOfView,
+                aspect,
+                0.1f,
+                drawDistance + 64f);
             var viewProjection = view * projection;
 
             api.BindFramebuffer(OpenGlApi.Framebuffer, _waterReflectionFramebuffer);
@@ -276,7 +280,7 @@ namespace LibFopSLop.Avalonia.Controls
                 1f);
             api.DepthMask(true);
             api.Clear(OpenGlApi.ColorBufferBit | OpenGlApi.DepthBufferBit);
-            DrawSky(api, reflectedEye, reflectedFocus, Vector3.UnitY, aspect, MathF.PI / 3f);
+            DrawSky(api, reflectedEye, reflectedFocus, Vector3.UnitY, aspect, _currentFieldOfView);
             api.UseProgram(_program);
             api.BindVertexArray(_vertexArray);
             api.UniformMatrix4fv(_viewProjectionLocation, 1, false, MatrixToOpenGlColumnMajor(viewProjection));
@@ -299,13 +303,13 @@ namespace LibFopSLop.Avalonia.Controls
             SetSpotShadowUniforms(api);
             api.Enable(OpenGlApi.DepthTest);
             api.DepthMask(true);
-            api.Disable(OpenGlApi.CullFaceCapability);
+            SetCullFace(api, false);
             api.Disable(OpenGlApi.Blend);
             var frustum = WorldFrustum.FromViewProjection(viewProjection);
             _capturingWaterReflection = true;
             try
             {
-                _waterReflectionBatches = DrawSceneBatches(api, reflectedEye, viewDirection, frustum);
+                _waterReflectionBatches = DrawSceneBatches(api, reflectedEye, viewDirection, viewProjection, frustum);
             }
             finally
             {
@@ -315,7 +319,7 @@ namespace LibFopSLop.Avalonia.Controls
             api.Uniform2f(_waterClipLocation, 0f, 0f);
             api.BindFramebuffer(OpenGlApi.Framebuffer, checked((uint)framebuffer));
             api.Viewport(0, 0, pixelWidth, pixelHeight);
-            api.Enable(OpenGlApi.CullFaceCapability);
+            SetCullFace(api, true);
             api.SetCullFace(OpenGlApi.Back);
             api.Disable(OpenGlApi.Blend);
             api.DepthMask(true);

@@ -5,6 +5,21 @@ payoff. Each one names the current behaviour (with code locations) and the viewe
 `D:\secondlife\viewer\indra`. Impact: **H** high, **M** medium, **L** low. "Load" = time until the scene appears;
 "Frame" = steady-state smoothness.
 
+## Progress 2026-12-13
+
+- [x] **Dynamic-only rebuilds skip static objects before parent-chain work.** `WorldMeshBuilder`'s
+  `WorldGeometryFilter.Flexible` pass used to resolve every scene object's world position and
+  attachment hierarchy before deciding it was static and `continue`-ing. With ~8,000 objects in Dore
+  that was most of the build. The flexible/moving/animesh test now runs first and skips static
+  objects immediately. Live Dore (Intel Iris Xe, Debug, ANGLE/D3D11): the flexible rebuild fell from
+  **48 ms / 3.38 MB allocated** to **13–21 ms / 506 KB**; `/status.renderer.meshBuilds` still reports
+  the same flexible batches/vertices. The static per-object pass also resolved the full parent-chain
+  transform for every prim even though only particle/light/probe objects use it; making that lazy
+  cut Dore's static object phase from **413 ms to 220 ms** and the full static build from **436 ms
+  to 253 ms** (allocation varied with streaming content, so compare multiple builds). Remaining
+  Dore cost is per-object world-position resolution for ~8,000 prims, revision churn from streaming
+  materials/particles, and particle-only updates still triggering a full static rebuild.
+
 ## Progress 2026-12-08 (after pull c0ddad6)
 
 - [x] **P1 groundwork is already in the tree**: the overlay is bind-pose with per-vertex `WorldVertexSkin` data, `WorldSkinLayout`/`WorldSkinFrame`, a palette texture and `SKINNING` vertex shader. Self overlay rebuilds measured ~1/s (not 31/s), and self body geometry rebuilt only once in a 111 s run. Flexible prims and glTF-animated worn objects no longer force overlay rebuilds: they were moved to the dynamic flexible-prim mesh with presented-root model transforms (2026-12-11). Offline verification with a worn flexible attachment on the nearest crowd avatar (`LIBFOPSLOP_WORLD_FIXTURE_AVATARS=2`): two flexible batches (72 static + 40 worn triangles), the worn batch carries the avatar root's `ModelObjectId` and local-center geometry, and 44 flexible rebuilds ran — the overlay batches did not include it. Live Sandbox Island at verification time had zero flexible objects in the region, so the live check remains content-dependent.

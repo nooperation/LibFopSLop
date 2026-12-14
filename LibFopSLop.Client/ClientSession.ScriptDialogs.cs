@@ -18,7 +18,7 @@ namespace LibFopSLop.Client
             }
 
             var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            if (_inbox.Writer.TryWrite(new ScriptDialogAnswer(requestId, buttonIndex, text, dismiss, token, completion)) == false)
+            if (WriteInbox(new ScriptDialogAnswer(requestId, buttonIndex, text, dismiss, token, completion)) == false)
             {
                 Interlocked.Decrement(ref _queuedObjectCommands);
                 throw new ScriptDialogException("ScriptDialogSessionClosed");

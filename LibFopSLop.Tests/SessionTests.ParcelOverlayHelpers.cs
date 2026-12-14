@@ -13,7 +13,7 @@ namespace LibFopSLop.Tests
             cells[1 * 64 + 2] = (byte)ParcelOwnershipCell.Self | 0x40;
             cells[2 * 64 + 1] = (byte)ParcelOwnershipCell.Self | 0x80;
             cells[3 * 64 + 3] = (byte)ParcelOwnershipCell.Group | 0x20;
-            var overlay = new ParcelOverlaySnapshot(GridFixture.RegionHandle, cells, 4);
+            var overlay = new ParcelOverlaySnapshot(GridFixture.RegionHandle, cells, 4, revision: 1);
 
             Assert.True(overlay.IsComplete);
             Assert.True(overlay.IsOwned(new Vector3(5, 5, 0)));

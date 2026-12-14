@@ -55,6 +55,51 @@ namespace LibFopSLop.Avalonia.Services
         /// <summary>Current adaptive mesh/download window, between 4 and 24 requests.</summary>
         public int DownloadConcurrency => _downloadGate.Limit;
 
+        /// <summary>Diagnostics: decoded meshes currently retained by the session cache.</summary>
+        public int CachedEntryCount
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _cache.Count;
+                }
+            }
+        }
+
+        /// <summary>Diagnostics: managed bytes held by completed cache entries.</summary>
+        public long LiveResultBytes
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    long bytes = 0;
+                    foreach (var entry in _cache.Values)
+                    {
+                        if (entry.Task.IsCompletedSuccessfully == true
+                            && entry.Task.Result is { } mesh)
+                        {
+                            bytes += mesh.EstimateMemoryBytes();
+                        }
+                    }
+
+                    return bytes;
+                }
+            }
+        }
+
+        /// <summary>Diagnostics: drops every decoded mesh so the next request re-downloads/decodes.</summary>
+        public int ClearCache()
+        {
+            lock (_gate)
+            {
+                var count = _cache.Count;
+                _cache.Clear();
+                return count;
+            }
+        }
+
         public async Task<WorldObjectMesh?> GetAsync(
             SecondLifeClient client,
             Guid assetId,

@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Input;
@@ -13,6 +14,7 @@ using Avalonia.VisualTree;
 using LibFopSLop.Avalonia.Input;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.World;
+using LibFopSLop.Client;
 
 namespace LibFopSLop.Avalonia.Controls
 {
@@ -125,6 +127,10 @@ namespace LibFopSLop.Avalonia.Controls
         private bool _glResourcesInitialized;
         // Skip batches whose projected bounding sphere is smaller than roughly 1.5 pixels across.
         private const float MinimumBatchPixelRadius = 0.75f;
+        // Alpha-blend faces cast alpha-tested shadows at the official ALPHA_BLEND_CUTOFF
+        // (pipeline.cpp:239, used by LLPipeline::renderAlphaObjects for shadow passes): foliage,
+        // curtains and hair still shadow the scene instead of being skipped because they blend.
+        private const float ShadowBlendAlphaCutoff = 0.598f;
         private static readonly (Vector3 Direction, Vector3 Up)[] s_probeFaceDirections =
         [
             (Vector3.UnitX, -Vector3.UnitY),
@@ -170,6 +176,37 @@ namespace LibFopSLop.Avalonia.Controls
             AvaloniaProperty.Register<WorldViewport, bool>(nameof(AvatarImpostors), true);
 
         /// <summary>
+        /// Renders through the HDR scene target and applies exposure + ACES Hill tone mapping in the
+        /// post pass. The Preferences &gt; World toggle persists the choice; diagnostics can also drive
+        /// <see cref="SetTonemap"/> directly.
+        /// </summary>
+        public static readonly StyledProperty<bool> TonemapProperty =
+            AvaloniaProperty.Register<WorldViewport, bool>(nameof(Tonemap));
+
+        /// <summary>
+        /// Anti-aliasing mode: 0 = none, 1 = FXAA (the client's historical look), 2 = SMAA as in the
+        /// official RenderFSAAType. Persisted by Preferences &gt; World and bound from the view model.
+        /// </summary>
+        public static readonly StyledProperty<int> AntiAliasingModeProperty =
+            AvaloniaProperty.Register<WorldViewport, int>(nameof(AntiAliasingMode), (int)WorldAntiAliasing.Fxaa);
+
+        /// <summary>
+        /// Official RenderDepthOfField (default off): the post-chain CoC + bokeh blur + combine
+        /// passes. Persisted by Preferences &gt; World and bound from the view model.
+        /// </summary>
+        public static readonly StyledProperty<bool> DepthOfFieldProperty =
+            AvaloniaProperty.Register<WorldViewport, bool>(nameof(DepthOfField));
+
+        /// <summary>
+        /// AMD FidelityFX contrast-adaptive sharpening strength (0 disables). The official
+        /// <c>RenderCASSharpness</c> default is 0.4; this client ships it off so stored render
+        /// regression baselines keep their look, and the Preferences &gt; World sharpening choice
+        /// persists the value. Only takes effect with the HDR tone-map target.
+        /// </summary>
+        public static readonly StyledProperty<double> CasSharpnessProperty =
+            AvaloniaProperty.Register<WorldViewport, double>(nameof(CasSharpness));
+
+        /// <summary>
         /// Avatars rendered as flat-coloured jelly dolls with every worn attachment hidden, mapped to their
         /// tint (the official <c>calcMutedAVColor</c> spectrum). The view model computes this from the
         /// avatar complexity limit; the self avatar is never included.
@@ -196,6 +233,13 @@ namespace LibFopSLop.Avalonia.Controls
         /// </summary>
         public static readonly StyledProperty<IReadOnlySet<Guid>?> HiddenAvatarsProperty =
             AvaloniaProperty.Register<WorldViewport, IReadOnlySet<Guid>?>(nameof(HiddenAvatars));
+
+        /// <summary>
+        /// Object ids hidden client-side by Derender. They are excluded from the static and dynamic
+        /// meshes, picking, lights and particles until the set changes or the region is replaced.
+        /// </summary>
+        public static readonly StyledProperty<IReadOnlySet<Guid>?> HiddenObjectsProperty =
+            AvaloniaProperty.Register<WorldViewport, IReadOnlySet<Guid>?>(nameof(HiddenObjects));
 
         /// <summary>True while a region is settling after entry; the renderer keeps uploading but skips the world draw.</summary>
         public static readonly StyledProperty<bool> IsSettlingProperty =
@@ -283,6 +327,9 @@ namespace LibFopSLop.Avalonia.Controls
         private long _preparedStaticAnimeshRevision = -1;
         private long _preparedFlexibleJellyRevision = -1;
         private long _preparedFlexibleGeneration = -1;
+        // Mouselook hides the self avatar's worn dynamic (flexible/glTF-animated) attachments, so
+        // toggling it must rebuild the dynamic mesh.
+        private Guid _preparedFlexibleExcludeWornAvatarId;
         private Vector3 _preparedFlexibleCameraPosition = new(float.NaN);
         private long _lastFlexibleMeshRebuildTimestamp;
         private long _lastFlexibleMeshBuildMilliseconds;
@@ -321,7 +368,6 @@ namespace LibFopSLop.Avalonia.Controls
         private uint _avatarIndexBuffer;
         private uint _particleVertexArray;
         private uint _particleVertexBuffer;
-        private float[] _particleVertexData = [];
         // GPU capacity of the dynamic particle vertex buffer; the per-frame upload then uses
         // BufferSubData so a varying particle count does not reallocate the buffer every frame.
         private int _particleVertexBufferCapacityBytes;
@@ -342,6 +388,11 @@ namespace LibFopSLop.Avalonia.Controls
         private long _hudGeneration = -1;
         private float _hudAspect;
         private Guid _hudSelfId;
+        private long _hudScanTimestamp;
+        // HUD attachment geometry changes on attach/detach, appearance and texture updates, not on
+        // every object revision. A busy region's revision changes every frame, and rebuilding the
+        // whole HUD overlay then allocated 340-540 KB/frame; cap rebuilds at 4 Hz.
+        private const double HudRebuildSeconds = 0.25;
         private readonly WorldParticleSimulator _particles = new();
         private readonly uint[] _boundMaterialTextureHandles = new uint[16];
         private int _activeMaterialTextureUnit = -1;
@@ -360,6 +411,9 @@ namespace LibFopSLop.Avalonia.Controls
         private double _particleUpdateMilliseconds;
         private double _particleDrawMilliseconds;
         private double _particleCaptureMilliseconds;
+        private double _particleCollectMilliseconds;
+        private double _particleSortMilliseconds;
+        private double _particleVertexMilliseconds;
         private double _particleStagingMilliseconds;
         private double _particleSubmitMilliseconds;
         private long _lastFlexibleRebuildTimestamp;
@@ -388,6 +442,35 @@ namespace LibFopSLop.Avalonia.Controls
         private int _probeCapturesPending;
         private readonly int[] _environmentMapLocations = new int[2];
         private int _environmentMapCountLocation;
+        private int _environmentMaxLodLocation;
+        private int _defaultEnvironmentEnabledLocation = -1;
+        private int _defaultEnvironmentMaxLodLocation = -1;
+        // A cube becomes mip-complete after its six faces are captured and GenerateMipmap runs; the
+        // shader only samples roughness LODs while every bound environment map is ready.
+        private readonly bool[] _probeMipReady = new bool[2];
+        // Camera-following default probe (official LLReflectionMapManager's mDefaultProbe). Unlike the
+        // region probes above it is not a scene object: it sits 64 m above the render camera, captures
+        // its six faces at DefaultProbeSize one face per frame whenever the camera moves to a new
+        // DefaultProbePositionBucketSize cell (or the environment changes), and is sampled as the
+        // environment/ambient fallback when no region probe cube is bound.
+        private const int DefaultProbeSize = 64;
+        private const float DefaultProbeHeight = 64f;
+        private const float DefaultProbePositionBucketSize = 16f;
+        // Live content moves and streams; the official refreshes the default probe every 2 s. A 30 s
+        // cadence keeps the added six scene faces negligible while avoiding a stale initial cube.
+        private const double DefaultProbeRefreshSeconds = 30.0;
+        private uint _defaultProbeTexture;
+        private uint _defaultProbeDepthTexture;
+        private uint _defaultProbeFramebuffer;
+        private int _defaultProbeFace;
+        private int _defaultProbeTargetKey;
+        private int _defaultProbeCapturedKey;
+        private bool _defaultProbeCaptured;
+        private bool _defaultProbeReady;
+        private bool _defaultProbeMipReady;
+        private bool _defaultProbeEnabled = true;
+        private long _defaultProbeCaptureCount;
+        private long _defaultProbeCapturedTimestamp;
         // Region environment lighting (EEP day cycle). Directions are render-space and colors are sRGB;
         // the defaults reproduce the previous fixed daylight until the environment resolves.
         private int _worldSunDirectionLocation;
@@ -479,6 +562,11 @@ namespace LibFopSLop.Avalonia.Controls
         // Main-view visibility funnel for invisiprim batches: built-and-iterated vs surviving culling.
         private int _waterExclusionBatchesSeen;
         private int _waterExclusionBatchesVisible;
+        // Classic hair/skirt transparent joint draws: three-pass (large) and inside/outside (small).
+        private int _avatarTransparentThreePassBatches;
+        private int _avatarTransparentTwoPassBatches;
+        // Debug override for the legacy emboss bump (0 = use the material's own bump value).
+        private byte _debugForceLegacyBump;
         private bool _waterRefractionEnabled = true;
         private bool _waterRefractionSupported = true;
         // When on, invisiprim faces feed the water-exclusion alpha mask; off is the A/B reference.
@@ -600,6 +688,10 @@ namespace LibFopSLop.Avalonia.Controls
         private int _shadowCascadeCountLocation;
         private int _shadowSplitLocation;
         private int _shadowTexelSizeLocation;
+        private int _shadowTapCountLocation = -1;
+        // 0 = follow the quality tier (9 taps at High/Ultra, 5 at Balanced/Low); 1-3 override for
+        // diagnostics A/Bs.
+        private int _shadowTapCountOverride;
         private readonly Matrix4x4[] _shadowMatrices = new Matrix4x4[2];
         private float _shadowSplit;
         private uint _spotShadowFramebuffer;
@@ -634,6 +726,7 @@ namespace LibFopSLop.Avalonia.Controls
         // Dynamic-scene flags are read by several render stages; a single per-frame snapshot keeps the
         // scene-gate lock out of the measured stage windows.
         private bool _frameHasMovingObjects;
+        private int _movingInterpolatedObjects;
         private bool _frameHasFlexibleObjects;
         private bool _frameHasAnimatedWornObjects;
         private readonly Matrix4x4[] _pointShadowMatrices = new Matrix4x4[6];
@@ -720,6 +813,10 @@ namespace LibFopSLop.Avalonia.Controls
         private bool _ssaoActive;
         private float _lastSsaoMilliseconds;
         private float _lastDrawDistance = 128f;
+        // Vertical field of view used by the current frame's main pass, after the aspect-ratio clamp
+        // (LLCamera::getMinView/getMaxView). Post passes, overlays and picking derive their projection
+        // from the same value so a Ctrl+8/9/0 zoom stays consistent across every pass.
+        private float _currentFieldOfView = WorldCamera.DefaultFieldOfView;
         private uint _bloomProgram;
         private uint _blurProgram;
         private uint _sceneFramebuffer;
@@ -727,8 +824,30 @@ namespace LibFopSLop.Avalonia.Controls
         private uint _sceneDepthTexture;
         private int _sceneWidth;
         private int _sceneHeight;
+        // HDR scene target + tonemap. Requested via the `tonemap` diagnostics action; inactive by
+        // default (the validated LDR path). When active, the world/sky shaders write linear colour
+        // into an RGBA16F scene target and the post pass applies exposure and ACES/Neutral.
+        private bool _hdrTonemapRequested;
+        private bool _hdrSceneActive;
+        private bool _sceneTargetFormatDirty;
+        private int _tonemapMode = 1;
+        private float _tonemapExposure = 1f;
+        private float _tonemapMix = 0.7f;
+        // Anti-aliasing mode (WorldAntiAliasing): FXAA is this client's historical single-pass look,
+        // SMAA is the official RenderFSAAType 2 path; 0 disables the post AA entirely.
+        private int _antiAliasingMode = (int)WorldAntiAliasing.Fxaa;
+        private int _postExposureLocation = -1;
+        private int _postExposureTextureLocation = -1;
+        private int _postAutoExposureLocation = -1;
+        private int _postTonemapModeLocation = -1;
+        private int _postTonemapMixLocation = -1;
+        private int _postLinearOutputLocation = -1;
+        private int _postLinearInputLocation = -1;
+        private int _hdrSceneLocation = -1;
+        private int _skyHdrSceneLocation = -1;
         private int _postSceneTextureLocation;
         private int _postTexelSizeLocation;
+        private int _postFxaaEnabledLocation = -1;
         private int _postBloomTextureLocation;
         private int _postBloomStrengthLocation;
         private int _bloomSceneTextureLocation;
@@ -861,6 +980,8 @@ namespace LibFopSLop.Avalonia.Controls
         private int _normalTextureTransformLocation;
         private int _normalTextureRotationLocation;
         private int _normalScaleLocation;
+        private int _legacyBumpLocation;
+        private int _baseTexelLocation;
         private int _pbrTextureTransformLocation;
         private int _pbrTextureRotationLocation;
         private int _emissiveTextureTransformLocation;
@@ -918,6 +1039,11 @@ namespace LibFopSLop.Avalonia.Controls
         private int _triangleCount;
         private int _visibleBatchCount;
         private readonly List<(WorldDrawBatch Batch, uint VertexArray, SkinPaletteBinding? Skin, float Depth, int Kind)> _transparentBatches = [];
+        // LLDrawPoolAlpha splits alpha submissions into pre-water and post-water pools
+        // (lldrawpoolalpha.cpp:592-596; pipeline.cpp:4165-4176): the pre pool is drawn before the
+        // water pass so the refraction copy contains it, the post pool after. Reused across frames.
+        private readonly List<(WorldDrawBatch Batch, uint VertexArray, SkinPaletteBinding? Skin, float Depth, int Kind)> _transparentPreWaterBatches = [];
+        private readonly List<(WorldDrawBatch Batch, uint VertexArray, SkinPaletteBinding? Skin, float Depth, int Kind)> _transparentPostWaterBatches = [];
         // Last main-view draw breakdown. Kind indices: 0 static/cell, 1 self avatar, 2 remote avatar,
         // 3 flexible/dynamic prims. Material-feature counters count draw calls, not prims, so they show
         // what shader-permutation or instancing work would actually remove from the frame.
@@ -927,6 +1053,8 @@ namespace LibFopSLop.Avalonia.Controls
         private readonly int[] _drawKindTransparentTriangles = new int[4];
         private int _drawTransparentBatches;
         private int _drawTransparentTriangles;
+        private int _drawTransparentPreWaterBatches;
+        private int _drawTransparentPostWaterBatches;
         private int _drawOpaqueBatches;
         private int _drawOpaqueTriangles;
         private int _drawBatchesNormalMapped;
@@ -953,12 +1081,23 @@ namespace LibFopSLop.Avalonia.Controls
         private int _drawModelUniformSkips;
         private int _drawExclusionMaskUniformCalls;
         private int _drawExclusionMaskUniformSkips;
+        // Most batches are single-sided, so consecutive runs can skip the cull-face enable call. Every
+        // cull toggle in the viewport goes through SetCullFace, which keeps this tracked state exact
+        // within a GL context; context (re)creation clears it.
+        private bool? _cullFaceEnabled;
+        private int _drawCullFaceCalls;
+        private int _drawCullFaceSkips;
         // Shadow-pass submissions for the most recent main-view frame (cascades, spot slots and point
         // cube captures all funnel through DrawShadowBatches). The skipped counters show why casters
         // were dropped: blended materials, sub-texel batches, frustum/cone culling, or impostor cards.
         private int _shadowDrawBatches;
         private int _shadowDrawTriangles;
         private int _shadowSkippedBlend;
+        private int _shadowBlendCasterBatches;
+        // Opaque static casters are state-identical in the depth-only shadow program (no texture
+        // alpha test, identity model), so contiguous runs merge into one draw. This counts how many
+        // submissions were merged runs rather than per-material batches.
+        private int _shadowMergedOpaqueRuns;
         private int _shadowSkippedSmall;
         private int _shadowSkippedCulled;
         private int _shadowSkippedImpostor;
@@ -966,16 +1105,39 @@ namespace LibFopSLop.Avalonia.Controls
         // overall appearance (lldrawpoolavatar.cpp:379-385).
         private int _shadowSkippedJelly;
         private int _shadowSkippedInvisible;
+        // Shadow casters are drawn back-to-back per cascade/light face, and most static casters share
+        // the identity transform; cache the last uploaded uShadowModel value like the main pass.
+        private Matrix4x4 _lastShadowModelUniform = Matrix4x4.Identity;
+        private bool _shadowModelUniformDirty = true;
+        private int _shadowModelUniformCalls;
+        private int _shadowModelUniformSkips;
+        // Value caches for the shadow program's per-material uniforms. A shadow capture repeats the
+        // same caster sequence for each cascade and light face, so tracking the values currently
+        // uploaded removes most of those calls (the main pass uses the same approach).
+        private WorldTextureTransform? _shadowLastTextureTransform;
+        private int? _shadowLastTextureCoordinateSet;
+        private Vector4? _shadowLastTextureFlags;
+        private float? _shadowLastAlphaCutoff;
+        private float? _shadowLastMaterialAlpha;
+        private int _shadowUniformCalls;
+        private int _shadowUniformSkips;
         private string _shadowStatsPass = string.Empty;
         private readonly Dictionary<Guid, Matrix4x4> _modelTransforms = [];
         private readonly Dictionary<Guid, WorldParticleEmitter> _mergedParticleEmitters = [];
         private readonly List<WorldParticleEmitter> _mergedParticleEmitterList = [];
         private long _preparedRevision = -1;
+
+        /// <summary>Last scene revision QueueMeshBuild observed, for the streaming rebuild backoff.</summary>
+        private long _lastObservedRevision = -1;
+
+        /// <summary>When the observed scene revision last advanced; a recent advance means streaming.</summary>
+        private long _lastRevisionAdvanceTimestamp;
         private long _preparedTextureRevision = -1;
         private long _preparedGeneration = -1;
         private Vector3 _preparedCameraPosition = new(float.NaN);
         private CameraDragMode _cameraDragMode;
         private bool _cameraDragUsesModifiers;
+        private bool _cameraDragForwardHeld;
         // LLToolCamera only starts moving the camera after a 4-pixel per-axis drag slop, so a modified
         // click that focuses a point does not nudge the view.
         private float _cameraDragAccumulatedX;
@@ -1002,6 +1164,11 @@ namespace LibFopSLop.Avalonia.Controls
 
         /// <summary>Raised when a steering drag ends, so the local steering heading can converge and stop.</summary>
         public event EventHandler? CameraSteerEnded;
+
+        /// <summary>Right mouse held during a camera drag pushes the avatar forward (LLToolFocus).</summary>
+        public sealed record WorldCameraDragForwardRequest(bool Active);
+
+        public event EventHandler<WorldCameraDragForwardRequest>? CameraDragForwardRequested;
         private Point _lastPointerPosition;
         // AI-first input observability: hover moves are throttled to one diagnostics record per second;
         // presses, releases and wheel notches are always recorded.
@@ -1026,10 +1193,27 @@ namespace LibFopSLop.Avalonia.Controls
         private double _animationFrameIntervalSeconds;
         private double _animationFrameCallbackSeconds;
         private double _frameUpdatingSeconds;
+        // Smoothed time between the end of one GL render callback and the start of the next. It fills the
+        // part of the frame interval not covered by renderMs: compositor presentation/scheduling and
+        // non-render UI work, as opposed to our GL submission. Measured in the callback itself, so it is
+        // comparable with the per-frame interval.
+        private long _lastRenderEndTimestamp;
+        private double _renderGapSeconds;
         // Per-thread allocation attribution for the two halves of the loop: the animation-frame update
         // and the GL render callback. /status.runtime.window shows the process total; these split it.
         private double _frameUpdatingAllocatedBytes;
         private double _renderAllocatedBytesPerFrame;
+        // Per-stage allocation attribution inside the render callback, so a busy-region GC hitch
+        // can be traced to scene submission, mesh upload, particles or the HUD text pass.
+        private long _sceneAllocatedBytes;
+        private long _meshUploadAllocatedBytes;
+        private long _particleAllocatedBytes;
+        private long _hudAllocatedBytes;
+        private long _staticUploadAllocatedBytes;
+        private long _selfAvatarUploadAllocatedBytes;
+        private long _remoteAvatarUploadAllocatedBytes;
+        private long _flexibleUploadAllocatedBytes;
+        private long _hudMeshUploadAllocatedBytes;
         private bool _isAttached;
         private DispatcherTimer? _initializationWatchdog;
         private Matrix4x4? _renderedViewProjection;
@@ -1038,15 +1222,31 @@ namespace LibFopSLop.Avalonia.Controls
         private long _animationFrameCallbacks;
         private long _meshUploads;
         private readonly WorldFrameTimer _frameTimer = new();
-        // Rolling per-frame timeline for GET /frames: interval, render cost, scene/upload stages and the
-        // process gen0 count at that frame. Unlike the 600-frame percentiles this keeps the order, so an
-        // agent can see periodic 33 ms frames, phase-locked hitches or collection clusters directly.
+        // Rolling per-frame timeline for GET /frames: interval, render cost, every CPU render stage,
+        // upload splits, managed allocation, visible batches, moving objects and the process gen0 count
+        // at that frame. Unlike the 600-frame percentiles this keeps the order, so an agent can see
+        // periodic 33 ms frames, phase-locked hitches or collection clusters directly.
         private const int FrameTimelineCapacity = 240;
         private readonly Lock _frameTimelineGate = new();
         private readonly float[] _frameTimelineIntervals = new float[FrameTimelineCapacity];
         private readonly float[] _frameTimelineRenders = new float[FrameTimelineCapacity];
         private readonly float[] _frameTimelineScenes = new float[FrameTimelineCapacity];
-        private readonly float[] _frameTimelineUploads = new float[FrameTimelineCapacity];
+        private readonly float[] _frameTimelineSceneCulls = new float[FrameTimelineCapacity];
+        private readonly float[] _frameTimelineSceneOthers = new float[FrameTimelineCapacity];
+        private readonly float[] _frameTimelineSceneDraws = new float[FrameTimelineCapacity];
+        private readonly float[] _frameTimelineSceneSetups = new float[FrameTimelineCapacity];
+        private readonly float[] _frameTimelineSceneSubmits = new float[FrameTimelineCapacity];
+        private readonly float[] _frameTimelineSceneSorts = new float[FrameTimelineCapacity];
+        private readonly float[] _frameTimelineSkies = new float[FrameTimelineCapacity];
+        private readonly float[] _frameTimelineShadows = new float[FrameTimelineCapacity];
+        private readonly float[] _frameTimelineParticles = new float[FrameTimelineCapacity];
+        private readonly float[] _frameTimelinePosts = new float[FrameTimelineCapacity];
+        private readonly float[] _frameTimelineHuds = new float[FrameTimelineCapacity];
+        private readonly float[] _frameTimelineMeshUploads = new float[FrameTimelineCapacity];
+        private readonly float[] _frameTimelineTextureUploads = new float[FrameTimelineCapacity];
+        private readonly int[] _frameTimelineBatches = new int[FrameTimelineCapacity];
+        private readonly int[] _frameTimelineMoving = new int[FrameTimelineCapacity];
+        private readonly long[] _frameTimelineAllocated = new long[FrameTimelineCapacity];
         private readonly int[] _frameTimelineGen0 = new int[FrameTimelineCapacity];
         private int _frameTimelineNext;
         private int _frameTimelineCount;
@@ -1059,6 +1259,19 @@ namespace LibFopSLop.Avalonia.Controls
         private int _lastHitchGen2;
         private long _lastHitchAllocatedBytes;
         private WorldRenderStageTimings _stageTimings;
+        // Sub-stage attribution for the main scene pass. Stopwatch overhead per batch is ~40 ns, far
+        // below a frame; keeping it always-on makes /status.frameLoop and /frames directly actionable.
+        private long _sceneDrawTicks;
+        private long _sceneScanTicks;
+        private long _sceneSubmitTicks;
+        private long _sceneTransparentSortTicks;
+        private bool _sceneTimingActive;
+        private double _sceneCullMilliseconds;
+        private double _sceneOtherMilliseconds;
+        private double _sceneDrawMilliseconds;
+        private double _sceneSetupMilliseconds;
+        private double _sceneSubmitMilliseconds;
+        private double _sceneTransparentSortMilliseconds;
         // Since the last performance-counter reset: stage sums and the number of sampled frames, so
         // agents can reset, run a scenario and read stable per-stage averages from /status.
         private WorldRenderStageTimings _stageTotals;
@@ -1080,6 +1293,10 @@ namespace LibFopSLop.Avalonia.Controls
         private readonly bool[] _gpuTimingPending = new bool[GpuTimingStageCount * 2];
         private readonly bool[] _gpuTimingActive = new bool[GpuTimingStageCount];
         private readonly double[] _gpuStageMilliseconds = new double[GpuTimingStageCount];
+        // Per-stage means since the last ResetFrameTiming; the instantaneous last sample is noisy
+        // (scene streaming, occasional stalls), so agents should use gpuStagesAverage for A/Bs.
+        private readonly double[] _gpuStageTotals = new double[GpuTimingStageCount];
+        private readonly int[] _gpuStageSamples = new int[GpuTimingStageCount];
         private bool _gpuTimingSupported;
         private int _gpuTimingFrame;
         private bool _gpuTimingUsingExt;
@@ -1415,11 +1632,22 @@ namespace LibFopSLop.Avalonia.Controls
         }
 
         private bool _mouselookMode;
+        private bool _mouselookAltGrabHeld;
+        private bool _mouselookAltGrabSession;
         private Point? _mouselookLastPoint;
         private IPointer? _mouselookPointer;
         // Physical cursor position after the last processed move (Windows raw-delta path); the cursor is
         // recentred after every move so the invisible pointer never stalls at a screen edge.
         private MouselookPointer.ScreenPoint? _mouselookCursorOrigin;
+        // Third-person camera drags and active object grabs hide the cursor and recenter it, then read
+        // the raw cursor delta like the official LLToolCamera/LLToolGrab (which hide the cursor and
+        // call moveCursorToCenter). _dragCursorOrigin is the screen point we warped to.
+        private bool _dragCursorLocked;
+        private MouselookPointer.ScreenPoint _dragCursorOrigin;
+        private long _lastLockedDragDeltaRecordTimestamp;
+        // Injected pointer moves supply their own logical positions; they must not consume the physical
+        // cursor deltas a locked drag would use, or automation could never move a grab/camera drag.
+        private bool _syntheticPointerMove;
         private bool _flycamMode;
         private Point? _flycamLastPoint;
         private WorldFlycamInput _flycamInput;
@@ -1445,10 +1673,13 @@ namespace LibFopSLop.Avalonia.Controls
                 _mouselookMode = value;
                 _mouselookLastPoint = null;
                 _mouselookCursorOrigin = null;
+                _mouselookAltGrabHeld = false;
+                _mouselookAltGrabSession = false;
                 if (value == true)
                 {
-                    // First person has no object focus tracking.
+                    // First person has no object focus tracking and no hover tooltip.
                     _focusObjectId = Guid.Empty;
+                    ClearHoverTarget();
                 }
 
                 UpdateLookCursor();
@@ -1459,6 +1690,12 @@ namespace LibFopSLop.Avalonia.Controls
                 }
             }
         }
+
+        /// <summary>
+        /// Diagnostics: Alt is held in mouselook, so LLToolCompGun has switched from the gun to the
+        /// grab tool (the view stops turning and the pointer is free to aim the grab).
+        /// </summary>
+        internal bool MouselookAltGrab => _mouselookAltGrabHeld;
 
         /// <summary>
         /// Free-fly camera mode: pointer motion raises <see cref="FlycamLookRequested"/> and the held
@@ -1476,16 +1713,128 @@ namespace LibFopSLop.Avalonia.Controls
 
                 _flycamMode = value;
                 _flycamLastPoint = null;
+                if (value == true)
+                {
+                    ClearHoverTarget();
+                }
+
                 UpdateLookCursor();
             }
         }
 
         private void UpdateLookCursor()
         {
-            // Looking hides the cursor; otherwise restore the last hover feedback kind (arrow by default).
-            Cursor = _mouselookMode || _flycamMode
+            // Looking or a locked tool drag hides the cursor; otherwise restore the last hover feedback
+            // kind (arrow by default).
+            Cursor = _mouselookMode || _flycamMode || _dragCursorLocked
                 ? new Cursor(StandardCursorType.None)
                 : new Cursor(_hoverCursor);
+        }
+
+        /// <summary>True while a grab or camera drag owns the hidden, recentered cursor.</summary>
+        public bool DragCursorLocked => _dragCursorLocked;
+
+        /// <summary>
+        /// Hides the cursor and recenters it for a captured drag (LLToolCamera::handleMouseDown and
+        /// LLToolGrab's GRAB_ACTIVE_CENTER paths call hideCursor/moveCursorToCenter). The warp target is
+        /// the viewport centre in physical screen pixels. Returns false on platforms without the
+        /// cursor interop; the drag then keeps using the absolute pointer position.
+        /// </summary>
+        private bool TryLockDragCursor()
+        {
+            if (_dragCursorLocked)
+            {
+                return true;
+            }
+
+            if (_mouselookMode || _flycamMode)
+            {
+                // Already hidden and recentered by the look mode.
+                return false;
+            }
+
+            if (MouselookPointer.IsSupported == false
+                || TryGetMouselookWarpTarget(out var center) == false
+                || MouselookPointer.Warp(center) == false)
+            {
+                return false;
+            }
+
+            _dragCursorLocked = true;
+            _dragCursorOrigin = center;
+            _lastLockedDragDeltaRecordTimestamp = 0;
+            UpdateLookCursor();
+            DiagnosticsHub.Record("pointer", "Drag cursor locked.", new { x = center.X, y = center.Y });
+            return true;
+        }
+
+        /// <summary>Shows the cursor again when a locked drag ends and restores hover feedback.</summary>
+        private void UnlockDragCursor()
+        {
+            if (_dragCursorLocked == false)
+            {
+                return;
+            }
+
+            _dragCursorLocked = false;
+            DiagnosticsHub.Record("pointer", "Drag cursor released.", new
+            {
+                x = _dragCursorOrigin.X,
+                y = _dragCursorOrigin.Y,
+            });
+            UpdateLookCursor();
+        }
+
+        /// <summary>
+        /// Reads the raw cursor delta since the last recenter, in viewport (DIP) pixels, and recenters
+        /// again. The recenter event itself reads as a zero delta because the origin is the exact screen
+        /// point we warped to, so the cursor can never run into a screen edge mid-drag.
+        /// </summary>
+        private bool TryReadLockedDragDelta(out float deltaX, out float deltaY)
+        {
+            deltaX = 0f;
+            deltaY = 0f;
+            if (_dragCursorLocked == false
+                || _syntheticPointerMove
+                || MouselookPointer.TryGetCursorPosition(out var cursor) == false)
+            {
+                return false;
+            }
+
+            // Physical screen pixels to DIP so the drag sensitivities keep the values they had with
+            // Avalonia's logical pointer positions.
+            var renderScaling = global::Avalonia.Controls.TopLevel.GetTopLevel(this)?.RenderScaling ?? 1.0;
+            if (double.IsFinite(renderScaling) == false || renderScaling <= 0)
+            {
+                renderScaling = 1.0;
+            }
+
+            deltaX = (float)((cursor.X - _dragCursorOrigin.X) / renderScaling);
+            deltaY = (float)((cursor.Y - _dragCursorOrigin.Y) / renderScaling);
+            var now = Stopwatch.GetTimestamp();
+            if ((deltaX != 0f || deltaY != 0f)
+                && Stopwatch.GetElapsedTime(_lastLockedDragDeltaRecordTimestamp, now).TotalMilliseconds >= 100)
+            {
+                // Live feedback for diagnostics: this is the raw motion a hidden drag consumed.
+                _lastLockedDragDeltaRecordTimestamp = now;
+                DiagnosticsHub.Record("pointer", "Locked cursor delta.", new
+                {
+                    dx = deltaX,
+                    dy = deltaY,
+                    renderScaling,
+                });
+            }
+
+            if (TryGetMouselookWarpTarget(out var center) && MouselookPointer.Warp(center))
+            {
+                _dragCursorOrigin = center;
+            }
+            else
+            {
+                _dragCursorOrigin = cursor;
+            }
+
+            return true;
         }
 
         /// <summary>
@@ -1574,7 +1923,13 @@ namespace LibFopSLop.Avalonia.Controls
             bool IsAttachment = false,
             byte AttachmentPoint = 0,
             WorldObjectContextSurface? Surface = null,
-            bool IsTransientSelection = true);
+            bool IsTransientSelection = true,
+            Guid ParticleOwnerId = default,
+            IReadOnlyList<Guid>? SelectedRootIds = null,
+            // A worn attachment owned by the agent opens the attachment-self menu; ObjectId stays the
+            // wearer (self) so the shared self tail works, while AttachmentObjectId drives Touch/Detach.
+            Guid AttachmentObjectId = default,
+            bool IsSelfAttachment = false);
 
         /// <summary>The face and texture coordinates carried into the context menu's Touch action.</summary>
         public readonly record struct WorldObjectContextSurface(
@@ -1668,9 +2023,64 @@ namespace LibFopSLop.Avalonia.Controls
             // The pick already resolved the part; the resolved transform gives its region-space centre.
             var extent = WorldObjectFraming.WorldAxisExtent(scale, rotation);
             var aspect = MathF.Max(0.01f, (float)Bounds.Width / MathF.Max(1f, (float)Bounds.Height));
-            var distance = WorldObjectFraming.Distance(extent, aspect, MathF.PI / 3f);
+            var fieldOfView = WorldCamera.FieldOfViewForAspect(camera.CaptureFieldOfView(), aspect);
+            var distance = WorldObjectFraming.Distance(extent, aspect, fieldOfView);
             camera.FrameAt(translation, distance);
             RequestNextFrameRendering();
+        }
+
+        /// <summary>
+        /// menu_viewer.xml's Focus (H): points the camera at the current world selection's pivot.
+        /// Returns false when nothing is selected so the key can fall through.
+        /// </summary>
+        public bool FocusSelection()
+        {
+            EnsureUiThread();
+            if (Camera is not { } camera || _selectionRoots.Count == 0 || Scene is not { } scene)
+            {
+                return false;
+            }
+
+            var pivots = new List<(Vector3 Position, Vector3 Scale)>(_selectionRoots.Count);
+            foreach (var root in _selectionRoots.Values)
+            {
+                var position = root.Position;
+                var scale = root.Scale;
+                if (scene.TryGetObject(root.Id, out var live) && live is not null)
+                {
+                    position = live.Position;
+                    scale = live.Scale;
+                }
+
+                // Render axes are (SL X, SL Z, SL Y); scale magnitudes follow the same permutation.
+                pivots.Add((
+                    SecondLifeCoordinates.ToRenderPosition(position),
+                    new Vector3(scale.X, scale.Z, scale.Y)));
+            }
+
+            var pivot = WorldManipulatorMath.SelectionPivot(pivots);
+            camera.FocusAt(SecondLifeCoordinates.ToSecondLifePosition(pivot));
+            RequestNextFrameRendering();
+            return true;
+        }
+
+        /// <summary>
+        /// menu_viewer.xml's Zoom to selection (Shift+H): frames the focused selected object at the
+        /// official click-action zoom distance. Returns false when there is no selection.
+        /// </summary>
+        public bool FrameSelection()
+        {
+            EnsureUiThread();
+            if (_selectedObjectId == Guid.Empty || _selectionRoots.Count == 0)
+            {
+                return false;
+            }
+
+            var fallback = _selectionRoots.TryGetValue(_selectedObjectId, out var selected)
+                ? selected.Position
+                : _selectionRoots.Values.First().Position;
+            FrameObjectAt(_selectedObjectId, fallback);
+            return true;
         }
 
         /// <summary>
@@ -1683,6 +2093,55 @@ namespace LibFopSLop.Avalonia.Controls
             Camera?.SetPose(eye, focus);
             RequestNextFrameRendering();
         }
+
+        /// <summary>The main camera's requested vertical field of view, in degrees.</summary>
+        public float FieldOfViewDegrees => (Camera?.FieldOfView ?? WorldCamera.DefaultFieldOfView) * (180f / MathF.PI);
+
+        /// <summary>
+        /// The vertical field of view the last main pass actually used, in degrees, after the
+        /// aspect-ratio clamp. It is the value every overlay and post pass shares.
+        /// </summary>
+        public float EffectiveFieldOfViewDegrees => _currentFieldOfView * (180f / MathF.PI);
+
+        /// <summary>
+        /// View.ZoomIn/View.ZoomOut: scales the main camera's field of view and redraws the viewport.
+        /// The effective angle can additionally be clamped by the viewport's aspect ratio.
+        /// </summary>
+        public void ZoomFieldOfView(float multiplier)
+        {
+            Camera?.ZoomFieldOfView(multiplier);
+            RequestNextFrameRendering();
+        }
+
+        /// <summary>View.ZoomDefault: restores the main camera's 60 degree field of view.</summary>
+        public void ResetFieldOfView()
+        {
+            Camera?.ResetFieldOfView();
+            RequestNextFrameRendering();
+        }
+
+        /// <summary>Diagnostics: sets the main camera's field of view explicitly, in degrees.</summary>
+        public void SetFieldOfViewDegrees(float degrees)
+        {
+            if (Camera is { } camera)
+            {
+                camera.FieldOfView = degrees * (MathF.PI / 180f);
+                RequestNextFrameRendering();
+            }
+        }
+
+        /// <summary>Diagnostics: sets the free-fly camera's field of view explicitly, in degrees.</summary>
+        public void SetFlycamFieldOfViewDegrees(float degrees)
+        {
+            if (Camera is { } camera)
+            {
+                camera.FlycamFieldOfView = degrees * (MathF.PI / 180f);
+                RequestNextFrameRendering();
+            }
+        }
+
+        /// <summary>The flycam's requested vertical field of view, in degrees.</summary>
+        public float FlycamFieldOfViewDegrees => (Camera?.FlycamFieldOfView ?? WorldCamera.DefaultFieldOfView) * (180f / MathF.PI);
 
         /// <summary>
         /// Diagnostics only: forces the next frame to rebuild both avatar overlays, bypassing the remote
@@ -1723,6 +2182,30 @@ namespace LibFopSLop.Avalonia.Controls
             set => SetValue(AvatarImpostorsProperty, value);
         }
 
+        public bool Tonemap
+        {
+            get => GetValue(TonemapProperty);
+            set => SetValue(TonemapProperty, value);
+        }
+
+        public int AntiAliasingMode
+        {
+            get => GetValue(AntiAliasingModeProperty);
+            set => SetValue(AntiAliasingModeProperty, Math.Clamp(value, 0, 2));
+        }
+
+        public bool DepthOfField
+        {
+            get => GetValue(DepthOfFieldProperty);
+            set => SetValue(DepthOfFieldProperty, value);
+        }
+
+        public double CasSharpness
+        {
+            get => GetValue(CasSharpnessProperty);
+            set => SetValue(CasSharpnessProperty, Math.Clamp(value, 0.0, 1.0));
+        }
+
         public IReadOnlyDictionary<Guid, Vector4>? JellyAvatars
         {
             get => GetValue(JellyAvatarsProperty);
@@ -1733,6 +2216,12 @@ namespace LibFopSLop.Avalonia.Controls
         {
             get => GetValue(HiddenAvatarsProperty);
             set => SetValue(HiddenAvatarsProperty, value);
+        }
+
+        public IReadOnlySet<Guid>? HiddenObjects
+        {
+            get => GetValue(HiddenObjectsProperty);
+            set => SetValue(HiddenObjectsProperty, value);
         }
 
         public double VolumeLodFactor
@@ -2051,6 +2540,10 @@ namespace LibFopSLop.Avalonia.Controls
                 opaqueTriangles = _drawOpaqueTriangles,
                 transparentBatches = _drawTransparentBatches,
                 transparentTriangles = _drawTransparentTriangles,
+                // LLDrawPoolAlpha pre/post-water split: pre entries were submitted before the
+                // refraction copy, post entries (including the water surface) after it.
+                transparentPreWaterBatches = _drawTransparentPreWaterBatches,
+                transparentPostWaterBatches = _drawTransparentPostWaterBatches,
                 transparentStaticBatches = _drawKindTransparentBatches[0],
                 transparentStaticTriangles = _drawKindTransparentTriangles[0],
                 transparentAvatarBatches = _drawKindTransparentBatches[1],
@@ -2060,6 +2553,11 @@ namespace LibFopSLop.Avalonia.Controls
                 transparentFlexibleBatches = _drawKindTransparentBatches[3],
                 transparentFlexibleTriangles = _drawKindTransparentTriangles[3],
                 normalMappedBatches = _drawBatchesNormalMapped,
+                // Classic hair/skirt use LLViewerJoint's transparent sequence; these count batches
+                // drawn through the three-pass and inside/outside paths in the last main pass.
+                avatarTransparentThreePassBatches = _avatarTransparentThreePassBatches,
+                avatarTransparentTwoPassBatches = _avatarTransparentTwoPassBatches,
+                legacyBumpOverride = _debugForceLegacyBump,
                 pbrBatches = _drawBatchesPbr,
                 emissiveBatches = _drawBatchesEmissive,
                 glowBatches = _drawBatchesGlow,
@@ -2077,6 +2575,8 @@ namespace LibFopSLop.Avalonia.Controls
                 modelUniformSkips = _drawModelUniformSkips,
                 exclusionMaskUniformCalls = _drawExclusionMaskUniformCalls,
                 exclusionMaskUniformSkips = _drawExclusionMaskUniformSkips,
+                cullFaceCalls = _drawCullFaceCalls,
+                cullFaceSkips = _drawCullFaceSkips,
             },
             // Shadow caster submissions for this frame, across cascades and the spot/point captures.
             // The skipped counters explain why casters were dropped; use them when evaluating coarser
@@ -2084,14 +2584,24 @@ namespace LibFopSLop.Avalonia.Controls
             shadowDrawStats = new
             {
                 pass = _shadowStatsPass,
+                // World-shader PCF samples per shadow lookup: quality tier default is 9 taps on
+                // High/Ultra and 5 on Balanced/Low; tapOverride > 0 forces 1/2/3 for an A/B.
+                tapCount = _shadowTapCountOverride > 0 ? _shadowTapCountOverride : QualityLevel >= 2 ? 3 : 2,
+                tapOverride = _shadowTapCountOverride,
                 batches = _shadowDrawBatches,
                 triangles = _shadowDrawTriangles,
                 skippedBlend = _shadowSkippedBlend,
+                blendCasters = _shadowBlendCasterBatches,
+                mergedOpaqueRuns = _shadowMergedOpaqueRuns,
                 skippedSmall = _shadowSkippedSmall,
                 skippedCulled = _shadowSkippedCulled,
                 skippedImpostor = _shadowSkippedImpostor,
                 skippedJelly = _shadowSkippedJelly,
                 skippedInvisible = _shadowSkippedInvisible,
+                modelUniformCalls = _shadowModelUniformCalls,
+                modelUniformSkips = _shadowModelUniformSkips,
+                uniformCalls = _shadowUniformCalls,
+                uniformSkips = _shadowUniformSkips,
             },
             materialChannels = new
             {
@@ -2161,6 +2671,14 @@ namespace LibFopSLop.Avalonia.Controls
                 width = _ssaoWidth,
                 height = _ssaoHeight,
                 lastMs = _lastSsaoMilliseconds,
+            },
+            antiAliasing = new
+            {
+                mode = ((WorldAntiAliasing)_antiAliasingMode).ToString(),
+                value = _antiAliasingMode,
+                smaaAvailable = _smaaUnavailable == false,
+                smaaProgramsCompiled = _smaaEdgeProgram != 0,
+                debugMode = _smaaDebugMode switch { 1 => "edges", 2 => "blend", _ => "off" },
             },
             shadowsEnabled = new
             {
@@ -2257,6 +2775,51 @@ namespace LibFopSLop.Avalonia.Controls
         };
 
         /// <summary>
+        /// Managed memory retained by the renderer's mesh and cache structures. The scene texture
+        /// cache and the decoded-asset service are reported separately by /memory; this block covers
+        /// the mesh side. Call on the UI thread.
+        /// </summary>
+        internal object CaptureRenderMemoryDiagnostics()
+        {
+            return new
+            {
+                activeStaticMeshBytes = MeshBytes(_activeMesh),
+                pendingStaticBuildBytes = _pendingStaticBuild is { } pending ? MeshBytes(pending.Mesh) : 0,
+                activeSelfAvatarBytes = MeshBytes(_activeAvatarMesh),
+                activeRemoteAvatarBytes = MeshBytes(_activeRemoteAvatarMesh),
+                activeFlexibleBytes = MeshBytes(_activeFlexibleMesh),
+                staticCellCacheBytes = _staticCellCache.CachedBytes,
+                terrainCachePatches = _terrainCache.PatchCount,
+                terrainCacheBytes = _terrainCache.CachedBytes,
+                avatarFragments = _remoteAvatarFragments.CachedFragments,
+                avatarFragmentBytes = _remoteAvatarFragments.CachedBytes,
+                gpuTextures = _gpuTextures.Count,
+                gpuTextureBytes = _gpuTextureBytes,
+            };
+
+            static long MeshBytes(WorldMesh? mesh)
+            {
+                if (mesh is null)
+                {
+                    return 0;
+                }
+
+                long bytes = (mesh.Vertices.LongLength * Unsafe.SizeOf<WorldVertex>())
+                    + (mesh.Indices.LongLength * sizeof(uint));
+                foreach (var cell in mesh.StaticCells)
+                {
+                    bytes += cell.PackedVertices?.LongLength ?? 0;
+                    bytes += cell.Vertices.LongLength * Unsafe.SizeOf<WorldVertex>();
+                    bytes += cell.LocalIndices.LongLength * sizeof(uint);
+                    bytes += (cell.PickTable?.Indices.LongLength ?? 0) * sizeof(uint);
+                    bytes += (cell.PickTags?.LongLength ?? 0) * sizeof(uint);
+                }
+
+                return bytes;
+            }
+        }
+
+        /// <summary>
         /// Static-cell storage inspector for /cells: per-cell packed vertex bytes, pick tags, index and
         /// batch counts, cache-reuse state and material/pick-object counts, plus totals. Static-builder
         /// cells keep GPU-packed vertices (WorldVertexPacker.Stride) instead of WorldVertex arrays, so
@@ -2334,6 +2897,9 @@ namespace LibFopSLop.Avalonia.Controls
             ? default
             : DivideStages(_stageTotals, _stageTotalSamples);
 
+        /// <summary>Frame count behind <see cref="StageAverages"/> since the last reset.</summary>
+        internal int StageSampleCount => _stageTotalSamples;
+
         internal WorldGpuStageTimings GpuStageTimings => new(
             _gpuTimingSupported,
             GpuStageMilliseconds(GpuStageSky),
@@ -2348,6 +2914,25 @@ namespace LibFopSLop.Avalonia.Controls
             GpuStageMilliseconds(GpuStagePost),
             GpuStageMilliseconds(GpuStageHud));
 
+        /// <summary>
+        /// Mean GPU stage timings since the last <see cref="ResetFrameTiming"/> call. Unlike
+        /// <see cref="GpuStageTimings"/> (the last available sample), this is stable enough for
+        /// effect-by-effect A/B comparisons while the GPU timer queries are enabled.
+        /// </summary>
+        internal WorldGpuStageTimings GpuStageAverages => new(
+            _gpuTimingSupported,
+            GpuStageAverage(GpuStageSky),
+            GpuStageAverage(GpuStageMeshUpload),
+            GpuStageAverage(GpuStageTextureUpload),
+            GpuStageAverage(GpuStageProbeCapture),
+            GpuStageAverage(GpuStageShadow),
+            GpuStageAverage(GpuStageSpotShadow),
+            GpuStageAverage(GpuStageMirror),
+            GpuStageAverage(GpuStageScene),
+            GpuStageAverage(GpuStageParticles),
+            GpuStageAverage(GpuStagePost),
+            GpuStageAverage(GpuStageHud));
+
         internal object GpuTimingDiagnostics => new
         {
             supported = _gpuTimingSupported,
@@ -2357,12 +2942,19 @@ namespace LibFopSLop.Avalonia.Controls
             results = Interlocked.Read(ref _gpuTimingResults),
             genError = _gpuTimingGenError,
             firstQuery = _gpuTimingFirstQuery,
+            samples = _gpuStageSamples.ToArray(),
         };
 
         private double? GpuStageMilliseconds(int stage)
         {
             var milliseconds = _gpuStageMilliseconds[stage];
             return milliseconds < 0 ? null : Math.Round(milliseconds, 3);
+        }
+
+        private double? GpuStageAverage(int stage)
+        {
+            var samples = _gpuStageSamples[stage];
+            return samples == 0 ? null : Math.Round(_gpuStageTotals[stage] / samples, 3);
         }
 
         internal object FrameLoopDiagnostics => new
@@ -2382,17 +2974,57 @@ namespace LibFopSLop.Avalonia.Controls
             dynamicRenderResolution = DynamicRenderResolution,
             dynamicRenderStageMilliseconds = Math.Round(_dynamicStageMilliseconds, 2),
             dynamicRenderScaleAdjustments = Interlocked.Read(ref _dynamicScaleAdjustments),
+            // Last main scene pass split: DrawBatch submission, transparent depth sort, the batch
+            // cull/collection scan, and everything else (pass setup, land owners, water copy,
+            // occlusion queries). Sums to the scene stage apart from sampling overhead.
+            sceneCullMilliseconds = Math.Round(_sceneCullMilliseconds, 3),
+            sceneOtherMilliseconds = Math.Round(_sceneOtherMilliseconds, 3),
+            sceneDrawMilliseconds = Math.Round(_sceneDrawMilliseconds, 3),
+            sceneSetupMilliseconds = Math.Round(_sceneSetupMilliseconds, 3),
+            sceneSubmitMilliseconds = Math.Round(_sceneSubmitMilliseconds, 3),
+            sceneTransparentSortMilliseconds = Math.Round(_sceneTransparentSortMilliseconds, 3),
             animationFrameLatencyMilliseconds = _animationFrameLatencySeconds * 1000.0,
+            // Smoothed end-of-render to start-of-next-render gap. Together with render ms it accounts
+            // for the frame interval: a large gap with a short render means the UI thread was busy
+            // outside the callback or the compositor could not schedule sooner.
+            renderGapMilliseconds = Math.Round(_renderGapSeconds * 1000.0, 2),
             animationFrameIntervalMilliseconds = _animationFrameIntervalSeconds * 1000.0,
             animationFrameCallbackMilliseconds = _animationFrameCallbackSeconds * 1000.0,
             frameUpdatingMilliseconds = _frameUpdatingSeconds * 1000.0,
             frameUpdatingAllocatedBytes = Math.Round(_frameUpdatingAllocatedBytes, 1),
             particleUpdateMilliseconds = Math.Round(_particleUpdateMilliseconds, 3),
             particleDrawMilliseconds = Math.Round(_particleDrawMilliseconds, 3),
+            // HDR scene target and tonemap state: requested by the `tonemap` action; sceneActive is
+            // false when the GPU refused RGBA16F and the LDR target is in use.
+            hdrTonemapRequested = _hdrTonemapRequested,
+            hdrSceneActive = _hdrSceneActive,
+            autoExposureActive = _autoExposureActive,
+            tonemapMode = _tonemapMode,
+            tonemapExposure = _tonemapExposure,
+            tonemapMix = _tonemapMix,
+            // Contrast-adaptive sharpening: 0 is off, matching the shipped preference; the official
+            // RenderCASSharpness default is 0.4. Active only while the HDR path is in use.
+            casSharpness = _casSharpness,
+            casActive = _casActive,
             particleCaptureMilliseconds = Math.Round(_particleCaptureMilliseconds, 3),
+            // Split of the capture: grouping the live particles, depth sorting, and building the
+            // billboard/beam/ribbon vertices.
+            particleCollectMilliseconds = Math.Round(_particleCollectMilliseconds, 3),
+            particleSortMilliseconds = Math.Round(_particleSortMilliseconds, 3),
+            particleVertexMilliseconds = Math.Round(_particleVertexMilliseconds, 3),
             particleStagingMilliseconds = Math.Round(_particleStagingMilliseconds, 3),
             particleSubmitMilliseconds = Math.Round(_particleSubmitMilliseconds, 3),
             renderAllocatedBytesPerFrame = Math.Round(_renderAllocatedBytesPerFrame, 1),
+            // Last-frame allocation split inside the render callback (bytes, current thread).
+            sceneAllocatedBytesLastFrame = _sceneAllocatedBytes,
+            meshUploadAllocatedBytesLastFrame = _meshUploadAllocatedBytes,
+            particleAllocatedBytesLastFrame = _particleAllocatedBytes,
+            hudAllocatedBytesLastFrame = _hudAllocatedBytes,
+            staticUploadAllocatedBytesLastFrame = _staticUploadAllocatedBytes,
+            selfAvatarUploadAllocatedBytesLastFrame = _selfAvatarUploadAllocatedBytes,
+            remoteAvatarUploadAllocatedBytesLastFrame = _remoteAvatarUploadAllocatedBytes,
+            flexibleUploadAllocatedBytesLastFrame = _flexibleUploadAllocatedBytes,
+            hudMeshUploadAllocatedBytesLastFrame = _hudMeshUploadAllocatedBytes,
             attached = _isAttached,
             visible = IsEffectivelyVisible,
             // Initialization diagnosis: the OpenGL surface can fail to attach or produce frames when the
@@ -2412,11 +3044,78 @@ namespace LibFopSLop.Avalonia.Controls
             viewerEffectCount = ViewerEffects?.Count ?? 0,
             viewerEffectParticles = _viewerEffectParticleCount,
             viewerEffectVertices = _viewerEffectLastVertexCount,
+            // Parcel collision walls: visible inside the ten-second window with a vertex count above
+            // zero; segments is the boundary-edge count of the last rebuild.
+            banLineReady = _banLineProgram != 0,
+            banLineVisible = _banLineLastVisible,
+            banLineBanned = BanLines?.Banned == true,
+            banLineSegments = _banLineLastSegmentCount,
+            banLineVertices = _banLineLastVertexCount,
+            // Debug beacons: active (non-expired) markers and the last uploaded ribbon vertex count.
+            debugBeaconReady = _selectionProgram != 0,
+            debugBeaconCount = DebugBeaconCount,
+            debugBeaconVertices = DebugBeaconVertexCount,
+            debugBeaconDrawGroups = DebugBeaconDrawGroupCount,
+            debugBeaconBuildMs = DebugBeaconBuildMilliseconds,
+            debugBeaconDrawMs = DebugBeaconDrawMilliseconds,
+            debugBeaconCulledByDistance = DebugBeaconCulledByDistance,
+            debugBeaconCulledByFrustum = DebugBeaconCulledByFrustum,
+            categoryHighlightObjects = CategoryHighlightObjectCount,
+            categoryHighlightIndices = CategoryHighlightIndexCount,
+            categoryHighlightStaticExtractions = CategoryHighlightStaticExtractionCount,
+            showSunBeacon = ShowSunBeacon,
+            showMoonBeacon = ShowMoonBeacon,
+            skyBeaconEnabled = SkyBeaconEnabled,
+            skyBeaconVertices = SkyBeaconVertexCount,
+            skyBeaconGroups = SkyBeaconGroupCount,
+            skyBeaconSunDirection = new[] { _environmentSunDirection.X, _environmentSunDirection.Y, _environmentSunDirection.Z },
+            skyBeaconMoonDirection = new[] { _environmentMoonDirection.X, _environmentMoonDirection.Y, _environmentMoonDirection.Z },
+            debugBeaconRenderedCount = DebugBeaconRenderedCount,
+            debugBeaconDroppedCount = DebugBeaconDroppedCount,
+            debugBeaconMin = new[] { DebugBeaconMin.X, DebugBeaconMin.Y, DebugBeaconMin.Z },
+            debugBeaconMax = new[] { DebugBeaconMax.X, DebugBeaconMax.Y, DebugBeaconMax.Z },
+            debugBeaconCrispNdcMin = new[] { DebugBeaconCrispNdcMin.X, DebugBeaconCrispNdcMin.Y },
+            debugBeaconCrispNdcMax = new[] { DebugBeaconCrispNdcMax.X, DebugBeaconCrispNdcMax.Y },
             navigateMarkerActive = _navigateMarkerTargetSl is not null,
             navigateMarkerTarget = _navigateMarkerTargetSl is { } navigateMarkerTarget
                 ? new[] { navigateMarkerTarget.X, navigateMarkerTarget.Y, navigateMarkerTarget.Z }
                 : null,
             navigateMarkerVertices = _navigateMarkerLastVertexCount,
+            // Build move axes: enabled/visible state, the hovered/dragged axis and the uploaded vertex count.
+            manipulatorEnabled = ManipulatorEnabled,
+            manipulatorVisible = _manipulatorVisible,
+            manipulatorCanMove = _manipulatorCanMove,
+            manipulatorHoverAxis = _manipulatorHoverAxis,
+            manipulatorDragAxis = _manipulatorDragAxis,
+            manipulatorDragActive = _manipulatorDragActive,
+            manipulatorMode = IsRotateManipulator ? "Rotate" : (IsStretchManipulator ? "Stretch" : "Translate"),
+            manipulatorSnap = ManipulatorSnapEnabled,
+            manipulatorHoverPlane = _manipulatorHoverPlane,
+            manipulatorDragPlane = _manipulatorDragPlane,
+            manipulatorHoverCorner = _manipulatorHoverCorner,
+            manipulatorDragCorner = _manipulatorDragCorner,
+            manipulatorScaleFactor = _manipulatorStretchDrag ? _manipulatorScaleFactor : 1f,
+            manipulatorRingRadius = _manipulatorRingRadiusMeters,
+            manipulatorRotationDegrees = _manipulatorRotationDrag
+                ? _manipulatorRotationAccumulated * (180f / MathF.PI)
+                : 0,
+            manipulatorVertices = _manipulatorVertexCount,
+            // Hover feedback for agents: the cursor priority and the last hover target.
+            hoverCursor = _hoverCursor.ToString(),
+            hoverObjectId = _lastHoverObjectId == Guid.Empty ? null : (Guid?)_lastHoverObjectId,
+            hoverIsLand = _lastHoverIsLand,
+            grabAutoRotateDegrees = _grabAutoRotateRadians * (180f / MathF.PI),
+            grabSuppressedUpdates = Interlocked.Read(ref _grabSuppressedUpdateCount),
+            grabPointScreenX = _grabPointScreenX,
+            grabPointScreenY = _grabPointScreenY,
+            grabPointScreenProjected = _grabPointScreenProjected,
+            grabProjectionAvailable = _grabProjectionAvailable,
+            grabProjectionCamera = _grabProjectionCamera,
+            grabProjectionWidth = _grabProjectionWidth,
+            grabProjectionHeight = _grabProjectionHeight,
+            grabTarget = _objectGrabActive
+                ? new[] { _grabTargetSl.X, _grabTargetSl.Y, _grabTargetSl.Z }
+                : null,
             // Mouse camera steering (LLToolPie::steerCameraWithMouse): active once the drag passes the
             // 3 px threshold, with the steering pick and mClockwise direction for state comparison.
             cameraSteeringActive = _cameraSteeringBegun,
@@ -2428,6 +3127,39 @@ namespace LibFopSLop.Avalonia.Controls
             // probeCapturesPending to reach zero after forcing a frozen-clock recapture.
             probeCaptureCount = _capturedProbeCount,
             probeCapturesPending = _probeCapturesPending,
+            // Camera-following default probe: enabled by QualityLevel > 0, captured once per 16 m
+            // camera cell/environment change, one face per frame.
+            defaultProbe = new
+            {
+                enabled = _defaultProbeEnabled,
+                ready = _defaultProbeReady,
+                mipReady = _defaultProbeMipReady,
+                face = _defaultProbeFace,
+                captures = _defaultProbeCaptureCount,
+                pending = _defaultProbeCaptured == false || _defaultProbeTargetKey != _defaultProbeCapturedKey,
+            },
+            probeIrradiance = new
+            {
+                enabled = _probeIrradianceEnabled,
+                available = _probeIrradianceUnavailable == false,
+                programCompiled = _probeIrradianceProgram != 0,
+                updates = _probeIrradianceUpdates,
+                lastMs = _probeIrradianceLastMilliseconds,
+            },
+            dof = new
+            {
+                enabled = _depthOfFieldEnabled,
+                available = _dofUnavailable == false,
+                autoFocus = _dofAutoFocus,
+                focusDistance = Math.Round(_dofSubjectDistance, 3),
+                fNumber = _dofFNumber,
+                focalLength = _dofFocalLength,
+                maxCof = _dofMaxCof,
+                resScale = _dofResScale,
+                debug = _dofDebug,
+                frames = _dofFrames,
+                lastMs = _dofLastMilliseconds,
+            },
             // Directional-shadow state: the two-state render investigation found that turning
             // directional shadows off makes otherwise differing sessions bit-identical, so the cascade
             // count, split, capture centre and light direction are reported for state comparison.
@@ -2450,6 +3182,7 @@ namespace LibFopSLop.Avalonia.Controls
                 : null,
             shadowLightDirection = new[] { _environmentLightDirection.X, _environmentLightDirection.Y, _environmentLightDirection.Z },
             frameHasMovingObjects = _frameHasMovingObjects,
+            movingInterpolatedObjects = _movingInterpolatedObjects,
             // Which probe occupies each captured cubemap slot (render-space position, quantized like the
             // capture key), so a slot-order change is visible without guessing from the reflected image.
             probeSlots = _capturedProbeKeys
@@ -2468,6 +3201,8 @@ namespace LibFopSLop.Avalonia.Controls
             _stageTotals = default;
             _stageTotalSamples = 0;
             Array.Clear(_gpuStageMilliseconds);
+            Array.Clear(_gpuStageTotals);
+            Array.Clear(_gpuStageSamples);
             lock (_frameTimelineGate)
             {
                 _frameTimelineCount = 0;
@@ -2497,26 +3232,108 @@ namespace LibFopSLop.Avalonia.Controls
         public void InjectPointerMoved(double x, double y, KeyModifiers modifiers = KeyModifiers.None)
         {
             EnsureUiThread();
-            DragCameraTo(new Point(x, y), modifiers);
+            // Locked grab/camera drags read raw OS deltas; an injected move carries its own logical
+            // position and must take the absolute-delta path so automation keeps working.
+            _syntheticPointerMove = true;
+            try
+            {
+                InjectPointerMovedCore(x, y, modifiers);
+            }
+            finally
+            {
+                _syntheticPointerMove = false;
+            }
         }
 
-        public void InjectPointerReleased()
+        private void InjectPointerMovedCore(double x, double y, KeyModifiers modifiers)
+        {
+            if (_mouselookMode)
+            {
+                // Injected mouselook moves follow LLToolCompGun's gun/grab switch: Alt freezes the
+                // view and lets an active grab consume logical pointer deltas; without Alt the gun
+                // would consume them as look input, which injection does not simulate.
+                _mouselookAltGrabHeld = (modifiers & KeyModifiers.Alt) != 0;
+                if (_objectGrabActive && (_mouselookAltGrabHeld || _mouselookAltGrabSession))
+                {
+                    var deltaX = (float)(x - _grabLastPointer.X);
+                    var deltaY = (float)(y - _grabLastPointer.Y);
+                    if (deltaX != 0 || deltaY != 0)
+                    {
+                        ApplyObjectGrabDelta(deltaX, deltaY);
+                    }
+
+                    _grabLastPointer = new Point(x, y);
+                }
+
+                RequestNextFrameRendering();
+                return;
+            }
+
+            if (UpdateRectangleSelection(new Point(x, y), modifiers))
+            {
+                RequestNextFrameRendering();
+                return;
+            }
+
+            if (_manipulatorDragActive)
+            {
+                UpdateManipulatorDrag(new Point(x, y));
+                RequestNextFrameRendering();
+                return;
+            }
+
+            if (_objectGrabActive && _mouselookMode == false)
+            {
+                // Injected moves must follow the same third-person grab path as a real pointer;
+                // otherwise diagnostics can arm a grab but never move the object or reach the
+                // screen-edge auto-rotation.
+                UpdateObjectGrab(new Point(x, y));
+                RequestNextFrameRendering();
+                return;
+            }
+
+            DragCameraTo(new Point(x, y), modifiers);
+            // A plain move (no camera drag) also runs the real hover path so diagnostics can verify
+            // the hover cursor and tooltip without OS input.
+            if (_cameraDragMode == CameraDragMode.None && _mouselookMode == false && _flycamMode == false)
+            {
+                if (_grabFailureCursorShown)
+                {
+                    RequestNextFrameRendering();
+                    return;
+                }
+
+                if (ManipulatorEnabled && UpdateManipulatorHover(new Point(x, y)))
+                {
+                    RequestNextFrameRendering();
+                    return;
+                }
+
+                UpdateHoverCursor(new Point(x, y));
+            }
+        }
+
+        public void InjectPointerReleased(
+            MouseButton button = MouseButton.Left,
+            KeyModifiers modifiers = KeyModifiers.None,
+            double? x = null,
+            double? y = null)
         {
             EnsureUiThread();
             // Run the same release path as a real pointer so injected grabs/script clicks end correctly.
-            HandlePointerRelease(MouseButton.Left);
+            var position = x is { } releaseX && y is { } releaseY
+                ? new Point(releaseX, releaseY)
+                : _rectSelectCurrent;
+            HandlePointerRelease(button, position, modifiers);
             RequestNextFrameRendering();
         }
 
         public void InjectWheel(double deltaY)
         {
             EnsureUiThread();
-            if (Camera?.WheelZoom((float)deltaY) == true)
-            {
-                MouselookZoomInRequested?.Invoke(this, EventArgs.Empty);
-            }
-
-            RequestNextFrameRendering();
+            // Route through the real handler so diagnostics exercise the same per-mode wheel paths
+            // (flycam FOV, Shift/Ctrl offsets, third-person follow distance, mouselook no-op).
+            HandleWheel(deltaY, KeyModifiers.None);
         }
 
         /// <summary>Turns the nearest point light's shadow cube on or off for diagnostics and A/B captures.</summary>
@@ -2977,6 +3794,8 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 _staticCellCache.Reset();
                 _preparedRevision = -1;
+                _lastObservedRevision = -1;
+                _lastRevisionAdvanceTimestamp = 0;
                 _preparedTextureRevision = -1;
                 _lastMeshBuildCompletedTimestamp = 0;
                 _preparedCameraPosition = new Vector3(float.NaN);
@@ -2988,10 +3807,152 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 RequestNextFrameRendering();
             }
+            if (change.Property == ManipulatorEnabledProperty)
+            {
+                if (ManipulatorEnabled == false)
+                {
+                    CancelManipulatorDrag("disabled");
+                    _manipulatorHoverAxis = -1;
+                    _manipulatorHoverPlane = -1;
+                    _manipulatorVisible = false;
+                    ManipulatorForceDrag = false;
+                    PublishManipulatorReadout(string.Empty, false);
+                }
+
+                RequestNextFrameRendering();
+            }
+            if (change.Property == ManipulatorModeIndexProperty)
+            {
+                CancelManipulatorDrag("mode-changed");
+                _manipulatorHoverAxis = -1;
+                _manipulatorHoverPlane = -1;
+                RequestNextFrameRendering();
+            }
+            if (change.Property == ManipulatorSnapEnabledProperty)
+            {
+                RequestNextFrameRendering();
+            }
+            if (change.Property == EditLinkedPartsProperty)
+            {
+                // Selection topology changes with the tool: clear so a mixed root/part selection can
+                // never be expanded with the wrong rule (the official viewer keeps its object list).
+                CancelManipulatorDrag("edit-linked-parts");
+                _manipulatorHoverAxis = -1;
+                _manipulatorHoverPlane = -1;
+                ClearSelection("edit-linked-parts");
+                DiagnosticsHub.Record("selection", "Edit linked parts changed.", new
+                {
+                    enabled = EditLinkedParts,
+                });
+                RequestNextFrameRendering();
+            }
+            if (change.Property == FaceSelectionEnabledProperty)
+            {
+                // Leaving the face tool drops the TE-level selection; the object selection stays, as
+                // LLToolFace::handleDeselect only clears setTEMode.
+                if (FaceSelectionEnabled == false)
+                {
+                    ClearSelectedFaces();
+                }
+
+                DiagnosticsHub.Record("selection", "Select face mode changed.", new
+                {
+                    enabled = FaceSelectionEnabled,
+                });
+                RequestNextFrameRendering();
+            }
+            if (change.Property == ShowParcelPropertyLinesProperty)
+            {
+                InvalidateParcelPropertyLineGeometry();
+                DiagnosticsHub.Record("renderer", "Property lines changed.", new
+                {
+                    enabled = ShowParcelPropertyLines,
+                });
+            }
+            if (change.Property == ShowParcelOwnersProperty)
+            {
+                DiagnosticsHub.Record("renderer", "Land owners tint changed.", new
+                {
+                    enabled = ShowParcelOwners,
+                });
+                RequestNextFrameRendering();
+            }
+            if (change.Property == ShowSelectionOutlinesProperty || change.Property == ShowSelectionBeamProperty)
+            {
+                DiagnosticsHub.Record("renderer", "Selection overlay changed.", new
+                {
+                    outlines = ShowSelectionOutlines,
+                    beam = ShowSelectionBeam,
+                });
+                RequestNextFrameRendering();
+            }
+            if (change.Property == ShowReflectionProbeVolumesProperty)
+            {
+                DiagnosticsHub.Record("renderer", "Reflection probe volumes changed.", new
+                {
+                    enabled = ShowReflectionProbeVolumes,
+                });
+                RequestNextFrameRendering();
+            }
+            if (change.Property == ShowLightRadiusProperty)
+            {
+                DiagnosticsHub.Record("renderer", "Selection light radius changed.", new
+                {
+                    enabled = ShowLightRadius,
+                });
+                RequestNextFrameRendering();
+            }
+            if (change.Property == HighlightTransparentProperty)
+            {
+                DiagnosticsHub.Record("renderer", "Highlight transparent changed.", new
+                {
+                    enabled = HighlightTransparent,
+                });
+                RequestNextFrameRendering();
+            }
+            if (change.Property == ShowSunBeaconProperty || change.Property == ShowMoonBeaconProperty)
+            {
+                DiagnosticsHub.Record("renderer", "Sky beacon changed.", new
+                {
+                    sun = ShowSunBeacon,
+                    moon = ShowMoonBeacon,
+                });
+                RequestNextFrameRendering();
+            }
+            if (change.Property == ShowHiddenSelectionProperty)
+            {
+                DiagnosticsHub.Record("renderer", "Hidden selection pass changed.", new
+                {
+                    enabled = ShowHiddenSelection,
+                });
+                RequestNextFrameRendering();
+            }
             if (change.Property == AvatarImpostorsProperty)
             {
                 SetImpostors(AvatarImpostors, DefaultImpostorLimit, DefaultImpostorMinimumDistance);
                 RequestNextFrameRendering();
+            }
+            if (change.Property == TonemapProperty)
+            {
+                SetTonemap(Tonemap, 1, 1f, 0.7f);
+                RequestNextFrameRendering();
+            }
+            if (change.Property == AntiAliasingModeProperty)
+            {
+                _antiAliasingMode = Math.Clamp(AntiAliasingMode, 0, 2);
+                DiagnosticsHub.Record("renderer", "Anti-aliasing mode changed.", new
+                {
+                    mode = (WorldAntiAliasing)_antiAliasingMode,
+                });
+                RequestNextFrameRendering();
+            }
+            if (change.Property == DepthOfFieldProperty)
+            {
+                SetDepthOfFieldEnabled(DepthOfField);
+            }
+            if (change.Property == CasSharpnessProperty)
+            {
+                SetCasSharpness((float)CasSharpness);
             }
             if (change.Property == JellyAvatarsProperty)
             {
@@ -3006,6 +3967,20 @@ namespace LibFopSLop.Avalonia.Controls
                 // Blocked residents disappear from the overlay/proxy/dynamic meshes; share the avatar
                 // filter revision so fragments and both mesh gates rebuild.
                 _jellyAvatarsRevision++;
+                RequestNextFrameRendering();
+            }
+            if (change.Property == HiddenObjectsProperty)
+            {
+                // Derender changes which prims the static/dynamic builders may include. The per-cell
+                // cache keys do not include the hidden set, so drop it and cancel any in-flight build
+                // that could otherwise land with the old set and mark the revision fresh.
+                _staticCellCache.Reset();
+                CancelMeshBuild();
+                if (HiddenObjects is { } hiddenObjects)
+                {
+                    RemoveSelectedRoots("derendered", hiddenObjects.Contains);
+                }
+
                 RequestNextFrameRendering();
             }
             if (change.Property == ShowNameTagsProperty || change.Property == NameTagDirectoryProperty)
@@ -3124,10 +4099,11 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             BeginPointerInteraction(point.Position, button, e.KeyModifiers);
-            if (_cameraDragMode != CameraDragMode.None || _scriptMouseButtonDown || _objectGrabActive)
+            if (_cameraDragMode != CameraDragMode.None || _scriptMouseButtonDown || _objectGrabActive || _manipulatorDragActive || _rectSelectTracking)
             {
-                // The script click and the grab have no camera drag; capture so the release edge arrives
-                // even when the cursor leaves the viewport before the button is let go.
+                // The script click, the grab, the manipulator drag and the rectangle drag have no
+                // camera drag; capture so the release edge arrives even when the cursor leaves the
+                // viewport before the button is let go.
                 e.Pointer.Capture(this);
             }
             e.Handled = true;
@@ -3136,6 +4112,21 @@ namespace LibFopSLop.Avalonia.Controls
         protected override void OnPointerMoved(PointerEventArgs e)
         {
             base.OnPointerMoved(e);
+            if (UpdateRectangleSelection(e.GetPosition(this), e.KeyModifiers))
+            {
+                // The build select drag owns the pointer: no hover cursor, manipulator hover or
+                // camera steering while the rectangle is up.
+                e.Handled = true;
+                return;
+            }
+
+            if (_manipulatorDragActive)
+            {
+                UpdateManipulatorDrag(e.GetPosition(this));
+                e.Handled = true;
+                return;
+            }
+
             if (_objectGrabActive && _mouselookMode == false)
             {
                 // Third-person grab: the object follows the pointer; the camera stays put.
@@ -3151,6 +4142,75 @@ namespace LibFopSLop.Avalonia.Controls
 
             if (_mouselookMode)
             {
+                var altHeld = (e.KeyModifiers & KeyModifiers.Alt) != 0;
+                if (altHeld != _mouselookAltGrabHeld)
+                {
+                    _mouselookAltGrabHeld = altHeld;
+                    DiagnosticsHub.Record("pointer",
+                        altHeld ? "Mouselook Alt grab armed." : "Mouselook Alt grab released.",
+                        new { mouselook = true });
+                }
+
+                if (altHeld || (_mouselookAltGrabSession && _objectGrabActive))
+                {
+                    // The grab tool replaces the gun's view rotation while Alt is held
+                    // (LLToolCompGun::handleHover): the pointer aims freely, and only an active grab
+                    // consumes deltas (LLToolGrabBase recentres the hidden cursor each update).
+                    if (ReferenceEquals(e.Pointer.Captured, this) == false)
+                    {
+                        e.Pointer.Capture(this);
+                        _mouselookPointer = e.Pointer;
+                    }
+
+                    if (_objectGrabActive)
+                    {
+                        if (MouselookPointer.IsSupported && MouselookPointer.TryGetCursorPosition(out var grabCursor))
+                        {
+                            if (_mouselookCursorOrigin is { } origin)
+                            {
+                                var grabDx = (float)(grabCursor.X - origin.X);
+                                var grabDy = (float)(grabCursor.Y - origin.Y);
+                                if (grabDx != 0 || grabDy != 0)
+                                {
+                                    ApplyObjectGrabDelta(grabDx, grabDy);
+                                }
+                            }
+
+                            _mouselookCursorOrigin = grabCursor;
+                            _mouselookLastPoint = null;
+                            if (TryGetMouselookWarpTarget(out var grabCenter) && MouselookPointer.Warp(grabCenter))
+                            {
+                                _mouselookCursorOrigin = grabCenter;
+                            }
+                        }
+                        else
+                        {
+                            var grabPosition = e.GetPosition(this);
+                            if (_mouselookLastPoint is { } grabLast)
+                            {
+                                var grabDx = (float)(grabPosition.X - grabLast.X);
+                                var grabDy = (float)(grabPosition.Y - grabLast.Y);
+                                if (grabDx != 0 || grabDy != 0)
+                                {
+                                    ApplyObjectGrabDelta(grabDx, grabDy);
+                                }
+                            }
+
+                            _mouselookLastPoint = grabPosition;
+                        }
+                    }
+                    else
+                    {
+                        // Drop the look baseline so resuming the gun re-seeds it and recentres,
+                        // instead of jumping by the distance the pointer travelled while aiming.
+                        _mouselookCursorOrigin = null;
+                        _mouselookLastPoint = null;
+                    }
+
+                    e.Handled = true;
+                    return;
+                }
+
                 var lookPosition = e.GetPosition(this);
                 if (ReferenceEquals(e.Pointer.Captured, this) == false)
                 {
@@ -3235,6 +4295,20 @@ namespace LibFopSLop.Avalonia.Controls
 
             if (_cameraDragMode == CameraDragMode.None)
             {
+                if (_grabFailureCursorShown)
+                {
+                    // The grab tool still owns the pointer until release and keeps the NO cursor.
+                    e.Handled = true;
+                    return;
+                }
+
+                // The move axes own the hover while the pointer is over one of their hotspots.
+                if (ManipulatorEnabled && UpdateManipulatorHover(e.GetPosition(this)))
+                {
+                    e.Handled = true;
+                    return;
+                }
+
                 // The viewer's hover feedback: hand over touchable/click-action objects, grab over
                 // physical movable ones (LLToolPie::handleHover).
                 UpdateHoverCursor(e.GetPosition(this));
@@ -3258,7 +4332,7 @@ namespace LibFopSLop.Avalonia.Controls
         {
             base.OnPointerReleased(e);
             DiagnosticPointer("Pointer release.", e.GetPosition(this), e);
-            if (HandlePointerRelease(e.InitialPressMouseButton))
+            if (HandlePointerRelease(e.InitialPressMouseButton, e.GetPosition(this), e.KeyModifiers))
             {
                 e.Pointer.Capture(null);
                 e.Handled = true;
@@ -3266,12 +4340,34 @@ namespace LibFopSLop.Avalonia.Controls
         }
 
         /// <summary>
-        /// Shared release handling for real and diagnostics-injected releases: ends a grab (ObjectDeGrab is
-        /// raised through <see cref="ObjectGrabEnded"/>), completes a script click and ends a camera drag.
-        /// Returns true when the release was consumed.
+        /// Shared release handling for real and diagnostics-injected releases: ends a rectangle drag,
+        /// ends a grab (ObjectDeGrab is raised through <see cref="ObjectGrabEnded"/>), completes a
+        /// script click and ends a camera drag. Returns true when the release was consumed.
         /// </summary>
-        private bool HandlePointerRelease(MouseButton initialPressButton)
+        private bool HandlePointerRelease(
+            MouseButton initialPressButton,
+            Point? position = null,
+            KeyModifiers modifiers = KeyModifiers.None)
         {
+            if (initialPressButton == MouseButton.Left && _rectSelectTracking)
+            {
+                EndRectangleSelection(position ?? _rectSelectCurrent, modifiers);
+                return true;
+            }
+
+            if (initialPressButton == MouseButton.Right && _cameraDragForwardHeld)
+            {
+                _cameraDragForwardHeld = false;
+                CameraDragForwardRequested?.Invoke(this, new WorldCameraDragForwardRequest(false));
+                DiagnosticsHub.Record("pointer", "Camera drag forward released.", new { active = false });
+                return true;
+            }
+
+            if (_manipulatorDragActive)
+            {
+                return EndManipulatorDrag();
+            }
+
             if (_objectGrabActive)
             {
                 // This release is the touch: ObjectDeGrab ends the grab and tells scripts they were clicked.
@@ -3292,6 +4388,14 @@ namespace LibFopSLop.Avalonia.Controls
                 return true;
             }
 
+            if (_grabFailureCursorShown)
+            {
+                _grabFailureCursorShown = false;
+                _hoverCursor = StandardCursorType.Arrow;
+                UpdateLookCursor();
+                return true;
+            }
+
             if (_cameraDragMode == CameraDragMode.None)
             {
                 return false;
@@ -3307,6 +4411,9 @@ namespace LibFopSLop.Avalonia.Controls
             // A capture lost before the release (window deactivated, pointer stolen) never delivers the
             // physical button-up; drop the click/grab state instead of holding a phantom press.
             _scriptMouseButtonDown = false;
+            _grabFailureCursorShown = false;
+            CancelRectangleSelection();
+            CancelManipulatorDrag("pointer-capture-lost");
             EndObjectGrabInteraction();
             if (_mouselookMode)
             {
@@ -3315,6 +4422,8 @@ namespace LibFopSLop.Avalonia.Controls
                 _mouselookPointer = null;
                 _mouselookLastPoint = null;
                 _mouselookCursorOrigin = null;
+                _mouselookAltGrabHeld = false;
+                _mouselookAltGrabSession = false;
             }
 
             if (_flycamMode)
@@ -3330,6 +4439,7 @@ namespace LibFopSLop.Avalonia.Controls
             base.OnKeyDown(e);
             if (e.Key == Key.Escape)
             {
+                CancelRectangleSelection();
                 EndCameraDrag();
                 _focusObjectId = Guid.Empty;
                 Camera?.ResetView();
@@ -3342,19 +4452,43 @@ namespace LibFopSLop.Avalonia.Controls
         {
             base.OnPointerWheelChanged(e);
             DiagnosticPointer("Pointer wheel.", e.GetPosition(this), e, e.Delta.ToString());
-            var notches = (float)e.Delta.Y;
-            // Shift/Ctrl+wheel tweak the rear-view vertical offsets (llagentcamera.cpp:2190-2202);
-            // otherwise each notch scales the follow distance by 2^0.25, wheel-up zooms in, and turning
-            // in at the minimum distance enters mouselook (llagentcamera.cpp:1021-1025).
+            HandleWheel(e.Delta.Y, e.KeyModifiers);
+            e.Handled = true;
+        }
+
+        /// <summary>
+        /// Applies a wheel notch in every camera mode. Shift/Ctrl+wheel tweak the rear-view vertical
+        /// offsets (llagentcamera.cpp:2190-2202); otherwise each notch scales the follow distance by
+        /// 2^0.25, wheel-up zooms in, and turning in at the minimum distance enters mouselook
+        /// (llagentcamera.cpp:1021-1025). The flycam instead changes its own field of view, and
+        /// mouselook has no wheel action at all.
+        /// </summary>
+        private void HandleWheel(double deltaY, KeyModifiers modifiers)
+        {
+            var notches = (float)deltaY;
             if (_mouselookMode)
             {
                 // The official mouselook has no wheel zoom or offset tweaks.
             }
-            else if ((e.KeyModifiers & KeyModifiers.Shift) != 0)
+            else if (_flycamMode)
+            {
+                // Flycam preempts the third-person zoom paths: the wheel changes the flycam's own
+                // view angle instead (llagentcamera.cpp:2165-2180; 0.9 per scroll-up notch).
+                if (notches != 0f && Camera is { } flycamCamera)
+                {
+                    flycamCamera.ZoomFlycamFieldOfView(MathF.Pow(0.9f, notches));
+                    DiagnosticsHub.Record("viewer", "Flycam wheel zoom.", new
+                    {
+                        notches,
+                        fieldOfViewDegrees = flycamCamera.FlycamFieldOfView * (180f / MathF.PI),
+                    });
+                }
+            }
+            else if ((modifiers & KeyModifiers.Shift) != 0)
             {
                 Camera?.AdjustFocusHeight(-0.1f * notches);
             }
-            else if ((e.KeyModifiers & KeyModifiers.Control) != 0)
+            else if ((modifiers & KeyModifiers.Control) != 0)
             {
                 Camera?.AdjustCameraHeight(-0.1f * notches);
             }
@@ -3364,7 +4498,6 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             RequestNextFrameRendering();
-            e.Handled = true;
         }
 
         /// <summary>
@@ -3389,6 +4522,8 @@ namespace LibFopSLop.Avalonia.Controls
             try
             {
                 _api = new OpenGlApi(gl);
+                // A fresh context has unknown state; the first SetCullFace must upload.
+                _cullFaceEnabled = null;
                 var extensions = _api.GetExtensions() ?? string.Empty;
                 _anisotropicFilteringSupported = extensions.Contains("GL_EXT_texture_filter_anisotropic", StringComparison.Ordinal);
                 if (_api.GetString is { } getString
@@ -3425,6 +4560,27 @@ namespace LibFopSLop.Avalonia.Controls
 
         protected override void OnOpenGlRender(GlInterface gl, int framebuffer)
         {
+            try
+            {
+                OnOpenGlRenderCore(gl, framebuffer);
+            }
+            catch (Exception exception)
+            {
+                // Avalonia stops calling the render callback after an exception; surface the cause
+                // through the diagnostics event stream and the trace log instead of a silent freeze.
+                DiagnosticsHub.Record("renderer", "OpenGL render failed.", new
+                {
+                    exception = exception.GetType().Name,
+                    message = exception.Message,
+                    stack = exception.StackTrace,
+                });
+                Trace.TraceError($"OpenGL render failed: {exception}");
+                throw;
+            }
+        }
+
+        private void OnOpenGlRenderCore(GlInterface gl, int framebuffer)
+        {
             var api = _api;
             if (api is null || InitializationError is not null)
             {
@@ -3436,6 +4592,14 @@ namespace LibFopSLop.Avalonia.Controls
             _gpuTimingFrame ^= 1;
             var renderAllocationStart = GC.GetAllocatedBytesForCurrentThread();
             var frameTimestamp = Stopwatch.GetTimestamp();
+            if (_lastRenderEndTimestamp != 0)
+            {
+                var renderGapSeconds = Stopwatch.GetElapsedTime(_lastRenderEndTimestamp, frameTimestamp).TotalSeconds;
+                if (renderGapSeconds >= 0 && renderGapSeconds < 5)
+                {
+                    _renderGapSeconds = (_renderGapSeconds * 0.8) + (renderGapSeconds * 0.2);
+                }
+            }
             var frameDelta = _lastFrameTimestamp == 0 ? 0 : (float)Stopwatch.GetElapsedTime(_lastFrameTimestamp, frameTimestamp).TotalSeconds;
             _lastFrameTimestamp = frameTimestamp;
             _lastFrameMilliseconds = frameDelta * 1000f;
@@ -3452,6 +4616,11 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             Camera?.Advance(frameDelta);
+            // Viewer-side dead reckoning for moving prims (LLViewerObject::idleUpdate): the dynamic
+            // mesh resolves their model transforms per draw, so this needs no scene revision bump.
+            _movingInterpolatedObjects = Scene?.AdvanceMovingObjectMotion(
+                frameDelta,
+                id => _selectionRoots.ContainsKey(id)) ?? 0;
             QueueMeshBuild();
             QueueFlexibleMeshBuild();
             QueueAvatarMeshBuild();
@@ -3491,6 +4660,10 @@ namespace LibFopSLop.Avalonia.Controls
             api.BindTexture(OpenGlApi.Texture2D, 0);
             var cameraPose = Camera?.CapturePose()
                 ?? WorldCamera.CalculateViewPose((new Vector3(128, 128, 25), Vector3.UnitX, 0, 0.27f, 15f));
+            var frameAspectRatio = pixelWidth / (float)Math.Max(1, pixelHeight);
+            _currentFieldOfView = WorldCamera.FieldOfViewForAspect(
+                Camera?.CaptureFieldOfView() ?? WorldCamera.DefaultFieldOfView,
+                frameAspectRatio);
             _underwater = WaterHeight is { } waterHeight && cameraPose.Eye.Z < waterHeight;
             api.ClearColor(
                 _underwater ? _environmentWaterColor.X : 0.42f,
@@ -3513,14 +4686,16 @@ namespace LibFopSLop.Avalonia.Controls
                 renderCameraPosition,
                 renderCameraFocus,
                 SecondLifeCoordinates.ToRenderPosition(cameraPose.Up),
-                pixelWidth / (float)pixelHeight,
-                MathF.PI / 3f);
+                frameAspectRatio,
+                _currentFieldOfView);
             EndGpuStage(api, GpuStageSky);
             _stageTimings = _stageTimings with { SkyMilliseconds = ElapsedStageMilliseconds(stageStart) };
 
             stageStart = Stopwatch.GetTimestamp();
+            var meshUploadAllocStart = GC.GetAllocatedBytesForCurrentThread();
             BeginGpuStage(api, GpuStageMeshUpload);
             var staticBuild = _staticUpload is null ? Interlocked.Exchange(ref _pendingStaticBuild, null) : null;
+            var staticUploadAllocStart = GC.GetAllocatedBytesForCurrentThread();
             if (staticBuild is not null)
             {
                 if (staticBuild.WholeMesh is { } wholeMesh)
@@ -3532,19 +4707,25 @@ namespace LibFopSLop.Avalonia.Controls
                     ApplyStaticBuild(api, staticBuild);
                 }
             }
+            _staticUploadAllocatedBytes = GC.GetAllocatedBytesForCurrentThread() - staticUploadAllocStart;
             ProcessUploadMesh(api);
             ProcessStaticCellUploads(api);
             var avatarMesh = Interlocked.Exchange(ref _pendingAvatarMesh, null);
+            var selfAvatarUploadAllocStart = GC.GetAllocatedBytesForCurrentThread();
             if (avatarMesh is not null)
             {
                 UploadAvatarMesh(api, avatarMesh);
             }
+            _selfAvatarUploadAllocatedBytes = GC.GetAllocatedBytesForCurrentThread() - selfAvatarUploadAllocStart;
             var remoteAvatarMesh = Interlocked.Exchange(ref _pendingRemoteAvatarMesh, null);
+            var remoteAvatarUploadAllocStart = GC.GetAllocatedBytesForCurrentThread();
             if (remoteAvatarMesh is not null)
             {
                 UploadRemoteAvatarMesh(api, remoteAvatarMesh);
             }
+            _remoteAvatarUploadAllocatedBytes = GC.GetAllocatedBytesForCurrentThread() - remoteAvatarUploadAllocStart;
             var flexibleMesh = Interlocked.Exchange(ref _pendingFlexibleMesh, null);
+            var flexibleUploadAllocStart = GC.GetAllocatedBytesForCurrentThread();
             if (flexibleMesh is not null
                 && (_frameHasFlexibleObjects
                     || _frameHasMovingObjects
@@ -3552,11 +4733,15 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 UploadFlexibleMesh(api, flexibleMesh);
             }
+            _flexibleUploadAllocatedBytes = GC.GetAllocatedBytesForCurrentThread() - flexibleUploadAllocStart;
             AdvanceSkinPalettes(api);
             RefreshActiveBatchAlphaModes();
+            var hudUploadAllocStart = GC.GetAllocatedBytesForCurrentThread();
             UpdateHudMesh(api, pixelWidth, pixelHeight);
+            _hudMeshUploadAllocatedBytes = GC.GetAllocatedBytesForCurrentThread() - hudUploadAllocStart;
             EndGpuStage(api, GpuStageMeshUpload);
             _stageTimings = _stageTimings with { MeshUploadMilliseconds = ElapsedStageMilliseconds(stageStart) };
+            _meshUploadAllocatedBytes = GC.GetAllocatedBytesForCurrentThread() - meshUploadAllocStart;
 
             stageStart = Stopwatch.GetTimestamp();
             BeginGpuStage(api, GpuStageTextureUpload);
@@ -3578,7 +4763,7 @@ namespace LibFopSLop.Avalonia.Controls
                 stageStart = Stopwatch.GetTimestamp();
                 BeginGpuStage(api, GpuStageHud);
                 DrawHud(api, framebuffer, outputWidth, outputHeight);
-                DrawNameTags(api, framebuffer, outputWidth, outputHeight);
+                DrawNameTags(api, framebuffer, outputWidth, outputHeight, antiAliased);
                 EndGpuStage(api, GpuStageHud);
                 _stageTimings = _stageTimings with { HudMilliseconds = ElapsedStageMilliseconds(stageStart) };
                 // Capture last: the diagnostics screenshot should show what the window shows,
@@ -3622,15 +4807,23 @@ namespace LibFopSLop.Avalonia.Controls
             }
             // Balanced captures one probe cubemap; High captures the pair. Low disables probes entirely.
             var maximumProbes = QualityLevel >= 2 ? 2 : 1;
-            var viewProjection = CreateViewProjection(cameraPose, pixelWidth / (float)pixelHeight, drawDistance + 64f);
+            var viewProjection = CreateViewProjection(
+                cameraPose,
+                frameAspectRatio,
+                drawDistance + 64f,
+                _currentFieldOfView);
             _lastDrawDistance = drawDistance;
             _renderedViewProjection = viewProjection;
+            // The camera's focus point (alt-zoom target / avatar focus) is the DoF subject distance;
+            // DrawDepthOfField smooths it over the official 0.5 s transition.
+            UpdateDepthOfFieldFocus(Vector3.Distance(renderCameraPosition, renderCameraFocus));
             var frustum = WorldFrustum.FromViewProjection(viewProjection);
             if (_activeMesh is not null && effectsEnabled)
             {
                 stageStart = Stopwatch.GetTimestamp();
                 BeginGpuStage(api, GpuStageProbeCapture);
                 TryCaptureProbes(api, renderFramebuffer, pixelWidth, pixelHeight, drawDistance, _activeMesh.ReflectionProbes, maximumProbes);
+                TryCaptureDefaultProbe(api, renderFramebuffer, pixelWidth, pixelHeight, drawDistance, renderCameraPosition);
                 EndGpuStage(api, GpuStageProbeCapture);
                 _stageTimings = _stageTimings with { ProbeCaptureMilliseconds = ElapsedStageMilliseconds(stageStart) };
                 stageStart = Stopwatch.GetTimestamp();
@@ -3674,6 +4867,7 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             stageStart = Stopwatch.GetTimestamp();
+            var sceneAllocStart = GC.GetAllocatedBytesForCurrentThread();
             BeginGpuStage(api, GpuStageScene);
             api.UseProgram(_program);
             api.Uniform1i(_debugViewLocation, _debugView);
@@ -3702,6 +4896,7 @@ namespace LibFopSLop.Avalonia.Controls
                 api,
                 renderCameraPosition,
                 renderCameraFocus - renderCameraPosition,
+                viewProjection,
                 frustum,
                 mainView: true,
                 mainFramebuffer: renderFramebuffer,
@@ -3710,11 +4905,13 @@ namespace LibFopSLop.Avalonia.Controls
             DrawImpostorBillboards(api, viewProjection, renderCameraPosition, renderCameraFocus);
             EndGpuStage(api, GpuStageScene);
             _stageTimings = _stageTimings with { SceneMilliseconds = ElapsedStageMilliseconds(stageStart) };
+            _sceneAllocatedBytes = GC.GetAllocatedBytesForCurrentThread() - sceneAllocStart;
 
             api.DepthMask(true);
             api.Disable(OpenGlApi.Blend);
-            api.Enable(OpenGlApi.CullFaceCapability);
+            SetCullFace(api, true);
             stageStart = Stopwatch.GetTimestamp();
+            var particleAllocStart = GC.GetAllocatedBytesForCurrentThread();
             BeginGpuStage(api, GpuStageParticles);
             var now = Stopwatch.GetTimestamp();
             var particleDelta = _timeFrozen == true
@@ -3743,10 +4940,38 @@ namespace LibFopSLop.Avalonia.Controls
 
             EndGpuStage(api, GpuStageParticles);
             _stageTimings = _stageTimings with { ParticleMilliseconds = ElapsedStageMilliseconds(stageStart) };
+            _particleAllocatedBytes = GC.GetAllocatedBytesForCurrentThread() - particleAllocStart;
+            // Parcel ban/pass lines draw on the scene depth buffer after the world and particles,
+            // like LLViewerParcelMgr::renderCollisionSegments in the main pipeline pass.
+            var banLineAgent = Scene?.CaptureSelfAvatarPresentation().Pose?.Position
+                ?? SecondLifeCoordinates.ToSecondLifePosition(renderCameraPosition);
+            DrawBanLines(api, viewProjection, banLineAgent);
+            // Parcel boundary ribbons (ShowPropertyLines) follow the terrain and are depth-tested by
+            // the finished scene, like LLViewerParcelOverlay::renderPropertyLines.
+            DrawParcelPropertyLines(api, viewProjection, renderCameraPosition, renderCameraFocus);
             // Selection silhouettes draw on the finished depth buffer, after the scene and particles.
             DrawSelectionHighlight(api, viewProjection, renderCameraPosition);
+            // Selected prims with a local light show its radius while the build tool is active.
+            DrawSelectionLightRadius(api, viewProjection);
+            // The in-progress rectangle highlight uses its own cached mesh and the official light-blue
+            // (red while subtracting) silhouette colour.
+            DrawRectangleSelectionHighlight(api, viewProjection, renderCameraPosition);
+            // Beacons-window Highlights mode fills matching faces with the official 50%-alpha red.
+            DrawCategoryHighlights(api, viewProjection, renderCameraPosition);
+            // Select Face fills the selected texture entries with the official 50%-alpha white.
+            DrawFaceHighlights(api, viewProjection);
+            // The build move axes sit above the selection silhouette.
+            DrawMoveManipulator(api, viewProjection, renderCameraPosition);
             // The grab tractor beam streams from the hand to the grabbed object on the same depth buffer.
             DrawSelectionBeam(api, viewProjection, renderCameraPosition, renderCameraFocus);
+            // Debug beacons (pathfinding/Beacons overlays) draw on the scene depth like
+            // LLViewerObjectList::renderObjectBeacons: a faint depth-disabled long cross plus the
+            // depth-tested crisp cross and cube.
+            DrawDebugBeacons(api, viewProjection, renderCameraPosition, pixelHeight, drawDistance);
+            // Beacons window "Show direction to: Sun/Moon" markers (LLSky::addSunMoonBeacons).
+            DrawSkyBeacons(api, viewProjection, renderCameraPosition, pixelHeight);
+            // View > Show Reflection Probe Volumes: oriented influence boxes (RenderReflectionProbeVolumes).
+            DrawReflectionProbeVolumes(api, viewProjection, renderCameraPosition, pixelHeight);
             // The walk_to destination dot is a HUD overlay: pixel-sized, depth test off (LLHUDObject).
             DrawNavigateMarker(api, viewProjection, renderCameraPosition, renderCameraFocus, pixelHeight);
             Interlocked.Increment(ref _renderedFrames);
@@ -3756,15 +4981,19 @@ namespace LibFopSLop.Avalonia.Controls
             EndGpuStage(api, GpuStagePost);
             _stageTimings = _stageTimings with { PostMilliseconds = ElapsedStageMilliseconds(stageStart) };
             stageStart = Stopwatch.GetTimestamp();
+            var hudAllocStart = GC.GetAllocatedBytesForCurrentThread();
             BeginGpuStage(api, GpuStageHud);
             DrawHud(api, framebuffer, outputWidth, outputHeight);
-            DrawNameTags(api, framebuffer, outputWidth, outputHeight);
+            DrawNameTags(api, framebuffer, outputWidth, outputHeight, antiAliased);
+            // The selection rectangle is a UI overlay drawn last, like LLToolSelectRect::draw.
+            DrawRectangleSelectionOverlay(api, framebuffer, outputWidth, outputHeight);
             EndGpuStage(api, GpuStageHud);
             _stageTimings = _stageTimings with { HudMilliseconds = ElapsedStageMilliseconds(stageStart) };
+            _hudAllocatedBytes = GC.GetAllocatedBytesForCurrentThread() - hudAllocStart;
             // Capture last so the diagnostics screenshot includes the HUD pass.
             CompletePendingCapture(api, framebuffer, outputWidth, outputHeight);
-            RecordFrameTiming(frameDelta, frameTimestamp);
             var renderAllocatedBytes = GC.GetAllocatedBytesForCurrentThread() - renderAllocationStart;
+            RecordFrameTiming(frameDelta, frameTimestamp, renderAllocatedBytes);
             _renderAllocatedBytesPerFrame = (_renderAllocatedBytesPerFrame * 0.9) + (renderAllocatedBytes * 0.1);
         }
 
@@ -3917,7 +5146,10 @@ namespace LibFopSLop.Avalonia.Controls
                 }
 
                 api.QueryResultRead!(_gpuTimingQueries[index], OpenGlApi.QueryResult, out var nanoseconds);
-                _gpuStageMilliseconds[stage] = nanoseconds / 1_000_000.0;
+                var milliseconds = nanoseconds / 1_000_000.0;
+                _gpuStageMilliseconds[stage] = milliseconds;
+                _gpuStageTotals[stage] += milliseconds;
+                _gpuStageSamples[stage]++;
                 _gpuTimingPending[index] = false;
                 Interlocked.Increment(ref _gpuTimingResults);
             }
@@ -3939,18 +5171,21 @@ namespace LibFopSLop.Avalonia.Controls
             api.QueryEnd!(OpenGlApi.TimeElapsed);
         }
 
-        private void RecordFrameTiming(float frameDelta, long frameTimestamp)
+        private void RecordFrameTiming(float frameDelta, long frameTimestamp, long allocatedBytes = 0)
         {
             var renderMilliseconds = Stopwatch.GetElapsedTime(frameTimestamp).TotalMilliseconds;
             var frameMilliseconds = frameDelta * 1000.0;
             _frameTimer.Record(frameMilliseconds, renderMilliseconds);
-            RecordFrameTimeline(frameMilliseconds, renderMilliseconds);
+            RecordFrameTimeline(frameMilliseconds, renderMilliseconds, allocatedBytes);
             _stageTotals = AddStages(_stageTotals, _stageTimings);
             _stageTotalSamples = Math.Min(_stageTotalSamples + 1, 1_000_000);
             RecordFrameHitch(frameMilliseconds, renderMilliseconds, frameTimestamp);
+            // All render-callback exit paths funnel through here, including the no-geometry and
+            // settling frames, so the gap diagnostic never spans skipped frames.
+            _lastRenderEndTimestamp = Stopwatch.GetTimestamp();
         }
 
-        private void RecordFrameTimeline(double frameMilliseconds, double renderMilliseconds)
+        private void RecordFrameTimeline(double frameMilliseconds, double renderMilliseconds, long allocatedBytes)
         {
             lock (_frameTimelineGate)
             {
@@ -3958,7 +5193,22 @@ namespace LibFopSLop.Avalonia.Controls
                 _frameTimelineIntervals[slot] = (float)frameMilliseconds;
                 _frameTimelineRenders[slot] = (float)renderMilliseconds;
                 _frameTimelineScenes[slot] = (float)_stageTimings.SceneMilliseconds;
-                _frameTimelineUploads[slot] = (float)(_stageTimings.MeshUploadMilliseconds + _stageTimings.TextureUploadMilliseconds);
+                _frameTimelineSceneCulls[slot] = (float)_sceneCullMilliseconds;
+                _frameTimelineSceneOthers[slot] = (float)_sceneOtherMilliseconds;
+                _frameTimelineSceneDraws[slot] = (float)_sceneDrawMilliseconds;
+                _frameTimelineSceneSetups[slot] = (float)_sceneSetupMilliseconds;
+                _frameTimelineSceneSubmits[slot] = (float)_sceneSubmitMilliseconds;
+                _frameTimelineSceneSorts[slot] = (float)_sceneTransparentSortMilliseconds;
+                _frameTimelineSkies[slot] = (float)_stageTimings.SkyMilliseconds;
+                _frameTimelineShadows[slot] = (float)(_stageTimings.ShadowMilliseconds + _stageTimings.SpotShadowMilliseconds);
+                _frameTimelineParticles[slot] = (float)_stageTimings.ParticleMilliseconds;
+                _frameTimelinePosts[slot] = (float)_stageTimings.PostMilliseconds;
+                _frameTimelineHuds[slot] = (float)_stageTimings.HudMilliseconds;
+                _frameTimelineMeshUploads[slot] = (float)_stageTimings.MeshUploadMilliseconds;
+                _frameTimelineTextureUploads[slot] = (float)_stageTimings.TextureUploadMilliseconds;
+                _frameTimelineBatches[slot] = _visibleBatchCount;
+                _frameTimelineMoving[slot] = _movingInterpolatedObjects;
+                _frameTimelineAllocated[slot] = allocatedBytes;
                 _frameTimelineGen0[slot] = GC.CollectionCount(0);
                 _frameTimelineNext = (slot + 1) % FrameTimelineCapacity;
                 _frameTimelineCount = Math.Min(_frameTimelineCount + 1, FrameTimelineCapacity);
@@ -3986,7 +5236,25 @@ namespace LibFopSLop.Avalonia.Controls
                         intervalMs = Math.Round(_frameTimelineIntervals[slot], 2),
                         renderMs = Math.Round(_frameTimelineRenders[slot], 2),
                         sceneMs = Math.Round(_frameTimelineScenes[slot], 2),
-                        uploadMs = Math.Round(_frameTimelineUploads[slot], 2),
+                        sceneCullMs = Math.Round(_frameTimelineSceneCulls[slot], 2),
+                        sceneOtherMs = Math.Round(_frameTimelineSceneOthers[slot], 2),
+                        sceneDrawMs = Math.Round(_frameTimelineSceneDraws[slot], 2),
+                        sceneSetupMs = Math.Round(_frameTimelineSceneSetups[slot], 2),
+                        sceneSubmitMs = Math.Round(_frameTimelineSceneSubmits[slot], 2),
+                        sceneSortMs = Math.Round(_frameTimelineSceneSorts[slot], 2),
+                        skyMs = Math.Round(_frameTimelineSkies[slot], 2),
+                        shadowMs = Math.Round(_frameTimelineShadows[slot], 2),
+                        particleMs = Math.Round(_frameTimelineParticles[slot], 2),
+                        meshUploadMs = Math.Round(_frameTimelineMeshUploads[slot], 2),
+                        textureUploadMs = Math.Round(_frameTimelineTextureUploads[slot], 2),
+                        uploadMs = Math.Round(
+                            _frameTimelineMeshUploads[slot] + _frameTimelineTextureUploads[slot],
+                            2),
+                        postMs = Math.Round(_frameTimelinePosts[slot], 2),
+                        hudMs = Math.Round(_frameTimelineHuds[slot], 2),
+                        allocatedBytes = _frameTimelineAllocated[slot],
+                        visibleBatches = _frameTimelineBatches[slot],
+                        movingObjects = _frameTimelineMoving[slot],
                         gen0 = _frameTimelineGen0[slot],
                     };
                 }
@@ -4438,6 +5706,7 @@ namespace LibFopSLop.Avalonia.Controls
 
         protected override void OnOpenGlDeinit(GlInterface gl)
         {
+            _cullFaceEnabled = null;
             CancelMeshBuild();
             WorldTextureCompressionSupport.BcAvailable = false;
             var api = _api;
@@ -4475,7 +5744,17 @@ namespace LibFopSLop.Avalonia.Controls
             DeleteWaterRefractionResources(api);
             DeletePostResources(api);
             DeleteSelectionResources(api);
+            DeleteDebugBeaconResources(api);
+            DeleteSkyBeaconResources(api);
+            DeleteProbeVolumeResources(api);
+            DeleteCategoryHighlightResources(api);
+            DeleteFaceHighlightResources(api);
+            DeleteLightSphereResources(api);
+            DeleteManipulatorResources(api);
             DeleteBeamResources(api);
+            DeleteBanLineResources(api);
+            DeletePropertyLineResources(api);
+            DeleteParcelOwnersResources(api);
             DeleteViewerEffectResources(api);
             DeleteNavigateMarkerResources(api);
             DeleteAllStaticCellOcclusion(api);
@@ -4797,8 +6076,18 @@ namespace LibFopSLop.Avalonia.Controls
             var flexibleDue = _activeMesh?.HasAnimatedObjects == true
                 && Stopwatch.GetElapsedTime(_lastFlexibleRebuildTimestamp, now).TotalSeconds >= FlexibleRebuildSeconds;
             var structureChanged = version.Revision != _preparedRevision || version.Generation != _preparedGeneration;
+            if (version.Revision != _lastObservedRevision)
+            {
+                // The first observation after a reset is a baseline, not an advance; only a revision
+                // that moves while already tracking counts as streaming.
+                _lastRevisionAdvanceTimestamp = _lastObservedRevision < 0 ? 0 : now;
+                _lastObservedRevision = version.Revision;
+            }
+            var revisionAdvancing = _lastRevisionAdvanceTimestamp != 0
+                && Stopwatch.GetElapsedTime(_lastRevisionAdvanceTimestamp, now).TotalSeconds < 2.0;
             var animeshPalettes = AnimeshPalettes;
             var animeshRevision = AnimeshPaletteRevision;
+            var hiddenObjects = HiddenObjects;
             var animeshChanged = animeshRevision != _preparedStaticAnimeshRevision;
             structureChanged |= animeshChanged;
             var textureChanged = version.TextureRevision != _preparedTextureRevision;
@@ -4822,6 +6111,16 @@ namespace LibFopSLop.Avalonia.Controls
                     : structureChanged || flexibleDue
                         ? stationaryInterval
                         : TextureRebuildSeconds;
+            if (animeshChanged == false && cameraMoved == false && structureChanged == true && lastBuildSeconds >= 1.0)
+            {
+                // A streaming login changes huge static cells faster than a full build finishes. Each
+                // build allocates hundreds of MB and a 10 s cadence kept the LOH at several GB, so
+                // while revisions are still advancing hold the expensive rebuild off; once the scene
+                // goes quiet (no revision advance for 2 s) publish the final state promptly.
+                rebuildInterval = revisionAdvancing
+                    ? Math.Max(rebuildInterval, 20.0)
+                    : Math.Min(rebuildInterval, MinimumStationaryRebuildSeconds);
+            }
             if (cameraMoved == false
                 && _preparedRevision >= 0
                 && Stopwatch.GetElapsedTime(_lastMeshBuildCompletedTimestamp, now).TotalSeconds < rebuildInterval)
@@ -4861,7 +6160,8 @@ namespace LibFopSLop.Avalonia.Controls
                             // not disable reuse.
                             reuseStaticCells: true,
                             volumeLodFactor: volumeLodFactor,
-                            animeshPalettes: animeshPalettes));
+                            animeshPalettes: animeshPalettes,
+                            hiddenObjects: hiddenObjects));
                         Interlocked.Exchange(ref _lastMeshBuildMilliseconds, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
                         var staticBuildAllocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
                         Interlocked.Exchange(ref _lastMeshBuildAllocationBytes, staticBuildAllocated);
@@ -4914,6 +6214,11 @@ namespace LibFopSLop.Avalonia.Controls
             var version = scene.CaptureVersion();
             var geometryVersion = version.AvatarGeometryVersion;
             var selfAvatarId = scene.CaptureSelfAvatarPresentation().AvatarId;
+            // First person hides the entire world avatar (body, hair, attachments) unless
+            // FirstPersonAvatarVisible is enabled (llagent.cpp needsRenderAvatar). Passing an empty id
+            // to the SelfOnly overlay makes it emit nothing; the effective id is tracked so toggling
+            // mouselook rebuilds the overlay.
+            var overlaySelfId = _mouselookMode ? Guid.Empty : selfAvatarId;
             var cameraPosition = camera.CapturePose().Eye;
             var cameraMoved = float.IsFinite(_preparedAvatarCameraPosition.X) == false
                 || Vector2.DistanceSquared(
@@ -4931,7 +6236,7 @@ namespace LibFopSLop.Avalonia.Controls
             var animeshRevision = AnimeshPaletteRevision;
             var structureChanged = geometryVersion != _preparedAvatarGeometryVersion
                 || version.Generation != _preparedAvatarGeneration
-                || selfAvatarId != _preparedSelfAvatarId
+                || overlaySelfId != _preparedSelfAvatarId
                 || animeshRevision != _preparedAvatarAnimeshRevision;
             // Camera-only rebuilds refresh sculpt LOD and texture demand. An orbit or walk otherwise
             // rebuilds the whole overlay every ~1.2 s (a ~43 ms background build plus upload) and the
@@ -4964,7 +6269,7 @@ namespace LibFopSLop.Avalonia.Controls
                         drawDistance,
                         flexibleSimulator,
                         flexibleTime,
-                        selfAvatarId,
+                        overlaySelfId,
                         AvatarOverlayFilter.SelfOnly,
                         animeshPalettes: animeshPalettes,
                         animeshRevision: animeshRevision));
@@ -5002,7 +6307,7 @@ namespace LibFopSLop.Avalonia.Controls
                     _preparedAvatarTextureRevision = result.TextureRevision;
                     _preparedAvatarGeneration = result.Generation;
                     _preparedAvatarCameraPosition = cameraPosition;
-                    _preparedSelfAvatarId = selfAvatarId;
+                    _preparedSelfAvatarId = overlaySelfId;
                     _preparedAvatarAnimeshRevision = animeshRevision;
                     Dispatcher.UIThread.Post(RequestNextFrameRendering);
                 },
@@ -5108,6 +6413,7 @@ namespace LibFopSLop.Avalonia.Controls
                         hiddenAvatars,
                         animeshPalettes: animeshPalettes,
                         animeshRevision: animeshRevision));
+                    _remoteAvatarFragments.PruneNotIncluded();
                     Interlocked.Exchange(ref _lastRemoteAvatarBuildMilliseconds, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
                     var remoteBuildAllocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
                     Interlocked.Exchange(ref _lastRemoteAvatarBuildAllocationBytes, remoteBuildAllocated);
@@ -5245,10 +6551,13 @@ namespace LibFopSLop.Avalonia.Controls
             var jellyAvatars = JellyAvatars;
             var jellyRevision = Volatile.Read(ref _jellyAvatarsRevision);
             var hiddenAvatars = HiddenAvatars;
+            var hiddenObjects = HiddenObjects;
+            var excludeWornAvatarId = _mouselookMode ? selfAvatarId : Guid.Empty;
             var structureChanged = version.Revision != _preparedFlexibleRevision
                 || version.Generation != _preparedFlexibleGeneration
                 || jellyRevision != _preparedFlexibleJellyRevision
-                || animeshRevision != _preparedAnimeshRevision;
+                || animeshRevision != _preparedAnimeshRevision
+                || excludeWornAvatarId != _preparedFlexibleExcludeWornAvatarId;
             var dynamicRebuildSeconds = animeshPalettes.Count > 0
                 ? AvatarFlexibleRebuildSeconds
                 : hasMovingOnlyDynamic == true && hasProxyAvatars == false
@@ -5295,7 +6604,9 @@ namespace LibFopSLop.Avalonia.Controls
                             volumeLodFactor: volumeLodFactor,
                             jellyAvatars: jellyAvatars,
                             hiddenAvatars: hiddenAvatars,
-                            animeshPalettes: animeshPalettes)
+                            animeshPalettes: animeshPalettes,
+                            excludeWornAvatarId: excludeWornAvatarId,
+                            hiddenObjects: hiddenObjects)
                         : null;
                     var proxyMesh = hasProxyAvatars
                         ? WorldAvatarProxyBuilder.Build(
@@ -5338,6 +6649,7 @@ namespace LibFopSLop.Avalonia.Controls
                     _preparedFlexibleGeneration = snapshot.Generation;
                     _preparedFlexibleJellyRevision = jellyRevision;
                     _preparedAnimeshRevision = animeshRevision;
+                    _preparedFlexibleExcludeWornAvatarId = excludeWornAvatarId;
                     _preparedFlexibleCameraPosition = cameraPosition;
                     Dispatcher.UIThread.Post(RequestNextFrameRendering);
                 },
@@ -5370,7 +6682,47 @@ namespace LibFopSLop.Avalonia.Controls
 
             var vertices = new WorldVertex[primary.Vertices.Length + secondary.Vertices.Length];
             Array.Copy(primary.Vertices, vertices, primary.Vertices.Length);
-            Array.Copy(secondary.Vertices, 0, vertices, primary.Vertices.Length, secondary.Vertices.Length);
+            // Both meshes number their material slots from zero, but picks resolve a face through the
+            // merged mesh's slot table, so give the secondary mesh a disjoint slot range and carry a
+            // combined slot -> texture-entry map. MaterialSlot is CPU-only (never uploaded).
+            var primarySlotCount = primary.MaterialFaceIndices.Count;
+            foreach (var vertex in primary.Vertices)
+            {
+                primarySlotCount = Math.Max(primarySlotCount, vertex.MaterialSlot + 1);
+            }
+
+            var secondarySlotCount = secondary.MaterialFaceIndices.Count;
+            foreach (var vertex in secondary.Vertices)
+            {
+                secondarySlotCount = Math.Max(secondarySlotCount, vertex.MaterialSlot + 1);
+            }
+
+            for (var index = 0; index < secondary.Vertices.Length; index++)
+            {
+                var vertex = secondary.Vertices[index];
+                vertices[primary.Vertices.Length + index] = vertex with
+                {
+                    MaterialSlot = vertex.MaterialSlot + primarySlotCount,
+                };
+            }
+
+            var materialFaceIndices = new int[primarySlotCount + secondarySlotCount];
+            for (var index = 0; index < primarySlotCount; index++)
+            {
+                materialFaceIndices[index] = index < primary.MaterialFaceIndices.Count
+                    ? primary.MaterialFaceIndices[index]
+                    : -1;
+            }
+
+            for (var index = 0; index < secondarySlotCount; index++)
+            {
+                // Avatar proxy slots already use the texture-entry index directly.
+                materialFaceIndices[primarySlotCount + index] =
+                    index < secondary.MaterialFaceIndices.Count
+                    && secondary.MaterialFaceIndices[index] >= 0
+                        ? secondary.MaterialFaceIndices[index]
+                        : index;
+            }
 
             var indices = new uint[primary.Indices.Length + secondary.Indices.Length];
             Array.Copy(primary.Indices, indices, primary.Indices.Length);
@@ -5390,6 +6742,7 @@ namespace LibFopSLop.Avalonia.Controls
             return new WorldMesh(vertices, indices, batches, primary.Textures, generation)
             {
                 HasDynamicPrims = true,
+                MaterialFaceIndices = materialFaceIndices,
             };
         }
 
@@ -5496,6 +6849,8 @@ namespace LibFopSLop.Avalonia.Controls
             Interlocked.Exchange(ref _pendingRemoteAvatarMesh, null);
             Interlocked.Exchange(ref _pendingFlexibleMesh, null);
             _preparedRevision = -1;
+            _lastObservedRevision = -1;
+            _lastRevisionAdvanceTimestamp = 0;
             _preparedTextureRevision = -1;
             _preparedGeneration = -1;
             _lastMeshBuildCompletedTimestamp = 0;
@@ -5596,6 +6951,7 @@ namespace LibFopSLop.Avalonia.Controls
             _hudGeneration = -1;
             _hudAspect = 0;
             _hudSelfId = Guid.Empty;
+            _hudScanTimestamp = 0;
             ResetNameTagHandles();
             _remoteAvatarTriangleCount = 0;
             _selfSkin.Reset();
@@ -5609,7 +6965,26 @@ namespace LibFopSLop.Avalonia.Controls
             _skyVertexArray = 0;
             _skyVertexBuffer = 0;
             _postProgram = 0;
+            _casProgram = 0;
+            _casFramebuffer = 0;
+            _casTexture = 0;
+            _casWidth = 0;
+            _casHeight = 0;
+            _casActive = false;
+            _casTargetUnavailable = false;
             _ssaoProgram = 0;
+            _luminanceProgram = 0;
+            _exposureProgram = 0;
+            _luminanceFramebuffer = 0;
+            _exposureFramebuffer = 0;
+            _luminanceTexture = 0;
+            _exposureTextureA = 0;
+            _exposureTextureB = 0;
+            _autoExposureTexture = 0;
+            _autoExposureActive = false;
+            _autoExposureTargetsUnavailable = false;
+            _autoExposureHistoryValid = false;
+            _lastAutoExposureTimestamp = 0;
             _ssaoFramebuffer = 0;
             _ssaoTexture = 0;
             _ssaoBlurFramebuffer = 0;
@@ -5678,10 +7053,14 @@ namespace LibFopSLop.Avalonia.Controls
             _selectionVertexArray = 0;
             _selectionVertexBuffer = 0;
             _selectionIndexBuffer = 0;
-            _selectionIndexCount = 0;
-            _selectionGeometry = null;
-            _selectionGeometryKey = default;
-            _selectionModelObjectIds = [];
+            _rectHighlightVertexArray = 0;
+            _rectHighlightVertexBuffer = 0;
+            _rectHighlightIndexBuffer = 0;
+            _selectionLayer.Reset();
+            _rectHighlightLayer.Reset();
+            _rectSelectHighlightRoots.Clear();
+            _rectSelectHighlightFamilySet.Clear();
+            _rectSelectHighlightFamilyHash = 0;
             _occlusionCullingSupported = false;
             _staticCellOcclusion.Clear();
             _frameOccludedStaticCells = 0;
@@ -5770,6 +7149,7 @@ namespace LibFopSLop.Avalonia.Controls
             _atmosCloudShadowLocation = api.GetUniformLocation(_program, "uAtmosCloudShadow");
             _textureLocation = api.GetUniformLocation(_program, "uBaseTexture");
             _normalTextureLocation = api.GetUniformLocation(_program, "uNormalTexture");
+            _hdrSceneLocation = api.GetUniformLocation(_program, "uHdrScene");
             _specularTextureLocation = api.GetUniformLocation(_program, "uSpecularTexture");
             _emissiveTextureLocation = api.GetUniformLocation(_program, "uEmissiveTexture");
             _occlusionTextureLocation = api.GetUniformLocation(_program, "uOcclusionTexture");
@@ -5789,6 +7169,8 @@ namespace LibFopSLop.Avalonia.Controls
             _normalTextureTransformLocation = api.GetUniformLocation(_program, "uNormalTextureTransform");
             _normalTextureRotationLocation = api.GetUniformLocation(_program, "uNormalTextureRotation");
             _normalScaleLocation = api.GetUniformLocation(_program, "uNormalScale");
+            _legacyBumpLocation = api.GetUniformLocation(_program, "uLegacyBump");
+            _baseTexelLocation = api.GetUniformLocation(_program, "uBaseTexel");
             _pbrTextureTransformLocation = api.GetUniformLocation(_program, "uPbrTextureTransform");
             _pbrTextureRotationLocation = api.GetUniformLocation(_program, "uPbrTextureRotation");
             _emissiveTextureTransformLocation = api.GetUniformLocation(_program, "uEmissiveTextureTransform");
@@ -5865,6 +7247,9 @@ namespace LibFopSLop.Avalonia.Controls
                 _environmentMapLocations[index] = api.GetUniformLocation(_program, $"uEnvironmentMap{index}");
             }
             _environmentMapCountLocation = api.GetUniformLocation(_program, "uEnvironmentMapCount");
+            _environmentMaxLodLocation = api.GetUniformLocation(_program, "uEnvironmentMaxLod");
+            _defaultEnvironmentEnabledLocation = api.GetUniformLocation(_program, "uDefaultEnvironmentEnabled");
+            _defaultEnvironmentMaxLodLocation = api.GetUniformLocation(_program, "uDefaultEnvironmentMaxLod");
             _worldSunDirectionLocation = api.GetUniformLocation(_program, "uSunDirection");
             _worldSunColorLocation = api.GetUniformLocation(_program, "uSunColor");
             _worldSkyHorizonLocation = api.GetUniformLocation(_program, "uSkyHorizon");
@@ -5912,15 +7297,17 @@ namespace LibFopSLop.Avalonia.Controls
             CreateShadowResources(api, _glProfileType);
             CreateOcclusionResources(api, _glProfileType);
             CreateSelectionResources(api, _glProfileType);
+            CreateManipulatorResources(api, _glProfileType);
             CreateBeamResources(api, _glProfileType);
             CreateViewerEffectResources(api, _glProfileType);
+            CreateBanLineResources(api, _glProfileType);
             CreateNavigateMarkerResources(api, _glProfileType);
             CreateSpotShadowResources(api);
             CreateMirrorResources(api);
             CreateWaterReflectionResources(api);
             api.Enable(OpenGlApi.DepthTest);
             api.DepthFunc(OpenGlApi.LessOrEqual);
-            api.Enable(OpenGlApi.CullFaceCapability);
+            SetCullFace(api, true);
             api.SetCullFace(OpenGlApi.Back);
             _glResourcesInitialized = true;
         }
@@ -6055,6 +7442,7 @@ namespace LibFopSLop.Avalonia.Controls
                 uniform float uAtmosCloudShadow;
                 uniform sampler2D uBaseTexture;
                 uniform sampler2D uNormalTexture;
+                uniform int uHdrScene;
                 uniform sampler2D uSpecularTexture;
                 uniform sampler2D uEmissiveTexture;
                 uniform sampler2D uOcclusionTexture;
@@ -6065,6 +7453,16 @@ namespace LibFopSLop.Avalonia.Controls
                 uniform samplerCube uEnvironmentMap0;
                 uniform samplerCube uEnvironmentMap1;
                 uniform int uEnvironmentMapCount;
+                // Highest mip available in every bound probe cube; roughness selects a LOD
+                // (llreflectionmapmanager's radiance mip chain). Zero means sample level 0.
+                uniform float uEnvironmentMaxLod;
+                // Camera-following default probe: the environment/ambient fallback when no region
+                // probe cube is bound (the official mDefaultProbe). It reuses uEnvironmentMap0's
+                // sampler/texture unit, which is free while uEnvironmentMapCount is zero, keeping the
+                // shader at the ES 3.0 16-sampler budget. Disabled while a probe face is being
+                // captured so a probe never samples itself.
+                uniform int uDefaultEnvironmentEnabled;
+                uniform float uDefaultEnvironmentMaxLod;
                 uniform sampler2D uMirrorTexture;
                 uniform int uMirrorEnabled;
                 uniform mat4 uMirrorViewProjection;
@@ -6090,6 +7488,10 @@ namespace LibFopSLop.Avalonia.Controls
                 uniform float uShadowDebug;
                 uniform float uShadowSplit;
                 uniform float uShadowTexelSize;
+                // PCF taps per shadow lookup: 3 = 3x3 (9 taps, High/Ultra), 2 = 5-tap cross
+                // (Balanced), 1 = single tap (diagnostics). Texture fetches are skipped for the
+                // unused taps; the loop shape stays constant so the shader cost is just ALU.
+                uniform int uShadowTapCount;
                 uniform vec2 uTextureScale;
                 uniform vec2 uTextureOffset;
                 uniform float uTextureRotation;
@@ -6106,6 +7508,8 @@ namespace LibFopSLop.Avalonia.Controls
                 uniform vec4 uNormalTextureTransform;
                 uniform float uNormalTextureRotation;
                 uniform float uNormalScale;
+                uniform float uLegacyBump;
+                uniform vec2 uBaseTexel;
                 uniform vec4 uPbrTextureTransform;
                 uniform float uPbrTextureRotation;
                 uniform vec4 uEmissiveTextureTransform;
@@ -6366,6 +7770,12 @@ namespace LibFopSLop.Avalonia.Controls
                 {
                     return pow(max(color, vec3(0.0)), vec3(1.0 / 2.2));
                 }
+                // Scene colour is sRGB in the LDR path and linear when the HDR tonemap scene target
+                // is active. Captures, refraction copies and probe cubemaps follow the same flag.
+                vec3 decodeSceneColor(vec3 color)
+                {
+                    return uHdrScene != 0 ? color : srgbToLinear(color);
+                }
                 // Port of atmosphericsFuncs.glsl calcAtmosphericVars + atmosphericsF.glsl
                 // atmosFragLighting for the forward object pass. The official vertex shaders hand in
                 // eye-space positions (camera at the origin, y up); our vPosition is world space in
@@ -6494,20 +7904,47 @@ namespace LibFopSLop.Avalonia.Controls
 
                     return clamp(probeParams.x, 0.0, 1.0) * (1.0 - probeDistance / clipDistance);
                 }
-                vec3 sampleEnvironment(vec3 direction)
+                vec3 sampleEnvironment(vec3 direction, float roughness)
                 {
                     if (uEnvironmentMapCount <= 0)
                     {
+                        if (uDefaultEnvironmentEnabled != 0)
+                        {
+                            // Default probe fallback: a camera-following radiance cube supplies scene
+                            // reflection and ambient where no region probe covers the point. Its mip
+                            // chain gives the roughness blur (the official default probe's radiance
+                            // map); level 0 is used until GenerateMipmap has run. uEnvironmentMap0 is
+                            // the default cube while uEnvironmentMapCount is zero.
+                            float defaultLod = clamp(roughness * uDefaultEnvironmentMaxLod, 0.0, uDefaultEnvironmentMaxLod);
+                            #if __VERSION__ >= 130
+                            return decodeSceneColor(textureLod(uEnvironmentMap0, direction, defaultLod).rgb);
+                            #else
+                            return decodeSceneColor(CUBE(uEnvironmentMap0, direction).rgb);
+                            #endif
+                        }
+
                         return environmentColor(direction);
                     }
 
-                    vec3 environment = srgbToLinear(CUBE(uEnvironmentMap0, direction).rgb);
+                    // Roughness selects a probe mip (llreflectionmapmanager's radiance chain): the
+                    // base level mirrors and rough metal blurs instead of dimming.
+                    float lod = clamp(roughness * uEnvironmentMaxLod, 0.0, uEnvironmentMaxLod);
+                    #if __VERSION__ >= 130
+                    vec3 environment = decodeSceneColor(textureLod(uEnvironmentMap0, direction, lod).rgb);
+                    #else
+                    vec3 environment = decodeSceneColor(CUBE(uEnvironmentMap0, direction).rgb);
+                    #endif
                     if (uEnvironmentMapCount > 1)
                     {
                         float firstInfluence = probeInfluence(vPosition, uProbePosition0, uProbeParams0, uProbeAxisX0, uProbeAxisY0, uProbeAxisZ0, uProbeBox0);
                         float secondInfluence = probeInfluence(vPosition, uProbePosition1, uProbeParams1, uProbeAxisX1, uProbeAxisY1, uProbeAxisZ1, uProbeBox1);
                         float blend = secondInfluence / max(firstInfluence + secondInfluence, 0.0001);
-                        environment = mix(environment, srgbToLinear(CUBE(uEnvironmentMap1, direction).rgb), clamp(blend, 0.0, 1.0));
+                        #if __VERSION__ >= 130
+                        vec3 secondEnvironment = decodeSceneColor(textureLod(uEnvironmentMap1, direction, lod).rgb);
+                        #else
+                        vec3 secondEnvironment = decodeSceneColor(CUBE(uEnvironmentMap1, direction).rgb);
+                        #endif
+                        environment = mix(environment, secondEnvironment, clamp(blend, 0.0, 1.0));
                     }
 
                     return environment;
@@ -6530,13 +7967,15 @@ namespace LibFopSLop.Avalonia.Controls
                     {
                         for (int y = -1; y <= 1; y++)
                         {
+                            if (uShadowTapCount == 1 && (x != 0 || y != 0)) { continue; }
+                            if (uShadowTapCount == 2 && x != 0 && y != 0) { continue; }
                             vec2 sampleUv = atlasCoordinate + vec2(float(x) * uShadowTexelSize * 0.5, float(y) * uShadowTexelSize);
                             float depth = TEX(uShadowMapAtlas, sampleUv).r;
                             visible += coordinate.z - bias <= depth ? 1.0 : 0.0;
                         }
                     }
 
-                    return visible / 9.0;
+                    return visible / (uShadowTapCount == 3 ? 9.0 : (uShadowTapCount == 2 ? 5.0 : 1.0));
                 }
                 float shadowCascade1(vec3 position)
                 {
@@ -6556,13 +7995,15 @@ namespace LibFopSLop.Avalonia.Controls
                     {
                         for (int y = -1; y <= 1; y++)
                         {
+                            if (uShadowTapCount == 1 && (x != 0 || y != 0)) { continue; }
+                            if (uShadowTapCount == 2 && x != 0 && y != 0) { continue; }
                             vec2 sampleUv = atlasCoordinate + vec2(float(x) * uShadowTexelSize * 0.5, float(y) * uShadowTexelSize);
                             float depth = TEX(uShadowMapAtlas, sampleUv).r;
                             visible += coordinate.z - bias <= depth ? 1.0 : 0.0;
                         }
                     }
 
-                    return visible / 9.0;
+                    return visible / (uShadowTapCount == 3 ? 9.0 : (uShadowTapCount == 2 ? 5.0 : 1.0));
                 }
                 float shadowFactor(vec3 position, vec3 normal)
                 {
@@ -6624,12 +8065,14 @@ namespace LibFopSLop.Avalonia.Controls
                     {
                         for (int y = -1; y <= 1; y++)
                         {
+                            if (uShadowTapCount == 1 && (x != 0 || y != 0)) { continue; }
+                            if (uShadowTapCount == 2 && x != 0 && y != 0) { continue; }
                             vec2 sampleUv = atlasCoordinate + vec2(float(x), float(y)) * uSpotShadowTexelSize;
                             visible += coordinate.z - bias <= TEX(uSpotShadowMap0, sampleUv).r ? 1.0 : 0.0;
                         }
                     }
 
-                    return visible / 9.0;
+                    return visible / (uShadowTapCount == 3 ? 9.0 : (uShadowTapCount == 2 ? 5.0 : 1.0));
                 }
                 float spotShadowFactor1(vec3 position, vec3 normal)
                 {
@@ -6654,12 +8097,14 @@ namespace LibFopSLop.Avalonia.Controls
                     {
                         for (int y = -1; y <= 1; y++)
                         {
+                            if (uShadowTapCount == 1 && (x != 0 || y != 0)) { continue; }
+                            if (uShadowTapCount == 2 && x != 0 && y != 0) { continue; }
                             vec2 sampleUv = atlasCoordinate + vec2(float(x), float(y)) * uSpotShadowTexelSize;
                             visible += coordinate.z - bias <= TEX(uSpotShadowMap0, sampleUv).r ? 1.0 : 0.0;
                         }
                     }
 
-                    return visible / 9.0;
+                    return visible / (uShadowTapCount == 3 ? 9.0 : (uShadowTapCount == 2 ? 5.0 : 1.0));
                 }
                 float pointShadowFactor(vec3 position)
                 {
@@ -6733,12 +8178,14 @@ namespace LibFopSLop.Avalonia.Controls
                     {
                         for (int y = -1; y <= 1; y++)
                         {
+                            if (uShadowTapCount == 1 && (x != 0 || y != 0)) { continue; }
+                            if (uShadowTapCount == 2 && x != 0 && y != 0) { continue; }
                             vec2 sampleUv = atlasCoordinate + vec2(float(x), float(y)) * uPointShadowTexelSize;
                             visible += coordinate.z - bias <= TEX(uSpotShadowMap0, sampleUv).r ? 1.0 : 0.0;
                         }
                     }
 
-                    return visible / 9.0;
+                    return visible / (uShadowTapCount == 3 ? 9.0 : (uShadowTapCount == 2 ? 5.0 : 1.0));
                 }
                 vec3 localLight(vec3 normal, vec3 position, vec3 viewDirection, vec3 baseColor,
                     float metallic, float roughness, vec3 lightPosition, vec3 lightColor, vec4 lightParams)
@@ -7058,6 +8505,28 @@ namespace LibFopSLop.Avalonia.Controls
                         baseColor.rgb *= 0.85 + 0.15 * max(tangentNormal.z, 0.0);
                         #endif
                     }
+                    if (uMaterialFlags.y < 0.5 && uLegacyBump > 0.5 && uMaterialFlags.x > 0.5)
+                    {
+                        // Legacy TextureEntry emboss bump (LLDrawPoolBump): brightness/darkness maps
+                        // generated from the diffuse texture perturb the tangent-space normal. Sample
+                        // the luminance gradient on the already-transformed base UV; darkness (2)
+                        // flips the polarity. Four samples cost one texel fetch each and replace the
+                        // viewer's separate generated bump textures.
+                        vec3 luminanceWeights = vec3(0.299, 0.587, 0.114);
+                        float lumLeft = dot(srgbToLinear(sampleMaterialTexture(uBaseTexture, uv - vec2(uBaseTexel.x, 0.0)).rgb), luminanceWeights);
+                        float lumRight = dot(srgbToLinear(sampleMaterialTexture(uBaseTexture, uv + vec2(uBaseTexel.x, 0.0)).rgb), luminanceWeights);
+                        float lumDown = dot(srgbToLinear(sampleMaterialTexture(uBaseTexture, uv - vec2(0.0, uBaseTexel.y)).rgb), luminanceWeights);
+                        float lumUp = dot(srgbToLinear(sampleMaterialTexture(uBaseTexture, uv + vec2(0.0, uBaseTexel.y)).rgb), luminanceWeights);
+                        float polarity = (uLegacyBump > 1.5 && uLegacyBump < 2.5) ? -1.0 : 1.0;
+                        float strength = uLegacyBump > 2.5 ? 3.0 : 4.0;
+                        vec3 bumpNormal = normalize(vec3(
+                            (lumLeft - lumRight) * polarity * strength,
+                            (lumDown - lumUp) * polarity * strength,
+                            1.0));
+                        #ifdef WORLD_HAS_DERIVATIVES
+                        normal = normalize(cotangentFrame(normal, vPosition, uv) * bumpNormal);
+                        #endif
+                    }
                     if (terrainPbrActive)
                     {
                         normal = terrainPbrNormal;
@@ -7200,11 +8669,11 @@ namespace LibFopSLop.Avalonia.Controls
                     float debugSunShadow = shadowFactor(vPosition, normal);
                     vec3 directLighting = (diffuse + specular) * uSunColor * normalLightAngle * debugSunShadow
                         + legacyHighlight * uSunColor;
-                    vec3 ambientEnvironment = mix(environmentColor(normal), sampleEnvironment(normal), 0.75);
+                    vec3 ambientEnvironment = mix(environmentColor(normal), sampleEnvironment(normal, 0.9), 0.75);
                     vec3 ambientLighting = baseColor.rgb * (1.0 - metallic) * ambientEnvironment
                         * (uAmbientScale + reflectionProbeInfluence * 0.25) * ambientOcclusion;
                     float fresnelFactor = pow(1.0 - max(dot(normal, viewDirection), 0.0), 5.0);
-                    vec3 environmentSpecular = sampleEnvironment(reflect(-viewDirection, normal))
+                    vec3 environmentSpecular = sampleEnvironment(reflect(-viewDirection, normal), roughness)
                         * (0.04 + 0.96 * fresnelFactor)
                         * mix(0.04, 1.0, metallic)
                         * (1.0 - roughness * 0.85)
@@ -7310,7 +8779,7 @@ namespace LibFopSLop.Avalonia.Controls
                     float debugStrength = 0.0;
                     if (uRenderMode == 2)
                     {
-                        vec3 waterReflection = sampleEnvironment(reflect(-viewDirection, normal));
+                        vec3 waterReflection = sampleEnvironment(reflect(-viewDirection, normal), 0.08);
                         if (uWaterReflectionEnabled != 0)
                         {
                             // The mirrored-camera pass renders the above-water scene; sampling it
@@ -7323,7 +8792,7 @@ namespace LibFopSLop.Avalonia.Controls
                                 && reflectionUv.x >= 0.0 && reflectionUv.x <= 1.0
                                 && reflectionUv.y >= 0.0 && reflectionUv.y <= 1.0)
                             {
-                                waterReflection = srgbToLinear(TEX(uSpecularTexture, reflectionUv).rgb);
+                                waterReflection = decodeSceneColor(TEX(uSpecularTexture, reflectionUv).rgb);
                             }
                         }
                         // waterF.glsl:162-179 calculateFresnelFactors: each ripple layer contributes
@@ -7407,7 +8876,7 @@ namespace LibFopSLop.Avalonia.Controls
                                     + TEX(uOcclusionTexture, distortionUv + texelX * 0.5 - texelY * 0.5)
                                     + TEX(uOcclusionTexture, distortionUv - texelX * 0.5 - texelY * 0.5)) * 0.25;
                             }
-                            vec3 refracted = srgbToLinear(refractedSample.rgb);
+                            vec3 refracted = decodeSceneColor(refractedSample.rgb);
                             // The refraction copy already contains the water fog applied to submerged
                             // geometry (applyWaterFog), so the surface takes the copied colour directly,
                             // as waterF.glsl does.
@@ -7429,7 +8898,7 @@ namespace LibFopSLop.Avalonia.Controls
                         {
                             // waterF.glsl:336-341: near the shore the surface dissolves into the
                             // unmodified scene colour instead of covering the wet shore.
-                            vec3 shoreColor = srgbToLinear(TEX(uOcclusionTexture, gl_FragCoord.xy * uWaterScreenTexelSize).rgb);
+                            vec3 shoreColor = decodeSceneColor(TEX(uOcclusionTexture, gl_FragCoord.xy * uWaterScreenTexelSize).rgb);
                             waterColor = mix(shoreColor, waterColor, min(1.0, shorelineFade * 60.0));
                         }
                         vec3 glintHalf = normalize(lightDirection + viewDirection);
@@ -7518,11 +8987,11 @@ namespace LibFopSLop.Avalonia.Controls
                     else if (uDebugView == 2)
                     {
                         // Diagnostics: unlit base texture colour, without lighting, fog or emissive.
-                        OUTPUT = vec4(linearToSrgb(baseColor.rgb), 1.0);
+                        OUTPUT = vec4(uHdrScene != 0 ? baseColor.rgb : linearToSrgb(baseColor.rgb), 1.0);
                     }
                     else
                     {
-                        OUTPUT = vec4(linearToSrgb(rgb), outputAlpha);
+                        OUTPUT = uHdrScene != 0 ? vec4(rgb, outputAlpha) : vec4(linearToSrgb(rgb), outputAlpha);
                     }
                 }
                 """;
@@ -7576,6 +9045,11 @@ namespace LibFopSLop.Avalonia.Controls
                 """;
             var modernFragmentBody = """
                 uniform vec3 uHorizonColor;
+                uniform int uHdrScene;
+                vec3 srgbToLinear(vec3 color)
+                {
+                    return pow(max(color, vec3(0.0)), vec3(2.2));
+                }
                 uniform vec3 uSunHorizonColor;
                 uniform vec3 uZenithColor;
                 uniform vec3 uAtmosphereHorizonColor;
@@ -8064,7 +9538,9 @@ namespace LibFopSLop.Avalonia.Controls
                     }
 
                     color += uMoonColor * pow(moonDot, 24.0) * 0.08;
-                    outputColor = vec4(color, 1.0);
+                    // The sky is authored display-referred in the LDR path; the HDR scene target
+                    // needs linear values so the post tonemap can roll the sky off with the rest.
+                    outputColor = vec4(uHdrScene != 0 ? srgbToLinear(color) : color, 1.0);
                 }
                 """;
             var compatibilityVertex = modernVertex
@@ -8106,14 +9582,72 @@ namespace LibFopSLop.Avalonia.Controls
                 uniform sampler2D uBloomTexture;
                 uniform sampler2D uSsaoTexture;
                 uniform vec2 uTexelSize;
+                uniform int uFxaaEnabled;
                 uniform float uBloomStrength;
                 uniform float uSsaoStrength;
                 uniform float uSsaoDebug;
+                uniform float uExposure;
+                uniform int uTonemapMode;
+                uniform float uTonemapMix;
+                uniform int uLinearInput;
+                uniform int uLinearOutput;
+                uniform sampler2D uExposureTexture;
+                uniform int uAutoExposure;
                 in vec2 vUv;
                 out vec4 outputColor;
                 float luma(vec3 color)
                 {
                     return dot(color, vec3(0.299, 0.587, 0.114));
+                }
+                vec3 srgbEncode(vec3 color)
+                {
+                    // srgbF.glsl linear_to_srgb: exact sRGB transfer with the linear toe, not the
+                    // pow(1/2.2) approximation. LDR keeps the legacy approximation in the world shader.
+                    color = clamp(color, vec3(0.0), vec3(1.0));
+                    vec3 highRange = 1.055 * pow(color, vec3(0.41666)) - 0.055;
+                    return mix(color * 12.92, highRange, step(vec3(0.0031308), color));
+                }
+                // ACES filmic approximation (toneMapACES_Hill, tonemapUtilF.glsl).
+                const mat3 acesInputMat = mat3(
+                    0.59719, 0.07600, 0.02840,
+                    0.35458, 0.90834, 0.13383,
+                    0.04823, 0.01566, 0.83777);
+                const mat3 acesOutputMat = mat3(
+                    1.60475, -0.10208, -0.00327,
+                    -0.53108, 1.10813, -0.07276,
+                    -0.07367, -0.00605, 1.07602);
+                vec3 rrtAndOdtFit(vec3 color)
+                {
+                    vec3 a = color * (color + 0.0245786) - 0.000090537;
+                    vec3 b = color * (0.983729 * color + 0.4329510) + 0.238081;
+                    return a / b;
+                }
+                vec3 toneMapAcesHill(vec3 color)
+                {
+                    color = acesInputMat * color;
+                    color = rrtAndOdtFit(color);
+                    color = acesOutputMat * color;
+                    return clamp(color, 0.0, 1.0);
+                }
+                // Khronos PBR Neutral tonemapping (tonemapUtilF.glsl).
+                vec3 toneMapNeutral(vec3 color)
+                {
+                    const float startCompression = 0.8 - 0.04;
+                    const float desaturation = 0.15;
+                    float x = min(color.r, min(color.g, color.b));
+                    float offset = x < 0.08 ? x - 6.25 * x * x : 0.04;
+                    color -= offset;
+                    float peak = max(color.r, max(color.g, color.b));
+                    if (peak < startCompression)
+                    {
+                        return color;
+                    }
+
+                    const float d = 1.0 - startCompression;
+                    float newPeak = 1.0 - d * d / (peak + d - startCompression);
+                    color *= newPeak / peak;
+                    float g = 1.0 - 1.0 / (desaturation * (peak - newPeak) + 1.0);
+                    return mix(color, newPeak * vec3(1.0), g);
                 }
                 void main()
                 {
@@ -8140,26 +9674,57 @@ namespace LibFopSLop.Avalonia.Controls
                     float lumaMin = min(lumaM, min(min(lumaNW, lumaNE), min(lumaSW, lumaSE)));
                     float lumaMax = max(lumaM, max(max(lumaNW, lumaNE), max(lumaSW, lumaSE)));
                     float lumaRange = lumaMax - lumaMin;
-                    if (lumaRange < max(0.0312, lumaMax * 0.125))
+                    vec3 finalColor;
+                    if (uFxaaEnabled == 0)
                     {
-                        outputColor = vec4(rgbM * ao + bloom, 1.0);
-                        return;
+                        // SMAA runs as separate passes after this one (official RenderFSAAType 2);
+                        // with AA off the scene is sampled verbatim.
+                        finalColor = rgbM;
+                    }
+                    else if (lumaRange < max(0.0312, lumaMax * 0.125))
+                    {
+                        finalColor = rgbM * ao + bloom;
+                    }
+                    else
+                    {
+                        vec2 direction;
+                        direction.x = -((lumaNW + lumaNE) - (lumaSW + lumaSE));
+                        direction.y = (lumaNW + lumaSW) - (lumaNE + lumaSE);
+                        float directionReduce = max((lumaNW + lumaNE + lumaSW + lumaSE) * 0.25 * 0.25, 0.0078125);
+                        float inverseDirection = 1.0 / (min(abs(direction.x), abs(direction.y)) + directionReduce);
+                        direction = min(vec2(8.0), max(vec2(-8.0), direction * inverseDirection)) * uTexelSize;
+                        vec3 rgbA = 0.5 * (
+                            texture(uSceneTexture, vUv + direction * (1.0 / 3.0 - 0.5)).rgb
+                            + texture(uSceneTexture, vUv + direction * (2.0 / 3.0 - 0.5)).rgb);
+                        vec3 rgbB = rgbA * 0.5 + 0.25 * (
+                            texture(uSceneTexture, vUv - direction * 0.5).rgb
+                            + texture(uSceneTexture, vUv + direction * 0.5).rgb);
+                        float lumaB = luma(rgbB);
+                        finalColor = ((lumaB < lumaMin || lumaB > lumaMax) ? rgbA : rgbB) * ao + bloom;
+                    }
+                    if (uLinearInput > 0)
+                    {
+                        // HDR scene target: exposure, optionally ACES Hill / Khronos Neutral mixed
+                        // with the exposed linear input (tonemap_mix, default 0.7), then sRGB encode.
+                        // The 1x1 eye-adaptation map scales RenderExposure (tonemapUtilF.glsl).
+                        float autoExposure = uAutoExposure != 0
+                            ? texture(uExposureTexture, vec2(0.5, 0.5)).r
+                            : 1.0;
+                        finalColor *= uExposure * autoExposure;
+                        if (uTonemapMode > 0)
+                        {
+                            vec3 mapped = uTonemapMode == 1 ? toneMapAcesHill(finalColor) : toneMapNeutral(finalColor);
+                            finalColor = mix(finalColor, mapped, uTonemapMix);
+                        }
+
+                        // With CAS enabled the official tonemap pass writes linear colour and the CAS
+                        // pass applies linear_to_srgb itself (pipeline.cpp applyCAS/tonemap).
+                        finalColor = uLinearOutput != 0
+                            ? clamp(finalColor, 0.0, 1.0)
+                            : srgbEncode(clamp(finalColor, 0.0, 1.0));
                     }
 
-                    vec2 direction;
-                    direction.x = -((lumaNW + lumaNE) - (lumaSW + lumaSE));
-                    direction.y = (lumaNW + lumaSW) - (lumaNE + lumaSE);
-                    float directionReduce = max((lumaNW + lumaNE + lumaSW + lumaSE) * 0.25 * 0.25, 0.0078125);
-                    float inverseDirection = 1.0 / (min(abs(direction.x), abs(direction.y)) + directionReduce);
-                    direction = min(vec2(8.0), max(vec2(-8.0), direction * inverseDirection)) * uTexelSize;
-                    vec3 rgbA = 0.5 * (
-                        texture(uSceneTexture, vUv + direction * (1.0 / 3.0 - 0.5)).rgb
-                        + texture(uSceneTexture, vUv + direction * (2.0 / 3.0 - 0.5)).rgb);
-                    vec3 rgbB = rgbA * 0.5 + 0.25 * (
-                        texture(uSceneTexture, vUv - direction * 0.5).rgb
-                        + texture(uSceneTexture, vUv + direction * 0.5).rgb);
-                    float lumaB = luma(rgbB);
-                    outputColor = vec4(((lumaB < lumaMin || lumaB > lumaMax) ? rgbA : rgbB) * ao, 1.0) + vec4(bloom, 0.0);
+                    outputColor = vec4(finalColor, 1.0);
                 }
                 """;
             var compatibilityVertex = modernVertex
@@ -8557,6 +10122,7 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             _skyHorizonColorLocation = api.GetUniformLocation(_skyProgram, "uHorizonColor");
+            _skyHdrSceneLocation = api.GetUniformLocation(_skyProgram, "uHdrScene");
             _skySunHorizonColorLocation = api.GetUniformLocation(_skyProgram, "uSunHorizonColor");
             _skyZenithColorLocation = api.GetUniformLocation(_skyProgram, "uZenithColor");
             _skyAtmosphereHorizonColorLocation = api.GetUniformLocation(_skyProgram, "uAtmosphereHorizonColor");
@@ -8649,11 +10215,19 @@ namespace LibFopSLop.Avalonia.Controls
 
             _postSceneTextureLocation = api.GetUniformLocation(_postProgram, "uSceneTexture");
             _postTexelSizeLocation = api.GetUniformLocation(_postProgram, "uTexelSize");
+            _postFxaaEnabledLocation = api.GetUniformLocation(_postProgram, "uFxaaEnabled");
             _postBloomTextureLocation = api.GetUniformLocation(_postProgram, "uBloomTexture");
             _postBloomStrengthLocation = api.GetUniformLocation(_postProgram, "uBloomStrength");
             _postSsaoTextureLocation = api.GetUniformLocation(_postProgram, "uSsaoTexture");
             _postSsaoStrengthLocation = api.GetUniformLocation(_postProgram, "uSsaoStrength");
             _postSsaoDebugLocation = api.GetUniformLocation(_postProgram, "uSsaoDebug");
+            _postExposureLocation = api.GetUniformLocation(_postProgram, "uExposure");
+            _postExposureTextureLocation = api.GetUniformLocation(_postProgram, "uExposureTexture");
+            _postAutoExposureLocation = api.GetUniformLocation(_postProgram, "uAutoExposure");
+            _postTonemapModeLocation = api.GetUniformLocation(_postProgram, "uTonemapMode");
+            _postTonemapMixLocation = api.GetUniformLocation(_postProgram, "uTonemapMix");
+            _postLinearInputLocation = api.GetUniformLocation(_postProgram, "uLinearInput");
+            _postLinearOutputLocation = api.GetUniformLocation(_postProgram, "uLinearOutput");
 
             foreach (var shaderSources in GetSsaoShaderSources(profileType))
             {
@@ -8683,6 +10257,83 @@ namespace LibFopSLop.Avalonia.Controls
                 _ssaoFactorInvLocation = api.GetUniformLocation(_ssaoProgram, "uSsaoFactorInv");
             }
 
+            foreach (var shaderSources in GetLuminanceShaderSources(profileType))
+            {
+                try
+                {
+                    _luminanceProgram = CreateLinkedProgram(api, shaderSources.VertexShader, shaderSources.FragmentShader);
+                    break;
+                }
+                catch (NotSupportedException exception)
+                {
+                    shaderErrors.Add($"{shaderSources.Name}: {exception.Message}");
+                }
+            }
+
+            foreach (var shaderSources in GetExposureShaderSources(profileType))
+            {
+                try
+                {
+                    _exposureProgram = CreateLinkedProgram(api, shaderSources.VertexShader, shaderSources.FragmentShader);
+                    break;
+                }
+                catch (NotSupportedException exception)
+                {
+                    shaderErrors.Add($"{shaderSources.Name}: {exception.Message}");
+                }
+            }
+
+            if (_luminanceProgram == 0 || _exposureProgram == 0)
+            {
+                Trace.TraceWarning($"Auto-exposure shaders unavailable; HDR uses fixed exposure. {string.Join(" | ", shaderErrors)}");
+                if (_luminanceProgram != 0)
+                {
+                    api.DeleteProgram(_luminanceProgram);
+                    _luminanceProgram = 0;
+                }
+                if (_exposureProgram != 0)
+                {
+                    api.DeleteProgram(_exposureProgram);
+                    _exposureProgram = 0;
+                }
+            }
+            else
+            {
+                _luminanceSceneLocation = api.GetUniformLocation(_luminanceProgram, "uSceneTexture");
+                _luminanceDepthLocation = api.GetUniformLocation(_luminanceProgram, "uDepthTexture");
+                _luminanceScaleLocation = api.GetUniformLocation(_luminanceProgram, "uDiffuseLuminanceScale");
+                _exposureLuminanceLocation = api.GetUniformLocation(_exposureProgram, "uLuminanceTexture");
+                _exposureHistoryLocation = api.GetUniformLocation(_exposureProgram, "uPreviousExposure");
+                _exposureParamsLocation = api.GetUniformLocation(_exposureProgram, "uExposureParams");
+                _exposureParams2Location = api.GetUniformLocation(_exposureProgram, "uExposureParams2");
+                _exposureDeltaSecondsLocation = api.GetUniformLocation(_exposureProgram, "uDeltaSeconds");
+                _exposureUseHistoryLocation = api.GetUniformLocation(_exposureProgram, "uUseHistory");
+            }
+
+            foreach (var shaderSources in GetCasShaderSources(profileType))
+            {
+                try
+                {
+                    _casProgram = CreateLinkedProgram(api, shaderSources.VertexShader, shaderSources.FragmentShader);
+                    break;
+                }
+                catch (NotSupportedException exception)
+                {
+                    shaderErrors.Add($"{shaderSources.Name}: {exception.Message}");
+                }
+            }
+
+            if (_casProgram == 0)
+            {
+                Trace.TraceWarning($"Contrast-adaptive sharpening shader unavailable. {string.Join(" | ", shaderErrors)}");
+            }
+            else
+            {
+                _casSceneLocation = api.GetUniformLocation(_casProgram, "uCasTexture");
+                _casTexelSizeLocation = api.GetUniformLocation(_casProgram, "uCasTexelSize");
+                _casSharpnessLocation = api.GetUniformLocation(_casProgram, "uCasSharpness");
+            }
+
             foreach (var shaderSources in GetBloomShaderSources(profileType))
             {
                 try
@@ -8694,8 +10345,7 @@ namespace LibFopSLop.Avalonia.Controls
                 {
                     shaderErrors.Add($"{shaderSources.Name}: {exception.Message}");
                 }
-            }
-            foreach (var shaderSources in GetBlurShaderSources(profileType))
+            }            foreach (var shaderSources in GetBlurShaderSources(profileType))
             {
                 try
                 {
@@ -8739,15 +10389,51 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 return false;
             }
-            if (_sceneFramebuffer != 0 && _sceneWidth == width && _sceneHeight == height)
+            if (_sceneFramebuffer != 0 && _sceneWidth == width && _sceneHeight == height
+                && _sceneTargetFormatDirty == false)
             {
                 return true;
             }
 
             DeleteSceneTarget(api);
+            _hdrSceneActive = false;
+            if (_hdrTonemapRequested == true)
+            {
+                if (CreateSceneTarget(api, width, height, OpenGlApi.Rgba16F) == true)
+                {
+                    _hdrSceneActive = true;
+                }
+                else
+                {
+                    Trace.TraceWarning("HDR scene target unavailable; falling back to RGBA8.");
+                    if (CreateSceneTarget(api, width, height, OpenGlApi.Rgba) == false)
+                    {
+                        return false;
+                    }
+                }
+            }
+            else if (CreateSceneTarget(api, width, height, OpenGlApi.Rgba) == false)
+            {
+                return false;
+            }
+
+            _sceneTargetFormatDirty = false;
+            return true;
+        }
+
+        private bool CreateSceneTarget(OpenGlApi api, int width, int height, int internalFormat)
+        {
+            if (api.GenFramebuffers is null || api.FramebufferTexture2D is null || api.CheckFramebufferStatus is null)
+            {
+                return false;
+            }
+
             api.GenTextures(1, out _sceneColorTexture);
             api.BindTexture(OpenGlApi.Texture2D, _sceneColorTexture);
-            api.TexImage2D(OpenGlApi.Texture2D, 0, OpenGlApi.Rgba, width, height, 0, OpenGlApi.Rgba, OpenGlApi.UnsignedByte, IntPtr.Zero);
+            // The data pointer is null, but some drivers validate the external format/type pair
+            // against the sized internal format anyway; RGBA16F needs HALF_FLOAT, not UNSIGNED_BYTE.
+            var colorType = internalFormat == OpenGlApi.Rgba16F ? OpenGlApi.HalfFloat : OpenGlApi.UnsignedByte;
+            api.TexImage2D(OpenGlApi.Texture2D, 0, internalFormat, width, height, 0, OpenGlApi.Rgba, colorType, IntPtr.Zero);
             api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMinFilter, OpenGlApi.Linear);
             api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMagFilter, OpenGlApi.Linear);
             api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureWrapS, (int)OpenGlApi.ClampToEdge);
@@ -8777,9 +10463,30 @@ namespace LibFopSLop.Avalonia.Controls
             api.BindFramebuffer(OpenGlApi.Framebuffer, 0);
             if (status != OpenGlApi.FramebufferComplete)
             {
-                Trace.TraceWarning($"Anti-aliasing target unavailable: framebuffer status 0x{status:x}.");
+                var extensions = api.GetExtensions();
+                var floatSupport = extensions is null
+                    ? "unknown"
+                    : extensions.Contains("GL_EXT_color_buffer_half_float", StringComparison.OrdinalIgnoreCase)
+                        || extensions.Contains("EXT_color_buffer_half_float", StringComparison.OrdinalIgnoreCase)
+                        ? "half-float"
+                        : extensions.Contains("GL_EXT_color_buffer_float", StringComparison.OrdinalIgnoreCase)
+                            || extensions.Contains("EXT_color_buffer_float", StringComparison.OrdinalIgnoreCase)
+                            ? "float"
+                            : "none";
+                DiagnosticsHub.Record("renderer", "Scene target format unsupported.", new
+                {
+                    format = $"0x{internalFormat:X}",
+                    status = $"0x{status:X}",
+                    floatSupport,
+                });
+                Trace.TraceWarning($"Scene target unavailable (format 0x{internalFormat:x}): framebuffer status 0x{status:x}.");
                 DeleteSceneTarget(api);
                 return false;
+            }
+
+            if (internalFormat == OpenGlApi.Rgba16F)
+            {
+                DiagnosticsHub.Record("renderer", "HDR scene target active.", new { format = "RGBA16F" });
             }
 
             _sceneWidth = width;
@@ -8971,6 +10678,15 @@ namespace LibFopSLop.Avalonia.Controls
             DeleteSceneTarget(api);
             DeleteBloomTarget(api);
             DeleteSsaoTarget(api);
+            DeleteAutoExposureTargets(api);
+            DeleteCasTarget(api);
+            DeleteSmaaResources(api);
+            DeleteDofResources(api);
+            if (_casProgram != 0)
+            {
+                api.DeleteProgram(_casProgram);
+                _casProgram = 0;
+            }
             if (_postProgram != 0)
             {
                 api.DeleteProgram(_postProgram);
@@ -8980,6 +10696,16 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 api.DeleteProgram(_ssaoProgram);
                 _ssaoProgram = 0;
+            }
+            if (_luminanceProgram != 0)
+            {
+                api.DeleteProgram(_luminanceProgram);
+                _luminanceProgram = 0;
+            }
+            if (_exposureProgram != 0)
+            {
+                api.DeleteProgram(_exposureProgram);
+                _exposureProgram = 0;
             }
             if (_bloomProgram != 0)
             {
@@ -9008,12 +10734,42 @@ namespace LibFopSLop.Avalonia.Controls
                 DrawBloomPasses(api);
             }
 
-            api.BindFramebuffer(OpenGlApi.Framebuffer, checked((uint)framebuffer));
+            // Eye adaptation runs on the finished HDR scene before the tonemap consumes its 1x1 map.
+            var autoExposure = DrawAutoExposure(api);
+
+            // SMAA (official RenderFSAAType 2) is a multi-pass effect that consumes the tone-mapped
+            // LDR image, so the post pass writes into an output-sized target. FXAA stays in the
+            // single post shader for the default mode; a context that cannot build the SMAA
+            // programs/targets keeps FXAA.
+            var smaa = _antiAliasingMode == (int)WorldAntiAliasing.Smaa
+                && EnsureSmaaResources(api, outputWidth, outputHeight);
+            var fxaa = smaa == false && _antiAliasingMode != (int)WorldAntiAliasing.None;
+
+            // Depth of field runs after the tone map/post pass but BEFORE anti-aliasing, matching the
+            // official order (renderDoF -> FXAA/SMAA). When DoF is active the post pass writes the LDR
+            // image into the DoF input, the combine writes either straight to the window (AA off) or
+            // into the DoF result texture, and FXAA/SMAA consumes that result.
+            var dof = _depthOfFieldEnabled
+                && EnsureDofResources(api, outputWidth, outputHeight);
+            var fxaaAfterDof = dof && smaa == false && fxaa && EnsureFxaaProgram(api);
+            var aaAfterDof = dof && (smaa || fxaaAfterDof);
+            var dofDestination = aaAfterDof ? checked((int)_dofResultFramebuffer) : framebuffer;
+            var fxaaInPost = fxaa && dof == false;
+
+            // CAS needs the tone-mapped result before the sRGB encode, so the post pass writes
+            // linear colour into its own half-float target and a second pass sharpens and encodes.
+            var cas = BeginCas(api, outputWidth, outputHeight);
+            var postFramebuffer = dof
+                ? (cas ? _casFramebuffer : _dofInputFramebuffer)
+                : smaa
+                    ? (cas ? _casFramebuffer : _smaaSourceFramebuffer)
+                    : (cas ? _casFramebuffer : checked((uint)framebuffer));
+            api.BindFramebuffer(OpenGlApi.Framebuffer, postFramebuffer);
             api.Viewport(0, 0, outputWidth, outputHeight);
             api.UseProgram(_postProgram);
             api.BindVertexArray(_skyVertexArray);
             api.Disable(OpenGlApi.DepthTest);
-            api.Disable(OpenGlApi.CullFaceCapability);
+            SetCullFace(api, false);
             api.Disable(OpenGlApi.Blend);
             api.DepthMask(false);
             api.ActiveTexture(OpenGlApi.Texture0);
@@ -9030,13 +10786,53 @@ namespace LibFopSLop.Avalonia.Controls
             api.Uniform1i(_postSsaoTextureLocation, 2);
             api.Uniform1f(_postSsaoStrengthLocation, ssao == true ? 0.8f : 0f);
             api.Uniform1f(_postSsaoDebugLocation, _ssaoDebugEnabled == true && ssao == true ? 1f : 0f);
+            // HDR tonemap: the scene target holds linear values; exposure and ACES Hill / Neutral
+            // run here before the sRGB encode (postDeferredTonemap.glsl + tonemapUtilF.glsl).
+            api.Uniform1i(_postLinearInputLocation, _hdrSceneActive == true ? 1 : 0);
+            api.Uniform1f(_postExposureLocation, _tonemapExposure);
+            // The adapted exposure map is sampled from unit 3; when the pass is off, a valid texture
+            // stays bound and the uniform makes the shader ignore it.
+            api.ActiveTexture(OpenGlApi.Texture0 + 3);
+            api.BindTexture(OpenGlApi.Texture2D, autoExposure == true ? _autoExposureTexture : _sceneColorTexture);
+            api.Uniform1i(_postExposureTextureLocation, 3);
+            api.Uniform1i(_postAutoExposureLocation, autoExposure == true ? 1 : 0);
+            api.Uniform1i(_postTonemapModeLocation, _hdrSceneActive == true ? _tonemapMode : 0);
+            api.Uniform1f(_postTonemapMixLocation, _tonemapMix);
+            api.Uniform1i(_postLinearOutputLocation, cas ? 1 : 0);
+            api.Uniform1i(_postFxaaEnabledLocation, fxaaInPost ? 1 : 0);
             // FXAA samples the scene target, so its texel size follows the render resolution, not the output.
             api.Uniform2f(_postTexelSizeLocation, 1f / Math.Max(1, renderWidth), 1f / Math.Max(1, renderHeight));
             api.DrawArrays(OpenGlApi.Triangles, 0, 3);
+            if (cas)
+            {
+                // CAS sharpens and encodes sRGB; it writes the image the next stage consumes.
+                var casDestination = dof
+                    ? checked((int)_dofInputFramebuffer)
+                    : smaa
+                        ? checked((int)_smaaSourceFramebuffer)
+                        : framebuffer;
+                DrawCasPass(api, casDestination, outputWidth, outputHeight);
+            }
+            if (dof)
+            {
+                DrawDepthOfField(api, dofDestination, outputWidth, outputHeight, renderWidth, renderHeight);
+                if (smaa)
+                {
+                    DrawSmaa(api, _dofResultTexture, framebuffer, outputWidth, outputHeight);
+                }
+                else if (fxaaAfterDof)
+                {
+                    DrawFxaa(api, _dofResultTexture, framebuffer, outputWidth, outputHeight);
+                }
+            }
+            else if (smaa)
+            {
+                DrawSmaa(api, _smaaSourceTexture, framebuffer, outputWidth, outputHeight);
+            }
             api.ActiveTexture(OpenGlApi.Texture0);
             api.DepthMask(true);
             api.Enable(OpenGlApi.DepthTest);
-            api.Enable(OpenGlApi.CullFaceCapability);
+            SetCullFace(api, true);
         }
 
         /// <summary>
@@ -9066,15 +10862,19 @@ namespace LibFopSLop.Avalonia.Controls
             api.UseProgram(_ssaoProgram);
             api.BindVertexArray(_skyVertexArray);
             api.Disable(OpenGlApi.DepthTest);
-            api.Disable(OpenGlApi.CullFaceCapability);
+            SetCullFace(api, false);
             api.Disable(OpenGlApi.Blend);
             api.DepthMask(false);
             api.ActiveTexture(OpenGlApi.Texture0);
             api.BindTexture(OpenGlApi.Texture2D, _sceneDepthTexture);
             api.Uniform1i(_ssaoDepthTextureLocation, 0);
-            // Same projection the scene pass used (CreateViewProjection: 60 degree FOV, near 0.1).
+            // Same projection the scene pass used (CreateViewProjection: the current FOV, near 0.1).
             var aspect = renderWidth / (float)Math.Max(1, renderHeight);
-            var projection = Matrix4x4.CreatePerspectiveFieldOfView(MathF.PI / 3f, aspect, 0.1f, _lastDrawDistance + 64f);
+            var projection = Matrix4x4.CreatePerspectiveFieldOfView(
+                _currentFieldOfView,
+                aspect,
+                0.1f,
+                _lastDrawDistance + 64f);
             Matrix4x4.Invert(projection, out var inverseProjection);
             api.UniformMatrix4fv(_ssaoInverseProjectionLocation, 1, false, MatrixToOpenGlColumnMajor(inverseProjection));
             api.Uniform2f(_ssaoScreenSizeLocation, renderWidth, renderHeight);
@@ -9133,7 +10933,7 @@ namespace LibFopSLop.Avalonia.Controls
         private void DrawBloomPasses(OpenGlApi api)
         {
             api.Disable(OpenGlApi.DepthTest);
-            api.Disable(OpenGlApi.CullFaceCapability);
+            SetCullFace(api, false);
             api.Disable(OpenGlApi.Blend);
             api.DepthMask(false);
             api.BindVertexArray(_skyVertexArray);
@@ -9144,8 +10944,8 @@ namespace LibFopSLop.Avalonia.Controls
             api.ActiveTexture(OpenGlApi.Texture0);
             api.BindTexture(OpenGlApi.Texture2D, _sceneColorTexture);
             api.Uniform1i(_bloomSceneTextureLocation, 0);
-            api.Uniform1f(_bloomThresholdLocation, 0.9f);
-            api.Uniform1f(_bloomKneeLocation, 0.1f);
+            api.Uniform1f(_bloomThresholdLocation, _hdrSceneActive == true ? 1.0f : 0.9f);
+            api.Uniform1f(_bloomKneeLocation, _hdrSceneActive == true ? 0.5f : 0.1f);
             api.DrawArrays(OpenGlApi.Triangles, 0, 3);
 
             api.BindFramebuffer(OpenGlApi.Framebuffer, _bloomFramebufferB);
@@ -9192,6 +10992,49 @@ namespace LibFopSLop.Avalonia.Controls
         {
             EnsureUiThread();
             _debugDisableEnvironmentMaps = enabled == false;
+            RequestNextFrameRendering();
+        }
+
+        /// <summary>
+        /// Diagnostics A/B: toggles the camera-following default probe's use as the environment and
+        /// ambient fallback (it only applies when no region probe cube is bound). The probe keeps
+        /// capturing while disabled so re-enabling is immediate. The <c>defaultProbe</c> input action
+        /// sets it; <c>frameLoop.defaultProbe</c> reports readiness.
+        /// </summary>
+        public void SetDefaultProbeEnabled(bool enabled)
+        {
+            EnsureUiThread();
+            if (_defaultProbeEnabled == enabled)
+            {
+                return;
+            }
+
+            _defaultProbeEnabled = enabled;
+            DiagnosticsHub.Record("renderer", "Default reflection probe toggled.", new { enabled });
+            RequestNextFrameRendering();
+        }
+
+        /// <summary>
+        /// Diagnostics: overrides the shadow PCF tap mode (0 = quality tier default, 1 = single tap,
+        /// 2 = 5-tap cross, 3 = full 3x3). The world shader uses 9 taps on High/Ultra and 5 on
+        /// Balanced/Low; an override enables an A/B of the GPU shadow-sampling cost. Session-only.
+        /// </summary>
+        public void SetShadowTapCountOverride(int tapCount)
+        {
+            EnsureUiThread();
+            var next = Math.Clamp(tapCount, 0, 3);
+            if (_shadowTapCountOverride == next)
+            {
+                return;
+            }
+
+            _shadowTapCountOverride = next;
+            var effective = next > 0 ? next : QualityLevel >= 2 ? 3 : 2;
+            DiagnosticsHub.Record("renderer", "Shadow tap count override changed.", new
+            {
+                mode = next,
+                effectiveTaps = effective,
+            });
             RequestNextFrameRendering();
         }
 
@@ -9327,6 +11170,8 @@ namespace LibFopSLop.Avalonia.Controls
 
             _shadowViewProjectionLocation = api.GetUniformLocation(_shadowProgram, "uViewProjection");
             _shadowModelLocation = api.GetUniformLocation(_shadowProgram, "uModel");
+            // A fresh shadow program starts with zeroed uniforms; force the first upload.
+            _shadowModelUniformDirty = true;
             api.UseProgram(_shadowProgram);
             _shadowSkinLocations.Load(api, _shadowProgram);
             _shadowBaseTextureLocation = api.GetUniformLocation(_shadowProgram, "uBaseTexture");
@@ -9336,6 +11181,13 @@ namespace LibFopSLop.Avalonia.Controls
             _shadowTextureFlagsLocation = api.GetUniformLocation(_shadowProgram, "uTextureFlags");
             _shadowAlphaCutoffLocation = api.GetUniformLocation(_shadowProgram, "uAlphaCutoff");
             _shadowMaterialAlphaLocation = api.GetUniformLocation(_shadowProgram, "uMaterialAlpha");
+            // The base sampler always reads unit 0; set it once per program instead of per caster.
+            api.Uniform1i(_shadowBaseTextureLocation, 0);
+            _shadowLastTextureTransform = null;
+            _shadowLastTextureCoordinateSet = null;
+            _shadowLastTextureFlags = null;
+            _shadowLastAlphaCutoff = null;
+            _shadowLastMaterialAlpha = null;
             _shadowSamplerLocation = api.GetUniformLocation(_program, "uShadowMapAtlas");
             for (var index = 0; index < _shadowMatrixLocations.Length; index++)
             {
@@ -9344,6 +11196,7 @@ namespace LibFopSLop.Avalonia.Controls
             _shadowCascadeCountLocation = api.GetUniformLocation(_program, "uShadowCascadeCount");
             _shadowSplitLocation = api.GetUniformLocation(_program, "uShadowSplit");
             _shadowTexelSizeLocation = api.GetUniformLocation(_program, "uShadowTexelSize");
+            _shadowTapCountLocation = api.GetUniformLocation(_program, "uShadowTapCount");
             api.GenTextures(1, out _shadowColorTexture);
             api.BindTexture(OpenGlApi.Texture2D, _shadowColorTexture);
             api.TexImage2D(
@@ -9489,7 +11342,7 @@ namespace LibFopSLop.Avalonia.Controls
             api.BindVertexArray(_vertexArray);
             api.Enable(OpenGlApi.DepthTest);
             api.DepthMask(true);
-            api.Enable(OpenGlApi.CullFaceCapability);
+            SetCullFace(api, true);
             api.SetCullFace(OpenGlApi.Back);
             api.Disable(OpenGlApi.Blend);
             api.ClearColor(1, 1, 1, 1);
@@ -9549,6 +11402,8 @@ namespace LibFopSLop.Avalonia.Controls
             api.Uniform1i(_shadowCascadeCountLocation, count);
             api.Uniform1f(_shadowSplitLocation, _shadowSplit);
             api.Uniform1f(_shadowTexelSizeLocation, 1f / _shadowMapSize);
+            var shadowTapCount = _shadowTapCountOverride > 0 ? _shadowTapCountOverride : QualityLevel >= 2 ? 3 : 2;
+            api.Uniform1i(_shadowTapCountLocation, shadowTapCount);
         }
 
         private void CreateSpotShadowResources(OpenGlApi api)
@@ -9773,7 +11628,7 @@ namespace LibFopSLop.Avalonia.Controls
             api.BindVertexArray(_vertexArray);
             api.Enable(OpenGlApi.DepthTest);
             api.DepthMask(true);
-            api.Enable(OpenGlApi.CullFaceCapability);
+            SetCullFace(api, true);
             api.SetCullFace(OpenGlApi.Back);
             api.Disable(OpenGlApi.Blend);
             for (var slot = 0; slot < spotCount; slot++)
@@ -9995,11 +11850,17 @@ namespace LibFopSLop.Avalonia.Controls
             _shadowDrawBatches = 0;
             _shadowDrawTriangles = 0;
             _shadowSkippedBlend = 0;
+            _shadowBlendCasterBatches = 0;
+            _shadowMergedOpaqueRuns = 0;
             _shadowSkippedSmall = 0;
             _shadowSkippedCulled = 0;
             _shadowSkippedImpostor = 0;
             _shadowSkippedJelly = 0;
             _shadowSkippedInvisible = 0;
+            _shadowModelUniformCalls = 0;
+            _shadowModelUniformSkips = 0;
+            _shadowUniformCalls = 0;
+            _shadowUniformSkips = 0;
         }
 
         private void DrawShadowBatches(
@@ -10028,34 +11889,78 @@ namespace LibFopSLop.Avalonia.Controls
                     }
 
                     api.BindVertexArray(cell.VertexArray);
-                    foreach (var batch in cell.Batches)
+                    // Opaque static casters are state-identical in the depth-only program (identity
+                    // model, uAlphaCutoff = -1 means no texture sample), so contiguous visible runs
+                    // collapse into one submission instead of one draw per material batch. Blend and
+                    // masked casters still need per-batch texture/cutoff state and stay individual.
+                    WorldDrawBatch? runBatch = null;
+                    var runStartIndex = 0;
+                    var runIndexCount = 0;
+                    var runDoubleSided = false;
+                    void FlushOpaqueRun()
                     {
-                        if (batch.Material.AlphaMode == WorldAlphaMode.Blend)
+                        if (runBatch is null)
                         {
-                            _shadowSkippedBlend++;
-                            continue;
+                            return;
                         }
 
-                        if (batch.Material.WaterExclusion)
+                        SetShadowBatchState(api, runBatch);
+                        DrawShadowElements(api, runIndexCount, runStartIndex);
+                        _shadowMergedOpaqueRuns++;
+                        runBatch = null;
+                        runIndexCount = 0;
+                    }
+
+                    foreach (var batch in cell.Batches)
+                    {
+                        if (batch.Material.WaterExclusion || batch.Material.IsWater)
                         {
+                            FlushOpaqueRun();
                             _shadowSkippedInvisible++;
                             continue;
                         }
 
                         if (batch.BoundingRadius < minimumCasterRadius)
                         {
+                            FlushOpaqueRun();
                             _shadowSkippedSmall++;
                             continue;
                         }
 
                         if (IsShadowCasterVisible(batch, null, center, radius, coneDirection, coneCosine) == false)
                         {
+                            FlushOpaqueRun();
                             _shadowSkippedCulled++;
                             continue;
                         }
 
+                        if (batch.Material.AlphaMode == WorldAlphaMode.Opaque
+                            && batch.ModelObjectId == Guid.Empty)
+                        {
+                            if (runBatch is not null
+                                && (batch.Material.DoubleSided != runDoubleSided
+                                    || batch.StartIndex != runStartIndex + runIndexCount))
+                            {
+                                FlushOpaqueRun();
+                            }
+
+                            if (runBatch is null)
+                            {
+                                runBatch = batch;
+                                runStartIndex = batch.StartIndex;
+                                runIndexCount = 0;
+                                runDoubleSided = batch.Material.DoubleSided;
+                            }
+
+                            runIndexCount += batch.IndexCount;
+                            continue;
+                        }
+
+                        FlushOpaqueRun();
                         DrawShadowBatch(api, batch, null);
                     }
+
+                    FlushOpaqueRun();
                 }
             }
             else if (_activeMesh is not null)
@@ -10063,13 +11968,7 @@ namespace LibFopSLop.Avalonia.Controls
                 api.BindVertexArray(_vertexArray);
                 foreach (var batch in _activeMesh.Batches)
                 {
-                    if (batch.Material.AlphaMode == WorldAlphaMode.Blend)
-                    {
-                        _shadowSkippedBlend++;
-                        continue;
-                    }
-
-                    if (batch.Material.WaterExclusion)
+                    if (batch.Material.WaterExclusion || batch.Material.IsWater)
                     {
                         _shadowSkippedInvisible++;
                         continue;
@@ -10096,13 +11995,7 @@ namespace LibFopSLop.Avalonia.Controls
                 api.BindVertexArray(_flexibleVertexArray);
                 foreach (var batch in _activeFlexibleMesh.Batches)
                 {
-                    if (batch.Material.AlphaMode == WorldAlphaMode.Blend)
-                    {
-                        _shadowSkippedBlend++;
-                        continue;
-                    }
-
-                    if (batch.Material.WaterExclusion)
+                    if (batch.Material.WaterExclusion || batch.Material.IsWater)
                     {
                         _shadowSkippedInvisible++;
                         continue;
@@ -10135,13 +12028,7 @@ namespace LibFopSLop.Avalonia.Controls
             api.BindVertexArray(_avatarVertexArray);
             foreach (var batch in _activeAvatarMesh.Batches)
             {
-                if (batch.Material.AlphaMode == WorldAlphaMode.Blend)
-                {
-                    _shadowSkippedBlend++;
-                    continue;
-                }
-
-                if (batch.Material.WaterExclusion)
+                if (batch.Material.WaterExclusion || batch.Material.IsWater)
                 {
                     _shadowSkippedInvisible++;
                     continue;
@@ -10161,13 +12048,7 @@ namespace LibFopSLop.Avalonia.Controls
                 api.BindVertexArray(_remoteAvatarVertexArray);
                 foreach (var batch in _activeRemoteAvatarMesh.Batches)
                 {
-                    if (batch.Material.AlphaMode == WorldAlphaMode.Blend)
-                    {
-                        _shadowSkippedBlend++;
-                        continue;
-                    }
-
-                    if (batch.Material.WaterExclusion)
+                    if (batch.Material.WaterExclusion || batch.Material.IsWater)
                     {
                         _shadowSkippedInvisible++;
                         continue;
@@ -10264,29 +12145,124 @@ namespace LibFopSLop.Avalonia.Controls
 
         private void DrawShadowBatch(OpenGlApi api, WorldDrawBatch batch, SkinPaletteBinding? skin)
         {
+            SetShadowBatchState(api, batch, skin);
+            DrawShadowElements(api, batch.IndexCount, batch.StartIndex);
+        }
+
+        private void DrawShadowElements(OpenGlApi api, int indexCount, int startIndex)
+        {
             _shadowDrawBatches++;
-            _shadowDrawTriangles += batch.IndexCount / 3;
+            _shadowDrawTriangles += indexCount / 3;
+            api.DrawElements(OpenGlApi.Triangles, indexCount, OpenGlApi.UnsignedInt, new IntPtr(startIndex * sizeof(uint)));
+        }
+
+        /// <summary>
+        /// Uploads the depth-only shadow program's per-batch state. Opaque batches use
+        /// uAlphaCutoff = -1, which the fragment shader treats as "no texture, no discard", so all
+        /// opaque static casters are state-identical and can be submitted as merged index runs.
+        /// </summary>
+        private void SetShadowBatchState(OpenGlApi api, WorldDrawBatch batch, SkinPaletteBinding? skin = null)
+        {
             SetSkinUniforms(api, _shadowSkinLocations, batch, skin);
-            api.UniformMatrix4fv(_shadowModelLocation, 1, false, MatrixToOpenGlColumnMajor(GetModelTransform(batch)));
-            var material = batch.Material;
-            var transform = material.GetShaderTextureTransform(_shaderTimeSeconds);
-            var texture = material.AlphaMode == WorldAlphaMode.Mask && BindTexture(api, 0, material.TextureId);
-            api.Uniform1i(_shadowBaseTextureLocation, 0);
-            api.Uniform4f(_shadowTextureTransformLocation, transform.Scale.X, transform.Scale.Y, transform.Offset.X, transform.Offset.Y);
-            api.Uniform1f(_shadowTextureRotationLocation, transform.Rotation);
-            api.Uniform1i(_shadowTextureCoordinateSetLocation, material.TextureCoordinateSet);
-            api.Uniform4f(_shadowTextureFlagsLocation, texture ? 1 : 0, material.FlipTextureV ? 1 : 0, material.UsesCenteredTextureTransform ? 1 : 0, material.FlipTextureInputV ? 1 : 0);
-            api.Uniform1f(_shadowAlphaCutoffLocation, material.AlphaMode == WorldAlphaMode.Mask ? material.AlphaCutoff : -1);
-            api.Uniform1f(_shadowMaterialAlphaLocation, material.Color.W);
-            if (material.DoubleSided)
+            var shadowModel = GetModelTransform(batch);
+            if (_shadowModelUniformDirty == true || shadowModel != _lastShadowModelUniform)
             {
-                api.Disable(OpenGlApi.CullFaceCapability);
+                api.UniformMatrix4fv(_shadowModelLocation, 1, false, MatrixToOpenGlColumnMajor(shadowModel));
+                _lastShadowModelUniform = shadowModel;
+                _shadowModelUniformDirty = false;
+                _shadowModelUniformCalls++;
             }
             else
             {
-                api.Enable(OpenGlApi.CullFaceCapability);
+                _shadowModelUniformSkips++;
             }
-            api.DrawElements(OpenGlApi.Triangles, batch.IndexCount, OpenGlApi.UnsignedInt, new IntPtr(batch.StartIndex * sizeof(uint)));
+
+            var material = batch.Material;
+            var transform = material.GetShaderTextureTransform(_shaderTimeSeconds);
+            // Masked faces use their authored cutoff; blend faces use the official shadow cutoff so
+            // alpha foliage/curtains cast dappled shadows instead of being skipped.
+            if (material.AlphaMode == WorldAlphaMode.Blend)
+            {
+                _shadowBlendCasterBatches++;
+            }
+
+            var texture = (material.AlphaMode is WorldAlphaMode.Mask or WorldAlphaMode.Blend)
+                && BindTexture(api, 0, material.TextureId);
+            if (_shadowLastTextureTransform != transform)
+            {
+                api.Uniform4f(_shadowTextureTransformLocation, transform.Scale.X, transform.Scale.Y, transform.Offset.X, transform.Offset.Y);
+                api.Uniform1f(_shadowTextureRotationLocation, transform.Rotation);
+                _shadowLastTextureTransform = transform;
+                _shadowUniformCalls += 2;
+            }
+            else
+            {
+                _shadowUniformSkips += 2;
+            }
+
+            if (_shadowLastTextureCoordinateSet != material.TextureCoordinateSet)
+            {
+                api.Uniform1i(_shadowTextureCoordinateSetLocation, material.TextureCoordinateSet);
+                _shadowLastTextureCoordinateSet = material.TextureCoordinateSet;
+                _shadowUniformCalls++;
+            }
+            else
+            {
+                _shadowUniformSkips++;
+            }
+
+            var textureFlags = new Vector4(
+                texture ? 1 : 0,
+                material.FlipTextureV ? 1 : 0,
+                material.UsesCenteredTextureTransform ? 1 : 0,
+                material.FlipTextureInputV ? 1 : 0);
+            if (_shadowLastTextureFlags != textureFlags)
+            {
+                api.Uniform4f(_shadowTextureFlagsLocation, textureFlags.X, textureFlags.Y, textureFlags.Z, textureFlags.W);
+                _shadowLastTextureFlags = textureFlags;
+                _shadowUniformCalls++;
+            }
+            else
+            {
+                _shadowUniformSkips++;
+            }
+
+            var alphaCutoff = material.AlphaMode switch
+            {
+                WorldAlphaMode.Mask => material.AlphaCutoff,
+                WorldAlphaMode.Blend => ShadowBlendAlphaCutoff,
+                _ => -1f,
+            };
+            if (_shadowLastAlphaCutoff != alphaCutoff)
+            {
+                api.Uniform1f(_shadowAlphaCutoffLocation, alphaCutoff);
+                _shadowLastAlphaCutoff = alphaCutoff;
+                _shadowUniformCalls++;
+            }
+            else
+            {
+                _shadowUniformSkips++;
+            }
+
+            var materialAlpha = material.Color.W;
+            if (_shadowLastMaterialAlpha != materialAlpha)
+            {
+                api.Uniform1f(_shadowMaterialAlphaLocation, materialAlpha);
+                _shadowLastMaterialAlpha = materialAlpha;
+                _shadowUniformCalls++;
+            }
+            else
+            {
+                _shadowUniformSkips++;
+            }
+            if (material.DoubleSided)
+            {
+                SetCullFace(api, false);
+            }
+            else
+            {
+                SetCullFace(api, true);
+            }
         }
 
         private void SetSpotShadowUniforms(OpenGlApi api)
@@ -10335,10 +12311,16 @@ namespace LibFopSLop.Avalonia.Controls
                 {
                     api.TexImage2D(OpenGlApi.CubeMapPositiveX + (uint)face, 0, OpenGlApi.Rgba, size, size, 0, OpenGlApi.Rgba, OpenGlApi.UnsignedByte, IntPtr.Zero);
                 }
-                api.TexParameteri(OpenGlApi.CubeMap, OpenGlApi.TextureMinFilter, OpenGlApi.Linear);
+                // A mip chain supplies roughness-filtered radiance; without GenerateMipmap the
+                // texture must stay single-level or sampling would be incomplete.
+                api.TexParameteri(
+                    OpenGlApi.CubeMap,
+                    OpenGlApi.TextureMinFilter,
+                    api.GenerateMipmap is not null ? OpenGlApi.LinearMipmapLinear : OpenGlApi.Linear);
                 api.TexParameteri(OpenGlApi.CubeMap, OpenGlApi.TextureMagFilter, OpenGlApi.Linear);
                 api.TexParameteri(OpenGlApi.CubeMap, OpenGlApi.TextureWrapS, (int)OpenGlApi.ClampToEdge);
                 api.TexParameteri(OpenGlApi.CubeMap, OpenGlApi.TextureWrapT, (int)OpenGlApi.ClampToEdge);
+                _probeMipReady[slot] = false;
             }
 
             api.GenTextures(1, out _probeDepthTexture);
@@ -10369,6 +12351,70 @@ namespace LibFopSLop.Avalonia.Controls
                 DeleteShadowResources(api);
                 DeleteSpotShadowResources(api);
             }
+
+            // Camera-following default probe at a fixed 64². It has its own depth attachment and
+            // framebuffer because probeCaptureSize may be 128/256 and the attachments must match.
+            api.GenTextures(1, out _defaultProbeTexture);
+            api.BindTexture(OpenGlApi.CubeMap, _defaultProbeTexture);
+            for (var face = 0; face < 6; face++)
+            {
+                api.TexImage2D(
+                    OpenGlApi.CubeMapPositiveX + (uint)face,
+                    0,
+                    OpenGlApi.Rgba,
+                    DefaultProbeSize,
+                    DefaultProbeSize,
+                    0,
+                    OpenGlApi.Rgba,
+                    OpenGlApi.UnsignedByte,
+                    IntPtr.Zero);
+            }
+
+            api.TexParameteri(
+                OpenGlApi.CubeMap,
+                OpenGlApi.TextureMinFilter,
+                api.GenerateMipmap is not null ? OpenGlApi.LinearMipmapLinear : OpenGlApi.Linear);
+            api.TexParameteri(OpenGlApi.CubeMap, OpenGlApi.TextureMagFilter, OpenGlApi.Linear);
+            api.TexParameteri(OpenGlApi.CubeMap, OpenGlApi.TextureWrapS, (int)OpenGlApi.ClampToEdge);
+            api.TexParameteri(OpenGlApi.CubeMap, OpenGlApi.TextureWrapT, (int)OpenGlApi.ClampToEdge);
+
+            api.GenTextures(1, out _defaultProbeDepthTexture);
+            api.BindTexture(OpenGlApi.Texture2D, _defaultProbeDepthTexture);
+            api.TexImage2D(
+                OpenGlApi.Texture2D,
+                0,
+                (int)OpenGlApi.DepthComponent16,
+                DefaultProbeSize,
+                DefaultProbeSize,
+                0,
+                OpenGlApi.DepthComponent,
+                OpenGlApi.UnsignedShort,
+                IntPtr.Zero);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMinFilter, OpenGlApi.Nearest);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMagFilter, OpenGlApi.Nearest);
+
+            api.GenFramebuffers!(1, out _defaultProbeFramebuffer);
+            api.BindFramebuffer(OpenGlApi.Framebuffer, _defaultProbeFramebuffer);
+            api.FramebufferTexture2D!(
+                OpenGlApi.Framebuffer,
+                OpenGlApi.ColorAttachment0,
+                OpenGlApi.CubeMapPositiveX,
+                _defaultProbeTexture,
+                0);
+            api.FramebufferTexture2D!(
+                OpenGlApi.Framebuffer,
+                OpenGlApi.DepthAttachment,
+                OpenGlApi.Texture2D,
+                _defaultProbeDepthTexture,
+                0);
+            var defaultStatus = api.CheckFramebufferStatus!(OpenGlApi.Framebuffer);
+            api.BindFramebuffer(OpenGlApi.Framebuffer, 0);
+            if (defaultStatus != OpenGlApi.FramebufferComplete)
+            {
+                // The region probes keep working; only the default environment fallback is lost.
+                Trace.TraceWarning($"Default reflection probe unavailable: framebuffer status 0x{defaultStatus:x}.");
+                DeleteDefaultProbeResources(api);
+            }
         }
 
         private void DeleteProbeCaptureResources(OpenGlApi api)
@@ -10384,6 +12430,7 @@ namespace LibFopSLop.Avalonia.Controls
                     api.DeleteTextures(1, ref _probeCubeTextures[slot]);
                 }
                 _capturedProbeKeys[slot] = default;
+                _probeMipReady[slot] = false;
             }
             if (_probeDepthTexture != 0)
             {
@@ -10393,6 +12440,35 @@ namespace LibFopSLop.Avalonia.Controls
             _probeFramebuffer = 0;
             _probeDepthTexture = 0;
             _capturedProbeCount = 0;
+            DeleteDefaultProbeResources(api);
+            DeleteProbeIrradianceResources(api);
+        }
+
+        private void DeleteDefaultProbeResources(OpenGlApi api)
+        {
+            if (_defaultProbeFramebuffer != 0 && api.DeleteFramebuffers is not null)
+            {
+                api.DeleteFramebuffers(1, ref _defaultProbeFramebuffer);
+            }
+            if (_defaultProbeTexture != 0)
+            {
+                api.DeleteTextures(1, ref _defaultProbeTexture);
+            }
+            if (_defaultProbeDepthTexture != 0)
+            {
+                api.DeleteTextures(1, ref _defaultProbeDepthTexture);
+            }
+
+            _defaultProbeFramebuffer = 0;
+            _defaultProbeTexture = 0;
+            _defaultProbeDepthTexture = 0;
+            _defaultProbeFace = 0;
+            _defaultProbeTargetKey = 0;
+            _defaultProbeCapturedKey = 0;
+            _defaultProbeCaptured = false;
+            _defaultProbeReady = false;
+            _defaultProbeMipReady = false;
+            _defaultProbeCapturedTimestamp = 0;
         }
 
         private void TryCaptureProbes(
@@ -10413,14 +12489,16 @@ namespace LibFopSLop.Avalonia.Controls
                 return;
             }
 
-            // A freeze schedules one canonical flexible rebuild (SetTimeFrozen), and the flexible
-            // simulator otherwise rebuilds on a wall-clock cadence. Capturing probe faces while a
-            // rebuild is in flight mixes pre-rebuild and post-rebuild flexible geometry across the six
-            // faces, so the water's environmental reflection would depend on run timing. Wait for the
-            // dynamic mesh to settle instead.
+            // A frozen clock schedules one canonical flexible rebuild (SetTimeFrozen) so captures are
+            // deterministic; wait for that build to settle before touching the cube. In a live region
+            // the flexible simulator can rebuild continuously, and requiring a completely idle mesh
+            // starved probe captures entirely (live Ahern captured zero probes); allow live captures
+            // across builds, accepting the small chance that moving flexible geometry differs between
+            // the six faces of one refresh.
             if (_flexibleRebuildAfterFreeze == true
-                || _flexibleMeshBuild is { IsCompleted: false }
-                || Volatile.Read(ref _pendingFlexibleMesh) is not null)
+                || (_timeFrozen == true
+                    && (_flexibleMeshBuild is { IsCompleted: false }
+                        || Volatile.Read(ref _pendingFlexibleMesh) is not null)))
             {
                 return;
             }
@@ -10481,6 +12559,9 @@ namespace LibFopSLop.Avalonia.Controls
             SetSpotLightUniforms(api, _activeMesh.SpotLights);
             SetProbeUniforms(api, _activeMesh.ReflectionProbes);
             api.Uniform1i(_environmentMapCountLocation, 0);
+            // A probe capture must never sample the default environment cube (self-reference while
+            // recapturing stale radiance).
+            api.Uniform1i(_defaultEnvironmentEnabledLocation, 0);
             api.Uniform1i(_shadowCascadeCountLocation, 0);
             api.Uniform1i(_mirrorEnabledLocation, 0);
             api.Uniform1i(_pointShadowEnabledLocation, 0);
@@ -10502,13 +12583,16 @@ namespace LibFopSLop.Avalonia.Controls
                 if (_probeCaptureTargetKeys[slot] != key)
                 {
                     // New probe state: restart from face 0 and keep the previous cubemap bound until
-                    // the sixth face completes, so the reflection is stale rather than missing.
+                    // the sixth face completes, so the reflection is stale rather than missing. Its
+                    // mip chain no longer matches the faces being replaced, so sample level 0 until
+                    // the new chain is generated.
                     _probeCaptureTargetKeys[slot] = key;
                     _probeCaptureFace[slot] = 0;
+                    _probeMipReady[slot] = false;
                 }
 
                 var face = _probeCaptureFace[slot];
-                if (CaptureProbeFace(api, slot, probes[slot], faceDirections[face], drawDistance, face) == false)
+                if (CaptureProbeFace(api, _probeCubeTextures[slot], probes[slot].Position, faceDirections[face], drawDistance, face) == false)
                 {
                     _probeCaptureTargetKeys[slot] = default;
                     _probeCaptureFace[slot] = 0;
@@ -10523,6 +12607,20 @@ namespace LibFopSLop.Avalonia.Controls
                     _probeCaptureTargetKeys[slot] = default;
                     _probeCaptureFace[slot] = 0;
                     _probeCapturedOnce[slot] = true;
+                    if (api.GenerateMipmap is { } generateMipmap)
+                    {
+                        // Radiance mips for roughness sampling. The framebuffer still references the
+                        // cubemap, so detach it (bind framebuffer 0) before generating, then restore
+                        // the probe target for the next slot's face captures.
+                        api.BindFramebuffer(OpenGlApi.Framebuffer, 0);
+                        api.BindTexture(OpenGlApi.CubeMap, _probeCubeTextures[slot]);
+                        generateMipmap(OpenGlApi.CubeMap);
+                        _probeMipReady[slot] = true;
+                        // Replace the smallest mips with cosine-convolved irradiance (the world shader
+                        // is at its sampler budget; ambient samples the chain's blurred end).
+                        UpdateProbeIrradiance(api, _probeCubeTextures[slot], size);
+                        api.BindFramebuffer(OpenGlApi.Framebuffer, _probeFramebuffer);
+                    }
                 }
                 else
                 {
@@ -10551,10 +12649,140 @@ namespace LibFopSLop.Avalonia.Controls
             _probeCapturesPending = stillPending;
         }
 
+        /// <summary>
+        /// Captures one face per frame of the camera-following default reflection probe
+        /// (<c>LLReflectionMapManager</c>'s <c>mDefaultProbe</c>), 64 m above the render camera at 64².
+        /// The official refreshes it every ~2 s; this port recaptures when the camera crosses a 16 m
+        /// origin cell or the environment changes, which keeps the added scene passes negligible. The
+        /// cube is the environment/ambient fallback only while no region probe cube is bound, so it
+        /// never competes with the region probes' environment maps.
+        /// </summary>
+        private void TryCaptureDefaultProbe(
+            OpenGlApi api,
+            int framebuffer,
+            int pixelWidth,
+            int pixelHeight,
+            float drawDistance,
+            Vector3 cameraPosition)
+        {
+            if (api.SupportsProbeCapture == false
+                || _defaultProbeFramebuffer == 0
+                || _defaultProbeTexture == 0
+                || _probeCapableProgramMissing() == true
+                || _activeMesh is null
+                || QualityLevel < 1)
+            {
+                return;
+            }
+
+            // Same guard as the region probes: deterministic after a frozen-clock rebuild, but live
+            // captures are allowed across the continuously rebuilding flexible mesh.
+            if (_flexibleRebuildAfterFreeze == true
+                || (_timeFrozen == true
+                    && (_flexibleMeshBuild is { IsCompleted: false }
+                        || Volatile.Read(ref _pendingFlexibleMesh) is not null)))
+            {
+                return;
+            }
+
+            var probePosition = cameraPosition + new Vector3(0f, DefaultProbeHeight, 0f);
+            var environmentRevision = Scene?.GetProbeRevision() ?? 0;
+            var bucketX = (int)MathF.Floor(probePosition.X / DefaultProbePositionBucketSize);
+            var bucketY = (int)MathF.Floor(probePosition.Y / DefaultProbePositionBucketSize);
+            var bucketZ = (int)MathF.Floor(probePosition.Z / DefaultProbePositionBucketSize);
+            var key = HashCode.Combine(bucketX, bucketY, bucketZ, environmentRevision);
+            if (_defaultProbeCaptured == true
+                && _defaultProbeCapturedKey == key
+                && _defaultProbeCapturedTimestamp != 0
+                && Stopwatch.GetElapsedTime(_defaultProbeCapturedTimestamp).TotalSeconds < DefaultProbeRefreshSeconds)
+            {
+                return;
+            }
+
+            if (_defaultProbeTargetKey != key)
+            {
+                _defaultProbeTargetKey = key;
+                _defaultProbeFace = 0;
+                _defaultProbeMipReady = false;
+            }
+
+            var size = DefaultProbeSize;
+            api.BindFramebuffer(OpenGlApi.Framebuffer, _defaultProbeFramebuffer);
+            api.Viewport(0, 0, size, size);
+            api.UseProgram(_program);
+            api.BindVertexArray(_vertexArray);
+            SetAtmosphereUniforms(api, drawDistance);
+            SetLightUniforms(api, _activeMesh.Lights);
+            SetSpotLightUniforms(api, _activeMesh.SpotLights);
+            SetProbeUniforms(api, _activeMesh.ReflectionProbes);
+            api.Uniform1i(_environmentMapCountLocation, 0);
+            // Never sample the default cube while a face of it is being rendered.
+            api.Uniform1i(_defaultEnvironmentEnabledLocation, 0);
+            api.Uniform1i(_shadowCascadeCountLocation, 0);
+            api.Uniform1i(_mirrorEnabledLocation, 0);
+            api.Uniform1i(_pointShadowEnabledLocation, 0);
+            api.ActiveTexture(OpenGlApi.Texture0 + 12);
+            api.BindTexture(OpenGlApi.Texture2D, 0);
+            for (var shadowIndex = 0; shadowIndex < _spotShadowEnabledLocations.Length; shadowIndex++)
+            {
+                api.Uniform1f(_spotShadowEnabledLocations[shadowIndex], 0);
+            }
+
+            var face = _defaultProbeFace;
+            if (CaptureProbeFace(api, _defaultProbeTexture, probePosition, s_probeFaceDirections[face], drawDistance, face) == false)
+            {
+                _defaultProbeTargetKey = 0;
+                _defaultProbeFace = 0;
+                _defaultProbeCaptured = false;
+                _defaultProbeMipReady = false;
+            }
+            else
+            {
+                _defaultProbeCaptureCount++;
+                face++;
+                if (face >= s_probeFaceDirections.Length)
+                {
+                    _defaultProbeCapturedKey = key;
+                    _defaultProbeCaptured = true;
+                    _defaultProbeCapturedTimestamp = Stopwatch.GetTimestamp();
+                    _defaultProbeFace = 0;
+                    if (api.GenerateMipmap is { } generateMipmap)
+                    {
+                        // The framebuffer still references the cube; detach before generating, as the
+                        // region probe capture does.
+                        api.BindFramebuffer(OpenGlApi.Framebuffer, 0);
+                        api.BindTexture(OpenGlApi.CubeMap, _defaultProbeTexture);
+                        generateMipmap(OpenGlApi.CubeMap);
+                        _defaultProbeMipReady = true;
+                        UpdateProbeIrradiance(api, _defaultProbeTexture, DefaultProbeSize);
+                    }
+                    else
+                    {
+                        _defaultProbeMipReady = false;
+                    }
+
+                    _defaultProbeReady = true;
+                    DiagnosticsHub.Record("renderer", "Default reflection probe captured.", new
+                    {
+                        position = new[] { probePosition.X, probePosition.Y, probePosition.Z },
+                        size = DefaultProbeSize,
+                        captures = _defaultProbeCaptureCount,
+                    });
+                }
+                else
+                {
+                    _defaultProbeFace = face;
+                }
+            }
+
+            api.BindFramebuffer(OpenGlApi.Framebuffer, checked((uint)framebuffer));
+            api.Viewport(0, 0, pixelWidth, pixelHeight);
+        }
+
         private bool CaptureProbeFace(
             OpenGlApi api,
-            int slot,
-            WorldReflectionProbe probe,
+            uint cubeTexture,
+            Vector3 probePosition,
             (Vector3 Direction, Vector3 Up) faceDirection,
             float drawDistance,
             int face)
@@ -10563,7 +12791,7 @@ namespace LibFopSLop.Avalonia.Controls
                 OpenGlApi.Framebuffer,
                 OpenGlApi.ColorAttachment0,
                 OpenGlApi.CubeMapPositiveX + (uint)face,
-                _probeCubeTextures[slot],
+                cubeTexture,
                 0);
             if (api.CheckFramebufferStatus!(OpenGlApi.Framebuffer) != OpenGlApi.FramebufferComplete)
             {
@@ -10575,11 +12803,12 @@ namespace LibFopSLop.Avalonia.Controls
             api.DepthMask(true);
             api.Clear(OpenGlApi.ColorBufferBit | OpenGlApi.DepthBufferBit);
             var (direction, up) = faceDirection;
-            api.Uniform3f(_cameraPositionLocation, probe.Position.X, probe.Position.Y, probe.Position.Z);
-            var view = Matrix4x4.CreateLookAt(probe.Position, probe.Position + direction, up);
+            api.Uniform3f(_cameraPositionLocation, probePosition.X, probePosition.Y, probePosition.Z);
+            var view = Matrix4x4.CreateLookAt(probePosition, probePosition + direction, up);
             var projection = Matrix4x4.CreatePerspectiveFieldOfView(MathF.PI / 2f, 1, 0.1f, drawDistance + 64f);
-            api.UniformMatrix4fv(_viewProjectionLocation, 1, false, MatrixToOpenGlColumnMajor(view * projection));
-            DrawSceneBatches(api, probe.Position, direction);
+            var probeViewProjection = view * projection;
+            api.UniformMatrix4fv(_viewProjectionLocation, 1, false, MatrixToOpenGlColumnMajor(probeViewProjection));
+            DrawSceneBatches(api, probePosition, direction, probeViewProjection);
             return true;
         }
 
@@ -10653,7 +12882,7 @@ namespace LibFopSLop.Avalonia.Controls
 
             var view = Matrix4x4.CreateLookAt(reflectedEye, reflectedFocus, Vector3.Normalize(up));
             var projection = Matrix4x4.CreatePerspectiveFieldOfView(
-                MathF.PI / 3f,
+                _currentFieldOfView,
                 pixelWidth / (float)Math.Max(1, pixelHeight),
                 0.1f,
                 drawDistance + 64f);
@@ -10670,7 +12899,7 @@ namespace LibFopSLop.Avalonia.Controls
                 reflectedFocus,
                 Vector3.Normalize(up),
                 pixelWidth / (float)Math.Max(1, pixelHeight),
-                MathF.PI / 3f);
+                _currentFieldOfView);
             api.UseProgram(_program);
             api.BindVertexArray(_vertexArray);
             api.UniformMatrix4fv(_viewProjectionLocation, 1, false, MatrixToOpenGlColumnMajor(viewProjection));
@@ -10687,14 +12916,14 @@ namespace LibFopSLop.Avalonia.Controls
             SetSpotShadowUniforms(api);
             api.Enable(OpenGlApi.DepthTest);
             api.DepthMask(true);
-            api.Disable(OpenGlApi.CullFaceCapability);
+            SetCullFace(api, false);
             api.Disable(OpenGlApi.Blend);
             var frustum = WorldFrustum.FromViewProjection(viewProjection);
-            DrawSceneBatches(api, reflectedEye, viewDirection, frustum, mirrorProbe);
+            DrawSceneBatches(api, reflectedEye, viewDirection, viewProjection, frustum, mirrorProbe);
 
             api.BindFramebuffer(OpenGlApi.Framebuffer, checked((uint)framebuffer));
             api.Viewport(0, 0, pixelWidth, pixelHeight);
-            api.Enable(OpenGlApi.CullFaceCapability);
+            SetCullFace(api, true);
             api.SetCullFace(OpenGlApi.Back);
             api.Disable(OpenGlApi.Blend);
             api.DepthMask(true);
@@ -10831,6 +13060,42 @@ namespace LibFopSLop.Avalonia.Controls
                 api.Uniform1i(_environmentMapLocations[slot], 8 + slot);
             }
             api.Uniform1i(_environmentMapCountLocation, environmentMapCount);
+            var environmentMaxLod = 0f;
+            if (environmentMapCount > 0)
+            {
+                var mipReady = api.GenerateMipmap is not null;
+                for (var slot = 0; slot < environmentMapCount && mipReady; slot++)
+                {
+                    mipReady = _probeMipReady[slot];
+                }
+
+                if (mipReady)
+                {
+                    environmentMaxLod = MathF.Log2(_probeCaptureSize);
+                }
+            }
+
+            api.Uniform1f(_environmentMaxLodLocation, environmentMaxLod);
+            // Camera-following default probe: sampled only while no region probe cube is bound. It
+            // reuses uEnvironmentMap0's texture unit (8), which the loop above left free because the
+            // count is zero, so no extra sampler is added to the 16-sampler ES 3.0 budget. A stale
+            // default cube stays bound while it recaptures; the enabled flag only turns on after the
+            // first complete capture.
+            var defaultEnvironment = environmentMapCount == 0
+                && _defaultProbeEnabled
+                && _debugDisableEnvironmentMaps == false
+                && _defaultProbeReady == true
+                && _defaultProbeTexture != 0;
+            if (defaultEnvironment)
+            {
+                api.ActiveTexture(OpenGlApi.Texture0 + 8);
+                api.BindTexture(OpenGlApi.CubeMap, _defaultProbeTexture);
+            }
+
+            api.Uniform1i(_defaultEnvironmentEnabledLocation, defaultEnvironment ? 1 : 0);
+            api.Uniform1f(
+                _defaultEnvironmentMaxLodLocation,
+                defaultEnvironment && _defaultProbeMipReady ? MathF.Log2(DefaultProbeSize) : 0f);
             api.Uniform3f(_worldSunDirectionLocation, _environmentLightDirection.X, _environmentLightDirection.Y, _environmentLightDirection.Z);
             api.Uniform3f(_worldSunColorLocation, _environmentLightColor.X, _environmentLightColor.Y, _environmentLightColor.Z);
             api.Uniform3f(_worldSkyHorizonLocation, _environmentHorizonColor.X, _environmentHorizonColor.Y, _environmentHorizonColor.Z);
@@ -10879,6 +13144,7 @@ namespace LibFopSLop.Avalonia.Controls
             var up = Vector3.Normalize(Vector3.Cross(right, forward));
             var tanHalfFov = MathF.Tan(verticalFov * 0.5f);
             api.UseProgram(_skyProgram);
+            api.Uniform1i(_skyHdrSceneLocation, _hdrSceneActive ? 1 : 0);
             // Cloud layer: sample the region's authored cloud_id map when it has finished uploading;
             // until then (or below water) the fragment shader falls back to procedural noise.
             var cloudResident = false;
@@ -11044,12 +13310,12 @@ namespace LibFopSLop.Avalonia.Controls
             api.BindVertexArray(_skyVertexArray);
             api.Disable(OpenGlApi.DepthTest);
             api.DepthMask(false);
-            api.Disable(OpenGlApi.CullFaceCapability);
+            SetCullFace(api, false);
             api.Disable(OpenGlApi.Blend);
             api.DrawArrays(OpenGlApi.Triangles, 0, 3);
             api.DepthMask(true);
             api.Enable(OpenGlApi.DepthTest);
-            api.Enable(OpenGlApi.CullFaceCapability);
+            SetCullFace(api, true);
         }
 
         private static uint CreateLinkedProgram(OpenGlApi api, string vertexSource, string fragmentSource)
@@ -11432,10 +13698,7 @@ namespace LibFopSLop.Avalonia.Controls
             _activeMesh = mesh;
             _lastFlexibleRebuildTimestamp = mesh.HasAnimatedObjects ? Stopwatch.GetTimestamp() : 0;
             SyncParticleEmitters(mesh.Generation);
-            if (_selectedObjectId != Guid.Empty && ContainsObject(mesh, _selectedObjectId) == false)
-            {
-                SetSelectedObject(null);
-            }
+            PruneMissingSelection("scene-missing");
 
             _activeStaticTextureIds = CollectTextureIds(mesh);
             _activeTextureIdCache = null;
@@ -11450,22 +13713,61 @@ namespace LibFopSLop.Avalonia.Controls
             Interlocked.Increment(ref _meshUploads);
         }
 
-        private static bool ContainsObject(WorldMesh mesh, Guid objectId)
+        private bool SceneContainsObject(Guid objectId)
         {
-            if (mesh.StaticCells.Count == 0)
+            return Scene is { } scene && scene.TryGetObject(objectId, out var worldObject) && worldObject is not null;
+        }
+
+        /// <summary>
+        /// Drops selected roots that left the scene after a region rebuild. Merged duplicate prims and
+        /// objects outside the rebuilt static mesh still exist in the scene, so their selection is kept
+        /// and the highlight falls back to bounds; only roots genuinely gone from the scene are removed.
+        /// </summary>
+        private void PruneMissingSelection(string reason)
+        {
+            if (_selectedFaces.Count > 0
+                && _selectedFaces.RemoveWhere(face => SceneContainsObject(face.ObjectId) == false) > 0)
             {
-                return mesh.Vertices.Any(vertex => vertex.ObjectId == objectId);
+                InvalidateFaceHighlightGeometry();
             }
 
-            foreach (var cell in mesh.StaticCells)
+            RemoveSelectedRoots(reason, id => SceneContainsObject(id) == false);
+        }
+
+        private void RemoveSelectedRoots(string reason, Func<Guid, bool> shouldRemove)
+        {
+            if (_selectionRoots.Count == 0)
             {
-                if (cell.Vertices.Any(vertex => vertex.ObjectId == objectId) == true)
-                {
-                    return true;
-                }
+                return;
             }
 
-            return false;
+            var removed = false;
+            foreach (var id in _selectionRoots.Keys.Where(shouldRemove).ToArray())
+            {
+                _selectionRoots.Remove(id);
+                removed = true;
+            }
+
+            if (removed == false)
+            {
+                return;
+            }
+
+            if (_selectionRoots.Count == 0)
+            {
+                ClearSelection(reason);
+                return;
+            }
+
+            if (_selectedObjectId != Guid.Empty && shouldRemove(_selectedObjectId))
+            {
+                var next = _selectionRoots.Values.OrderBy(candidate => candidate.Id).First();
+                CommitSelection(next, contextSelection: false, pointAtOffset: null);
+            }
+            else
+            {
+                RefreshSelectionAfterSetChange();
+            }
         }
 
         /// <summary>
@@ -11485,10 +13787,7 @@ namespace LibFopSLop.Avalonia.Controls
             _staticMeshUsesCells = true;
             _lastFlexibleRebuildTimestamp = mesh.HasAnimatedObjects ? Stopwatch.GetTimestamp() : 0;
             SyncParticleEmitters(mesh.Generation);
-            if (_selectedObjectId != Guid.Empty && ContainsObject(mesh, _selectedObjectId) == false)
-            {
-                SetSelectedObject(null);
-            }
+            PruneMissingSelection("scene-missing");
 
             _activeStaticTextureIds = CollectTextureIds(mesh);
             _activeTextureIdCache = null;
@@ -11568,6 +13867,8 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 _staticCellCache.Reset();
                 _preparedRevision = -1;
+                _lastObservedRevision = -1;
+                _lastRevisionAdvanceTimestamp = 0;
                 RequestNextFrameRendering();
             }
         }
@@ -11770,7 +14071,7 @@ namespace LibFopSLop.Avalonia.Controls
             api.Enable(OpenGlApi.DepthTest);
             api.DepthMask(false);
             api.ColorMask(false, false, false, false);
-            api.Disable(OpenGlApi.CullFaceCapability);
+            SetCullFace(api, false);
             api.UniformMatrix4fv(
                 _occlusionViewProjectionLocation,
                 1,
@@ -11801,7 +14102,7 @@ namespace LibFopSLop.Avalonia.Controls
 
             api.ColorMask(true, true, true, true);
             api.DepthMask(true);
-            api.Enable(OpenGlApi.CullFaceCapability);
+            SetCullFace(api, true);
             api.BindVertexArray(_vertexArray);
             api.UseProgram(_program);
         }
@@ -12081,9 +14382,11 @@ namespace LibFopSLop.Avalonia.Controls
             var staticEmitters = _activeMesh?.ParticleEmitters ?? Array.Empty<WorldParticleEmitter>();
             var avatarEmitters = _activeAvatarMesh?.ParticleEmitters ?? Array.Empty<WorldParticleEmitter>();
             var remoteEmitters = _activeRemoteAvatarMesh?.ParticleEmitters ?? Array.Empty<WorldParticleEmitter>();
+            // Sources owned by a blocked resident stop emitting, like LLViewerPartSim's mute test.
+            var mutedOwners = HiddenAvatars;
             if (avatarEmitters.Count == 0 && remoteEmitters.Count == 0)
             {
-                _particles.SyncEmitters(staticEmitters, generation);
+                _particles.SyncEmitters(staticEmitters, generation, mutedOwners);
                 return;
             }
 
@@ -12104,7 +14407,7 @@ namespace LibFopSLop.Avalonia.Controls
 
             _mergedParticleEmitterList.Clear();
             _mergedParticleEmitterList.AddRange(merged.Values);
-            _particles.SyncEmitters(_mergedParticleEmitterList, generation);
+            _particles.SyncEmitters(_mergedParticleEmitterList, generation, mutedOwners);
         }
 
         /// <summary>
@@ -12176,23 +14479,33 @@ namespace LibFopSLop.Avalonia.Controls
             var aspect = pixelWidth / (float)pixelHeight;
             var version = scene.CaptureVersion();
             var selfId = scene.CaptureSelfAvatarPresentation().AvatarId;
-            if (version.Revision == _hudRevision
-                && version.AvatarGeometryVersion == _hudAvatarVersion
-                && version.TextureRevision == _hudTextureRevision
-                && version.Generation == _hudGeneration
-                && selfId == _hudSelfId
-                && MathF.Abs(aspect - _hudAspect) < 0.001f)
+            var aspectChanged = MathF.Abs(aspect - _hudAspect) >= 0.001f;
+            var identityChanged = version.Generation != _hudGeneration || selfId != _hudSelfId || aspectChanged;
+            var contentChanged = version.Revision != _hudRevision
+                || version.AvatarGeometryVersion != _hudAvatarVersion
+                || version.TextureRevision != _hudTextureRevision;
+            if (identityChanged == false && contentChanged == false)
             {
                 return;
             }
 
+            var now = Stopwatch.GetTimestamp();
+            if (identityChanged == false
+                && _hudScanTimestamp != 0
+                && Stopwatch.GetElapsedTime(_hudScanTimestamp, now).TotalSeconds < HudRebuildSeconds)
+            {
+                return;
+            }
+
+            _hudScanTimestamp = now;
             _hudRevision = version.Revision;
             _hudAvatarVersion = version.AvatarGeometryVersion;
             _hudTextureRevision = version.TextureRevision;
             _hudGeneration = version.Generation;
             _hudSelfId = selfId;
             _hudAspect = aspect;
-            var mesh = WorldHudOverlayBuilder.Build(scene.Capture(), selfId, aspect);
+            var hudSnapshot = scene.CaptureHud(selfId);
+            var mesh = hudSnapshot is null ? null : WorldHudOverlayBuilder.Build(hudSnapshot, selfId, aspect);
             if (mesh is null)
             {
                 _activeHudMesh = null;
@@ -12267,7 +14580,7 @@ namespace LibFopSLop.Avalonia.Controls
             api.Enable(OpenGlApi.DepthTest);
             api.DepthFunc(OpenGlApi.LessOrEqual);
             api.DepthMask(true);
-            api.Enable(OpenGlApi.CullFaceCapability);
+            SetCullFace(api, true);
             api.SetCullFace(OpenGlApi.Back);
             api.Disable(OpenGlApi.Blend);
             api.Clear(OpenGlApi.DepthBufferBit);
@@ -12702,6 +15015,7 @@ namespace LibFopSLop.Avalonia.Controls
             OpenGlApi api,
             Vector3 eye,
             Vector3 forward,
+            Matrix4x4 viewProjection,
             WorldFrustum? frustum = null,
             WorldReflectionProbe? excludedMirror = null,
             bool mainView = false,
@@ -12709,8 +15023,13 @@ namespace LibFopSLop.Avalonia.Controls
             int mainWidth = 0,
             int mainHeight = 0)
         {
+            var scenePassStart = mainView == true ? Stopwatch.GetTimestamp() : 0L;
             if (mainView == true)
             {
+                _sceneDrawTicks = 0;
+                _sceneScanTicks = 0;
+                _sceneSubmitTicks = 0;
+                _sceneTransparentSortTicks = 0;
                 PublishDrawnTextureProjectedRadii();
                 PollStaticCellOcclusion(api);
                 Array.Clear(_drawKindBatches);
@@ -12718,6 +15037,8 @@ namespace LibFopSLop.Avalonia.Controls
                 Array.Clear(_drawKindTransparentBatches);
                 Array.Clear(_drawKindTransparentTriangles);
                 _drawTransparentBatches = 0;
+                _drawTransparentPreWaterBatches = 0;
+                _drawTransparentPostWaterBatches = 0;
                 _drawTransparentTriangles = 0;
                 _drawOpaqueBatches = 0;
                 _drawOpaqueTriangles = 0;
@@ -12736,13 +15057,20 @@ namespace LibFopSLop.Avalonia.Controls
                 _drawModelUniformSkips = 0;
                 _drawExclusionMaskUniformCalls = 0;
                 _drawExclusionMaskUniformSkips = 0;
+                _drawCullFaceCalls = 0;
+                _drawCullFaceSkips = 0;
                 _impostorBatchesSkipped = 0;
                 _waterExclusionBatchesSeen = 0;
                 _waterExclusionBatchesVisible = 0;
+                _avatarTransparentThreePassBatches = 0;
+                _avatarTransparentTwoPassBatches = 0;
             }
 
             InvalidateMaterialTextureBindings();
             api.Uniform1i(_textureLocation, 0);
+            // HDR scene target: the world, sky, captured probes and water copies are all linear;
+            // decodeSceneColor() in the shader skips its sRGB decode and the final output is linear.
+            api.Uniform1i(_hdrSceneLocation, _hdrSceneActive ? 1 : 0);
             api.Uniform1i(_normalTextureLocation, 1);
             api.Uniform1i(_specularTextureLocation, 2);
             api.Uniform1i(_emissiveTextureLocation, 3);
@@ -12783,22 +15111,82 @@ namespace LibFopSLop.Avalonia.Controls
                         continue;
                     }
 
-                    DrawOpaque(cell.Batches, cell.VertexArray, null, 0);
+                    DrawOpaquePass(cell.Batches, cell.VertexArray, null, 0);
                 }
             }
             else
             {
-                DrawOpaque(_activeMesh?.Batches, _vertexArray, null, 0);
+                DrawOpaquePass(_activeMesh?.Batches, _vertexArray, null, 0);
             }
             if (_activeMesh is null || _activeAvatarMesh?.Generation == _activeMesh.Generation)
             {
-                DrawOpaque(_activeAvatarMesh?.Batches, _avatarVertexArray, _selfSkin, 1);
+                DrawOpaquePass(_activeAvatarMesh?.Batches, _avatarVertexArray, _selfSkin, 1);
             }
             if (_activeMesh is null || _activeRemoteAvatarMesh?.Generation == _activeMesh.Generation)
             {
-                DrawOpaque(_activeRemoteAvatarMesh?.Batches, _remoteAvatarVertexArray, _remoteSkin, 2);
+                DrawOpaquePass(_activeRemoteAvatarMesh?.Batches, _remoteAvatarVertexArray, _remoteSkin, 2);
             }
-            DrawOpaque(_activeFlexibleMesh?.Batches, _flexibleVertexArray, null, 3);
+            DrawOpaquePass(_activeFlexibleMesh?.Batches, _flexibleVertexArray, null, 3);
+
+            if (mainView == true)
+            {
+                // Land Owners belongs immediately after the opaque terrain/objects and before the
+                // transparent pass, like LLDrawPoolTerrain::renderDeferred: water and glass must
+                // blend over the ownership tint, not be covered by it.
+                DrawParcelOwners(api, viewProjection, eye, eye + forward);
+                InvalidateMaterialTextureBindings();
+            }
+
+            // Split alpha submissions the way LLDrawPoolAlpha does: content on the far side of the
+            // water plane renders before the water pass so the refraction copy contains it, and the
+            // near side renders after (lldrawpoolalpha.cpp:592-596; pipeline.cpp:4165-4176). Under
+            // water the roles flip because the surface is viewed from below. Mirror and probe
+            // captures have no refraction copy, so they keep the single depth-sorted list.
+            var transparentPre = _transparentPreWaterBatches;
+            var transparentPost = _transparentPostWaterBatches;
+            transparentPre.Clear();
+            transparentPost.Clear();
+            var waterPlane = WaterHeight;
+            if (mainView == false || waterPlane is not { } plane)
+            {
+                transparentPost.AddRange(transparent);
+            }
+            else
+            {
+                var underwaterEye = eye.Y < plane;
+                foreach (var entry in transparent)
+                {
+                    var centerY = BatchDrawCenter(entry.Batch, entry.Skin).Y;
+                    var drawPre = entry.Batch.Material.IsWater == false
+                        && (underwaterEye ? centerY > plane : centerY < plane);
+                    if (drawPre)
+                    {
+                        transparentPre.Add(entry);
+                    }
+                    else
+                    {
+                        transparentPost.Add(entry);
+                    }
+                }
+            }
+
+            transparent.Clear();
+            if (mainView == true)
+            {
+                _drawTransparentPreWaterBatches = transparentPre.Count;
+                _drawTransparentPostWaterBatches = transparentPost.Count;
+                _sceneTimingActive = true;
+            }
+
+            var sortStart = mainView == true ? Stopwatch.GetTimestamp() : 0L;
+            transparentPre.Sort((left, right) => right.Depth.CompareTo(left.Depth));
+            if (mainView == true)
+            {
+                _sceneTransparentSortTicks += Stopwatch.GetTimestamp() - sortStart;
+            }
+
+            // Pre-water transparency is part of the opaque scene colour sampled by refraction.
+            DrawTransparentList(transparentPre);
 
             // The transparent pass may include the water plane, which samples the opaque scene colour.
             // Copy the opaque result before any transparency draws into the source target.
@@ -12832,16 +15220,19 @@ namespace LibFopSLop.Avalonia.Controls
                 }
             }
 
-            transparent.Sort((left, right) => right.Depth.CompareTo(left.Depth));
-            foreach (var entry in transparent)
+            sortStart = mainView == true ? Stopwatch.GetTimestamp() : 0L;
+            transparentPost.Sort((left, right) => right.Depth.CompareTo(left.Depth));
+            if (mainView == true)
             {
-                api.BindVertexArray(entry.VertexArray);
-                if (mainView == true)
-                {
-                    RecordDrawStat(entry.Kind, entry.Batch, transparent: true);
-                }
+                _sceneTransparentSortTicks += Stopwatch.GetTimestamp() - sortStart;
+            }
 
-                DrawBatch(api, entry.Batch, entry.Skin);
+            DrawTransparentList(transparentPost);
+
+            if (mainView == true)
+            {
+                _sceneTimingActive = false;
+                DrawTransparentHighlight(api, viewProjection, frustum, eye, drawDistance, focalPixels, minimumPixelRadius);
             }
 
             if (mainView == true)
@@ -12852,7 +15243,100 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             api.Uniform1f(_skinLocations.Enabled, 0);
+            if (mainView == true)
+            {
+                _sceneDrawMilliseconds = _sceneDrawTicks * 1000.0 / Stopwatch.Frequency;
+                _sceneSubmitMilliseconds = _sceneSubmitTicks * 1000.0 / Stopwatch.Frequency;
+                // DrawBatch's own time that is not the glDrawElements call: material uniforms,
+                // texture binds, model/skin setup and blend/cull state.
+                _sceneSetupMilliseconds = Math.Max(0, _sceneDrawTicks - _sceneSubmitTicks) * 1000.0 / Stopwatch.Frequency;
+                _sceneTransparentSortMilliseconds = _sceneTransparentSortTicks * 1000.0 / Stopwatch.Frequency;
+                _sceneCullMilliseconds = _sceneScanTicks * 1000.0 / Stopwatch.Frequency;
+                // Everything in the pass that is neither a DrawBatch, the alpha sort nor the batch
+                // scan: pass setup, land-owners and water-copy passes, occlusion query issue, etc.
+                var remainingTicks = Stopwatch.GetTimestamp()
+                    - scenePassStart
+                    - _sceneDrawTicks
+                    - _sceneScanTicks
+                    - _sceneTransparentSortTicks;
+                _sceneOtherMilliseconds = Math.Max(0, remainingTicks) * 1000.0 / Stopwatch.Frequency;
+            }
+
             return count;
+
+            void DrawTransparentList(
+                IReadOnlyList<(WorldDrawBatch Batch, uint VertexArray, SkinPaletteBinding? Skin, float Depth, int Kind)> entries)
+            {
+                foreach (var entry in entries)
+                {
+                    var drawStart = mainView == true ? Stopwatch.GetTimestamp() : 0L;
+                    api.BindVertexArray(entry.VertexArray);
+                    if (mainView == true)
+                    {
+                        RecordDrawStat(entry.Kind, entry.Batch, transparent: true);
+                    }
+
+                    if (mainView == true && entry.Batch.Material.AvatarTransparent == true)
+                    {
+                        // Hair and skirt use the viewer's transparent joint sequence: above 64x64 px
+                        // (MIN_PIXEL_AREA_3PASS_HAIR) draw the colour, depth-only and colour passes;
+                        // below it, draw inside (front-culled) then outside (back-culled, depth writes).
+                        var sortCenter = BatchDrawCenter(entry.Batch, entry.Skin);
+                        var batchDistance = MathF.Max(Vector3.Distance(sortCenter, eye), 0.001f);
+                        var pixelRadius = entry.Batch.BoundingRadius * focalPixels / batchDistance;
+                        var pixelArea = MathF.PI * pixelRadius * pixelRadius;
+                        if (pixelArea > 64f * 64f)
+                        {
+                            _avatarTransparentThreePassBatches++;
+                            DrawBatch(api, entry.Batch, entry.Skin, avatarTransparentPass: 1);
+                            DrawBatch(api, entry.Batch, entry.Skin, avatarTransparentPass: 2);
+                            DrawBatch(api, entry.Batch, entry.Skin, avatarTransparentPass: 3);
+                        }
+                        else
+                        {
+                            _avatarTransparentTwoPassBatches++;
+                            DrawBatch(api, entry.Batch, entry.Skin, avatarTransparentPass: 4);
+                            DrawBatch(api, entry.Batch, entry.Skin, avatarTransparentPass: 5);
+                        }
+
+                        api.ColorMask(true, true, true, true);
+                        api.SetCullFace(OpenGlApi.Back);
+                        if (mainView == true)
+                        {
+                            _sceneDrawTicks += Stopwatch.GetTimestamp() - drawStart;
+                        }
+
+                        continue;
+                    }
+
+                    DrawBatch(api, entry.Batch, entry.Skin);
+                    if (mainView == true)
+                    {
+                        _sceneDrawTicks += Stopwatch.GetTimestamp() - drawStart;
+                    }
+                }
+            }
+
+            void DrawOpaquePass(IReadOnlyList<WorldDrawBatch>? batches, uint vertexArray, SkinPaletteBinding? skin, int kind)
+            {
+                if (mainView == false)
+                {
+                    DrawOpaque(batches, vertexArray, skin, kind);
+                    return;
+                }
+
+                // Attribute the batch-scan time without timing every individual check: the pass wall
+                // time minus the DrawBatch calls accumulated inside DrawOpaque is the culling and
+                // transparent-list collection cost.
+                var wallStart = Stopwatch.GetTimestamp();
+                var drawBefore = _sceneDrawTicks;
+                _sceneTimingActive = true;
+                DrawOpaque(batches, vertexArray, skin, kind);
+                _sceneTimingActive = false;
+                var wallTicks = Stopwatch.GetTimestamp() - wallStart;
+                var drawTicks = _sceneDrawTicks - drawBefore;
+                _sceneScanTicks += Math.Max(0, wallTicks - drawTicks);
+            }
 
             void DrawOpaque(IReadOnlyList<WorldDrawBatch>? batches, uint vertexArray, SkinPaletteBinding? skin, int kind)
             {
@@ -12933,9 +15417,14 @@ namespace LibFopSLop.Avalonia.Controls
                         if (mainView == true)
                         {
                             RecordDrawStat(kind, batch, transparent: false);
+                            var drawStart = Stopwatch.GetTimestamp();
+                            DrawBatch(api, batch, skin);
+                            _sceneDrawTicks += Stopwatch.GetTimestamp() - drawStart;
                         }
-
-                        DrawBatch(api, batch, skin);
+                        else
+                        {
+                            DrawBatch(api, batch, skin);
+                        }
                     }
                 }
             }
@@ -13063,7 +15552,94 @@ namespace LibFopSLop.Avalonia.Controls
             }
         }
 
-        private void DrawBatch(OpenGlApi api, WorldDrawBatch batch, SkinPaletteBinding? skin = null, bool waterExclusionMask = false)
+        /// <summary>
+        /// Enables or disables face culling only when the tracked state differs. All viewport cull
+        /// toggles go through this method, so the tracked value stays authoritative; a new GL context
+        /// clears it and forces the first upload.
+        /// </summary>
+        private void SetCullFace(OpenGlApi api, bool enabled)
+        {
+            if (_cullFaceEnabled == enabled)
+            {
+                _drawCullFaceSkips++;
+                return;
+            }
+
+            if (enabled)
+            {
+                api.Enable(OpenGlApi.CullFaceCapability);
+            }
+            else
+            {
+                api.Disable(OpenGlApi.CullFaceCapability);
+            }
+
+            _cullFaceEnabled = enabled;
+            _drawCullFaceCalls++;
+        }
+
+        /// <summary>
+        /// Diagnostics override for the legacy emboss bump: 0 uses each material's own bump value,
+        /// 1/2/3 force brightness/darkness/both on every classic material for an A/B capture.
+        /// </summary>
+        public void SetLegacyBumpOverride(int mode)
+        {
+            EnsureUiThread();
+            _debugForceLegacyBump = mode is >= 1 and <= 3 ? (byte)mode : (byte)0;
+            RequestNextFrameRendering();
+        }
+
+        /// <summary>
+        /// Diagnostics/live A/B for HDR rendering: when enabled the main scene target becomes
+        /// RGBA16F, the world and sky write linear colour, and the post pass applies exposure plus
+        /// ACES Hill (mode 1) or Khronos Neutral (mode 2) before sRGB encoding. Requires quality
+        /// above Low (the scene target path). Falls back to the LDR target when the GPU cannot
+        /// render to RGBA16F.
+        /// </summary>
+        public void SetTonemap(bool enabled, int mode, float exposure, float mix)
+        {
+            EnsureUiThread();
+            var nextMode = mode is 1 or 2 ? mode : 1;
+            var nextExposure = Math.Clamp(exposure, 0.05f, 8f);
+            var nextMix = Math.Clamp(mix, 0f, 1f);
+            if (_hdrTonemapRequested == enabled
+                && _tonemapMode == nextMode
+                && _tonemapExposure == nextExposure
+                && _tonemapMix == nextMix)
+            {
+                return;
+            }
+
+            _hdrTonemapRequested = enabled;
+            _tonemapMode = nextMode;
+            _tonemapExposure = nextExposure;
+            _tonemapMix = nextMix;
+            if (_sceneFramebuffer != 0)
+            {
+                _sceneTargetFormatDirty = true;
+            }
+
+            DiagnosticsHub.Record("renderer", "Tonemap settings changed.", new
+            {
+                enabled,
+                mode = nextMode,
+                exposure = nextExposure,
+                mix = nextMix,
+                sceneTargetDirty = _sceneTargetFormatDirty,
+            });
+
+            // Captured reflections and probes carry the previous colour space; re-capture them.
+            Array.Clear(_capturedProbeKeys);
+            _mirrorCaptured = false;
+            RequestNextFrameRendering();
+        }
+
+        private void DrawBatch(
+            OpenGlApi api,
+            WorldDrawBatch batch,
+            SkinPaletteBinding? skin = null,
+            bool waterExclusionMask = false,
+            int avatarTransparentPass = 0)
         {
             SetSkinUniforms(api, _skinLocations, batch, skin);
             var modelTransform = GetModelTransform(batch);
@@ -13226,6 +15802,27 @@ namespace LibFopSLop.Avalonia.Controls
             SetMaterialUniform4f(api, MaterialUniformSlot.NormalTextureTransform, _normalTextureTransformLocation, normalTransform.Scale.X, normalTransform.Scale.Y, normalTransform.Offset.X, normalTransform.Offset.Y);
             SetMaterialUniform1f(api, MaterialUniformSlot.NormalTextureRotation, _normalTextureRotationLocation, normalTransform.Rotation);
             SetMaterialUniform1f(api, MaterialUniformSlot.NormalScale, _normalScaleLocation, material.NormalScale);
+            // Legacy emboss bump: only for classic materials without a normal map or PBR data.
+            // Values 1-3 select brightness/darkness/both; the shader derives the normals from the
+            // base texture's luminance gradient, using the uploaded texture's texel size.
+            var legacyBump = _debugForceLegacyBump != 0
+                ? _debugForceLegacyBump
+                : material.Bump is > 0 and < 4
+                    && material.NormalTextureId == Guid.Empty
+                    && material.PbrMaterialId == Guid.Empty
+                    && material.PbrMetallicRoughnessTextureId == Guid.Empty
+                        ? material.Bump
+                        : 0;
+            SetMaterialUniform1f(api, MaterialUniformSlot.LegacyBump, _legacyBumpLocation, legacyBump);
+            var baseTexel = 1f / 64f;
+            if (material.TextureId != Guid.Empty
+                && _gpuTextures.TryGetValue(material.TextureId, out var baseTextureRecord) == true
+                && baseTextureRecord.UploadedDimension > 0)
+            {
+                baseTexel = 1f / baseTextureRecord.UploadedDimension;
+            }
+
+            SetMaterialUniform2f(api, MaterialUniformSlot.BaseTexel, _baseTexelLocation, baseTexel, baseTexel);
             SetMaterialUniform4f(api, MaterialUniformSlot.PbrTextureTransform, _pbrTextureTransformLocation, pbrTransform.Scale.X, pbrTransform.Scale.Y, pbrTransform.Offset.X, pbrTransform.Offset.Y);
             SetMaterialUniform1f(api, MaterialUniformSlot.PbrTextureRotation, _pbrTextureRotationLocation, pbrTransform.Rotation);
             SetMaterialUniform4f(api, MaterialUniformSlot.EmissiveTextureTransform, _emissiveTextureTransformLocation, emissiveTransform.Scale.X, emissiveTransform.Scale.Y, emissiveTransform.Offset.X, emissiveTransform.Offset.Y);
@@ -13280,11 +15877,11 @@ namespace LibFopSLop.Avalonia.Controls
 
             if (material.DoubleSided == true)
             {
-                api.Disable(OpenGlApi.CullFaceCapability);
+                SetCullFace(api, false);
             }
             else
             {
-                api.Enable(OpenGlApi.CullFaceCapability);
+                SetCullFace(api, true);
             }
 
             if (waterExclusionMask)
@@ -13293,6 +15890,42 @@ namespace LibFopSLop.Avalonia.Controls
                 // and must replace alpha rather than blend it, so blending stays disabled.
                 api.Disable(OpenGlApi.Blend);
                 api.DepthMask(false);
+            }
+            else if (avatarTransparentPass != 0)
+            {
+                // LLViewerJoint's transparent joint sequence for classic hair and skirt
+                // (llviewerjoint.cpp:95-130):
+                //   1/3 = colour passes with depth writes off, culling off;
+                //   2   = depth-only pass (colour mask off, depth writes on);
+                //   4/5 = below 64x64 px: inside faces (front-cull) then outside faces (back-cull).
+                api.Enable(OpenGlApi.Blend);
+                api.BlendFunc(OpenGlApi.SourceAlpha, OpenGlApi.OneMinusSourceAlpha);
+                switch (avatarTransparentPass)
+                {
+                    case 2:
+                        api.Disable(OpenGlApi.Blend);
+                        api.DepthMask(true);
+                        api.ColorMask(false, false, false, false);
+                        SetCullFace(api, false);
+                        break;
+                    case 4:
+                        api.DepthMask(false);
+                        api.ColorMask(true, true, true, true);
+                        SetCullFace(api, true);
+                        api.SetCullFace(OpenGlApi.Front);
+                        break;
+                    case 5:
+                        api.DepthMask(true);
+                        api.ColorMask(true, true, true, true);
+                        SetCullFace(api, true);
+                        api.SetCullFace(OpenGlApi.Back);
+                        break;
+                    default:
+                        api.DepthMask(false);
+                        api.ColorMask(true, true, true, true);
+                        SetCullFace(api, false);
+                        break;
+                }
             }
             else if (material.AlphaMode == WorldAlphaMode.Blend)
             {
@@ -13306,11 +15939,24 @@ namespace LibFopSLop.Avalonia.Controls
                 api.DepthMask(true);
             }
 
-            api.DrawElements(
-                OpenGlApi.Triangles,
-                batch.IndexCount,
-                OpenGlApi.UnsignedInt,
-                new IntPtr(batch.StartIndex * sizeof(uint)));
+            if (_sceneTimingActive == true)
+            {
+                var submitStart = Stopwatch.GetTimestamp();
+                api.DrawElements(
+                    OpenGlApi.Triangles,
+                    batch.IndexCount,
+                    OpenGlApi.UnsignedInt,
+                    new IntPtr(batch.StartIndex * sizeof(uint)));
+                _sceneSubmitTicks += Stopwatch.GetTimestamp() - submitStart;
+            }
+            else
+            {
+                api.DrawElements(
+                    OpenGlApi.Triangles,
+                    batch.IndexCount,
+                    OpenGlApi.UnsignedInt,
+                    new IntPtr(batch.StartIndex * sizeof(uint)));
+            }
         }
 
         private static Vector4 TerrainValues(IReadOnlyList<float> values, float fallback)
@@ -13411,9 +16057,15 @@ namespace LibFopSLop.Avalonia.Controls
 
         private void DrawParticles(OpenGlApi api, Vector3 cameraPositionRender, Vector3 cameraFocusRender, float maximumDistance)
         {
+            var cameraDirection = cameraPositionRender - cameraFocusRender;
+            var particleNormal = cameraDirection.LengthSquared() > 0.000001f ? Vector3.Normalize(cameraDirection) : Vector3.UnitY;
             var captureStart = Stopwatch.GetTimestamp();
-            var batches = _particles.CaptureBatches(cameraPositionRender, maximumDistance);
+            var batches = _particles.CaptureBatches(cameraPositionRender, maximumDistance, particleNormal);
             _particleCaptureMilliseconds = Stopwatch.GetElapsedTime(captureStart).TotalMilliseconds;
+            var captureTimings = _particles.CaptureTimings;
+            _particleCollectMilliseconds = captureTimings.CollectMilliseconds;
+            _particleSortMilliseconds = captureTimings.SortMilliseconds;
+            _particleVertexMilliseconds = captureTimings.VertexMilliseconds;
             _particleStagingMilliseconds = 0;
             _particleSubmitMilliseconds = 0;
             if (batches.Count == 0)
@@ -13421,76 +16073,53 @@ namespace LibFopSLop.Avalonia.Controls
                 return;
             }
 
-            const int floatsPerVertex = 18;
-            var totalVertices = 0;
+            // The simulator writes the final interleaved layout directly (position, normal, UV,
+            // colour), so the per-batch pools upload as-is: no per-frame staging copy or second
+            // float buffer to grow.
+            const int floatsPerVertex = 12;
+            var totalBytes = 0;
             foreach (var batch in batches)
             {
-                totalVertices += batch.VertexCount;
-            }
-
-            var requiredFloats = totalVertices * floatsPerVertex;
-            if (_particleVertexData.Length < requiredFloats)
-            {
-                _particleVertexData = new float[Math.Max(requiredFloats, _particleVertexData.Length * 2)];
-            }
-
-            var vertexData = _particleVertexData;
-            var cameraDirection = cameraPositionRender - cameraFocusRender;
-            var particleNormal = cameraDirection.LengthSquared() > 0.000001f ? Vector3.Normalize(cameraDirection) : Vector3.UnitY;
-            var vertexOffset = 0;
-            var stagingStart = Stopwatch.GetTimestamp();
-            foreach (var batch in batches)
-            {
-                foreach (var vertex in batch.Vertices.AsSpan(0, batch.VertexCount))
-                {
-                    var offset = vertexOffset * floatsPerVertex;
-                    vertexData[offset] = vertex.Position.X;
-                    vertexData[offset + 1] = vertex.Position.Y;
-                    vertexData[offset + 2] = vertex.Position.Z;
-                    vertexData[offset + 3] = particleNormal.X;
-                    vertexData[offset + 4] = particleNormal.Y;
-                    vertexData[offset + 5] = particleNormal.Z;
-                    vertexData[offset + 6] = vertex.TextureCoordinate.X;
-                    vertexData[offset + 7] = vertex.TextureCoordinate.Y;
-                    vertexData[offset + 14] = vertex.Color.X;
-                    vertexData[offset + 15] = vertex.Color.Y;
-                    vertexData[offset + 16] = vertex.Color.Z;
-                    vertexData[offset + 17] = vertex.Color.W;
-                    vertexOffset++;
-                }
+                totalBytes += batch.VertexCount * floatsPerVertex * sizeof(float);
             }
 
             api.BindVertexArray(_particleVertexArray);
             api.BindBuffer(OpenGlApi.ArrayBuffer, _particleVertexBuffer);
-            _particleStagingMilliseconds = Stopwatch.GetElapsedTime(stagingStart).TotalMilliseconds;
             var submitStart = Stopwatch.GetTimestamp();
-            var vertexHandle = System.Runtime.InteropServices.GCHandle.Alloc(vertexData, System.Runtime.InteropServices.GCHandleType.Pinned);
-            try
+            if (_particleVertexBufferCapacityBytes < totalBytes)
             {
-                var byteCount = requiredFloats * sizeof(float);
-                if (_particleVertexBufferCapacityBytes < byteCount)
-                {
-                    var capacity = Math.Max(byteCount, _particleVertexBufferCapacityBytes * 2);
-                    api.BufferData(
-                        OpenGlApi.ArrayBuffer,
-                        new IntPtr(capacity),
-                        vertexHandle.AddrOfPinnedObject(),
-                        OpenGlApi.DynamicDraw);
-                    _particleVertexBufferCapacityBytes = capacity;
-                }
-                else
+                var capacity = Math.Max(totalBytes, _particleVertexBufferCapacityBytes * 2);
+                api.BufferData(
+                    OpenGlApi.ArrayBuffer,
+                    new IntPtr(capacity),
+                    IntPtr.Zero,
+                    OpenGlApi.DynamicDraw);
+                _particleVertexBufferCapacityBytes = capacity;
+            }
+
+            var byteOffset = 0;
+            foreach (var batch in batches)
+            {
+                var byteCount = batch.VertexCount * floatsPerVertex * sizeof(float);
+                var vertexHandle = System.Runtime.InteropServices.GCHandle.Alloc(
+                    batch.Vertices,
+                    System.Runtime.InteropServices.GCHandleType.Pinned);
+                try
                 {
                     api.BufferSubData(
                         OpenGlApi.ArrayBuffer,
-                        IntPtr.Zero,
+                        new IntPtr(byteOffset),
                         new IntPtr(byteCount),
                         vertexHandle.AddrOfPinnedObject());
                 }
+                finally
+                {
+                    vertexHandle.Free();
+                }
+
+                byteOffset += byteCount;
             }
-            finally
-            {
-                vertexHandle.Free();
-            }
+
             var stride = floatsPerVertex * sizeof(float);
             api.EnableVertexAttribArray(0);
             api.VertexAttribPointer(0, 3, OpenGlApi.Float, false, stride, IntPtr.Zero);
@@ -13499,9 +16128,9 @@ namespace LibFopSLop.Avalonia.Controls
             api.EnableVertexAttribArray(2);
             api.VertexAttribPointer(2, 2, OpenGlApi.Float, false, stride, new IntPtr(6 * sizeof(float)));
             api.EnableVertexAttribArray(3);
-            api.VertexAttribPointer(3, 4, OpenGlApi.Float, false, stride, new IntPtr(14 * sizeof(float)));
+            api.VertexAttribPointer(3, 4, OpenGlApi.Float, false, stride, new IntPtr(8 * sizeof(float)));
             SetParticleMaterialUniforms(api);
-            api.Disable(OpenGlApi.CullFaceCapability);
+            SetCullFace(api, false);
             api.Enable(OpenGlApi.Blend);
             api.DepthMask(false);
             var firstVertex = 0;
@@ -13518,7 +16147,7 @@ namespace LibFopSLop.Avalonia.Controls
 
             api.DepthMask(true);
             api.Disable(OpenGlApi.Blend);
-            api.Enable(OpenGlApi.CullFaceCapability);
+            SetCullFace(api, true);
             _particleSubmitMilliseconds = Stopwatch.GetElapsedTime(submitStart).TotalMilliseconds;
         }
 
@@ -13677,6 +16306,8 @@ namespace LibFopSLop.Avalonia.Controls
             TerrainDebug,
             TerrainHeightStarts,
             TerrainHeightRanges,
+            LegacyBump,
+            BaseTexel,
             ModelMatrix,
             Count,
         }
@@ -14090,7 +16721,16 @@ namespace LibFopSLop.Avalonia.Controls
             }
             if (_sceneFramebuffer != 0 && _postProgram != 0)
             {
-                batchStatus += " · FXAA";
+                var antiAliasing = (WorldAntiAliasing)_antiAliasingMode;
+                if (antiAliasing == WorldAntiAliasing.Smaa && _smaaUnavailable == false)
+                {
+                    batchStatus += " · SMAA";
+                }
+                else if (antiAliasing != WorldAntiAliasing.None)
+                {
+                    batchStatus += " · FXAA";
+                }
+
                 if (_bloomEnabled == true && _bloomProgram != 0 && _blurProgram != 0)
                 {
                     batchStatus += " · bloom";
@@ -14195,9 +16835,47 @@ namespace LibFopSLop.Avalonia.Controls
 
         private void BeginPointerInteraction(Point position, string button, KeyModifiers modifiers)
         {
-            // Mouselook and flycam have no orbit/dolly drags; modified presses are ignored while looking.
-            if ((_mouselookMode || _flycamMode) && (modifiers & (KeyModifiers.Alt | KeyModifiers.Control)) != 0)
+            // Flycam has no orbit/dolly drags; modified presses are ignored while flying.
+            if (_flycamMode && (modifiers & (KeyModifiers.Alt | KeyModifiers.Control)) != 0)
             {
+                return;
+            }
+
+            if (_mouselookMode && (modifiers & KeyModifiers.Control) != 0)
+            {
+                return;
+            }
+
+            if (_mouselookMode
+                && (modifiers & KeyModifiers.Alt) != 0
+                && string.Equals(button, "left", StringComparison.OrdinalIgnoreCase))
+            {
+                // LLToolCompGun::handleHover switches the gun to the grab tool while Alt is held:
+                // the view stops turning and a left press runs the grab/touch path at the free
+                // pointer. Script-grabbed buttons still become the script click.
+                _mouselookAltGrabHeld = true;
+                if (ScriptLeftButtonGrabbed?.Invoke(_mouselookMode) == true)
+                {
+                    _scriptMouseButtonDown = true;
+                    ScriptMouseButtonRequested?.Invoke(this, new WorldScriptMouseButtonRequest(true));
+                    DiagnosticsHub.Record("pointer", "Script-grabbed Alt click in mouselook.", new { });
+                    return;
+                }
+
+                if (TryBeginObjectGrab(position, modifiers, overrideGrab: false) == true)
+                {
+                    // The Alt-started grab stays on the grab tool until the button comes up, even if
+                    // Alt is released first (LLToolCompGun only switches back while the button is up).
+                    _mouselookAltGrabSession = true;
+                    if (MouselookPointer.IsSupported
+                        && MouselookPointer.TryGetCursorPosition(out var grabCursor))
+                    {
+                        // Seed the raw-delta baseline at the click point; the first move then drags.
+                        _mouselookCursorOrigin = grabCursor;
+                        _mouselookLastPoint = null;
+                    }
+                }
+
                 return;
             }
 
@@ -14210,6 +16888,28 @@ namespace LibFopSLop.Avalonia.Controls
             var modified = (modifiers & (KeyModifiers.Alt | KeyModifiers.Control)) != 0;
             if (string.Equals(button, "left", StringComparison.OrdinalIgnoreCase))
             {
+                if (ManipulatorEnabled
+                    && _mouselookMode == false
+                    && _flycamMode == false
+                    && (modifiers & KeyModifiers.Alt) == 0)
+                {
+                    // The build floater's inspect tool owns the left button: unmodified presses try a
+                    // manipulator drag, every other press starts rectangle tracking, and selection is
+                    // committed on release (LLToolCompInspect::handleMouseDown -> pickAsync ->
+                    // LLToolSelectRect::handlePick; LLToolSelect::handleMouseUp). Click actions and the
+                    // grab tool belong to the pie/mouselook toolsets, not the edit tools.
+                    if ((modifiers & KeyModifiers.Control) == 0
+                        && TryBeginManipulatorDrag(position, modifiers))
+                    {
+                        // Shift on a handle starts the translate copy drag; Shift elsewhere still
+                        // falls through to additive rectangle selection.
+                        return;
+                    }
+
+                    BeginRectangleSelection(position, modifiers);
+                    return;
+                }
+
                 if (modified == false)
                 {
                     if (ScriptLeftButtonGrabbed?.Invoke(_mouselookMode) == true)
@@ -14224,6 +16924,13 @@ namespace LibFopSLop.Avalonia.Controls
                         {
                             mouselook = _mouselookMode,
                         });
+                        return;
+                    }
+
+                    // A press on a build move axis starts a translate drag before the click action,
+                    // grab tool and selection (LLToolCompTranslate::handleMouseDownOnPart).
+                    if (TryBeginManipulatorDrag(position, modifiers))
+                    {
                         return;
                     }
 
@@ -14247,6 +16954,9 @@ namespace LibFopSLop.Avalonia.Controls
                     // a plain left drag that starts on the agent avatar (or its body attachments) as mouse
                     // steering: the view orbits the avatar.
                     var picked = TryPickAt(position, includeTerrain: false, out var pickedId, out _, out var isHudPick);
+                    var pickedAvatarOrAttachment = picked
+                        && isHudPick == false
+                        && IsAvatarOrAttachment(pickedId);
                     var action = ResolveLeftPressAction(
                         picked,
                         isHudPick,
@@ -14261,7 +16971,15 @@ namespace LibFopSLop.Avalonia.Controls
                         _lastPointerPosition = position;
                     }
 
-                    SelectObjectAt(position);
+                    // The camera tool handles avatars and worn attachments; they are not selected
+                    // (LLToolPie::handleLeftClickPick switches to the transient camera tool and
+                    // selects nothing). HUD prims are handled as screen-space buttons and still
+                    // select for touch.
+                    if (pickedAvatarOrAttachment == false)
+                    {
+                        SelectObjectAt(position, modifiers);
+                    }
+
                     if (action == WorldLeftPressAction.SelectAndTouch)
                     {
                         // Re-pick for the face and texture coordinate the touch carries; SelectObjectAt has
@@ -14314,10 +17032,35 @@ namespace LibFopSLop.Avalonia.Controls
                 // lltoolpie.cpp:1428-1438): Ctrl+Shift spins, Ctrl alone drags vertically, and any object
                 // can be grabbed. Alt combinations keep the camera focus/orbit drags below.
                 if ((modifiers & KeyModifiers.Control) != 0
-                    && (modifiers & KeyModifiers.Alt) == 0
-                    && TryBeginObjectGrab(position, modifiers, overrideGrab: true))
+                    && (modifiers & KeyModifiers.Alt) == 0)
                 {
-                    return;
+                    if (TryBeginObjectGrab(position, modifiers, overrideGrab: true))
+                    {
+                        return;
+                    }
+
+                    // The grab tool was still selected even when the pick was empty, non-physical
+                    // or lacked move rights; it must never fall through to camera focus
+                    // (LLToolPie's grab mask). Build mode falls through so Ctrl can extend the
+                    // selection like Shift (LLToolSelect's extend mask).
+                    if (ManipulatorEnabled == false)
+                    {
+                        if (LastGrabRejection == "no-pick"
+                            && _mouselookMode == false
+                            && _flycamMode == false)
+                        {
+                            // The grab tool stays selected over empty ground and shows the NO cursor
+                            // until the button comes up (LLToolGrabBase::handleHoverFailed).
+                            _grabFailureCursorShown = true;
+                            Cursor = new Cursor(StandardCursorType.No);
+                            DiagnosticsHub.Record("pointer", "Grab cursor: no object.", new
+                            {
+                                rejection = LastGrabRejection,
+                            });
+                        }
+
+                        return;
+                    }
                 }
 
                 if (TryPickAt(position, includeTerrain: true, out var focusObjectId, out var hit, out _) == false)
@@ -14344,10 +17087,74 @@ namespace LibFopSLop.Avalonia.Controls
             }
             else if (string.Equals(button, "right", StringComparison.OrdinalIgnoreCase))
             {
+                // LLToolPie only opens the context pie when the camera is not in mouselook; in first
+                // person the right button does nothing (it is not a camera drag either).
+                if (_mouselookMode == true)
+                {
+                    return;
+                }
+
+                // LLToolFocus: holding the right button during a camera drag pushes the avatar
+                // forward and suppresses the pie menu.
+                if (_cameraDragMode != CameraDragMode.None)
+                {
+                    if (_cameraDragForwardHeld == false)
+                    {
+                        _cameraDragForwardHeld = true;
+                        CameraDragForwardRequested?.Invoke(this, new WorldCameraDragForwardRequest(true));
+                        DiagnosticsHub.Record("pointer", "Camera drag forward held.", new { active = true });
+                    }
+
+                    return;
+                }
+
                 // The official viewer spawns the context menu on right mouse down and selects the clicked
                 // object and its family first (LLToolPie::handleRightMouseDown and
                 // LLToolSelect::handleObjectSelection in indra/newview/lltoolpie.cpp/lltoolselect.cpp).
                 // The right button is never used for a camera drag.
+                var contextSelfId = Scene?.CaptureSelfAvatarPresentation().AvatarId ?? Guid.Empty;
+                // HUDs are drawn by the screen-space pass and are not in the world pick mesh. The
+                // official pick includes them, and right-clicking one opens the attachment-self menu
+                // (LLToolPie::handleRightClickPick: object->isAttachment() after the other-avatar
+                // branches). Pick the HUD first so a HUD over the world wins, as it does on screen.
+                var contextViewportSize = new Vector2((float)Bounds.Width, (float)Bounds.Height);
+                if (HudVisible
+                    && contextViewportSize.X > 0
+                    && contextViewportSize.Y > 0
+                    && TryPickHud(position, contextViewportSize, out var hudPick))
+                {
+                    WorldSceneObject? hudWorldObject = null;
+                    if (Scene is { } hudScene)
+                    {
+                        hudScene.TryGetObject(hudPick.ObjectId, out hudWorldObject);
+                    }
+
+                    var hudOwner = ResolveAvatarOwner(hudWorldObject)?.Id ?? contextSelfId;
+                    var hudAttachmentRoot = ResolveAttachmentRoot(hudWorldObject);
+                    var hudOwnerId = hudOwner != Guid.Empty ? hudOwner : contextSelfId;
+                    // HUD space has no meaningful world focus or selection silhouette.
+                    SetSelectedObject(null, clearReason: "context-hud");
+                    ObjectContextRequested?.Invoke(this, new WorldObjectContextRequest(
+                        hudOwnerId,
+                        null,
+                        IsAvatar: true,
+                        IsAttachment: true,
+                        AttachmentPoint: hudWorldObject?.AttachmentPoint ?? 0,
+                        Surface: new WorldObjectContextSurface(
+                            hudPick.FaceIndex,
+                            hudPick.StCoordinate,
+                            hudPick.UvCoordinate),
+                        IsTransientSelection: true,
+                        SelectedRootIds: SelectedRootIds,
+                        AttachmentObjectId: hudAttachmentRoot?.Id ?? hudPick.ObjectId,
+                        IsSelfAttachment: true));
+                    return;
+                }
+
+                var particleOwnerId = TryPickParticleOwner(position, out var pickedParticleOwner) == true
+                    && (contextSelfId == Guid.Empty || pickedParticleOwner != contextSelfId)
+                        ? pickedParticleOwner
+                        : Guid.Empty;
                 WorldObjectContextRequest request;
                 if (TryPickAt(position, includeTerrain: true, out var pickedId, out var hit, out _, out var surface))
                 {
@@ -14357,13 +17164,27 @@ namespace LibFopSLop.Avalonia.Controls
                         Scene?.TryGetObject(pickedId, out worldObject);
                     }
 
-                    SetSelectedObject(
-                        worldObject,
-                        contextSelection: true,
-                        pointAtOffset: worldObject is null ? null : PointAtLocalOffset(worldObject, hit));
+                    Vector3? pointAtOffset = worldObject is null ? null : PointAtLocalOffset(worldObject, hit);
+                    var clickedRoot = ResolveSelectionRoot(worldObject);
+                    if (clickedRoot is not null && _selectionRoots.ContainsKey(clickedRoot.Id))
+                    {
+                        // Right-clicking an object that is already part of a multi-selection keeps the
+                        // whole selection (LLToolSelect::handleObjectSelection's already_selected path);
+                        // the take combined/separate variants then act on every selected root.
+                        FocusSelectedObject(worldObject!, pointAtOffset);
+                    }
+                    else
+                    {
+                        SetSelectedObject(worldObject, contextSelection: true, pointAtOffset: pointAtOffset);
+                    }
+
                     // LLToolPie::handleRightClickPick opens the avatar pie for any object worn by an
                     // avatar (find_avatar_from_object); target the owner, not the attachment prim.
                     var requestAvatar = ResolveAvatarOwner(worldObject);
+                    var attachmentRoot = ResolveAttachmentRoot(worldObject);
+                    var isSelfAttachment = attachmentRoot is not null
+                        && requestAvatar?.Id == contextSelfId
+                        && contextSelfId != Guid.Empty;
                     request = new WorldObjectContextRequest(
                         requestAvatar?.Id ?? pickedId,
                         SecondLifeCoordinates.ToSecondLifePosition(hit),
@@ -14371,12 +17192,28 @@ namespace LibFopSLop.Avalonia.Controls
                         IsAttachmentObject(worldObject),
                         worldObject?.AttachmentPoint ?? 0,
                         surface,
-                        IsTransientSelection: true);
+                        IsTransientSelection: true,
+                        ParticleOwnerId: particleOwnerId,
+                        SelectedRootIds: SelectedRootIds,
+                        AttachmentObjectId: attachmentRoot?.Id ?? Guid.Empty,
+                        IsSelfAttachment: isSelfAttachment);
                 }
                 else
                 {
-                    SetSelectedObject(null);
-                    request = new WorldObjectContextRequest(Guid.Empty, null);
+                    // An empty sky pick shows no pie at all (LLToolPie::handleRightMouseDown's
+                    // no-object/no-particle path); only a picked particle source still offers
+                    // "Block Particle Owner".
+                    if (particleOwnerId == Guid.Empty)
+                    {
+                        return;
+                    }
+
+                    SetSelectedObject(null, clearReason: "context-sky");
+                    request = new WorldObjectContextRequest(
+                        Guid.Empty,
+                        null,
+                        ParticleOwnerId: particleOwnerId,
+                        SelectedRootIds: SelectedRootIds);
                 }
 
                 ObjectContextRequested?.Invoke(this, request);
@@ -14394,6 +17231,13 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             _lastPointerPosition = position;
+            if (_cameraDragUsesModifiers && _cameraDragMode != CameraDragMode.None)
+            {
+                // LLToolCamera::handleMouseDown hides the cursor and recenters it after the pick; the
+                // drag then consumes raw deltas on top of the virtual pointer position. Injected moves
+                // bypass the raw path, so the virtual pointer stays anchored at the press point.
+                TryLockDragCursor();
+            }
         }
 
         private static CameraDragMode GetCameraDragMode(KeyModifiers modifiers)
@@ -14412,6 +17256,15 @@ namespace LibFopSLop.Avalonia.Controls
             if (_cameraDragMode == CameraDragMode.None || camera is null)
             {
                 return;
+            }
+
+            if (_dragCursorLocked && TryReadLockedDragDelta(out var lockedDeltaX, out var lockedDeltaY))
+            {
+                // Raw cursor motion from the hidden centre; move the virtual pointer by the same
+                // amount so the slop/accumulation logic below stays unchanged.
+                position = new Point(
+                    _lastPointerPosition.X + lockedDeltaX,
+                    _lastPointerPosition.Y + lockedDeltaY);
             }
 
             var deltaX = (float)(position.X - _lastPointerPosition.X);
@@ -14475,8 +17328,9 @@ namespace LibFopSLop.Avalonia.Controls
             }
             else
             {
-                // cameraOrbitAround(-dx*rpp) and cameraOrbitOver(-dy*rpp), lltoolfocus.cpp:386-396.
-                camera.Orbit(-deltaX * radiansPerPixel, mode == CameraDragMode.Orbit ? -deltaY * radiansPerPixel : 0);
+                // cameraOrbitAround(-dx*rpp) / cameraOrbitOver(-dy*rpp), lltoolfocus.cpp:386-396, with
+                // the user-requested inverted pitch (pointer-down orbits up instead of down).
+                camera.Orbit(-deltaX * radiansPerPixel, mode == CameraDragMode.Orbit ? deltaY * radiansPerPixel : 0);
                 if (mode == CameraDragMode.Zoom)
                 {
                     // Alt-drag dolly: 0.99^dy, so dragging down zooms in (lltoolfocus.cpp:436-455).
@@ -14488,6 +17342,13 @@ namespace LibFopSLop.Avalonia.Controls
 
         private void EndCameraDrag()
         {
+            UnlockDragCursor();
+            if (_cameraDragForwardHeld)
+            {
+                _cameraDragForwardHeld = false;
+                CameraDragForwardRequested?.Invoke(this, new WorldCameraDragForwardRequest(false));
+            }
+
             _cameraDragMode = CameraDragMode.None;
             _cameraDragAccumulatedX = 0;
             _cameraDragAccumulatedY = 0;
@@ -14844,7 +17705,7 @@ namespace LibFopSLop.Avalonia.Controls
             api.ClearColor(0, 0, 0, 0);
             api.DepthMask(true);
             api.Enable(OpenGlApi.DepthTest);
-            api.Enable(OpenGlApi.CullFaceCapability);
+            SetCullFace(api, true);
             api.Disable(OpenGlApi.Blend);
             api.Clear(OpenGlApi.ColorBufferBit | OpenGlApi.DepthBufferBit);
             api.UseProgram(_program);
@@ -15001,19 +17862,89 @@ namespace LibFopSLop.Avalonia.Controls
             _impostorDepthTexture = 0;
         }
 
-        private void SelectObjectAt(Point pointerPosition)
+        private void SelectObjectAt(Point pointerPosition, KeyModifiers modifiers)
         {
-            if (TryPickAt(pointerPosition, includeTerrain: false, out var objectId, out var hit, out _) == false)
+            // Shift and Ctrl both extend the selection; the official tool's extend_select mask is
+            // MASK_SHIFT|MASK_CONTROL (LLToolSelect::handleObjectSelection). Ctrl is usually claimed
+            // by the grab override before this path, but when it is not, it extends like Shift.
+            var extend = (modifiers & (KeyModifiers.Shift | KeyModifiers.Control)) != 0;
+            if (TryPickAt(pointerPosition, includeTerrain: false, out var objectId, out var hit, out _, out var surface) == false)
             {
-                SetSelectedObject(null);
+                if (extend == false)
+                {
+                    SetSelectedObject(null, clearReason: "left-click-miss");
+                }
+
                 return;
             }
 
             WorldSceneObject? worldObject = null;
             Scene?.TryGetObject(objectId, out worldObject);
-            SetSelectedObject(
-                worldObject,
-                pointAtOffset: worldObject is null ? null : PointAtLocalOffset(worldObject, hit));
+            if (worldObject is null)
+            {
+                if (extend == false)
+                {
+                    SetSelectedObject(null, clearReason: "left-click-miss");
+                }
+
+                return;
+            }
+
+            if (FaceSelectionEnabled && TrySelectFaceAt(worldObject, surface, extend))
+            {
+                return;
+            }
+
+            var pointAtOffset = PointAtLocalOffset(worldObject, hit);
+            if (extend)
+            {
+                ToggleSelectedObject(worldObject, pointAtOffset);
+                return;
+            }
+
+            var root = ResolveSelectionTarget(worldObject);
+            if (root is not null && _selectionRoots.ContainsKey(root.Id))
+            {
+                FocusSelectedObject(worldObject, pointAtOffset);
+                return;
+            }
+
+            SetSelectedObject(worldObject, pointAtOffset: pointAtOffset);
+        }
+
+        /// <summary>
+        /// Diagnostics: selects a world object by id without a pointer pick, optionally adding it to the
+        /// current selection (the same path as Shift+click). Returns false when the object is not in the
+        /// scene. Agents use this to build a multi-object selection and exercise the take variants.
+        /// </summary>
+        public bool SelectObject(Guid objectId, bool extend = false)
+        {
+            EnsureUiThread();
+            if (objectId == Guid.Empty || Scene is not { } scene || scene.TryGetObject(objectId, out var worldObject) == false || worldObject is null)
+            {
+                return false;
+            }
+
+            if (extend)
+            {
+                ToggleSelectedObject(worldObject, pointAtOffset: null);
+            }
+            else
+            {
+                SetSelectedObject(worldObject);
+            }
+
+            return true;
+        }
+
+        /// <summary>Diagnostics: clears the world selection.</summary>
+        public void ClearSelection()
+        {
+            EnsureUiThread();
+            if (HasSelectedObject)
+            {
+                ClearSelection("diagnostics-clear");
+            }
         }
 
         /// <summary>
@@ -15251,6 +18182,24 @@ namespace LibFopSLop.Avalonia.Controls
             return new[] { region.X, region.Y, region.Z };
         }
 
+        /// <summary>
+        /// CLICK_ACTION_IGNORE objects are transparent to interaction picks, like the official
+        /// lineSegmentIntersect rejection while the build tools are closed
+        /// (llvovolume.cpp:4758-4761). Diagnostics picks deliberately bypass this so an agent can
+        /// see what is under the cursor and why a click did nothing.
+        /// </summary>
+        private bool IsPickingIgnored(Guid objectId)
+        {
+            // CLICK_ACTION_IGNORE is only transparent while the build tools are closed; the official
+            // lineSegmentIntersect lets ignored objects through when edit/build mode is active
+            // (llvovolume.cpp:4758-4761). The manipulator toggle tracks the build toolbar state here.
+            return ManipulatorEnabled == false
+                && Scene is { } scene
+                && scene.TryGetObject(objectId, out var worldObject)
+                && worldObject is not null
+                && worldObject.ClickAction == ObjectClickAction.Ignore;
+        }
+
         private bool TryPickAt(Point pointerPosition, bool includeTerrain, out Guid objectId, out Vector3 hit, out bool isHud)
         {
             return TryPickAt(pointerPosition, includeTerrain, out objectId, out hit, out isHud, out _);
@@ -15262,7 +18211,8 @@ namespace LibFopSLop.Avalonia.Controls
             out Guid objectId,
             out Vector3 hit,
             out bool isHud,
-            out WorldObjectContextSurface? surface)
+            out WorldObjectContextSurface? surface,
+            bool pickTransparent = false)
         {
             objectId = Guid.Empty;
             hit = default;
@@ -15296,7 +18246,7 @@ namespace LibFopSLop.Avalonia.Controls
             var nearestDistance = float.PositiveInfinity;
             var picked = false;
             if (_activeMesh is not null
-                && WorldMeshPicker.TryPickSurface(_activeMesh, ray, out var staticPick, includeTerrain, GetModelTransform) == true
+                && WorldMeshPicker.TryPickSurface(_activeMesh, ray, out var staticPick, includeTerrain, GetModelTransform, IsPickingIgnored, pickTransparent) == true
                 && staticPick.Distance < nearestDistance)
             {
                 nearestDistance = staticPick.Distance;
@@ -15306,7 +18256,7 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             if (_activeAvatarMesh is not null
-                && WorldMeshPicker.TryPickSurface(ResolveSkinned(_activeAvatarMesh, _selfSkin), ray, out var avatarPick) == true
+                && WorldMeshPicker.TryPickSurface(ResolveSkinned(_activeAvatarMesh, _selfSkin), ray, out var avatarPick, ignoreObject: IsPickingIgnored, pickTransparent: pickTransparent) == true
                 && avatarPick.Distance < nearestDistance)
             {
                 nearestDistance = avatarPick.Distance;
@@ -15316,7 +18266,7 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             if (_activeRemoteAvatarMesh is not null
-                && WorldMeshPicker.TryPickSurface(ResolveSkinned(_activeRemoteAvatarMesh, _remoteSkin), ray, out var remotePick) == true
+                && WorldMeshPicker.TryPickSurface(ResolveSkinned(_activeRemoteAvatarMesh, _remoteSkin), ray, out var remotePick, ignoreObject: IsPickingIgnored, pickTransparent: pickTransparent) == true
                 && remotePick.Distance < nearestDistance)
             {
                 nearestDistance = remotePick.Distance;
@@ -15326,7 +18276,7 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             if (_activeFlexibleMesh is not null
-                && WorldMeshPicker.TryPickSurface(_activeFlexibleMesh, ray, out var flexiblePick, includeTerrain, GetModelTransform) == true
+                && WorldMeshPicker.TryPickSurface(_activeFlexibleMesh, ray, out var flexiblePick, includeTerrain, GetModelTransform, IsPickingIgnored, pickTransparent) == true
                 && flexiblePick.Distance < nearestDistance)
             {
                 nearestDistance = flexiblePick.Distance;
@@ -15340,6 +18290,170 @@ namespace LibFopSLop.Avalonia.Controls
                 hit = ray.Origin + ray.Direction * nearestDistance;
             }
             return picked;
+        }
+
+        /// <summary>
+        /// The left mouse down pick: both a transparent and a visible surface pick merged with
+        /// LLToolPie's priority list (lltoolpie.cpp:118-169). Right clicks, hover and selection use
+        /// the visible pick only, so transparent surfaces can neither be paid nor right-clicked.
+        /// </summary>
+        private bool TryPickForLeftClick(
+            Point pointerPosition,
+            out Guid objectId,
+            out Vector3 hit,
+            out bool isHud,
+            out WorldObjectContextSurface? surface)
+        {
+            var hasTransparent = TryPickAt(
+                pointerPosition,
+                includeTerrain: false,
+                out var transparentId,
+                out var transparentHit,
+                out var transparentHud,
+                out var transparentSurface,
+                pickTransparent: true);
+            var hasVisible = TryPickAt(
+                pointerPosition,
+                includeTerrain: false,
+                out var visibleId,
+                out var visibleHit,
+                out var visibleHud,
+                out var visibleSurface);
+
+            if (hasTransparent == false && hasVisible == false)
+            {
+                objectId = Guid.Empty;
+                hit = default;
+                isHud = false;
+                surface = null;
+                return false;
+            }
+
+            var chooseTransparent = hasVisible == false
+                || (hasTransparent == true && transparentId == visibleId)
+                || (hasTransparent == true
+                    && WorldPickPriority.ChooseTransparentPick(
+                        IsPickedAttachment(transparentId),
+                        IsPickedActionable(transparentId),
+                        IsPickedAttachment(visibleId),
+                        IsPickedActionable(visibleId)));
+            if (chooseTransparent == true && hasTransparent == true)
+            {
+                objectId = transparentId;
+                hit = transparentHit;
+                isHud = transparentHud;
+                surface = transparentSurface;
+                return true;
+            }
+
+            objectId = visibleId;
+            hit = visibleHit;
+            isHud = visibleHud;
+            surface = visibleSurface;
+            return hasVisible;
+        }
+
+        /// <summary>
+        /// The right-click particle pick: the nearest live particle under the pointer and its source
+        /// owner, mirroring LLViewerWindow's mParticleOwnerID fill (llviewerwindow.cpp:6575-6585).
+        /// Feeds the Block Particle Owner context-menu entry.
+        /// </summary>
+        private bool TryPickParticleOwner(Point pointerPosition, out Guid ownerId)
+        {
+            ownerId = Guid.Empty;
+            var viewportSize = new Vector2((float)Bounds.Width, (float)Bounds.Height);
+            if (_renderedViewProjection is not { } viewProjection
+                || viewportSize.X <= 0
+                || viewportSize.Y <= 0
+                || WorldMeshPicker.TryCreateRay(
+                    new Vector2((float)pointerPosition.X, (float)pointerPosition.Y),
+                    viewportSize,
+                    viewProjection,
+                    out var renderRay) == false)
+            {
+                return false;
+            }
+
+            // Particles live in region Z-up coordinates; convert the unprojected render ray back.
+            var origin = SecondLifeCoordinates.ToSecondLifePosition(renderRay.Origin);
+            var target = SecondLifeCoordinates.ToSecondLifePosition(renderRay.Origin + renderRay.Direction);
+            return _particles.TryPickParticleOwner(new WorldRay(origin, target - origin), out ownerId);
+        }
+
+        /// <summary>True when the object is a worn attachment or part of one (LLViewerObject::isAttachment).</summary>
+        private bool IsPickedAttachment(Guid objectId)
+        {
+            if (Scene is not { } scene
+                || scene.TryGetObject(objectId, out var worldObject) == false
+                || worldObject is null)
+            {
+                return false;
+            }
+
+            var current = worldObject;
+            for (var depth = 0; depth < 64; depth++)
+            {
+                if (current.AttachmentPoint != 0)
+                {
+                    return true;
+                }
+
+                if (current.ParentLocalId == 0
+                    || scene.TryGetObjectByLocalId(current.ParentLocalId, out var parent) == false
+                    || parent is null)
+                {
+                    return false;
+                }
+
+                current = parent;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// LLToolPie's actionable test: the resolved click action is not Disabled/Ignore, and the
+        /// object or its root handles touch or carries a typed action (lltoolpie.cpp:147-159).
+        /// Avatars always count, since their pick opens the avatar pie.
+        /// </summary>
+        private bool IsPickedActionable(Guid objectId)
+        {
+            if (Scene is not { } scene
+                || scene.TryGetObject(objectId, out var picked) == false
+                || picked is null)
+            {
+                return false;
+            }
+
+            if (picked.Shape == WorldPrimitiveShape.Avatar)
+            {
+                return true;
+            }
+
+            var root = picked;
+            while (root.ParentLocalId != 0
+                && scene.TryGetObjectByLocalId(root.ParentLocalId, out var parent)
+                && parent is not null)
+            {
+                root = parent;
+            }
+
+            var action = ResolveClickAction(
+                picked.ClickAction,
+                root.Id == picked.Id ? ObjectClickAction.Touch : root.ClickAction);
+            if (action is ObjectClickAction.Disabled or ObjectClickAction.Ignore)
+            {
+                return false;
+            }
+
+            if (((picked.Flags | root.Flags) & ObjectFlags.HandlesTouch) != 0)
+            {
+                return true;
+            }
+
+            return action is ObjectClickAction.Sit or ObjectClickAction.Pay or ObjectClickAction.Buy
+                or ObjectClickAction.Open or ObjectClickAction.Play or ObjectClickAction.OpenMedia
+                or ObjectClickAction.Zoom;
         }
 
         /// <summary>Picks the HUD mesh with the same orthographic projection used by the HUD pass.</summary>
@@ -15424,7 +18538,7 @@ namespace LibFopSLop.Avalonia.Controls
         /// flexible mesh) with material identity, sizes and bounds. Use it to explain batch counts,
         /// find tiny batches worth merging, and see which materials span the most draw calls.
         /// </summary>
-        internal object DescribeDrawBatches(int limit, string? sort)
+        internal object DescribeDrawBatches(int limit, string? sort, string? kind = null)
         {
             var rows = new List<(string Kind, int Cell, WorldDrawBatch Batch)>();
             if (_staticMeshUsesCells == true)
@@ -15467,6 +18581,15 @@ namespace LibFopSLop.Avalonia.Controls
                 {
                     rows.Add(("flexible", -1, batch));
                 }
+            }
+
+            if (string.IsNullOrWhiteSpace(kind) == false)
+            {
+                // Agent diagnostics: narrow the totals and rows to one mesh (static/self/remote/flexible)
+                // so a tiny-batch or shared-material question can be answered per pass.
+                rows = rows
+                    .Where(row => string.Equals(row.Kind, kind, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
             }
 
             var materialGroups = new Dictionary<WorldSurfaceMaterial, int>();
@@ -15540,18 +18663,94 @@ namespace LibFopSLop.Avalonia.Controls
                     startIndex = row.Batch.StartIndex,
                     indexCount = row.Batch.IndexCount,
                     triangles = Math.Max(0, row.Batch.IndexCount) / 3,
-                    center = new[] { row.Batch.SortCenter.X, row.Batch.SortCenter.Y, row.Batch.SortCenter.Z },
-                    radius = row.Batch.BoundingRadius,
+                    // A malformed face/transform can carry NaN or infinite bounds and material
+                    // values; System.Text.Json refuses to serialize those (the whole /batches
+                    // response failed for live flexible batches). Emit zeroes so the endpoint stays
+                    // usable and flag the row instead.
+                    nonFinite = HasNonFiniteBatchValues(row.Batch),
+                    center = new[]
+                    {
+                        FiniteOrZero(row.Batch.SortCenter.X),
+                        FiniteOrZero(row.Batch.SortCenter.Y),
+                        FiniteOrZero(row.Batch.SortCenter.Z),
+                    },
+                    radius = FiniteOrZero(row.Batch.BoundingRadius),
                     modelObjectId = row.Batch.ModelObjectId,
                     terrain = row.Batch.IsTerrain,
                     water = row.Batch.Material.IsWater,
                     exclusion = row.Batch.Material.WaterExclusion,
                     textureId = row.Batch.Material.TextureId,
+                    normalTextureId = row.Batch.Material.NormalTextureId,
+                    specularTextureId = row.Batch.Material.SpecularTextureId,
+                    color = new[]
+                    {
+                        FiniteOrZero(row.Batch.Material.Color.X),
+                        FiniteOrZero(row.Batch.Material.Color.Y),
+                        FiniteOrZero(row.Batch.Material.Color.Z),
+                        FiniteOrZero(row.Batch.Material.Color.W),
+                    },
+                    textureScale = new[]
+                    {
+                        FiniteOrZero(row.Batch.Material.TextureScale.X),
+                        FiniteOrZero(row.Batch.Material.TextureScale.Y),
+                    },
+                    textureOffset = new[]
+                    {
+                        FiniteOrZero(row.Batch.Material.TextureOffset.X),
+                        FiniteOrZero(row.Batch.Material.TextureOffset.Y),
+                    },
+                    textureRotation = FiniteOrZero(row.Batch.Material.TextureRotation),
+                    textureCoordinateSet = row.Batch.Material.TextureCoordinateSet,
+                    planarMapping = row.Batch.Material.PlanarMapping,
+                    // The build baked this face's base transform into UV0 (UV1 keeps the surface
+                    // coordinate), so faces differing only by scale/offset share a batch.
+                    textureTransformBaked = row.Batch.Material.TextureTransformBaked,
+                    legacyMaterialId = row.Batch.Material.LegacyMaterialId,
+                    pbrMaterialId = row.Batch.Material.PbrMaterialId,
+                    normalScale = FiniteOrZero(row.Batch.Material.NormalScale),
+                    glow = FiniteOrZero(row.Batch.Material.Glow),
+                    shiny = FiniteOrZero(row.Batch.Material.Shiny),
+                    bump = row.Batch.Material.Bump,
+                    animateTexture = row.Batch.Material.TextureAnimation is not null,
+                    autoDetectAlpha = row.Batch.Material.AutoDetectAlpha,
+                    centeredTransform = row.Batch.Material.UsesCenteredTextureTransform,
+                    flipV = row.Batch.Material.FlipTextureV,
                     alpha = row.Batch.Material.AlphaMode.ToString(),
                     doubleSided = row.Batch.Material.DoubleSided,
                     fullbright = row.Batch.Material.Fullbright,
                 }).ToArray(),
             };
+        }
+
+        private static float FiniteOrZero(float value)
+        {
+            return float.IsFinite(value) ? value : 0f;
+        }
+
+        /// <summary>
+        /// True when a built batch carries a NaN/infinite bound or material value. The JSON
+        /// diagnostics sanitize those values and set <c>nonFinite</c> so an agent can still fetch
+        /// /batches and find the malformed geometry instead of losing the whole response.
+        /// </summary>
+        private static bool HasNonFiniteBatchValues(WorldDrawBatch batch)
+        {
+            var material = batch.Material;
+            return !float.IsFinite(batch.SortCenter.X)
+                || !float.IsFinite(batch.SortCenter.Y)
+                || !float.IsFinite(batch.SortCenter.Z)
+                || !float.IsFinite(batch.BoundingRadius)
+                || !float.IsFinite(material.TextureScale.X)
+                || !float.IsFinite(material.TextureScale.Y)
+                || !float.IsFinite(material.TextureOffset.X)
+                || !float.IsFinite(material.TextureOffset.Y)
+                || !float.IsFinite(material.TextureRotation)
+                || !float.IsFinite(material.NormalScale)
+                || !float.IsFinite(material.Glow)
+                || !float.IsFinite(material.Shiny)
+                || !float.IsFinite(material.Color.X)
+                || !float.IsFinite(material.Color.Y)
+                || !float.IsFinite(material.Color.Z)
+                || !float.IsFinite(material.Color.W);
         }
 
         /// <summary>Diagnostics: every HUD triangle hit under a viewport point, nearest first.</summary>
@@ -15643,6 +18842,20 @@ namespace LibFopSLop.Avalonia.Controls
                 : null;
         }
 
+        /// <summary>True for any avatar or worn attachment; the camera tool picks these without selecting them.</summary>
+        private bool IsAvatarOrAttachment(Guid objectId)
+        {
+            if (Scene is not { } scene
+                || objectId == Guid.Empty
+                || scene.TryGetObject(objectId, out var worldObject) == false
+                || worldObject is null)
+            {
+                return false;
+            }
+
+            return worldObject.Shape == WorldPrimitiveShape.Avatar || IsAttachmentObject(worldObject);
+        }
+
         /// <summary>True for the local avatar or any object worn by it, which the official camera tool uses for mouse steering.</summary>
         private bool IsSelfAvatarOrAttachment(Guid objectId)
         {
@@ -15688,24 +18901,147 @@ namespace LibFopSLop.Avalonia.Controls
             return false;
         }
 
-        private void SetSelectedObject(WorldSceneObject? worldObject, bool contextSelection = false, Vector3? pointAtOffset = null)
+        private void SetSelectedObject(
+            WorldSceneObject? worldObject,
+            bool contextSelection = false,
+            Vector3? pointAtOffset = null,
+            string? clearReason = null)
+        {
+            CancelManipulatorDrag("selection");
+            ClearSelectedFaces();
+            if (worldObject is null)
+            {
+                ClearSelection(clearReason);
+                return;
+            }
+
+            var root = ResolveSelectionTarget(worldObject);
+            _selectionRoots.Clear();
+            _selectionRoots[root.Id] = root;
+            CommitSelection(worldObject, contextSelection, pointAtOffset);
+        }
+
+        /// <summary>
+        /// The object a click stores in the selection: the picked child prim while EditLinkedParts is
+        /// on, otherwise its linkset root (LLToolSelect::handleObjectSelection's ignore_group).
+        /// </summary>
+        private WorldSceneObject ResolveSelectionTarget(WorldSceneObject worldObject)
+        {
+            return EditLinkedParts ? worldObject : ResolveSelectionRoot(worldObject) ?? worldObject;
+        }
+
+        /// <summary>
+        /// Shift-click adds or removes one linkset family, matching LLToolSelect::handleObjectSelection's
+        /// extend_select path (indra/newview/lltoolselect.cpp:95,130-153).
+        /// </summary>
+        private void ToggleSelectedObject(WorldSceneObject worldObject, Vector3? pointAtOffset)
+        {
+            CancelManipulatorDrag("selection");
+            ClearSelectedFaces();
+            var root = ResolveSelectionTarget(worldObject);
+            if (_selectionRoots.Remove(root.Id) == true)
+            {
+                if (_selectionRoots.Count == 0)
+                {
+                    ClearSelection("left-click-deselect");
+                    return;
+                }
+
+                // If the removed family owned the focus, move focus to a remaining selected root.
+                var focusRoot = _selectedObject is { } focus ? ResolveSelectionTarget(focus) : null;
+                if (focusRoot is null
+                    || focusRoot.Id == root.Id
+                    || _selectionRoots.ContainsKey(focusRoot.Id) == false)
+                {
+                    var next = _selectionRoots.Values.OrderBy(candidate => candidate.Id).First();
+                    CommitSelection(next, contextSelection: false, pointAtOffset: null);
+                    return;
+                }
+
+                RefreshSelectionAfterSetChange();
+                return;
+            }
+
+            _selectionRoots[root.Id] = root;
+            CommitSelection(worldObject, contextSelection: false, pointAtOffset);
+        }
+
+        /// <summary>
+        /// A plain click on an object that is already part of the selection keeps the rest of the
+        /// selection and only moves the focus, mirroring the official already_selected path that skips
+        /// deselectAll before selecting the clicked family (lltoolselect.cpp:164-177).
+        /// </summary>
+        private void FocusSelectedObject(WorldSceneObject worldObject, Vector3? pointAtOffset)
+        {
+            ClearSelectedFaces();
+            if (_selectionRoots.Count == 0)
+            {
+                SetSelectedObject(worldObject, pointAtOffset: pointAtOffset);
+                return;
+            }
+
+            CommitSelection(worldObject, contextSelection: false, pointAtOffset);
+        }
+
+        private void CommitSelection(WorldSceneObject focus, bool contextSelection, Vector3? pointAtOffset)
         {
             var previousHasSelection = HasSelectedObject;
-            _selectedObjectId = worldObject?.Id ?? Guid.Empty;
-            _selectedObject = worldObject;
-            _selectionIsContext = contextSelection && worldObject is not null;
-            _selectionFamily = BuildSelectionFamily(worldObject);
-            _selectionFamilySet = new HashSet<Guid>(_selectionFamily);
-            _selectionFamilyHash = WorldSelectionGeometry.ComputeFamilyHash(_selectionFamily);
+            _selectedObjectId = focus.Id;
+            _selectedObject = focus;
+            _selectionIsContext = contextSelection;
+            RebuildSelectionFamily();
             InvalidateSelectionGeometry();
-            SelectedObjectText = worldObject is null
-                ? string.Empty
-                : $"Selected {worldObject.Shape} (local ID {worldObject.LocalId})";
+            UpdateSelectedObjectText();
             RaisePropertyChanged(HasSelectedObjectProperty, previousHasSelection, HasSelectedObject);
             // LLSelectMgr::updatePointAt broadcasts the selection hint whenever the target changes; avatars
             // and attachments are refused by LLAgentCamera::setPointAt, which PublishPointAt mirrors.
-            PublishPointAt(worldObject, pointAtOffset);
+            PublishPointAt(focus, pointAtOffset);
+            // The selection also drives the look-at target (LLAgentCamera::setLookAt LOOKAT_TARGET_SELECT),
+            // where avatars are valid; this event is independent of the point-at refusal rules.
+            LookAtChanged?.Invoke(this, new WorldLookAtRequest(focus.Id, pointAtOffset ?? Vector3.Zero));
             RequestNextFrameRendering();
+        }
+
+        private void RefreshSelectionAfterSetChange()
+        {
+            RebuildSelectionFamily();
+            InvalidateSelectionGeometry();
+            UpdateSelectedObjectText();
+            RequestNextFrameRendering();
+        }
+
+        private void ClearSelection(string? clearReason)
+        {
+            CancelManipulatorDrag(clearReason ?? "selection-cleared");
+            ClearSelectedFaces();
+            var previousHasSelection = HasSelectedObject;
+            _lastSelectionClearReason = clearReason ?? "unspecified";
+            _selectionIsContext = false;
+            _selectedObjectId = Guid.Empty;
+            _selectedObject = null;
+            _selectionRoots.Clear();
+            _selectionFamily = [];
+            _selectionFamilySet = [];
+            _selectionFamilyHash = 0;
+            InvalidateSelectionGeometry();
+            SelectedObjectText = string.Empty;
+            RaisePropertyChanged(HasSelectedObjectProperty, previousHasSelection, false);
+            PublishPointAt(null);
+            LookAtChanged?.Invoke(this, new WorldLookAtRequest(Guid.Empty, Vector3.Zero));
+            RequestNextFrameRendering();
+        }
+
+        private void UpdateSelectedObjectText()
+        {
+            if (_selectedObject is null || _selectionRoots.Count == 0)
+            {
+                SelectedObjectText = string.Empty;
+                return;
+            }
+
+            SelectedObjectText = _selectionRoots.Count == 1
+                ? $"Selected {_selectedObject.Shape} (local ID {_selectedObject.LocalId})"
+                : $"Selected {_selectionRoots.Count} objects ({_selectedObject.Shape} local ID {_selectedObject.LocalId})";
         }
 
         /// <summary>True when the object is worn by an avatar, directly or through a linkset ancestor.</summary>
@@ -15786,10 +19122,56 @@ namespace LibFopSLop.Avalonia.Controls
             return null;
         }
 
-        private static Matrix4x4 CreateViewProjection(
+        /// <summary>
+        /// The attachment linkset root for a picked part (its parent is an avatar), or null for a
+        /// world object. Detach and the attachment-self menu act on this root, not a child prim.
+        /// </summary>
+        private WorldSceneObject? ResolveAttachmentRoot(WorldSceneObject? worldObject)
+        {
+            if (worldObject is null || worldObject.Shape == WorldPrimitiveShape.Avatar)
+            {
+                return null;
+            }
+
+            if (Scene is not { } scene)
+            {
+                return worldObject.AttachmentPoint != 0 ? worldObject : null;
+            }
+
+            if (worldObject.AttachmentPoint != 0
+                && (worldObject.ParentLocalId == 0
+                    || scene.TryGetObjectByLocalId(worldObject.ParentLocalId, out var immediateParent) == false
+                    || immediateParent?.Shape == WorldPrimitiveShape.Avatar))
+            {
+                return worldObject;
+            }
+
+            var current = worldObject;
+            for (var depth = 0; depth < 64; depth++)
+            {
+                if (current.ParentLocalId == 0
+                    || scene.TryGetObjectByLocalId(current.ParentLocalId, out var parent) == false
+                    || parent is null)
+                {
+                    return null;
+                }
+
+                if (parent.Shape == WorldPrimitiveShape.Avatar)
+                {
+                    return current;
+                }
+
+                current = parent;
+            }
+
+            return null;
+        }
+
+        internal static Matrix4x4 CreateViewProjection(
             WorldCameraPose cameraPose,
             float aspectRatio,
-            float farPlane)
+            float farPlane,
+            float fieldOfViewRadians = WorldCamera.DefaultFieldOfView)
         {
             var eye = SecondLifeCoordinates.ToRenderPosition(cameraPose.Eye);
             var target = SecondLifeCoordinates.ToRenderPosition(cameraPose.Focus);
@@ -15801,7 +19183,11 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             var view = Matrix4x4.CreateLookAt(eye, target, Vector3.Normalize(up));
-            var projection = Matrix4x4.CreatePerspectiveFieldOfView(MathF.PI / 3f, aspectRatio, 0.1f, farPlane);
+            var projection = Matrix4x4.CreatePerspectiveFieldOfView(
+                WorldCamera.ClampFieldOfView(fieldOfViewRadians),
+                aspectRatio,
+                0.1f,
+                farPlane);
             return view * projection;
         }
 

@@ -56,6 +56,235 @@ public sealed class WorldSelectionGeometryTests
     }
 
     [Fact]
+    public void PackedStaticCellExtractionUsesPickTagsInsteadOfRetainedVertices()
+    {
+        var selectedId = Guid.NewGuid();
+        var otherId = Guid.NewGuid();
+        WorldVertex[] vertices =
+        [
+            CreateVertex(new Vector3(1, 0, 0), selectedId),
+            CreateVertex(new Vector3(2, 0, 0), selectedId),
+            CreateVertex(new Vector3(1, 1, 0), selectedId),
+            CreateVertex(new Vector3(40, 0, 0), otherId),
+            CreateVertex(new Vector3(41, 0, 0), otherId),
+            CreateVertex(new Vector3(40, 1, 0), otherId),
+        ];
+        var packed = new byte[vertices.Length * WorldVertexPacker.Stride];
+        for (var index = 0; index < vertices.Length; index++)
+        {
+            WorldVertexPacker.Write(packed, index * WorldVertexPacker.Stride, vertices[index]);
+        }
+
+        var cell = new WorldStaticCellLayout(
+            0,
+            0,
+            0,
+            [],
+            [0u, 1u, 2u, 3u, 4u, 5u],
+            [],
+            new Vector3(1, 0, 0),
+            2,
+            Reused: false)
+        {
+            PackedVertices = packed,
+            // Object index 0 (selected) for the first triangle, index 1 (other) for the second.
+            PickTags = [1u << 8, 1u << 8, 1u << 8, 2u << 8, 2u << 8, 2u << 8],
+            PickVertexObjects =
+            [
+                new WorldPickVertexObject(selectedId, 0),
+                new WorldPickVertexObject(otherId, 0),
+            ],
+        };
+        var mesh = new WorldMesh([], [], [], NoTextures, 12)
+        {
+            StaticCells = [cell],
+        };
+
+        var geometry = WorldSelectionGeometry.Extract(mesh, null, new HashSet<Guid> { selectedId });
+
+        Assert.False(geometry.IsEmpty);
+        Assert.Equal(3, geometry.VertexCount);
+        Assert.Equal(new Vector3(1, 0, 0), geometry.Minimum);
+        Assert.Equal(new Vector3(2, 1, 0), geometry.Maximum);
+        Assert.Equal(new[] { selectedId }, geometry.ModelObjectIds);
+        Assert.Equal(1f, geometry.Normals[2], 3);
+    }
+
+    [Fact]
+    public void PackedCellPrefilterConsultsBothPickTables()
+    {
+        var selectedId = Guid.NewGuid();
+        var otherId = Guid.NewGuid();
+        WorldVertex[] vertices =
+        [
+            CreateVertex(new Vector3(1, 0, 0), selectedId),
+            CreateVertex(new Vector3(2, 0, 0), selectedId),
+            CreateVertex(new Vector3(1, 1, 0), selectedId),
+        ];
+        var packed = new byte[vertices.Length * WorldVertexPacker.Stride];
+        for (var index = 0; index < vertices.Length; index++)
+        {
+            WorldVertexPacker.Write(packed, index * WorldVertexPacker.Stride, vertices[index]);
+        }
+
+        var cell = new WorldStaticCellLayout(
+            0,
+            0,
+            0,
+            [],
+            [0u, 1u, 2u],
+            [],
+            new Vector3(1, 0, 0),
+            2,
+            Reused: false)
+        {
+            PackedVertices = packed,
+            PickTags = [1u << 8, 1u << 8, 1u << 8],
+            PickVertexObjects = [new WorldPickVertexObject(selectedId, 0)],
+            // The coarse pick table is deliberately missing the selected object; the per-vertex
+            // tags are authoritative for extraction, so the cell must not be skipped.
+            PickTable = new WorldPickTable(
+                [new WorldPickObject(otherId, Vector3.Zero, 1f, 0, 0)],
+                [],
+                hasUntrackedTriangles: false),
+        };
+        var mesh = new WorldMesh([], [], [], NoTextures, 12)
+        {
+            StaticCells = [cell],
+        };
+
+        var geometry = WorldSelectionGeometry.Extract(mesh, null, new HashSet<Guid> { selectedId });
+
+        Assert.False(geometry.IsEmpty);
+        Assert.Equal(3, geometry.VertexCount);
+        Assert.Equal(new[] { selectedId }, geometry.ModelObjectIds);
+    }
+
+    [Fact]
+    public void LegacyCellWithARetainedVertexArrayIsScannedEvenWithoutAPickMatch()
+    {
+        var selectedId = Guid.NewGuid();
+        var otherId = Guid.NewGuid();
+        var cell = new WorldStaticCellLayout(
+            0,
+            0,
+            0,
+            [
+                CreateVertex(new Vector3(1, 0, 0), selectedId),
+                CreateVertex(new Vector3(2, 0, 0), selectedId),
+                CreateVertex(new Vector3(1, 1, 0), selectedId),
+            ],
+            [0u, 1u, 2u],
+            [],
+            new Vector3(1, 0, 0),
+            2,
+            Reused: false)
+        {
+            // Legacy cells do not keep packed pick tags, so the coarse table cannot pre-filter them.
+            PickTable = new WorldPickTable(
+                [new WorldPickObject(otherId, Vector3.Zero, 1f, 0, 3)],
+                [0u, 1u, 2u],
+                hasUntrackedTriangles: false),
+        };
+        var mesh = new WorldMesh([], [], [], NoTextures, 13)
+        {
+            StaticCells = [cell],
+        };
+
+        var geometry = WorldSelectionGeometry.Extract(mesh, null, new HashSet<Guid> { selectedId });
+
+        Assert.False(geometry.IsEmpty);
+        Assert.Equal(3, geometry.VertexCount);
+        Assert.Equal(new[] { selectedId }, geometry.ModelObjectIds);
+    }
+
+    [Fact]
+    public void FaceExtractionSelectsOnlyTheRequestedTextureEntry()
+    {
+        var objectId = Guid.NewGuid();
+        var mesh = new WorldMesh(
+            [
+                // Global material slots 7 and 9; the mapping resolves them to faces 0 and 1.
+                CreateVertex(new Vector3(0, 0, 0), objectId, materialSlot: 7),
+                CreateVertex(new Vector3(1, 0, 0), objectId, materialSlot: 7),
+                CreateVertex(new Vector3(0, 1, 0), objectId, materialSlot: 7),
+                CreateVertex(new Vector3(10, 0, 0), objectId, materialSlot: 9),
+                CreateVertex(new Vector3(11, 0, 0), objectId, materialSlot: 9),
+                CreateVertex(new Vector3(10, 1, 0), objectId, materialSlot: 9),
+            ],
+            [0u, 1u, 2u, 3u, 4u, 5u],
+            [],
+            NoTextures,
+            21)
+        {
+            MaterialFaceIndices = [-1, -1, -1, -1, -1, -1, -1, 0, -1, 1],
+        };
+
+        var geometry = WorldSelectionGeometry.ExtractFaces(
+            mesh,
+            null,
+            new HashSet<WorldFaceSelection> { new(objectId, 1) });
+
+        Assert.False(geometry.IsEmpty);
+        Assert.Equal(3, geometry.VertexCount);
+        Assert.Equal(new Vector3(10, 0, 0), geometry.Minimum);
+        Assert.Equal(new Vector3(11, 1, 0), geometry.Maximum);
+        Assert.Equal(new[] { objectId }, geometry.ModelObjectIds);
+    }
+
+    [Fact]
+    public void PackedFaceExtractionUsesTheRelativeFaceSlot()
+    {
+        var objectId = Guid.NewGuid();
+        WorldVertex[] vertices =
+        [
+            CreateVertex(new Vector3(0, 0, 0), objectId, materialSlot: 5),
+            CreateVertex(new Vector3(1, 0, 0), objectId, materialSlot: 5),
+            CreateVertex(new Vector3(0, 1, 0), objectId, materialSlot: 5),
+            CreateVertex(new Vector3(10, 0, 0), objectId, materialSlot: 6),
+            CreateVertex(new Vector3(11, 0, 0), objectId, materialSlot: 6),
+            CreateVertex(new Vector3(10, 1, 0), objectId, materialSlot: 6),
+        ];
+        var packed = new byte[vertices.Length * WorldVertexPacker.Stride];
+        for (var index = 0; index < vertices.Length; index++)
+        {
+            WorldVertexPacker.Write(packed, index * WorldVertexPacker.Stride, vertices[index]);
+        }
+
+        var cell = new WorldStaticCellLayout(
+            0,
+            0,
+            0,
+            [],
+            [0u, 1u, 2u, 3u, 4u, 5u],
+            [],
+            new Vector3(0, 0, 0),
+            20,
+            Reused: false)
+        {
+            PackedVertices = packed,
+            // The tag's low byte is the face index relative to the object's first material slot
+            // (5), not the cell material slot. Selecting face 1 keeps only the second triangle.
+            PickTags = [1u << 8, 1u << 8, 1u << 8, (1u << 8) | 1u, (1u << 8) | 1u, (1u << 8) | 1u],
+            PickVertexObjects = [new WorldPickVertexObject(objectId, 5)],
+        };
+        var mesh = new WorldMesh([], [], [], NoTextures, 22)
+        {
+            StaticCells = [cell],
+        };
+
+        var geometry = WorldSelectionGeometry.ExtractFaces(
+            mesh,
+            null,
+            new HashSet<WorldFaceSelection> { new(objectId, 1) });
+
+        Assert.False(geometry.IsEmpty);
+        Assert.Equal(3, geometry.VertexCount);
+        Assert.Equal(new Vector3(10, 0, 0), geometry.Minimum);
+        Assert.Equal(new Vector3(11, 1, 0), geometry.Maximum);
+    }
+
+    [Fact]
     public void DynamicModelObjectVerticesAreTransformedIntoRenderSpace()
     {
         var objectId = Guid.NewGuid();
@@ -219,6 +448,26 @@ public sealed class WorldSelectionGeometryTests
     }
 
     [Fact]
+    public void FamilyCollectionIsScopedByRegionForRepeatedLocalIds()
+    {
+        var rootA = Guid.NewGuid();
+        var childA = Guid.NewGuid();
+        var rootB = Guid.NewGuid();
+        var childB = Guid.NewGuid();
+        WorldSceneObject[] objects =
+        [
+            CreateObject(rootA, 10, 0, regionHandle: 1),
+            CreateObject(childA, 11, 10, regionHandle: 1),
+            CreateObject(rootB, 10, 0, regionHandle: 2),
+            CreateObject(childB, 11, 10, regionHandle: 2),
+        ];
+
+        var family = WorldSelectionGeometry.CollectFamily(objects, rootA);
+
+        Assert.Equal(new[] { rootA, childA }.Order().ToArray(), family);
+    }
+
+    [Fact]
     public void FamilyCollectionLeavesAvatarsAndUnknownObjectsAlone()
     {
         var avatarId = Guid.NewGuid();
@@ -235,15 +484,63 @@ public sealed class WorldSelectionGeometryTests
         Assert.Equal(new[] { unknownId }, WorldSelectionGeometry.CollectFamily(objects, unknownId));
     }
 
+    [Fact]
+    public void MultiFamilyCollectionUnionsEverySelectedLinkset()
+    {
+        var rootA = Guid.NewGuid();
+        var childA = Guid.NewGuid();
+        var grandchildA = Guid.NewGuid();
+        var rootB = Guid.NewGuid();
+        var childB = Guid.NewGuid();
+        var unrelated = Guid.NewGuid();
+        WorldSceneObject[] objects =
+        [
+            CreateObject(rootA, 30, 0),
+            CreateObject(childA, 31, 30),
+            CreateObject(grandchildA, 32, 31),
+            CreateObject(rootB, 40, 0),
+            CreateObject(childB, 41, 40),
+            CreateObject(unrelated, 50, 0),
+        ];
+
+        var families = WorldSelectionGeometry.CollectFamilies(objects, [childA, childB]);
+
+        Assert.Equal(
+            new[] { rootA, childA, grandchildA, rootB, childB }.Order().ToArray(),
+            families);
+        Assert.DoesNotContain(unrelated, families);
+        Assert.Empty(WorldSelectionGeometry.CollectFamilies(objects, []));
+    }
+
+    [Fact]
+    public void MultiFamilyCollectionKeepsUnknownIdsAndSkipsAvatarAttachments()
+    {
+        var avatarId = Guid.NewGuid();
+        var attachmentId = Guid.NewGuid();
+        var unknownId = Guid.NewGuid();
+        WorldSceneObject[] objects =
+        [
+            CreateObject(avatarId, 60, 0, WorldPrimitiveShape.Avatar),
+            CreateObject(attachmentId, 61, 60),
+        ];
+
+        var families = WorldSelectionGeometry.CollectFamilies(objects, [avatarId, unknownId]);
+
+        Assert.Equal(new[] { avatarId, unknownId }.Order().ToArray(), families);
+        Assert.DoesNotContain(attachmentId, families);
+    }
+
     private static WorldVertex CreateVertex(
         Vector3 position,
         Guid objectId,
-        Guid modelObjectId = default)
+        Guid modelObjectId = default,
+        int materialSlot = 0)
     {
         return new WorldVertex(position, Vector3.UnitZ, Vector2.Zero, Vector4.One)
         {
             ObjectId = objectId,
             ModelObjectId = modelObjectId,
+            MaterialSlot = materialSlot,
         };
     }
 
@@ -251,7 +548,8 @@ public sealed class WorldSelectionGeometryTests
         Guid id,
         uint localId,
         uint parentLocalId,
-        WorldPrimitiveShape shape = WorldPrimitiveShape.Box)
+        WorldPrimitiveShape shape = WorldPrimitiveShape.Box,
+        ulong regionHandle = 0)
     {
         return new WorldSceneObject(
             id,
@@ -261,6 +559,9 @@ public sealed class WorldSelectionGeometryTests
             Quaternion.Identity,
             Vector3.One,
             shape,
-            Vector4.One);
+            Vector4.One)
+        {
+            RegionHandle = regionHandle,
+        };
     }
 }

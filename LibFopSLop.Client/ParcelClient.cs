@@ -67,9 +67,20 @@ namespace LibFopSLop.Client
     /// <summary>Published for the hovered-parcel reply (HOVERED_PARCEL_SEQ_ID), which does not replace the agent parcel.</summary>
     public sealed record ParcelHoveredEvent(SimParcelProperties Parcel) : ClientEvent;
 
-    /// <summary>Published for a collision parcel reply (-20000 not in group, -30000 banned, -40000 not on list).</summary>
-    public sealed record ParcelCollisionReceivedEvent(SimParcelProperties Parcel) : ClientEvent;
+    /// <summary>
+    /// Published for a collision parcel reply (-20000 not in group, -30000 banned, -40000 not on list).
+    /// The parcel carries the simulator's 64x64 blocked-cell bitmap that the ban-line renderer needs;
+    /// <paramref name="RegionHandle"/> locates that bitmap in scene space.
+    /// </summary>
+    public sealed record ParcelCollisionReceivedEvent(SimParcelProperties Parcel, ulong RegionHandle = 0) : ClientEvent;
 
+    /// <summary>Parcel collision reply sequence ids (llviewerparcelmgr.cpp's COLLISION_*_PARCEL_SEQ_ID).</summary>
+    public static class ParcelCollisionSequenceIds
+    {
+        public const int NotInGroup = -20000;
+        public const int Banned = -30000;
+        public const int NotOnList = -40000;
+    }
     /// <summary>Published for every accepted PlacesReply, including packets after a query await has completed.</summary>
     public sealed record PlacesReplyReceivedEvent(Guid QueryId, Guid TransactionId, IReadOnlyList<SimPlaceRow> Rows) : ClientEvent;
 
@@ -105,15 +116,44 @@ namespace LibFopSLop.Client
         private const int Edge = 64;
         private readonly byte[] _cells;
 
-        internal ParcelOverlaySnapshot(ulong regionHandle, byte[] cells, int chunksReceived)
+        internal ParcelOverlaySnapshot(ulong regionHandle, byte[] cells, int chunksReceived, long revision)
         {
             RegionHandle = regionHandle;
             _cells = cells;
             ChunksReceived = chunksReceived;
+            Revision = revision;
         }
 
         public ulong RegionHandle { get; }
         public int ChunksReceived { get; }
+
+        /// <summary>
+        /// Builds a snapshot from a raw 64x64 cell array (for tests, fixtures and diagnostics seeds).
+        /// Production snapshots come from the simulator's ParcelOverlay chunks.
+        /// </summary>
+        public static ParcelOverlaySnapshot FromCells(
+            ulong regionHandle,
+            ReadOnlySpan<byte> cells,
+            long revision = 0,
+            int chunksReceived = 4)
+        {
+            if (cells.Length != Edge * Edge)
+            {
+                throw new ArgumentException($"Expected {Edge * Edge} overlay cells, got {cells.Length}.", nameof(cells));
+            }
+
+            return new ParcelOverlaySnapshot(regionHandle, cells.ToArray(), chunksReceived, revision);
+        }
+
+        /// <summary>Advances with every applied ParcelOverlay chunk; use it to skip unchanged snapshots.</summary>
+        public long Revision { get; }
+
+        /// <summary>Cells per overlay edge (64; one cell covers 4 m).</summary>
+        public const int CellsPerEdge = Edge;
+
+        /// <summary>Raw overlay bytes in row-major order (row 0 = south edge), ownership in the low 3 bits.</summary>
+        public ReadOnlySpan<byte> Cells => _cells;
+
         public bool IsComplete => ChunksReceived == 4;
 
         /// <summary>Raw overlay byte: ownership in the low three bits, west/south line flags above.</summary>
@@ -841,9 +881,12 @@ namespace LibFopSLop.Client
     internal sealed partial class ClientSession
     {
         private const int SelectedParcelSequenceId = -10000;
-        private const int CollisionNotInGroupParcelSequenceId = -20000;
-        private const int CollisionBannedParcelSequenceId = -30000;
-        private const int CollisionNotOnListParcelSequenceId = -40000;
+        // Collision sequence ids live on the public ParcelCollisionSequenceIds for consumers.
+        public const int CollisionNotInGroupParcelSequenceId = ParcelCollisionSequenceIds.NotInGroup;
+
+        public const int CollisionBannedParcelSequenceId = ParcelCollisionSequenceIds.Banned;
+
+        public const int CollisionNotOnListParcelSequenceId = ParcelCollisionSequenceIds.NotOnList;
         private const int HoveredParcelSequenceId = -50000;
         private const uint AllParcelAccessListSections = 1 | 2 | 8 | 16;
         private TaskCompletionSource<SimParcelProperties>? _parcelRequest;
@@ -1346,6 +1389,7 @@ namespace LibFopSLop.Client
             private readonly object _gate = new();
             private readonly byte[] _cells = new byte[64 * 64];
             private readonly bool[] _chunks = new bool[4];
+            private long _revision;
 
             public bool Apply(int sequenceId, ReadOnlySpan<byte> data)
             {
@@ -1358,6 +1402,7 @@ namespace LibFopSLop.Client
 
                     data.CopyTo(_cells.AsSpan(sequenceId * 1024));
                     _chunks[sequenceId] = true;
+                    _revision++;
                     return true;
                 }
             }
@@ -1369,7 +1414,7 @@ namespace LibFopSLop.Client
                     var received = _chunks.Count(chunk => chunk == true);
                     return received == 0
                         ? null
-                        : new ParcelOverlaySnapshot(regionHandle, (byte[])_cells.Clone(), received);
+                        : new ParcelOverlaySnapshot(regionHandle, (byte[])_cells.Clone(), received, _revision);
                 }
             }
         }
@@ -1491,7 +1536,7 @@ namespace LibFopSLop.Client
                 // LLViewerParcelMgr::processParcelProperties keeps BA_BANNED only for the banned sequence;
                 // the other collision replies are counted as not banned by isCollisionBanned.
                 _collisionBanned = parcel.SequenceId == CollisionBannedParcelSequenceId;
-                _events.TryWrite(new ParcelCollisionReceivedEvent(parcel));
+                _events.TryWrite(new ParcelCollisionReceivedEvent(parcel, regionHandle));
                 return;
             }
 

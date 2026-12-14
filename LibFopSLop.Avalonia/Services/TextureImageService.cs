@@ -16,7 +16,16 @@ namespace LibFopSLop.Avalonia.Services
     /// </summary>
     public sealed class TextureImageService
     {
+        // Every profile, group, texture preview and pick snapshot decodes into a PNG kept for the
+        // session. Bound the cache: browsing a large inventory or many groups otherwise retains every
+        // decoded asset until logout.
+        private const int MaximumCachedDownloads = 128;
         private readonly ConcurrentDictionary<Guid, Task<TextureDownload?>> _downloads = new();
+        private readonly ConcurrentDictionary<Guid, long> _downloadAccess = new();
+        private long _accessSequence;
+
+        /// <summary>Decoded downloads currently retained by the session cache.</summary>
+        public int CachedDownloadCount => _downloads.Count;
 
         public async Task<Bitmap?> GetTextureAsync(SecondLifeClient client, Guid assetId, CancellationToken cancellationToken)
         {
@@ -51,6 +60,8 @@ namespace LibFopSLop.Avalonia.Services
             }
 
             var task = _downloads.GetOrAdd(assetId, id => DownloadAndDecodeAsync(client, id));
+            _downloadAccess[assetId] = Interlocked.Increment(ref _accessSequence);
+            TrimCompletedDownloads();
             try
             {
                 return await task.WaitAsync(cancellationToken).ConfigureAwait(true);
@@ -58,6 +69,33 @@ namespace LibFopSLop.Avalonia.Services
             catch (OperationCanceledException)
             {
                 return null;
+            }
+        }
+
+        /// <summary>
+        /// Evicts the oldest completed downloads past the cap. In-flight tasks stay (a caller is
+        /// awaiting them and holds its own reference); removing a completed entry only frees the cached
+        /// PNG bytes after the current Bitmap consumers drop their copies.
+        /// </summary>
+        private void TrimCompletedDownloads()
+        {
+            if (_downloads.Count <= MaximumCachedDownloads)
+            {
+                return;
+            }
+
+            foreach (var pair in _downloadAccess.OrderBy(pair => pair.Value))
+            {
+                if (_downloads.Count <= MaximumCachedDownloads)
+                {
+                    break;
+                }
+
+                if (_downloads.TryGetValue(pair.Key, out var task) == true && task.IsCompleted == true)
+                {
+                    _downloads.TryRemove(pair.Key, out _);
+                    _downloadAccess.TryRemove(pair.Key, out _);
+                }
             }
         }
 

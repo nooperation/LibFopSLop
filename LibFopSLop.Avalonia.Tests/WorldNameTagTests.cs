@@ -97,6 +97,27 @@ public sealed class WorldNameTagTests
     }
 
     [Fact]
+    public void LoadingCloudResidentsGetTheOfficialLoadingStatusLine()
+    {
+        // getHasMissingParts adds AvatarLoadingData ("Loading") after the other status words
+        // (llvoavatar.cpp:3721-3753).
+        var loading = WorldAvatarNameTag.Create("Nop", "kyomuno.tsuki", "Kyomuno Tsuki", loading: true);
+        Assert.Equal("Loading", loading!.StatusLine);
+        var awayAndLoading = WorldAvatarNameTag.Create(
+            "Nop",
+            "kyomuno.tsuki",
+            "Kyomuno Tsuki",
+            away: true,
+            loading: true);
+        Assert.Equal("Away, Loading", awayAndLoading!.StatusLine);
+
+        var entry = new WorldAvatarNameTagEntry(Guid.NewGuid(), "Nop", "kyomuno.tsuki", "Kyomuno Tsuki") { Loading = true };
+        var directory = WorldAvatarNameTagDirectory.Create(null, [entry]);
+        Assert.True(directory.TryGet(entry.AvatarId, out var tag));
+        Assert.Equal("Loading", tag.StatusLine);
+    }
+
+    [Fact]
     public void DirectorySnapshotChangesWhenPresenceChanges()
     {
         var entry = new WorldAvatarNameTagEntry(Guid.NewGuid(), "Nop", "kyomuno.tsuki", "Kyomuno Tsuki");
@@ -239,6 +260,34 @@ public sealed class WorldNameTagTests
     }
 
     [Fact]
+    public void ProjectionReportsTheSceneDepthUsedForHudDepthTesting()
+    {
+        // The official HUD passes depth-test name tags and hover text against the scene
+        // (llhudnametag.cpp:294-308, llhudtext.cpp:100-107), so the projection also returns the
+        // window depth the perspective divide writes for a scene fragment at the anchor.
+        var view = Matrix4x4.CreateLookAt(Vector3.Zero, -Vector3.UnitZ, Vector3.UnitY);
+        var projection = Matrix4x4.CreatePerspectiveFieldOfView(MathF.PI / 3f, 1f, 0.1f, 100f);
+        var viewProjection = view * projection;
+
+        Assert.True(WorldAvatarNameTagLayout.TryProjectToScreen(
+            new Vector3(0, 0, -5), viewProjection, 800, 600, out _, out var nearDepth));
+        Assert.True(WorldAvatarNameTagLayout.TryProjectToScreen(
+            new Vector3(0, 0, -50), viewProjection, 800, 600, out _, out var farDepth));
+        Assert.InRange(nearDepth, 0f, 1f);
+        Assert.InRange(farDepth, 0f, 1f);
+        Assert.True(farDepth > nearDepth);
+
+        // A camera-facing billboard sits on a plane of constant view depth, so points across the
+        // quad share the anchor depth.
+        Assert.True(WorldAvatarNameTagLayout.TryProjectToScreen(
+            new Vector3(0.5f, -0.25f, -5), viewProjection, 800, 600, out _, out var offCenterDepth));
+        Assert.Equal(nearDepth, offCenterDepth, 5);
+
+        Assert.False(WorldAvatarNameTagLayout.TryProjectToScreen(
+            new Vector3(0, 0, 5), viewProjection, 800, 600, out _, out _));
+    }
+
+    [Fact]
     public void TagHeightScalesWithDistanceAndClampsToTheDipRange()
     {
         Assert.Equal(78f, WorldAvatarNameTagLayout.HeightPixelsForDistance(3f, 966f, 1.5f), 2);
@@ -256,14 +305,25 @@ public sealed class WorldNameTagTests
     }
 
     [Fact]
-    public void FadeAlphaRampsOutAcrossTheLastFifthOfTheDrawDistance()
+    public void NameTagFadeMatchesTheOfficialDistanceAndAngleRamps()
     {
-        Assert.Equal(1f, WorldAvatarNameTagLayout.FadeAlpha(10f, 100f));
-        Assert.Equal(1f, WorldAvatarNameTagLayout.FadeAlpha(80f, 100f));
-        Assert.Equal(0.5f, WorldAvatarNameTagLayout.FadeAlpha(90f, 100f), 3);
-        Assert.Equal(0f, WorldAvatarNameTagLayout.FadeAlpha(100f, 100f));
-        Assert.Equal(0f, WorldAvatarNameTagLayout.FadeAlpha(120f, 100f));
-        Assert.Equal(0f, WorldAvatarNameTagLayout.FadeAlpha(10f, 0f));
+        // LLHUDText setFadeDistance(CHAT_NORMAL_RADIUS 20, 5): full to 20 m, gone at 25 m.
+        Assert.Equal(1f, WorldAvatarNameTagLayout.FadeAlpha(10f));
+        Assert.Equal(1f, WorldAvatarNameTagLayout.FadeAlpha(20f));
+        Assert.Equal(0.5f, WorldAvatarNameTagLayout.FadeAlpha(22.5f), 3);
+        Assert.Equal(0f, WorldAvatarNameTagLayout.FadeAlpha(25f));
+        Assert.Equal(0f, WorldAvatarNameTagLayout.FadeAlpha(30f));
+
+        // Chat doubles the distance (LLVOAvatar uses CHAT_NORMAL_RADIUS * 2).
+        Assert.Equal(1f, WorldAvatarNameTagLayout.FadeAlpha(30f, chatBubble: true));
+        Assert.Equal(0.5f, WorldAvatarNameTagLayout.FadeAlpha(42.5f, chatBubble: true), 3);
+        Assert.Equal(0f, WorldAvatarNameTagLayout.FadeAlpha(45f, chatBubble: true));
+
+        // Apparent angle = atan2(radius, distance): full above 5 degrees, zero below 2.
+        Assert.Equal(1f, WorldAvatarNameTagLayout.ApparentAngleAlpha(1.1f, 10f));
+        Assert.InRange(WorldAvatarNameTagLayout.ApparentAngleAlpha(1.1f, 20f), 0.36f, 0.40f);
+        Assert.Equal(0f, WorldAvatarNameTagLayout.ApparentAngleAlpha(1.1f, 40f));
+        Assert.Equal(1f, WorldAvatarNameTagLayout.ApparentAngleAlpha(1.1f, 0f));
     }
 
     [Fact]

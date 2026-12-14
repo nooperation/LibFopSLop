@@ -60,12 +60,20 @@ namespace LibFopSLop.Avalonia.World
             WorldPickTable table,
             WorldRay ray,
             bool includeTerrain,
-            List<PickCandidate> candidates)
+            List<PickCandidate> candidates,
+            Func<Guid, bool>? ignoreObject)
         {
             candidates.Clear();
             foreach (var pickObject in table.Objects)
             {
                 if (pickObject.ObjectId == Guid.Empty && includeTerrain == false)
+                {
+                    continue;
+                }
+
+                if (pickObject.ObjectId != Guid.Empty
+                    && ignoreObject is not null
+                    && ignoreObject(pickObject.ObjectId))
                 {
                     continue;
                 }
@@ -350,7 +358,7 @@ namespace LibFopSLop.Avalonia.World
                     if (cell.PickTable is { } pickTable
                         && (includeTerrain == false || pickTable.HasUntrackedTriangles == false))
                     {
-                        CollectPickCandidates(pickTable, ray, includeTerrain, pickCandidates);
+                        CollectPickCandidates(pickTable, ray, includeTerrain, pickCandidates, null);
                         foreach (var candidate in pickCandidates)
                         {
                             if (candidate.Along - candidate.Object.Radius > nearestDistance)
@@ -483,9 +491,9 @@ namespace LibFopSLop.Avalonia.World
                 var firstIndex = indices[index];
                 var secondIndex = indices[index + 1];
                 var thirdIndex = indices[index + 2];
-                if (cell.TryReadPickVertex(firstIndex, out var firstPosition, out _, out var firstObjectId, out _) == false
-                    || cell.TryReadPickVertex(secondIndex, out var secondPosition, out _, out var secondObjectId, out _) == false
-                    || cell.TryReadPickVertex(thirdIndex, out var thirdPosition, out _, out var thirdObjectId, out _) == false)
+                if (cell.TryReadPickVertex(firstIndex, out var firstPosition, out _, out _, out var firstObjectId, out _, out _) == false
+                    || cell.TryReadPickVertex(secondIndex, out var secondPosition, out _, out _, out var secondObjectId, out _, out _) == false
+                    || cell.TryReadPickVertex(thirdIndex, out var thirdPosition, out _, out _, out var thirdObjectId, out _, out _) == false)
                 {
                     return;
                 }
@@ -510,17 +518,61 @@ namespace LibFopSLop.Avalonia.World
         }
 
         /// <summary>
+        /// The official texture pick mask at a face's texture coordinate: texels whose alpha is at
+        /// most 32 of 255 are transparent to picking (llimagegl.cpp:2494-2584), sampled with the
+        /// shader's V flip for legacy SL textures and with texture wrapping. Opaque materials and
+        /// hits without decoded texture data accept, matching the official ignore_alpha and
+        /// no_texture branches (llvovolume.cpp:4863-4885).
+        /// </summary>
+        private static bool IsPickMaskOpaque(
+            WorldSurfaceMaterial material,
+            Vector2 textureCoordinate,
+            IReadOnlyDictionary<Guid, WorldTextureAsset> textures)
+        {
+            if (material.AlphaMode == WorldAlphaMode.Opaque
+                || material.TextureId == Guid.Empty
+                || textures.TryGetValue(material.TextureId, out var texture) == false
+                || texture.HasAlpha == false
+                || texture.Width <= 0
+                || texture.Height <= 0
+                || texture.Rgba.Length < texture.Width * texture.Height * 4)
+            {
+                return true;
+            }
+
+            var u = textureCoordinate.X - MathF.Floor(textureCoordinate.X);
+            var v = textureCoordinate.Y - MathF.Floor(textureCoordinate.Y);
+            if (float.IsFinite(u) == false || float.IsFinite(v) == false)
+            {
+                return true;
+            }
+
+            var sampleV = material.FlipTextureV ? 1f - v : v;
+            var x = Math.Clamp((int)(u * texture.Width), 0, texture.Width - 1);
+            var y = Math.Clamp((int)(sampleV * texture.Height), 0, texture.Height - 1);
+            var alpha = texture.Rgba[((y * texture.Width) + x) * 4 + 3];
+            return alpha > 32;
+        }
+
+        /// <summary>
         /// Nearest pick that also reports the touched surface: the face (material slot), the interpolated
         /// surface coordinate (llDetectedTouchST) and the texture-space coordinate after the face's texture
         /// transform (llDetectedTouchUV). The official viewer sends the same data in ObjectGrab's
         /// TouchSurfaceInfo block (indra/newview/llviewerobject.cpp / indra/newview/lltoolpie.cpp).
+        /// <paramref name="ignoreObject"/> makes an object transparent to the pick
+        /// (CLICK_ACTION_IGNORE, llvovolume.cpp:4758-4761). Fully transparent faces and texels are
+        /// skipped unless <paramref name="pickTransparent"/> is set: left clicks take both a
+        /// transparent and a visible pick, while right clicks refuse transparents
+        /// (lltoolpie.cpp:118-193, llvovolume.cpp:4847-4885).
         /// </summary>
         public static bool TryPickSurface(
             WorldMesh mesh,
             WorldRay ray,
             out WorldSurfacePick pick,
             bool includeTerrain = false,
-            Func<Guid, Matrix4x4>? modelTransform = null)
+            Func<Guid, Matrix4x4>? modelTransform = null,
+            Func<Guid, bool>? ignoreObject = null,
+            bool pickTransparent = false)
         {
             ArgumentNullException.ThrowIfNull(mesh);
             pick = default;
@@ -542,6 +594,26 @@ namespace LibFopSLop.Avalonia.World
             var trianglesTested = 0;
             var cellPickStarted = System.Diagnostics.Stopwatch.GetTimestamp();
             var pickCandidates = new List<PickCandidate>();
+            // Whole-mesh picks test every triangle, so remember the last object's answer instead of
+            // asking the scene (a dictionary lookup) once per triangle.
+            var lastFilteredObjectId = Guid.Empty;
+            var lastFilteredObjectIgnored = false;
+
+            bool IsIgnoredForPick(Guid objectId)
+            {
+                if (objectId == Guid.Empty || ignoreObject is null)
+                {
+                    return false;
+                }
+
+                if (objectId != lastFilteredObjectId)
+                {
+                    lastFilteredObjectId = objectId;
+                    lastFilteredObjectIgnored = ignoreObject(objectId);
+                }
+
+                return lastFilteredObjectIgnored;
+            }
 
             // Cell builds keep their geometry segmented, so pick from each cell's own arrays.
             if (mesh.StaticCells.Count > 0)
@@ -561,7 +633,7 @@ namespace LibFopSLop.Avalonia.World
                     if (cell.PickTable is { } pickTable
                         && (includeTerrain == false || pickTable.HasUntrackedTriangles == false))
                     {
-                        CollectPickCandidates(pickTable, ray, includeTerrain, pickCandidates);
+                        CollectPickCandidates(pickTable, ray, includeTerrain, pickCandidates, ignoreObject);
                         foreach (var candidate in pickCandidates)
                         {
                             // Candidates are nearest-first; once the confirmed hit is closer than this
@@ -695,7 +767,8 @@ namespace LibFopSLop.Avalonia.World
                 ref readonly var third = ref vertices[thirdIndex];
                 if ((first.ObjectId == Guid.Empty && includeTerrain == false)
                     || first.ObjectId != second.ObjectId
-                    || first.ObjectId != third.ObjectId)
+                    || first.ObjectId != third.ObjectId
+                    || IsIgnoredForPick(first.ObjectId))
                 {
                     return;
                 }
@@ -723,7 +796,6 @@ namespace LibFopSLop.Avalonia.World
                     return;
                 }
 
-                nearestDistance = hitDistance;
                 if (cellMaterials is not null
                     && first.MaterialSlot >= 0
                     && first.MaterialSlot < cellMaterials.Count)
@@ -733,11 +805,55 @@ namespace LibFopSLop.Avalonia.World
                     material = cellMaterials[first.MaterialSlot];
                 }
 
-                var st = first.TextureCoordinate * (1 - barycentricU - barycentricV)
-                    + second.TextureCoordinate * barycentricU
-                    + third.TextureCoordinate * barycentricV;
-                var uv = material?.SurfaceToTexture(st) ?? st;
-                best = new WorldSurfacePick(first.ObjectId, hitDistance, first.MaterialSlot, st, uv);
+                // A fully transparent face is not pickable unless the tool asks for transparent
+                // hits (llvovolume.cpp:4847-4851); the left-click transparent pick does.
+                if (pickTransparent == false && material is not null && material.Color.W <= 0f)
+                {
+                    return;
+                }
+
+                Vector2 st;
+                Vector2 uv;
+                if (material is { TextureTransformBaked: true })
+                {
+                    // The build baked the base texture transform into UV0 and kept the authored
+                    // surface coordinate in UV1: UV1 is llDetectedTouchST, UV0 is llDetectedTouchUV.
+                    uv = first.TextureCoordinate * (1 - barycentricU - barycentricV)
+                        + second.TextureCoordinate * barycentricU
+                        + third.TextureCoordinate * barycentricV;
+                    st = first.TextureCoordinate1 * (1 - barycentricU - barycentricV)
+                        + second.TextureCoordinate1 * barycentricU
+                        + third.TextureCoordinate1 * barycentricV;
+                }
+                else
+                {
+                    st = first.TextureCoordinate * (1 - barycentricU - barycentricV)
+                        + second.TextureCoordinate * barycentricU
+                        + third.TextureCoordinate * barycentricV;
+                    uv = material?.SurfaceToTexture(st) ?? st;
+                }
+
+                if (pickTransparent == false
+                    && material is not null
+                    && IsPickMaskOpaque(material, uv, mesh.Textures) == false)
+                {
+                    return;
+                }
+
+                nearestDistance = hitDistance;
+                // Vertex material slots index the mesh's global material table; the pick reports the
+                // texture entry (face) that slot renders, which differs for every object after the
+                // first in a flat/dynamic mesh.
+                var faceIndex = first.MaterialSlot;
+                if (mesh.MaterialFaceIndices is { Count: > 0 } faceIndices
+                    && first.MaterialSlot >= 0
+                    && first.MaterialSlot < faceIndices.Count
+                    && faceIndices[first.MaterialSlot] >= 0)
+                {
+                    faceIndex = faceIndices[first.MaterialSlot];
+                }
+
+                best = new WorldSurfacePick(first.ObjectId, hitDistance, faceIndex, st, uv);
                 found = true;
             }
 
@@ -751,16 +867,17 @@ namespace LibFopSLop.Avalonia.World
                 var firstIndex = indices[index];
                 var secondIndex = indices[index + 1];
                 var thirdIndex = indices[index + 2];
-                if (cell.TryReadPickVertex(firstIndex, out var firstPosition, out var firstUv, out var firstObjectId, out var firstSlot) == false
-                    || cell.TryReadPickVertex(secondIndex, out var secondPosition, out var secondUv, out var secondObjectId, out _) == false
-                    || cell.TryReadPickVertex(thirdIndex, out var thirdPosition, out var thirdUv, out var thirdObjectId, out _) == false)
+                if (cell.TryReadPickVertex(firstIndex, out var firstPosition, out var firstUv, out var firstUv1, out var firstObjectId, out var firstSlot, out var firstFaceIndex) == false
+                    || cell.TryReadPickVertex(secondIndex, out var secondPosition, out var secondUv, out var secondUv1, out var secondObjectId, out _, out _) == false
+                    || cell.TryReadPickVertex(thirdIndex, out var thirdPosition, out var thirdUv, out var thirdUv1, out var thirdObjectId, out _, out _) == false)
                 {
                     return;
                 }
 
                 if ((firstObjectId == Guid.Empty && includeTerrain == false)
                     || firstObjectId != secondObjectId
-                    || firstObjectId != thirdObjectId)
+                    || firstObjectId != thirdObjectId
+                    || IsIgnoredForPick(firstObjectId))
                 {
                     return;
                 }
@@ -778,7 +895,6 @@ namespace LibFopSLop.Avalonia.World
                     return;
                 }
 
-                nearestDistance = hitDistance;
                 if (cellMaterials is not null
                     && firstSlot >= 0
                     && firstSlot < cellMaterials.Count)
@@ -788,11 +904,34 @@ namespace LibFopSLop.Avalonia.World
                     material = cellMaterials[firstSlot];
                 }
 
-                var st = firstUv * (1 - barycentricU - barycentricV)
+                if (pickTransparent == false && material is not null && material.Color.W <= 0f)
+                {
+                    return;
+                }
+
+                var uv = firstUv * (1 - barycentricU - barycentricV)
                     + secondUv * barycentricU
                     + thirdUv * barycentricV;
-                var uv = material?.SurfaceToTexture(st) ?? st;
-                best = new WorldSurfacePick(firstObjectId, hitDistance, firstSlot, st, uv);
+                var uv1 = firstUv1 * (1 - barycentricU - barycentricV)
+                    + secondUv1 * barycentricU
+                    + thirdUv1 * barycentricV;
+                // Baked static faces keep the authored surface coordinate in UV1 and the transformed
+                // texture coordinate in UV0, the same convention as the non-cell picker path.
+                var baked = material is { TextureTransformBaked: true };
+                var st = baked ? uv1 : uv;
+                if (baked == false)
+                {
+                    uv = material?.SurfaceToTexture(st) ?? st;
+                }
+                if (pickTransparent == false
+                    && material is not null
+                    && IsPickMaskOpaque(material, uv, mesh.Textures) == false)
+                {
+                    return;
+                }
+
+                nearestDistance = hitDistance;
+                best = new WorldSurfacePick(firstObjectId, hitDistance, firstFaceIndex, st, uv);
                 found = true;
             }
         }

@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.Numerics;
+using LibFopSLop.Avalonia.Character;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.World;
 using LibFopSLop.Client;
@@ -39,6 +41,32 @@ namespace LibFopSLop.Avalonia.ViewModels
         private readonly Dictionary<Guid, string> _avatarPointAtFailure = new();
 
         /// <summary>
+        /// One received LOOK_AT row (llhudeffectlookat.cpp): the target object and an object-local
+        /// offset, or a region-space position when the effect carried no target object. The type is
+        /// the ELookAtType byte, which selects the attention behaviour and target-rotation rule.
+        /// </summary>
+        private sealed record AvatarLookAtState(Guid TargetId, Vector3 Offset, bool IsGlobalPosition, byte TargetType);
+
+        private readonly Dictionary<Guid, AvatarLookAtState> _avatarLookAt = new();
+        private readonly Dictionary<Guid, SecondLifeHeadMotionState> _avatarHeadMotions = new();
+        private readonly Dictionary<Guid, SecondLifeEyeMotionState> _avatarEyeMotions = new();
+        private readonly Dictionary<Guid, long> _avatarLookAtFadeOuts = new();
+
+        /// <summary>
+        /// A cleared look-at keeps easing the head toward the body for this long, matching the
+        /// 0.15 s fade of the official head motion instead of snapping back in one rebuild.
+        /// </summary>
+        private const float LookAtFadeOutSeconds = 0.25f;
+
+        /// <summary>Diagnostics snapshot of the retained LOOK_AT rows (see the /lookat endpoint).</summary>
+        public readonly record struct WorldAvatarLookAtSnapshot(
+            Guid AvatarId,
+            Guid TargetId,
+            byte TargetType,
+            bool UsesObjectTarget,
+            bool HasHeadMotion);
+
+        /// <summary>
         /// Head-joint height above the avatar root for a POINTAT avatar target. LLHUDEffectPointAt uses
         /// the target's mHeadp world position; the scene root only carries the region position, so aim
         /// at a typical head height instead of the feet.
@@ -47,8 +75,9 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         /// <summary>
         /// ViewerEffect rows received from the simulator, converted into the render scene's frame.
-        /// The viewport consumes this store each frame; POINTAT rows instead pose the source avatar's
-        /// arm through <see cref="HandlePointAtEffect"/>, and the other non-spiral types are dropped.
+        /// The viewport consumes this store each frame; POINTAT rows pose the source avatar's arm
+        /// through <see cref="HandlePointAtEffect"/>, LOOKAT rows turn the source avatar's head
+        /// through <see cref="HandleLookAtEffect"/>, and the other non-spiral types are dropped.
         /// </summary>
         public WorldViewerEffectStore ViewerEffects { get; } = new();
 
@@ -64,6 +93,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             if (effect.Type == SimMessages.ViewerEffectResetSkeleton)
             {
                 HandleResetSkeletonEffect(effect);
+                return;
+            }
+
+            if (effect.Type == SimMessages.ViewerEffectLookAt)
+            {
+                HandleLookAtEffect(received);
                 return;
             }
 
@@ -138,6 +173,115 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         /// <summary>
+        /// Tracks incoming LOOK_AT rows (llhudeffectlookat.cpp): the effect names the source avatar
+        /// and either a target object with an object-local offset or a global target position. The
+        /// head motion consumes the state every avatar tick; NONE/CLEAR remove it and start the
+        /// fade-out. The client pre-converts a targetless position to region-local metres.
+        /// </summary>
+        private void HandleLookAtEffect(ViewerEffectReceivedEvent received)
+        {
+            var effect = received.Effect;
+            if (SimMessages.TryReadLookAtEffectData(
+                effect.TypeData,
+                out var sourceId,
+                out var targetId,
+                out var x,
+                out var y,
+                out var z,
+                out var targetType) == false
+                || sourceId == Guid.Empty)
+            {
+                return;
+            }
+
+            if (targetType is SimMessages.LookAtTargetNone or SimMessages.LookAtTargetClear)
+            {
+                RemoveAvatarLookAt(sourceId);
+                return;
+            }
+
+            if (targetId == Guid.Empty)
+            {
+                var position = received.RegionPosition;
+                var location = Client?.Avatar.Location;
+                if (location is not null && received.RegionHandle != location.RegionHandle)
+                {
+                    if (WorldTerrainCoordinates.TryGetSceneOffset(location.RegionHandle, received.RegionHandle, out var offset) == false)
+                    {
+                        return;
+                    }
+
+                    position += offset;
+                }
+
+                _avatarLookAt[sourceId] = new AvatarLookAtState(Guid.Empty, position, true, targetType);
+            }
+            else
+            {
+                _avatarLookAt[sourceId] = new AvatarLookAtState(
+                    targetId,
+                    new Vector3((float)x, (float)y, (float)z),
+                    false,
+                    targetType);
+            }
+
+            _avatarLookAtFadeOuts.Remove(sourceId);
+        }
+
+        /// <summary>Drops an avatar's look-at target and starts the head fade-out if it was posing.</summary>
+        private void RemoveAvatarLookAt(Guid avatarId)
+        {
+            if (_avatarLookAt.Remove(avatarId))
+            {
+                _avatarLookAtFadeOuts[avatarId] = Stopwatch.GetTimestamp();
+            }
+        }
+
+        /// <summary>
+        /// Diagnostics: injects a LOOK_AT row locally without a simulator round trip, so an agent can
+        /// verify the head motion offline (fixture crowd) or on a live avatar. Coordinates are an
+        /// object-local offset when <paramref name="targetId"/> is set and region metres otherwise.
+        /// A NONE/CLEAR type removes the state and starts the fade-out.
+        /// </summary>
+        public void InjectLookAt(Guid sourceAvatarId, Guid targetId, Vector3 offsetOrRegionPosition, byte targetType)
+        {
+            if (sourceAvatarId == Guid.Empty)
+            {
+                return;
+            }
+
+            if (targetType is SimMessages.LookAtTargetNone or SimMessages.LookAtTargetClear)
+            {
+                RemoveAvatarLookAt(sourceAvatarId);
+                return;
+            }
+
+            _avatarLookAt[sourceAvatarId] = new AvatarLookAtState(
+                targetId,
+                offsetOrRegionPosition,
+                targetId == Guid.Empty,
+                targetType);
+            _avatarLookAtFadeOuts.Remove(sourceAvatarId);
+        }
+
+        /// <summary>Diagnostics snapshot of every retained LOOK_AT row and whether it is posing a head.</summary>
+        internal IReadOnlyList<WorldAvatarLookAtSnapshot> CaptureLookAtStates()
+        {
+            var rows = new List<WorldAvatarLookAtSnapshot>(_avatarLookAt.Count);
+            foreach (var pair in _avatarLookAt)
+            {
+                rows.Add(new WorldAvatarLookAtSnapshot(
+                    pair.Key,
+                    pair.Value.TargetId,
+                    pair.Value.TargetType,
+                    pair.Value.TargetId != Guid.Empty,
+                    _avatarHeadMotions.ContainsKey(pair.Key)));
+            }
+
+            return rows;
+        }
+
+        /// <summary>
         /// Applies an incoming RESET_SKELETON row. LLHUDEffectResetSkeleton::update only resets when the
         /// source avatar owns the target (or the effect originated locally); the simulator relays these
         /// rows to nearby viewers, so enforce the same check.
@@ -185,6 +329,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             _avatarPointAtBlends.Remove(avatarId);
             _avatarPointAtSolved.Remove(avatarId);
             _avatarPointAtFailure.Remove(avatarId);
+            // Keep the look-at target (the effect still drives the rebuilt skeleton) but restart the
+            // head smoothing from rest.
+            _avatarHeadMotions.Remove(avatarId);
+            _avatarLookAtFadeOuts.Remove(avatarId);
 
             // Drop the derived pose state so the next tick rebuilds the skeleton, joint overrides and
             // attachment frames from the appearance and the current motion set.
@@ -310,6 +458,44 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             _ = SendPointAtAsync(client, targetObjectId, localOffset, grab);
+        }
+
+        /// <summary>
+        /// Selection-driven look-at (LLAgentCamera::setLookAt with LOOKAT_TARGET_SELECT): the
+        /// selected object becomes the avatar's local look target and the row is broadcast so nearby
+        /// viewers see where the avatar looks. Mouselook owns the look-at while active (its higher
+        /// priority row suppresses selection updates), and a cleared selection clears the row.
+        /// </summary>
+        public void UpdateSelectionLookAt(Guid targetObjectId, Vector3 localOffset)
+        {
+            if (_settings.WorldLookAtHints == false || IsMouselook)
+            {
+                return;
+            }
+
+            var selfId = _selfId;
+            if (selfId == Guid.Empty)
+            {
+                return;
+            }
+
+            var client = Client;
+            if (targetObjectId == Guid.Empty)
+            {
+                RemoveAvatarLookAt(selfId);
+                if (client is not null)
+                {
+                    _ = SendLookAtClearAsync(client);
+                }
+
+                return;
+            }
+
+            InjectLookAt(selfId, targetObjectId, localOffset, SimMessages.LookAtTargetSelect);
+            if (client is not null)
+            {
+                _ = SendLookAtAsync(client, ViewerEffectLookAtTarget.Select, targetObjectId, localOffset);
+            }
         }
 
         private static async Task SendPointAtAsync(SecondLifeClient client, Guid targetObjectId, Vector3 localOffset, bool grab)

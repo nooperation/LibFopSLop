@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace LibFopSLop.Avalonia.World
 {
     /// <summary>Terrain geometry for one patch in patch-local vertex indices, reused across static mesh rebuilds.</summary>
@@ -48,6 +50,25 @@ namespace LibFopSLop.Avalonia.World
                 lock (_gate)
                 {
                     return _patches.Count;
+                }
+            }
+        }
+
+        /// <summary>Diagnostics: managed bytes retained by the cached patch vertex/index arrays.</summary>
+        public long CachedBytes
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    long bytes = 0;
+                    foreach (var geometry in _patches.Values)
+                    {
+                        bytes += geometry.Vertices.LongLength * Unsafe.SizeOf<WorldVertex>()
+                            + geometry.Indices.LongLength * sizeof(uint);
+                    }
+
+                    return bytes;
                 }
             }
         }

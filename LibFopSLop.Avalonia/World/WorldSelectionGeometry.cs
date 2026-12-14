@@ -46,6 +46,12 @@ namespace LibFopSLop.Avalonia.World
         long TransformHash);
 
     /// <summary>
+    /// One texture-entry (face) selected by the LLToolFace build tool. The face index is the prim's
+    /// texture-entry slot, which is also the per-vertex material slot in both static and dynamic meshes.
+    /// </summary>
+    public readonly record struct WorldFaceSelection(Guid ObjectId, int FaceIndex);
+
+    /// <summary>
     /// Extracts the selected object's triangles from the already-built static and dynamic prim meshes.
     /// The static cells and the flat mesh carry per-vertex object ids; dynamic prim batches that are drawn
     /// with a per-frame model matrix carry the owning object in <see cref="WorldVertex.ModelObjectId"/>, so
@@ -61,89 +67,119 @@ namespace LibFopSLop.Avalonia.World
         /// </summary>
         public static Guid[] CollectFamily(IEnumerable<WorldSceneObject>? objects, Guid selectedId)
         {
-            if (selectedId == Guid.Empty)
+            return CollectFamilies(objects, [selectedId]);
+        }
+
+        /// <summary>
+        /// The union of the selected objects' linkset families. Multi-object selection extends the
+        /// selection one family at a time (LLToolSelect::handleObjectSelection with MASK_SHIFT), so every
+        /// clicked root contributes its whole linkset to the highlight.
+        /// </summary>
+        public static Guid[] CollectFamilies(IEnumerable<WorldSceneObject>? objects, IEnumerable<Guid> selectedIds)
+        {
+            var ids = selectedIds.Where(id => id != Guid.Empty).Distinct().ToArray();
+            if (ids.Length == 0)
             {
                 return [];
             }
 
-            var family = new SortedSet<Guid> { selectedId };
+            var family = new SortedSet<Guid>(ids);
             if (objects is null)
             {
                 return family.ToArray();
             }
 
             var list = objects as IReadOnlyList<WorldSceneObject> ?? objects.ToArray();
-            var byLocalId = new Dictionary<uint, WorldSceneObject>();
+            // Local ids are per region. Keying only by local id let a neighbouring region's prim
+            // with the same id join the family, which produced huge selection boxes and dragged
+            // unrelated children into manipulator previews.
+            var byLocalId = new Dictionary<(ulong RegionHandle, uint LocalId), WorldSceneObject>();
             foreach (var worldObject in list)
             {
                 if (worldObject.LocalId != 0)
                 {
-                    byLocalId[worldObject.LocalId] = worldObject;
+                    byLocalId[(worldObject.RegionHandle, worldObject.LocalId)] = worldObject;
                 }
             }
 
-            var selected = list.FirstOrDefault(candidate => candidate.Id == selectedId);
-            if (selected is null)
-            {
-                return family.ToArray();
-            }
-
-            // Avatars are highlighted with a proxy box; their worn attachments are not linkset children
-            // in the prim sense, so do not pull the whole attachment family into the selection.
-            if (selected.Shape == WorldPrimitiveShape.Avatar)
-            {
-                return family.ToArray();
-            }
-
-            var root = selected;
-            var visited = new HashSet<uint> { root.LocalId };
-            for (var depth = 0; depth < 64; depth++)
-            {
-                if (root.ParentLocalId == 0
-                    || visited.Add(root.ParentLocalId) == false
-                    || byLocalId.TryGetValue(root.ParentLocalId, out var parent) == false)
-                {
-                    break;
-                }
-
-                root = parent;
-            }
-
-            family.Add(root.Id);
-            var children = new Dictionary<uint, List<WorldSceneObject>>();
+            var byId = new Dictionary<Guid, WorldSceneObject>();
             foreach (var worldObject in list)
             {
-                if (worldObject.ParentLocalId == 0)
-                {
-                    continue;
-                }
-
-                if (children.TryGetValue(worldObject.ParentLocalId, out var siblings) == false)
-                {
-                    siblings = [];
-                    children[worldObject.ParentLocalId] = siblings;
-                }
-
-                siblings.Add(worldObject);
+                byId[worldObject.Id] = worldObject;
             }
 
-            var pending = new Queue<uint>();
-            pending.Enqueue(root.LocalId);
-            var seen = new HashSet<uint> { root.LocalId };
-            while (pending.Count > 0)
+            Dictionary<(ulong RegionHandle, uint ParentLocalId), List<WorldSceneObject>>? children = null;
+            foreach (var selectedId in ids)
             {
-                var parentLocalId = pending.Dequeue();
-                if (children.TryGetValue(parentLocalId, out var descendants) == false)
+                if (byId.TryGetValue(selectedId, out var selected) == false)
                 {
                     continue;
                 }
 
-                foreach (var child in descendants)
+                // Avatars are highlighted with a proxy box; their worn attachments are not linkset
+                // children in the prim sense, so do not pull the whole attachment family into the
+                // selection.
+                if (selected.Shape == WorldPrimitiveShape.Avatar)
                 {
-                    family.Add(child.Id);
-                    if (child.LocalId != 0 && seen.Add(child.LocalId) == true)
+                    continue;
+                }
+
+                var regionHandle = selected.RegionHandle;
+                var root = selected;
+                var visited = new HashSet<uint> { root.LocalId };
+                for (var depth = 0; depth < 64; depth++)
+                {
+                    if (root.ParentLocalId == 0
+                        || visited.Add(root.ParentLocalId) == false
+                        || byLocalId.TryGetValue((regionHandle, root.ParentLocalId), out var parent) == false)
                     {
-                        pending.Enqueue(child.LocalId);
+                        break;
+                    }
+
+                    root = parent;
+                }
+
+                family.Add(root.Id);
+                if (children is null)
+                {
+                    children = new Dictionary<(ulong RegionHandle, uint ParentLocalId), List<WorldSceneObject>>();
+                    foreach (var worldObject in list)
+                    {
+                        if (worldObject.ParentLocalId == 0)
+                        {
+                            continue;
+                        }
+
+                        var childKey = (worldObject.RegionHandle, worldObject.ParentLocalId);
+                        if (children.TryGetValue(childKey, out var siblings) == false)
+                        {
+                            siblings = [];
+                            children[childKey] = siblings;
+                        }
+
+                        siblings.Add(worldObject);
+                    }
+                }
+
+                var pending = new Queue<(ulong RegionHandle, uint LocalId)>();
+                pending.Enqueue((regionHandle, root.LocalId));
+                var seen = new HashSet<(ulong RegionHandle, uint LocalId)> { (regionHandle, root.LocalId) };
+                while (pending.Count > 0)
+                {
+                    var parentKey = pending.Dequeue();
+                    if (children.TryGetValue(parentKey, out var descendants) == false)
+                    {
+                        continue;
+                    }
+
+                    foreach (var child in descendants)
+                    {
+                        family.Add(child.Id);
+                        var childKey = (child.RegionHandle, child.LocalId);
+                        if (child.LocalId != 0 && seen.Add(childKey) == true)
+                        {
+                            pending.Enqueue(childKey);
+                        }
                     }
                 }
             }
@@ -169,6 +205,43 @@ namespace LibFopSLop.Avalonia.World
             }
 
             var builder = new Builder(objectIds, modelTransform);
+            if (staticMesh is not null)
+            {
+                builder.AppendMesh(staticMesh, applyModelTransforms: false);
+            }
+
+            if (dynamicMesh is not null)
+            {
+                builder.AppendMesh(dynamicMesh, applyModelTransforms: true);
+            }
+
+            return builder.Build();
+        }
+
+        /// <summary>
+        /// Extracts only the selected texture entries (LLToolFace's TE-level selection). A triangle is
+        /// included when all three vertices share one object and one material slot and that pair is in
+        /// <paramref name="faces"/>.
+        /// </summary>
+        public static WorldSelectionMesh ExtractFaces(
+            WorldMesh? staticMesh,
+            WorldMesh? dynamicMesh,
+            IReadOnlySet<WorldFaceSelection> faces,
+            Func<Guid, Matrix4x4>? modelTransform = null)
+        {
+            ArgumentNullException.ThrowIfNull(faces);
+            if (faces.Count == 0)
+            {
+                return WorldSelectionMesh.Empty;
+            }
+
+            var objectIds = new HashSet<Guid>();
+            foreach (var face in faces)
+            {
+                objectIds.Add(face.ObjectId);
+            }
+
+            var builder = new Builder(objectIds, modelTransform, faces);
             if (staticMesh is not null)
             {
                 builder.AppendMesh(staticMesh, applyModelTransforms: false);
@@ -380,13 +453,17 @@ namespace LibFopSLop.Avalonia.World
             return float.IsFinite(value) ? (long)MathF.Round(value * 1000f) : 0;
         }
 
-        private sealed class Builder(IReadOnlySet<Guid> objectIds, Func<Guid, Matrix4x4>? modelTransform)
+        private sealed class Builder(
+            IReadOnlySet<Guid> objectIds,
+            Func<Guid, Matrix4x4>? modelTransform,
+            IReadOnlySet<WorldFaceSelection>? faceSelections = null)
         {
             private readonly List<float> _positions = [];
             private readonly List<float> _normals = [];
             private readonly List<uint> _indices = [];
             private readonly HashSet<Guid> _modelObjectIds = [];
             private readonly Dictionary<int, uint> _vertexMap = [];
+            private readonly HashSet<int> _matchingPickObjectIndices = [];
             private Vector3 _minimum = new(float.PositiveInfinity);
             private Vector3 _maximum = new(float.NegativeInfinity);
 
@@ -396,13 +473,89 @@ namespace LibFopSLop.Avalonia.World
                 {
                     foreach (var cell in mesh.StaticCells)
                     {
-                        AppendTriangles(cell.Vertices, cell.LocalIndices, applyModelTransforms);
+                        // Cell builds are incremental, so re-extracting after a streaming upload is
+                        // cheap when most cells cannot contain any of the selected objects. Terrain
+                        // and other untracked triangles never carry a selected object id.
+                        if (CellMayContainObject(cell) == false)
+                        {
+                            continue;
+                        }
+
+                        if (cell.Vertices.Length > 0)
+                        {
+                            IReadOnlyDictionary<Guid, int>? firstSlots = null;
+                            if (faceSelections is not null && cell.PickVertexObjects is { Count: > 0 } objects)
+                            {
+                                var slots = new Dictionary<Guid, int>(objects.Count);
+                                foreach (var entry in objects)
+                                {
+                                    slots[entry.Id] = entry.FirstMaterialSlot;
+                                }
+
+                                firstSlots = slots;
+                            }
+
+                            AppendTriangles(
+                                cell.Vertices,
+                                cell.LocalIndices,
+                                applyModelTransforms,
+                                firstSlots,
+                                materialFaceIndices: null);
+                        }
+                        else
+                        {
+                            // Static-builder cells retain only the packed GPU vertices and the pick
+                            // tables; the full WorldVertex array is released after the build.
+                            AppendPackedTriangles(cell);
+                        }
                     }
 
                     return;
                 }
 
-                AppendTriangles(mesh.Vertices, mesh.Indices, applyModelTransforms);
+                AppendTriangles(
+                    mesh.Vertices,
+                    mesh.Indices,
+                    applyModelTransforms,
+                    firstMaterialSlots: null,
+                    materialFaceIndices: mesh.MaterialFaceIndices);
+            }
+
+            private bool CellMayContainObject(WorldStaticCellLayout cell)
+            {
+                if (cell.Vertices.Length > 0)
+                {
+                    // Legacy cells have no packed pick metadata to pre-filter on.
+                    return true;
+                }
+
+                var hasMetadata = false;
+                if (cell.PickTable is { } pickTable)
+                {
+                    hasMetadata = true;
+                    foreach (var pickObject in pickTable.Objects)
+                    {
+                        if (objectIds.Contains(pickObject.ObjectId))
+                        {
+                            return true;
+                        }
+                    }
+                }
+
+                if (cell.PickVertexObjects is { } vertexObjects)
+                {
+                    hasMetadata = true;
+                    foreach (var pickObject in vertexObjects)
+                    {
+                        if (objectIds.Contains(pickObject.Id))
+                        {
+                            return true;
+                        }
+                    }
+                }
+
+                // No metadata at all: the packed triangle scan is the only way to know.
+                return hasMetadata == false;
             }
 
             public WorldSelectionMesh Build()
@@ -425,7 +578,9 @@ namespace LibFopSLop.Avalonia.World
             private void AppendTriangles(
                 IReadOnlyList<WorldVertex> vertices,
                 IReadOnlyList<uint> sourceIndices,
-                bool applyModelTransforms)
+                bool applyModelTransforms,
+                IReadOnlyDictionary<Guid, int>? firstMaterialSlots = null,
+                IReadOnlyList<int>? materialFaceIndices = null)
             {
                 _vertexMap.Clear();
                 for (var index = 0; index + 2 < sourceIndices.Count; index += 3)
@@ -448,10 +603,139 @@ namespace LibFopSLop.Avalonia.World
                         continue;
                     }
 
+                    if (faceSelections is not null
+                        && (vertices[(int)secondIndex].MaterialSlot != first.MaterialSlot
+                            || vertices[(int)thirdIndex].MaterialSlot != first.MaterialSlot
+                            || faceSelections.Contains(new WorldFaceSelection(
+                                first.ObjectId,
+                                ResolveFaceIndex(first.ObjectId, first.MaterialSlot, firstMaterialSlots, materialFaceIndices))) == false))
+                    {
+                        continue;
+                    }
+
+                    _modelObjectIds.Add(first.ObjectId);
                     _indices.Add(AppendVertex(vertices, (int)firstIndex, applyModelTransforms));
                     _indices.Add(AppendVertex(vertices, (int)secondIndex, applyModelTransforms));
                     _indices.Add(AppendVertex(vertices, (int)thirdIndex, applyModelTransforms));
                 }
+            }
+
+            private static int ResolveFaceIndex(
+                Guid objectId,
+                int materialSlot,
+                IReadOnlyDictionary<Guid, int>? firstMaterialSlots,
+                IReadOnlyList<int>? materialFaceIndices)
+            {
+                if (firstMaterialSlots is not null
+                    && firstMaterialSlots.TryGetValue(objectId, out var firstMaterialSlot))
+                {
+                    return materialSlot - firstMaterialSlot;
+                }
+
+                if (materialFaceIndices is not null
+                    && materialSlot >= 0
+                    && materialSlot < materialFaceIndices.Count
+                    && materialFaceIndices[materialSlot] >= 0)
+                {
+                    return materialFaceIndices[materialSlot];
+                }
+
+                return materialSlot;
+            }
+
+            /// <summary>
+            /// Extracts the selected triangles from a static-builder cell that only kept packed vertices.
+            /// <c>PickTags</c> names the owning object table entry per vertex, so the selection filter
+            /// runs without unpacking the whole cell; positions and normals come straight from the
+            /// packed storage.
+            /// </summary>
+            private void AppendPackedTriangles(WorldStaticCellLayout cell)
+            {
+                if (cell.PackedVertices is not { Length: > 0 } packed
+                    || cell.PickTags is not { Length: > 0 } tags
+                    || cell.PickVertexObjects is not { Count: > 0 } objects)
+                {
+                    return;
+                }
+
+                _vertexMap.Clear();
+                _matchingPickObjectIndices.Clear();
+                for (var index = 0; index < objects.Count; index++)
+                {
+                    if (objectIds.Contains(objects[index].Id))
+                    {
+                        _matchingPickObjectIndices.Add(index);
+                    }
+                }
+
+                if (_matchingPickObjectIndices.Count == 0)
+                {
+                    return;
+                }
+
+                for (var index = 0; index + 2 < cell.LocalIndices.Length; index += 3)
+                {
+                    var firstIndex = cell.LocalIndices[index];
+                    var secondIndex = cell.LocalIndices[index + 1];
+                    var thirdIndex = cell.LocalIndices[index + 2];
+                    if (firstIndex >= tags.Length || secondIndex >= tags.Length || thirdIndex >= tags.Length)
+                    {
+                        continue;
+                    }
+
+                    var firstTag = tags[firstIndex];
+                    if (firstTag == 0
+                        || (tags[secondIndex] >> 8) != (firstTag >> 8)
+                        || (tags[thirdIndex] >> 8) != (firstTag >> 8))
+                    {
+                        continue;
+                    }
+
+                    var objectIndex = (int)(firstTag >> 8) - 1;
+                    if (_matchingPickObjectIndices.Contains(objectIndex) == false)
+                    {
+                        continue;
+                    }
+
+                    var objectId = objects[objectIndex].Id;
+                    if (faceSelections is not null)
+                    {
+                        var faceSlot = (int)(firstTag & 0xFF);
+                        if ((int)(tags[secondIndex] & 0xFF) != faceSlot
+                            || (int)(tags[thirdIndex] & 0xFF) != faceSlot
+                            || faceSelections.Contains(new WorldFaceSelection(objectId, faceSlot)) == false)
+                        {
+                            continue;
+                        }
+                    }
+
+                    _modelObjectIds.Add(objectId);
+                    _indices.Add(AppendPackedVertex(cell, packed, (int)firstIndex));
+                    _indices.Add(AppendPackedVertex(cell, packed, (int)secondIndex));
+                    _indices.Add(AppendPackedVertex(cell, packed, (int)thirdIndex));
+                }
+            }
+
+            private uint AppendPackedVertex(WorldStaticCellLayout cell, ReadOnlySpan<byte> packed, int sourceIndex)
+            {
+                if (_vertexMap.TryGetValue(sourceIndex, out var existing) == true)
+                {
+                    return existing;
+                }
+
+                var position = WorldVertexPacker.ReadPosition(packed, sourceIndex);
+                var normal = WorldVertexPacker.ReadNormal(packed, sourceIndex);
+                var emitted = (uint)(_positions.Count / 3);
+                _vertexMap[sourceIndex] = emitted;
+                _positions.Add(position.X);
+                _positions.Add(position.Y);
+                _positions.Add(position.Z);
+                _normals.Add(normal.X);
+                _normals.Add(normal.Y);
+                _normals.Add(normal.Z);
+                _minimum = Vector3.Min(_minimum, position);
+                _maximum = Vector3.Max(_maximum, position);
+                return emitted;
             }
 
             private uint AppendVertex(

@@ -36,7 +36,7 @@ Fully implemented: `LandResources`, `ResourceCostSelected`.
 | GetObjectCost | Missing | in scope |
 | GetObjectPhysicsData | Missing | in scope |
 | ResourceCostSelected | Fully implemented | — |
-| ModifyMaterialParams | Missing | in scope |
+| ModifyMaterialParams | Fully implemented | editor UI still missing |
 | ObjectMedia | Missing | in scope |
 | ObjectMediaNavigate | Missing | in scope |
 | ExperienceQuery | Missing | rendering-only consumer, out of scope |
@@ -67,11 +67,13 @@ Fully implemented: `LandResources`, `ResourceCostSelected`.
    `LLEventPoll` per region, retries to 15 with 1+3n s backoff and force-disconnects only on a
    stalled main region; the library polls only the active region, stops after 3 failures (or
    immediately on 401/403/410), never sends `done=true`, and drops events without a `body`.
-4. **ModifyMaterialParams silently ignores application-level rejection.** The viewer sends the
-   `asset_id` field when applying a material asset and treats `{success:false, message}` on HTTP
-   200 as failure; the library sends only `object_id`/`side`/`gltf_json` and never reads the
-   response body. The README's claim that `success:false` raises `ModifyMaterialParamsRejected`
-   does not match the code.
+4. **PBR material editing UI is missing.** `ModifyMaterialParams` itself is implemented: the
+   library sends `asset_id` and batched entries (255 per request), treats HTTP 200
+   `{success:false}` as `ModifyMaterialParamsRejected`, and reads the override stream back. What
+   remains is the editor surface (face PBR tab, typed override writer, base-material assignment and
+   the official override sentinel/epsilon encoding). Live override broadcasts require a face that
+   already has a render material asset; the earlier accepted-but-unobserved result was a missing
+   base asset, not a transport bug.
 5. **SimulatorFeatures is an incomplete, current-region-only document.** `LSLSyntaxId`,
    `LuaScriptsEnabled` and `AnimatedObjects.AnimatedObjectMaxTris` are not parsed, and only the
    active region has a feature document; the viewer requests and applies one per region.
@@ -245,18 +247,16 @@ response keys `physics`, `streaming` and `simulation` match the viewer
 `httpResults["success"]` check is the adapter's transport status, which the library enforces by
 throwing on non-2xx.
 
-### ModifyMaterialParams — Missing
+### ModifyMaterialParams — Fully implemented (editor UI missing)
 
-- No `asset_id`: the viewer sends it when applying a material asset
-  (`llgltfmateriallist.cpp:462-478`) and validates it (`llgltfmateriallist.cpp:112-118`); the
-  library body has only `object_id`, `side` and `gltf_json` (`ClientSession.ObjectMaterials.cs:61-67`).
-- A 200 response with `success: false` is not treated as failure: the viewer checks it and logs
-  `message` (`llgltfmateriallist.cpp:738-748`); `SendCapabilityLlsdAsync` checks only the HTTP
-  status (`GridHttp.Capabilities.cs:108-131`) and the caller discards the reply
-  (`ClientSession.ObjectMaterials.cs:70-74`).
-- No batching: the viewer sends up to 255 entries per request
-  (`llgltfmateriallist.cpp:57,381-386,429-500`); the library posts one entry per call
-  (`ClientSession.ObjectMaterials.cs:56-74`).
+- `asset_id` application is supported (`ClientSession.ObjectMaterials.cs:88-120`) and validated
+  like `llgltfmateriallist.cpp:112-118`.
+- HTTP 200 `{success:false, message}` raises `ModifyMaterialParamsRejected`
+  (`ClientSession.ObjectMaterials.cs:140-184`), matching `llgltfmateriallist.cpp:738-748`.
+- Batched updates chunk at the viewer's 255-entry limit (`ClientSession.ObjectMaterials.cs:47-85`).
+- Remaining: the face editor/typed override writer and base-material assignment. Overrides are only
+  broadcast for faces with an existing render material asset; our accepted-but-unobserved live test
+  lacked one.
 
 ### ObjectMedia — Missing
 

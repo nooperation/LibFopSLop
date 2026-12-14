@@ -46,6 +46,46 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public void LookAtTypeDataMatchesTheOfficialLayout()
+        {
+            var source = Guid.NewGuid();
+            var target = Guid.NewGuid();
+
+            var data = SimMessages.LookAtEffectData(
+                source,
+                target,
+                4.5,
+                -6.25,
+                7.75,
+                SimMessages.LookAtTargetFocus);
+
+            // llhudeffectlookat.cpp: source at 0, target at 16, Vector3d at 32, type at 56.
+            Assert.Equal(SimMessages.LookAtEffectDataTypeSize, data.Length);
+            Assert.Equal(57, data.Length);
+            Assert.Equal(source.ToByteArray(bigEndian: true), data.AsSpan(0, 16).ToArray());
+            Assert.Equal(target.ToByteArray(bigEndian: true), data.AsSpan(16, 16).ToArray());
+            Assert.Equal(4.5, BinaryPrimitives.ReadDoubleLittleEndian(data.AsSpan(32)));
+            Assert.Equal(-6.25, BinaryPrimitives.ReadDoubleLittleEndian(data.AsSpan(40)));
+            Assert.Equal(7.75, BinaryPrimitives.ReadDoubleLittleEndian(data.AsSpan(48)));
+            Assert.Equal(SimMessages.LookAtTargetFocus, data[56]);
+
+            Assert.True(SimMessages.TryReadLookAtEffectData(
+                data,
+                out var readSource,
+                out var readTarget,
+                out var x,
+                out var y,
+                out var z,
+                out var lookAtType));
+            Assert.Equal(source, readSource);
+            Assert.Equal(target, readTarget);
+            Assert.Equal(4.5, x);
+            Assert.Equal(-6.25, y);
+            Assert.Equal(7.75, z);
+            Assert.Equal(SimMessages.LookAtTargetFocus, lookAtType);
+        }
+
+        [Fact]
         public void ResetSkeletonTypeDataMatchesTheOfficialLayout()
         {
             var target = Guid.NewGuid();

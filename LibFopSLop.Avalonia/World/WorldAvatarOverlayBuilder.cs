@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using LibFopSLop.Avalonia.Character;
 
@@ -428,7 +429,10 @@ namespace LibFopSLop.Avalonia.World
                 // Sculpt LOD is baked into the fragment from the camera distance, so fold the coarse
                 // LOD band into the cache key: crossing a band boundary refreshes the fragment instead
                 // of freezing geometry at whatever distance the fragment was first built.
-                var fragmentRevision = HashCode.Combine(revision, SculptLodIndex(cameraPosition, root.Position, FragmentLodRadius));
+                var fragmentRevision = HashCode.Combine(
+                    revision,
+                    SculptLodIndex(cameraPosition, root.Position, FragmentLodRadius),
+                    avatar.AppearanceLoaded);
                 if (fragmentCache is not null && fragmentCache.TryGet(avatar.Id, fragmentRevision) is { } cached)
                 {
                     // This avatar's bind-pose geometry is unchanged; only its root moved, and the draw
@@ -448,39 +452,49 @@ namespace LibFopSLop.Avalonia.World
 
                 var jellyColor = Vector4.One;
                 var jelly = jellyAvatars is not null && jellyAvatars.TryGetValue(avatar.Id, out jellyColor);
-                if (geometries.TryGetValue(avatar.Id, out var geometry) == true
-                    && geometry.VertexCount > 0
-                    && geometry.Indices.Length > 0
-                    && (jelly || HidesClassicBody(avatar.Id) == false))
+                if (avatar.AppearanceLoaded == false)
                 {
-                    // Jelly dolls always show the system body, flat-coloured and unlit; their worn
-                    // attachments were skipped when the groups were collected.
-                    AddBody(
-                        build,
-                        context,
-                        jelly
-                            ? avatar with
-                            {
-                                FaceMaterials =
-                                [
-                                    new WorldSurfaceMaterial
-                                    {
-                                        Color = jellyColor,
-                                        AlphaMode = WorldAlphaMode.Opaque,
-                                        AutoDetectAlpha = false,
-                                        Fullbright = true,
-                                    },
-                                ],
-                            }
-                            : avatar,
-                        geometry);
+                    // A not-yet-loaded avatar draws no body or attachments; LLVOAvatar replaces it with
+                    // the loading cloud particle source (lldrawpoolavatar.cpp:709-731,
+                    // llvoavatar.cpp:3462-3494).
+                    AddLoadingCloud(build, context, avatar);
                 }
-
-                if (jelly == false && wornByAvatar.TryGetValue(avatar.Id, out var worn) == true)
+                else
                 {
-                    foreach (var attachment in worn)
+                    if (geometries.TryGetValue(avatar.Id, out var geometry) == true
+                        && geometry.VertexCount > 0
+                        && geometry.Indices.Length > 0
+                        && (jelly || HidesClassicBody(avatar.Id) == false))
                     {
-                        AddAttachment(build, context, attachment);
+                        // Jelly dolls always show the system body, flat-coloured and unlit; their worn
+                        // attachments were skipped when the groups were collected.
+                        AddBody(
+                            build,
+                            context,
+                            jelly
+                                ? avatar with
+                                {
+                                    FaceMaterials =
+                                    [
+                                        new WorldSurfaceMaterial
+                                        {
+                                            Color = jellyColor,
+                                            AlphaMode = WorldAlphaMode.Opaque,
+                                            AutoDetectAlpha = false,
+                                            Fullbright = true,
+                                        },
+                                    ],
+                                }
+                                : avatar,
+                            geometry);
+                    }
+
+                    if (jelly == false && wornByAvatar.TryGetValue(avatar.Id, out var worn) == true)
+                    {
+                        foreach (var attachment in worn)
+                        {
+                            AddAttachment(build, context, attachment);
+                        }
                     }
                 }
 
@@ -512,6 +526,49 @@ namespace LibFopSLop.Avalonia.World
             }
 
             return build.ToMesh(cameraPosition);
+        }
+
+        /// <summary>
+        /// LLVOAvatar::idleUpdateLoadingEffect's loading cloud: one angle-cone source around the
+        /// avatar root whose particles fade over four seconds and are pulled back to the source
+        /// (TARGET_POS), producing a soft drifting puff in place of the body.
+        /// </summary>
+        private static void AddLoadingCloud(OverlayBuild build, AvatarContext context, WorldSceneObject avatar)
+        {
+            var position = context.Root.Position;
+            var system = new WorldParticleSystem
+            {
+                // LL_PART_SRC_PATTERN_ANGLE_CONE (llpartdata.h:208).
+                Pattern = 0x08,
+                InnerAngle = MathF.PI,
+                OuterAngle = 0f,
+                BurstRate = 0.02f,
+                BurstRadius = 0f,
+                BurstSpeedMinimum = 0.1f,
+                BurstSpeedMaximum = 1f,
+                BurstPartCount = 1,
+                TextureId = WorldCloudParticleTexture.Id,
+                Particle = new WorldParticleData
+                {
+                    MaxAge = 4f,
+                    StartColor = new Vector4(1f, 1f, 1f, 0.5f),
+                    EndColor = new Vector4(1f, 1f, 1f, 0f),
+                    StartScale = new Vector2(0.8f, 1f),
+                    EndScale = new Vector2(0.02f, 0.02f),
+                    // INTERP_COLOR | INTERP_SCALE | TARGET_POS | EMISSIVE.
+                    Flags = 0x01 | 0x02 | 0x40 | 0x100,
+                },
+            };
+            build.Emitters.Add(new WorldParticleEmitter(avatar.Id, position, Quaternion.Identity, system, position)
+            {
+                RegionHandle = avatar.RegionHandle,
+                OwnerId = avatar.OwnerId,
+            });
+            if (context.RootIndex > 0)
+            {
+                // Worn sources follow the presented root; the cloud follows the avatar the same way.
+                build.EmitterRoots[avatar.Id] = context.RootIndex;
+            }
         }
 
         private static void AddBody(OverlayBuild build, AvatarContext context, WorldSceneObject avatar, WorldAvatarGeometry geometry)
@@ -620,6 +677,7 @@ namespace LibFopSLop.Avalonia.World
                 build.Emitters.Add(new WorldParticleEmitter(attachment.Id, emitterPosition, emitterRotation, particles, emitterPosition)
                 {
                     RegionHandle = attachment.RegionHandle,
+                    OwnerId = attachment.OwnerId,
                 });
                 if (context.RootIndex > 0)
                 {
@@ -1009,6 +1067,27 @@ namespace LibFopSLop.Avalonia.World
             /// <summary>Fragments currently cached for avatars seen at least once.</summary>
             public int CachedFragments => _fragments.Count;
 
+            /// <summary>Diagnostics: managed bytes held by the cached avatar fragments.</summary>
+            public long CachedBytes
+            {
+                get
+                {
+                    long bytes = 0;
+                    foreach (var fragment in _fragments.Values)
+                    {
+                        bytes += fragment.Vertices.LongLength * Unsafe.SizeOf<WorldVertex>()
+                            + fragment.Skins.LongLength * Unsafe.SizeOf<WorldVertexSkin>()
+                            + fragment.Slots.LongLength * Unsafe.SizeOf<WorldSkinSlot>();
+                        foreach (var group in fragment.Groups)
+                        {
+                            bytes += group.Indexes.LongLength * sizeof(uint);
+                        }
+                    }
+
+                    return bytes;
+                }
+            }
+
             /// <summary>
             /// Avatar ids the most recent build included. Read after the build task completes (one build
             /// runs at a time), so no lock is needed.
@@ -1050,6 +1129,36 @@ namespace LibFopSLop.Avalonia.World
             internal void MarkReused()
             {
                 Interlocked.Increment(ref _fragmentsReused);
+            }
+
+            /// <summary>
+            /// Drops fragments for avatars the build did not include (they left, went out of range or
+            /// were culled). Without this a busy region keeps every visitor's fragment arrays for the
+            /// rest of the epoch, which is unbounded over a long session.
+            /// </summary>
+            internal void PruneNotIncluded()
+            {
+                if (_fragments.Count == 0)
+                {
+                    return;
+                }
+
+                List<Guid>? stale = null;
+                foreach (var avatarId in _fragments.Keys)
+                {
+                    if (_included.Contains(avatarId) == false)
+                    {
+                        (stale ??= []).Add(avatarId);
+                    }
+                }
+
+                if (stale is not null)
+                {
+                    foreach (var avatarId in stale)
+                    {
+                        _fragments.Remove(avatarId);
+                    }
+                }
             }
         }
 

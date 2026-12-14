@@ -55,6 +55,92 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task LookAtRowsPublishTheTargetAndConvertTargetlessPositions()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            var effectId = Guid.NewGuid();
+            var sourceId = Guid.NewGuid();
+            var targetId = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                using var subscribed = client.Subscribe<ViewerEffectReceivedEvent>();
+                await using var reader = subscribed.ReadAllAsync(token).GetAsyncEnumerator(token);
+
+                // A targetless LOOK_AT carries a global position (mouselook/freelook); receivers
+                // convert it with the delivery circuit's region origin.
+                var regionPosition = new Vector3(121f, 131.5f, 26.25f);
+                var globalX = (double)(GridFixture.RegionHandle >> 32) + regionPosition.X;
+                var globalY = (double)(GridFixture.RegionHandle & 0xFFFF_FFFF) + regionPosition.Y;
+                var body = SimMessages.ViewerEffect(
+                    GridFixture.Agent,
+                    GridFixture.Session,
+                    effectId,
+                    SimMessages.ViewerEffectLookAt,
+                    1000f,
+                    Vector4.One,
+                    SimMessages.LookAtEffectData(sourceId, Guid.Empty, globalX, globalY, regionPosition.Z, SimMessages.LookAtTargetMouselook));
+                grid.Simulator.Send(MessageId.ViewerEffect, 105, body, PacketFlags.None);
+
+                var received = await ExpectEventAsync<ViewerEffectReceivedEvent>(reader, item => item.Effect.EffectId == effectId);
+                Assert.Equal(SimMessages.ViewerEffectLookAt, received.Effect.Type);
+                Assert.Equal(sourceId, received.Effect.SourceId);
+                Assert.Equal(Guid.Empty, received.Effect.TargetId);
+                Assert.True(received.Effect.HasGlobalPosition);
+                Assert.Equal(regionPosition.X, received.RegionPosition.X, 3);
+                Assert.Equal(regionPosition.Y, received.RegionPosition.Y, 3);
+                Assert.Equal(regionPosition.Z, received.RegionPosition.Z, 3);
+                Assert.True(SimMessages.TryReadLookAtEffectData(
+                    received.Effect.TypeData,
+                    out _,
+                    out _,
+                    out _,
+                    out _,
+                    out _,
+                    out var lookAtType));
+                Assert.Equal(SimMessages.LookAtTargetMouselook, lookAtType);
+
+                // An object-target row stores a local offset; the offset must not be converted as a
+                // global position even when it is non-zero.
+                var offsetEffectId = Guid.NewGuid();
+                var offsetBody = SimMessages.ViewerEffect(
+                    GridFixture.Agent,
+                    GridFixture.Session,
+                    offsetEffectId,
+                    SimMessages.ViewerEffectLookAt,
+                    1000f,
+                    Vector4.One,
+                    SimMessages.LookAtEffectData(sourceId, targetId, 0.5, -0.25, 1.5, SimMessages.LookAtTargetFocus));
+                grid.Simulator.Send(MessageId.ViewerEffect, 105, offsetBody, PacketFlags.None);
+
+                var offset = await ExpectEventAsync<ViewerEffectReceivedEvent>(reader, item => item.Effect.EffectId == offsetEffectId);
+                Assert.Equal(sourceId, offset.Effect.SourceId);
+                Assert.Equal(targetId, offset.Effect.TargetId);
+                Assert.False(offset.Effect.HasGlobalPosition);
+                Assert.True(SimMessages.TryReadLookAtEffectData(
+                    offset.Effect.TypeData,
+                    out _,
+                    out var readTarget,
+                    out var x,
+                    out var y,
+                    out var z,
+                    out var type));
+                Assert.Equal(targetId, readTarget);
+                Assert.Equal(0.5, x);
+                Assert.Equal(-0.25, y);
+                Assert.Equal(1.5, z);
+                Assert.Equal(SimMessages.LookAtTargetFocus, type);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task SendViewerEffectPacksASpiralTypeDataBlock()
         {
             using var deadline = Watchdog();
@@ -198,6 +284,129 @@ namespace LibFopSLop.Tests
                 var reselectPacket = await grid.Simulator.ExpectAsync(MessageId.ViewerEffect, token);
                 Assert.True(SimMessages.TryReadViewerEffects(reselectPacket.Body, 8, out var reselectRows));
                 Assert.Equal(effectId, Assert.Single(reselectRows).EffectId);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task LookAtSendsGlobalTargetsKeepsTheIdAndHonorsPriority()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                // The startup login spiral is the first ViewerEffect row; consume it.
+                await grid.Simulator.ExpectAsync(MessageId.ViewerEffect, token);
+
+                var regionPosition = new Vector3(64.5f, 96.25f, 27f);
+                await client.Effects.LookAtAsync(ViewerEffectLookAtTarget.Mouselook, Guid.Empty, regionPosition, token);
+                var firstPacket = await grid.Simulator.ExpectAsync(MessageId.ViewerEffect, token);
+                Assert.True(SimMessages.TryReadViewerEffects(firstPacket.Body, 8, out var firstRows));
+                var first = Assert.Single(firstRows);
+                var effectId = first.EffectId;
+                Assert.NotEqual(Guid.Empty, effectId);
+                Assert.Equal(client.Effects.LookAtEffectId, effectId);
+                Assert.Equal(SimMessages.ViewerEffectLookAt, first.Type);
+                Assert.Equal(float.MaxValue / 2f, first.Duration);
+                Assert.Equal(GridFixture.Agent, first.SourceId);
+                Assert.Equal(Guid.Empty, first.TargetId);
+                // The wire position is global; RegionPosition gains the region origin.
+                var originX = (double)(GridFixture.RegionHandle >> 32);
+                var originY = (double)(GridFixture.RegionHandle & 0xFFFF_FFFF);
+                Assert.True(first.HasGlobalPosition);
+                Assert.Equal(originX + regionPosition.X, first.GlobalX, 3);
+                Assert.Equal(originY + regionPosition.Y, first.GlobalY, 3);
+                Assert.Equal(regionPosition.Z, first.GlobalZ, 3);
+                Assert.True(SimMessages.TryReadLookAtEffectData(
+                    first.TypeData,
+                    out var source,
+                    out var target,
+                    out _,
+                    out _,
+                    out _,
+                    out var lookAtType));
+                Assert.Equal(GridFixture.Agent, source);
+                Assert.Equal(Guid.Empty, target);
+                Assert.Equal(SimMessages.LookAtTargetMouselook, lookAtType);
+
+                // A small move inside the 4 Hz window is throttled.
+                await client.Effects.LookAtAsync(
+                    ViewerEffectLookAtTarget.Mouselook,
+                    Guid.Empty,
+                    regionPosition + new Vector3(0.01f, 0f, 0f),
+                    token);
+                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.ViewerEffect, TimeSpan.FromMilliseconds(200), token));
+
+                // A lower-priority attention type never overrides mouselook.
+                await client.Effects.LookAtAsync(
+                    ViewerEffectLookAtTarget.Idle,
+                    Guid.Empty,
+                    regionPosition + new Vector3(1f, 0f, 0f),
+                    token);
+                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.ViewerEffect, TimeSpan.FromMilliseconds(200), token));
+
+                // Once the window passes, moving the gaze sends the same effect id.
+                await Task.Delay(350, token);
+                var movedPosition = regionPosition + new Vector3(0.5f, 0f, 0f);
+                await client.Effects.LookAtAsync(ViewerEffectLookAtTarget.Mouselook, Guid.Empty, movedPosition, token);
+                var movedPacket = await grid.Simulator.ExpectAsync(MessageId.ViewerEffect, token);
+                Assert.True(SimMessages.TryReadViewerEffects(movedPacket.Body, 8, out var movedRows));
+                Assert.Equal(effectId, Assert.Single(movedRows).EffectId);
+
+                // An object target packs a local offset, not a global position.
+                await client.Effects.ClearLookAtAsync(token);
+                await grid.Simulator.ExpectAsync(MessageId.ViewerEffect, token);
+                var objectId = Guid.NewGuid();
+                await client.Effects.LookAtAsync(
+                    ViewerEffectLookAtTarget.Select,
+                    objectId,
+                    new Vector3(0.25f, -0.5f, 1.5f),
+                    token);
+                var objectPacket = await grid.Simulator.ExpectAsync(MessageId.ViewerEffect, token);
+                Assert.True(SimMessages.TryReadViewerEffects(objectPacket.Body, 8, out var objectRows));
+                var objectRow = Assert.Single(objectRows);
+                Assert.Equal(objectId, objectRow.TargetId);
+                Assert.False(objectRow.HasGlobalPosition);
+                Assert.True(SimMessages.TryReadLookAtEffectData(
+                    objectRow.TypeData,
+                    out _,
+                    out var readObject,
+                    out var x,
+                    out var y,
+                    out var z,
+                    out var objectType));
+                Assert.Equal(objectId, readObject);
+                Assert.Equal(0.25, x);
+                Assert.Equal(-0.5, y);
+                Assert.Equal(1.5, z);
+                Assert.Equal(SimMessages.LookAtTargetSelect, objectType);
+
+                // The clear row reuses the id with type NONE and zero duration, and clears once.
+                await client.Effects.ClearLookAtAsync(token);
+                var clearPacket = await grid.Simulator.ExpectAsync(MessageId.ViewerEffect, token);
+                Assert.True(SimMessages.TryReadViewerEffects(clearPacket.Body, 8, out var clearRows));
+                var clear = Assert.Single(clearRows);
+                Assert.Equal(effectId, clear.EffectId);
+                Assert.Equal(SimMessages.ViewerEffectLookAt, clear.Type);
+                Assert.Equal(0f, clear.Duration);
+                Assert.True(SimMessages.TryReadLookAtEffectData(
+                    clear.TypeData,
+                    out _,
+                    out var clearTarget,
+                    out _,
+                    out _,
+                    out _,
+                    out var clearType));
+                Assert.Equal(Guid.Empty, clearTarget);
+                Assert.Equal(SimMessages.LookAtTargetNone, clearType);
+                await client.Effects.ClearLookAtAsync(token);
+                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.ViewerEffect, TimeSpan.FromMilliseconds(200), token));
             }
             finally
             {

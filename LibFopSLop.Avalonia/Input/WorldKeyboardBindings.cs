@@ -67,7 +67,10 @@ namespace LibFopSLop.Avalonia.Input
         /// <summary>
         /// Maps the official third-person camera keys: Alt+arrows/WASD orbit (spin_around_cw/ccw),
         /// dolly (move_forward/backward) and pitch (spin_over/under); Ctrl+Alt+W/S or Up/Down pitch;
-        /// Ctrl+Alt+Shift+WASD/arrows pan (key_bindings.xml third_person).
+        /// Ctrl+Alt+Shift+WASD/arrows pan (key_bindings.xml third_person). Like the official input
+        /// map, a binding matches when its modifiers are a subset of the pressed ones, so extra
+        /// Ctrl/Shift modifiers fall through to the less specific Alt binding instead of dropping
+        /// the key (llviewerinput.cpp:1878-1901).
         /// </summary>
         public static WorldCameraInput CameraForKey(Key key, KeyModifiers modifiers)
         {
@@ -80,7 +83,7 @@ namespace LibFopSLop.Avalonia.Input
             var shift = (modifiers & KeyModifiers.Shift) != 0;
             if (ctrl && shift)
             {
-                return key switch
+                var pan = key switch
                 {
                     Key.A or Key.Left => WorldCameraInput.PanLeft,
                     Key.D or Key.Right => WorldCameraInput.PanRight,
@@ -88,16 +91,24 @@ namespace LibFopSLop.Avalonia.Input
                     Key.S or Key.Down => WorldCameraInput.PanDown,
                     _ => WorldCameraInput.None,
                 };
+                if (pan != WorldCameraInput.None)
+                {
+                    return pan;
+                }
             }
 
             if (ctrl)
             {
-                return key switch
+                var orbit = key switch
                 {
                     Key.W or Key.Up => WorldCameraInput.OrbitUp,
                     Key.S or Key.Down => WorldCameraInput.OrbitDown,
                     _ => WorldCameraInput.None,
                 };
+                if (orbit != WorldCameraInput.None)
+                {
+                    return orbit;
+                }
             }
 
             return key switch
@@ -113,13 +124,13 @@ namespace LibFopSLop.Avalonia.Input
         }
 
         /// <summary>
-        /// Shift+Q/E roll the camera (key_bindings.xml third_person roll_left/roll_right); the keys are
-        /// unmodified by Alt, so this is separate from <see cref="CameraForKey"/>.
+        /// Shift+Q/E roll the camera (key_bindings.xml third_person roll_left/roll_right); extra
+        /// Ctrl/Alt modifiers do not cancel the binding (subset matching), but Ctrl+Shift+Q/E is
+        /// roll_reset and is checked before this by <see cref="IsRollResetKey"/>.
         /// </summary>
         public static WorldCameraInput RollForKey(Key key, KeyModifiers modifiers)
         {
-            if ((modifiers & KeyModifiers.Shift) == 0
-                || (modifiers & (KeyModifiers.Control | KeyModifiers.Alt)) != 0)
+            if ((modifiers & KeyModifiers.Shift) == 0)
             {
                 return WorldCameraInput.None;
             }
@@ -132,18 +143,24 @@ namespace LibFopSLop.Avalonia.Input
             };
         }
 
-        /// <summary>Ctrl+Shift+Q/E reset the camera roll (key_bindings.xml roll_reset), a one-shot action.</summary>
+        /// <summary>
+        /// Ctrl+Shift+Q/E reset the camera roll (key_bindings.xml roll_reset), a one-shot action. Extra
+        /// Alt is ignored: Ctrl+Shift is the most specific matching mask for these keys.
+        /// </summary>
         public static bool IsRollResetKey(Key key, KeyModifiers modifiers)
         {
             return key is Key.Q or Key.E
-                && (modifiers & (KeyModifiers.Control | KeyModifiers.Shift)) == (KeyModifiers.Control | KeyModifiers.Shift)
-                && (modifiers & KeyModifiers.Alt) == 0;
+                && (modifiers & (KeyModifiers.Control | KeyModifiers.Shift)) == (KeyModifiers.Control | KeyModifiers.Shift);
         }
 
-        /// <summary>Shift+C toggles the crouch (key_bindings.xml toggle_down, second_person/first_person).</summary>
+        /// <summary>
+        /// Shift+C toggles the crouch (key_bindings.xml toggle_down, second_person/first_person).
+        /// Extra modifiers are allowed, matching the official subset match (Ctrl+Shift+C still
+        /// toggles crouch because no more specific binding claims it).
+        /// </summary>
         public static bool IsCrouchToggleKey(Key key, KeyModifiers modifiers)
         {
-            return key == Key.C && modifiers == KeyModifiers.Shift;
+            return key == Key.C && (modifiers & KeyModifiers.Shift) != 0;
         }
 
         /// <summary>
@@ -155,6 +172,19 @@ namespace LibFopSLop.Avalonia.Input
         /// </summary>
         public static WorldCameraInput SittingCameraForKey(Key key, KeyModifiers modifiers)
         {
+            // key_bindings.xml sitting: Ctrl+Alt+E/C and Ctrl+Alt+PageUp/PageDown are spin_over/
+            // spin_under (camera pitch). Without this, E/PageUp fell through to jump and C/PageDown to
+            // the down control, moving the seated avatar instead of pitching the camera.
+            if ((modifiers & (KeyModifiers.Control | KeyModifiers.Alt)) == (KeyModifiers.Control | KeyModifiers.Alt))
+            {
+                return key switch
+                {
+                    Key.E or Key.PageUp or Key.W or Key.Up => WorldCameraInput.OrbitUp,
+                    Key.C or Key.PageDown or Key.S or Key.Down => WorldCameraInput.OrbitDown,
+                    _ => WorldCameraInput.None,
+                };
+            }
+
             if ((modifiers & (KeyModifiers.Control | KeyModifiers.Alt)) != 0)
             {
                 return WorldCameraInput.None;

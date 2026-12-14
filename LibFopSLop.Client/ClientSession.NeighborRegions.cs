@@ -427,7 +427,7 @@ namespace LibFopSLop.Client
                         {
                             foreach (var message in batch.Messages)
                             {
-                                if (_inbox.Writer.TryWrite(new NeighborQueueMessage(link.RegionHandle, message)) == false)
+                                if (WriteInbox(new NeighborQueueMessage(link.RegionHandle, message)) == false)
                                 {
                                     return;
                                 }
@@ -560,7 +560,7 @@ namespace LibFopSLop.Client
             };
             var link = NeighborRegionLink.Start(transport, simulator.EndPoint, regionHandle, login.CircuitCode,
                 login.Agent, login.Session, _services.Time, _started, _stopToken, publish,
-                packet => _inbox.Writer.TryWrite(new NeighborPacket(regionHandle, packet)), CloseNeighbor,
+                packet => WriteInbox(new NeighborPacket(regionHandle, packet)), CloseNeighbor,
                 region => _services.ObjectCache?.HasEntries(region) == true);
             if (_neighbors.TryAdd(simulator.RegionHandle, link) == false)
             {

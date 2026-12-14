@@ -174,7 +174,7 @@ namespace LibFopSLop.Client
                     throw new InvalidOperationException("The movement queue is full.");
                 }
 
-                if (session._inbox.Writer.TryWrite(request) == false)
+                if (session.WriteInbox(request) == false)
                 {
                     Interlocked.Decrement(ref _queuedMotion);
                     throw new InvalidOperationException("The session has closed.");

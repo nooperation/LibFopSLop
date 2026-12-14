@@ -373,22 +373,39 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        public async Task ReportAbuseAsync(Guid abuserId, string name, byte category, string summary, string details)
+        public async Task ReportAbuseAsync(
+            Guid targetId,
+            string name,
+            byte category,
+            string summary,
+            string details,
+            bool isObject = false)
         {
             var client = _session.Client;
-            if (client is null || abuserId == Guid.Empty)
+            if (client is null || targetId == Guid.Empty)
             {
                 return;
             }
 
             var location = client.Avatar.Location;
+            // LLFloaterReporter::getObjectInfo corrects the region/position fields to the object's
+            // region-local position; resident reports keep the agent's position.
+            var position = location?.Position ?? System.Numerics.Vector3.Zero;
+            if (isObject
+                && client.Objects.GetObserved().FirstOrDefault(candidate => candidate.Id == targetId)?.Position is { } objectPosition)
+            {
+                position = objectPosition;
+            }
+
+            // menu_object.xml Manage > Report Abuse: LLFloaterReporter::showFromObject sets the
+            // object id and leaves the abuser id empty; resident reports do the reverse.
             var report = new AbuseReport(
                 AbuseReportType.Complaint,
                 category,
-                location?.Position ?? System.Numerics.Vector3.Zero,
+                position,
                 Guid.Empty,
-                Guid.Empty,
-                abuserId,
+                isObject ? targetId : Guid.Empty,
+                isObject ? Guid.Empty : targetId,
                 summary,
                 details,
                 "FopSLop Viewer");

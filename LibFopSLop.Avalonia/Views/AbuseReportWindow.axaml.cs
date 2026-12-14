@@ -32,11 +32,17 @@ namespace LibFopSLop.Avalonia.Views
             Opened += (_, _) => SummaryBox.Focus();
         }
 
-        public AbuseReportWindow(string targetName)
+        public AbuseReportWindow(string targetName, bool isObject = false)
             : this()
         {
             TargetText.Text = $"Reporting {targetName}";
             AutomationProperties.SetName(TargetText, $"Reporting {targetName}");
+            if (isObject)
+            {
+                // Object reports default to the Object or parcel category (menu_object.xml's
+                // Report Abuse target is an object id, not an abuser id).
+                CategoryBox.SelectedIndex = 5;
+            }
         }
 
         private void OnSubmitClick(object? sender, RoutedEventArgs e)

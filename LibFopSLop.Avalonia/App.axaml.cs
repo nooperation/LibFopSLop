@@ -51,6 +51,12 @@ public partial class App : Application
                 viewModel,
                 () => window.Viewport,
                 tab => window.SelectCenterTab(tab));
+            if (s_diagnosticsServer is not null)
+            {
+                s_diagnosticsServer.FocusWorldChat = window.FocusWorldChat;
+                s_diagnosticsServer.WorldChatFocused = () => window.WorldChatFocused;
+                s_diagnosticsServer.TopLevelAccessor = () => window;
+            }
             desktop.Exit += (_, _) =>
             {
                 DiagnosticsTraceListener.Detach();

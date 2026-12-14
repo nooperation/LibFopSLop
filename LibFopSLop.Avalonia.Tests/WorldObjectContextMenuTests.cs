@@ -18,6 +18,102 @@ public sealed class WorldObjectContextMenuTests
     }
 
     [Fact]
+    public void GroundMenuOffersLandActionsFromTheCurrentParcel()
+    {
+        var items = WorldObjectContextMenu.Build(Info(
+            hasObject: false,
+            landLocalId: 42,
+            landForSale: true,
+            landSalePrice: 1200,
+            landUsesPassList: true,
+            landPassPrice: 25));
+
+        Assert.Equal(
+            new[]
+            {
+                WorldContextMenuAction.AboutLand,
+                WorldContextMenuAction.BuyLand,
+                WorldContextMenuAction.BuyPass,
+                WorldContextMenuAction.Separator,
+                WorldContextMenuAction.SitHere,
+                WorldContextMenuAction.ZoomIn,
+            },
+            items.Select(item => item.Action));
+        Assert.Equal("About Land…", items[0].Label);
+        Assert.Equal("Buy This Land… (L$1,200)", items[1].Label);
+        Assert.Equal("Buy Pass… (L$25)", items[2].Label);
+    }
+
+    [Fact]
+    public void OwnedLandHidesPurchaseEntries()
+    {
+        var items = WorldObjectContextMenu.Build(Info(
+            hasObject: false,
+            landLocalId: 42,
+            landForSale: true,
+            landSalePrice: 1200,
+            landUsesPassList: true,
+            landPassPrice: 25,
+            landOwnedBySelf: true));
+
+        Assert.DoesNotContain(items, item => item.Action == WorldContextMenuAction.BuyLand);
+        Assert.DoesNotContain(items, item => item.Action == WorldContextMenuAction.BuyPass);
+        Assert.Contains(items, item => item.Action == WorldContextMenuAction.AboutLand);
+
+        var notForSale = WorldObjectContextMenu.Build(Info(hasObject: false, landLocalId: 42));
+        Assert.DoesNotContain(notForSale, item => item.Action == WorldContextMenuAction.BuyLand);
+        Assert.DoesNotContain(notForSale, item => item.Action == WorldContextMenuAction.BuyPass);
+    }
+
+    [Fact]
+    public void GroundMenuOffersBuildShapeSubmenuWhenTheParcelAllowsBuilding()
+    {
+        var items = WorldObjectContextMenu.Build(Info(hasObject: false, landLocalId: 42, canBuild: true));
+        var build = Assert.Single(items, item => item.Label == "Build");
+        Assert.Equal(WorldContextMenuAction.Submenu, build.Action);
+        Assert.NotNull(build.Children);
+        // floater_tools.xml order: Cube, Prism, Pyramid, Tetrahedron, Cylinder, Hemicylinder,
+        // Cone, Hemicone, Sphere, Hemisphere, Torus, Tube, Ring.
+        Assert.Equal(
+            new[]
+            {
+                "Cube", "Prism", "Pyramid", "Tetrahedron", "Cylinder", "Hemicylinder",
+                "Cone", "Hemicone", "Sphere", "Hemisphere", "Torus", "Tube", "Ring",
+            },
+            build.Children!.Select(child => child.Label));
+        Assert.All(build.Children!, child => Assert.Equal(WorldContextMenuAction.CreatePrimitive, child.Action));
+        var cube = build.Children![0];
+        Assert.Equal(PrimitiveKind.Cube, cube.Primitive);
+        var hemiCylinder = build.Children![5];
+        Assert.Equal(PrimitiveKind.CylinderHemi, hemiCylinder.Primitive);
+
+        // No parcel info or no build permission: Build is absent, matching EnableEdit.
+        Assert.DoesNotContain(
+            WorldObjectContextMenu.Build(Info(hasObject: false, canBuild: true)),
+            item => item.Label == "Build");
+        Assert.DoesNotContain(
+            WorldObjectContextMenu.Build(Info(hasObject: false, landLocalId: 42)),
+            item => item.Label == "Build");
+    }
+
+    [Fact]
+    public void WorldObjectsOfferBuildButAttachmentsDoNot()
+    {
+        var items = WorldObjectContextMenu.Build(Info(canBuild: true));
+        var build = Assert.Single(items, item => item.Label == "Build");
+        Assert.Equal(WorldContextMenuAction.Submenu, build.Action);
+        Assert.Equal(13, build.Children!.Count);
+        Assert.Equal(PrimitiveKind.Sphere, build.Children!.Single(child => child.Label == "Sphere").Primitive);
+
+        Assert.DoesNotContain(
+            WorldObjectContextMenu.Build(Info(canBuild: true, isAttachment: true)),
+            item => item.Label == "Build");
+        Assert.DoesNotContain(
+            WorldObjectContextMenu.Build(Info(canBuild: false)),
+            item => item.Label == "Build");
+    }
+
+    [Fact]
     public void AvatarMenuOffersSocialRenderModesAndSkeletonReset()
     {
         var items = WorldObjectContextMenu.Build(Info(isAvatar: true, handlesTouch: true, isSittable: true, seated: true));
@@ -28,6 +124,7 @@ public sealed class WorldObjectContextMenuTests
                 WorldContextMenuAction.Profile,
                 WorldContextMenuAction.InstantMessage,
                 WorldContextMenuAction.AddFriend,
+                WorldContextMenuAction.Pay,
                 WorldContextMenuAction.Separator,
                 WorldContextMenuAction.ZoomIn,
                 WorldContextMenuAction.Separator,
@@ -38,6 +135,7 @@ public sealed class WorldObjectContextMenuTests
                 WorldContextMenuAction.ResetSkeleton,
                 WorldContextMenuAction.ResetSkeletonAndAnimations,
                 WorldContextMenuAction.ReloadAvatar,
+                WorldContextMenuAction.DumpAvatarXml,
                 WorldContextMenuAction.Separator,
                 WorldContextMenuAction.Block,
                 WorldContextMenuAction.Report,
@@ -45,18 +143,21 @@ public sealed class WorldObjectContextMenuTests
             items.Select(item => item.Action));
         Assert.Equal("IM", items[1].Label);
         Assert.True(items[2].IsEnabled);
-        Assert.True(items[6].IsChecked);
-        Assert.False(items[7].IsChecked);
+        Assert.Equal("Pay…", items[3].Label);
+        Assert.True(items[7].IsChecked);
         Assert.False(items[8].IsChecked);
+        Assert.False(items[9].IsChecked);
         // The skeleton recovery actions mirror the official avatar menu and always enable for avatars.
-        Assert.Equal("Reset Skeleton", items[10].Label);
-        Assert.True(items[10].IsEnabled);
-        Assert.Equal("Reset Skeleton and Animations", items[11].Label);
+        Assert.Equal("Reset Skeleton", items[11].Label);
         Assert.True(items[11].IsEnabled);
-        Assert.Equal("Reload Avatar", items[12].Label);
+        Assert.Equal("Reset Skeleton and Animations", items[12].Label);
         Assert.True(items[12].IsEnabled);
-        Assert.Equal("Block", items[14].Label);
-        Assert.Equal("Report…", items[15].Label);
+        Assert.Equal("Reload Avatar", items[13].Label);
+        Assert.True(items[13].IsEnabled);
+        Assert.Equal("Dump XML", items[14].Label);
+        Assert.True(items[14].IsEnabled);
+        Assert.Equal("Block", items[16].Label);
+        Assert.Equal("Report…", items[17].Label);
     }
 
     [Fact]
@@ -79,6 +180,7 @@ public sealed class WorldObjectContextMenuTests
                 WorldContextMenuAction.Separator,
                 WorldContextMenuAction.ResetSkeleton,
                 WorldContextMenuAction.ResetSkeletonAndAnimations,
+                WorldContextMenuAction.DumpAvatarXml,
             },
             items.Select(item => item.Action));
         Assert.Equal("Sit", items[0].Label);
@@ -136,8 +238,10 @@ public sealed class WorldObjectContextMenuTests
                 WorldContextMenuAction.Touch,
                 WorldContextMenuAction.SitHere,
                 WorldContextMenuAction.StandUp,
+                WorldContextMenuAction.Take,
                 WorldContextMenuAction.TakeCopy,
                 WorldContextMenuAction.Delete,
+                WorldContextMenuAction.MuteObject,
                 WorldContextMenuAction.Separator,
                 WorldContextMenuAction.Properties,
                 WorldContextMenuAction.ZoomIn,
@@ -145,31 +249,292 @@ public sealed class WorldObjectContextMenuTests
             items.Select(item => item.Action));
         Assert.Equal("Touch", items[0].Label);
         Assert.Equal("Stand up", items[2].Label);
-        // Take is hidden without permission; Take copy and Delete stay visible but disabled.
+        // Take stays visible but disabled without permission (Object.VisibleTake is its enable
+        // predicate); Take copy and Delete stay visible but disabled too.
         Assert.False(items[3].IsEnabled);
         Assert.False(items[4].IsEnabled);
+        Assert.False(items[5].IsEnabled);
+    }
+
+    [Fact]
+    public void EveryWorldObjectOffersSitHereEvenWithoutASitTarget()
+    {
+        var plain = WorldObjectContextMenu.Build(Info(isSittable: false));
+        Assert.Equal(WorldContextMenuAction.SitHere, plain[0].Action);
+
+        // Attachments are worn, not world volume; their avatar menu handles sitting on the wearer.
+        var attachment = WorldObjectContextMenu.Build(Info(isAttachment: true));
+        Assert.DoesNotContain(attachment, item => item.Action == WorldContextMenuAction.SitHere);
+    }
+
+    [Fact]
+    public void ReturnAndMuteObjectFollowTheirPredicates()
+    {
+        var returnable = WorldObjectContextMenu.Build(Info(canReturn: true));
+        var returnItem = Assert.Single(returnable, item => item.Action == WorldContextMenuAction.Return);
+        Assert.Equal("Return…", returnItem.Label);
+
+        var notReturnable = WorldObjectContextMenu.Build(Info(canReturn: false));
+        Assert.DoesNotContain(notReturnable, item => item.Action == WorldContextMenuAction.Return);
+
+        var plain = WorldObjectContextMenu.Build(Info());
+        Assert.Contains(plain, item => item.Action == WorldContextMenuAction.MuteObject);
+        var muted = WorldObjectContextMenu.Build(Info(isMuted: true));
+        Assert.Contains(muted, item => item.Action == WorldContextMenuAction.UnmuteObject
+            && item.Label == "Unmute object");
+        Assert.DoesNotContain(muted, item => item.Action == WorldContextMenuAction.MuteObject);
+        var attachment = WorldObjectContextMenu.Build(Info(isAttachment: true));
+        Assert.DoesNotContain(attachment, item => item.Action == WorldContextMenuAction.MuteObject);
+    }
+
+    [Fact]
+    public void DerenderIsOfferedForWorldObjectsWhenAllowed()
+    {
+        var derenderable = WorldObjectContextMenu.Build(Info(canDerender: true));
+        var derender = Assert.Single(derenderable, item => item.Action == WorldContextMenuAction.Derender);
+        Assert.Equal("Derender", derender.Label);
+        Assert.True(derender.IsEnabled);
+
+        var disabled = WorldObjectContextMenu.Build(Info(canDerender: false));
+        Assert.DoesNotContain(disabled, item => item.Action == WorldContextMenuAction.Derender);
+    }
+
+    [Fact]
+    public void ObservedObjectsOfferRegionObjectsMapAndTeleportNavigation()
+    {
+        var items = WorldObjectContextMenu.Build(Info(canNavigate: true));
+        Assert.Contains(items, item => item.Action == WorldContextMenuAction.ShowInRegionObjects
+            && item.Label == "Show in Nearby Objects");
+        Assert.Contains(items, item => item.Action == WorldContextMenuAction.ShowOnMap
+            && item.Label == "Show on Map");
+        Assert.Contains(items, item => item.Action == WorldContextMenuAction.TeleportToObject
+            && item.Label == "Teleport to Object Location");
+
+        var notObserved = WorldObjectContextMenu.Build(Info(canNavigate: false));
+        Assert.DoesNotContain(notObserved, item => item.Action == WorldContextMenuAction.ShowInRegionObjects);
+        var attachment = WorldObjectContextMenu.Build(Info(canNavigate: true, isAttachment: true));
+        Assert.DoesNotContain(attachment, item => item.Action == WorldContextMenuAction.ShowInRegionObjects);
+    }
+
+    [Fact]
+    public void PathfindingEntriesFollowTheRegionAndSelectionGates()
+    {
+        // Visible whenever the region grants RetrieveNavMeshSrc; enabled for editable linksets.
+        var linksets = WorldObjectContextMenu.Build(Info(
+            showPathfindingLinksets: true,
+            enablePathfindingLinksets: true));
+        var linksetItem = Assert.Single(linksets, item =>
+            item.Action == WorldContextMenuAction.ShowInPathfindingLinksets);
+        Assert.Equal("Show in Region Objects", linksetItem.Label);
+        Assert.True(linksetItem.IsEnabled);
+        Assert.DoesNotContain(linksets, item =>
+            item.Action == WorldContextMenuAction.ShowInPathfindingCharacters);
+
+        var disabled = WorldObjectContextMenu.Build(Info(showPathfindingLinksets: true));
+        Assert.False(Assert.Single(disabled, item =>
+            item.Action == WorldContextMenuAction.ShowInPathfindingLinksets).IsEnabled);
+
+        // Characters are visible only when the gate passes (the same predicate as enable).
+        var characters = WorldObjectContextMenu.Build(Info(
+            showPathfindingLinksets: true,
+            showPathfindingCharacters: true,
+            enablePathfindingCharacters: true));
+        var characterItem = Assert.Single(characters, item =>
+            item.Action == WorldContextMenuAction.ShowInPathfindingCharacters);
+        Assert.Equal("Show in characters", characterItem.Label);
+        Assert.True(characterItem.IsEnabled);
+
+        var none = WorldObjectContextMenu.Build(Info());
+        Assert.DoesNotContain(none, item =>
+            item.Action is WorldContextMenuAction.ShowInPathfindingLinksets
+                or WorldContextMenuAction.ShowInPathfindingCharacters);
+    }
+
+    [Fact]
+    public void SingleWorldObjectsOfferTheEditEntryFirst()
+    {
+        var items = WorldObjectContextMenu.Build(Info(canEdit: true));
+
+        Assert.Equal(WorldContextMenuAction.EditObject, items[0].Action);
+        Assert.Equal("Edit", items[0].Label);
+        Assert.True(items[0].IsEnabled);
+    }
+
+    [Fact]
+    public void MultiSelectionOffersEditButAttachmentsDoNot()
+    {
+        // menu_object.xml Object.Edit/EnableEdit enables the entry for any valid root selection; the
+        // editor applies one delta across the whole selection.
+        var multiple = WorldObjectContextMenu.Build(Info(canEdit: true, selectionRootCount: 2));
+        var edit = Assert.Single(multiple, item => item.Action == WorldContextMenuAction.EditObject);
+        Assert.Equal("Edit", edit.Label);
+        Assert.True(edit.IsEnabled);
+
+        var attachment = WorldObjectContextMenu.Build(Info(canEdit: false, isAttachment: true));
+        Assert.DoesNotContain(attachment, item => item.Action == WorldContextMenuAction.EditObject);
     }
 
     [Fact]
     public void OwnedObjectsOfferTakeTakeCopyAndDelete()
     {
-        var items = WorldObjectContextMenu.Build(Info(canTake: true, canDelete: true));
+        var items = WorldObjectContextMenu.Build(Info(canTake: true, canCopy: true, canDelete: true));
 
         Assert.Equal(
             new[]
             {
+                WorldContextMenuAction.SitHere,
                 WorldContextMenuAction.Take,
                 WorldContextMenuAction.TakeCopy,
                 WorldContextMenuAction.Delete,
+                WorldContextMenuAction.MuteObject,
                 WorldContextMenuAction.Separator,
                 WorldContextMenuAction.Properties,
                 WorldContextMenuAction.ZoomIn,
             },
             items.Select(item => item.Action));
-        Assert.Equal("Take", items[0].Label);
-        Assert.Equal("Take copy", items[1].Label);
-        Assert.Equal("Delete", items[2].Label);
-        Assert.All(items.Take(3), item => Assert.True(item.IsEnabled));
+        Assert.Equal("Take", items[1].Label);
+        Assert.Equal("Take copy", items[2].Label);
+        Assert.Equal("Delete", items[3].Label);
+        Assert.All(items.Take(4), item => Assert.True(item.IsEnabled));
+    }
+
+    [Fact]
+    public void NoCopyObjectsOfferTakeButDisableTakeCopy()
+    {
+        var items = WorldObjectContextMenu.Build(Info(canTake: true, canCopy: false, canDelete: true));
+
+        var take = Assert.Single(items, item => item.Action == WorldContextMenuAction.Take);
+        var copy = Assert.Single(items, item => item.Action == WorldContextMenuAction.TakeCopy);
+        Assert.True(take.IsEnabled);
+        Assert.False(copy.IsEnabled);
+    }
+
+    [Fact]
+    public void MultipleSelectedRootsReplaceTakeWithCombinedAndSeparateVariants()
+    {
+        var items = WorldObjectContextMenu.Build(Info(
+            canTake: true,
+            canCopy: true,
+            canDelete: true,
+            selectionRootCount: 3));
+
+        Assert.DoesNotContain(items, item => item.Action == WorldContextMenuAction.Take);
+        Assert.DoesNotContain(items, item => item.Action == WorldContextMenuAction.TakeCopy);
+        var combined = Assert.Single(items, item => item.Action == WorldContextMenuAction.TakeCombined);
+        var copyCombined = Assert.Single(items, item => item.Action == WorldContextMenuAction.TakeCopyCombined);
+        var separate = Assert.Single(items, item => item.Action == WorldContextMenuAction.TakeSeparate);
+        var copySeparate = Assert.Single(items, item => item.Action == WorldContextMenuAction.TakeCopySeparate);
+        Assert.Equal("Take as combined item", combined.Label);
+        Assert.Equal("Take copy as combined item", copyCombined.Label);
+        Assert.Equal("Take as separate items", separate.Label);
+        Assert.Equal("Take copies as separate items", copySeparate.Label);
+        Assert.True(combined.IsEnabled);
+        Assert.True(copyCombined.IsEnabled);
+        Assert.True(separate.IsEnabled);
+        Assert.True(copySeparate.IsEnabled);
+    }
+
+    [Fact]
+    public void MultipleSelectionVariantsStayVisibleButDisabledWithoutPermissions()
+    {
+        var items = WorldObjectContextMenu.Build(Info(
+            canTake: false,
+            canCopy: false,
+            canDelete: false,
+            selectionRootCount: 2));
+
+        Assert.All(
+            items.Where(item => item.Action is WorldContextMenuAction.TakeCombined
+                or WorldContextMenuAction.TakeCopyCombined
+                or WorldContextMenuAction.TakeSeparate
+                or WorldContextMenuAction.TakeCopySeparate),
+            item => Assert.False(item.IsEnabled));
+    }
+
+    [Fact]
+    public void OwnedWorldObjectsOfferPutOnWithGroupedAttachmentPoints()
+    {
+        var items = WorldObjectContextMenu.Build(Info(canWear: true));
+        var putOn = Assert.Single(items, item => item.Label == "Put on");
+        Assert.Equal(WorldContextMenuAction.Submenu, putOn.Action);
+        Assert.NotNull(putOn.Children);
+        var children = putOn.Children!;
+        Assert.Equal(
+            new[] { "Wear", "Add", "Attach", "Attach HUD" },
+            children.Select(child => child.Label));
+        Assert.Equal(WorldContextMenuAction.AttachObject, children[0].Action);
+        Assert.Equal(AttachmentPoint.Default, children[0].AttachPoint);
+        Assert.False(children[0].AddToExisting);
+        Assert.True(children[1].AddToExisting);
+
+        // menu_object.xml groups the body points by body part; each leaf is an ObjectAttach.
+        var attach = children[2];
+        Assert.Equal(WorldContextMenuAction.Submenu, attach.Action);
+        var head = Assert.Single(attach.Children!, group => group.Label == "Head");
+        var skull = Assert.Single(head.Children!, point => point.Label == "Skull");
+        Assert.Equal(WorldContextMenuAction.AttachObject, skull.Action);
+        Assert.Equal(AttachmentPoint.Skull, skull.AttachPoint);
+
+        var hud = children[3];
+        Assert.Equal(8, hud.Children!.Count);
+        Assert.Contains(hud.Children!, point => point.AttachPoint == AttachmentPoint.HudTop);
+
+        // Attachments are already worn; unowned roots fail object_is_wearable.
+        Assert.DoesNotContain(
+            WorldObjectContextMenu.Build(Info(canWear: true, isAttachment: true)),
+            item => item.Label == "Put on");
+        Assert.DoesNotContain(
+            WorldObjectContextMenu.Build(Info(canWear: false)),
+            item => item.Label == "Put on");
+    }
+
+    [Fact]
+    public void ScriptedModifiableObjectsOfferTheToolsScriptsActions()
+    {
+        var items = WorldObjectContextMenu.Build(Info(canScript: true));
+        var scripts = Assert.Single(items, item => item.Label == "Scripts");
+        Assert.Equal(WorldContextMenuAction.Submenu, scripts.Action);
+        Assert.Null(scripts.AttachPoint);
+        Assert.Equal(
+            new[] { "Reset Scripts", "Set Scripts to Running", "Set Scripts to Not Running" },
+            scripts.Children!.Select(child => child.Label));
+        Assert.Equal(
+            new[]
+            {
+                WorldContextMenuAction.ResetScripts,
+                WorldContextMenuAction.StartScripts,
+                WorldContextMenuAction.StopScripts,
+            },
+            scripts.Children!.Select(child => child.Action));
+
+        // Tools > Scripts only applies to world objects the agent can modify; attachments and
+        // unscripted or foreign objects hide the submenu (QueueObjects' predicate).
+        Assert.DoesNotContain(
+            WorldObjectContextMenu.Build(Info(canScript: true, isAttachment: true)),
+            item => item.Label == "Scripts");
+        Assert.DoesNotContain(
+            WorldObjectContextMenu.Build(Info(canScript: false)),
+            item => item.Label == "Scripts");
+    }
+
+    [Fact]
+    public void ObjectReportsAreOfferedForWorldObjects()
+    {
+        var items = WorldObjectContextMenu.Build(Info(canReportObject: true));
+        var report = Assert.Single(items, item => item.Action == WorldContextMenuAction.ReportObject);
+        Assert.Equal("Report Abuse…", report.Label);
+        Assert.True(report.IsEnabled);
+        // The object report sits with the Manage-style actions, before the object mute entry.
+        var list = items.ToList();
+        Assert.True(list.IndexOf(report) < list.FindIndex(item =>
+            item.Action == WorldContextMenuAction.MuteObject));
+
+        Assert.DoesNotContain(
+            WorldObjectContextMenu.Build(Info(canReportObject: true, isAttachment: true)),
+            item => item.Action == WorldContextMenuAction.ReportObject);
+        Assert.DoesNotContain(
+            WorldObjectContextMenu.Build(Info(canReportObject: false)),
+            item => item.Action == WorldContextMenuAction.ReportObject);
     }
 
     [Fact]
@@ -197,6 +562,26 @@ public sealed class WorldObjectContextMenuTests
         var interaction = items[0];
         Assert.Equal(expectedAction, interaction.Action);
         Assert.Equal(expectedLabel, interaction.Label);
+    }
+
+    [Fact]
+    public void MoneyTakingObjectsOfferPayWithoutDuplicatingThePayClickAction()
+    {
+        var taking = WorldObjectContextMenu.Build(Info(
+            handlesTouch: true,
+            clickAction: ObjectClickAction.Touch,
+            takesMoney: true));
+        Assert.Equal("Pay…", Assert.Single(taking, item => item.Action == WorldContextMenuAction.Pay).Label);
+
+        // A Pay click action already contributed the primary entry; the money flag must not add a second.
+        var payAction = WorldObjectContextMenu.Build(Info(
+            handlesTouch: false,
+            clickAction: ObjectClickAction.Pay,
+            takesMoney: true));
+        Assert.Single(payAction, item => item.Action == WorldContextMenuAction.Pay);
+
+        var plain = WorldObjectContextMenu.Build(Info(handlesTouch: true));
+        Assert.DoesNotContain(plain, item => item.Action == WorldContextMenuAction.Pay);
     }
 
     [Fact]
@@ -262,14 +647,87 @@ public sealed class WorldObjectContextMenuTests
         Assert.Equal(
             new[]
             {
+                WorldContextMenuAction.SitHere,
+                WorldContextMenuAction.Take,
                 WorldContextMenuAction.TakeCopy,
                 WorldContextMenuAction.Delete,
+                WorldContextMenuAction.MuteObject,
                 WorldContextMenuAction.Separator,
                 WorldContextMenuAction.Properties,
                 WorldContextMenuAction.ZoomIn,
             },
             items.Select(item => item.Action));
-        Assert.True(items[4].IsEnabled);
+        Assert.True(items[7].IsEnabled);
+    }
+
+    [Fact]
+    public void ParticleOwnersGetTheBlockParticleOwnerEntry()
+    {
+        var owner = Guid.NewGuid();
+        var objectMenu = WorldObjectContextMenu.Build(Info(isAttachment: true) with { ParticleOwnerId = owner });
+        var item = Assert.Single(objectMenu, entry => entry.Action == WorldContextMenuAction.BlockParticleOwner);
+        Assert.Equal("Block Particle Owner", item.Label);
+        Assert.True(item.IsEnabled);
+        Assert.Equal(WorldContextMenuAction.BlockParticleOwner, objectMenu[^1].Action);
+        Assert.Equal(WorldContextMenuAction.Separator, objectMenu[^2].Action);
+
+        // The ground/land menu offers it too (menu_land.xml:68-76).
+        var ground = WorldObjectContextMenu.Build(
+            Info(hasObject: false, canFocus: false) with { ParticleOwnerId = owner });
+        Assert.Equal(WorldContextMenuAction.BlockParticleOwner, ground[^1].Action);
+
+        var none = WorldObjectContextMenu.Build(Info());
+        Assert.DoesNotContain(none, entry => entry.Action == WorldContextMenuAction.BlockParticleOwner);
+    }
+
+    [Fact]
+    public void OwnedAttachmentsOpenTheAttachmentSelfMenu()
+    {
+        var items = WorldObjectContextMenu.Build(Info(
+            isAvatar: true,
+            isAttachment: true,
+            handlesTouch: true,
+            isSelf: true,
+            isSelfAttachment: true,
+            canDetach: true));
+
+        // menu_attachment_self.xml's executable subset: touch/detach, the self tail, and no avatar
+        // profile or render-mode entries.
+        Assert.Equal(
+            new[]
+            {
+                WorldContextMenuAction.TouchAttachment,
+                WorldContextMenuAction.DetachAttachment,
+                WorldContextMenuAction.Separator,
+                WorldContextMenuAction.SitStand,
+                WorldContextMenuAction.FlyLand,
+                WorldContextMenuAction.StopAnimations,
+                WorldContextMenuAction.Separator,
+                WorldContextMenuAction.ResetSkeleton,
+                WorldContextMenuAction.ResetSkeletonAndAnimations,
+                WorldContextMenuAction.DumpAvatarXml,
+            },
+            items.Select(item => item.Action));
+        Assert.True(items[0].IsEnabled);
+        Assert.True(items[1].IsEnabled);
+        Assert.DoesNotContain(items, item => item.Action == WorldContextMenuAction.Profile);
+        Assert.DoesNotContain(items, item => item.Action == WorldContextMenuAction.RenderNormal);
+    }
+
+    [Fact]
+    public void AttachmentSelfMenuKeepsUnavailableActionsVisibleButDisabled()
+    {
+        var items = WorldObjectContextMenu.Build(Info(
+            isAvatar: true,
+            isAttachment: true,
+            isSelf: true,
+            isSelfAttachment: true,
+            canDetach: false));
+
+        Assert.Equal("Touch item", items[0].Label);
+        Assert.False(items[0].IsEnabled);
+        Assert.Equal("Detach item", items[1].Label);
+        Assert.False(items[1].IsEnabled);
     }
 
     private static WorldObjectContextMenuInfo Info(
@@ -290,7 +748,32 @@ public sealed class WorldObjectContextMenuTests
         bool isFriend = false,
         bool isSelf = false,
         bool isSeated = false,
-        bool isFlying = false)
+        bool isFlying = false,
+        bool takesMoney = false,
+        int landLocalId = 0,
+        bool landForSale = false,
+        int landSalePrice = 0,
+        bool landUsesPassList = false,
+        int landPassPrice = 0,
+        bool landOwnedBySelf = false,
+        bool canReturn = false,
+        bool ownedBySelf = false,
+        bool canDerender = false,
+        bool canNavigate = false,
+        bool isMuted = false,
+        bool canWear = false,
+        bool canScript = false,
+        bool canReportObject = false,
+        bool canBuild = false,
+        bool canCopy = false,
+        int selectionRootCount = 1,
+        bool canEdit = false,
+        bool isSelfAttachment = false,
+        bool canDetach = false,
+        bool showPathfindingLinksets = false,
+        bool enablePathfindingLinksets = false,
+        bool showPathfindingCharacters = false,
+        bool enablePathfindingCharacters = false)
     {
         return new WorldObjectContextMenuInfo(
             hasObject,
@@ -310,6 +793,32 @@ public sealed class WorldObjectContextMenuTests
             isFriend,
             isSelf,
             isSeated,
-            isFlying);
+            isFlying,
+            takesMoney,
+            ParticleOwnerId: default,
+            LandLocalId: landLocalId,
+            LandForSale: landForSale,
+            LandSalePrice: landSalePrice,
+            LandUsesPassList: landUsesPassList,
+            LandPassPrice: landPassPrice,
+            LandOwnedBySelf: landOwnedBySelf,
+            CanReturn: canReturn,
+            OwnedBySelf: ownedBySelf,
+            CanDerender: canDerender,
+            CanNavigate: canNavigate,
+            IsMuted: isMuted,
+            CanWear: canWear,
+            CanScript: canScript,
+            CanReportObject: canReportObject,
+            CanBuild: canBuild,
+            CanCopy: canCopy,
+            SelectionRootCount: selectionRootCount,
+            CanEdit: canEdit,
+            IsSelfAttachment: isSelfAttachment,
+            CanDetach: canDetach,
+            ShowPathfindingLinksets: showPathfindingLinksets,
+            EnablePathfindingLinksets: enablePathfindingLinksets,
+            ShowPathfindingCharacters: showPathfindingCharacters,
+            EnablePathfindingCharacters: enablePathfindingCharacters);
     }
 }

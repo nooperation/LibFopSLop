@@ -726,7 +726,7 @@ namespace LibFopSLop.Client
             }
 
             var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            if (!_inbox.Writer.TryWrite(new GroupCommand(kind, body, token, sent)))
+            if (!WriteInbox(new GroupCommand(kind, body, token, sent)))
             {
                 Interlocked.Decrement(ref _queuedChat);
                 throw new GroupException("GroupSessionClosed");

@@ -43,6 +43,7 @@ public partial class MainWindow : Window
     private SearchWindow? _searchWindow;
     private UploadWindow? _uploadWindow;
     private MutesWindow? _mutesWindow;
+    private BeaconsWindow? _beaconsWindow;
     private ViewerPanelsWindow? _viewerPanelsWindow;
     private AboutLandWindow? _aboutLandWindow;
     private readonly SoundPreviewService _parcelMusic = new();
@@ -50,18 +51,35 @@ public partial class MainWindow : Window
     private ConversationViewModel? _renderedConversation;
     private readonly Dictionary<Guid, GroupWindow> _groupWindows = [];
     private readonly Dictionary<Guid, ObjectPropertiesWindow> _objectPropertiesWindows = [];
+    private ObjectEditWindow? _objectEditWindow;
+    private ContextMenu? _worldContextMenu;
     private bool _downHeld;
     private bool _flyHeld;
     private readonly Dictionary<Key, MovementControls> _worldMovementKeys = [];
     private readonly Dictionary<Key, WorldCameraInput> _worldCameraKeys = [];
     private readonly Dictionary<Key, WorldFlycamInput> _flycamKeys = [];
+    // Every non-modifier key currently down in the World tab. Modifier transitions rescans this set
+    // against the new mask, the way LLViewerInput rebuilds held controls each frame
+    // (llviewerinput.cpp:1929-1951), so Shift/Alt changes move keys between strafe/turn, movement
+    // and camera instead of latching the action from the original key-down.
+    private readonly HashSet<Key> _worldHeldKeys = [];
+    // Physically held modifier keys, tracked independently of KeyEventArgs.KeyModifiers: synthetic
+    // key events carry no modifier flags, and a backend may report the pre-transition state. The
+    // modifier rescan must see the exact post-event mask to move keys between bindings.
+    private readonly HashSet<Key> _heldModifierKeys = [];
     private readonly DispatcherTimer _awayTimer;
+    // Hover tooltip refresh: object properties and resolved owner names can arrive after the first
+    // hover, so the open tip is re-resolved twice a second while the pointer stays on the target.
+    private readonly DispatcherTimer _hoverTipRefreshTimer;
+    private WorldViewport.WorldHoverChangedRequest? _activeHoverTip;
     private bool _flycamMode;
     private bool _jumpHeld;
+    private int _jumpAutoFlyGeneration;
     // Official tap-tap-and-hold run (AllowTapTapHoldRun defaults on, NUDGE_TIME 0.25 s).
     private long _lastMovementTapTimestamp;
     private MovementControls _lastMovementTapControls;
     private bool _doubleTapRunActive;
+    private bool _cameraDragForwardHeld;
     private Key _doubleTapRunKey;
 
     private sealed record ChatTranscriptSpan(
@@ -74,6 +92,11 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        _hoverTipRefreshTimer = new DispatcherTimer(DispatcherPriority.Default)
+        {
+            Interval = TimeSpan.FromMilliseconds(500),
+        };
+        _hoverTipRefreshTimer.Tick += (_, _) => RefreshHoverTip();
         AddHandler(KeyDownEvent, OnWindowKeyDown, RoutingStrategies.Tunnel);
         AddHandler(KeyUpEvent, OnWindowKeyUp, RoutingStrategies.Tunnel);
         CenterTabs.SelectionChanged += OnCenterTabsSelectionChanged;
@@ -90,6 +113,11 @@ public partial class MainWindow : Window
             {
                 _viewModel.IsViewerWindowActive = false;
             }
+
+            // The pointer may be over another application; do not leave a stale tooltip open.
+            _activeHoverTip = null;
+            _hoverTipRefreshTimer.Stop();
+            HoverTipOverlay.IsVisible = false;
         };
         WorldViewport.LostFocus += OnWorldViewportLostFocus;
         WorldViewport.FrameUpdating += (_, _) =>
@@ -110,13 +138,23 @@ public partial class MainWindow : Window
         WorldViewport.ObjectGrabMoved += (_, move) => _viewModel?.MoveObjectGrab(move.GrabPosition);
         WorldViewport.ObjectSpinDeltaRequested += (_, delta) => _viewModel?.SpinObjectGrab(delta.DeltaX, delta.DeltaY, delta.PitchAxis);
         WorldViewport.ObjectGrabEnded += (_, _) => RunInBackground(() => _viewModel?.EndObjectGrabAsync() ?? Task.CompletedTask);
+        WorldViewport.CameraDragForwardRequested += OnCameraDragForwardRequested;
+        WorldViewport.GrabEdgeTurnRequested += (_, request) => _viewModel?.YawBy(request.DeltaYaw);
+        WorldViewport.ManipulatorMoveRequested += OnWorldManipulatorMoveRequested;
+        WorldViewport.ManipulatorCopyRequested += OnWorldManipulatorCopyRequested;
+        WorldViewport.ManipulatorRotateRequested += OnWorldManipulatorRotateRequested;
+        WorldViewport.ManipulatorScaleRequested += OnWorldManipulatorScaleRequested;
+        WorldViewport.ManipulatorFaceScaleRequested += OnWorldManipulatorFaceScaleRequested;
         // LLSelectMgr::updatePointAt / LLToolGrabBase::handleObjectHit broadcast the selection hint so
         // nearby viewers see the avatar point at the object; the client throttles and owns the effect id.
         WorldViewport.PointAtChanged += (_, request) => _viewModel?.UpdatePointAt(request.ObjectId, request.LocalOffset, request.Grab);
-        // A plain click on an object whose click action is Sit/Pay/Zoom runs that action instead of the
-        // grab/touch path, as LLToolPie::handleLeftClickPick does.
+        WorldViewport.LookAtChanged += (_, request) => _viewModel?.UpdateSelectionLookAt(request.ObjectId, request.LocalOffset);
+        // Hover tooltip (LLToolPie::handleToolTip): the viewport reports the throttled hover target,
+        // the view model resolves name/description/owner/sale, and the shell shows it at the pointer.
+        WorldViewport.HoverChanged += (_, hover) => OnWorldHoverChanged(hover);
+        // A plain left click is touch-only by user request; typed Sit/Pay/Buy/Open/Zoom actions come
+        // from the right-click context menu instead of LLToolPie's left-click action routing.
         WorldViewport.IsSelfSeated = () => _viewModel?.IsSeated == true;
-        WorldViewport.ObjectClickActionRequested += OnWorldObjectClickActionRequested;
         WorldViewport.WorldNavigateRequested += OnWorldNavigateRequested;
         // Left-drag camera steering turns the body (LLToolPie::steerCameraWithMouse); the local heading must
         // change synchronously, so this is not posted to the background runner.
@@ -154,6 +192,27 @@ public partial class MainWindow : Window
     /// <summary>The World tab viewport, exposed for the optional diagnostics endpoint.</summary>
     public WorldViewport? Viewport => WorldViewport;
 
+    /// <summary>True while the World tab's bottom chat bar owns keyboard focus (diagnostics).</summary>
+    public bool WorldChatFocused => WorldChatComposer.IsFocused;
+
+    /// <summary>Selects the World tab and focuses its bottom nearby-chat bar (diagnostics).</summary>
+    public void FocusWorldChat()
+    {
+        if (Dispatcher.UIThread.CheckAccess() == false)
+        {
+            throw new InvalidOperationException("World chat focus must run on the Avalonia UI thread.");
+        }
+
+        SelectCenterTab("world");
+        if (_viewModel is not null)
+        {
+            _viewModel.WorldChatOpen = true;
+        }
+
+        WorldChatComposer.Focus();
+        WorldChatComposer.CaretIndex = WorldChatComposer.Text?.Length ?? 0;
+    }
+
     /// <summary>Selects the centre Chat or World tab for the optional diagnostics endpoint.</summary>
     public void SelectCenterTab(string tab)
     {
@@ -167,6 +226,12 @@ public partial class MainWindow : Window
             : string.Equals(tab, "chat", StringComparison.OrdinalIgnoreCase) == true
                 ? 0
                 : throw new ArgumentOutOfRangeException(nameof(tab), "Use 'chat' or 'world'.");
+        if (CenterTabs.SelectedIndex == 1)
+        {
+            // Selecting the world gives its viewport keyboard focus, so Enter-to-chat and movement
+            // do not depend on whichever text box happened to be focused on the previous tab.
+            WorldViewport.Focus();
+        }
     }
 
     protected override void OnDataContextChanged(EventArgs e)
@@ -198,13 +263,32 @@ public partial class MainWindow : Window
         viewModel.ExitRequested += (_, _) => Close();
         viewModel.ResidentProfileRequested += OnResidentProfileRequested;
         viewModel.ObjectPropertiesRequested += OnObjectPropertiesRequested;
+        viewModel.ObjectEditRequested += OnObjectEditRequested;
         viewModel.InventoryRequested += OnInventoryRequested;
         viewModel.MapRequested += OnMapRequested;
         viewModel.MapFocusRequested += OnMapFocusRequested;
+        viewModel.DebugBeaconsRequested += (_, beacons) =>
+            WorldViewport.SetDebugBeacons(beacons, WorldDebugBeaconSource.Pathfinding);
+        viewModel.CategoryBeaconsRequested += (_, beacons) =>
+        {
+            WorldViewport.SetDebugBeacons(beacons, WorldDebugBeaconSource.Categories);
+            WorldViewport.SetCategoryHighlights(
+                viewModel.BeaconOptions.Highlights
+                    ? beacons
+                        .Select(beacon => beacon.ObjectId)
+                        .Where(id => id != Guid.Empty)
+                        .Distinct()
+                        .ToArray()
+                    : []);
+        };
+        viewModel.RenderParcelOverlayChanged += (_, _) =>
+            WorldViewport.SetParcelOverlay(viewModel.RenderParcelOverlay);
+        WorldViewport.SetParcelOverlay(viewModel.RenderParcelOverlay);
         viewModel.ObjectsRequested += OnObjectsRequested;
         viewModel.AttachmentsRequested += OnAttachmentsRequested;
         viewModel.SearchRequested += OnSearchRequested;
         viewModel.MutesRequested += OnMutesRequested;
+        viewModel.BeaconsRequested += OnBeaconsRequested;
         viewModel.UploadRequested += OnUploadRequested;
         viewModel.AddFriendRequested += OnAddFriendRequested;
         viewModel.GroupInfoRequested += OnGroupInfoRequested;
@@ -330,6 +414,20 @@ public partial class MainWindow : Window
         {
             RenderTranscript(conversation);
             ScrollConversationToEnd(conversation);
+        }
+
+        if (e.PropertyName == nameof(MainViewModel.WorldChatOpen) && _viewModel?.WorldChatOpen == false)
+        {
+            // A send or Escape folds the bar away. If focus was anywhere inside it (the text box or
+            // the Send button), return it to the viewport so movement keys are not routed into the
+            // now-hidden controls.
+            var focused = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement();
+            if (focused is Visual focusedVisual
+                && (ReferenceEquals(focusedVisual, WorldChatBar)
+                    || focusedVisual.GetVisualAncestors().Contains(WorldChatBar)))
+            {
+                WorldViewport.Focus();
+            }
         }
 
         if (e.PropertyName == nameof(MainViewModel.State) && _viewModel is { } viewModel)
@@ -938,17 +1036,25 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task ShowAbuseReportAsync(Guid agentId, string name)
+    private async Task ShowAbuseReportAsync(Guid targetId, string name, bool isObject = false)
     {
         if (_viewModel is null)
         {
             return;
         }
 
-        var request = await new AbuseReportWindow(name).ShowDialog<AbuseReportRequest?>(this);
+        var request = await new AbuseReportWindow(name, isObject).ShowDialog<AbuseReportRequest?>(this);
         if (request is not null)
         {
-            await _viewModel.ReportAbuseAsync(agentId, name, request.Category, request.Summary, request.Details);
+            // Object reports set object_id and leave abuser_id empty (llfloaterreporter.cpp
+            // LLFloaterReporter::showFromObject; UserReport template field order).
+            await _viewModel.ReportAbuseAsync(
+                targetId,
+                name,
+                request.Category,
+                request.Summary,
+                request.Details,
+                isObject);
         }
     }
 
@@ -1063,7 +1169,9 @@ public partial class MainWindow : Window
 
     private void OnComposerKeyDown(object? sender, KeyEventArgs e)
     {
-        if (e.Key != Key.Enter || e.KeyModifiers.HasFlag(KeyModifiers.Shift))
+        // Ctrl+Enter inserts a newline (AcceptsReturn); a plain Enter sends. The window-level tunnel
+        // handler normally consumes Enter first, so this is the attach-point fallback.
+        if (e.Key != Key.Enter || (e.KeyModifiers & KeyModifiers.Control) != 0)
         {
             return;
         }
@@ -1072,6 +1180,41 @@ public partial class MainWindow : Window
         {
             _viewModel.SendCommand.Execute(null);
             e.Handled = true;
+        }
+    }
+
+    /// <summary>Enter sends the world bar's line; Escape returns keyboard focus to the 3D view.</summary>
+    private async void OnWorldChatKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape)
+        {
+            if (_viewModel is not null)
+            {
+                _viewModel.WorldChatOpen = false;
+            }
+
+            WorldViewport.Focus();
+            e.Handled = true;
+            return;
+        }
+
+        if (e.Key != Key.Enter || e.KeyModifiers.HasFlag(KeyModifiers.Shift))
+        {
+            return;
+        }
+
+        e.Handled = true;
+        if (_viewModel is not null)
+        {
+            await _viewModel.SendWorldChatAsync();
+        }
+    }
+
+    private async void OnWorldChatSendClick(object? sender, RoutedEventArgs e)
+    {
+        if (_viewModel is not null)
+        {
+            await _viewModel.SendWorldChatAsync();
         }
     }
 
@@ -1094,9 +1237,12 @@ public partial class MainWindow : Window
         ExitFlycam();
         WorldViewport.CancelObjectGrab();
         _worldMovementKeys.Clear();
+        _worldHeldKeys.Clear();
+        _heldModifierKeys.Clear();
         _worldCameraKeys.Clear();
         WorldViewport.SetCameraInput(WorldCameraInput.None);
         _jumpHeld = false;
+        _jumpAutoFlyGeneration++;
         _downHeld = false;
         _flyHeld = false;
         if (_doubleTapRunActive == true)
@@ -1143,11 +1289,450 @@ public partial class MainWindow : Window
         WorldViewport.CancelObjectGrab();
     }
 
+    /// <summary>
+    /// Right mouse held during an Alt camera drag pushes the avatar forward (LLToolFocus). Releasing
+    /// it keeps a keyboard-forward hold alive if one is still pressed.
+    /// </summary>
+    /// <summary>
+    /// menu_edit.xml's world-selection shortcuts: Ctrl+Z/Y undo/redo, Ctrl+Del delete, Ctrl+E edit
+    /// and Ctrl+D duplicate. Ctrl+D falls through to Disconnect when nothing is selected.
+    /// </summary>
+    private bool TryHandleWorldSelectionShortcut(KeyEventArgs e)
+    {
+        if (_viewModel is null || (e.KeyModifiers & KeyModifiers.Control) == 0)
+        {
+            return false;
+        }
+
+        var roots = WorldViewport.SelectedRootIds;
+        if (roots.Count == 0)
+        {
+            return false;
+        }
+
+        var ids = roots.ToArray();
+        if (e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Shift))
+        {
+            // menu_viewer.xml: Edit > Unlink (control|shift|L).
+            if (e.Key != Key.L)
+            {
+                return false;
+            }
+
+            RunInBackground(async () =>
+            {
+                foreach (var id in ids)
+                {
+                    await _viewModel.UnlinkSelectedObjectAsync(id);
+                }
+            });
+            DiagnosticsHub.Record("input", "World unlink shortcut.", new { roots = ids });
+            return true;
+        }
+
+        if (e.KeyModifiers != KeyModifiers.Control)
+        {
+            return false;
+        }
+
+        switch (e.Key)
+        {
+            case Key.Z:
+                RunInBackground(() => _viewModel.Client?.Objects.UndoAsync(ids) ?? Task.CompletedTask);
+                break;
+            case Key.Y:
+                RunInBackground(() => _viewModel.Client?.Objects.RedoAsync(ids) ?? Task.CompletedTask);
+                break;
+            case Key.Delete:
+                RunInBackground(() => _viewModel.DeleteObjectsAsync(ids));
+                break;
+            case Key.E:
+            {
+                var selectedId = WorldViewport.SelectedObjectId ?? ids[0];
+                _viewModel.RequestObjectEdit(
+                    selectedId,
+                    _viewModel.ResolveObjectDisplayName(selectedId),
+                    ids);
+                break;
+            }
+            case Key.D:
+                DuplicateWorldSelection(ids);
+                break;
+            case Key.L:
+                // menu_viewer.xml: Edit > Link (control|L).
+                RunInBackground(() => _viewModel.LinkSelectedObjectRootsAsync(ids));
+                break;
+            default:
+                return false;
+        }
+
+        DiagnosticsHub.Record("input", "World selection shortcut.", new { key = e.Key.ToString(), roots = ids });
+        return true;
+    }
+
+    private void DuplicateWorldSelection(IReadOnlyList<Guid> roots)
+    {
+        if (_viewModel?.Client is not { } client)
+        {
+            return;
+        }
+
+        _ = DuplicateWorldSelectionAsync(client, roots);
+    }
+
+    private async Task DuplicateWorldSelectionAsync(
+        SecondLifeClient client,
+        IReadOnlyList<Guid> roots,
+        bool selectCopies = true,
+        bool announce = true)
+    {
+        try
+        {
+            var copies = await client.Objects.DuplicateObjectsAsync(
+                roots,
+                System.Numerics.Vector3.Zero,
+                selectCopies,
+                _viewModel?.SessionToken ?? CancellationToken.None).ConfigureAwait(true);
+            DiagnosticsHub.Record("object-duplicate", "Objects duplicated.", new
+            {
+                roots,
+                selectCopies,
+                copies = copies.Select(copy => copy.Id).ToArray(),
+            });
+            if (announce)
+            {
+                _viewModel?.Announcer.Announce(
+                    $"Duplicated {copies.Count} object{(copies.Count == 1 ? string.Empty : "s")}.",
+                    AnnouncementPriority.Polite);
+            }
+
+            if (selectCopies && copies.Count > 0)
+            {
+                WorldViewport.SelectObject(copies[0].Id);
+                foreach (var copy in copies.Skip(1))
+                {
+                    WorldViewport.SelectObject(copy.Id, extend: true);
+                }
+            }
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            DiagnosticsHub.Record("object-duplicate", "Duplicate rejected.", new
+            {
+                roots,
+                error = exception.Message,
+            });
+            _viewModel?.Announcer.Announce(
+                $"Duplicate rejected: {exception.Message}",
+                AnnouncementPriority.Assertive);
+        }
+    }
+
+    /// <summary>
+    /// LLManipTranslate's Shift copy: the selection is duplicated at its pre-drag position without
+    /// selecting the copies, so the continued drag moves the originals and leaves the copies behind.
+    /// A rejected copy is announced and the drag still moves the originals.
+    /// </summary>
+    private void OnWorldManipulatorCopyRequested(object? sender, WorldViewport.WorldManipulatorCopyRequest request)
+    {
+        if (_viewModel?.Client is not { } client || request.RootIds.Count == 0)
+        {
+            return;
+        }
+
+        _ = DuplicateWorldSelectionAsync(client, request.RootIds, selectCopies: false, announce: false);
+    }
+
+    private void OnCameraDragForwardRequested(object? sender, WorldViewport.WorldCameraDragForwardRequest request)
+    {
+        if (_viewModel is null || _cameraDragForwardHeld == request.Active)
+        {
+            return;
+        }
+
+        _cameraDragForwardHeld = request.Active;
+        if (request.Active)
+        {
+            _viewModel.BeginMovementHold(MovementControls.Forward);
+            return;
+        }
+
+        _viewModel.EndMovementHold(MovementControls.Forward);
+        if (_worldMovementKeys.Values.Any(controls => (controls & MovementControls.Forward) != 0))
+        {
+            _viewModel.BeginMovementHold(MovementControls.Forward);
+        }
+    }
+
+    /// <summary>
+    /// Starts a held jump: Up stays in the movement controls until the key is released, and after
+    /// 0.5 s the avatar takes off when AutomaticFly is on (the default), matching
+    /// LLViewerInput::agent_jump's per-frame moveUp(1) plus setFlying(true)
+    /// (llviewerinput.cpp:90-115, settings.xml AutomaticFly).
+    /// </summary>
+    private void BeginHeldJump()
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        _viewModel.BeginJumpHold();
+        var generation = ++_jumpAutoFlyGeneration;
+        DispatcherTimer.RunOnce(() =>
+        {
+            if (generation != _jumpAutoFlyGeneration || _jumpHeld == false)
+            {
+                return;
+            }
+
+            if (_viewModel is { IsConnected: true, IsFlying: false } viewModel
+                && viewModel.FlyCommand.CanExecute(null))
+            {
+                viewModel.FlyCommand.Execute(null);
+                DiagnosticsHub.Record("input", "Held jump engaged automatic fly.", new { });
+            }
+        }, TimeSpan.FromMilliseconds(500), DispatcherPriority.Default);
+    }
+
+    private static bool IsModifierKey(Key key)
+    {
+        return key is Key.LeftShift or Key.RightShift
+            or Key.LeftCtrl or Key.RightCtrl
+            or Key.LeftAlt or Key.RightAlt
+            or Key.LWin or Key.RWin;
+    }
+
+    private static KeyModifiers ModifierMask(Key key)
+    {
+        return key switch
+        {
+            Key.LeftShift or Key.RightShift => KeyModifiers.Shift,
+            Key.LeftCtrl or Key.RightCtrl => KeyModifiers.Control,
+            Key.LeftAlt or Key.RightAlt => KeyModifiers.Alt,
+            Key.LWin or Key.RWin => KeyModifiers.Meta,
+            _ => KeyModifiers.None,
+        };
+    }
+
+    private void ApplyModifierTransition(KeyEventArgs e, bool pressed)
+    {
+        if (pressed)
+        {
+            _heldModifierKeys.Add(e.Key);
+        }
+        else
+        {
+            _heldModifierKeys.Remove(e.Key);
+        }
+    }
+
+    private KeyModifiers HeldModifierState()
+    {
+        var modifiers = KeyModifiers.None;
+        foreach (var held in _heldModifierKeys)
+        {
+            modifiers |= ModifierMask(held);
+        }
+
+        return modifiers;
+    }
+
+    /// <summary>
+    /// Re-resolves every held World key against a new modifier mask, the way LLViewerInput rebuilds
+    /// held controls from the current mask (llviewerinput.cpp:1878-1951). Releasing Shift while A is
+    /// held switches strafe back to turn; pressing Alt while W is held moves it from movement to the
+    /// camera; releasing Alt returns it to movement.
+    /// </summary>
+    private void RebuildWorldHolds(KeyModifiers modifiers)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        var mouselook = _viewModel.IsMouselook;
+        var seated = _viewModel.IsSeated && mouselook == false;
+        var shift = (modifiers & KeyModifiers.Shift) != 0;
+        var desiredMovement = new Dictionary<Key, MovementControls>();
+        var desiredCamera = new Dictionary<Key, WorldCameraInput>();
+        var desiredFlycam = new Dictionary<Key, WorldFlycamInput>();
+        Key? jumpKey = null;
+        Key? downKey = null;
+        foreach (var key in _worldHeldKeys)
+        {
+            if (_flycamMode)
+            {
+                var flycamInput = WorldKeyboardBindings.FlycamForKey(key, modifiers);
+                if (flycamInput != WorldFlycamInput.None)
+                {
+                    desiredFlycam[key] = flycamInput;
+                }
+
+                continue;
+            }
+
+            var cameraInput = WorldCameraInput.None;
+            if (mouselook == false)
+            {
+                if (WorldKeyboardBindings.IsRollResetKey(key, modifiers))
+                {
+                    // roll_reset is one-shot; it fired on the key-down carrying this mask.
+                    continue;
+                }
+
+                cameraInput = WorldKeyboardBindings.CameraForKey(key, modifiers);
+                if (cameraInput == WorldCameraInput.None)
+                {
+                    cameraInput = WorldKeyboardBindings.RollForKey(key, modifiers);
+                }
+            }
+
+            if (cameraInput == WorldCameraInput.None && seated)
+            {
+                cameraInput = WorldKeyboardBindings.SittingCameraForKey(key, modifiers);
+            }
+
+            if (cameraInput != WorldCameraInput.None)
+            {
+                desiredCamera[key] = cameraInput;
+                continue;
+            }
+
+            if (seated == false && WorldKeyboardBindings.IsCrouchToggleKey(key, modifiers))
+            {
+                // toggle_down latches on its own key-down; it is not a held control.
+                continue;
+            }
+
+            if (WorldKeyboardBindings.MovementForKey(key, shift, mouselook) is { } controls)
+            {
+                desiredMovement[key] = controls;
+                continue;
+            }
+
+            if (WorldKeyboardBindings.IsJumpKey(key))
+            {
+                jumpKey ??= key;
+                continue;
+            }
+
+            if (WorldKeyboardBindings.IsDownKey(key))
+            {
+                downKey ??= key;
+                continue;
+            }
+
+            // F/Home toggle flight on key-down; a modifier change must not re-toggle it.
+        }
+
+        if (_flycamMode)
+        {
+            if (_worldMovementKeys.Count > 0)
+            {
+                _worldMovementKeys.Clear();
+                _viewModel.ReleaseMovementHolds();
+            }
+
+            if (_worldCameraKeys.Count > 0)
+            {
+                _worldCameraKeys.Clear();
+                WorldViewport.SetCameraInput(WorldCameraInput.None);
+            }
+
+            if (_jumpHeld)
+            {
+                _jumpHeld = false;
+                _jumpAutoFlyGeneration++;
+                _viewModel.EndJumpHold();
+            }
+
+            if (_downHeld)
+            {
+                _downHeld = false;
+                _viewModel.EndMovementHold(MovementControls.Down);
+            }
+
+            _flycamKeys.Clear();
+            foreach (var pair in desiredFlycam)
+            {
+                _flycamKeys[pair.Key] = pair.Value;
+            }
+
+            ApplyFlycamInput();
+            return;
+        }
+
+        _worldCameraKeys.Clear();
+        foreach (var pair in desiredCamera)
+        {
+            _worldCameraKeys[pair.Key] = pair.Value;
+        }
+
+        ApplyWorldCameraInput();
+
+        var oldMovement = MovementControls.None;
+        foreach (var held in _worldMovementKeys.Values)
+        {
+            oldMovement |= held;
+        }
+
+        _worldMovementKeys.Clear();
+        foreach (var pair in desiredMovement)
+        {
+            _worldMovementKeys[pair.Key] = pair.Value;
+        }
+
+        var newMovement = MovementControls.None;
+        foreach (var controls in desiredMovement.Values)
+        {
+            newMovement |= controls;
+        }
+
+        var released = oldMovement & ~newMovement;
+        var pressed = newMovement & ~oldMovement;
+        if (released != MovementControls.None)
+        {
+            _viewModel.EndMovementHold(released);
+        }
+
+        if (pressed != MovementControls.None)
+        {
+            _viewModel.BeginMovementHold(pressed);
+        }
+
+        if (_jumpHeld && jumpKey is null)
+        {
+            _jumpHeld = false;
+            _jumpAutoFlyGeneration++;
+            _viewModel.EndJumpHold();
+        }
+        else if (_jumpHeld == false && jumpKey is not null)
+        {
+            _jumpHeld = true;
+            _viewModel.BeginJumpHold();
+            // Automatic fly belongs to the original press; a modifier release only resumes the climb.
+        }
+
+        if (_downHeld && downKey is null)
+        {
+            _downHeld = false;
+            _viewModel.EndMovementHold(MovementControls.Down);
+        }
+        else if (_downHeld == false && downKey is not null)
+        {
+            _downHeld = true;
+            _viewModel.BeginMovementHold(MovementControls.Down);
+        }
+    }
+
     private void ReleaseWorldMovementKeys()
     {
-        var hadHolds = _worldMovementKeys.Count > 0 || _downHeld;
+        var hadHolds = _worldMovementKeys.Count > 0 || _downHeld || _jumpHeld;
         _worldMovementKeys.Clear();
+        _worldHeldKeys.Clear();
         _jumpHeld = false;
+        _jumpAutoFlyGeneration++;
         _downHeld = false;
         _flyHeld = false;
         if (_doubleTapRunActive == true)
@@ -1197,17 +1782,65 @@ public partial class MainWindow : Window
 
     private void OnWindowKeyDown(object? sender, KeyEventArgs e)
     {
+        if (IsModifierKey(e.Key))
+        {
+            ApplyModifierTransition(e, pressed: true);
+            if (ReferenceEquals(CenterTabs.SelectedItem, WorldTab) && IsTextEntrySource(e.Source) == false)
+            {
+                RebuildWorldHolds(HeldModifierState());
+                // Alt alone activates the window menu bar and takes focus from the viewport. In the
+                // world Alt is a camera modifier, so consume it (official third-person Alt+WASD).
+                e.Handled = e.Key is Key.LeftAlt or Key.RightAlt;
+            }
+
+            return;
+        }
+
+        // Enter in the multi-line main composer sends; Ctrl+Enter is left to the TextBox so it can
+        // insert a newline. This runs in the tunnel phase, before AcceptsReturn sees the key.
+        if (e.Key == Key.Enter
+            && ReferenceEquals(e.Source, Composer)
+            && (e.KeyModifiers & KeyModifiers.Control) == 0)
+        {
+            if (_viewModel?.SendCommand.CanExecute(null) == true)
+            {
+                _viewModel.SendCommand.Execute(null);
+                e.Handled = true;
+            }
+
+            return;
+        }
+
+        if (WorldChatComposer.IsFocused && e.Key == Key.Escape && e.KeyModifiers == KeyModifiers.None)
+        {
+            // The tunnel handler runs before the bar's own KeyDown; unconditional here so Escape
+            // returns focus even when the event source is not the text box (diagnostics key injection).
+            // Escape also folds the bar away without sending.
+            if (_viewModel is not null)
+            {
+                _viewModel.WorldChatOpen = false;
+            }
+
+            WorldViewport.Focus();
+            e.Handled = true;
+            return;
+        }
+
         if (ReferenceEquals(CenterTabs.SelectedItem, WorldTab) && IsTextEntrySource(e.Source) == false)
         {
+            _worldHeldKeys.Add(e.Key);
             if (e.Key == Key.Enter && e.KeyModifiers == KeyModifiers.None && e.Source is not Button)
             {
-                // key_bindings.xml start_chat: Enter opens the chat entry from the world.
-                SelectCenterTab("chat");
-                Dispatcher.UIThread.Post(() =>
+                // key_bindings.xml start_chat: Enter opens chat entry from the world. The world view
+                // keeps its own bottom nearby-chat bar instead of switching away to the Chat tab;
+                // the bar stays hidden until this point so it does not cover the 3D view.
+                if (_viewModel is not null)
                 {
-                    Composer.Focus();
-                    Composer.CaretIndex = Composer.Text?.Length ?? 0;
-                }, DispatcherPriority.Background);
+                    _viewModel.WorldChatOpen = true;
+                }
+
+                WorldChatComposer.Focus();
+                WorldChatComposer.CaretIndex = WorldChatComposer.Text?.Length ?? 0;
                 e.Handled = true;
                 return;
             }
@@ -1275,6 +1908,26 @@ public partial class MainWindow : Window
                 }
             }
 
+            if (e.Key == Key.T
+                && e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Alt)
+                && _viewModel is not null)
+            {
+                // menu_viewer.xml View.HighlightTransparent: Ctrl+Alt+T, session-only.
+                _viewModel.WorldHighlightTransparent = !_viewModel.WorldHighlightTransparent;
+                e.Handled = true;
+                return;
+            }
+
+            if (e.Key == Key.P
+                && e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Alt | KeyModifiers.Shift)
+                && _viewModel is not null)
+            {
+                // menu_viewer.xml View > Property Lines: Ctrl+Alt+Shift+P, persisted.
+                _viewModel.WorldShowPropertyLines = !_viewModel.WorldShowPropertyLines;
+                e.Handled = true;
+                return;
+            }
+
             if (e.Key == Key.M && (e.KeyModifiers & (KeyModifiers.Control | KeyModifiers.Alt)) == 0)
             {
                 // View.Mouselook's default shortcut (menu_viewer.xml).
@@ -1283,29 +1936,196 @@ public partial class MainWindow : Window
                 return;
             }
 
-            // Camera keys come first: Alt+WASD/arrows must not fall through to movement.
-            if (WorldKeyboardBindings.IsRollResetKey(e.Key, e.KeyModifiers))
+            if (e.Key == Key.H && (e.KeyModifiers & (KeyModifiers.Control | KeyModifiers.Alt)) == 0)
             {
-                WorldViewport.Camera?.ResetRoll();
+                // menu_viewer.xml: H focuses the camera on the selection; Shift+H zooms to it.
+                var frame = (e.KeyModifiers & KeyModifiers.Shift) != 0;
+                if ((frame ? WorldViewport.FrameSelection() : WorldViewport.FocusSelection()))
+                {
+                    e.Handled = true;
+                    return;
+                }
+            }
+
+            if (TryHandleWorldSelectionShortcut(e))
+            {
                 e.Handled = true;
                 return;
             }
 
-            var cameraInput = WorldKeyboardBindings.CameraForKey(e.Key, e.KeyModifiers);
-            if (cameraInput == WorldCameraInput.None)
+            if (e.KeyModifiers == KeyModifiers.Control && e.Key == Key.B)
             {
-                cameraInput = WorldKeyboardBindings.RollForKey(e.Key, e.KeyModifiers);
+                // menu_viewer.xml: Tools > Build (control|B) toggles the build/manipulator mode.
+                WorldViewport.ManipulatorEnabled = !WorldViewport.ManipulatorEnabled;
+                if (WorldViewport.ManipulatorEnabled)
+                {
+                    WorldViewport.FaceSelectionEnabled = false;
+                }
+
+                DiagnosticsHub.Record("viewer", "Build tool toggled.", new
+                {
+                    enabled = WorldViewport.ManipulatorEnabled,
+                    modeIndex = WorldViewport.ManipulatorModeIndex,
+                });
+                e.Handled = true;
+                return;
             }
 
-            if (cameraInput != WorldCameraInput.None)
+            if (e.KeyModifiers == KeyModifiers.None && e.Key == Key.G)
             {
-                if (_worldCameraKeys.TryAdd(e.Key, cameraInput))
+                // menu_viewer.xml: Tools > Snap to Grid (G) toggles manipulator snapping.
+                WorldViewport.ManipulatorSnapEnabled = !WorldViewport.ManipulatorSnapEnabled;
+                DiagnosticsHub.Record("viewer", "Manipulator snapping toggled.", new
                 {
-                    ApplyWorldCameraInput();
+                    enabled = WorldViewport.ManipulatorSnapEnabled,
+                });
+                e.Handled = true;
+                return;
+            }
+
+            if (e.KeyModifiers == KeyModifiers.Control
+                && e.Key is Key.D1 or Key.D2 or Key.D3)
+            {
+                // menu_viewer.xml: Build > Focus/Move/Edit (control|1..3). The official Create and
+                // Land tools have no equivalent in this viewer yet, so control|4/5 stay unbound
+                // rather than pretending a tool is active.
+                switch (e.Key)
+                {
+                    case Key.D1:
+                        WorldViewport.ManipulatorEnabled = false;
+                        WorldViewport.FaceSelectionEnabled = false;
+                        break;
+                    case Key.D2:
+                        WorldViewport.ManipulatorEnabled = true;
+                        WorldViewport.ManipulatorModeIndex = 0;
+                        WorldViewport.FaceSelectionEnabled = false;
+                        break;
+                    case Key.D3:
+                        if (WorldViewport.SelectedObjectId is { } editId && _viewModel is not null)
+                        {
+                            _viewModel.RequestObjectEdit(
+                                editId,
+                                _viewModel.ResolveObjectDisplayName(editId),
+                                WorldViewport.SelectedRootIds.ToArray());
+                        }
+                        break;
+                }
+
+                DiagnosticsHub.Record("viewer", "Build tool shortcut.", new
+                {
+                    key = e.Key.ToString(),
+                    manipulator = WorldViewport.ManipulatorEnabled,
+                });
+                e.Handled = true;
+                return;
+            }
+
+            if ((e.KeyModifiers & KeyModifiers.Control) != 0
+                && (e.KeyModifiers & (KeyModifiers.Alt | KeyModifiers.Shift)) == 0
+                && e.Key is Key.D8 or Key.D9 or Key.D0 or Key.NumPad8 or Key.NumPad9 or Key.NumPad0)
+            {
+                // menu_viewer.xml's Zoom menu: Ctrl+8 zooms out, Ctrl+9 restores the default angle and
+                // Ctrl+0 zooms in. The official LLZoomer scales the camera's vertical FOV (not the
+                // orbit distance); the menu shortcut works in first person and flycam too.
+                switch (e.Key)
+                {
+                    case Key.D8 or Key.NumPad8:
+                        WorldViewport.ZoomFieldOfView(1.2f);
+                        break;
+                    case Key.D0 or Key.NumPad0:
+                        WorldViewport.ZoomFieldOfView(1f / 1.2f);
+                        break;
+                    default:
+                        WorldViewport.ResetFieldOfView();
+                        break;
+                }
+
+                DiagnosticsHub.Record("viewer", "Camera field of view changed.", new
+                {
+                    key = e.Key.ToString(),
+                    fieldOfViewDegrees = WorldViewport.FieldOfViewDegrees,
+                });
+                e.Handled = true;
+                return;
+            }
+
+            if (e.Key == Key.S && e.KeyModifiers == (KeyModifiers.Alt | KeyModifiers.Shift))
+            {
+                // menu_viewer.xml: Sit/stand (alt|shift|S -> LLSelfToggleSitStand).
+                if (_viewModel?.SitStandCommand.CanExecute(null) == true)
+                {
+                    _viewModel.SitStandCommand.Execute(null);
                 }
 
                 e.Handled = true;
                 return;
+            }
+
+            if (e.Key == Key.A && e.KeyModifiers == (KeyModifiers.Alt | KeyModifiers.Shift))
+            {
+                // menu_viewer.xml: Stop animations (alt|shift|A).
+                if (_viewModel is { } stopAnimationsViewModel)
+                {
+                    RunInBackground(() => stopAnimationsViewModel.StopSelfAnimationsAsync());
+                }
+
+                e.Handled = true;
+                return;
+            }
+
+            if (e.Key == Key.R && e.KeyModifiers == KeyModifiers.Control)
+            {
+                // menu_viewer.xml: Always run (control|R) toggles the run state.
+                if (_viewModel is { IsConnected: true } runViewModel)
+                {
+                    _ = runViewModel.SetRunningAsync(runViewModel.IsRunning == false);
+                }
+
+                e.Handled = true;
+                return;
+            }
+
+            if (e.Key == Key.H && e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Shift))
+            {
+                // menu_viewer.xml: Teleport home (control|shift|H).
+                if (_viewModel?.HomeCommand.CanExecute(null) == true)
+                {
+                    _viewModel.HomeCommand.Execute(null);
+                }
+
+                e.Handled = true;
+                return;
+            }
+
+            // Camera keys come first in third person: Alt+WASD/arrows must not fall through to
+            // movement. First person has no Alt camera bindings (key_bindings.xml), so Alt+WASD
+            // still moves the avatar and must not be swallowed here.
+            var mouselook = _viewModel?.IsMouselook == true;
+            if (mouselook == false)
+            {
+                if (WorldKeyboardBindings.IsRollResetKey(e.Key, e.KeyModifiers))
+                {
+                    WorldViewport.Camera?.ResetRoll();
+                    e.Handled = true;
+                    return;
+                }
+
+                var cameraInput = WorldKeyboardBindings.CameraForKey(e.Key, e.KeyModifiers);
+                if (cameraInput == WorldCameraInput.None)
+                {
+                    cameraInput = WorldKeyboardBindings.RollForKey(e.Key, e.KeyModifiers);
+                }
+
+                if (cameraInput != WorldCameraInput.None)
+                {
+                    if (_worldCameraKeys.TryAdd(e.Key, cameraInput))
+                    {
+                        ApplyWorldCameraInput();
+                    }
+
+                    e.Handled = true;
+                    return;
+                }
             }
 
             if (_viewModel is { IsSeated: true, IsMouselook: false })
@@ -1336,7 +2156,6 @@ public partial class MainWindow : Window
             }
 
             var shift = (e.KeyModifiers & KeyModifiers.Shift) != 0;
-            var mouselook = _viewModel?.IsMouselook == true;
             if (WorldKeyboardBindings.MovementForKey(e.Key, shift, mouselook) is { } controls)
             {
                 // KeyDown repeats while a key is held; only the first event starts the hold. Keys are
@@ -1370,10 +2189,7 @@ public partial class MainWindow : Window
                 if (_jumpHeld == false)
                 {
                     _jumpHeld = true;
-                    if (_viewModel?.JumpCommand.CanExecute(null) == true)
-                    {
-                        _viewModel.JumpCommand.Execute(null);
-                    }
+                    BeginHeldJump();
                 }
 
                 e.Handled = true;
@@ -1422,6 +2238,19 @@ public partial class MainWindow : Window
 
     private void OnWindowKeyUp(object? sender, KeyEventArgs e)
     {
+        if (IsModifierKey(e.Key))
+        {
+            ApplyModifierTransition(e, pressed: false);
+            if (ReferenceEquals(CenterTabs.SelectedItem, WorldTab) && IsTextEntrySource(e.Source) == false)
+            {
+                RebuildWorldHolds(HeldModifierState());
+                e.Handled = e.Key is Key.LeftAlt or Key.RightAlt;
+            }
+
+            return;
+        }
+
+        _worldHeldKeys.Remove(e.Key);
         // Gesture key releases unblock a WAIT_FLAG_KEY_RELEASE step (LLViewerWindow::handleKeyUp ->
         // LLGestureMgr::triggerGestureRelease, llviewerwindow.cpp:3078-3086); the numpad divide key is
         // key_bindings.xml start_gesture and opens chat with the slash prefix.
@@ -1486,8 +2315,10 @@ public partial class MainWindow : Window
         {
             var wasJumpHeld = _jumpHeld;
             _jumpHeld = false;
+            _jumpAutoFlyGeneration++;
             if (wasJumpHeld)
             {
+                _viewModel?.EndJumpHold();
                 e.Handled = true;
             }
 
@@ -1535,6 +2366,15 @@ public partial class MainWindow : Window
         if (enabled && _flycamMode)
         {
             ExitFlycam();
+        }
+
+        if (enabled)
+        {
+            // Entering first person deselects and hides menus/popups
+            // (LLAgentCamera::changeCameraToMouselook).
+            WorldViewport.ClearSelection();
+            _worldContextMenu?.Close();
+            _worldContextMenu = null;
         }
 
         _viewModel?.SetMouselook(enabled);
@@ -1684,6 +2524,12 @@ public partial class MainWindow : Window
     }
 
     private void OnRegionClick(object? sender, RoutedEventArgs e)
+    {
+        OpenAboutLand();
+    }
+
+    /// <summary>Opens About Land for the current parcel, reusing an open window.</summary>
+    private void OpenAboutLand()
     {
         if (_viewModel is null)
         {
@@ -1932,12 +2778,87 @@ public partial class MainWindow : Window
         window.Show(this);
     }
 
+    private void OnObjectEditRequested(object? sender, MainViewModel.ObjectEditRequest request)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        // Edit opens the official translate tool: show the build axes and make the edited roots the
+        // world selection so the gizmo has a pivot (important when Edit comes from the objects list).
+        // The Select Face tool's single selected texture entry drives the Texture tab when present;
+        // capture it before the selection reconciliation below can clear it.
+        var selectedFace = WorldViewport.SingleSelectedFaceIndex;
+        WorldViewport.ManipulatorEnabled = true;
+        var editRoots = request.EffectiveRootIds;
+        var currentRoots = WorldViewport.SelectedRootIds.ToHashSet();
+        if (currentRoots.SetEquals(editRoots) == false)
+        {
+            WorldViewport.ClearSelection();
+            var anchor = request.ObjectId;
+            if (WorldViewport.SelectObject(anchor) == false)
+            {
+                anchor = editRoots.Count > 0 ? editRoots[0] : Guid.Empty;
+                WorldViewport.SelectObject(anchor);
+            }
+
+            foreach (var rootId in editRoots)
+            {
+                if (rootId != anchor)
+                {
+                    WorldViewport.SelectObject(rootId, extend: true);
+                }
+            }
+        }
+
+        // One editor window at a time, like the official build floater: Edit on another selection
+        // retargets the open window instead of stacking windows on top of each other.
+        if (_objectEditWindow is { } existing)
+        {
+            existing.UpdateTargets(request.ObjectId, request.Name, request.EffectiveRootIds);
+            existing.ApplySelectedFace(selectedFace);
+            DiagnosticsHub.Record("object-edit", "Object edit window retargeted.", new
+            {
+                request.ObjectId,
+                request.Name,
+                roots = request.EffectiveRootIds,
+                selectionRootCount = request.EffectiveRootIds.Count,
+            });
+            existing.Activate();
+            return;
+        }
+
+        var window = new ObjectEditWindow(
+            _viewModel,
+            request.ObjectId,
+            request.Name,
+            request.EffectiveRootIds);
+        window.ApplySelectedFace(selectedFace);
+        DiagnosticsHub.Record("object-edit", "Object edit window opened.", new
+        {
+            request.ObjectId,
+            request.Name,
+            roots = request.EffectiveRootIds,
+            selectionRootCount = request.EffectiveRootIds.Count,
+        });
+        _objectEditWindow = window;
+        window.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(_objectEditWindow, window))
+            {
+                _objectEditWindow = null;
+            }
+        };
+        window.Show(this);
+    }
+
     /// <summary>
     /// Shows the object/ground context menu for a right click in the world. The official viewer spawns its
     /// object pie menu on right mouse down (LLToolPie::handleRightMouseDown in indra/newview/lltoolpie.cpp);
     /// the viewport raises the request at that point and this method builds the flat equivalent.
     /// </summary>
-    private void OnWorldObjectContextRequested(object? sender, WorldViewport.WorldObjectContextRequest request)
+    private async void OnWorldObjectContextRequested(object? sender, WorldViewport.WorldObjectContextRequest request)
     {
         if (_viewModel is null)
         {
@@ -1951,9 +2872,53 @@ public partial class MainWindow : Window
                 ? _viewModel.DisplayNameFor(request.ObjectId, "Resident")
                 : _viewModel.ResolveObjectDisplayName(request.ObjectId)
             : string.Empty;
+        if (request.IsSelfAttachment && request.AttachmentObjectId != Guid.Empty)
+        {
+            var attachmentName = _viewModel.ResolveObjectDisplayName(request.AttachmentObjectId);
+            if (string.IsNullOrWhiteSpace(attachmentName) == false)
+            {
+                objectName = attachmentName;
+            }
+        }
         var interaction = hasObject && isAvatar == false
             ? _viewModel.ResolveObjectInteraction(request.ObjectId)
             : default;
+        // The object branch also needs parcel ownership for the Return predicate, so resolve land for
+        // both ground and object picks. A ground pick resolves the parcel at the clicked point
+        // (LLToolPie::selectParcelAt) rather than the agent's current parcel.
+        var land = hasObject == false && request.FocusPosition is { } groundPosition
+            ? await _viewModel.ResolveLandInteractionAtAsync(groundPosition).ConfigureAwait(true)
+            : _viewModel.ResolveLandInteraction();
+        // Multi-object selection (Shift+click): every selected linkset root drives take/delete. A
+        // single-selection menu keeps the clicked object's own interaction state.
+        var selectedRootIds = request.SelectedRootIds is { Count: > 0 } roots
+            ? roots.Where(id => id != Guid.Empty).Distinct().ToArray()
+            : hasObject && isAvatar == false
+                ? [request.ObjectId]
+                : [];
+        var selectionRootCount = Math.Max(1, selectedRootIds.Length);
+        var multipleRoots = selectionRootCount > 1;
+        var canTake = multipleRoots
+            ? selectedRootIds.All(id => _viewModel.ResolveObjectInteraction(id).CanTake)
+            : interaction.CanTake;
+        var canCopy = multipleRoots
+            ? selectedRootIds.All(id => _viewModel.ResolveObjectInteraction(id).CanCopy)
+            : interaction.CanCopy;
+        var canDelete = multipleRoots
+            ? selectedRootIds.All(id => _viewModel.ResolveObjectInteraction(id).CanDelete)
+            : interaction.CanDelete;
+        var canReturn = hasObject && isAvatar == false && request.IsAttachment == false
+            && land.OwnedBySelf && interaction.OwnedBySelf == false;
+        // menu_object.xml pathfinding entries: RetrieveNavMeshSrc visibility, then the selection gates
+        // from LLSelectMgr::selectGetEditableLinksets/selectGetViewableCharacters.
+        var pathfindingSelection = hasObject && isAvatar == false && request.IsAttachment == false
+            ? _viewModel.ResolvePathfindingSelectionState(
+                selectedRootIds.Length > 0 ? selectedRootIds : [request.ObjectId])
+            : (Linksets: false, Characters: false);
+        var pathfindingEnabled = hasObject
+            && isAvatar == false
+            && request.IsAttachment == false
+            && _viewModel.IsPathfindingEnabled;
         var model = WorldObjectContextMenu.Build(new WorldObjectContextMenuInfo(
             HasObject: hasObject,
             IsAvatar: isAvatar,
@@ -1969,12 +2934,49 @@ public partial class MainWindow : Window
             SaleType: hasObject && isAvatar == false ? interaction.SaleType : ObjectSaleType.NotForSale,
             SalePrice: interaction.SalePrice,
             CanOpen: interaction.CanOpen,
-            CanTake: interaction.CanTake && request.IsAttachment == false,
-            CanDelete: interaction.CanDelete && request.IsAttachment == false,
+            CanTake: canTake && request.IsAttachment == false,
+            CanCopy: canCopy && request.IsAttachment == false,
+            CanDelete: canDelete && request.IsAttachment == false,
+            CanReturn: canReturn,
+            OwnedBySelf: interaction.OwnedBySelf,
+            CanDerender: hasObject && isAvatar == false && request.IsAttachment == false,
+            CanNavigate: hasObject && isAvatar == false && _viewModel.CanNavigateToObject(request.ObjectId),
+            IsMuted: interaction.IsMuted,
             IsFriend: hasObject && isAvatar && _viewModel.IsFriend(request.ObjectId),
             IsSelf: hasObject && isAvatar && request.ObjectId == _viewModel.SelfId,
             IsSeated: hasObject && isAvatar && _viewModel.IsSeated,
-            IsFlying: hasObject && isAvatar && _viewModel.IsFlying));
+            IsFlying: hasObject && isAvatar && _viewModel.IsFlying,
+            TakesMoney: interaction.TakesMoney,
+            ParticleOwnerId: request.ParticleOwnerId,
+            LandLocalId: land.ParcelLocalId,
+            LandForSale: land.ForSale,
+            LandSalePrice: land.SalePrice,
+            LandUsesPassList: land.UsesPassList,
+            LandPassPrice: land.PassPrice,
+            LandOwnedBySelf: land.OwnedBySelf,
+            // object_is_wearable (llviewermenu.cpp): only the owner's world roots, and not while
+            // sitting on the selection. Attachments are already worn and stay out of the menu.
+            CanWear: hasObject && isAvatar == false && request.IsAttachment == false
+                && interaction.OwnedBySelf && interaction.IsSeatedOnSelection == false,
+            CanScript: hasObject && isAvatar == false && request.IsAttachment == false
+                && interaction.CanScript,
+            CanReportObject: hasObject && isAvatar == false && request.IsAttachment == false,
+            CanBuild: request.FocusPosition is not null
+                && request.IsAttachment == false
+                && land.CanBuild,
+            SelectionRootCount: selectionRootCount,
+            // menu_object.xml Object.Edit / EnableEdit: the official entry is enabled for every valid
+            // root selection, including multiple roots and objects without modify rights (the editor
+            // opens read-only). Attachments stay out of the scoped region-space editor.
+            CanEdit: hasObject
+                && isAvatar == false
+                && request.IsAttachment == false,
+            IsSelfAttachment: request.IsSelfAttachment,
+            CanDetach: request.IsSelfAttachment && request.AttachmentObjectId != Guid.Empty,
+            ShowPathfindingLinksets: pathfindingEnabled,
+            EnablePathfindingLinksets: pathfindingSelection.Linksets,
+            ShowPathfindingCharacters: pathfindingEnabled && pathfindingSelection.Characters,
+            EnablePathfindingCharacters: pathfindingSelection.Characters));
 
         // AI-first observability: the built menu is otherwise only reachable through UI Automation.
         // Agents use this to verify object/ground/sky right-click behaviour from /events.
@@ -1983,51 +2985,124 @@ public partial class MainWindow : Window
             objectId = hasObject ? request.ObjectId : (Guid?)null,
             isAvatar,
             isAttachment = request.IsAttachment,
+            isSelfAttachment = request.IsSelfAttachment,
+            attachmentObjectId = request.AttachmentObjectId != Guid.Empty
+                ? request.AttachmentObjectId
+                : (Guid?)null,
+            selectionRootIds = selectedRootIds,
+            selectionRootCount,
             focusPosition = request.FocusPosition is { } focus
                 ? new[] { focus.X, focus.Y, focus.Z }
                 : null,
-            items = model
-                .Where(entry => entry.Action != WorldContextMenuAction.Separator)
-                .Select(entry => new { action = entry.Action.ToString(), entry.Label, entry.IsEnabled })
-                .ToArray(),
+            items = FlattenContextMenuEntries(model),
         });
 
         var menu = new ContextMenu();
-        foreach (var entry in model)
+        foreach (var control in BuildContextMenuControls(model))
         {
-            if (entry.Action == WorldContextMenuAction.Separator)
-            {
-                menu.Items.Add(new Separator());
-                continue;
-            }
-
-            var item = new MenuItem
-            {
-                Header = entry.Label,
-                IsEnabled = entry.IsEnabled,
-            };
-            if (entry.IsChecked == true)
-            {
-                item.ToggleType = MenuItemToggleType.Radio;
-                item.IsChecked = true;
-            }
-
-            item.Click += (_, _) => ExecuteWorldContextAction(sender, request, entry.Action, objectName);            menu.Items.Add(item);
+            menu.Items.Add(control);
         }
 
+        _worldContextMenu = menu;
         menu.Open(WorldViewport);
+
+        // Nested entries (Put on > Attach > Head) are flattened depth-first for the event log and
+        // the diagnostics action, with the attachment point named so an agent can tell the leaves apart.
+        static object[] FlattenContextMenuEntries(IReadOnlyList<WorldContextMenuItem> entries)
+        {
+            var flat = new List<object>(entries.Count);
+            foreach (var entry in entries)
+            {
+                if (entry.Action == WorldContextMenuAction.Separator)
+                {
+                    continue;
+                }
+
+                flat.Add(new
+                {
+                    action = entry.Action.ToString(),
+                    entry.Label,
+                    entry.IsEnabled,
+                    attachPoint = entry.AttachPoint?.ToString(),
+                    primitive = entry.Primitive?.ToString(),
+                });
+                if (entry.Children is { Count: > 0 } children)
+                {
+                    flat.AddRange(FlattenContextMenuEntries(children));
+                }
+            }
+
+            return [.. flat];
+        }
+
+        List<object> BuildContextMenuControls(IReadOnlyList<WorldContextMenuItem> entries)
+        {
+            var controls = new List<object>(entries.Count);
+            foreach (var entry in entries)
+            {
+                if (entry.Action == WorldContextMenuAction.Separator)
+                {
+                    controls.Add(new Separator());
+                    continue;
+                }
+
+                var item = new MenuItem
+                {
+                    Header = entry.Label,
+                    IsEnabled = entry.IsEnabled,
+                };
+                if (entry.IsChecked == true)
+                {
+                    item.ToggleType = MenuItemToggleType.Radio;
+                    item.IsChecked = true;
+                }
+
+                if (entry.Children is { Count: > 0 } children)
+                {
+                    foreach (var child in BuildContextMenuControls(children))
+                    {
+                        item.Items.Add(child);
+                    }
+                }
+                else
+                {
+                    item.Click += (_, _) => ExecuteWorldContextAction(sender, request, entry, objectName);
+                }
+
+                controls.Add(item);
+            }
+
+            return controls;
+        }
+    }
+
+    private static IReadOnlyList<Guid> ResolveSelectedRootIds(WorldViewport.WorldObjectContextRequest request)
+    {
+        if (request.SelectedRootIds is { Count: > 0 } roots)
+        {
+            return roots.Where(id => id != Guid.Empty).Distinct().ToArray();
+        }
+
+        return request.ObjectId == Guid.Empty ? [] : [request.ObjectId];
+    }
+
+    private static bool HasMultipleSelectionRoots(WorldViewport.WorldObjectContextRequest request)
+    {
+        return ResolveSelectedRootIds(request).Count > 1;
     }
 
     private void ExecuteWorldContextAction(
         object? sender,
         WorldViewport.WorldObjectContextRequest request,
-        WorldContextMenuAction action,
+        WorldContextMenuItem entry,
         string objectName)
     {
         if (_viewModel is null)
         {
             return;
         }
+
+        var action = entry.Action;
 
         // An action converts the transient right-click silhouette into a normal selection, matching
         // LLSelectMgr::convertTransient in indra/newview/llselectmgr.cpp.
@@ -2045,14 +3120,68 @@ public partial class MainWindow : Window
                     BuildTouchSurface(request.Surface),
                     announce: false));
                 break;
+            case WorldContextMenuAction.TouchAttachment:
+                // menu_attachment_self.xml "Touch item": the pick is a worn attachment part, whose
+                // owner avatar id is request.ObjectId, so the prim id comes from AttachmentObjectId.
+                RunInBackground(() => _viewModel.TouchObjectAsync(
+                    request.AttachmentObjectId != Guid.Empty ? request.AttachmentObjectId : request.ObjectId,
+                    objectName,
+                    BuildTouchSurface(request.Surface),
+                    announce: false));
+                break;
+            case WorldContextMenuAction.DetachAttachment:
+                if (request.AttachmentObjectId != Guid.Empty)
+                {
+                    RunInBackground(() => _viewModel.DetachAttachmentAsync(
+                        request.AttachmentObjectId,
+                        objectName));
+                }
+
+                break;
+            case WorldContextMenuAction.EditObject:
+            {
+                // The clicked root is the anchor whose values the editor shows; every other editable
+                // selected root receives the same delta when Apply is pressed.
+                var roots = _viewModel.ResolveTransformRootIds(
+                    ResolveSelectedRootIds(request),
+                    includeParts: WorldViewport.EditLinkedParts);
+                if (roots.Count == 0)
+                {
+                    roots = _viewModel.ResolveTransformRootIds(
+                        [request.ObjectId],
+                        includeParts: WorldViewport.EditLinkedParts);
+                }
+
+                var editTarget = roots.Contains(request.ObjectId)
+                    ? request.ObjectId
+                    : roots.Count > 0
+                        ? roots[0]
+                        : request.ObjectId;
+                var ordered = roots.Where(id => id != editTarget).Prepend(editTarget).ToArray();
+                _viewModel.RequestObjectEdit(
+                    editTarget,
+                    string.IsNullOrWhiteSpace(objectName) ? "object" : objectName,
+                    ordered);
+                break;
+            }
             case WorldContextMenuAction.Sit:
-                RunInBackground(() => _viewModel.SitOnObjectAsync(request.ObjectId, objectName));
+                SitOnRequestedObject(request, objectName);
                 break;
             case WorldContextMenuAction.Pay:
-                _viewModel.RequestPayAsync(request.ObjectId, objectName, isObject: true);
+                // The pay dialog is shared: avatars are paid as residents, objects as objects.
+                _viewModel.RequestPayAsync(request.ObjectId, objectName, isObject: request.IsAvatar == false);
                 break;
             case WorldContextMenuAction.Buy:
                 _viewModel.RequestBuyAsync(request.ObjectId, objectName);
+                break;
+            case WorldContextMenuAction.AboutLand:
+                OpenAboutLand();
+                break;
+            case WorldContextMenuAction.BuyLand:
+                RunInBackground(() => _viewModel.BuyCurrentParcelAsync());
+                break;
+            case WorldContextMenuAction.BuyPass:
+                RunInBackground(() => _viewModel.BuyCurrentParcelPassAsync());
                 break;
             case WorldContextMenuAction.OpenContents:
                 _viewModel.RequestOpenObjectContents(request.ObjectId, objectName);
@@ -2064,7 +3193,7 @@ public partial class MainWindow : Window
                 }
                 else
                 {
-                    RunInBackground(() => _viewModel.SitOnObjectAsync(request.ObjectId, objectName));
+                    SitOnRequestedObject(request, objectName);
                 }
 
                 break;
@@ -2077,8 +3206,118 @@ public partial class MainWindow : Window
             case WorldContextMenuAction.TakeCopy:
                 RunInBackground(() => _viewModel.TakeObjectCopyAsync(request.ObjectId, objectName));
                 break;
+            case WorldContextMenuAction.TakeCombined:
+                RunInBackground(() => _viewModel.TakeObjectsAsync(
+                    ResolveSelectedRootIds(request),
+                    copy: false,
+                    separate: false));
+                break;
+            case WorldContextMenuAction.TakeCopyCombined:
+                RunInBackground(() => _viewModel.TakeObjectsAsync(
+                    ResolveSelectedRootIds(request),
+                    copy: true,
+                    separate: false));
+                break;
+            case WorldContextMenuAction.TakeSeparate:
+                RunInBackground(() => _viewModel.TakeObjectsAsync(
+                    ResolveSelectedRootIds(request),
+                    copy: false,
+                    separate: true));
+                break;
+            case WorldContextMenuAction.TakeCopySeparate:
+                RunInBackground(() => _viewModel.TakeObjectsAsync(
+                    ResolveSelectedRootIds(request),
+                    copy: true,
+                    separate: true));
+                break;
             case WorldContextMenuAction.Delete:
-                RunInBackground(() => _viewModel.DeleteObjectAsync(request.ObjectId, objectName));
+                if (HasMultipleSelectionRoots(request))
+                {
+                    RunInBackground(() => _viewModel.DeleteObjectsAsync(ResolveSelectedRootIds(request)));
+                }
+                else
+                {
+                    RunInBackground(() => _viewModel.DeleteObjectAsync(request.ObjectId, objectName));
+                }
+
+                break;
+            case WorldContextMenuAction.Return:
+                if (HasMultipleSelectionRoots(request))
+                {
+                    RunInBackground(() => _viewModel.ReturnObjectsAsync(ResolveSelectedRootIds(request)));
+                }
+                else
+                {
+                    RunInBackground(() => _viewModel.ReturnObjectAsync(request.ObjectId, objectName));
+                }
+
+                break;
+            case WorldContextMenuAction.MuteObject:
+                RunInBackground(() => _viewModel.MuteObjectAsync(request.ObjectId, objectName));
+                break;
+            case WorldContextMenuAction.UnmuteObject:
+                RunInBackground(() => _viewModel.UnmuteObjectAsync(request.ObjectId, objectName));
+                break;
+            case WorldContextMenuAction.AttachObject when entry.AttachPoint is { } attachPoint:
+                // menu_object.xml Put on > Wear/Add/Attach: ObjectAttach carries the chosen point and
+                // the ATTACHMENT_ADD flag (ObjectsClient.AttachAsync mirrors LLSelectMgr::sendAttach).
+                _ = _viewModel.AttachObjectAsync(
+                    request.ObjectId,
+                    attachPoint,
+                    entry.AddToExisting);
+                break;
+            case WorldContextMenuAction.ResetScripts:
+                RunInBackground(() => _viewModel.ApplyObjectScriptActionAsync(
+                    ResolveSelectedRootIds(request),
+                    objectName,
+                    ObjectScriptAction.Reset));
+                break;
+            case WorldContextMenuAction.StartScripts:
+                RunInBackground(() => _viewModel.ApplyObjectScriptActionAsync(
+                    ResolveSelectedRootIds(request),
+                    objectName,
+                    ObjectScriptAction.Start));
+                break;
+            case WorldContextMenuAction.StopScripts:
+                RunInBackground(() => _viewModel.ApplyObjectScriptActionAsync(
+                    ResolveSelectedRootIds(request),
+                    objectName,
+                    ObjectScriptAction.Stop));
+                break;
+            case WorldContextMenuAction.ReportObject:
+                _ = ShowAbuseReportAsync(
+                    request.ObjectId,
+                    string.IsNullOrWhiteSpace(objectName) ? "object" : objectName,
+                    isObject: true);
+                break;
+            case WorldContextMenuAction.CreatePrimitive when entry.Primitive is { } primitive:
+                // menu_land.xml/menu_object.xml Build: ObjectAdd at the clicked surface point.
+                RunInBackground(() => _viewModel.CreatePrimitiveAsync(request.FocusPosition, primitive));
+                break;
+            case WorldContextMenuAction.Derender:
+                // Local-only hide of the clicked object and its observed linkset family.
+                _viewModel.DerenderObject(request.ObjectId);
+                break;
+            case WorldContextMenuAction.ShowInRegionObjects:
+                ShowObjectsWindow()?.FilterTo(objectName);
+                break;
+            case WorldContextMenuAction.ShowInPathfindingLinksets:
+                ShowPathfindingWindow(
+                    PathfindingWindowMode.Linksets,
+                    ResolveSelectedRootIds(request),
+                    objectName);
+                break;
+            case WorldContextMenuAction.ShowInPathfindingCharacters:
+                ShowPathfindingWindow(
+                    PathfindingWindowMode.Characters,
+                    ResolveSelectedRootIds(request),
+                    objectName);
+                break;
+            case WorldContextMenuAction.ShowOnMap:
+                _viewModel.FocusObjectOnMap(request.ObjectId, objectName);
+                break;
+            case WorldContextMenuAction.TeleportToObject:
+                RunInBackground(() => _viewModel.TeleportToObjectAsync(request.ObjectId, objectName));
                 break;
             case WorldContextMenuAction.ZoomIn:
                 if (request.FocusPosition is { } focus)
@@ -2103,6 +3342,15 @@ public partial class MainWindow : Window
             case WorldContextMenuAction.Block:
                 RunInBackground(() => _viewModel.BlockResidentAsync(request.ObjectId, objectName));
                 break;
+            case WorldContextMenuAction.BlockParticleOwner:
+                // LLMuteParticle adds the mute without a confirmation dialog and opens the blocked
+                // list; our mute list window is available from View → Mute list.
+                var particleOwnerName = _viewModel.DisplayNameFor(request.ParticleOwnerId, "Resident");
+                RunInBackground(() => _viewModel.BlockResidentAsync(
+                    request.ParticleOwnerId,
+                    particleOwnerName,
+                    confirm: false));
+                break;
             case WorldContextMenuAction.Report:
                 _ = ShowAbuseReportAsync(request.ObjectId, objectName);
                 break;
@@ -2124,6 +3372,9 @@ public partial class MainWindow : Window
             case WorldContextMenuAction.ReloadAvatar:
                 _viewModel.ReloadAvatar(request.ObjectId);
                 break;
+            case WorldContextMenuAction.DumpAvatarXml:
+                DumpAvatarXml(request.ObjectId);
+                break;
             case WorldContextMenuAction.SitStand:
                 _viewModel.SitStandCommand.Execute(null);
                 break;
@@ -2134,6 +3385,63 @@ public partial class MainWindow : Window
                 RunInBackground(() => _viewModel.StopSelfAnimationsAsync());
                 break;
         }
+    }
+
+    /// <summary>
+    /// menu_object.xml "Show in Region Objects"/"Show in characters": opens the pathfinding list and
+    /// marks the selected object's row.
+    /// </summary>
+    private void ShowPathfindingWindow(
+        PathfindingWindowMode mode,
+        IReadOnlyList<Guid> selectedIds,
+        string name)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        var window = new PathfindingWindow(_viewModel, mode, selectedIds, name);
+        window.Show(this);
+    }
+
+    /// <summary>
+    /// menu_avatar_*.xml "Dump XML": LLVOAvatar::dumpArchetypeXML writes a genepool XML file to the
+    /// logs directory. Our dump carries the received visual-parameter bytes and texture-entry faces.
+    /// </summary>
+    private void DumpAvatarXml(Guid avatarId)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        var dump = _viewModel.DumpAvatarXml(avatarId, writeFile: true);
+        if (dump?.Path is { } path)
+        {
+            _viewModel.Announcer.Announce($"Avatar XML written to {path}", AnnouncementPriority.Polite);
+        }
+        else
+        {
+            _viewModel.Announcer.Announce("Avatar XML dump failed.", AnnouncementPriority.Assertive);
+        }
+    }
+
+    /// <summary>
+    /// Sits on the clicked object using the hit point converted to the prim's local frame, matching
+    /// handle_object_sit's pick.mObjectOffset. This is what lets any volume prim offer Sit here.
+    /// </summary>
+    private void SitOnRequestedObject(WorldViewport.WorldObjectContextRequest request, string objectName)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        var offset = request.FocusPosition is { } focus
+            ? _viewModel.ResolveObjectSitOffset(request.ObjectId, focus)
+            : Vector3.Zero;
+        RunInBackground(() => _viewModel.SitOnObjectAsync(request.ObjectId, objectName, offset));
     }
 
     private static TouchSurfaceInfo? BuildTouchSurface(WorldViewport.WorldObjectContextSurface? surface)
@@ -2204,44 +3512,193 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
+    /// The stretch gizmo released a corner drag: scale every selected root about the fixed opposite
+    /// corner, then keep or roll back the preview. A rejected scale is announced and snapped back.
+    /// </summary>
+    private void OnWorldManipulatorScaleRequested(object? sender, WorldViewport.WorldManipulatorScaleRequest request)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        RunInBackground(async () =>
+        {
+            var outcome = await _viewModel.ApplyObjectScaleDeltaAsync(
+                request.AnchorId,
+                request.RootIds,
+                request.Factor,
+                request.OppositeCorner);
+            WorldViewport.SetManipulatorCommitResult(outcome.Success, outcome.Error);
+            if (outcome.Success == false)
+            {
+                _viewModel.Announcer.Announce(
+                    $"Stretch rejected: {outcome.Error}",
+                    AnnouncementPriority.Assertive);
+            }
+        });
+    }
+
+    /// <summary>
+    /// The stretch gizmo released a face drag: grow or shrink one local axis of every selected root,
+    /// keeping the opposite face fixed, then keep or roll back the preview.
+    /// </summary>
+    private void OnWorldManipulatorFaceScaleRequested(object? sender, WorldViewport.WorldManipulatorFaceScaleRequest request)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        RunInBackground(async () =>
+        {
+            var outcome = await _viewModel.ApplyObjectFaceScaleDeltaAsync(
+                request.AnchorId,
+                request.RootIds,
+                request.Axis,
+                request.DeltaMeters);
+            WorldViewport.SetManipulatorCommitResult(outcome.Success, outcome.Error);
+            if (outcome.Success == false)
+            {
+                _viewModel.Announcer.Announce(
+                    $"Stretch rejected: {outcome.Error}",
+                    AnnouncementPriority.Assertive);
+            }
+        });
+    }
+
+    /// <summary>
+    /// The rotate gizmo released a drag: orbit and rotate every selected root about the shared pivot,
+    /// then keep or roll back the preview. A rejected rotation is announced and the objects snap back.
+    /// </summary>
+    private void OnWorldManipulatorRotateRequested(object? sender, WorldViewport.WorldManipulatorRotateRequest request)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        RunInBackground(async () =>
+        {
+            var outcome = await _viewModel.ApplyObjectRotationDeltaAsync(
+                request.AnchorId,
+                request.RootIds,
+                request.Delta,
+                request.Pivot);
+            WorldViewport.SetManipulatorCommitResult(outcome.Success, outcome.Error);
+            if (outcome.Success == false)
+            {
+                _viewModel.Announcer.Announce(
+                    $"Rotate rejected: {outcome.Error}",
+                    AnnouncementPriority.Assertive);
+            }
+        });
+    }
+
+    /// <summary>
+    /// The move gizmo released a drag: commit the region-space delta through the same group
+    /// transform path as the Edit window, then tell the viewport whether to keep or roll back its
+    /// local preview. A rejected move is announced and the objects snap back.
+    /// </summary>
+    private void OnWorldManipulatorMoveRequested(object? sender, WorldViewport.WorldManipulatorMoveRequest request)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        RunInBackground(async () =>
+        {
+            var outcome = await _viewModel.ApplyObjectTranslationDeltaAsync(
+                request.AnchorId,
+                request.RootIds,
+                request.Delta);
+            WorldViewport.SetManipulatorCommitResult(outcome.Success, outcome.Error);
+            if (outcome.Success == false)
+            {
+                _viewModel.Announcer.Announce(
+                    $"Move rejected: {outcome.Error}",
+                    AnnouncementPriority.Assertive);
+            }
+        });
+    }
+
+    /// <summary>
     /// A plain click resolved an object click action (final_click_action): Sit sits on the object, Pay
     /// opens the pay flow when it takes money, Buy starts the purchase confirmation, Open asks for the
     /// contents window when the object allows it and Zoom focuses the camera at the click point. Touch
     /// and the unimplemented Play/OpenMedia actions never reach here (they fall through to the
     /// grab/touch path).
     /// </summary>
-    private void OnWorldObjectClickActionRequested(object? sender, WorldViewport.WorldObjectClickActionRequest request)
+    /// <summary>
+    /// Shows the object/land tooltip at the pointer from the viewport's hover target, like
+    /// LLToolPie::handleToolTip. The tooltip closes when the hover clears (pointer exit, mouselook)
+    /// or the resolved text is empty.
+    /// </summary>
+    private void OnWorldHoverChanged(WorldViewport.WorldHoverChangedRequest hover)
     {
-        if (_viewModel is null || request.ObjectId == Guid.Empty)
+        var text = _viewModel?.UpdateHoverTip(hover.ObjectId, hover.IsLand, hover.Position, hover.IsHovering);
+        DiagnosticsHub.Record("hover", "Shell hover tooltip.", new
         {
+            hover.ObjectId,
+            hover.IsLand,
+            hover.IsHovering,
+            hasText = string.IsNullOrWhiteSpace(text) == false,
+        });
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            _activeHoverTip = null;
+            _hoverTipRefreshTimer.Stop();
+            HoverTipOverlay.IsVisible = false;
             return;
         }
 
-        var name = _viewModel.ResolveObjectDisplayName(request.ObjectId);
-        if (string.IsNullOrWhiteSpace(name))
+        _activeHoverTip = hover;
+        ShowHoverTip(text, hover.Pointer);
+        if (_hoverTipRefreshTimer.IsEnabled == false)
         {
-            name = "Object";
+            _hoverTipRefreshTimer.Start();
+        }
+    }
+
+    /// <summary>
+    /// Places the click-through tooltip below and right of the cursor, clamped inside the viewport
+    /// so a tip near an edge stays readable.
+    /// </summary>
+    private void ShowHoverTip(string text, Point pointer)
+    {
+        HoverTipText.Text = text;
+        HoverTipOverlay.IsVisible = true;
+        HoverTipOverlay.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        var size = HoverTipOverlay.DesiredSize;
+        var left = Math.Max(4, Math.Min(pointer.X + 16, WorldViewport.Bounds.Width - size.Width - 4));
+        var top = Math.Max(4, Math.Min(pointer.Y + 18, WorldViewport.Bounds.Height - size.Height - 4));
+        Canvas.SetLeft(HoverTipOverlay, left);
+        Canvas.SetTop(HoverTipOverlay, top);
+    }
+
+    /// <summary>
+    /// Re-resolves the open hover tooltip so late object properties or owner names replace the
+    /// initial placeholder while the pointer is stationary.
+    /// </summary>
+    private void RefreshHoverTip()
+    {
+        if (_activeHoverTip is not { IsHovering: true } hover)
+        {
+            _hoverTipRefreshTimer.Stop();
+            return;
         }
 
-        switch (request.Action)
+        var text = _viewModel?.UpdateHoverTip(hover.ObjectId, hover.IsLand, hover.Position, true);
+        if (string.IsNullOrWhiteSpace(text))
         {
-            case ObjectClickAction.Sit:
-                RunInBackground(() => _viewModel.SitOnObjectAsync(request.ObjectId, name));
-                break;
-            case ObjectClickAction.Pay:
-                _viewModel.RequestPayAsync(request.ObjectId, name, isObject: true);
-                break;
-            case ObjectClickAction.Buy:
-                _viewModel.RequestBuyAsync(request.ObjectId, name);
-                break;
-            case ObjectClickAction.Open:
-                _viewModel.RequestOpenObjectContents(request.ObjectId, name);
-                break;
-            case ObjectClickAction.Zoom:
-                // final_click_action's Zoom frames the clicked object (LLToolPie CLICK_ACTION_ZOOM).
-                WorldViewport.FrameObjectAt(request.ObjectId, request.FocusPosition);
-                break;
+            _activeHoverTip = null;
+            _hoverTipRefreshTimer.Stop();
+            HoverTipOverlay.IsVisible = false;
+            return;
         }
+
+        ShowHoverTip(text, hover.Pointer);
     }
 
     /// <summary>
@@ -2338,22 +3795,25 @@ public partial class MainWindow : Window
         _attachmentsWindow.Show(this);
     }
 
-    private void OnObjectsRequested(object? sender, EventArgs e)
+    private void OnObjectsRequested(object? sender, EventArgs e) => ShowObjectsWindow();
+
+    private ObjectsWindow? ShowObjectsWindow()
     {
         if (_viewModel is null)
         {
-            return;
+            return null;
         }
 
         if (_objectsWindow is not null)
         {
             _objectsWindow.Activate();
-            return;
+            return _objectsWindow;
         }
 
         _objectsWindow = new ObjectsWindow(_viewModel);
         _objectsWindow.Closed += (_, _) => _objectsWindow = null;
         _objectsWindow.Show(this);
+        return _objectsWindow;
     }
 
     private void OnSearchRequested(object? sender, EventArgs e)
@@ -2414,6 +3874,24 @@ public partial class MainWindow : Window
         _mutesWindow = new MutesWindow(_viewModel);
         _mutesWindow.Closed += (_, _) => _mutesWindow = null;
         _mutesWindow.Show(this);
+    }
+
+    private void OnBeaconsRequested(object? sender, EventArgs e)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        if (_beaconsWindow is not null)
+        {
+            _beaconsWindow.Activate();
+            return;
+        }
+
+        _beaconsWindow = new BeaconsWindow(_viewModel);
+        _beaconsWindow.Closed += (_, _) => _beaconsWindow = null;
+        _beaconsWindow.Show(this);
     }
 
     private void OnUploadRequested(object? sender, EventArgs e)

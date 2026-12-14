@@ -14,7 +14,7 @@
   <DockPanel Margin="16">
     <StackPanel DockPanel.Dock="Top" Spacing="8" Margin="0,0,0,10">
       <TextBlock Text="Nearby objects" FontSize="24" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
-      <TextBlock Text="Browse root objects in the region. Filter by owner, distance, interaction, scripts, or seats. Right-click an object for properties and actions, or double-click it to open properties."
+      <TextBlock Text="Browse root objects in the region. Filter by owner, distance, interaction, scripts, or seats. Right-click an object for Edit, Properties and actions, or double-click it to open the object editor."
                  Classes="muted" TextWrapping="Wrap" />
       <Grid ColumnDefinitions="*,Auto">
         <TextBox Text="{Binding FilterText, Mode=TwoWay}"
@@ -75,7 +75,7 @@
                ContextRequested="OnObjectsContextRequested"
                DoubleTapped="OnObjectsDoubleTapped"
                AutomationProperties.Name="Nearby objects"
-               AutomationProperties.HelpText="Each compact row shows the object name, distance, and owner. Right-click, press Shift+F10, or double-click for properties and actions.">
+               AutomationProperties.HelpText="Each compact row shows the object name, distance, and owner. Right-click, press Shift+F10, or double-click for the object editor, properties and actions.">
         <ListBox.Styles>
           <Style Selector="ListBoxItem">
             <Setter Property="Padding" Value="6,1" />

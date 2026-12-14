@@ -63,6 +63,29 @@ namespace LibFopSLop.Avalonia.World
                 BinaryPrimitives.ReadSingleLittleEndian(packed.Slice(offset + 4, sizeof(float))));
         }
 
+        /// <summary>
+        /// Reads the secondary texture coordinate (UV1) back out of a packed cell. Static faces whose
+        /// legacy base-texture transform was baked into UV0 keep the authored surface coordinate here,
+        /// which picking reports as llDetectedTouchST.
+        /// </summary>
+        public static Vector2 ReadTextureCoordinate1(ReadOnlySpan<byte> packed, int vertexIndex)
+        {
+            var offset = (vertexIndex * Stride) + TextureCoordinate1ByteOffset;
+            var x = BinaryPrimitives.ReadUInt16LittleEndian(packed.Slice(offset, sizeof(ushort)));
+            var y = BinaryPrimitives.ReadUInt16LittleEndian(packed.Slice(offset + 2, sizeof(ushort)));
+            return new Vector2((float)BitConverter.UInt16BitsToHalf(x), (float)BitConverter.UInt16BitsToHalf(y));
+        }
+
+        /// <summary>Reads the quantized normal back out of a packed cell (selection silhouettes need it).</summary>
+        public static Vector3 ReadNormal(ReadOnlySpan<byte> packed, int vertexIndex)
+        {
+            var offset = (vertexIndex * Stride) + NormalByteOffset;
+            return new Vector3(
+                unchecked((sbyte)packed[offset]) / 127f,
+                unchecked((sbyte)packed[offset + 1]) / 127f,
+                unchecked((sbyte)packed[offset + 2]) / 127f);
+        }
+
         private static void WriteHalf(Span<byte> destination, int offset, float value)
         {
             BinaryPrimitives.WriteUInt16LittleEndian(destination.Slice(offset, sizeof(ushort)), BitConverter.HalfToUInt16Bits((Half)value));

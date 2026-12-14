@@ -90,6 +90,10 @@ namespace LibFopSLop.Avalonia.Controls
 
         private readonly Dictionary<(int Zoom, int X, int Y), Bitmap?> _tileCache = [];
         private readonly HashSet<(int Zoom, int X, int Y)> _requestedTiles = [];
+        private readonly Queue<(int Zoom, int X, int Y)> _tileInsertionOrder = new();
+        // A long pan decodes a new tile for every step; keep only a bounded window so the map cannot
+        // grow the process by hundreds of MB per hour of exploring.
+        private const int MaximumCachedTiles = 512;
         private bool _dragging;
         private bool _dragPanned;
         private Point _dragStart;
@@ -308,7 +312,37 @@ namespace LibFopSLop.Avalonia.Controls
         {
             var tile = await service.GetTileAsync(key.Zoom, key.X, key.Y, CancellationToken.None).ConfigureAwait(true);
             _tileCache[key] = tile;
+            _tileInsertionOrder.Enqueue(key);
+            while (_tileCache.Count > MaximumCachedTiles && _tileInsertionOrder.Count > 0)
+            {
+                var oldest = _tileInsertionOrder.Dequeue();
+                if (_tileCache.Remove(oldest, out var evicted) == true)
+                {
+                    evicted?.Dispose();
+                    _requestedTiles.Remove(oldest);
+                }
+            }
+
             InvalidateVisual();
+        }
+
+        /// <summary>Releases cached tile bitmaps when the map view leaves the visual tree.</summary>
+        protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+        {
+            base.OnDetachedFromVisualTree(e);
+            ClearTileCache();
+        }
+
+        private void ClearTileCache()
+        {
+            foreach (var tile in _tileCache.Values)
+            {
+                tile?.Dispose();
+            }
+
+            _tileCache.Clear();
+            _requestedTiles.Clear();
+            _tileInsertionOrder.Clear();
         }
 
         private void DrawRegionGrid(DrawingContext context, double scale, double viewLeft, double viewTop)

@@ -521,7 +521,7 @@ namespace LibFopSLop.Client
                 result = new OutfitInitializationEvent(OutfitInitializationStage.BakeFailed, version, error.Code);
             }
 
-            _inbox.Writer.TryWrite(new OutfitBaked(context, result));
+            WriteInbox(new OutfitBaked(context, result));
             return result;
         }
 

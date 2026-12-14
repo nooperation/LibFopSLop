@@ -99,14 +99,86 @@ namespace LibFopSLop.Avalonia.Services
         /// <summary>Adapt the render scale to the observed frame time instead of using <see cref="WorldRenderScale"/>.</summary>
         public bool WorldDynamicRenderResolution { get; set; }
 
+        /// <summary>
+        /// Renders the 3D scene to a half-float target and applies exposure + ACES Hill tone mapping
+        /// before sRGB encoding, matching the official HDR post pipeline. Off by default; GPUs that
+        /// cannot render to RGBA16F fall back to the LDR target automatically.
+        /// </summary>
+        public bool WorldTonemap { get; set; }
+
+        /// <summary>
+        /// Anti-aliasing mode: 0 = none, 1 = FXAA (this client's historical post pass), 2 = SMAA
+        /// (official RenderFSAAType 2). FXAA stays the default so existing captures keep their look;
+        /// an unsupported context falls back to FXAA automatically.
+        /// </summary>
+        public int WorldAntiAliasing { get; set; } = 1;
+
+        /// <summary>
+        /// Official RenderDepthOfField (default off): the post-chain circle-of-confusion, bokeh blur
+        /// and combine passes focused on the camera's focus point.
+        /// </summary>
+        public bool WorldDepthOfField { get; set; }
+
+        /// <summary>
+        /// AMD FidelityFX contrast-adaptive sharpening strength (official RenderCASSharpness) applied
+        /// at the end of the HDR post chain, in [0, 1]; 0 disables. The official default is 0.4; this
+        /// client ships off by default so stored render regression baselines keep their look.
+        /// </summary>
+        public double WorldCasSharpness { get; set; }
+
         /// <summary>Draws floating display-name/username tags above other residents in the 3D view.</summary>
         public bool WorldShowNameTags { get; set; } = true;
+
+        /// <summary>
+        /// The official ShowPropertyLines preference (default off): draws ownership-coloured parcel
+        /// boundary ribbons that follow the terrain (LLViewerParcelOverlay::renderPropertyLines).
+        /// </summary>
+        public bool WorldShowPropertyLines { get; set; }
+
+        /// <summary>
+        /// The official ShowParcelOwners view toggle (default off): tints the terrain with the parcel
+        /// ownership overlay, green for the agent's land, cyan group, red other, orange for sale and
+        /// purple auction (LLDrawPoolTerrain::hilightParcelOwners).
+        /// </summary>
+        public bool WorldShowParcelOwners { get; set; }
+
+        /// <summary>
+        /// The official RenderHiddenSelections preference (default off): draws a dim additive pass of
+        /// the selection silhouette where it is behind other geometry, so occluded selections remain
+        /// visible (LLSelectMgr::renderOneSilhouette's hidden-selection branch).
+        /// </summary>
+        public bool WorldShowHiddenSelection { get; set; }
+
+        /// <summary>The official "sunbeacon" setting: a 50 m marker toward the sun (default off).</summary>
+        public bool WorldSunBeacon { get; set; }
+
+        /// <summary>The official "moonbeacon" setting: a 50 m marker toward the moon (default off).</summary>
+        public bool WorldMoonBeacon { get; set; }
+
+        /// <summary>The official RenderLightRadius setting (default off): show selected lights' radius.</summary>
+        public bool WorldShowLightRadius { get; set; }
+
+        /// <summary>The official ShowSelectionBeam preference (default on): grab beam dots.</summary>
+        public bool WorldShowSelectionBeam { get; set; } = true;
 
         /// <summary>
         /// The official EnableSelectionHints preference (default true, llhudeffectpointat.cpp): selecting
         /// an object broadcasts LL_HUD_EFFECT_POINTAT so nearby viewers see the avatar point at it.
         /// </summary>
         public bool WorldSelectionHints { get; set; } = true;
+
+        /// <summary>
+        /// The official EnableLookAtTarget preference (default true, llhudeffectlookat.cpp): mouselook
+        /// broadcasts LL_HUD_EFFECT_LOOKAT so nearby viewers see where the avatar is looking.
+        /// </summary>
+        public bool WorldLookAtHints { get; set; } = true;
+
+        /// <summary>
+        /// The official RenderUnloadedAvatar preference (default false, settings.xml): with it off an
+        /// incomplete avatar draws the loading particle cloud instead of a default body
+        /// (LLVOAvatar::idleUpdateLoadingEffect).
+        /// </summary>
+        public bool WorldRenderUnloadedAvatars { get; set; }
 
         /// <summary>
         /// What a double click on land or an object does, matching the official key bindings

@@ -6,6 +6,12 @@ namespace LibFopSLop.Avalonia.World
     public enum WorldContextMenuAction
     {
         Touch,
+        /// <summary>Touch the clicked worn attachment part (menu_attachment_self.xml "Touch item").</summary>
+        TouchAttachment,
+        /// <summary>Detach the clicked worn attachment linkset (menu_attachment_self.xml "Detach item").</summary>
+        DetachAttachment,
+        /// <summary>Open the object transform editor (menu_object.xml Object.Edit / EnableEdit).</summary>
+        EditObject,
         Sit,
         Pay,
         Buy,
@@ -14,7 +20,26 @@ namespace LibFopSLop.Avalonia.World
         StandUp,
         Take,
         TakeCopy,
+        /// <summary>Take every selected root into inventory as one coalesced item (multiple selection).</summary>
+        TakeCombined,
+        /// <summary>Take a copy of the selection as one coalesced item (multiple selection).</summary>
+        TakeCopyCombined,
+        /// <summary>Take each selected root into inventory separately (multiple selection).</summary>
+        TakeSeparate,
+        /// <summary>Take a copy of each selected root separately (multiple selection).</summary>
+        TakeCopySeparate,
         Delete,
+        Return,
+        MuteObject,
+        UnmuteObject,
+        Derender,
+        ShowInRegionObjects,
+        /// <summary>Open the pathfinding linksets list (menu_object.xml Pathfinding.Linksets.Select).</summary>
+        ShowInPathfindingLinksets,
+        /// <summary>Open the pathfinding characters list (menu_object.xml Pathfinding.Characters.Select).</summary>
+        ShowInPathfindingCharacters,
+        ShowOnMap,
+        TeleportToObject,
         ZoomIn,
         Properties,
         Profile,
@@ -31,15 +56,44 @@ namespace LibFopSLop.Avalonia.World
         ResetSkeleton,
         ResetSkeletonAndAnimations,
         ReloadAvatar,
+        /// <summary>Write the avatar appearance genepool XML (menu_avatar_*.xml "Dump XML").</summary>
+        DumpAvatarXml,
+        BlockParticleOwner,
+        AboutLand,
+        BuyLand,
+        BuyPass,
+        /// <summary>A parent entry whose <see cref="WorldContextMenuItem.Children"/> form a nested submenu.</summary>
+        Submenu,
+        /// <summary>Attach the selected world root to the agent (ObjectAttach, menu_object.xml "Put on").</summary>
+        AttachObject,
+        /// <summary>Reset every modifiable script in the clicked linkset (Tools.SelectedScriptAction "reset").</summary>
+        ResetScripts,
+        /// <summary>Set every modifiable script in the clicked linkset running (Tools.SelectedScriptAction "start").</summary>
+        StartScripts,
+        /// <summary>Set every modifiable script in the clicked linkset not running (Tools.SelectedScriptAction "stop").</summary>
+        StopScripts,
+        /// <summary>Report the clicked object to governance (menu_object.xml Manage > Report Abuse).</summary>
+        ReportObject,
+        /// <summary>Rez one primitive kind at the clicked surface (menu_land.xml / menu_object.xml "Build").</summary>
+        CreatePrimitive,
         Separator,
     }
 
-    /// <summary>One flat menu entry. Disabled entries stay visible; checked entries render as radio items.</summary>
+    /// <summary>
+    /// One menu entry. Disabled entries stay visible; checked entries render as radio items. Entries with
+    /// <see cref="Children"/> are submenu headers; <see cref="AttachPoint"/> and
+    /// <see cref="AddToExisting"/> carry the attachment target for <see cref="WorldContextMenuAction.AttachObject"/>;
+    /// <see cref="Primitive"/> selects the shape for <see cref="WorldContextMenuAction.CreatePrimitive"/>.
+    /// </summary>
     public sealed record WorldContextMenuItem(
         WorldContextMenuAction Action,
         string Label,
         bool IsEnabled = true,
-        bool IsChecked = false);
+        bool IsChecked = false,
+        IReadOnlyList<WorldContextMenuItem>? Children = null,
+        AttachmentPoint? AttachPoint = null,
+        bool AddToExisting = false,
+        PrimitiveKind? Primitive = null);
 
     /// <summary>
     /// What the shell knows about the right-clicked target. The interaction fields mirror the click-action
@@ -65,7 +119,37 @@ namespace LibFopSLop.Avalonia.World
         bool IsFriend = false,
         bool IsSelf = false,
         bool IsSeated = false,
-        bool IsFlying = false);
+        bool IsFlying = false,
+        bool TakesMoney = false,
+        Guid ParticleOwnerId = default,
+        int LandLocalId = 0,
+        bool LandForSale = false,
+        int LandSalePrice = 0,
+        bool LandUsesPassList = false,
+        int LandPassPrice = 0,
+        bool LandOwnedBySelf = false,
+        bool CanReturn = false,
+        bool OwnedBySelf = false,
+        bool CanDerender = false,
+        bool CanNavigate = false,
+        bool IsMuted = false,
+        bool CanWear = false,
+        bool CanScript = false,
+        bool CanReportObject = false,
+        bool CanBuild = false,
+        bool CanCopy = false,
+        int SelectionRootCount = 1,
+        bool CanEdit = false,
+        // menu_attachment_self.xml: a worn attachment owned by the agent gets its own menu instead of
+        // the self avatar pie (LLToolPie::handleRightClickPick's object->isAttachment() branch).
+        bool IsSelfAttachment = false,
+        bool CanDetach = false,
+        // menu_object.xml pathfinding entries: visible when the region granted RetrieveNavMeshSrc;
+        // enabled by LLSelectMgr::selectGetEditableLinksets/selectGetViewableCharacters.
+        bool ShowPathfindingLinksets = false,
+        bool EnablePathfindingLinksets = false,
+        bool ShowPathfindingCharacters = false,
+        bool EnablePathfindingCharacters = false);
 
     /// <summary>
     /// Builds the flat equivalent of the official object/land pie menu. The official menu's core object
@@ -79,6 +163,26 @@ namespace LibFopSLop.Avalonia.World
         {
             ArgumentNullException.ThrowIfNull(info);
             var items = new List<WorldContextMenuItem>(12);
+
+            void AddParticleOwnerItem()
+            {
+                // The land/object/avatar menus' "Block Particle Owner" (menu_land.xml:68-76,
+                // menu_avatar_other.xml:185-193): shown when the right-click ray hits a particle
+                // owned by someone other than self, and clicking it toggles that resident's mute.
+                if (info.ParticleOwnerId == Guid.Empty)
+                {
+                    return;
+                }
+
+                if (items.Count > 0)
+                {
+                    items.Add(new WorldContextMenuItem(WorldContextMenuAction.Separator, string.Empty));
+                }
+
+                items.Add(new WorldContextMenuItem(
+                    WorldContextMenuAction.BlockParticleOwner,
+                    "Block Particle Owner"));
+            }
 
             void AddRenderModeItems()
             {
@@ -99,8 +203,77 @@ namespace LibFopSLop.Avalonia.World
             if (info.HasObject == false)
             {
                 // Ground and sky picks: the viewer can only sit where it is and focus the camera.
+                // Land entries come from the agent's current parcel (About Land, Buy This Land,
+                // Buy Pass) like LLToolPie's land menu; a parcel id of 0 means land info is not
+                // available yet.
+                if (info.LandLocalId > 0)
+                {
+                    items.Add(new WorldContextMenuItem(WorldContextMenuAction.AboutLand, "About Land…"));
+                    if (info.LandOwnedBySelf == false && info.LandForSale == true)
+                    {
+                        items.Add(new WorldContextMenuItem(
+                            WorldContextMenuAction.BuyLand,
+                            info.LandSalePrice > 0
+                                ? $"Buy This Land… (L${info.LandSalePrice:N0})"
+                                : "Buy This Land…"));
+                    }
+
+                    if (info.LandOwnedBySelf == false
+                        && info.LandUsesPassList == true
+                        && info.LandPassPrice > 0)
+                    {
+                        items.Add(new WorldContextMenuItem(
+                            WorldContextMenuAction.BuyPass,
+                            $"Buy Pass… (L${info.LandPassPrice:N0})"));
+                    }
+
+                    if (info.CanBuild == true)
+                    {
+                        // menu_land.xml "Build" (name Create, Land.Build/EnableEdit): the official tool
+                        // opens the build floater; our menu rezzes the selected base shape at the click.
+                        items.Add(new WorldContextMenuItem(
+                            WorldContextMenuAction.Submenu,
+                            "Build",
+                            Children: BuildPrimitiveItems()));
+                    }
+
+                    items.Add(new WorldContextMenuItem(WorldContextMenuAction.Separator, string.Empty));
+                }
+
                 items.Add(new WorldContextMenuItem(WorldContextMenuAction.SitHere, "Sit here"));
                 items.Add(new WorldContextMenuItem(WorldContextMenuAction.ZoomIn, "Zoom In", info.CanFocus));
+                AddParticleOwnerItem();
+                return items;
+            }
+
+            if (info.IsSelfAttachment == true)
+            {
+                // The executable subset of menu_attachment_self.xml: touch and detach the clicked
+                // attachment, then the same sit/fly/stop/reset tail as the self avatar menu. Wardrobe,
+                // inventory, favorites and material editors are not offered by this client yet.
+                items.Add(new WorldContextMenuItem(
+                    WorldContextMenuAction.TouchAttachment,
+                    "Touch item",
+                    info.HandlesTouch));
+                items.Add(new WorldContextMenuItem(
+                    WorldContextMenuAction.DetachAttachment,
+                    "Detach item",
+                    info.CanDetach));
+                items.Add(new WorldContextMenuItem(WorldContextMenuAction.Separator, string.Empty));
+                items.Add(new WorldContextMenuItem(
+                    WorldContextMenuAction.SitStand,
+                    info.IsSeated ? "Stand" : "Sit"));
+                items.Add(new WorldContextMenuItem(
+                    WorldContextMenuAction.FlyLand,
+                    info.IsFlying ? "Land" : "Fly"));
+                items.Add(new WorldContextMenuItem(WorldContextMenuAction.StopAnimations, "Stop animations"));
+                items.Add(new WorldContextMenuItem(WorldContextMenuAction.Separator, string.Empty));
+                items.Add(new WorldContextMenuItem(WorldContextMenuAction.ResetSkeleton, "Reset Skeleton"));
+                items.Add(new WorldContextMenuItem(
+                    WorldContextMenuAction.ResetSkeletonAndAnimations,
+                    "Reset Skeleton and Animations"));
+                items.Add(new WorldContextMenuItem(WorldContextMenuAction.DumpAvatarXml, "Dump XML"));
+                AddParticleOwnerItem();
                 return items;
             }
 
@@ -127,6 +300,8 @@ namespace LibFopSLop.Avalonia.World
                     items.Add(new WorldContextMenuItem(
                         WorldContextMenuAction.ResetSkeletonAndAnimations,
                         "Reset Skeleton and Animations"));
+                    items.Add(new WorldContextMenuItem(WorldContextMenuAction.DumpAvatarXml, "Dump XML"));
+                    AddParticleOwnerItem();
                     return items;
                 }
 
@@ -136,6 +311,8 @@ namespace LibFopSLop.Avalonia.World
                     WorldContextMenuAction.AddFriend,
                     "Add Friend",
                     info.IsFriend == false));
+                // menu_avatar_other.xml Pay: pays the resident through the same money dialog.
+                items.Add(new WorldContextMenuItem(WorldContextMenuAction.Pay, "Pay…"));
                 items.Add(new WorldContextMenuItem(WorldContextMenuAction.Separator, string.Empty));
                 items.Add(new WorldContextMenuItem(WorldContextMenuAction.ZoomIn, "Zoom In", info.CanFocus));
                 items.Add(new WorldContextMenuItem(WorldContextMenuAction.Separator, string.Empty));
@@ -152,16 +329,25 @@ namespace LibFopSLop.Avalonia.World
                     WorldContextMenuAction.ReloadAvatar,
                     "Reload Avatar",
                     info.IsSelf == false));
+                items.Add(new WorldContextMenuItem(WorldContextMenuAction.DumpAvatarXml, "Dump XML"));
                 items.Add(new WorldContextMenuItem(WorldContextMenuAction.Separator, string.Empty));
                 // Social actions from menu_avatar_other.xml (Block/Report open the existing flows).
                 items.Add(new WorldContextMenuItem(WorldContextMenuAction.Block, "Block"));
                 items.Add(new WorldContextMenuItem(WorldContextMenuAction.Report, "Report…"));
+                AddParticleOwnerItem();
                 return items;
             }
 
             if (ResolveInteraction(info) is { } interaction)
             {
                 items.Add(interaction);
+            }
+
+            if (info.CanEdit == true)
+            {
+                // menu_object.xml Object.Edit (Object.Edit / EnableEdit): opens the build floater on
+                // the selection. Our scoped editor edits the focused root's position/rotation/scale.
+                items.Add(new WorldContextMenuItem(WorldContextMenuAction.EditObject, "Edit"));
             }
 
             if (info.SaleType != ObjectSaleType.NotForSale)
@@ -173,8 +359,18 @@ namespace LibFopSLop.Avalonia.World
                     info.SalePrice > 0 ? $"Buy… (L${info.SalePrice:N0})" : "Buy…"));
             }
 
-            if (info.IsSittable == true)
+            if (info.TakesMoney == true && info.ClickAction != ObjectClickAction.Pay)
             {
+                // EnablePayObject (llviewermenu.cpp): a part or root with FLAGS_TAKES_MONEY offers Pay
+                // whatever its touch action says; a Pay click action already added the entry above.
+                items.Add(new WorldContextMenuItem(WorldContextMenuAction.Pay, "Pay…"));
+            }
+
+            if (info.IsAttachment == false)
+            {
+                // Official is_object_sittable accepts any volume prim (llviewermenu.cpp:4618-4628),
+                // and the user wants every world object to offer Sit here; the clicked surface offset
+                // is sent with AgentRequestSit so a prim without a sit target can still seat you.
                 items.Add(new WorldContextMenuItem(WorldContextMenuAction.SitHere, "Sit here"));
             }
 
@@ -183,18 +379,135 @@ namespace LibFopSLop.Avalonia.World
                 items.Add(new WorldContextMenuItem(WorldContextMenuAction.StandUp, "Stand up"));
             }
 
+            if (info.CanWear == true && info.IsAttachment == false)
+            {
+                // menu_object.xml "Put on": Wear/Add attach the root to its default location and the
+                // Attach/Attach HUD submenus pick a point. llvoavatarself.cpp buildMenus groups the
+                // body points by body part and lists the screen points under Object Attach HUD.
+                items.Add(new WorldContextMenuItem(
+                    WorldContextMenuAction.Submenu,
+                    "Put on",
+                    Children:
+                    [
+                        new WorldContextMenuItem(
+                            WorldContextMenuAction.AttachObject,
+                            "Wear",
+                            AttachPoint: AttachmentPoint.Default),
+                        new WorldContextMenuItem(
+                            WorldContextMenuAction.AttachObject,
+                            "Add",
+                            AttachPoint: AttachmentPoint.Default,
+                            AddToExisting: true),
+                        new WorldContextMenuItem(
+                            WorldContextMenuAction.Submenu,
+                            "Attach",
+                            Children: BuildAttachPointGroups()),
+                        new WorldContextMenuItem(
+                            WorldContextMenuAction.Submenu,
+                            "Attach HUD",
+                            Children:
+                            [
+                                AttachPointItem(AttachmentPoint.HudCenter2, "Center 2"),
+                                AttachPointItem(AttachmentPoint.HudTopRight, "Top Right"),
+                                AttachPointItem(AttachmentPoint.HudTop, "Top"),
+                                AttachPointItem(AttachmentPoint.HudTopLeft, "Top Left"),
+                                AttachPointItem(AttachmentPoint.HudCenter, "Center"),
+                                AttachPointItem(AttachmentPoint.HudBottomLeft, "Bottom Left"),
+                                AttachPointItem(AttachmentPoint.HudBottom, "Bottom"),
+                                AttachPointItem(AttachmentPoint.HudBottomRight, "Bottom Right"),
+                            ]),
+                    ]));
+            }
+
+            if (info.CanScript == true && info.IsAttachment == false)
+            {
+                // Tools > Scripts (menu_viewer.xml "SelectedScriptAction"): the official queue applies
+                // one action to every modifiable script in the selection. Our selection is the clicked
+                // linkset, so the leaves act on every scripted, modifiable part at invoke time.
+                items.Add(new WorldContextMenuItem(
+                    WorldContextMenuAction.Submenu,
+                    "Scripts",
+                    Children:
+                    [
+                        new WorldContextMenuItem(
+                            WorldContextMenuAction.ResetScripts,
+                            "Reset Scripts"),
+                        new WorldContextMenuItem(
+                            WorldContextMenuAction.StartScripts,
+                            "Set Scripts to Running"),
+                        new WorldContextMenuItem(
+                            WorldContextMenuAction.StopScripts,
+                            "Set Scripts to Not Running"),
+                    ]));
+            }
+
+            if (info.CanBuild == true && info.IsAttachment == false)
+            {
+                // menu_object.xml Build (Object.Build/EnableEdit): create a base shape where the
+                // click landed. The clicked surface point is the ObjectAdd ray end.
+                items.Add(new WorldContextMenuItem(
+                    WorldContextMenuAction.Submenu,
+                    "Build",
+                    Children: BuildPrimitiveItems()));
+            }
+
             if (info.IsAttachment == false)
             {
-                // The official pie menu's take/delete group (menu_object.xml): Take is hidden unless
-                // enabled (Object.VisibleTake), while Take copy and Delete stay visible with their
-                // enable predicates (Tools.EnableTakeCopy, Object.EnableDelete).
-                if (info.CanTake == true)
+                // The official pie menu's take/delete group (menu_object.xml). Take stays visible but
+                // disabled when the agent cannot take; the combined/separate variants replace it once
+                // more than one root is selected (Object.VisibleTakeSingle/VisibleTakeMultiple).
+                if (info.SelectionRootCount > 1)
                 {
-                    items.Add(new WorldContextMenuItem(WorldContextMenuAction.Take, "Take"));
+                    items.Add(new WorldContextMenuItem(
+                        WorldContextMenuAction.TakeCombined,
+                        "Take as combined item",
+                        info.CanTake));
+                    items.Add(new WorldContextMenuItem(
+                        WorldContextMenuAction.TakeCopyCombined,
+                        "Take copy as combined item",
+                        info.CanCopy));
+                    items.Add(new WorldContextMenuItem(
+                        WorldContextMenuAction.TakeSeparate,
+                        "Take as separate items",
+                        info.CanTake));
+                    items.Add(new WorldContextMenuItem(
+                        WorldContextMenuAction.TakeCopySeparate,
+                        "Take copies as separate items",
+                        info.CanCopy));
+                }
+                else
+                {
+                    items.Add(new WorldContextMenuItem(WorldContextMenuAction.Take, "Take", info.CanTake));
+                    items.Add(new WorldContextMenuItem(WorldContextMenuAction.TakeCopy, "Take copy", info.CanCopy));
                 }
 
-                items.Add(new WorldContextMenuItem(WorldContextMenuAction.TakeCopy, "Take copy", info.CanTake));
                 items.Add(new WorldContextMenuItem(WorldContextMenuAction.Delete, "Delete", info.CanDelete));
+                if (info.CanReturn == true)
+                {
+                    // Parent/estate owners can return someone else's object to its owner (LLObjectReturn,
+                    // llviewermenu.cpp:5289-5331); the client uses DeRez RETURN_TO_OWNER.
+                    items.Add(new WorldContextMenuItem(WorldContextMenuAction.Return, "Return…"));
+                }
+
+                if (info.CanReportObject == true)
+                {
+                    // menu_object.xml Manage > Report Abuse (LLObjectReportAbuse): any selected object
+                    // can be reported to governance, with object_id set instead of abuser_id.
+                    items.Add(new WorldContextMenuItem(WorldContextMenuAction.ReportObject, "Report Abuse…"));
+                }
+
+                // Object mute (LLMute Object, llviewermenu.cpp:3743+); muting an attachment means
+                // muting its wearer, which the avatar menu handles instead. The label mirrors the
+                // mute list state like Object Mute/Object Unmute in menu_object.xml.
+                items.Add(info.IsMuted
+                    ? new WorldContextMenuItem(WorldContextMenuAction.UnmuteObject, "Unmute object")
+                    : new WorldContextMenuItem(WorldContextMenuAction.MuteObject, "Mute object"));
+                if (info.CanDerender == true)
+                {
+                    // Alternate-viewer Derender: a local-only hide of the selected linkset; the
+                    // simulator is never told. Clear by changing region or the derender diagnostics.
+                    items.Add(new WorldContextMenuItem(WorldContextMenuAction.Derender, "Derender"));
+                }
             }
 
             if (items.Count > 0)
@@ -204,7 +517,176 @@ namespace LibFopSLop.Avalonia.World
 
             items.Add(new WorldContextMenuItem(WorldContextMenuAction.Properties, "Properties…"));
             items.Add(new WorldContextMenuItem(WorldContextMenuAction.ZoomIn, "Zoom In", info.CanFocus));
+            if (info.ShowPathfindingLinksets)
+            {
+                // menu_object.xml "Show in Region Objects" (Pathfinding.Linksets.Select); visible
+                // whenever pathfinding is enabled, enabled only for editable linkset selections.
+                items.Add(new WorldContextMenuItem(
+                    WorldContextMenuAction.ShowInPathfindingLinksets,
+                    "Show in Region Objects",
+                    info.EnablePathfindingLinksets));
+            }
+
+            if (info.ShowPathfindingCharacters)
+            {
+                // menu_object.xml "Show in characters"; the same predicate controls visibility and
+                // enablement (EnableSelectInPathfindingCharacters).
+                items.Add(new WorldContextMenuItem(
+                    WorldContextMenuAction.ShowInPathfindingCharacters,
+                    "Show in characters",
+                    info.EnablePathfindingCharacters));
+            }
+
+            if (info.CanNavigate == true && info.IsAttachment == false)
+            {
+                // Object-icon menu navigation entries (menu_object_icon.xml): reveal the object in
+                // the region objects list, the world map, or teleport to its location.
+                items.Add(new WorldContextMenuItem(WorldContextMenuAction.Separator, string.Empty));
+                items.Add(new WorldContextMenuItem(
+                    WorldContextMenuAction.ShowInRegionObjects,
+                    "Show in Nearby Objects"));
+                items.Add(new WorldContextMenuItem(WorldContextMenuAction.ShowOnMap, "Show on Map"));
+                items.Add(new WorldContextMenuItem(
+                    WorldContextMenuAction.TeleportToObject,
+                    "Teleport to Object Location"));
+            }
+
+            AddParticleOwnerItem();
             return items;
+        }
+
+        /// <summary>
+        /// The official Object Attach submenu's body-part groups (llvoavatarself.cpp buildMenus,
+        /// avatar_lad.xml attachment point groups). Each leaf sends ObjectAttach with its point.
+        /// </summary>
+        private static IReadOnlyList<WorldContextMenuItem> BuildAttachPointGroups()
+        {
+            return
+            [
+                new WorldContextMenuItem(
+                    WorldContextMenuAction.Submenu,
+                    "Right Arm",
+                    Children:
+                    [
+                        AttachPointItem(AttachmentPoint.RightShoulder, "Right Shoulder"),
+                        AttachPointItem(AttachmentPoint.RightUpperArm, "Right Upper Arm"),
+                        AttachPointItem(AttachmentPoint.RightForearm, "Right Forearm"),
+                        AttachPointItem(AttachmentPoint.RightHand, "Right Hand"),
+                        AttachPointItem(AttachmentPoint.RightHandRing1, "Right Hand Ring"),
+                    ]),
+                new WorldContextMenuItem(
+                    WorldContextMenuAction.Submenu,
+                    "Head",
+                    Children:
+                    [
+                        AttachPointItem(AttachmentPoint.Skull, "Skull"),
+                        AttachPointItem(AttachmentPoint.Mouth, "Mouth"),
+                        AttachPointItem(AttachmentPoint.Chin, "Chin"),
+                        AttachPointItem(AttachmentPoint.Nose, "Nose"),
+                        AttachPointItem(AttachmentPoint.LeftEar, "Left Ear"),
+                        AttachPointItem(AttachmentPoint.RightEar, "Right Ear"),
+                        AttachPointItem(AttachmentPoint.LeftEyeball, "Left Eyeball"),
+                        AttachPointItem(AttachmentPoint.RightEyeball, "Right Eyeball"),
+                        AttachPointItem(AttachmentPoint.Neck, "Neck"),
+                    ]),
+                new WorldContextMenuItem(
+                    WorldContextMenuAction.Submenu,
+                    "Left Arm",
+                    Children:
+                    [
+                        AttachPointItem(AttachmentPoint.LeftShoulder, "Left Shoulder"),
+                        AttachPointItem(AttachmentPoint.LeftUpperArm, "Left Upper Arm"),
+                        AttachPointItem(AttachmentPoint.LeftForearm, "Left Forearm"),
+                        AttachPointItem(AttachmentPoint.LeftHand, "Left Hand"),
+                        AttachPointItem(AttachmentPoint.LeftHandRing1, "Left Hand Ring"),
+                    ]),
+                new WorldContextMenuItem(
+                    WorldContextMenuAction.Submenu,
+                    "Torso",
+                    Children:
+                    [
+                        AttachPointItem(AttachmentPoint.Chest, "Chest"),
+                        AttachPointItem(AttachmentPoint.Spine, "Spine"),
+                        AttachPointItem(AttachmentPoint.Pelvis, "Pelvis"),
+                        AttachPointItem(AttachmentPoint.Stomach, "Stomach"),
+                        AttachPointItem(AttachmentPoint.LeftPec, "Left Pec"),
+                        AttachPointItem(AttachmentPoint.RightPec, "Right Pec"),
+                        AttachPointItem(AttachmentPoint.AvatarCenter, "Avatar Center"),
+                    ]),
+                new WorldContextMenuItem(
+                    WorldContextMenuAction.Submenu,
+                    "Left Leg",
+                    Children:
+                    [
+                        AttachPointItem(AttachmentPoint.LeftHip, "Left Hip"),
+                        AttachPointItem(AttachmentPoint.LeftUpperLeg, "Left Upper Leg"),
+                        AttachPointItem(AttachmentPoint.LeftLowerLeg, "Left Lower Leg"),
+                        AttachPointItem(AttachmentPoint.LeftFoot, "Left Foot"),
+                    ]),
+                new WorldContextMenuItem(
+                    WorldContextMenuAction.Submenu,
+                    "Right Leg",
+                    Children:
+                    [
+                        AttachPointItem(AttachmentPoint.RightHip, "Right Hip"),
+                        AttachPointItem(AttachmentPoint.RightUpperLeg, "Right Upper Leg"),
+                        AttachPointItem(AttachmentPoint.RightLowerLeg, "Right Lower Leg"),
+                        AttachPointItem(AttachmentPoint.RightFoot, "Right Foot"),
+                    ]),
+                new WorldContextMenuItem(
+                    WorldContextMenuAction.Submenu,
+                    "Enhanced Skeleton",
+                    Children:
+                    [
+                        AttachPointItem(AttachmentPoint.TailBase, "Tail Base"),
+                        AttachPointItem(AttachmentPoint.TailTip, "Tail Tip"),
+                        AttachPointItem(AttachmentPoint.LeftWing, "Left Wing"),
+                        AttachPointItem(AttachmentPoint.RightWing, "Right Wing"),
+                        AttachPointItem(AttachmentPoint.FaceJaw, "Jaw"),
+                        AttachPointItem(AttachmentPoint.FaceLeftEar, "Left Ear (face)"),
+                        AttachPointItem(AttachmentPoint.FaceRightEar, "Right Ear (face)"),
+                        AttachPointItem(AttachmentPoint.FaceLeftEye, "Left Eye"),
+                        AttachPointItem(AttachmentPoint.FaceRightEye, "Right Eye"),
+                        AttachPointItem(AttachmentPoint.Tongue, "Tongue"),
+                        AttachPointItem(AttachmentPoint.Groin, "Groin"),
+                        AttachPointItem(AttachmentPoint.LeftHindFoot, "Left Hind Foot"),
+                        AttachPointItem(AttachmentPoint.RightHindFoot, "Right Hind Foot"),
+                    ]),
+            ];
+        }
+
+        private static WorldContextMenuItem AttachPointItem(AttachmentPoint point, string label)
+        {
+            return new WorldContextMenuItem(WorldContextMenuAction.AttachObject, label, AttachPoint: point);
+        }
+
+        /// <summary>
+        /// The official build tool's volume-shape buttons in floater_tools.xml order (Cube through
+        /// Ring). Tree and grass are not volume prims and are omitted.
+        /// </summary>
+        private static IReadOnlyList<WorldContextMenuItem> BuildPrimitiveItems()
+        {
+            return
+            [
+                PrimitiveItem(PrimitiveKind.Cube, "Cube"),
+                PrimitiveItem(PrimitiveKind.Prism, "Prism"),
+                PrimitiveItem(PrimitiveKind.Pyramid, "Pyramid"),
+                PrimitiveItem(PrimitiveKind.Tetrahedron, "Tetrahedron"),
+                PrimitiveItem(PrimitiveKind.Cylinder, "Cylinder"),
+                PrimitiveItem(PrimitiveKind.CylinderHemi, "Hemicylinder"),
+                PrimitiveItem(PrimitiveKind.Cone, "Cone"),
+                PrimitiveItem(PrimitiveKind.ConeHemi, "Hemicone"),
+                PrimitiveItem(PrimitiveKind.Sphere, "Sphere"),
+                PrimitiveItem(PrimitiveKind.SphereHemi, "Hemisphere"),
+                PrimitiveItem(PrimitiveKind.Torus, "Torus"),
+                PrimitiveItem(PrimitiveKind.Tube, "Tube"),
+                PrimitiveItem(PrimitiveKind.Ring, "Ring"),
+            ];
+        }
+
+        private static WorldContextMenuItem PrimitiveItem(PrimitiveKind kind, string label)
+        {
+            return new WorldContextMenuItem(WorldContextMenuAction.CreatePrimitive, label, Primitive: kind);
         }
 
         /// <summary>

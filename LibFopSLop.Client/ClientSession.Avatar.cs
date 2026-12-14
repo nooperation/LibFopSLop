@@ -193,7 +193,7 @@ namespace LibFopSLop.Client
 
             if (features is { AvatarHoverHeightEnabled: false })
             {
-                _inbox.Writer.TryWrite(new HoverInitialized(new AvatarHoverInitializationEvent(false, "AvatarHoverHeightDisabledByRegion")));
+                WriteInbox(new HoverInitialized(new AvatarHoverInitializationEvent(false, "AvatarHoverHeightDisabledByRegion")));
                 return;
             }
 
@@ -220,7 +220,7 @@ namespace LibFopSLop.Client
                 outcome = new AvatarHoverInitializationEvent(false, error.Code.ToString());
             }
 
-            _inbox.Writer.TryWrite(new HoverInitialized(outcome));
+            WriteInbox(new HoverInitialized(outcome));
         }
 
         private sealed record HoverInitialized(AvatarHoverInitializationEvent Outcome) : Input;

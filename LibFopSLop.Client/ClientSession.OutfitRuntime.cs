@@ -96,7 +96,7 @@ namespace LibFopSLop.Client
         {
             token.ThrowIfCancellationRequested();
             var queued = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            if (_inbox.Writer.TryWrite(new OutfitRuntimeCommand(packet, token, queued)) == false)
+            if (WriteInbox(new OutfitRuntimeCommand(packet, token, queued)) == false)
             {
                 throw new InvalidOperationException("The session closed before the outfit command could be sent.");
             }

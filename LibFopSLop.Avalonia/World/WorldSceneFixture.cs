@@ -25,6 +25,15 @@ namespace LibFopSLop.Avalonia.World
         /// so the foliage species/blade path can be inspected without changing the six standard views.
         /// </summary>
         public const string FoliageEnvironmentVariable = "LIBFOPSLOP_WORLD_FIXTURE_FOLIAGE";
+
+        /// <summary>
+        /// Adds three small prims in front of the spawn camera to exercise the grab tool's cursor modes
+        /// offline: a physical movable object (GRAB_ACTIVE_CENTER: hidden/recentered cursor), a
+        /// non-physical touchable (GRAB_NONPHYSICAL: hand cursor) and a physical object without move
+        /// rights (GRAB_LOCKED: locked cursor after motion). Off by default so render baselines are
+        /// unchanged; the launcher's -Grab switch enables it.
+        /// </summary>
+        public const string GrabEnvironmentVariable = "LIBFOPSLOP_WORLD_FIXTURE_GRAB";
         /// <summary>The fixture's local avatar; the HUD panel is worn by it and drawn in the screen-space pass.</summary>
         public static readonly Guid SelfAvatarId = new("10101010-2020-3030-4040-505050505050");
 
@@ -131,6 +140,9 @@ namespace LibFopSLop.Avalonia.World
                     TextureId = s_particleTexture,
                 },
                 Light = new WorldLocalLight(new Vector3(1f, 0.6f, 0.2f) * 0.8f, 8, 0, 0.5f),
+                // A stable non-self owner so the particle pick and Block Particle Owner menu entry
+                // are testable offline (the cloud and mute filtering read the same field).
+                OwnerId = new Guid("7e7e7e7e-7e7e-7e7e-7e7e-7e7e7e7e7e7e"),
             };
             // Particle stress mode: sustain roughly N live particles from the same emitter so the
             // simulator/geometry split can be measured offline. Spawn rate = BurstPartCount /
@@ -298,6 +310,48 @@ namespace LibFopSLop.Avalonia.World
                 };
                 scene.AddOrUpdate(moving);
                 scene.AddOrUpdate(moving with { Position = new Vector3(142, 120, 22) });
+            }
+
+            if (string.Equals(Environment.GetEnvironmentVariable(GrabEnvironmentVariable), "1", StringComparison.Ordinal) == true)
+            {
+                // Input-test prims between the spawn eye and the wall. Local ids stay clear of the HUD
+                // linkset's 200-range so parent lookups never cross the two fixture groups.
+                scene.AddOrUpdate(new WorldSceneObject(
+                    new Guid("6a6a6a6a-6a6a-6a6a-6a6a-6a6a6a6a6a6a"),
+                    300,
+                    0,
+                    new Vector3(126.5f, 128.8f, 24.3f),
+                    Quaternion.Identity,
+                    new Vector3(0.45f),
+                    WorldPrimitiveShape.Box,
+                    new Vector4(0.2f, 0.9f, 0.3f, 1))
+                {
+                    Flags = ObjectFlags.Physics | ObjectFlags.CanMove | ObjectFlags.OwnedByYou,
+                });
+                scene.AddOrUpdate(new WorldSceneObject(
+                    new Guid("6b6b6b6b-6b6b-6b6b-6b6b-6b6b6b6b6b6b"),
+                    301,
+                    0,
+                    new Vector3(126.5f, 128.0f, 24.3f),
+                    Quaternion.Identity,
+                    new Vector3(0.45f),
+                    WorldPrimitiveShape.Box,
+                    new Vector4(1f, 0.55f, 0.1f, 1))
+                {
+                    Flags = ObjectFlags.HandlesTouch,
+                });
+                scene.AddOrUpdate(new WorldSceneObject(
+                    new Guid("6c6c6c6c-6c6c-6c6c-6c6c-6c6c6c6c6c6c"),
+                    302,
+                    0,
+                    new Vector3(126.5f, 127.2f, 24.3f),
+                    Quaternion.Identity,
+                    new Vector3(0.45f),
+                    WorldPrimitiveShape.Box,
+                    new Vector4(0.9f, 0.15f, 0.15f, 1))
+                {
+                    Flags = ObjectFlags.Physics,
+                });
             }
 
             // The local avatar wears a HUD panel and a child prim, both using a HUD-only texture. The
@@ -547,6 +601,30 @@ namespace LibFopSLop.Avalonia.World
                     });
                 }
             }
+        }
+
+        /// <summary>
+        /// Name tags for the synthetic crowd, so the offline fixture exercises the tag pass (and its
+        /// official depth test) without a login. Ids match <see cref="AddAvatarCrowd"/>; the middle
+        /// of the nearest row stands behind the fixture wall, which makes occlusion inspectable from
+        /// the default camera. Empty when the crowd switch is off.
+        /// </summary>
+        public static WorldAvatarNameTagDirectory CreateCrowdNameTagDirectory(IReadOnlySet<Guid>? cloudedAvatars = null)
+        {
+            var count = ReadCrowdCount();
+            var entries = new List<WorldAvatarNameTagEntry>(count);
+            for (var index = 0; index < count; index++)
+            {
+                var avatarId = CreateCrowdAvatarId(index);
+                entries.Add(new WorldAvatarNameTagEntry(
+                    avatarId,
+                    DisplayName: $"Fixture Guest {index}",
+                    Username: $"fixture.guest{index}",
+                    LegacyName: $"Fixture Guest {index}",
+                    Loading: cloudedAvatars?.Contains(avatarId) == true));
+            }
+
+            return WorldAvatarNameTagDirectory.Create(null, entries);
         }
 
         private static Guid CreateCrowdAvatarId(int index)

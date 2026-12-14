@@ -56,6 +56,12 @@ $base = "http://127.0.0.1:$Port"
 $env:LIBFOPSLOP_WORLD_FIXTURE = '1'
 $env:LIBFOPSLOP_WORLD_FIXTURE_DENSITY = [string]$Density
 $env:LIBFOPSLOP_DIAGNOSTICS_PORT = [string]$Port
+# An empty settings file, like start-world-fixture.ps1: the developer's saved quality level,
+# resolution scale and window size must not leak into benchmark numbers (and the real settings
+# file is never touched).
+$settingsPath = Join-Path ([System.IO.Path]::GetTempPath()) 'fopslop-benchmark-settings.json'
+'{}' | Set-Content -LiteralPath $settingsPath -Encoding utf8
+$env:LIBFOPSLOP_VIEWER_TEST_SETTINGS = $settingsPath
 if ($UniqueTextures) {
     $env:LIBFOPSLOP_WORLD_FIXTURE_UNIQUE_TEXTURES = '1'
 }
@@ -72,7 +78,8 @@ try {
 finally {
     Remove-Item Env:LIBFOPSLOP_WORLD_FIXTURE, Env:LIBFOPSLOP_WORLD_FIXTURE_DENSITY,
         Env:LIBFOPSLOP_WORLD_FIXTURE_UNIQUE_TEXTURES, Env:LIBFOPSLOP_WORLD_FIXTURE_EDIT,
-        Env:LIBFOPSLOP_GPU_TIMING, Env:LIBFOPSLOP_DIAGNOSTICS_PORT -ErrorAction SilentlyContinue
+        Env:LIBFOPSLOP_GPU_TIMING, Env:LIBFOPSLOP_DIAGNOSTICS_PORT,
+        Env:LIBFOPSLOP_VIEWER_TEST_SETTINGS -ErrorAction SilentlyContinue
 }
 
 try {
@@ -102,9 +109,11 @@ try {
         Invoke-WebRequest "$base/screenshot" -OutFile $ScreenshotPath -TimeoutSec 30 | Out-Null
     }
 
-    # Reset the frame timer window via a fresh status read after the warmup; the timer keeps
-    # only the last 600 frames, so the following sleep captures steady-state pacing.
-    Invoke-RestMethod "$base/status" -TimeoutSec 10 | Out-Null
+    # Reset the frame-timing and CPU-stage windows after the warmup. Frame percentiles otherwise
+    # keep the previous 600 frames — including the static-build/upload hitch — and stage averages
+    # would cover the whole session, so both would describe the load, not the steady state.
+    Invoke-RestMethod "$base/input" -Method Post -ContentType 'application/json' `
+        -Body (@{ action = 'resetPerformance' } | ConvertTo-Json -Compress) -TimeoutSec 15 | Out-Null
     Start-Sleep -Seconds $SampleSeconds
 
     $status = Invoke-RestMethod "$base/status" -TimeoutSec 15
@@ -147,7 +156,9 @@ try {
         frameTiming = $status.renderer.frameTiming
         frameTimeline = $frameTimeline
         frameLoop = $status.renderer.frameLoop
-        stages = $status.renderer.stages
+        stages = $status.renderer.stagesAverage
+        stagesLast = $status.renderer.stages
+        stageSamples = $status.renderer.stageSamples
         gpuStages = $status.renderer.gpuStages
         gpuTiming = $status.renderer.gpuTiming
         loadTimeline = $status.loadTimeline
@@ -169,4 +180,5 @@ try {
 }
 finally {
     try { $viewer.Refresh(); if (-not $viewer.HasExited) { Stop-Process -Id $viewer.Id -Force } } catch {}
+    Remove-Item -LiteralPath $settingsPath -ErrorAction SilentlyContinue
 }

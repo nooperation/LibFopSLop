@@ -1,0 +1,397 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="LibFopSLop.Avalonia.Views.ObjectEditWindow"
+        Title="Edit object"
+        Width="860"
+        Height="800"
+        MinWidth="740"
+        MinHeight="560"
+        CanResize="True"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Edit object">
+  <DockPanel Margin="18">
+    <StackPanel DockPanel.Dock="Top" Spacing="6" Margin="0,0,0,10">
+      <TextBlock Text="Edit object" FontSize="22" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
+      <TextBlock x:Name="TargetText" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" />
+      <TextBlock x:Name="InfoText" Classes="muted" TextWrapping="Wrap" />
+    </StackPanel>
+
+    <StackPanel DockPanel.Dock="Bottom" Spacing="8" Margin="0,10,0,0">
+      <TextBlock x:Name="PermissionText" TextWrapping="Wrap" Classes="muted" />
+      <TextBlock x:Name="StatusText" TextWrapping="Wrap"
+                 AutomationProperties.LiveSetting="Polite"
+                 AutomationProperties.Name="Object edit status" />
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+        <Button Content="Refresh" Click="OnRefreshClick" AutomationProperties.Name="Refresh object editor" />
+        <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="90" />
+      </StackPanel>
+    </StackPanel>
+
+    <TabControl x:Name="EditTabs" AutomationProperties.Name="Object editor tabs">
+      <TabItem Header="Object" AutomationProperties.Name="Object tab">
+        <ScrollViewer>
+          <StackPanel Spacing="12" Margin="6,12,6,6">
+            <Border Classes="panel" Padding="12">
+              <StackPanel Spacing="8">
+                <Grid ColumnDefinitions="120,*,*,*" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="6">
+                  <TextBlock Grid.Row="0" Grid.Column="1" Text="X" FontWeight="SemiBold" />
+                  <TextBlock Grid.Row="0" Grid.Column="2" Text="Y" FontWeight="SemiBold" />
+                  <TextBlock Grid.Row="0" Grid.Column="3" Text="Z" FontWeight="SemiBold" />
+
+                  <TextBlock Grid.Row="1" Text="Position (m)" VerticalAlignment="Center" Classes="muted" />
+                  <TextBox x:Name="PositionXBox" Grid.Row="1" Grid.Column="1" AutomationProperties.Name="Position X" />
+                  <TextBox x:Name="PositionYBox" Grid.Row="1" Grid.Column="2" AutomationProperties.Name="Position Y" />
+                  <TextBox x:Name="PositionZBox" Grid.Row="1" Grid.Column="3" AutomationProperties.Name="Position Z" />
+
+                  <TextBlock Grid.Row="2" Text="Rotation (deg)" VerticalAlignment="Center" Classes="muted" />
+                  <TextBox x:Name="RotationXBox" Grid.Row="2" Grid.Column="1" AutomationProperties.Name="Rotation X degrees" />
+                  <TextBox x:Name="RotationYBox" Grid.Row="2" Grid.Column="2" AutomationProperties.Name="Rotation Y degrees" />
+                  <TextBox x:Name="RotationZBox" Grid.Row="2" Grid.Column="3" AutomationProperties.Name="Rotation Z degrees" />
+
+                  <TextBlock Grid.Row="3" Text="Size (m)" VerticalAlignment="Center" Classes="muted" />
+                  <TextBox x:Name="ScaleXBox" Grid.Row="3" Grid.Column="1" AutomationProperties.Name="Size X" />
+                  <TextBox x:Name="ScaleYBox" Grid.Row="3" Grid.Column="2" AutomationProperties.Name="Size Y" />
+                  <TextBox x:Name="ScaleZBox" Grid.Row="3" Grid.Column="3" AutomationProperties.Name="Size Z" />
+                </Grid>
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <Button x:Name="ApplyButton" Content="Apply position / rotation / size" IsDefault="True"
+                          Click="OnApplyClick" AutomationProperties.Name="Apply object transform" />
+                  <Button Content="Refresh transform" Click="OnRefreshClick" AutomationProperties.Name="Refresh object transform" />
+                </StackPanel>
+              </StackPanel>
+            </Border>
+
+            <Border Classes="panel" Padding="12">
+              <StackPanel Spacing="8">
+                <TextBlock Text="Object options" FontWeight="SemiBold" />
+                <WrapPanel Orientation="Horizontal">
+                  <CheckBox x:Name="LockedCheck" Content="Locked" Margin="0,0,18,8" Click="OnLockedChanged"
+                            AutomationProperties.Name="Locked"
+                            AutomationProperties.HelpText="Clears the owner move and modify permissions, like the official Locked checkbox." />
+                  <CheckBox x:Name="PhysicalCheck" Content="Physical" Margin="0,0,18,8" Click="OnBehaviorChanged"
+                            AutomationProperties.Name="Physical" />
+                  <CheckBox x:Name="TemporaryCheck" Content="Temporary" Margin="0,0,18,8" Click="OnBehaviorChanged"
+                            AutomationProperties.Name="Temporary" />
+                  <CheckBox x:Name="PhantomCheck" Content="Phantom" Margin="0,0,18,8" Click="OnBehaviorChanged"
+                            AutomationProperties.Name="Phantom" />
+                  <CheckBox x:Name="SearchCheck" Content="Show in search" Margin="0,0,18,8" Click="OnSearchChanged"
+                            AutomationProperties.Name="Show in search" />
+                </WrapPanel>
+                <Grid ColumnDefinitions="130,260,130,260" RowDefinitions="Auto,Auto" RowSpacing="6" ColumnSpacing="6">
+                  <TextBlock Text="Click to" VerticalAlignment="Center" Classes="muted" />
+                  <ComboBox x:Name="ClickActionBox" Grid.Column="1" MinWidth="240"
+                            SelectionChanged="OnClickActionChanged"
+                            AutomationProperties.Name="Click action" />
+                  <TextBlock Grid.Column="2" Text="Surface" VerticalAlignment="Center" Classes="muted" />
+                  <ComboBox x:Name="MaterialBox" Grid.Column="3" MinWidth="240"
+                            SelectionChanged="OnMaterialChanged"
+                            AutomationProperties.Name="Object surface material" />
+                  <TextBlock Grid.Row="1" Text="Shape" VerticalAlignment="Center" Classes="muted" />
+                  <ComboBox x:Name="KindBox" Grid.Row="1" Grid.Column="1" MinWidth="240"
+                            AutomationProperties.Name="Primitive shape" />
+                  <Button x:Name="ApplyKindButton" Grid.Row="1" Grid.Column="2" Content="Apply shape" Click="OnApplyKindClick"
+                          AutomationProperties.Name="Apply primitive shape" />
+                </Grid>
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <Button x:Name="LinkButton" Content="Link selected roots" Click="OnLinkClick"
+                          AutomationProperties.Name="Link selected object roots" />
+                  <Button x:Name="UnlinkButton" Content="Unlink" Click="OnUnlinkClick"
+                          AutomationProperties.Name="Unlink object" />
+                </StackPanel>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+
+      <TabItem Header="Features" AutomationProperties.Name="Features tab">
+        <ScrollViewer>
+          <StackPanel Spacing="12" Margin="6,12,6,6">
+            <Border Classes="panel" Padding="12">
+              <StackPanel Spacing="8">
+                <TextBlock Text="Light" FontWeight="SemiBold" />
+                <WrapPanel Orientation="Horizontal">
+                  <CheckBox x:Name="LightEnabledCheck" Content="Light enabled" Click="OnLightEnabledChanged"
+                            Margin="0,0,18,8" AutomationProperties.Name="Light enabled" />
+                  <Button x:Name="ApplyLightButton" Content="Apply light" Click="OnApplyLightClick" Margin="0,0,8,8"
+                          AutomationProperties.Name="Apply object light" />
+                  <Button x:Name="ClearLightButton" Content="Clear light" Click="OnClearLightClick" Margin="0,0,8,8"
+                          AutomationProperties.Name="Clear object light" />
+                </WrapPanel>
+                <Grid ColumnDefinitions="90,90,90,90,110,110,110" ColumnSpacing="6">
+                  <StackPanel><TextBlock Text="R" Classes="muted" /><TextBox x:Name="LightRedBox" AutomationProperties.Name="Light red" /></StackPanel>
+                  <StackPanel><TextBlock Text="G" Classes="muted" /><TextBox x:Name="LightGreenBox" AutomationProperties.Name="Light green" /></StackPanel>
+                  <StackPanel><TextBlock Text="B" Classes="muted" /><TextBox x:Name="LightBlueBox" AutomationProperties.Name="Light blue" /></StackPanel>
+                  <StackPanel><TextBlock Text="A" Classes="muted" /><TextBox x:Name="LightAlphaBox" AutomationProperties.Name="Light alpha" /></StackPanel>
+                  <StackPanel><TextBlock Text="Radius" Classes="muted" /><TextBox x:Name="LightRadiusBox" AutomationProperties.Name="Light radius" /></StackPanel>
+                  <StackPanel><TextBlock Text="Cutoff" Classes="muted" /><TextBox x:Name="LightCutoffBox" AutomationProperties.Name="Light cutoff" /></StackPanel>
+                  <StackPanel><TextBlock Text="Falloff" Classes="muted" /><TextBox x:Name="LightFalloffBox" AutomationProperties.Name="Light falloff" /></StackPanel>
+                </Grid>
+                <TextBlock x:Name="LightHintText" Classes="muted" TextWrapping="Wrap"
+                           Text="Colour channels are linear 0-255; radius 0-20 m, cutoff 0-180 degrees, falloff 0-2." />
+              </StackPanel>
+            </Border>
+
+            <Border Classes="panel" Padding="12">
+              <StackPanel Spacing="8">
+                <TextBlock Text="Flexible path" FontWeight="SemiBold" />
+                <WrapPanel Orientation="Horizontal">
+                  <CheckBox x:Name="FlexibleEnabledCheck" Content="Flexible enabled" Click="OnFlexibleEnabledChanged"
+                            Margin="0,0,18,8" AutomationProperties.Name="Flexible enabled" />
+                  <Button x:Name="ApplyFlexibleButton" Content="Apply flexible" Click="OnApplyFlexibleClick" Margin="0,0,8,8"
+                          AutomationProperties.Name="Apply flexible path" />
+                  <Button x:Name="ClearFlexibleButton" Content="Clear flexible" Click="OnClearFlexibleClick" Margin="0,0,8,8"
+                          AutomationProperties.Name="Clear flexible path" />
+                </WrapPanel>
+                <Grid ColumnDefinitions="140,140,140,140" ColumnSpacing="6">
+                  <StackPanel><TextBlock Text="Tension" Classes="muted" /><TextBox x:Name="FlexTensionBox" AutomationProperties.Name="Flexible tension" /></StackPanel>
+                  <StackPanel><TextBlock Text="Air friction" Classes="muted" /><TextBox x:Name="FlexAirFrictionBox" AutomationProperties.Name="Flexible air friction" /></StackPanel>
+                  <StackPanel><TextBlock Text="Gravity" Classes="muted" /><TextBox x:Name="FlexGravityBox" AutomationProperties.Name="Flexible gravity" /></StackPanel>
+                  <StackPanel><TextBlock Text="Wind" Classes="muted" /><TextBox x:Name="FlexWindBox" AutomationProperties.Name="Flexible wind sensitivity" /></StackPanel>
+                </Grid>
+                <TextBlock Classes="muted" TextWrapping="Wrap"
+                           Text="Tension, air friction and wind are 0-10; gravity is -10 to 10." />
+              </StackPanel>
+            </Border>
+
+            <Border Classes="panel" Padding="12">
+              <StackPanel Spacing="8">
+                <TextBlock Text="Shape parameters" FontWeight="SemiBold" />
+                <Grid ColumnDefinitions="100,84,84,100,84,84,120" ColumnSpacing="6" RowDefinitions="Auto,Auto" RowSpacing="6">
+                  <StackPanel><TextBlock Text="Path cut B" Classes="muted" /><TextBox x:Name="ShapeCutBeginBox" AutomationProperties.Name="Shape path cut begin" /></StackPanel>
+                  <StackPanel Grid.Column="1"><TextBlock Text="Path cut E" Classes="muted" /><TextBox x:Name="ShapeCutEndBox" AutomationProperties.Name="Shape path cut end" /></StackPanel>
+                  <StackPanel Grid.Column="2"><TextBlock Text="Slice B" Classes="muted" /><TextBox x:Name="ShapeSliceBeginBox" AutomationProperties.Name="Shape slice begin" /></StackPanel>
+                  <StackPanel Grid.Column="3"><TextBlock Text="Slice E" Classes="muted" /><TextBox x:Name="ShapeSliceEndBox" AutomationProperties.Name="Shape slice end" /></StackPanel>
+                  <StackPanel Grid.Column="4"><TextBlock Text="Hollow" Classes="muted" /><TextBox x:Name="ShapeHollowBox" AutomationProperties.Name="Shape hollow" /></StackPanel>
+                  <StackPanel Grid.Column="5"><TextBlock Text="Hole shape" Classes="muted" /><ComboBox x:Name="ShapeHoleShapeBox" AutomationProperties.Name="Shape hole shape" /></StackPanel>
+                  <StackPanel Grid.Column="6"><TextBlock Text="Twist B (deg)" Classes="muted" /><TextBox x:Name="ShapeTwistBeginBox" AutomationProperties.Name="Shape twist begin" /></StackPanel>
+
+                  <StackPanel Grid.Row="1"><TextBlock Text="Twist E (deg)" Classes="muted" /><TextBox x:Name="ShapeTwistBox" AutomationProperties.Name="Shape twist end" /></StackPanel>
+                  <StackPanel Grid.Row="1" Grid.Column="1"><TextBlock Text="Taper X" Classes="muted" /><TextBox x:Name="ShapeTaperXBox" AutomationProperties.Name="Shape taper X" /></StackPanel>
+                  <StackPanel Grid.Row="1" Grid.Column="2"><TextBlock Text="Taper Y" Classes="muted" /><TextBox x:Name="ShapeTaperYBox" AutomationProperties.Name="Shape taper Y" /></StackPanel>
+                  <StackPanel Grid.Row="1" Grid.Column="3"><TextBlock Text="Top shear X" Classes="muted" /><TextBox x:Name="ShapeShearXBox" AutomationProperties.Name="Shape top shear X" /></StackPanel>
+                  <StackPanel Grid.Row="1" Grid.Column="4"><TextBlock Text="Top shear Y" Classes="muted" /><TextBox x:Name="ShapeShearYBox" AutomationProperties.Name="Shape top shear Y" /></StackPanel>
+                  <StackPanel Grid.Row="1" Grid.Column="5"><TextBlock x:Name="ShapeScaleXLabel" Text="Hole size X" Classes="muted" /><TextBox x:Name="ShapeHoleSizeXBox" AutomationProperties.Name="Shape hole size X" /></StackPanel>
+                  <StackPanel Grid.Row="1" Grid.Column="6"><TextBlock x:Name="ShapeScaleYLabel" Text="Hole size Y" Classes="muted" /><TextBox x:Name="ShapeHoleSizeYBox" AutomationProperties.Name="Shape hole size Y" /></StackPanel>
+                </Grid>
+                <Grid ColumnDefinitions="100,84,100,84,100,84,100,84" ColumnSpacing="6">
+                  <StackPanel><TextBlock Text="Revolutions" Classes="muted" /><TextBox x:Name="ShapeRevolutionsBox" AutomationProperties.Name="Shape revolutions" /></StackPanel>
+                  <StackPanel Grid.Column="1"><TextBlock Text="Skew" Classes="muted" /><TextBox x:Name="ShapeSkewBox" AutomationProperties.Name="Shape skew" /></StackPanel>
+                  <StackPanel Grid.Column="2"><TextBlock Text="Radius offset" Classes="muted" /><TextBox x:Name="ShapeRadiusOffsetBox" AutomationProperties.Name="Shape radius offset" /></StackPanel>
+                  <StackPanel Grid.Column="3"><TextBlock Text="Profile curve" Classes="muted" /><TextBox x:Name="ShapeProfileCurveText" IsReadOnly="True" AutomationProperties.Name="Shape profile curve" /></StackPanel>
+                  <StackPanel Grid.Column="4"><TextBlock Text="Path curve" Classes="muted" /><TextBox x:Name="ShapePathCurveText" IsReadOnly="True" AutomationProperties.Name="Shape path curve" /></StackPanel>
+                </Grid>
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <Button x:Name="ApplyShapeParametersButton" Content="Apply shape parameters"
+                          Click="OnApplyShapeParametersClick" AutomationProperties.Name="Apply shape parameters" />
+                  <Button Content="Refresh from object" Click="OnRefreshClick" AutomationProperties.Name="Refresh shape parameters" />
+                </StackPanel>
+                <TextBlock Classes="muted" TextWrapping="Wrap"
+                           Text="Cut and slice are 0-1 (cut begin max 0.98, end min 0.02, begin at least 0.02 below end); hollow and scale (hole size, dimple or top size, depending on shape) are 0-1; skew and radius offset are -1 to 1; twist is ±180° on linear paths and ±360° on circular ones; revolutions 1-4. The simulator ignores fields the selected shape does not use." />
+              </StackPanel>
+            </Border>
+
+            <Border Classes="panel" Padding="12">
+              <TextBlock TextWrapping="Wrap" Classes="muted"
+                         Text="Particle systems are rendered from simulator updates but the library has no particle-parameter writer yet, so this editor shows no particle controls." />
+            </Border>
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+
+      <TabItem Header="Texture" AutomationProperties.Name="Texture tab">
+        <ScrollViewer>
+          <StackPanel Spacing="12" Margin="6,12,6,6">
+            <Border Classes="panel" Padding="12">
+              <StackPanel Spacing="8">
+                <TextBlock Text="Face texture" FontWeight="SemiBold" />
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <TextBlock Text="Face" VerticalAlignment="Center" Classes="muted" />
+                  <TextBox x:Name="FaceBox" Width="70" AutomationProperties.Name="Texture face index" />
+                  <Button Content="Load face" Click="OnLoadFaceClick" AutomationProperties.Name="Load texture face" />
+                  <TextBlock x:Name="FaceInfoText" Classes="muted" VerticalAlignment="Center" />
+                </StackPanel>
+                <Grid ColumnDefinitions="120,*,Auto" RowDefinitions="Auto,Auto" RowSpacing="6" ColumnSpacing="6">
+                  <TextBlock Text="Texture UUID" VerticalAlignment="Center" Classes="muted" />
+                  <TextBox x:Name="TextureIdBox" Grid.Column="1" AutomationProperties.Name="Face texture UUID" />
+                  <Button Grid.Column="2" Content="Use blank" Click="OnBlankTextureClick" Margin="6,0,0,0"
+                          AutomationProperties.Name="Clear face texture" />
+                </Grid>
+                <Grid ColumnDefinitions="90,90,90,90,110,110,110" ColumnSpacing="6">
+                  <StackPanel><TextBlock Text="R" Classes="muted" /><TextBox x:Name="ColorRedBox" AutomationProperties.Name="Texture color red" /></StackPanel>
+                  <StackPanel><TextBlock Text="G" Classes="muted" /><TextBox x:Name="ColorGreenBox" AutomationProperties.Name="Texture color green" /></StackPanel>
+                  <StackPanel><TextBlock Text="B" Classes="muted" /><TextBox x:Name="ColorBlueBox" AutomationProperties.Name="Texture color blue" /></StackPanel>
+                  <StackPanel><TextBlock Text="A" Classes="muted" /><TextBox x:Name="ColorAlphaBox" AutomationProperties.Name="Texture alpha" /></StackPanel>
+                  <StackPanel><TextBlock Text="Glow" Classes="muted" /><TextBox x:Name="GlowBox" AutomationProperties.Name="Texture glow" /></StackPanel>
+                  <StackPanel><TextBlock Text="Shiny" Classes="muted" /><ComboBox x:Name="ShinyBox" AutomationProperties.Name="Texture shiny" /></StackPanel>
+                  <StackPanel><TextBlock Text="Bump" Classes="muted" /><ComboBox x:Name="BumpBox" AutomationProperties.Name="Texture bump" /></StackPanel>
+                </Grid>
+                <WrapPanel Orientation="Horizontal">
+                  <CheckBox x:Name="FullbrightCheck" Content="Fullbright" Margin="0,0,18,8"
+                            AutomationProperties.Name="Texture fullbright" />
+                  <TextBlock Text="Mapping" VerticalAlignment="Center" Classes="muted" Margin="0,0,6,8" />
+                  <ComboBox x:Name="MappingBox" Width="160" Margin="0,0,18,8"
+                            AutomationProperties.Name="Texture mapping" />
+                  <TextBlock Text="Offset S/T" VerticalAlignment="Center" Classes="muted" Margin="0,0,6,8" />
+                  <TextBox x:Name="OffsetSBox" Width="80" Margin="0,0,6,8" AutomationProperties.Name="Texture offset S" />
+                  <TextBox x:Name="OffsetTBox" Width="80" Margin="0,0,18,8" AutomationProperties.Name="Texture offset T" />
+                  <TextBlock Text="Scale S/T" VerticalAlignment="Center" Classes="muted" Margin="0,0,6,8" />
+                  <TextBox x:Name="ScaleSBox" Width="80" Margin="0,0,6,8" AutomationProperties.Name="Texture scale S" />
+                  <TextBox x:Name="ScaleTBox" Width="80" Margin="0,0,18,8" AutomationProperties.Name="Texture scale T" />
+                  <TextBlock Text="Rotation" VerticalAlignment="Center" Classes="muted" Margin="0,0,6,8" />
+                  <TextBox x:Name="TextureRotationBox" Width="80" Margin="0,0,8,8" AutomationProperties.Name="Texture rotation" />
+                </WrapPanel>
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <Button x:Name="ApplyFaceButton" Content="Apply face" Click="OnApplyFaceClick" AutomationProperties.Name="Apply texture face" />
+                  <Button Content="Refresh face" Click="OnLoadFaceClick" AutomationProperties.Name="Refresh texture face" />
+                </StackPanel>
+                <TextBlock x:Name="TextureStatusText" Classes="muted" TextWrapping="Wrap" />
+              </StackPanel>
+            </Border>
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+
+      <TabItem Header="PBR" AutomationProperties.Name="PBR tab">
+        <ScrollViewer>
+          <StackPanel Spacing="12" Margin="6,12,6,6">
+            <Border Classes="panel" Padding="12">
+              <StackPanel Spacing="8">
+                <TextBlock Text="PBR material override" FontWeight="SemiBold" />
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <TextBlock Text="Face" VerticalAlignment="Center" Classes="muted" />
+                  <TextBox x:Name="PbrFaceBox" Width="70" AutomationProperties.Name="PBR face index" />
+                  <Button Content="Load face" Click="OnPbrLoadClick" AutomationProperties.Name="Load PBR face" />
+                  <TextBlock x:Name="PbrFaceInfoText" Classes="muted" VerticalAlignment="Center" />
+                </StackPanel>
+                <Grid ColumnDefinitions="120,*,Auto,Auto" ColumnSpacing="6">
+                  <TextBlock Text="Base material" VerticalAlignment="Center" Classes="muted" />
+                  <TextBox x:Name="PbrMaterialIdBox" Grid.Column="1" IsReadOnly="True"
+                           AutomationProperties.Name="PBR base material asset id" />
+                  <Button Grid.Column="2" Content="Pick material…" Click="OnPbrPickMaterialClick"
+                          AutomationProperties.Name="Pick PBR base material" />
+                  <Button Grid.Column="3" Content="Assign" Click="OnPbrAssignMaterialClick" x:Name="AssignPbrMaterialButton"
+                          AutomationProperties.Name="Assign PBR base material" />
+                </Grid>
+                <Grid ColumnDefinitions="80,80,80,80,110,110,120,120" ColumnSpacing="6">
+                  <StackPanel><TextBlock Text="Base R" Classes="muted" /><TextBox x:Name="PbrRedBox" AutomationProperties.Name="PBR base color red" /></StackPanel>
+                  <StackPanel><TextBlock Text="G" Classes="muted" /><TextBox x:Name="PbrGreenBox" AutomationProperties.Name="PBR base color green" /></StackPanel>
+                  <StackPanel><TextBlock Text="B" Classes="muted" /><TextBox x:Name="PbrBlueBox" AutomationProperties.Name="PBR base color blue" /></StackPanel>
+                  <StackPanel><TextBlock Text="A" Classes="muted" /><TextBox x:Name="PbrAlphaBox" AutomationProperties.Name="PBR base color alpha" /></StackPanel>
+                  <StackPanel><TextBlock Text="Emissive R" Classes="muted" /><TextBox x:Name="PbrEmissiveRedBox" AutomationProperties.Name="PBR emissive red" /></StackPanel>
+                  <StackPanel><TextBlock Text="G" Classes="muted" /><TextBox x:Name="PbrEmissiveGreenBox" AutomationProperties.Name="PBR emissive green" /></StackPanel>
+                  <StackPanel><TextBlock Text="B" Classes="muted" /><TextBox x:Name="PbrEmissiveBlueBox" AutomationProperties.Name="PBR emissive blue" /></StackPanel>
+                  <StackPanel><TextBlock Text="Alpha mode" Classes="muted" /><ComboBox x:Name="PbrAlphaModeBox" AutomationProperties.Name="PBR alpha mode" /></StackPanel>
+                </Grid>
+                <Grid ColumnDefinitions="110,90,110,90,120,90,150" ColumnSpacing="6">
+                  <StackPanel><TextBlock Text="Metallic" Classes="muted" /><TextBox x:Name="PbrMetallicBox" AutomationProperties.Name="PBR metallic" /></StackPanel>
+                  <StackPanel Grid.Column="1" />
+                  <StackPanel Grid.Column="2"><TextBlock Text="Roughness" Classes="muted" /><TextBox x:Name="PbrRoughnessBox" AutomationProperties.Name="PBR roughness" /></StackPanel>
+                  <StackPanel Grid.Column="3" />
+                  <StackPanel Grid.Column="4"><TextBlock Text="Alpha cutoff" Classes="muted" /><TextBox x:Name="PbrCutoffBox" AutomationProperties.Name="PBR alpha cutoff" /></StackPanel>
+                  <StackPanel Grid.Column="5" />
+                  <CheckBox x:Name="PbrDoubleSidedCheck" Grid.Column="6" Content="Double sided" Margin="0,18,0,0"
+                            AutomationProperties.Name="PBR double sided" />
+                </Grid>
+                <Grid ColumnDefinitions="120,140,*,Auto" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="6">
+                  <TextBlock Text="Base color texture" VerticalAlignment="Center" Classes="muted" />
+                  <ComboBox x:Name="PbrBaseColorTextureStateBox" Grid.Column="1" AutomationProperties.Name="PBR base color texture state" />
+                  <TextBox x:Name="PbrBaseColorTextureBox" Grid.Column="2" AutomationProperties.Name="PBR base color texture UUID" />
+                  <Button Grid.Column="3" Content="Pick…" Tag="BaseColor" Click="OnPbrPickTextureClick"
+                          AutomationProperties.Name="Pick PBR base color texture" />
+                  <TextBlock Grid.Row="1" Text="Normal texture" VerticalAlignment="Center" Classes="muted" />
+                  <ComboBox x:Name="PbrNormalTextureStateBox" Grid.Row="1" Grid.Column="1" AutomationProperties.Name="PBR normal texture state" />
+                  <TextBox x:Name="PbrNormalTextureBox" Grid.Row="1" Grid.Column="2" AutomationProperties.Name="PBR normal texture UUID" />
+                  <Button Grid.Row="1" Grid.Column="3" Content="Pick…" Tag="Normal" Click="OnPbrPickTextureClick"
+                          AutomationProperties.Name="Pick PBR normal texture" />
+                  <TextBlock Grid.Row="2" Text="Metallic/roughness" VerticalAlignment="Center" Classes="muted" />
+                  <ComboBox x:Name="PbrMetallicTextureStateBox" Grid.Row="2" Grid.Column="1" AutomationProperties.Name="PBR metallic-roughness texture state" />
+                  <TextBox x:Name="PbrMetallicTextureBox" Grid.Row="2" Grid.Column="2" AutomationProperties.Name="PBR metallic-roughness texture UUID" />
+                  <Button Grid.Row="2" Grid.Column="3" Content="Pick…" Tag="Metallic" Click="OnPbrPickTextureClick"
+                          AutomationProperties.Name="Pick PBR metallic-roughness texture" />
+                  <TextBlock Grid.Row="3" Text="Emissive texture" VerticalAlignment="Center" Classes="muted" />
+                  <ComboBox x:Name="PbrEmissiveTextureStateBox" Grid.Row="3" Grid.Column="1" AutomationProperties.Name="PBR emissive texture state" />
+                  <TextBox x:Name="PbrEmissiveTextureBox" Grid.Row="3" Grid.Column="2" AutomationProperties.Name="PBR emissive texture UUID" />
+                  <Button Grid.Row="3" Grid.Column="3" Content="Pick…" Tag="Emissive" Click="OnPbrPickTextureClick"
+                          AutomationProperties.Name="Pick PBR emissive texture" />
+                </Grid>
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <Button x:Name="ApplyPbrButton" Content="Apply PBR" Click="OnPbrApplyClick" AutomationProperties.Name="Apply PBR material" />
+                  <Button Content="Clear override" Click="OnPbrClearClick" AutomationProperties.Name="Clear PBR override" />
+                  <Button Content="Refresh face" Click="OnPbrLoadClick" AutomationProperties.Name="Refresh PBR face" />
+                </StackPanel>
+                <TextBlock x:Name="PbrStatusText" Classes="muted" TextWrapping="Wrap" />
+                <TextBlock Text="Overrides require a base PBR material on the face. Inherit leaves the base texture, None clears it, Texture uses the UUID." Classes="muted" TextWrapping="Wrap" />
+              </StackPanel>
+            </Border>
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+
+      <TabItem Header="Content" AutomationProperties.Name="Content tab">
+        <ScrollViewer>
+          <StackPanel Spacing="12" Margin="6,12,6,6">
+            <Border Classes="panel" Padding="12">
+              <StackPanel Spacing="8">
+                <TextBlock Text="Task inventory" FontWeight="SemiBold" />
+                <TextBlock x:Name="ContentsSummaryText" TextWrapping="Wrap" Classes="muted" />
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <Button x:Name="OpenContentsButton" Content="Open contents window" Click="OnOpenContentsClick"
+                          AutomationProperties.Name="Open object contents window" />
+                  <Button Content="Refresh" Click="OnRefreshClick" AutomationProperties.Name="Refresh object contents" />
+                </StackPanel>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+
+      <TabItem Header="General" AutomationProperties.Name="General tab">
+        <ScrollViewer>
+          <StackPanel Spacing="12" Margin="6,12,6,6">
+            <Border Classes="panel" Padding="12">
+              <StackPanel Spacing="8">
+                <TextBlock Text="Name and description" FontWeight="SemiBold" />
+                <Grid ColumnDefinitions="110,*" RowDefinitions="Auto,Auto" RowSpacing="6" ColumnSpacing="6">
+                  <TextBlock Text="Name" VerticalAlignment="Center" Classes="muted" />
+                  <TextBox x:Name="NameBox" Grid.Column="1" AutomationProperties.Name="Object name" />
+                  <TextBlock Grid.Row="1" Text="Description" VerticalAlignment="Top" Classes="muted" />
+                  <TextBox x:Name="DescriptionBox" Grid.Row="1" Grid.Column="1" AcceptsReturn="True"
+                           MinHeight="90" TextWrapping="Wrap" AutomationProperties.Name="Object description" />
+                </Grid>
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <Button x:Name="SaveTextButton" Content="Save name and description" Click="OnSaveTextClick"
+                          AutomationProperties.Name="Save object name and description" />
+                  <Button Content="Properties…" Click="OnPropertiesClick"
+                          AutomationProperties.Name="Open full object properties" />
+                </StackPanel>
+              </StackPanel>
+            </Border>
+            <Border Classes="panel" Padding="12">
+              <StackPanel Spacing="6">
+                <TextBlock Text="Identity and permissions" FontWeight="SemiBold" />
+                <Grid ColumnDefinitions="90,*" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="4" ColumnSpacing="6">
+                  <TextBlock Text="Owner" Classes="muted" VerticalAlignment="Center" />
+                  <Button x:Name="OwnerLinkButton" Grid.Column="1" Classes="chatSender" HorizontalAlignment="Left"
+                          Click="OnOwnerLinkClick"
+                          AutomationProperties.Name="Object owner profile" />
+                  <TextBlock Grid.Row="1" Text="Creator" Classes="muted" VerticalAlignment="Center" />
+                  <Button x:Name="CreatorLinkButton" Grid.Row="1" Grid.Column="1" Classes="chatSender"
+                          HorizontalAlignment="Left" Click="OnCreatorLinkClick"
+                          AutomationProperties.Name="Object creator profile" />
+                  <TextBlock Grid.Row="2" Text="Group" Classes="muted" VerticalAlignment="Center" />
+                  <TextBlock x:Name="GroupText" Grid.Row="2" Grid.Column="1" Classes="muted" TextWrapping="Wrap" />
+                  <TextBlock Grid.Row="3" Text="Linkset" Classes="muted" VerticalAlignment="Center" />
+                  <TextBlock x:Name="LinksetText" Grid.Row="3" Grid.Column="1" Classes="muted" TextWrapping="Wrap" />
+                </Grid>
+                <TextBlock Text="Click a resident name to open their profile; right-click it for the standard resident actions."
+                           Classes="muted" TextWrapping="Wrap" />
+              </StackPanel>
+            </Border>
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+    </TabControl>
+  </DockPanel>
+</Window>

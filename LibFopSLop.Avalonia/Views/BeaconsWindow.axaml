@@ -1,0 +1,49 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="LibFopSLop.Avalonia.Views.BeaconsWindow"
+        Title="Beacons"
+        Width="340"
+        Height="520"
+        MinWidth="300"
+        MinHeight="360"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Beacons inspector">
+  <ScrollViewer>
+    <StackPanel Margin="16" Spacing="8">
+      <TextBlock Text="Beacons" FontSize="22" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
+      <TextBlock Classes="muted" TextWrapping="Wrap"
+                 Text="Debug beacons over objects, matching the viewer's Beacons floater. Highlights tint matching faces red; the category toggles draw crosses over matching objects." />
+      <CheckBox x:Name="BeaconsCheck" Content="Beacons" IsChecked="True"
+                Click="OnOptionChanged" AutomationProperties.Name="Enable beacons" />
+      <CheckBox x:Name="HighlightsCheck" Content="Highlights (red face tint)"
+                Click="OnOptionChanged" AutomationProperties.Name="Highlight matching faces" />
+      <StackPanel Orientation="Horizontal" Spacing="8">
+        <TextBlock Text="Width" VerticalAlignment="Center" Classes="muted" />
+        <Slider x:Name="WidthSlider" Minimum="1" Maximum="16" Value="1" Width="190"
+                ValueChanged="OnWidthChanged" AutomationProperties.Name="Beacon width" />
+        <TextBlock x:Name="WidthValueText" Text="1" VerticalAlignment="Center" Classes="muted" />
+      </StackPanel>
+      <TextBlock Text="For these objects:" FontWeight="SemiBold" Margin="0,6,0,0" />
+      <CheckBox x:Name="PhysicalCheck" Content="Physical"
+                Click="OnOptionChanged" AutomationProperties.Name="Physical object beacons" />
+      <CheckBox x:Name="ScriptedCheck" Content="Scripted"
+                Click="OnOptionChanged" AutomationProperties.Name="Scripted object beacons" />
+      <CheckBox x:Name="TouchOnlyCheck" Content="Touch only" Margin="20,0,0,0"
+                Click="OnOptionChanged" AutomationProperties.Name="Touch-only scripted object beacons" />
+      <CheckBox x:Name="SoundsCheck" Content="Sound sources"
+                Click="OnOptionChanged" AutomationProperties.Name="Sound source beacons" />
+      <CheckBox x:Name="ParticlesCheck" Content="Particle sources"
+                Click="OnOptionChanged" AutomationProperties.Name="Particle source beacons" />
+      <CheckBox x:Name="MediaCheck" Content="Media sources"
+                Click="OnOptionChanged" AutomationProperties.Name="Media source beacons" />
+      <TextBlock Text="Show direction to:" FontWeight="SemiBold" Margin="0,6,0,0" />
+      <CheckBox x:Name="SunBeaconCheck" Content="Sun"
+                Click="OnSkyBeaconChanged" AutomationProperties.Name="Show direction to the sun" />
+      <CheckBox x:Name="MoonBeaconCheck" Content="Moon"
+                Click="OnSkyBeaconChanged" AutomationProperties.Name="Show direction to the moon" />
+      <TextBlock x:Name="StatusText" Classes="muted" TextWrapping="Wrap" Margin="0,8,0,0"
+                 AutomationProperties.LiveSetting="Polite" AutomationProperties.Name="Beacons status" />
+    </StackPanel>
+  </ScrollViewer>
+</Window>

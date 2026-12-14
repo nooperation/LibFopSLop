@@ -302,7 +302,7 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                var flags = ObjectFlags.CanModify | ObjectFlags.OwnedByYou;
+                var flags = ObjectFlags.CanModify | ObjectFlags.CanMove | ObjectFlags.OwnedByYou;
                 grid.Simulator.Send(MessageId.ObjectUpdate, 120, ObjectFull(60, first, new Vector3(10, 20, 25), flags));
                 grid.Simulator.Send(MessageId.ObjectUpdate, 121, ObjectFull(61, second, new Vector3(30, 40, 25), flags));
                 await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == first);
@@ -362,7 +362,7 @@ namespace LibFopSLop.Tests
                 grid.Neighbor.Send(MessageId.RegionHandshake, 121, HandshakeBody("Neighbor Isle", 0x1000));
                 await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);
 
-                var flags = ObjectFlags.CanModify | ObjectFlags.OwnedByYou;
+                var flags = ObjectFlags.CanModify | ObjectFlags.CanMove | ObjectFlags.OwnedByYou;
                 grid.Simulator.Send(MessageId.ObjectUpdate, 122, ObjectFull(60, activeId, new Vector3(10, 20, 25), flags));
                 grid.Neighbor.Send(MessageId.ObjectUpdate, 123, ObjectFull(61, neighbourId, new Vector3(10, 20, 25), flags, regionHandle: NeighborHandle), PacketFlags.Reliable);
                 await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == activeId);

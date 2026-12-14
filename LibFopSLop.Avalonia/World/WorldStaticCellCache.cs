@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace LibFopSLop.Avalonia.World
 {
@@ -124,6 +125,39 @@ namespace LibFopSLop.Avalonia.World
         private bool _hasBase;
 
         public long Hits => Interlocked.Read(ref _hits);
+
+        /// <summary>Diagnostics: bytes retained by cached cell geometry and its pick tables.</summary>
+        public long CachedBytes
+        {
+            get
+            {
+                long bytes = 0;
+                foreach (var entry in _cells)
+                {
+                    if (entry is not null)
+                    {
+                        bytes += GeometryBytes(entry.Geometry);
+                    }
+                }
+
+                if (_baseGeometry is not null)
+                {
+                    bytes += GeometryBytes(_baseGeometry);
+                }
+
+                return bytes;
+            }
+        }
+
+        private static long GeometryBytes(WorldStaticCellGeometry geometry)
+        {
+            long bytes = (geometry.PackedVertices?.LongLength ?? 0)
+                + (geometry.Vertices.LongLength * Unsafe.SizeOf<WorldVertex>())
+                + (geometry.LocalIndices.LongLength * sizeof(uint))
+                + ((geometry.PickTable?.Indices.LongLength ?? 0) * sizeof(uint))
+                + ((geometry.PickTags?.LongLength ?? 0) * sizeof(uint));
+            return bytes;
+        }
 
         public long Misses => Interlocked.Read(ref _misses);
 

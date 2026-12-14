@@ -111,13 +111,32 @@ namespace LibFopSLop.Avalonia.World
         /// (llviewerpartsim.cpp:347); zero falls back to the agent region's field.
         /// </summary>
         public ulong RegionHandle { get; init; }
+
+        /// <summary>
+        /// The source object's owner. The official simulator stops updating a source whose owner is
+        /// on the mute list (llviewerpartsim.cpp:743-746); worn attachments carry the avatar's id.
+        /// The viewport passes its blocked-resident set to <see
+        /// cref="WorldParticleSimulator.SyncEmitters"/>.
+        /// </summary>
+        public Guid OwnerId { get; init; }
     }
 
     /// <summary>A scripted local point light in render coordinates with intensity folded into the colour.</summary>
     public readonly record struct WorldPointLight(Vector3 Position, Vector3 Color, float Radius, float Cutoff, float Falloff);
 
     /// <summary>One billboard vertex in render coordinates.</summary>
-    public readonly record struct WorldParticleVertex(Vector3 Position, Vector2 TextureCoordinate, Vector4 Color);
+    /// <summary>
+    /// One particle billboard vertex in the renderer's final interleaved layout (position, normal,
+    /// texture coordinate, colour = 12 floats). The normal is the frame's view direction so the
+    /// world shader lights the billboard head-on; keeping it in the vertex lets the renderer upload
+    /// the pool arrays directly instead of re-staging every vertex each frame.
+    /// </summary>
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    public readonly record struct WorldParticleVertex(
+        Vector3 Position,
+        Vector3 Normal,
+        Vector2 TextureCoordinate,
+        Vector4 Color);
 
     /// <summary>Particles sharing a texture and blend function, ordered back to front.</summary>
     public sealed record WorldParticleBatch(
@@ -139,6 +158,13 @@ namespace LibFopSLop.Avalonia.World
     /// A bounded CPU simulation of LLViewerPartSourceScript and LLViewerPartSim. Positions are kept in region
     /// coordinates (Z up); CaptureBatches converts them to the renderer's Y-up frame at billboard time.
     /// </summary>
+    /// <summary>Per-capture cost split, so particle-heavy scenes can be attributed to grouping,
+    /// depth sorting or billboard geometry without a profiler.</summary>
+    public readonly record struct WorldParticleCaptureTimings(
+        double CollectMilliseconds,
+        double SortMilliseconds,
+        double VertexMilliseconds);
+
     public sealed class WorldParticleSimulator
     {
         private const int MaximumParticles = 4096;
@@ -150,6 +176,10 @@ namespace LibFopSLop.Avalonia.World
 
         private readonly Dictionary<Guid, EmitterState> _emitters = [];
         private readonly List<Particle> _particles = [];
+        // Emitter snapshot for Update: emitters can expire mid-frame, so the loop iterates a copy
+        // instead of the live dictionary. Reused so a busy particle scene does not allocate one
+        // array of emitters every frame.
+        private readonly List<EmitterState> _emitterSnapshot = [];
         // Per-frame capture scratch. Reused across frames so a 60 FPS crowd does not allocate a fresh
         // grouping dictionary, sort array and vertex buffer for every particle frame.
         private readonly Dictionary<ParticleBatchKey, List<ParticleDraw>> _batchGroups = [];
@@ -179,6 +209,55 @@ namespace LibFopSLop.Avalonia.World
 
         public int EmitterCount => _emitters.Count;
 
+        /// <summary>Cost split of the most recent <see cref="CaptureBatches"/> call.</summary>
+        public WorldParticleCaptureTimings CaptureTimings { get; private set; }
+
+        /// <summary>
+        /// Finds the nearest live particle whose billboard the ray crosses and returns its source's
+        /// owner, like LLViewerWindow's particle pick that fills mParticleOwnerID
+        /// (llviewerwindow.cpp:6575-6585). The ray is in region (Z-up) coordinates; each particle is
+        /// approximated by a sphere of its largest half-extent at the current age.
+        /// </summary>
+        public bool TryPickParticleOwner(WorldRay ray, out Guid ownerId)
+        {
+            ownerId = Guid.Empty;
+            if (ray.Direction.LengthSquared() < 0.000001f)
+            {
+                return false;
+            }
+
+            var direction = Vector3.Normalize(ray.Direction);
+            var bestDistance = float.PositiveInfinity;
+            foreach (var particle in _particles)
+            {
+                if (_emitters.TryGetValue(particle.EmitterId, out var emitter) == false
+                    || emitter.OwnerId == Guid.Empty)
+                {
+                    continue;
+                }
+
+                var fraction = Math.Clamp(particle.Age / MathF.Max(particle.MaxAge, 0.001f), 0f, 1f);
+                var scale = Vector2.Lerp(particle.StartScale, particle.EndScale, fraction);
+                var radius = MathF.Max(0.05f, MathF.Max(scale.X, scale.Y) * 0.5f);
+                var toParticle = particle.Position - ray.Origin;
+                var along = Vector3.Dot(toParticle, direction);
+                if (along <= 0f || along >= bestDistance)
+                {
+                    continue;
+                }
+
+                if (toParticle.LengthSquared() - (along * along) > radius * radius)
+                {
+                    continue;
+                }
+
+                bestDistance = along;
+                ownerId = emitter.OwnerId;
+            }
+
+            return ownerId != Guid.Empty;
+        }
+
         public void Clear()
         {
             _emitters.Clear();
@@ -186,8 +265,16 @@ namespace LibFopSLop.Avalonia.World
             _generation = -1;
         }
 
-        /// <summary>Replaces the emitter set, preserving live state for unchanged sources and dropping removed ones.</summary>
-        public void SyncEmitters(IReadOnlyList<WorldParticleEmitter> emitters, long generation)
+        /// <summary>
+        /// Replaces the emitter set, preserving live state for unchanged sources and dropping removed
+        /// ones. Sources owned by a muted resident are skipped like the official simulator
+        /// (llviewerpartsim.cpp:738-746): an avatar source is dropped when the avatar itself is muted,
+        /// and any other source when its owner is muted.
+        /// </summary>
+        public void SyncEmitters(
+            IReadOnlyList<WorldParticleEmitter> emitters,
+            long generation,
+            IReadOnlySet<Guid>? mutedOwners = null)
         {
             ArgumentNullException.ThrowIfNull(emitters);
             if (_generation != generation)
@@ -200,6 +287,13 @@ namespace LibFopSLop.Avalonia.World
             var seen = new HashSet<Guid>(emitters.Count);
             foreach (var emitter in emitters)
             {
+                if (emitter.OwnerId != Guid.Empty
+                    && mutedOwners is { Count: > 0 }
+                    && mutedOwners.Contains(emitter.OwnerId))
+                {
+                    continue;
+                }
+
                 if (seen.Add(emitter.ObjectId) == false)
                 {
                     continue;
@@ -214,6 +308,7 @@ namespace LibFopSLop.Avalonia.World
                     state.Position = emitter.Position;
                     state.ObjectRotation = emitter.Rotation;
                     state.TargetPosition = emitter.TargetPosition;
+                    state.OwnerId = emitter.OwnerId;
                     continue;
                 }
 
@@ -233,6 +328,20 @@ namespace LibFopSLop.Avalonia.World
             {
                 state.Position = position;
                 state.ObjectRotation = rotation;
+                if (state.SelfTargeted == true)
+                {
+                    // A source with no target object targets its own render position every frame
+                    // (llviewerpartsource.cpp:187-190), so live particles follow the moving source
+                    // instead of converging on where it used to be.
+                    state.TargetPosition = position;
+                    foreach (var particle in _particles)
+                    {
+                        if (particle.EmitterId == objectId)
+                        {
+                            particle.TargetPosition = position;
+                        }
+                    }
+                }
             }
         }
 
@@ -278,7 +387,9 @@ namespace LibFopSLop.Avalonia.World
                 state.Elapsed += delta;
             }
 
-            foreach (var state in _emitters.Values.ToArray())
+            _emitterSnapshot.Clear();
+            _emitterSnapshot.AddRange(_emitters.Values);
+            foreach (var state in _emitterSnapshot)
             {
                 if (state.System.MaxAge > 0 && state.System.StartAge + state.Elapsed > state.System.MaxAge)
                 {
@@ -322,13 +433,26 @@ namespace LibFopSLop.Avalonia.World
         }
 
         /// <summary>Builds billboard, beam and ribbon geometry grouped by texture/blend, farthest first.</summary>
-        public IReadOnlyList<WorldParticleBatch> CaptureBatches(Vector3 cameraPositionRender, float maximumDistance)
+        /// <param name="viewNormal">
+        /// The frame's view direction written into every vertex normal; particles are lit head-on
+        /// and the caller usually derives this from the camera pose. Zero falls back to world up so
+        /// offline callers and tests still get finite geometry.
+        /// </param>
+        public IReadOnlyList<WorldParticleBatch> CaptureBatches(
+            Vector3 cameraPositionRender,
+            float maximumDistance,
+            Vector3? viewNormal = null)
         {
+            var vertexNormal = viewNormal is { } provided && provided.LengthSquared() > 0.000001f
+                ? Vector3.Normalize(provided)
+                : Vector3.UnitY;
             if (_particles.Count == 0)
             {
+                CaptureTimings = default;
                 return Array.Empty<WorldParticleBatch>();
             }
 
+            var collectStart = System.Diagnostics.Stopwatch.GetTimestamp();
             var maximumDistanceSquared = maximumDistance * maximumDistance;
             foreach (var group in _batchGroups.Values)
             {
@@ -420,10 +544,16 @@ namespace LibFopSLop.Avalonia.World
 
             if (_orderedGroups.Count == 0)
             {
+                CaptureTimings = new WorldParticleCaptureTimings(
+                    System.Diagnostics.Stopwatch.GetElapsedTime(collectStart).TotalMilliseconds,
+                    0,
+                    0);
                 return Array.Empty<WorldParticleBatch>();
             }
 
+            var collectEnd = System.Diagnostics.Stopwatch.GetTimestamp();
             _orderedGroups.Sort(_compareGroupDistance);
+            var sortEnd = System.Diagnostics.Stopwatch.GetTimestamp();
             _batches.Clear();
             foreach (var (key, draws) in _orderedGroups)
             {
@@ -453,7 +583,7 @@ namespace LibFopSLop.Avalonia.World
                 var vertexSpan = vertices.AsSpan(0, requiredVertices);
                 for (var index = 0; index < draws.Count; index++)
                 {
-                    AddBillboard(vertexSpan.Slice(index * 6, 6), draws[indices[index]], cameraPositionRender);
+                    AddBillboard(vertexSpan.Slice(index * 6, 6), draws[indices[index]], cameraPositionRender, vertexNormal);
                 }
 
                 _batches.Add(new WorldParticleBatch(key.TextureId, key.BlendSource, key.BlendDest, vertices)
@@ -463,23 +593,28 @@ namespace LibFopSLop.Avalonia.World
                 });
             }
 
+            var vertexEnd = System.Diagnostics.Stopwatch.GetTimestamp();
+            CaptureTimings = new WorldParticleCaptureTimings(
+                System.Diagnostics.Stopwatch.GetElapsedTime(collectStart, collectEnd).TotalMilliseconds,
+                System.Diagnostics.Stopwatch.GetElapsedTime(collectEnd, sortEnd).TotalMilliseconds,
+                System.Diagnostics.Stopwatch.GetElapsedTime(sortEnd, vertexEnd).TotalMilliseconds);
             return _batches;
         }
 
-        private static void AddBillboard(Span<WorldParticleVertex> vertices, ParticleDraw draw, Vector3 cameraPosition)
+        private static void AddBillboard(Span<WorldParticleVertex> vertices, ParticleDraw draw, Vector3 cameraPosition, Vector3 viewNormal)
         {
             var color = draw.Color;
             var glow = Math.Clamp(draw.Glow, 0, 1);
             var rgb = color with { W = 1 } * (1 + glow * 2);
             color = new Vector4(rgb.X, rgb.Y, rgb.Z, color.W);
-            if ((draw.Flags & BeamFlag) != 0 && TryAddBeam(vertices, draw, cameraPosition, color) == true)
+            if ((draw.Flags & BeamFlag) != 0 && TryAddBeam(vertices, draw, cameraPosition, color, viewNormal) == true)
             {
                 return;
             }
 
             if ((draw.Flags & RibbonFlag) != 0)
             {
-                AddRibbon(vertices, draw, color, cameraPosition);
+                AddRibbon(vertices, draw, color, cameraPosition, viewNormal);
                 return;
             }
 
@@ -505,17 +640,17 @@ namespace LibFopSLop.Avalonia.World
                 up = Vector3.Normalize(up);
             }
 
-            WriteQuad(vertices, draw.Position, right, up, draw.Scale.X * 0.5f, draw.Scale.Y * 0.5f, color);
+            WriteQuad(vertices, draw.Position, right, up, draw.Scale.X * 0.5f, draw.Scale.Y * 0.5f, color, viewNormal);
         }
 
-        private static void AddRibbon(Span<WorldParticleVertex> vertices, ParticleDraw draw, Vector4 color, Vector3 cameraPosition)
+        private static void AddRibbon(Span<WorldParticleVertex> vertices, ParticleDraw draw, Vector4 color, Vector3 cameraPosition, Vector3 viewNormal)
         {
             var parentPosition = draw.RibbonParentPosition;
             var particleAxis = draw.RibbonAxis;
             var parentAxis = draw.RibbonParentAxis;
             if (particleAxis.LengthSquared() < 0.000001f || parentAxis.LengthSquared() < 0.000001f)
             {
-                AddBillboardFallback(vertices, draw, color, cameraPosition);
+                AddBillboardFallback(vertices, draw, color, cameraPosition, viewNormal);
                 return;
             }
 
@@ -528,15 +663,15 @@ namespace LibFopSLop.Avalonia.World
             var currentMinus = draw.Position - particleAxis * 0.5f;
             var parentPlus = parentPosition + parentAxis * 0.5f;
             var parentMinus = parentPosition - parentAxis * 0.5f;
-            vertices[0] = new WorldParticleVertex(parentPlus, new Vector2(0, 0), parentColor);
-            vertices[1] = new WorldParticleVertex(parentMinus, new Vector2(1, 0), parentColor);
-            vertices[2] = new WorldParticleVertex(currentPlus, new Vector2(0, 1), color);
-            vertices[3] = new WorldParticleVertex(parentPlus, new Vector2(0, 0), parentColor);
-            vertices[4] = new WorldParticleVertex(currentPlus, new Vector2(0, 1), color);
-            vertices[5] = new WorldParticleVertex(currentMinus, new Vector2(1, 1), color);
+            vertices[0] = new WorldParticleVertex(parentPlus, viewNormal, new Vector2(0, 0), parentColor);
+            vertices[1] = new WorldParticleVertex(parentMinus, viewNormal, new Vector2(1, 0), parentColor);
+            vertices[2] = new WorldParticleVertex(currentPlus, viewNormal, new Vector2(0, 1), color);
+            vertices[3] = new WorldParticleVertex(parentPlus, viewNormal, new Vector2(0, 0), parentColor);
+            vertices[4] = new WorldParticleVertex(currentPlus, viewNormal, new Vector2(0, 1), color);
+            vertices[5] = new WorldParticleVertex(currentMinus, viewNormal, new Vector2(1, 1), color);
         }
 
-        private static void AddBillboardFallback(Span<WorldParticleVertex> vertices, ParticleDraw draw, Vector4 color, Vector3 cameraPosition)
+        private static void AddBillboardFallback(Span<WorldParticleVertex> vertices, ParticleDraw draw, Vector4 color, Vector3 cameraPosition, Vector3 viewNormal)
         {
             var toCamera = cameraPosition - draw.Position;
             var forward = toCamera.LengthSquared() > 0.000001f ? Vector3.Normalize(toCamera) : Vector3.UnitZ;
@@ -552,10 +687,10 @@ namespace LibFopSLop.Avalonia.World
                 right = Vector3.Normalize(right);
                 up = Vector3.Normalize(up);
             }
-            WriteQuad(vertices, draw.Position, right, up, draw.Scale.X * 0.5f, draw.Scale.Y * 0.5f, color);
+            WriteQuad(vertices, draw.Position, right, up, draw.Scale.X * 0.5f, draw.Scale.Y * 0.5f, color, viewNormal);
         }
 
-        private static bool TryAddBeam(Span<WorldParticleVertex> vertices, ParticleDraw draw, Vector3 cameraPosition, Vector4 color)
+        private static bool TryAddBeam(Span<WorldParticleVertex> vertices, ParticleDraw draw, Vector3 cameraPosition, Vector4 color, Vector3 viewNormal)
         {
             var start = SecondLifeCoordinates.ToRenderPosition(draw.SourcePosition);
             var end = SecondLifeCoordinates.ToRenderPosition(draw.TargetPosition);
@@ -581,7 +716,7 @@ namespace LibFopSLop.Avalonia.World
             }
 
             right = Vector3.Normalize(right);
-            WriteQuad(vertices, center, right, up, MathF.Max(draw.Scale.X, 0.001f) * 0.5f, length * 0.5f, color);
+            WriteQuad(vertices, center, right, up, MathF.Max(draw.Scale.X, 0.001f) * 0.5f, length * 0.5f, color, viewNormal);
             return true;
         }
 
@@ -604,18 +739,19 @@ namespace LibFopSLop.Avalonia.World
             Vector3 up,
             float halfWidth,
             float halfHeight,
-            Vector4 color)
+            Vector4 color,
+            Vector3 normal)
         {
             var bottomLeft = center - right * halfWidth - up * halfHeight;
             var bottomRight = center + right * halfWidth - up * halfHeight;
             var topRight = center + right * halfWidth + up * halfHeight;
             var topLeft = center - right * halfWidth + up * halfHeight;
-            vertices[0] = new WorldParticleVertex(bottomLeft, new Vector2(0, 0), color);
-            vertices[1] = new WorldParticleVertex(bottomRight, new Vector2(1, 0), color);
-            vertices[2] = new WorldParticleVertex(topRight, new Vector2(1, 1), color);
-            vertices[3] = new WorldParticleVertex(bottomLeft, new Vector2(0, 0), color);
-            vertices[4] = new WorldParticleVertex(topRight, new Vector2(1, 1), color);
-            vertices[5] = new WorldParticleVertex(topLeft, new Vector2(0, 1), color);
+            vertices[0] = new WorldParticleVertex(bottomLeft, normal, new Vector2(0, 0), color);
+            vertices[1] = new WorldParticleVertex(bottomRight, normal, new Vector2(1, 0), color);
+            vertices[2] = new WorldParticleVertex(topRight, normal, new Vector2(1, 1), color);
+            vertices[3] = new WorldParticleVertex(bottomLeft, normal, new Vector2(0, 0), color);
+            vertices[4] = new WorldParticleVertex(topRight, normal, new Vector2(1, 1), color);
+            vertices[5] = new WorldParticleVertex(topLeft, normal, new Vector2(0, 1), color);
         }
 
         private void EmitParticles(EmitterState state, float delta)
@@ -871,6 +1007,11 @@ namespace LibFopSLop.Avalonia.World
                 ObjectRotation = emitter.Rotation;
                 Spin = Quaternion.Identity;
                 TargetPosition = emitter.TargetPosition;
+                OwnerId = emitter.OwnerId;
+                // With no target object the official simulator targets the source object's render
+                // position every frame (llviewerpartsource.cpp:187-190), so a moving source's
+                // particles keep converging on it.
+                SelfTargeted = Vector3.DistanceSquared(emitter.TargetPosition, emitter.Position) < 0.0001f;
                 System = emitter.System;
                 RegionHandle = emitter.RegionHandle;
                 Random = new ParticleRandom(unchecked((ulong)emitter.System.Crc * 0x9E3779B97F4A7C15UL) ^ (ulong)sequence);
@@ -889,6 +1030,12 @@ namespace LibFopSLop.Avalonia.World
             public Quaternion Spin { get; set; }
 
             public Vector3 TargetPosition { get; set; }
+
+            /// <summary>The source's owner, for the particle pick's Block Particle Owner.</summary>
+            public Guid OwnerId { get; set; }
+
+            /// <summary>True when the source targets itself, so its target follows the source.</summary>
+            public bool SelfTargeted { get; }
 
             public float Elapsed { get; set; }
 

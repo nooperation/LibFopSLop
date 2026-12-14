@@ -124,6 +124,42 @@ public sealed class WorldSceneTests
     }
 
     [Fact]
+    public void DerenderedObjectsAreExcludedFromTheBuiltMesh()
+    {
+        var scene = new WorldScene();
+        var visibleId = Guid.NewGuid();
+        var hiddenId = Guid.NewGuid();
+        scene.AddOrUpdate(CreateObject(visibleId, new Vector3(10, 10, 25)));
+        scene.AddOrUpdate(CreateObject(hiddenId, new Vector3(20, 10, 25)));
+        var camera = new Vector3(10, 10, 25);
+
+        var full = WorldMeshBuilder.Build(scene.Capture(), camera, 64, includeAvatars: false);
+        var filtered = WorldMeshBuilder.Build(
+            scene.Capture(),
+            camera,
+            64,
+            includeAvatars: false,
+            hiddenObjects: new HashSet<Guid> { hiddenId });
+
+        Assert.Contains(full.Vertices, vertex => vertex.ObjectId == hiddenId);
+        Assert.DoesNotContain(filtered.Vertices, vertex => vertex.ObjectId == hiddenId);
+        Assert.Contains(filtered.Vertices, vertex => vertex.ObjectId == visibleId);
+    }
+
+    [Fact]
+    public void FlycamMousePitchIsInverted()
+    {
+        var camera = new WorldCamera();
+        camera.EnterFlycam();
+
+        // Pointer-down (positive deltaY) must raise the view; the old sign looked down.
+        camera.FlycamLook(0, 400);
+        var pose = camera.CapturePose();
+
+        Assert.True(pose.Focus.Z > pose.Eye.Z);
+    }
+
+    [Fact]
     public void WheelZoomUsesTheOfficialQuarterPowerOfTwoStep()
     {
         var camera = new WorldCamera();
@@ -135,6 +171,64 @@ public sealed class WorldSceneTests
 
         camera.WheelZoom(-1);
         Assert.Equal(defaultDistance, camera.CaptureView().Distance, 3);
+    }
+
+    [Fact]
+    public void ZoomFieldOfViewUsesTheOfficialMultipliersAndClamps()
+    {
+        var camera = new WorldCamera();
+        Assert.Equal(WorldCamera.DefaultFieldOfView, camera.FieldOfView, 4);
+
+        // View.ZoomOut multiplies the default 60 degree angle by 1.2; ZoomIn divides it.
+        camera.ZoomFieldOfView(1.2f);
+        Assert.Equal(WorldCamera.DefaultFieldOfView * 1.2f, camera.FieldOfView, 4);
+        camera.ZoomFieldOfView(1f / 1.2f);
+        Assert.Equal(WorldCamera.DefaultFieldOfView, camera.FieldOfView, 4);
+
+        // View.ZoomDefault restores 60 degrees from any zoom.
+        camera.ZoomFieldOfView(1.2f);
+        camera.ResetFieldOfView();
+        Assert.Equal(WorldCamera.DefaultFieldOfView, camera.FieldOfView, 4);
+
+        // MIN_FIELD_OF_VIEW / MAX_FIELD_OF_VIEW from llcamera.h; non-finite input falls back to 60.
+        camera.FieldOfView = 0.0001f;
+        Assert.Equal(WorldCamera.MinimumFieldOfView, camera.FieldOfView, 4);
+        camera.FieldOfView = 1000f;
+        Assert.Equal(WorldCamera.MaximumFieldOfView, camera.FieldOfView, 4);
+        camera.FieldOfView = float.NaN;
+        Assert.Equal(WorldCamera.DefaultFieldOfView, camera.FieldOfView, 4);
+    }
+
+    [Fact]
+    public void AspectRatioClampFollowsCameraMinAndMaxView()
+    {
+        // A 16:9 window keeps 60 degrees and caps the vertical angle so the horizontal stays at 175.
+        Assert.Equal(MathF.PI / 3f, WorldCamera.FieldOfViewForAspect(MathF.PI / 3f, 16f / 9f), 4);
+        var wide = WorldCamera.FieldOfViewForAspect(170f * (MathF.PI / 180f), 16f / 9f);
+        Assert.Equal((175f * (MathF.PI / 180f)) / (16f / 9f), wide, 4);
+
+        // A narrow (portrait) window raises the minimum vertical angle so the horizontal stays at 5.
+        var narrow = WorldCamera.FieldOfViewForAspect(3f * (MathF.PI / 180f), 0.5f);
+        Assert.Equal((5f * (MathF.PI / 180f)) / 0.5f, narrow, 4);
+        Assert.Equal(MathF.PI / 3f, WorldCamera.FieldOfViewForAspect(MathF.PI / 3f, 0.5f), 4);
+    }
+
+    [Fact]
+    public void FlycamKeepsItsOwnFieldOfViewWhileItOwnsTheCamera()
+    {
+        var camera = new WorldCamera();
+        camera.FieldOfView = 0.6f;
+        Assert.Equal(0.6f, camera.CaptureFieldOfView(), 4);
+
+        camera.EnterFlycam();
+        // LLFlycam::mView starts at the default angle and is untouched by the main camera's zoom.
+        Assert.Equal(WorldCamera.DefaultFieldOfView, camera.CaptureFieldOfView(), 4);
+        camera.ZoomFlycamFieldOfView(0.9f);
+        Assert.Equal(WorldCamera.DefaultFieldOfView * 0.9f, camera.CaptureFieldOfView(), 4);
+        Assert.Equal(0.6f, camera.FieldOfView, 4);
+
+        camera.ExitFlycam();
+        Assert.Equal(0.6f, camera.CaptureFieldOfView(), 4);
     }
 
     [Fact]
@@ -442,6 +536,119 @@ public sealed class WorldSceneTests
         Assert.Equal(16, terrain.PatchX);
         Assert.Equal(-16, terrain.PatchY);
         Assert.True(snapshot.Revision > revision);
+    }
+
+    [Fact]
+    public void ChildPrimUpdateInvalidatesOnlyTheCellsHoldingItsResolvedWorldPosition()
+    {
+        var scene = new WorldScene();
+        var rootId = Guid.NewGuid();
+        var childId = Guid.NewGuid();
+        // Root near the corner of cell (0, 0); the child's linkset-local +X offset puts it in cell (1, 0).
+        scene.AddOrUpdate(new WorldSceneObject(
+            rootId,
+            10,
+            0,
+            new Vector3(31, 10, 0),
+            Quaternion.Identity,
+            Vector3.One,
+            WorldPrimitiveShape.Box,
+            Vector4.One));
+        scene.AddOrUpdate(new WorldSceneObject(
+            childId,
+            11,
+            10,
+            new Vector3(2, 0, 0),
+            Quaternion.Identity,
+            Vector3.One,
+            WorldPrimitiveShape.Box,
+            Vector4.One));
+        var before = scene.Capture();
+        const int rootCell = 0;
+        const int childCell = 1;
+
+        // A colour change is not a motion-only update, so this exercises the static-cell marking path.
+        scene.AddOrUpdate(new WorldSceneObject(
+            childId,
+            11,
+            10,
+            new Vector3(2, 0, 0),
+            Quaternion.Identity,
+            Vector3.One,
+            WorldPrimitiveShape.Box,
+            new Vector4(0.5f, 0.5f, 0.5f, 1)));
+        var after = scene.Capture();
+
+        Assert.Equal(before.StaticCellEpoch, after.StaticCellEpoch);
+        Assert.NotEqual(before.StaticCellSerials[childCell], after.StaticCellSerials[childCell]);
+        Assert.Equal(before.StaticCellSerials[rootCell], after.StaticCellSerials[rootCell]);
+    }
+
+    [Fact]
+    public void OrphanedChildUpdateMarksItsFallbackCellWithoutClearingTheGrid()
+    {
+        var scene = new WorldScene();
+        scene.AddOrUpdate(new WorldSceneObject(
+            Guid.NewGuid(),
+            10,
+            0,
+            new Vector3(31, 10, 0),
+            Quaternion.Identity,
+            Vector3.One,
+            WorldPrimitiveShape.Box,
+            Vector4.One));
+        var before = scene.Capture();
+
+        // The parent local id 9999 is not streamed, so the child stays at its linkset-local position
+        // (40, 10), cell (1, 0); the whole grid must not be cleared for that.
+        scene.AddOrUpdate(new WorldSceneObject(
+            Guid.NewGuid(),
+            11,
+            9999,
+            new Vector3(40, 10, 0),
+            Quaternion.Identity,
+            Vector3.One,
+            WorldPrimitiveShape.Box,
+            Vector4.One));
+        var after = scene.Capture();
+
+        Assert.Equal(before.StaticCellEpoch, after.StaticCellEpoch);
+        Assert.NotEqual(before.StaticCellSerials[1], after.StaticCellSerials[1]);
+    }
+
+    [Fact]
+    public void ArrivingParentInvalidatesTheResolvedAndFallbackCellsOfItsWaitingChildren()
+    {
+        var scene = new WorldScene();
+        var childId = Guid.NewGuid();
+        const uint rootLocalId = 20;
+        // The child streams first: its local +40 m offset places the fallback copy in cell (1, 0).
+        scene.AddOrUpdate(new WorldSceneObject(
+            childId,
+            21,
+            rootLocalId,
+            new Vector3(40, 10, 0),
+            Quaternion.Identity,
+            Vector3.One,
+            WorldPrimitiveShape.Box,
+            Vector4.One));
+        var before = scene.Capture();
+
+        // The root arrives at (100, 100): the child resolves to (140, 110), cell (4, 3) = 28.
+        scene.AddOrUpdate(new WorldSceneObject(
+            Guid.NewGuid(),
+            rootLocalId,
+            0,
+            new Vector3(100, 100, 0),
+            Quaternion.Identity,
+            Vector3.One,
+            WorldPrimitiveShape.Box,
+            Vector4.One));
+        var after = scene.Capture();
+
+        Assert.Equal(before.StaticCellEpoch, after.StaticCellEpoch);
+        Assert.NotEqual(before.StaticCellSerials[1], after.StaticCellSerials[1]);
+        Assert.NotEqual(before.StaticCellSerials[28], after.StaticCellSerials[28]);
     }
 
     [Fact]
@@ -1006,15 +1213,31 @@ public sealed class WorldSceneTests
     }
 
     [Fact]
-    public void TerrainDetailDropsAsDrawDistanceGrows()
+    public void NearTerrainKeepsFullDetailAtLongDrawDistances()
     {
         var scene = new WorldScene();
         scene.AddOrUpdate(new WorldTerrainPatch(0, 0, 16, new float[16 * 16]));
 
-        var detailed = WorldMeshBuilder.Build(scene.Capture(), new Vector3(8, 8, 5), 63);
-        var reduced = WorldMeshBuilder.Build(scene.Capture(), new Vector3(8, 8, 5), 96);
+        var nearAtShortRange = WorldMeshBuilder.Build(scene.Capture(), new Vector3(8, 8, 5), 63);
+        var nearAtLongRange = WorldMeshBuilder.Build(scene.Capture(), new Vector3(8, 8, 5), 512);
 
-        Assert.True(reduced.Indices.Length < detailed.Indices.Length);
+        // Detail follows the patch's distance from the camera, not the draw distance: the ground
+        // under the camera keeps its 1 m grid even when far terrain is visible out to 512 m.
+        Assert.Equal(nearAtShortRange.Vertices.Length, nearAtLongRange.Vertices.Length);
+        Assert.Equal(nearAtShortRange.Indices.Length, nearAtLongRange.Indices.Length);
+    }
+
+    [Fact]
+    public void FarTerrainCoarsensWithCameraDistance()
+    {
+        var scene = new WorldScene();
+        scene.AddOrUpdate(new WorldTerrainPatch(8, 0, 16, new float[16 * 16]));
+
+        // The patch centre (136, 8) is 128 m from the camera, past the stride-4 threshold.
+        var far = WorldMeshBuilder.Build(scene.Capture(), new Vector3(8, 8, 5), 512);
+
+        Assert.True(far.Indices.Length > 0);
+        Assert.True(far.Vertices.Length < 16 * 16);
     }
 
     [Fact]
@@ -1626,7 +1849,7 @@ public sealed class WorldSceneTests
     }
 
     [Fact]
-    public void LinkedChildUpdatesInvalidateEveryStaticCell()
+    public void LinkedChildUpdatesInvalidateOnlyTheResolvedCells()
     {
         var scene = new WorldScene();
         var root = CreateObject(Guid.NewGuid(), new Vector3(10, 10, 0)) with { LocalId = 20 };
@@ -1642,7 +1865,45 @@ public sealed class WorldSceneTests
         scene.AddOrUpdate(child with { Color = new Vector4(0, 1, 0, 1) });
         var after = scene.Capture();
 
-        Assert.True(after.StaticCellEpoch > before.StaticCellEpoch);
+        // The child's resolved world origin (10, 10) lies in the same cell as its root, so only that
+        // cell is marked instead of clearing the whole grid.
+        Assert.Equal(before.StaticCellEpoch, after.StaticCellEpoch);
+        Assert.NotEqual(before.StaticCellSerials[0], after.StaticCellSerials[0]);
+    }
+
+    [Fact]
+    public void RemovingAParentInvalidatesTheChildrensResolvedAndFallbackCells()
+    {
+        var scene = new WorldScene();
+        var rootId = Guid.NewGuid();
+        const uint rootLocalId = 20;
+        scene.AddOrUpdate(new WorldSceneObject(
+            rootId,
+            rootLocalId,
+            0,
+            new Vector3(100, 100, 0),
+            Quaternion.Identity,
+            Vector3.One,
+            WorldPrimitiveShape.Box,
+            Vector4.One));
+        scene.AddOrUpdate(new WorldSceneObject(
+            Guid.NewGuid(),
+            21,
+            rootLocalId,
+            new Vector3(40, 10, 0),
+            Quaternion.Identity,
+            Vector3.One,
+            WorldPrimitiveShape.Box,
+            Vector4.One));
+        var before = scene.Capture();
+
+        scene.Remove(rootId);
+        var after = scene.Capture();
+
+        Assert.Equal(before.StaticCellEpoch, after.StaticCellEpoch);
+        // (140, 110) was the resolved child cell; (40, 10) is its fallback once the root is gone.
+        Assert.NotEqual(before.StaticCellSerials[28], after.StaticCellSerials[28]);
+        Assert.NotEqual(before.StaticCellSerials[1], after.StaticCellSerials[1]);
     }
 
     [Fact]
@@ -2201,6 +2462,276 @@ public sealed class WorldSceneTests
     }
 
     [Fact]
+    public void ModelSpaceBlendFacesSharingMaterialMergeIntoOneBatch()
+    {
+        var scene = new WorldScene();
+        var id = Guid.NewGuid();
+        var material = new WorldSurfaceMaterial
+        {
+            Color = new Vector4(1, 1, 1, 0.5f),
+            AlphaMode = WorldAlphaMode.Blend,
+        };
+        var original = CreateObject(id, new Vector3(50, 0, 0)) with
+        {
+            FaceMaterials = Enumerable.Repeat(material, 6).ToArray(),
+        };
+        scene.AddOrUpdate(original);
+        scene.AddOrUpdate(original with { Position = new Vector3(60, 0, 0) });
+        var moving = Assert.Single(scene.Capture().Objects);
+
+        var mesh = WorldMeshBuilder.Build(
+            scene.Capture(),
+            new Vector3(60, 0, 0),
+            64,
+            includeAvatars: false,
+            geometryFilter: WorldGeometryFilter.Flexible,
+            publishedStaticRevision: moving.MovingSinceRevision);
+
+        // The object is drawn with one model transform, so its same-material blend faces are one
+        // alpha batch; keeping one draw per face was pure submission overhead.
+        var batch = Assert.Single(mesh.Batches);
+        Assert.Equal(id, batch.ModelObjectId);
+        Assert.Equal(WorldAlphaMode.Blend, batch.Material.AlphaMode);
+    }
+
+    [Fact]
+    public void ModelSpaceBaseTextureTransformsBakeIntoUvAndMerge()
+    {
+        var scene = new WorldScene();
+        var id = Guid.NewGuid();
+        var materials = Enumerable.Range(0, 6)
+            .Select(index => new WorldSurfaceMaterial
+            {
+                Color = Vector4.One,
+                TextureScale = new Vector2(1f + index * 0.1f, 1f - index * 0.05f),
+                TextureOffset = new Vector2(index * 0.05f, index * 0.025f),
+                TextureRotation = index * 0.1f,
+                AlphaMode = WorldAlphaMode.Opaque,
+            })
+            .ToArray();
+        var original = CreateObject(id, new Vector3(50, 0, 0)) with { FaceMaterials = materials };
+        scene.AddOrUpdate(original);
+        scene.AddOrUpdate(original with { Position = new Vector3(60, 0, 0) });
+        var moving = Assert.Single(scene.Capture().Objects);
+
+        var mesh = WorldMeshBuilder.Build(
+            scene.Capture(),
+            new Vector3(60, 0, 0),
+            64,
+            includeAvatars: false,
+            geometryFilter: WorldGeometryFilter.Flexible,
+            publishedStaticRevision: moving.MovingSinceRevision);
+
+        // Faces differing only by the legacy base-texture transform now share one batch.
+        var batch = Assert.Single(mesh.Batches);
+        Assert.True(batch.Material.TextureTransformBaked);
+        Assert.Equal(Vector2.One, batch.Material.TextureScale);
+        Assert.Equal(Vector2.Zero, batch.Material.TextureOffset);
+        Assert.Equal(0f, batch.Material.TextureRotation);
+        Assert.NotEmpty(mesh.Vertices);
+        foreach (var vertex in mesh.Vertices)
+        {
+            Assert.InRange(vertex.MaterialSlot, 0, materials.Length - 1);
+            var expected = materials[vertex.MaterialSlot].GetShaderTextureTransform().Apply(vertex.TextureCoordinate1);
+            Assert.Equal(expected.X, vertex.TextureCoordinate.X, 4);
+            Assert.Equal(expected.Y, vertex.TextureCoordinate.Y, 4);
+        }
+    }
+
+    [Fact]
+    public void StaticPrimBaseTextureTransformsBakeIntoUvAndMerge()
+    {
+        var scene = new WorldScene();
+        var id = Guid.NewGuid();
+        var textureId = Guid.NewGuid();
+        var materials = Enumerable.Range(0, 6)
+            .Select(index => new WorldSurfaceMaterial
+            {
+                Color = Vector4.One,
+                TextureId = textureId,
+                AlphaMode = WorldAlphaMode.Opaque,
+                TextureScale = new Vector2(1f + index * 0.1f, 1f - index * 0.05f),
+                TextureOffset = new Vector2(index * 0.05f, index * 0.025f),
+                TextureRotation = index * 0.1f,
+            })
+            .ToArray();
+        scene.AddOrUpdate(CreateObject(id, new Vector3(50, 0, 0)) with { FaceMaterials = materials });
+        scene.AddOrUpdate(CreateObject(Guid.NewGuid(), new Vector3(60, 0, 0)) with { FaceMaterials = materials });
+
+        var mesh = WorldMeshBuilder.Build(
+            scene.Capture(),
+            new Vector3(55, 0, 0),
+            64,
+            includeAvatars: false);
+
+        // World-space prim faces bake their legacy base-texture transform like model-space faces, so
+        // the six per-face transforms and both prims share one opaque draw batch.
+        var batch = Assert.Single(mesh.Batches);
+        Assert.True(batch.Material.TextureTransformBaked);
+        Assert.Equal(Vector2.One, batch.Material.TextureScale);
+        Assert.Equal(Vector2.Zero, batch.Material.TextureOffset);
+        Assert.Equal(0f, batch.Material.TextureRotation);
+        Assert.NotEmpty(mesh.Vertices);
+        var faceIndices = Assert.IsAssignableFrom<IReadOnlyList<int>>(mesh.MaterialFaceIndices);
+        foreach (var vertex in mesh.Vertices)
+        {
+            Assert.InRange(vertex.MaterialSlot, 0, faceIndices.Count - 1);
+            var face = faceIndices[vertex.MaterialSlot];
+            Assert.InRange(face, 0, materials.Length - 1);
+            var expected = materials[face].GetShaderTextureTransform().Apply(vertex.TextureCoordinate1);
+            Assert.Equal(expected.X, vertex.TextureCoordinate.X, 4);
+            Assert.Equal(expected.Y, vertex.TextureCoordinate.Y, 4);
+        }
+    }
+
+    [Fact]
+    public void StaticCellPrimBaseTextureTransformsBakeIntoPackedUvAndMerge()
+    {
+        var scene = new WorldScene();
+        var id = Guid.NewGuid();
+        var textureId = Guid.NewGuid();
+        var materials = Enumerable.Range(0, 6)
+            .Select(index => new WorldSurfaceMaterial
+            {
+                Color = Vector4.One,
+                TextureId = textureId,
+                AlphaMode = WorldAlphaMode.Opaque,
+                TextureScale = new Vector2(1f + index * 0.1f, 1f - index * 0.05f),
+                TextureOffset = new Vector2(index * 0.05f, index * 0.025f),
+                TextureRotation = index * 0.1f,
+            })
+            .ToArray();
+        scene.AddOrUpdate(CreateObject(id, new Vector3(10, 10, 0)) with { FaceMaterials = materials });
+
+        var mesh = WorldMeshBuilder.Build(
+            scene.Capture(),
+            new Vector3(10, 10, 0),
+            200,
+            includeAvatars: false,
+            geometryFilter: WorldGeometryFilter.Static,
+            staticCellCache: new WorldStaticCellCache(),
+            reuseStaticCells: true);
+
+        var cell = mesh.StaticCells.Single(layout => layout.ContainsObject(id));
+        var batch = Assert.Single(cell.LocalBatches);
+        Assert.True(batch.Material.TextureTransformBaked);
+        Assert.Equal(Vector2.One, batch.Material.TextureScale);
+        Assert.Equal(Vector2.Zero, batch.Material.TextureOffset);
+        Assert.Equal(0f, batch.Material.TextureRotation);
+        var packed = Assert.IsType<byte[]>(cell.PackedVertices);
+        var tags = Assert.IsType<uint[]>(cell.PickTags);
+        Assert.Equal(packed.Length / WorldVertexPacker.Stride, tags.Length);
+        for (var index = 0; index < tags.Length; index++)
+        {
+            var face = (int)(tags[index] & 0xFF);
+            Assert.InRange(face, 0, materials.Length - 1);
+            var uv0 = WorldVertexPacker.ReadTextureCoordinate(packed, index);
+            var uv1 = WorldVertexPacker.ReadTextureCoordinate1(packed, index);
+            var expected = materials[face].GetShaderTextureTransform().Apply(uv1);
+            Assert.Equal(expected.X, uv0.X, 3);
+            Assert.Equal(expected.Y, uv0.Y, 3);
+        }
+    }
+
+    [Fact]
+    public void StaticBlendFacesBakeIntoOneBatch()
+    {
+        var scene = new WorldScene();
+        var textureId = Guid.NewGuid();
+        var materials = Enumerable.Range(0, 6)
+            .Select(index => new WorldSurfaceMaterial
+            {
+                Color = new Vector4(1, 1, 1, 0.5f),
+                TextureId = textureId,
+                AlphaMode = WorldAlphaMode.Blend,
+                TextureScale = new Vector2(1f + index * 0.1f, 1f),
+                TextureOffset = new Vector2(index * 0.05f, 0f),
+            })
+            .ToArray();
+        scene.AddOrUpdate(CreateObject(Guid.NewGuid(), new Vector3(50, 0, 0)) with { FaceMaterials = materials });
+
+        var mesh = WorldMeshBuilder.Build(
+            scene.Capture(),
+            new Vector3(55, 0, 0),
+            64,
+            includeAvatars: false);
+
+        // Blended faces bake their transform like opaque faces; the per-object 8 m sort bucket
+        // keeps the merged transparent batch locally ordered.
+        var batch = Assert.Single(mesh.Batches);
+        Assert.True(batch.Material.TextureTransformBaked);
+        Assert.Equal(WorldAlphaMode.Blend, batch.Material.AlphaMode);
+        var faceIndices = mesh.MaterialFaceIndices;
+        foreach (var vertex in mesh.Vertices)
+        {
+            Assert.InRange(vertex.MaterialSlot, 0, faceIndices.Count - 1);
+            var face = faceIndices[vertex.MaterialSlot];
+            Assert.InRange(face, 0, materials.Length - 1);
+            var expected = materials[face].GetShaderTextureTransform().Apply(vertex.TextureCoordinate1);
+            Assert.Equal(expected.X, vertex.TextureCoordinate.X, 4);
+            Assert.Equal(expected.Y, vertex.TextureCoordinate.Y, 4);
+        }
+    }
+
+    [Fact]
+    public void WorldSpaceBlendFacesMergeWithinASpatialSortBucket()
+    {
+        var scene = new WorldScene();
+        var id = Guid.NewGuid();
+        var material = new WorldSurfaceMaterial
+        {
+            Color = new Vector4(1, 1, 1, 0.5f),
+            AlphaMode = WorldAlphaMode.Blend,
+        };
+        scene.AddOrUpdate(CreateObject(id, new Vector3(50, 0, 0)) with
+        {
+            FaceMaterials = Enumerable.Repeat(material, 6).ToArray(),
+        });
+
+        var mesh = WorldMeshBuilder.Build(
+            scene.Capture(),
+            new Vector3(50, 0, 0),
+            64,
+            includeAvatars: false);
+
+        // Static alpha faces no longer cost one draw call per face: same-material faces inside the
+        // same 8 m sort bucket share a batch, so the six faces of one object are one submission.
+        var batch = Assert.Single(mesh.Batches);
+        Assert.Equal(WorldAlphaMode.Blend, batch.Material.AlphaMode);
+        Assert.Equal(Guid.Empty, batch.ModelObjectId);
+    }
+
+    [Fact]
+    public void WorldSpaceBlendFacesInDifferentSortBucketsStaySeparate()
+    {
+        var scene = new WorldScene();
+        var material = new WorldSurfaceMaterial
+        {
+            Color = new Vector4(1, 1, 1, 0.5f),
+            AlphaMode = WorldAlphaMode.Blend,
+        };
+        // x=50 and x=60 are in the same 32 m static cell but different 8 m sort buckets, so the two
+        // objects' faces keep distinct back-to-front keys instead of merging across the cell.
+        scene.AddOrUpdate(CreateObject(Guid.NewGuid(), new Vector3(50, 0, 0)) with
+        {
+            FaceMaterials = Enumerable.Repeat(material, 6).ToArray(),
+        });
+        scene.AddOrUpdate(CreateObject(Guid.NewGuid(), new Vector3(60, 0, 0)) with
+        {
+            FaceMaterials = Enumerable.Repeat(material, 6).ToArray(),
+        });
+
+        var mesh = WorldMeshBuilder.Build(
+            scene.Capture(),
+            new Vector3(55, 0, 0),
+            128,
+            includeAvatars: false);
+
+        Assert.Equal(2, mesh.Batches.Count);
+        Assert.All(mesh.Batches, batch => Assert.Equal(WorldAlphaMode.Blend, batch.Material.AlphaMode));
+    }
+
+    [Fact]
     public void RenderTransformMatchesResolvedObjectTransform()
     {
         var scene = new WorldScene();
@@ -2292,6 +2823,73 @@ public sealed class WorldSceneTests
 
         Assert.DoesNotContain(nearOnly.Vertices, vertex => vertex.ObjectId == id);
         Assert.Contains(buffered.Vertices, vertex => vertex.ObjectId == id);
+    }
+
+    [Fact]
+    public void DynamicBuildCanExcludeOneAvatarsWornObjectsForMouselook()
+    {
+        var scene = new WorldScene();
+        var selfId = new Guid("a1a1a1a1-a1a1-a1a1-a1a1-a1a1a1a1a1a1");
+        var remoteId = new Guid("b2b2b2b2-b2b2-b2b2-b2b2-b2b2b2b2b2b2");
+        var selfAttachmentId = new Guid("c3c3c3c3-c3c3-c3c3-c3c3-c3c3c3c3c3c3");
+        var remoteAttachmentId = new Guid("d4d4d4d4-d4d4-d4d4-d4d4-d4d4d4d4d4d4");
+        scene.AddOrUpdate(CreateAvatarObject(selfId, 30, new Vector3(20, 0, 20)));
+        scene.AddOrUpdate(CreateAvatarObject(remoteId, 31, new Vector3(24, 0, 20)));
+        scene.AddOrUpdate(CreateFlexibleAttachment(selfAttachmentId, 40, 30));
+        scene.AddOrUpdate(CreateFlexibleAttachment(remoteAttachmentId, 41, 31));
+        var simulator = new WorldFlexibleSimulator();
+        var snapshot = scene.Capture(includeAttachmentState: true);
+
+        WorldMesh Build(Guid excludeWornAvatarId) => WorldMeshBuilder.Build(
+            snapshot,
+            Vector3.Zero,
+            200,
+            includeAvatars: false,
+            flexibleSimulator: simulator,
+            timeSeconds: 0.5f,
+            geometryFilter: WorldGeometryFilter.Flexible,
+            excludeWornAvatarId: excludeWornAvatarId);
+
+        var all = Build(Guid.Empty);
+        Assert.Contains(all.Vertices, vertex => vertex.ObjectId == selfAttachmentId);
+        Assert.Contains(all.Vertices, vertex => vertex.ObjectId == remoteAttachmentId);
+
+        // First-person mouselook hides only the self avatar's worn flexible attachments.
+        var mouselook = Build(selfId);
+        Assert.DoesNotContain(mouselook.Vertices, vertex => vertex.ObjectId == selfAttachmentId);
+        Assert.Contains(mouselook.Vertices, vertex => vertex.ObjectId == remoteAttachmentId);
+
+        static WorldSceneObject CreateAvatarObject(Guid id, uint localId, Vector3 position)
+        {
+            return new WorldSceneObject(
+                id,
+                localId,
+                0,
+                position,
+                Quaternion.Identity,
+                Vector3.One,
+                WorldPrimitiveShape.Avatar,
+                Vector4.One);
+        }
+
+        static WorldSceneObject CreateFlexibleAttachment(Guid id, uint localId, uint parentLocalId)
+        {
+            return new WorldSceneObject(
+                id,
+                localId,
+                parentLocalId,
+                new Vector3(0, 0, 0.9f),
+                Quaternion.Identity,
+                new Vector3(0.05f, 0.05f, 1f),
+                WorldPrimitiveShape.Box,
+                Vector4.One)
+            {
+                AttachmentPoint = 5,
+                Parameters = new WorldPrimitiveParameters { PathCurve = 0x80 },
+                Flexible = new WorldFlexibleParameters(0.5f, 0.5f, 10f, 4f, new Vector3(0.5f, 0, 0), 3),
+                FaceMaterials = [new WorldSurfaceMaterial { Color = Vector4.One }],
+            };
+        }
     }
 
     [Fact]
@@ -2724,9 +3322,15 @@ public sealed class WorldSceneTests
         Assert.Contains(mesh.Batches, batch => batch.Material.UsesUnsupportedBumpPlaceholder);
         Assert.All(mesh.Vertices, vertex =>
         {
+            // Every eligible face, blended or not, bakes its legacy transform into UV0 and keeps
+            // the authored surface coordinate in UV1.
+            Assert.InRange(vertex.MaterialSlot, 0, mesh.MaterialFaceIndices.Count - 1);
+            var face = mesh.MaterialFaceIndices[vertex.MaterialSlot];
+            Assert.InRange(face, 0, materials.Length - 1);
+            var coordinate = vertex.TextureCoordinate1;
             // Flat profiles repeat the texture once per side (four for a square, three for a triangle).
-            Assert.InRange(vertex.TextureCoordinate.X, 0, 4);
-            Assert.InRange(vertex.TextureCoordinate.Y, 0, 1);
+            Assert.InRange(coordinate.X, 0, 4);
+            Assert.InRange(coordinate.Y, 0, 1);
         });
     }
 
@@ -2765,6 +3369,32 @@ public sealed class WorldSceneTests
         var mesh = WorldMeshBuilder.Build(scene.Capture(), Vector3.Zero, 10);
 
         Assert.Equal(WorldAlphaMode.Blend, Assert.Single(mesh.Batches).Material.AlphaMode);
+    }
+
+    [Fact]
+    public void ReleasedTextureStillCountsItsCompressedPayload()
+    {
+        var scene = new WorldScene();
+        var textureId = Guid.NewGuid();
+        var compressed = new WorldCompressedTexture(
+            WorldTextureCompression.Bc1,
+            16,
+            16,
+            [new byte[128], new byte[32]]);
+        var asset = new WorldTextureAsset(textureId, 16, 16, new byte[16 * 16 * 4], false)
+        {
+            Compressed = compressed,
+        };
+
+        scene.ApplyTexture(asset);
+        var withPixels = scene.TextureBytes;
+        Assert.True(scene.ReleaseTexturePixels(textureId));
+
+        // The BC payload stays resident for a later re-upload, so it must count against the cache
+        // budget; otherwise released textures look free and the cache over-retains.
+        Assert.Equal(compressed.ByteCount, scene.TextureBytes);
+        Assert.Equal(compressed.ByteCount, scene.TextureCompressedBytes);
+        Assert.True(withPixels > scene.TextureBytes);
     }
 
     [Fact]
@@ -2958,7 +3588,9 @@ public sealed class WorldSceneTests
         var mesh = WorldMeshBuilder.Build(snapshot, new Vector3(8, 8, 5), 128);
         var terrainBatches = mesh.Batches.Where(batch => batch.IsTerrain).ToArray();
 
-        Assert.Equal(162, mesh.Vertices.Length);
+        // Both patch centres are within 26.7 m of the camera, so the per-patch rule keeps the 1 m
+        // grid: patch 0 has an east stitch row (17x16) and patch 1 is isolated (16x16).
+        Assert.Equal(528, mesh.Vertices.Length);
         Assert.Equal(2, terrainBatches.Length);
         Assert.Contains(terrainBatches, batch => batch.TerrainHeightStarts.SequenceEqual(new[] { 5f, 10f, 15f, 20f }));
         Assert.Contains(terrainBatches, batch => batch.TerrainHeightStarts.Count == 0);

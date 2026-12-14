@@ -23,6 +23,33 @@ namespace LibFopSLop.Avalonia.Tests
         }
 
         [Fact]
+        public void UnloadedAvatarsDrawTheLoadingCloudInsteadOfABody()
+        {
+            // LLVOAvatar::idleUpdateLoadingEffect: a not-fully-loaded avatar's body and attachments
+            // are skipped and a cloud particle source is emitted in its place.
+            var scene = new WorldScene();
+            var avatarId = new Guid("abababab-abab-abab-abab-abababababab");
+            scene.AddOrUpdate(CreateAvatar(avatarId) with { AppearanceLoaded = false });
+            scene.SetAvatarGeometry(avatarId, CreateGeometry());
+
+            var overlay = WorldAvatarOverlayBuilder.Build(
+                scene.Capture(),
+                scene.CaptureAvatarGeometry(),
+                Vector3.Zero,
+                64,
+                maximumRemoteAvatars: 8);
+
+            Assert.DoesNotContain(overlay.Vertices, vertex => vertex.ObjectId == avatarId);
+            var emitter = Assert.Single(overlay.ParticleEmitters);
+            Assert.Equal(avatarId, emitter.ObjectId);
+            Assert.Equal(WorldCloudParticleTexture.Id, emitter.System.TextureId);
+            Assert.Equal(0x08, emitter.System.Pattern);
+            Assert.Equal(4f, emitter.System.Particle.MaxAge);
+            Assert.True(emitter.System.Particle.TargetsPosition);
+            Assert.True(emitter.System.Particle.IsEmissive);
+        }
+
+        [Fact]
         public void OverlayRecordsAvatarLocalBoundsForImpostorFraming()
         {
             var scene = new WorldScene();

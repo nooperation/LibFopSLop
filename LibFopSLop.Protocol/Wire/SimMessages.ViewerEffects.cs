@@ -98,6 +98,20 @@ namespace LibFopSLop.Protocol.Wire
                     globalZ = BinaryPrimitives.ReadDoubleLittleEndian(typeData[48..]);
                     hasGlobalPosition = globalX != 0 || globalY != 0 || globalZ != 0;
                 }
+                else if (type == ViewerEffectLookAt && typeData.Length == LookAtEffectDataTypeSize)
+                {
+                    // LOOK_AT carries a global target position only when it has no target object
+                    // (llhudeffectlookat.cpp:636-711); a target object turns the fields into an offset.
+                    sourceId = ReadGuid(typeData);
+                    targetId = ReadGuid(typeData[16..]);
+                    if (targetId == Guid.Empty)
+                    {
+                        globalX = BinaryPrimitives.ReadDoubleLittleEndian(typeData[32..]);
+                        globalY = BinaryPrimitives.ReadDoubleLittleEndian(typeData[40..]);
+                        globalZ = BinaryPrimitives.ReadDoubleLittleEndian(typeData[48..]);
+                        hasGlobalPosition = globalX != 0 || globalY != 0 || globalZ != 0;
+                    }
+                }
 
                 rows[index] = new SimViewerEffect(
                     effectId,
@@ -170,6 +184,73 @@ namespace LibFopSLop.Protocol.Wire
             z = 0;
             targetType = PointAtTargetNone;
             if (typeData.Length != PointAtEffectDataTypeSize)
+            {
+                return false;
+            }
+
+            sourceId = ReadGuid(typeData);
+            targetId = ReadGuid(typeData[16..]);
+            x = BinaryPrimitives.ReadDoubleLittleEndian(typeData[32..]);
+            y = BinaryPrimitives.ReadDoubleLittleEndian(typeData[40..]);
+            z = BinaryPrimitives.ReadDoubleLittleEndian(typeData[48..]);
+            targetType = typeData[56];
+            return true;
+        }
+
+        /// <summary>
+        /// LLHUDEffectLookAt packs 57 bytes: source avatar, target object, a target position and the
+        /// look-at type byte (llhudeffectlookat.cpp:50-54, packData). The position is an object-local
+        /// offset when the target object is set and a global position otherwise.
+        /// </summary>
+        public const int LookAtEffectDataTypeSize = 57;
+
+        // ELookAtType (llhudeffectlookat.h). CLEAR is normally never packed; NONE clears the target.
+        public const byte LookAtTargetNone = 0;
+        public const byte LookAtTargetIdle = 1;
+        public const byte LookAtTargetAutoListen = 2;
+        public const byte LookAtTargetFreeLook = 3;
+        public const byte LookAtTargetRespond = 4;
+        public const byte LookAtTargetHover = 5;
+        public const byte LookAtTargetConversation = 6;
+        public const byte LookAtTargetSelect = 7;
+        public const byte LookAtTargetFocus = 8;
+        public const byte LookAtTargetMouselook = 9;
+        public const byte LookAtTargetClear = 10;
+
+        /// <summary>Packs the TypeData LLHUDEffectLookAt::packData appends (llhudeffectlookat.cpp).</summary>
+        internal static byte[] LookAtEffectData(Guid sourceId, Guid targetId, double x, double y, double z, byte targetType)
+        {
+            var data = new byte[LookAtEffectDataTypeSize];
+            sourceId.TryWriteBytes(data, bigEndian: true, out _);
+            targetId.TryWriteBytes(data.AsSpan(16), bigEndian: true, out _);
+            BinaryPrimitives.WriteDoubleLittleEndian(data.AsSpan(32), x);
+            BinaryPrimitives.WriteDoubleLittleEndian(data.AsSpan(40), y);
+            BinaryPrimitives.WriteDoubleLittleEndian(data.AsSpan(48), z);
+            data[56] = targetType;
+            return data;
+        }
+
+        /// <summary>
+        /// Reads a LOOK_AT TypeData block (57 bytes). X/Y/Z are an object-local offset when
+        /// <paramref name="targetId"/> is non-empty, and global metres otherwise
+        /// (llhudeffectlookat.cpp:636-711).
+        /// </summary>
+        public static bool TryReadLookAtEffectData(
+            ReadOnlySpan<byte> typeData,
+            out Guid sourceId,
+            out Guid targetId,
+            out double x,
+            out double y,
+            out double z,
+            out byte targetType)
+        {
+            sourceId = Guid.Empty;
+            targetId = Guid.Empty;
+            x = 0;
+            y = 0;
+            z = 0;
+            targetType = LookAtTargetNone;
+            if (typeData.Length != LookAtEffectDataTypeSize)
             {
                 return false;
             }

@@ -42,5 +42,11 @@
     <EmbeddedResource Include="Character\Assets\Layers\*.tga">
       <LogicalName>LibFopSLop.Avalonia.Character.Assets.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
+    <EmbeddedResource Include="Shaders\*.glsl">
+      <LogicalName>LibFopSLop.Avalonia.Shaders.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Shaders\*.bin">
+      <LogicalName>LibFopSLop.Avalonia.Shaders.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
   </ItemGroup>
 </Project>

@@ -788,6 +788,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             PayCommand = new RelayCommand(() => _owner.RequestPayAsync(ObjectId, Name, isObject: true));
             TakeCommand = new AsyncRelayCommand(() => _owner.TakeObjectAsync(this));
             PropertiesCommand = new RelayCommand(() => _owner.RequestObjectProperties(ObjectId, DisplayName));
+            EditCommand = new RelayCommand(() => _owner.RequestObjectEdit(ObjectId, DisplayName));
             OwnerProfileCommand = new RelayCommand(
                 () =>
                 {
@@ -1059,6 +1060,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public RelayCommand PayCommand { get; }
         public AsyncRelayCommand TakeCommand { get; }
         public RelayCommand PropertiesCommand { get; }
+        public RelayCommand EditCommand { get; }
         public RelayCommand OwnerProfileCommand { get; }
 
         public void Update(string name, string description, string positionText, double? distance, string ownerText)

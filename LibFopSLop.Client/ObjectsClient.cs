@@ -416,6 +416,9 @@ namespace LibFopSLop.Client
         public byte TexGen => (byte)((MediaFlags & 0x06) >> 1);
     }
 
+    /// <summary>One face's base PBR render-material asset id from the object update's RenderMaterial extra param.</summary>
+    public sealed record ObjectPbrMaterialFace(int Face, Guid MaterialId);
+
     public sealed record ObjectSurfaceFaceUpdatedEvent(Guid ObjectId, int Face, ObjectSurfaceFace FaceState) : ClientEvent;
 
     public sealed record ObjectSurfaceUpdatedEvent(ObjectSurface Surface) : ClientEvent;
@@ -566,6 +569,26 @@ namespace LibFopSLop.Client
         {
             ArgumentOutOfRangeException.ThrowIfZero(localId);
             return _client.GetConnectedSession().GetMaterialOverride(regionHandle, localId);
+        }
+
+        /// <summary>
+        /// Faces whose base PBR render material is set, from the object's RenderMaterial extra
+        /// parameter. Overrides can only be applied to these faces, matching the viewer's
+        /// getRenderMaterialID(side).notNull() precondition. Empty when the object has no PBR faces.
+        /// </summary>
+        public IReadOnlyList<ObjectPbrMaterialFace> GetPbrMaterialFaces(Guid objectId)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            var session = _client.GetConnectedSession();
+            if (session.Objects.TryGetObserved(objectId, out var observed) == false
+                || observed.ExtraParams?.RenderMaterial is not { } renderMaterial)
+            {
+                return [];
+            }
+
+            return renderMaterial.Entries
+                .Select(entry => new ObjectPbrMaterialFace(entry.Face, entry.MaterialId))
+                .ToArray();
         }
 
         /// <summary>Waits for a newly created, selected object and confirms its ownership with simulator properties.</summary>

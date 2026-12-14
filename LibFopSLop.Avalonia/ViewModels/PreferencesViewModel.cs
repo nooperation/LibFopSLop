@@ -47,11 +47,16 @@ namespace LibFopSLop.Avalonia.ViewModels
         private int _avatarComplexityModeIndex;
         private bool _colorizeJellyDolls;
         private int _volumeLodIndex;
+        private bool _tonemap;
+        private int _casSharpnessIndex;
+        private int _antiAliasingIndex;
+        private bool _depthOfField;
 
         private static readonly double[] ScaleValues = [1.0, 1.25, 1.5, 1.75, 2.0];
         private static readonly int[] NeighborRegionValues = [0, 1, 2, 3, 4, 5, 6, 7, 8];
         private static readonly int[] NetworkBandwidthValues = [500, 1000, 1500, 2000, 3000, 5000, 7500, 10000];
         private static readonly double[] VolumeLodValues = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+        private static readonly double[] CasSharpnessValues = [0.0, 0.2, 0.4, 0.7, 1.0];
         private static readonly uint[] AvatarComplexityValues = [0u, 50_000u, 100_000u, 150_000u, 250_000u, 500_000u];
 
         public PreferencesViewModel(MainViewModel owner)
@@ -89,6 +94,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             _avatarComplexityModeIndex = Math.Clamp((int)settings.WorldAvatarComplexityMode, 0, 2);
             _colorizeJellyDolls = settings.WorldAvatarColorizeJellyDolls;
             _volumeLodIndex = NearestVolumeLodIndex(settings.WorldVolumeLodBias);
+            _tonemap = settings.WorldTonemap;
+            _casSharpnessIndex = NearestCasSharpnessIndex(settings.WorldCasSharpness);
+            _antiAliasingIndex = Math.Clamp(settings.WorldAntiAliasing, 0, 2);
+            _depthOfField = settings.WorldDepthOfField;
 
             var voices = new List<string> { "(System default voice)" };
             voices.AddRange(AnnouncementService.GetInstalledVoices());
@@ -111,6 +120,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             NeighborRegionOptions = ["None (current region only)", "1 region", "2 regions", "3 regions", "4 regions", "5 regions", "6 regions", "7 regions", "8 regions"];
             NetworkBandwidthOptions = ["500 Kbps", "1000 Kbps", "1500 Kbps", "2000 Kbps", "3000 Kbps (default)", "5000 Kbps", "7500 Kbps", "10000 Kbps"];
             VolumeLodOptions = ["0.5× (lowest detail)", "0.75× (reduced)", "1× (default)", "1.25× (higher)", "1.5× (high)", "2× (highest)"];
+            CasSharpnessOptions = ["Off (default)", "Low (0.2)", "Official (0.4)", "High (0.7)", "Maximum (1.0)"];
             AvatarComplexityOptions = ["Unlimited (default)", "50,000", "100,000", "150,000", "250,000", "500,000"];
             AvatarComplexityModeOptions = ["Everyone", "Always show friends", "Only show friends"];
             DoubleClickActionOptions = ["No action (default)", "Move to clicked point", "Teleport to clicked point"];
@@ -126,6 +136,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public IReadOnlyList<string> NeighborRegionOptions { get; }
         public IReadOnlyList<string> NetworkBandwidthOptions { get; }
         public IReadOnlyList<string> VolumeLodOptions { get; }
+        public IReadOnlyList<string> CasSharpnessOptions { get; }
         public IReadOnlyList<string> AvatarComplexityOptions { get; }
         public IReadOnlyList<string> AvatarComplexityModeOptions { get; }
 
@@ -274,6 +285,36 @@ namespace LibFopSLop.Avalonia.ViewModels
             set => SetProperty(ref _volumeLodIndex, Math.Clamp(value, 0, VolumeLodValues.Length - 1));
         }
 
+        /// <summary>HDR scene target with exposure and ACES Hill tone mapping (official post pipeline).</summary>
+        public bool Tonemap
+        {
+            get => _tonemap;
+            set => SetProperty(ref _tonemap, value);
+        }
+
+        /// <summary>Official RenderCASSharpness posts the HDR tonemap result through contrast-adaptive sharpening.</summary>
+        public int CasSharpnessIndex
+        {
+            get => _casSharpnessIndex;
+            set => SetProperty(ref _casSharpnessIndex, Math.Clamp(value, 0, CasSharpnessValues.Length - 1));
+        }
+
+        /// <summary>Official RenderFSAAType: none, FXAA or SMAA applied after the tone-mapped post chain.</summary>
+        public int AntiAliasingIndex
+        {
+            get => _antiAliasingIndex;
+            set => SetProperty(ref _antiAliasingIndex, Math.Clamp(value, 0, 2));
+        }
+
+        public IReadOnlyList<string> AntiAliasingOptions { get; } = ["None", "FXAA", "SMAA"];
+
+        /// <summary>Official RenderDepthOfField: camera-focused circle-of-confusion and bokeh blur.</summary>
+        public bool DepthOfField
+        {
+            get => _depthOfField;
+            set => SetProperty(ref _depthOfField, value);
+        }
+
         public bool AnnounceChat
         {
             get => _announceChat;
@@ -413,6 +454,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             settings.WorldAvatarColorizeJellyDolls = ColorizeJellyDolls;
             settings.WorldAvatarComplexityMode = (WorldAvatarComplexityMode)Math.Clamp(AvatarComplexityModeIndex, 0, 2);
             settings.WorldVolumeLodBias = VolumeLodValues[VolumeLodIndex];
+            settings.WorldTonemap = Tonemap;
+            settings.WorldCasSharpness = CasSharpnessValues[CasSharpnessIndex];
+            settings.WorldAntiAliasing = AntiAliasingIndex;
+            settings.WorldDepthOfField = DepthOfField;
             settings.AnnounceChat = AnnounceChat;
             settings.AnnounceInstantMessages = AnnounceInstantMessages;
             settings.AnnounceSystemMessages = AnnounceSystemMessages;
@@ -445,6 +490,20 @@ namespace LibFopSLop.Avalonia.ViewModels
             for (var index = 1; index < NetworkBandwidthValues.Length; index++)
             {
                 if (Math.Abs(NetworkBandwidthValues[index] - bandwidthKbps) < Math.Abs(NetworkBandwidthValues[best] - bandwidthKbps))
+                {
+                    best = index;
+                }
+            }
+
+            return best;
+        }
+
+        private static int NearestCasSharpnessIndex(double sharpness)
+        {
+            var best = 0;
+            for (var index = 1; index < CasSharpnessValues.Length; index++)
+            {
+                if (Math.Abs(CasSharpnessValues[index] - sharpness) < Math.Abs(CasSharpnessValues[best] - sharpness))
                 {
                     best = index;
                 }

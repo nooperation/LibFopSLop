@@ -84,7 +84,7 @@ namespace LibFopSLop.Client
                 var current = await GetOwnDisplayNameAsync(token).ConfigureAwait(false);
                 var completion = new TaskCompletionSource<DisplayNameChangeResult>(TaskCreationOptions.RunContinuationsAsynchronously);
                 token.ThrowIfCancellationRequested();
-                if (session._inbox.Writer.TryWrite(new NamePost(current.Name, newName, token, completion)) == false)
+                if (session.WriteInbox(new NamePost(current.Name, newName, token, completion)) == false)
                 {
                     return new(DisplayNameChangeOutcome.NotAvailable);
                 }
@@ -220,11 +220,11 @@ namespace LibFopSLop.Client
                         request.NewName,
                         token,
                         session._services.DisplayNameLanguage).ConfigureAwait(false);
-                    session._inbox.Writer.TryWrite(new NamePostFinished(null));
+                    session.WriteInbox(new NamePostFinished(null));
                 }
                 catch (GridException error)
                 {
-                    session._inbox.Writer.TryWrite(new NamePostFinished(error));
+                    session.WriteInbox(new NamePostFinished(error));
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested)
                 {

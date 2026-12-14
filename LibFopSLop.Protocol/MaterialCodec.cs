@@ -23,6 +23,13 @@ namespace LibFopSLop.Protocol
     {
         public const int MaximumAssetBytes = 1024 * 1024;
 
+        /// <summary>
+        /// The viewer's blank/default PBR material asset id (BLANK_MATERIAL_ASSET_ID,
+        /// indra/llcommon/indra_constants.cpp). Faces carrying it render the default material and
+        /// must not be fetched as an asset.
+        /// </summary>
+        public static readonly Guid BlankAssetId = new("968cbad0-4dad-d64e-71b5-72bf13ad051a");
+
         /// <summary>Encodes a material asset into the viewer's binary LLSD wrapper.</summary>
         public static byte[] Encode(MaterialAsset material)
         {

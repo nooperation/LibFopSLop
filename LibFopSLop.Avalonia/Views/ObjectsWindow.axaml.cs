@@ -28,6 +28,18 @@ namespace LibFopSLop.Avalonia.Views
             Closed += (_, _) => _viewModel.Dispose();
         }
 
+        /// <summary>Filters the region object list to a name (the context menu's Show in Region Objects).</summary>
+        public void FilterTo(string text)
+        {
+            if (_viewModel is null)
+            {
+                return;
+            }
+
+            _viewModel.FilterText = text;
+            Activate();
+        }
+
         private void OnObjectsContextRequested(object? sender, ContextRequestedEventArgs e)
         {
             if (FindRow(e.Source) is not { } row)
@@ -36,6 +48,7 @@ namespace LibFopSLop.Avalonia.Views
             }
 
             var menu = new ContextMenu();
+            menu.Items.Add(CreateMenuItem("Edit…", () => row.EditCommand.Execute(null)));
             menu.Items.Add(CreateMenuItem("Properties…", () => row.PropertiesCommand.Execute(null)));
             if (row.IsClickable)
             {
@@ -82,7 +95,7 @@ namespace LibFopSLop.Avalonia.Views
 
             if (FindRow(e.Source) is { } row)
             {
-                row.PropertiesCommand.Execute(null);
+                row.EditCommand.Execute(null);
                 e.Handled = true;
             }
         }

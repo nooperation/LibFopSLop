@@ -1,0 +1,1685 @@
+using System.Globalization;
+using System.Numerics;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Interactivity;
+using LibFopSLop.Avalonia.ViewModels;
+using LibFopSLop.Avalonia.World;
+using LibFopSLop.Client;
+using LibFopSLop.Protocol;
+using LibFopSLop.Protocol.Http;
+
+namespace LibFopSLop.Avalonia.Views
+{
+    /// <summary>
+    /// The build floater's Object/Features/Texture/Contents/General panels in one scoped window.
+    /// The Object tab sends the official MultipleObjectUpdate path (one absolute transform for a
+    /// single root, a shared delta for a Shift selection); the other tabs edit the focused root.
+    /// Fields are read-only when any selected root lacks effective modify rights, matching the
+    /// official floater's disabled controls. Everything is exposed through AutomationProperties so
+    /// agents can drive and verify it through UI Automation.
+    /// </summary>
+    public partial class ObjectEditWindow : Window
+    {
+        private sealed record Choice<T>(string Label, T Value)
+        {
+            public override string ToString() => Label;
+        }
+
+        private static readonly Choice<ObjectClickAction>[] s_clickActions =
+        [
+            new("Touch (default)", ObjectClickAction.Touch),
+            new("Sit on object", ObjectClickAction.Sit),
+            new("Buy object", ObjectClickAction.Buy),
+            new("Pay object", ObjectClickAction.Pay),
+            new("Open", ObjectClickAction.Open),
+            new("Zoom", ObjectClickAction.Zoom),
+            new("Ignore object", ObjectClickAction.Ignore),
+            new("None", ObjectClickAction.Disabled),
+        ];
+
+        private static readonly Choice<ObjectMaterial>[] s_materials =
+        [
+            new("Stone", ObjectMaterial.Stone),
+            new("Metal", ObjectMaterial.Metal),
+            new("Glass", ObjectMaterial.Glass),
+            new("Wood", ObjectMaterial.Wood),
+            new("Flesh", ObjectMaterial.Flesh),
+            new("Plastic", ObjectMaterial.Plastic),
+            new("Rubber", ObjectMaterial.Rubber),
+            new("Light", ObjectMaterial.Light),
+        ];
+
+        private static readonly Choice<PrimitiveKind>[] s_kinds =
+        [
+            new("Cube", PrimitiveKind.Cube),
+            new("Cylinder", PrimitiveKind.Cylinder),
+            new("Prism", PrimitiveKind.Prism),
+            new("Sphere", PrimitiveKind.Sphere),
+            new("Torus", PrimitiveKind.Torus),
+            new("Tube", PrimitiveKind.Tube),
+            new("Ring", PrimitiveKind.Ring),
+        ];
+
+        private static readonly Choice<int>[] s_holeShapes =
+        [
+            new("Same as profile", 0),
+            new("Circle", 1),
+            new("Square", 2),
+            new("Triangle", 3),
+        ];
+
+        private static readonly Choice<byte>[] s_shiny =
+        [
+            new("None", 0),
+            new("Low", 1),
+            new("Medium", 2),
+            new("High", 3),
+        ];
+
+        private static readonly Choice<byte>[] s_bump =
+        [
+            new("None", 0),
+            new("Brightness", 1),
+            new("Darkness", 2),
+            new("Brightness and darkness", 3),
+        ];
+
+        private static readonly Choice<byte>[] s_mapping =
+        [
+            new("Default", 0),
+            new("Planar", 1),
+        ];
+
+        private static readonly Choice<PbrTextureState>[] s_pbrTextureStates =
+        [
+            new("Inherit (base)", PbrTextureState.Inherit),
+            new("None (clear)", PbrTextureState.None),
+            new("Texture", PbrTextureState.Texture),
+        ];
+
+        private static readonly Choice<PbrAlphaMode>[] s_pbrAlphaModes =
+        [
+            new("Opaque", PbrAlphaMode.Opaque),
+            new("Blend", PbrAlphaMode.Blend),
+            new("Mask", PbrAlphaMode.Mask),
+        ];
+
+        private readonly MainViewModel? _owner;
+        private Guid _objectId;
+        private string _name = string.Empty;
+        private IReadOnlyList<Guid> _rootIds = [];
+        private WorldObjectSnapshot? _snapshot;
+        private ObjectProperties? _properties;
+        private ObjectSurfaceFace? _faceValue;
+        private int _loadedFace = -1;
+        private PbrMaterialOverride? _pbrMaterial;
+        private int _pbrLoadedFace = -1;
+        private bool _canMove;
+        private bool _canModify;
+        private bool _ownedByYou;
+        private bool _refreshing;
+        private Guid _ownerId;
+        private Guid _creatorId;
+        private readonly Dictionary<Guid, string> _residentNames = [];
+
+        public ObjectEditWindow()
+        {
+            InitializeComponent();
+            ClickActionBox.ItemsSource = s_clickActions;
+            MaterialBox.ItemsSource = s_materials;
+            KindBox.ItemsSource = s_kinds;
+            ShapeHoleShapeBox.ItemsSource = s_holeShapes;
+            ShinyBox.ItemsSource = s_shiny;
+            BumpBox.ItemsSource = s_bump;
+            MappingBox.ItemsSource = s_mapping;
+            PbrAlphaModeBox.ItemsSource = s_pbrAlphaModes;
+            PbrBaseColorTextureStateBox.ItemsSource = s_pbrTextureStates;
+            PbrNormalTextureStateBox.ItemsSource = s_pbrTextureStates;
+            PbrMetallicTextureStateBox.ItemsSource = s_pbrTextureStates;
+            PbrEmissiveTextureStateBox.ItemsSource = s_pbrTextureStates;
+            Opened += async (_, _) =>
+            {
+                RefreshFromScene();
+                await LoadPropertiesAsync();
+                await LoadFaceAsync();
+                await LoadPbrFaceAsync();
+            };
+        }
+
+        public ObjectEditWindow(
+            MainViewModel owner,
+            Guid objectId,
+            string name,
+            IReadOnlyList<Guid>? rootIds = null)
+            : this()
+        {
+            _owner = owner;
+            _objectId = objectId;
+            _name = name;
+            _rootIds = NormalizeRoots(objectId, rootIds);
+        }
+
+        public void UpdateTargets(Guid objectId, string name, IReadOnlyList<Guid>? rootIds)
+        {
+            _objectId = objectId;
+            _name = name;
+            _rootIds = NormalizeRoots(objectId, rootIds);
+            _properties = null;
+            _faceValue = null;
+            _loadedFace = -1;
+            _pbrMaterial = null;
+            _pbrLoadedFace = -1;
+            if (_owner is not null)
+            {
+                RefreshFromScene();
+                _ = LoadPropertiesAsync();
+                _ = LoadFaceAsync();
+                _ = LoadPbrFaceAsync();
+            }
+        }
+
+        /// <summary>
+        /// Opens the Texture tab on a face picked with the Select Face tool, like LLToolFace's
+        /// double-click showing the build floater's Texture panel for the selected texture entry.
+        /// </summary>
+        public void ApplySelectedFace(int faceIndex)
+        {
+            if (faceIndex < 0)
+            {
+                return;
+            }
+
+            var text = faceIndex.ToString(CultureInfo.InvariantCulture);
+            FaceBox.Text = text;
+            PbrFaceBox.Text = text;
+            EditTabs.SelectedIndex = 2;
+            if (_owner is not null)
+            {
+                _ = LoadFaceAsync();
+                _ = LoadPbrFaceAsync();
+            }
+        }
+
+        private void RefreshFromScene()
+        {
+            if (_owner is null)
+            {
+                SetStatus("Not connected.");
+                _canMove = false;
+                _canModify = false;
+                _ownedByYou = false;
+                SetEditable();
+                return;
+            }
+
+            var observed = _owner.Client?.Objects.GetObserved() ?? [];
+            var byId = observed.ToDictionary(snapshot => snapshot.Id);
+            byId.TryGetValue(_objectId, out var anchor);
+            _snapshot = anchor;
+            if (anchor is not { } snapshot)
+            {
+                TargetText.Text = _name;
+                InfoText.Text = "The object is no longer observed in this region.";
+                _canMove = false;
+                _canModify = false;
+                _ownedByYou = false;
+                SetEditable();
+                SetStatus("Refresh the selection and try Edit again.");
+                return;
+            }
+
+            var displayName = DisplayNameOf(snapshot, _name);
+            var prims = snapshot.LinksetPrimCount;
+            var observedRoots = new List<WorldObjectSnapshot>(_rootIds.Count);
+            foreach (var id in _rootIds)
+            {
+                if (byId.TryGetValue(id, out var candidate) && candidate.Pcode != 47)
+                {
+                    observedRoots.Add(candidate);
+                }
+            }
+
+            var missing = _rootIds.Count - observedRoots.Count;
+            var activeGroupId = _owner.Client?.Groups.ActiveGroup?.GroupId ?? Guid.Empty;
+            var permissions = ObjectEditPermissions.Combine(
+                observedRoots,
+                _properties,
+                _owner.SelfId,
+                activeGroupId);
+            var complete = missing == 0 && observedRoots.Count == _rootIds.Count;
+            _canMove = complete && permissions.CanMove;
+            _canModify = complete && permissions.CanModify;
+            _ownedByYou = complete && permissions.OwnedByYou;
+
+            if (_rootIds.Count > 1)
+            {
+                TargetText.Text = $"{observedRoots.Count} selected object{(observedRoots.Count == 1 ? string.Empty : "s")}";
+                InfoText.Text =
+                    $"Anchor {displayName} ({_objectId:D}) · local ID {snapshot.LocalId}"
+                    + (prims is { } count ? $" · {count} prim{(count == 1 ? string.Empty : "s")}" : string.Empty)
+                    + $" · {_rootIds.Count} root{(_rootIds.Count == 1 ? string.Empty : "s")} selected"
+                    + " · transforms use the anchor's delta on every root; other tabs edit the anchor.";
+            }
+            else
+            {
+                TargetText.Text = displayName;
+                InfoText.Text =
+                    $"Linkset root {_objectId:D} · local ID {snapshot.LocalId}"
+                    + (prims is { } count ? $" · {count} prim{(count == 1 ? string.Empty : "s")}" : string.Empty);
+            }
+
+            PermissionText.Text = missing > 0
+                ? $"{missing} selected root{(missing == 1 ? " is" : "s are")} no longer observed; the editor is read-only."
+                : PermissionSummary(_rootIds.Count > 1 ? $"all {observedRoots.Count} selected roots" : "this object");
+
+            var position = snapshot.Position ?? Vector3.Zero;
+            var rotation = snapshot.Rotation ?? Quaternion.Identity;
+            var scale = snapshot.Scale ?? Vector3.One;
+            PositionXBox.Text = Format(position.X);
+            PositionYBox.Text = Format(position.Y);
+            PositionZBox.Text = Format(position.Z);
+            var euler = SecondLifeRotation.ToDisplayEulerDegrees(rotation);
+            RotationXBox.Text = Format(euler.X);
+            RotationYBox.Text = Format(euler.Y);
+            RotationZBox.Text = Format(euler.Z);
+            ScaleXBox.Text = Format(scale.X);
+            ScaleYBox.Text = Format(scale.Y);
+            ScaleZBox.Text = Format(scale.Z);
+
+            RefreshObjectOptions(snapshot);
+            RefreshFeatures(snapshot);
+            RefreshIdentity(snapshot);
+            SetEditable();
+        }
+
+        private void RefreshObjectOptions(WorldObjectSnapshot snapshot)
+        {
+            _refreshing = true;
+            try
+            {
+                var locked = _properties is { } properties
+                    ? (properties.OwnerMask & (uint)ObjectPermissionBits.Move) == 0
+                    : _ownedByYou && snapshot.Flags.HasFlag(ObjectFlags.CanMove) == false;
+                LockedCheck.IsChecked = locked;
+                LockedCheck.IsEnabled = _canModify && _ownedByYou;
+                PhysicalCheck.IsChecked = snapshot.Flags.HasFlag(ObjectFlags.Physics);
+                TemporaryCheck.IsChecked = snapshot.Flags.HasFlag(ObjectFlags.Temporary);
+                PhantomCheck.IsChecked = snapshot.Flags.HasFlag(ObjectFlags.Phantom);
+                SearchCheck.IsChecked = snapshot.Flags.HasFlag(ObjectFlags.IncludeInSearch);
+                SelectChoice(ClickActionBox, snapshot.ClickAction ?? ObjectClickAction.Touch);
+                SelectChoice(MaterialBox, snapshot.Material ?? ObjectMaterial.Wood);
+                SelectChoice(KindBox, snapshot.Kind ?? PrimitiveKind.Cube);
+            }
+            finally
+            {
+                _refreshing = false;
+            }
+        }
+
+        private void RefreshFeatures(WorldObjectSnapshot snapshot)
+        {
+            _refreshing = true;
+            try
+            {
+                var light = snapshot.ExtraParams?.Light;
+                LightEnabledCheck.IsChecked = light is not null;
+                LightRedBox.Text = Format((byte)(light?.Red ?? 255));
+                LightGreenBox.Text = Format((byte)(light?.Green ?? 255));
+                LightBlueBox.Text = Format((byte)(light?.Blue ?? 255));
+                LightAlphaBox.Text = Format((byte)(light?.Alpha ?? 128));
+                LightRadiusBox.Text = Format(light?.Radius ?? 10);
+                LightCutoffBox.Text = Format(light?.Cutoff ?? 45);
+                LightFalloffBox.Text = Format(light?.Falloff ?? 0.75f);
+
+                var flexible = snapshot.ExtraParams?.Flexible;
+                FlexibleEnabledCheck.IsChecked = flexible is not null;
+                FlexTensionBox.Text = Format(flexible?.Tension ?? 1);
+                FlexAirFrictionBox.Text = Format(flexible?.AirFriction ?? 0);
+                FlexGravityBox.Text = Format(flexible?.Gravity ?? 0);
+                FlexWindBox.Text = Format(flexible?.WindSensitivity ?? 0);
+
+                var shape = snapshot.Shape;
+                ShapeCutBeginBox.Text = FormatShape(shape is { } cut ? ObjectShapeParameterConversion.CutBegin(cut) : 0f);
+                ShapeCutEndBox.Text = FormatShape(shape is { } cutEnd ? ObjectShapeParameterConversion.CutEnd(cutEnd) : 1f);
+                ShapeSliceBeginBox.Text = FormatShape(shape is { } slice ? ObjectShapeParameterConversion.SliceBegin(slice) : 0f);
+                ShapeSliceEndBox.Text = FormatShape(shape is { } sliceEnd ? ObjectShapeParameterConversion.SliceEnd(sliceEnd) : 1f);
+                ShapeHollowBox.Text = FormatShape(shape is { } hollow ? ObjectShapeParameterConversion.Hollow(hollow) : 0f);
+                ShapeTwistBeginBox.Text = FormatShape(shape is { } twistBegin ? ObjectShapeParameterConversion.TwistBeginDegrees(twistBegin) : 0f);
+                ShapeTwistBox.Text = FormatShape(shape is { } twist ? ObjectShapeParameterConversion.TwistDegrees(twist) : 0f);
+                ShapeTaperXBox.Text = FormatShape(shape is { } taperX ? ObjectShapeParameterConversion.TaperX(taperX) : 0f);
+                ShapeTaperYBox.Text = FormatShape(shape is { } taperY ? ObjectShapeParameterConversion.TaperY(taperY) : 0f);
+                ShapeShearXBox.Text = FormatShape(shape is { } shearX ? ObjectShapeParameterConversion.ShearX(shearX) : 0f);
+                ShapeShearYBox.Text = FormatShape(shape is { } shearY ? ObjectShapeParameterConversion.ShearY(shearY) : 0f);
+                ShapeHoleSizeXBox.Text = FormatShape(shape is { } holeX
+                    ? ObjectShapeParameterConversion.DisplayScaleX(holeX, snapshot.Kind)
+                    : 1f);
+                ShapeHoleSizeYBox.Text = FormatShape(shape is { } holeY
+                    ? ObjectShapeParameterConversion.DisplayScaleY(holeY, snapshot.Kind)
+                    : 1f);
+                var scaleLabel = ObjectShapeParameterConversion.ScaleIsTopSize(snapshot.Kind)
+                    ? "Top size"
+                    : snapshot.Kind == PrimitiveKind.Sphere ? "Dimple" : "Hole size";
+                ShapeScaleXLabel.Text = $"{scaleLabel} X";
+                ShapeScaleYLabel.Text = $"{scaleLabel} Y";
+                ShapeRevolutionsBox.Text = FormatShape(shape is { } revolutions ? ObjectShapeParameterConversion.Revolutions(revolutions) : 1f);
+                ShapeSkewBox.Text = FormatShape(shape is { } skew ? ObjectShapeParameterConversion.Skew(skew) : 0f);
+                ShapeRadiusOffsetBox.Text = FormatShape(shape is { } radius ? ObjectShapeParameterConversion.RadiusOffset(radius) : 0f);
+                SelectChoice(ShapeHoleShapeBox, shape is { } holeShape ? ObjectShapeParameterConversion.HoleShape(holeShape) : 0);
+                ShapeProfileCurveText.Text = shape is { } profile ? $"0x{profile.ProfileCurve:X2}" : "—";
+                ShapePathCurveText.Text = shape is { } path ? $"0x{path.PathCurve:X2}" : "—";
+            }
+            finally
+            {
+                _refreshing = false;
+            }
+        }
+
+        private void RefreshIdentity(WorldObjectSnapshot snapshot)
+        {
+            var name = _properties?.Name is { Length: > 0 } propertyName
+                ? propertyName
+                : snapshot.Properties?.Name ?? _name;
+            var description = _properties?.Description ?? snapshot.Properties?.Description ?? string.Empty;
+            NameBox.Text = name;
+            DescriptionBox.Text = description;
+
+            _ownerId = _properties?.OwnerId ?? snapshot.OwnerId;
+            _creatorId = _properties?.CreatorId ?? Guid.Empty;
+            var groupId = _properties?.GroupId ?? Guid.Empty;
+            UpdateResidentLink(OwnerLinkButton, _ownerId, "Owner");
+            UpdateResidentLink(CreatorLinkButton, _creatorId, "Creator");
+            GroupText.Text = groupId == Guid.Empty ? "(none)" : $"{groupId:D}";
+            LinksetText.Text =
+                $"Local ID {snapshot.LocalId} · linkset prims {snapshot.LinksetPrimCount?.ToString(CultureInfo.InvariantCulture) ?? "?"}"
+                + $" · flags: {snapshot.Flags}";
+
+            ContentsSummaryText.Text = snapshot.Flags.HasFlag(ObjectFlags.InventoryEmpty)
+                ? "The object reports an empty task inventory."
+                : "The object reports task-inventory items. Open the contents window for the item list and actions.";
+        }
+
+        /// <summary>
+        /// Renders a resident UUID as the standard accent-coloured link with the resolved name and
+        /// the shared resident context menu (profile, IM, friend, teleport, report, block, copy).
+        /// </summary>
+        private void UpdateResidentLink(Button button, Guid agentId, string label)
+        {
+            if (agentId == Guid.Empty)
+            {
+                button.Content = "(unknown)";
+                button.IsEnabled = false;
+                button.ContextMenu = null;
+                AutomationProperties.SetName(button, $"{label}: unknown");
+                ToolTip.SetTip(button, null);
+                return;
+            }
+
+            var name = _residentNames.TryGetValue(agentId, out var resolved) && string.IsNullOrWhiteSpace(resolved) == false
+                ? resolved
+                : _owner?.DisplayNameFor(agentId, string.Empty) ?? string.Empty;
+            var display = string.IsNullOrWhiteSpace(name) ? agentId.ToString("D") : name;
+            button.Content = display;
+            button.IsEnabled = _owner is not null;
+            AutomationProperties.SetName(button, $"{label}: {display}");
+            ToolTip.SetTip(
+                button,
+                $"{display}\n{agentId:D}\nClick to view the profile; right-click for resident actions.");
+            button.ContextMenu = _owner is null ? null : ResidentMenu.Build(_owner, this, agentId, display);
+        }
+
+        private void OnOwnerLinkClick(object? sender, RoutedEventArgs e)
+        {
+            OpenResidentProfile(_ownerId, OwnerLinkButton);
+        }
+
+        private void OnCreatorLinkClick(object? sender, RoutedEventArgs e)
+        {
+            OpenResidentProfile(_creatorId, CreatorLinkButton);
+        }
+
+        private void OpenResidentProfile(Guid agentId, Button button)
+        {
+            if (_owner is null || agentId == Guid.Empty)
+            {
+                return;
+            }
+
+            var name = button.Content?.ToString() ?? agentId.ToString("D");
+            _owner.RequestResidentProfile(agentId, name);
+        }
+
+        /// <summary>
+        /// Enables exactly what the current permissions allow: move/rotate need CanMove, size and
+        /// every other property need CanModify, and Lock needs self-ownership as well.
+        /// </summary>
+        private void SetEditable()
+        {
+            var canMove = _canMove;
+            var canModify = _canModify;
+
+            PositionXBox.IsReadOnly = canMove == false;
+            PositionYBox.IsReadOnly = canMove == false;
+            PositionZBox.IsReadOnly = canMove == false;
+            RotationXBox.IsReadOnly = canMove == false;
+            RotationYBox.IsReadOnly = canMove == false;
+            RotationZBox.IsReadOnly = canMove == false;
+            ScaleXBox.IsReadOnly = canModify == false;
+            ScaleYBox.IsReadOnly = canModify == false;
+            ScaleZBox.IsReadOnly = canModify == false;
+            ApplyButton.IsEnabled = canMove || canModify;
+
+            LockedCheck.IsEnabled = canModify && _ownedByYou;
+            PhysicalCheck.IsEnabled = canModify;
+            TemporaryCheck.IsEnabled = canModify;
+            PhantomCheck.IsEnabled = canModify;
+            SearchCheck.IsEnabled = canModify;
+            ClickActionBox.IsEnabled = canModify;
+            MaterialBox.IsEnabled = canModify;
+            KindBox.IsEnabled = canModify;
+            ApplyKindButton.IsEnabled = canModify;
+            LinkButton.IsEnabled = canModify && _rootIds.Count > 1;
+            UnlinkButton.IsEnabled = canModify && (_snapshot?.LinksetPrimCount ?? 1) > 1;
+            NameBox.IsReadOnly = canModify == false;
+            DescriptionBox.IsReadOnly = canModify == false;
+            SaveTextButton.IsEnabled = canModify;
+            // LLViewerObject::allowOpen: the task inventory opens for its owner or an effective modifier.
+            OpenContentsButton.IsEnabled = canModify || _ownedByYou;
+
+            LightEnabledCheck.IsEnabled = canModify;
+            LightRedBox.IsReadOnly = canModify == false;
+            LightGreenBox.IsReadOnly = canModify == false;
+            LightBlueBox.IsReadOnly = canModify == false;
+            LightAlphaBox.IsReadOnly = canModify == false;
+            LightRadiusBox.IsReadOnly = canModify == false;
+            LightCutoffBox.IsReadOnly = canModify == false;
+            LightFalloffBox.IsReadOnly = canModify == false;
+            ApplyLightButton.IsEnabled = canModify;
+            ClearLightButton.IsEnabled = canModify;
+
+            FlexibleEnabledCheck.IsEnabled = canModify;
+            FlexTensionBox.IsReadOnly = canModify == false;
+            FlexAirFrictionBox.IsReadOnly = canModify == false;
+            FlexGravityBox.IsReadOnly = canModify == false;
+            FlexWindBox.IsReadOnly = canModify == false;
+            ApplyFlexibleButton.IsEnabled = canModify;
+            ClearFlexibleButton.IsEnabled = canModify;
+
+            // A sculpt replaces the volume geometry; the official floater hides every shape control
+            // for MI_SCULPT (llpanelobject.cpp updateShapeControls), so keep the block read-only.
+            var canShape = canModify && _snapshot?.ExtraParams?.Sculpt is null;
+            ShapeCutBeginBox.IsReadOnly = canShape == false;
+            ShapeCutEndBox.IsReadOnly = canShape == false;
+            ShapeSliceBeginBox.IsReadOnly = canShape == false;
+            ShapeSliceEndBox.IsReadOnly = canShape == false;
+            ShapeHollowBox.IsReadOnly = canShape == false;
+            ShapeHoleShapeBox.IsEnabled = canShape;
+            ShapeTwistBeginBox.IsReadOnly = canShape == false;
+            ShapeTwistBox.IsReadOnly = canShape == false;
+            ShapeTaperXBox.IsReadOnly = canShape == false;
+            ShapeTaperYBox.IsReadOnly = canShape == false;
+            ShapeShearXBox.IsReadOnly = canShape == false;
+            ShapeShearYBox.IsReadOnly = canShape == false;
+            ShapeHoleSizeXBox.IsReadOnly = canShape == false;
+            ShapeHoleSizeYBox.IsReadOnly = canShape == false;
+            ShapeRevolutionsBox.IsReadOnly = canShape == false;
+            ShapeSkewBox.IsReadOnly = canShape == false;
+            ShapeRadiusOffsetBox.IsReadOnly = canShape == false;
+            ApplyShapeParametersButton.IsEnabled = canShape;
+
+            TextureIdBox.IsReadOnly = canModify == false;
+            ColorRedBox.IsReadOnly = canModify == false;
+            ColorGreenBox.IsReadOnly = canModify == false;
+            ColorBlueBox.IsReadOnly = canModify == false;
+            ColorAlphaBox.IsReadOnly = canModify == false;
+            GlowBox.IsReadOnly = canModify == false;
+            ShinyBox.IsEnabled = canModify;
+            BumpBox.IsEnabled = canModify;
+            MappingBox.IsEnabled = canModify;
+            FullbrightCheck.IsEnabled = canModify;
+            OffsetSBox.IsReadOnly = canModify == false;
+            OffsetTBox.IsReadOnly = canModify == false;
+            ScaleSBox.IsReadOnly = canModify == false;
+            ScaleTBox.IsReadOnly = canModify == false;
+            TextureRotationBox.IsReadOnly = canModify == false;
+            ApplyFaceButton.IsEnabled = canModify;
+        }
+
+        private string PermissionSummary(string target)
+        {
+            return (_canMove, _canModify) switch
+            {
+                (true, true) => $"You can move, rotate and modify {target}.",
+                (true, false) => $"You can move and rotate {target}, but cannot change size or other properties.",
+                (false, true) => $"You can change size and properties of {target}, but cannot move or rotate it.",
+                _ => $"You do not have move or modify permission for {target}; the editor is read-only.",
+            };
+        }
+
+        private static IReadOnlyList<Guid> NormalizeRoots(Guid objectId, IReadOnlyList<Guid>? rootIds)
+        {
+            var roots = rootIds is { Count: > 0 }
+                ? rootIds.Where(id => id != Guid.Empty).Distinct().ToArray()
+                : [objectId];
+            return roots
+                .Where(id => id != objectId)
+                .Prepend(objectId)
+                .Distinct()
+                .ToArray();
+        }
+
+        private static string DisplayNameOf(WorldObjectSnapshot snapshot, string fallback)
+        {
+            return snapshot.Properties?.Name is { Length: > 0 } propertyName
+                ? propertyName
+                : snapshot.Text is { Length: > 0 } text
+                    ? text
+                    : fallback;
+        }
+
+        private async Task LoadPropertiesAsync()
+        {
+            if (_owner is null || _objectId == Guid.Empty)
+            {
+                return;
+            }
+
+            var properties = await _owner.LoadObjectPropertiesAsync(_objectId);
+            if (properties is null || properties.Id != _objectId)
+            {
+                return;
+            }
+
+            _properties = properties;
+            RefreshFromScene();
+
+            var ids = new[] { properties.OwnerId, properties.CreatorId }
+                .Where(id => id != Guid.Empty)
+                .Distinct()
+                .ToArray();
+            if (ids.Length == 0)
+            {
+                return;
+            }
+
+            try
+            {
+                var names = await _owner.ResolveResidentNamesAsync(ids, _owner.SessionToken);
+                foreach (var pair in names)
+                {
+                    if (string.IsNullOrWhiteSpace(pair.Value) == false)
+                    {
+                        _residentNames[pair.Key] = pair.Value;
+                    }
+                }
+
+                RefreshFromScene();
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                // The UUID stays as the clickable fallback when the name service is unavailable.
+                SetStatus($"Could not resolve resident names: {exception.Message}");
+            }
+        }
+
+        private async Task LoadFaceAsync()
+        {
+            if (_owner is null || _objectId == Guid.Empty)
+            {
+                return;
+            }
+
+            if (TryReadFace(FaceBox.Text, out var face, out var error) == false)
+            {
+                FaceInfoText.Text = error;
+                return;
+            }
+
+            var value = await _owner.LoadObjectSurfaceFaceAsync(_objectId, face);
+            if (value is null)
+            {
+                FaceInfoText.Text = $"Face {face} could not be read.";
+                TextureStatusText.Text = "The simulator did not return the face.";
+                return;
+            }
+
+            _loadedFace = face;
+            _faceValue = value;
+            RefreshTextureFields(face, value);
+            FaceInfoText.Text = $"Face {face} loaded.";
+            TextureStatusText.Text = "Face values loaded from the current object update.";
+        }
+
+        private void RefreshTextureFields(int face, ObjectSurfaceFace value)
+        {
+            _refreshing = true;
+            try
+            {
+                FaceBox.Text = face.ToString(CultureInfo.InvariantCulture);
+                TextureIdBox.Text = value.TextureId.ToString("D");
+                ColorRedBox.Text = value.Red.ToString(CultureInfo.InvariantCulture);
+                ColorGreenBox.Text = value.Green.ToString(CultureInfo.InvariantCulture);
+                ColorBlueBox.Text = value.Blue.ToString(CultureInfo.InvariantCulture);
+                ColorAlphaBox.Text = value.Alpha.ToString(CultureInfo.InvariantCulture);
+                GlowBox.Text = value.Glow.ToString(CultureInfo.InvariantCulture);
+                SelectChoice(ShinyBox, value.Shiny);
+                SelectChoice(BumpBox, value.Bumpmap);
+                SelectChoice(MappingBox, value.TexGen);
+                FullbrightCheck.IsChecked = value.Fullbright;
+                OffsetSBox.Text = value.OffsetS.ToString(CultureInfo.InvariantCulture);
+                OffsetTBox.Text = value.OffsetT.ToString(CultureInfo.InvariantCulture);
+                ScaleSBox.Text = Format(value.ScaleS);
+                ScaleTBox.Text = Format(value.ScaleT);
+                TextureRotationBox.Text = value.Rotation.ToString(CultureInfo.InvariantCulture);
+            }
+            finally
+            {
+                _refreshing = false;
+            }
+        }
+
+        private async void OnApplyClick(object? sender, RoutedEventArgs e)
+        {
+            if (_owner is null || _snapshot is null)
+            {
+                return;
+            }
+
+            if (_canMove == false && _canModify == false)
+            {
+                SetStatus(_rootIds.Count > 1
+                    ? "You need move or modify permission for every selected root."
+                    : "You do not have move or modify permission for this object.");
+                return;
+            }
+
+            if (ObjectTransformFields.TryParsePosition(
+                    PositionXBox.Text, PositionYBox.Text, PositionZBox.Text, out var position, out var error) == false
+                || ObjectTransformFields.TryParseRotation(
+                    RotationXBox.Text, RotationYBox.Text, RotationZBox.Text, out var rotationDegrees, out error) == false
+                || ObjectTransformFields.TryParseScale(
+                    ScaleXBox.Text, ScaleYBox.Text, ScaleZBox.Text, out var scale, out error) == false)
+            {
+                SetStatus(error ?? "Enter valid transform values.");
+                return;
+            }
+
+            Quaternion rotation;
+            try
+            {
+                rotation = SecondLifeRotation.FromEulerDegrees(rotationDegrees);
+            }
+            catch (ArgumentOutOfRangeException exception)
+            {
+                SetStatus(exception.Message);
+                return;
+            }
+
+            ApplyButton.IsEnabled = false;
+            SetStatus("Applying…");
+            try
+            {
+                if (_rootIds.Count > 1)
+                {
+                    var batch = await _owner.ApplyObjectGroupTransformAsync(
+                        _objectId,
+                        _rootIds,
+                        position,
+                        rotation,
+                        scale,
+                        move: _canMove,
+                        resize: _canModify);
+                    if (batch.Success)
+                    {
+                        RefreshFromScene();
+                        SetStatus($"Applied the transform to {_rootIds.Count} roots.");
+                    }
+                    else
+                    {
+                        SetStatus($"Could not apply the transform: {batch.Error}");
+                    }
+                }
+                else
+                {
+                    var outcome = await _owner.ApplyObjectTransformAsync(
+                        _objectId,
+                        position,
+                        rotation,
+                        scale,
+                        move: _canMove,
+                        resize: _canModify);
+                    if (outcome.Success)
+                    {
+                        RefreshFromScene();
+                        SetStatus("Applied the transform.");
+                    }
+                    else
+                    {
+                        SetStatus($"Could not apply the transform: {outcome.Error}");
+                    }
+                }
+            }
+            finally
+            {
+                ApplyButton.IsEnabled = _canMove || _canModify;
+            }
+        }
+
+        private async void OnLockedChanged(object? sender, RoutedEventArgs e)
+        {
+            if (_refreshing || _owner is null || _canModify == false)
+            {
+                return;
+            }
+
+            var outcome = await _owner.ApplyObjectLockedAsync(_rootIds, LockedCheck.IsChecked == true);
+            SetStatus(Describe(outcome, "Lock state"));
+            RefreshFromScene();
+        }
+
+        private async void OnBehaviorChanged(object? sender, RoutedEventArgs e)
+        {
+            if (_refreshing || _owner is null || _canModify == false)
+            {
+                return;
+            }
+
+            var behavior = new ObjectBehavior(
+                Physics: PhysicalCheck.IsChecked == true,
+                Temporary: TemporaryCheck.IsChecked == true,
+                Phantom: PhantomCheck.IsChecked == true);
+            var outcome = await _owner.ApplyObjectBehaviorAsync(_rootIds, behavior);
+            SetStatus(Describe(outcome, "Object flags"));
+            RefreshFromScene();
+        }
+
+        private async void OnSearchChanged(object? sender, RoutedEventArgs e)
+        {
+            if (_refreshing || _owner is null || _canModify == false)
+            {
+                return;
+            }
+
+            var outcome = await _owner.ApplyObjectIncludeInSearchAsync(
+                _rootIds,
+                SearchCheck.IsChecked == true);
+            SetStatus(Describe(outcome, "Show in search"));
+            RefreshFromScene();
+        }
+
+        private async void OnClickActionChanged(object? sender, SelectionChangedEventArgs e)
+        {
+            if (_refreshing || _owner is null || _canModify == false)
+            {
+                return;
+            }
+
+            if (ClickActionBox.SelectedItem is not Choice<ObjectClickAction> choice)
+            {
+                return;
+            }
+
+            var outcome = await _owner.ApplyObjectClickActionAsync(_rootIds, choice.Value);
+            SetStatus(Describe(outcome, "Click action"));
+            RefreshFromScene();
+        }
+
+        private async void OnMaterialChanged(object? sender, SelectionChangedEventArgs e)
+        {
+            if (_refreshing || _owner is null || _canModify == false)
+            {
+                return;
+            }
+
+            if (MaterialBox.SelectedItem is not Choice<ObjectMaterial> choice)
+            {
+                return;
+            }
+
+            var outcome = await _owner.ApplyObjectMaterialAsync(_rootIds, choice.Value);
+            SetStatus(Describe(outcome, "Surface material"));
+            RefreshFromScene();
+        }
+
+        private async void OnLinkClick(object? sender, RoutedEventArgs e)
+        {
+            if (_owner is null || _canModify == false)
+            {
+                return;
+            }
+
+            var outcome = await _owner.LinkSelectedObjectRootsAsync(_rootIds);
+            if (outcome.Success)
+            {
+                // The first selected root is the link root; keep the editor focused on it.
+                _rootIds = [_objectId];
+            }
+
+            SetStatus(Describe(outcome, "Link"));
+            RefreshFromScene();
+        }
+
+        private async void OnUnlinkClick(object? sender, RoutedEventArgs e)
+        {
+            if (_owner is null || _canModify == false)
+            {
+                return;
+            }
+
+            var outcome = await _owner.UnlinkSelectedObjectAsync(_objectId);
+            SetStatus(Describe(outcome, "Unlink"));
+            RefreshFromScene();
+        }
+
+        private async void OnApplyKindClick(object? sender, RoutedEventArgs e)
+        {
+            if (_owner is null || _canModify == false)
+            {
+                return;
+            }
+
+            if (KindBox.SelectedItem is not Choice<PrimitiveKind> choice)
+            {
+                return;
+            }
+
+            var outcome = await _owner.ApplyObjectKindAsync(_objectId, choice.Value);
+            SetStatus(Describe(outcome, "Primitive shape"));
+            RefreshFromScene();
+        }
+
+        private async void OnApplyShapeParametersClick(object? sender, RoutedEventArgs e)
+        {
+            if (_owner is null || _canModify == false)
+            {
+                return;
+            }
+
+            if (_snapshot?.Shape is not { } baseline)
+            {
+                SetStatus("The object's shape parameters have not been observed yet; refresh and retry.");
+                return;
+            }
+
+            if (_snapshot.ExtraParams?.Sculpt is not null)
+            {
+                SetStatus("A sculpted prim's volume parameters are not editable; clear the sculpt first.");
+                return;
+            }
+
+            var twistMax = ObjectShapeParameterConversion.TwistMaxDegrees(baseline);
+            if (TryReadFloat(ShapeCutBeginBox.Text, "path cut begin", 0f, 0.98f, out var cutBegin, out var error) == false
+                || TryReadFloat(ShapeCutEndBox.Text, "path cut end", 0.02f, 1f, out var cutEnd, out error) == false
+                || TryReadFloat(ShapeSliceBeginBox.Text, "slice begin", 0f, 0.98f, out var sliceBegin, out error) == false
+                || TryReadFloat(ShapeSliceEndBox.Text, "slice end", 0.02f, 1f, out var sliceEnd, out error) == false
+                || TryReadFloat(ShapeHollowBox.Text, "hollow", 0f, 1f, out var hollow, out error) == false
+                || TryReadFloat(ShapeTwistBeginBox.Text, "twist begin", -twistMax, twistMax, out var twistBegin, out error) == false
+                || TryReadFloat(ShapeTwistBox.Text, "twist end", -twistMax, twistMax, out var twist, out error) == false
+                || TryReadFloat(ShapeTaperXBox.Text, "taper X", -1f, 1f, out var taperX, out error) == false
+                || TryReadFloat(ShapeTaperYBox.Text, "taper Y", -1f, 1f, out var taperY, out error) == false
+                || TryReadFloat(ShapeShearXBox.Text, "top shear X", -0.5f, 0.5f, out var shearX, out error) == false
+                || TryReadFloat(ShapeShearYBox.Text, "top shear Y", -0.5f, 0.5f, out var shearY, out error) == false
+                || TryReadFloat(ShapeHoleSizeXBox.Text, "hole size X", 0f, 1f, out var holeX, out error) == false
+                || TryReadFloat(ShapeHoleSizeYBox.Text, "hole size Y", 0f, 1f, out var holeY, out error) == false
+                || TryReadFloat(ShapeRevolutionsBox.Text, "revolutions", 1f, 4f, out var revolutions, out error) == false
+                || TryReadFloat(ShapeSkewBox.Text, "skew", -1f, 1f, out var skew, out error) == false
+                || TryReadFloat(ShapeRadiusOffsetBox.Text, "radius offset", -1f, 1f, out var radiusOffset, out error) == false)
+            {
+                SetStatus(error ?? "Enter valid shape parameter values.");
+                return;
+            }
+
+            if (cutBegin > cutEnd - 0.02f)
+            {
+                SetStatus("Path cut begin must be at least 0.02 below the end.");
+                return;
+            }
+
+            if (sliceBegin > sliceEnd - 0.02f)
+            {
+                SetStatus("Slice begin must be at least 0.02 below the end.");
+                return;
+            }
+
+            var holeShape = ShapeHoleShapeBox.SelectedItem is Choice<int> choice ? choice.Value : 0;
+            var shape = baseline with
+            {
+                PathBegin = ObjectShapeParameterConversion.WireCutBegin(cutBegin),
+                PathEnd = ObjectShapeParameterConversion.WireCutEnd(cutEnd),
+                ProfileBegin = ObjectShapeParameterConversion.WireSliceBegin(sliceBegin),
+                ProfileEnd = ObjectShapeParameterConversion.WireSliceEnd(sliceEnd),
+                ProfileHollow = ObjectShapeParameterConversion.WireHollow(hollow),
+                PathTwistBegin = ObjectShapeParameterConversion.WireTwistBegin(twistBegin, twistMax),
+                PathTwist = ObjectShapeParameterConversion.WireTwist(twist, twistMax),
+                PathTaperX = ObjectShapeParameterConversion.WireTaperX(taperX),
+                PathTaperY = ObjectShapeParameterConversion.WireTaperY(taperY),
+                PathShearX = ObjectShapeParameterConversion.WireShearX(shearX),
+                PathShearY = ObjectShapeParameterConversion.WireShearY(shearY),
+                PathScaleX = ObjectShapeParameterConversion.WireDisplayScaleX(holeX, _snapshot.Kind),
+                PathScaleY = ObjectShapeParameterConversion.WireDisplayScaleY(holeY, _snapshot.Kind),
+                PathRevolutions = ObjectShapeParameterConversion.WireRevolutions(revolutions),
+                PathSkew = ObjectShapeParameterConversion.WireSkew(skew),
+                PathRadiusOffset = ObjectShapeParameterConversion.WireRadiusOffset(radiusOffset),
+            };
+            shape = ObjectShapeParameterConversion.WithHoleShape(shape, holeShape);
+
+            var outcome = await _owner.ApplyObjectShapeParametersAsync(_objectId, shape);
+            SetStatus(Describe(outcome, "Shape parameters"));
+            RefreshFromScene();
+        }
+
+        private async void OnApplyLightClick(object? sender, RoutedEventArgs e)
+        {
+            if (_owner is null || _canModify == false)
+            {
+                return;
+            }
+
+            if (TryReadByte(LightRedBox.Text, "light red", out var red, out var error) == false
+                || TryReadByte(LightGreenBox.Text, "light green", out var green, out error) == false
+                || TryReadByte(LightBlueBox.Text, "light blue", out var blue, out error) == false
+                || TryReadByte(LightAlphaBox.Text, "light alpha", out var alpha, out error) == false
+                || TryReadFloat(LightRadiusBox.Text, "light radius", ObjectLight.MinimumRadius, ObjectLight.MaximumRadius, out var radius, out error) == false
+                || TryReadFloat(LightCutoffBox.Text, "light cutoff", ObjectLight.MinimumCutoff, ObjectLight.MaximumCutoff, out var cutoff, out error) == false
+                || TryReadFloat(LightFalloffBox.Text, "light falloff", ObjectLight.MinimumFalloff, ObjectLight.MaximumFalloff, out var falloff, out error) == false)
+            {
+                SetStatus(error ?? "Enter valid light values.");
+                return;
+            }
+
+            var outcome = await _owner.ApplyObjectLightAsync(
+                _objectId,
+                new ObjectLight(red, green, blue, alpha, radius, cutoff, falloff));
+            SetStatus(Describe(outcome, "Light"));
+            RefreshFromScene();
+        }
+
+        private async void OnClearLightClick(object? sender, RoutedEventArgs e)
+        {
+            if (_owner is null || _canModify == false)
+            {
+                return;
+            }
+
+            var outcome = await _owner.ClearObjectLightAsync(_objectId);
+            SetStatus(Describe(outcome, "Clear light"));
+            RefreshFromScene();
+        }
+
+        private async void OnLightEnabledChanged(object? sender, RoutedEventArgs e)
+        {
+            if (_refreshing || _owner is null || _canModify == false)
+            {
+                return;
+            }
+
+            if (LightEnabledCheck.IsChecked == true)
+            {
+                OnApplyLightClick(sender, e);
+                return;
+            }
+
+            var outcome = await _owner.ClearObjectLightAsync(_objectId);
+            SetStatus(Describe(outcome, "Clear light"));
+            RefreshFromScene();
+        }
+
+        private async void OnApplyFlexibleClick(object? sender, RoutedEventArgs e)
+        {
+            if (_owner is null || _canModify == false)
+            {
+                return;
+            }
+
+            if (TryReadFloat(FlexTensionBox.Text, "tension", 0, ObjectFlexible.MaximumTension, out var tension, out var error) == false
+                || TryReadFloat(FlexAirFrictionBox.Text, "air friction", 0, ObjectFlexible.MaximumAirFriction, out var airFriction, out error) == false
+                || TryReadFloat(FlexGravityBox.Text, "gravity", ObjectFlexible.MinimumGravity, ObjectFlexible.MaximumGravity, out var gravity, out error) == false
+                || TryReadFloat(FlexWindBox.Text, "wind sensitivity", 0, ObjectFlexible.MaximumWindSensitivity, out var wind, out error) == false)
+            {
+                SetStatus(error ?? "Enter valid flexible-path values.");
+                return;
+            }
+
+            var outcome = await _owner.ApplyObjectFlexibleAsync(
+                _objectId,
+                new ObjectFlexible(tension, airFriction, gravity, wind, Vector3.Zero));
+            SetStatus(Describe(outcome, "Flexible path"));
+            RefreshFromScene();
+        }
+
+        private async void OnClearFlexibleClick(object? sender, RoutedEventArgs e)
+        {
+            if (_owner is null || _canModify == false)
+            {
+                return;
+            }
+
+            var outcome = await _owner.ClearObjectFlexibleAsync(_objectId);
+            SetStatus(Describe(outcome, "Clear flexible path"));
+            RefreshFromScene();
+        }
+
+        private async void OnFlexibleEnabledChanged(object? sender, RoutedEventArgs e)
+        {
+            if (_refreshing || _owner is null || _canModify == false)
+            {
+                return;
+            }
+
+            if (FlexibleEnabledCheck.IsChecked == true)
+            {
+                OnApplyFlexibleClick(sender, e);
+                return;
+            }
+
+            var outcome = await _owner.ClearObjectFlexibleAsync(_objectId);
+            SetStatus(Describe(outcome, "Clear flexible path"));
+            RefreshFromScene();
+        }
+
+        private async void OnLoadFaceClick(object? sender, RoutedEventArgs e)
+        {
+            if (_refreshing)
+            {
+                return;
+            }
+
+            await LoadFaceAsync();
+        }
+
+        private void OnBlankTextureClick(object? sender, RoutedEventArgs e)
+        {
+            TextureIdBox.Text = Guid.Empty.ToString("D");
+        }
+
+        private async void OnApplyFaceClick(object? sender, RoutedEventArgs e)
+        {
+            if (_owner is null || _canModify == false)
+            {
+                return;
+            }
+
+            if (TryReadFace(FaceBox.Text, out var face, out var error) == false
+                || TryReadGuid(TextureIdBox.Text, out var textureId, out error) == false
+                || TryReadByte(ColorRedBox.Text, "red", out var red, out error) == false
+                || TryReadByte(ColorGreenBox.Text, "green", out var green, out error) == false
+                || TryReadByte(ColorBlueBox.Text, "blue", out var blue, out error) == false
+                || TryReadByte(ColorAlphaBox.Text, "alpha", out var alpha, out error) == false
+                || TryReadByte(GlowBox.Text, "glow", out var glow, out error) == false
+                || TryReadLong(OffsetSBox.Text, "offset S", out var offsetS, out error) == false
+                || TryReadLong(OffsetTBox.Text, "offset T", out var offsetT, out error) == false
+                || TryReadFloat(ScaleSBox.Text, "scale S", -1000, 1000, out var scaleS, out error) == false
+                || TryReadFloat(ScaleTBox.Text, "scale T", -1000, 1000, out var scaleT, out error) == false
+                || TryReadLong(TextureRotationBox.Text, "rotation", out var rotation, out error) == false)
+            {
+                SetStatus(error ?? "Enter valid face values.");
+                return;
+            }
+
+            var shiny = SelectedValue(ShinyBox, (byte)0);
+            var bump = SelectedValue(BumpBox, (byte)0);
+            var mapping = SelectedValue(MappingBox, (byte)0);
+            var mediaFlags = (byte)((_faceValue?.MediaFlags ?? 0) & ~0x06);
+            mediaFlags |= (byte)((mapping & 0x03) << 1);
+            var packed = (byte)((bump & 0x1F)
+                | (FullbrightCheck.IsChecked == true ? 0x20 : 0)
+                | ((shiny & 0x03) << 6));
+            var value = new ObjectSurfaceFace(
+                textureId,
+                red,
+                green,
+                blue,
+                alpha,
+                scaleS,
+                scaleT,
+                checked((short)offsetS),
+                checked((short)offsetT),
+                checked((short)rotation),
+                packed,
+                mediaFlags,
+                glow,
+                _faceValue?.MaterialId ?? Guid.Empty);
+            var outcome = await _owner.ApplyObjectSurfaceFaceAsync(_objectId, face, value);
+            SetStatus(Describe(outcome, "Texture face"));
+            await LoadFaceAsync();
+        }
+
+        private async void OnSaveTextClick(object? sender, RoutedEventArgs e)
+        {
+            if (_owner is null || _canModify == false)
+            {
+                return;
+            }
+
+            var outcome = await _owner.ApplyObjectTextAsync(
+                _objectId,
+                NameBox.Text ?? string.Empty,
+                DescriptionBox.Text ?? string.Empty);
+            SetStatus(Describe(outcome, "Name and description"));
+            await LoadPropertiesAsync();
+        }
+
+        /// <summary>
+        /// Loads the face's base asset with the streamed override delta applied (the document
+        /// LLMaterialEditor edits) and fills the PBR tab. Faces without a base material are
+        /// refused, matching the official editor's getRenderMaterialID precondition.
+        /// </summary>
+        private async Task LoadPbrFaceAsync()
+        {
+            if (_owner is null || _objectId == Guid.Empty)
+            {
+                return;
+            }
+
+            if (TryReadFace(PbrFaceBox.Text, out var face, out var error) == false)
+            {
+                PbrFaceInfoText.Text = error;
+                return;
+            }
+
+            try
+            {
+                var loaded = await _owner.LoadPbrFaceMaterialAsync(_objectId, face, _owner.SessionToken);
+                if (loaded is null)
+                {
+                    _pbrMaterial = null;
+                    _pbrLoadedFace = -1;
+                    PbrFaceInfoText.Text = $"Face {face} has no base PBR material.";
+                    PbrStatusText.Text = "Overrides require a base material on this face.";
+                    SetPbrEditable(false);
+                    return;
+                }
+
+                _pbrLoadedFace = face;
+                _pbrMaterial = loaded.Material;
+                RefreshPbrFields(loaded);
+                SetPbrEditable(_canModify);
+                PbrFaceInfoText.Text = $"Face {face} loaded ({(loaded.HasOverride ? "override" : "base material")}).";
+                PbrStatusText.Text = loaded.MaterialId == Guid.Empty || loaded.MaterialId == MaterialCodec.BlankAssetId
+                    ? "The face uses the default PBR material."
+                    : $"Base material {loaded.MaterialId:D}.";
+            }
+            catch (Exception exception) when (exception is GridException or FormatException
+                or InvalidOperationException or HttpRequestException)
+            {
+                _pbrMaterial = null;
+                _pbrLoadedFace = -1;
+                PbrFaceInfoText.Text = $"PBR face {face} could not be loaded.";
+                PbrStatusText.Text = exception.Message;
+                SetPbrEditable(false);
+            }
+        }
+
+        private void RefreshPbrFields(MainViewModel.PbrFaceMaterial loaded)
+        {
+            _refreshing = true;
+            try
+            {
+                var material = loaded.Material;
+                PbrFaceBox.Text = loaded.Face.ToString(CultureInfo.InvariantCulture);
+                PbrMaterialIdBox.Text = loaded.MaterialId == Guid.Empty
+                    || loaded.MaterialId == MaterialCodec.BlankAssetId
+                        ? string.Empty
+                        : loaded.MaterialId.ToString("D");
+                PbrRedBox.Text = Format(material.BaseColor.X);
+                PbrGreenBox.Text = Format(material.BaseColor.Y);
+                PbrBlueBox.Text = Format(material.BaseColor.Z);
+                PbrAlphaBox.Text = Format(material.BaseColor.W);
+                PbrMetallicBox.Text = Format(material.MetallicFactor);
+                PbrRoughnessBox.Text = Format(material.RoughnessFactor);
+                PbrEmissiveRedBox.Text = Format(material.EmissiveColor.X);
+                PbrEmissiveGreenBox.Text = Format(material.EmissiveColor.Y);
+                PbrEmissiveBlueBox.Text = Format(material.EmissiveColor.Z);
+                SelectChoice(PbrAlphaModeBox, material.AlphaMode);
+                PbrCutoffBox.Text = Format(material.AlphaCutoff);
+                PbrDoubleSidedCheck.IsChecked = material.DoubleSided;
+                RefreshPbrTexture(PbrBaseColorTextureStateBox, PbrBaseColorTextureBox, material.BaseColorTexture);
+                RefreshPbrTexture(PbrNormalTextureStateBox, PbrNormalTextureBox, material.NormalTexture);
+                RefreshPbrTexture(PbrMetallicTextureStateBox, PbrMetallicTextureBox, material.MetallicRoughnessTexture);
+                RefreshPbrTexture(PbrEmissiveTextureStateBox, PbrEmissiveTextureBox, material.EmissiveTexture);
+            }
+            finally
+            {
+                _refreshing = false;
+            }
+        }
+
+        private static void RefreshPbrTexture(
+            ComboBox stateBox,
+            TextBox textureBox,
+            PbrTextureBinding binding)
+        {
+            SelectChoice(stateBox, binding.State);
+            textureBox.Text = binding.State == PbrTextureState.Texture
+                ? binding.TextureId.ToString("D")
+                : string.Empty;
+        }
+
+        private void OnPbrLoadClick(object? sender, RoutedEventArgs e)
+        {
+            _ = LoadPbrFaceAsync();
+        }
+
+        /// <summary>Opens the inventory texture picker and writes the chosen asset UUID into a slot.</summary>
+        private void OnPbrPickTextureClick(object? sender, RoutedEventArgs e)
+        {
+            if (_owner is null || sender is not Button { Tag: string slot })
+            {
+                return;
+            }
+
+            var window = new InventoryItemPickerWindow(
+                _owner,
+                InventoryPickKind.Texture,
+                assetId =>
+                {
+                    if (TryResolvePbrTexture(slot, out var stateBox, out var textureBox))
+                    {
+                        SelectChoice(stateBox, PbrTextureState.Texture);
+                        textureBox.Text = assetId.ToString("D");
+                        PbrStatusText.Text = $"Picked texture {assetId:D}.";
+                    }
+                },
+                slot);
+            window.Show(this);
+        }
+
+        private bool TryResolvePbrTexture(string slot, out ComboBox stateBox, out TextBox textureBox)
+        {
+            (stateBox, textureBox) = slot switch
+            {
+                "BaseColor" => (PbrBaseColorTextureStateBox, PbrBaseColorTextureBox),
+                "Normal" => (PbrNormalTextureStateBox, PbrNormalTextureBox),
+                "Metallic" => (PbrMetallicTextureStateBox, PbrMetallicTextureBox),
+                "Emissive" => (PbrEmissiveTextureStateBox, PbrEmissiveTextureBox),
+                _ => (null!, null!),
+            };
+            return stateBox is not null;
+        }
+
+        private void OnPbrPickMaterialClick(object? sender, RoutedEventArgs e)
+        {
+            if (_owner is null)
+            {
+                return;
+            }
+
+            var window = new InventoryItemPickerWindow(
+                _owner,
+                InventoryPickKind.Material,
+                assetId =>
+                {
+                    PbrMaterialIdBox.Text = assetId.ToString("D");
+                    PbrStatusText.Text = "Picked a base material; press Assign to apply it.";
+                },
+                CurrentName());
+            window.Show(this);
+        }
+
+        private async void OnPbrAssignMaterialClick(object? sender, RoutedEventArgs e)
+        {
+            if (_owner is null || _canModify == false)
+            {
+                return;
+            }
+
+            if (TryReadFace(PbrFaceBox.Text, out var face, out var error) == false)
+            {
+                PbrStatusText.Text = error ?? "Enter a valid face.";
+                return;
+            }
+
+            if (Guid.TryParse(PbrMaterialIdBox.Text, out var assetId) == false || assetId == Guid.Empty)
+            {
+                PbrStatusText.Text = "Pick a material asset first.";
+                return;
+            }
+
+            var targets = _rootIds.Count > 0 ? _rootIds : [_objectId];
+            var outcome = await _owner.AssignPbrBaseMaterialAsync(
+                targets,
+                face,
+                assetId,
+                _owner.SessionToken);
+            PbrStatusText.Text = Describe(outcome, "PBR base material");
+            if (outcome.Success)
+            {
+                await LoadPbrFaceAsync();
+            }
+        }
+
+        private async void OnPbrApplyClick(object? sender, RoutedEventArgs e)
+        {
+            if (_owner is null || _canModify == false)
+            {
+                return;
+            }
+
+            if (TryReadPbrMaterial(out var material, out var face, out var error) == false)
+            {
+                PbrStatusText.Text = error ?? "Enter valid PBR values.";
+                return;
+            }
+
+            var targets = _rootIds.Count > 0 ? _rootIds : [_objectId];
+            var outcome = await _owner.ApplyPbrFaceMaterialAsync(targets, face, material, _owner.SessionToken);
+            PbrStatusText.Text = Describe(outcome, "PBR override");
+            if (outcome.Success)
+            {
+                // Show exactly what was sent; the simulator's override stream may arrive later.
+                _pbrMaterial = material;
+                _pbrLoadedFace = face;
+            }
+        }
+
+        private async void OnPbrClearClick(object? sender, RoutedEventArgs e)
+        {
+            if (_owner is null || _canModify == false)
+            {
+                return;
+            }
+
+            if (TryReadFace(PbrFaceBox.Text, out var face, out var error) == false)
+            {
+                PbrStatusText.Text = error ?? "Enter a valid face.";
+                return;
+            }
+
+            var targets = _rootIds.Count > 0 ? _rootIds : [_objectId];
+            var outcome = await _owner.ClearPbrFaceMaterialAsync(targets, face, _owner.SessionToken);
+            PbrStatusText.Text = Describe(outcome, "PBR override clear");
+        }
+
+        private bool TryReadPbrMaterial(
+            out PbrMaterialOverride material,
+            out int face,
+            out string? error)
+        {
+            material = PbrMaterialOverride.Default;
+            if (TryReadFace(PbrFaceBox.Text, out face, out error) == false
+                || TryReadUnit(PbrRedBox.Text, "base color red", out var red, out error) == false
+                || TryReadUnit(PbrGreenBox.Text, "base color green", out var green, out error) == false
+                || TryReadUnit(PbrBlueBox.Text, "base color blue", out var blue, out error) == false
+                || TryReadUnit(PbrAlphaBox.Text, "base color alpha", out var alpha, out error) == false
+                || TryReadUnit(PbrMetallicBox.Text, "metallic", out var metallic, out error) == false
+                || TryReadUnit(PbrRoughnessBox.Text, "roughness", out var roughness, out error) == false
+                || TryReadUnit(PbrEmissiveRedBox.Text, "emissive red", out var emissiveRed, out error) == false
+                || TryReadUnit(PbrEmissiveGreenBox.Text, "emissive green", out var emissiveGreen, out error) == false
+                || TryReadUnit(PbrEmissiveBlueBox.Text, "emissive blue", out var emissiveBlue, out error) == false
+                || TryReadUnit(PbrCutoffBox.Text, "alpha cutoff", out var cutoff, out error) == false
+                || TryReadPbrTexture(
+                    PbrBaseColorTextureStateBox, PbrBaseColorTextureBox, _pbrMaterial?.BaseColorTexture,
+                    "base color texture", out var baseColorTexture, out error) == false
+                || TryReadPbrTexture(
+                    PbrNormalTextureStateBox, PbrNormalTextureBox, _pbrMaterial?.NormalTexture,
+                    "normal texture", out var normalTexture, out error) == false
+                || TryReadPbrTexture(
+                    PbrMetallicTextureStateBox, PbrMetallicTextureBox, _pbrMaterial?.MetallicRoughnessTexture,
+                    "metallic-roughness texture", out var metallicTexture, out error) == false
+                || TryReadPbrTexture(
+                    PbrEmissiveTextureStateBox, PbrEmissiveTextureBox, _pbrMaterial?.EmissiveTexture,
+                    "emissive texture", out var emissiveTexture, out error) == false)
+            {
+                return false;
+            }
+
+            material = new PbrMaterialOverride(
+                baseColorTexture,
+                normalTexture,
+                metallicTexture,
+                emissiveTexture,
+                new Vector4(red, green, blue, alpha),
+                metallic,
+                roughness,
+                new Vector3(emissiveRed, emissiveGreen, emissiveBlue),
+                SelectedValue(PbrAlphaModeBox, PbrAlphaMode.Opaque),
+                cutoff,
+                PbrDoubleSidedCheck.IsChecked == true)
+            {
+                // The editor always writes explicit values, including default OPAQUE/single-sided.
+                AlphaModeSpecified = true,
+                DoubleSidedSpecified = true,
+            };
+            error = null;
+            return true;
+        }
+
+        private static bool TryReadPbrTexture(
+            ComboBox stateBox,
+            TextBox textureBox,
+            PbrTextureBinding? previous,
+            string label,
+            out PbrTextureBinding binding,
+            out string? error)
+        {
+            var state = SelectedValue(stateBox, PbrTextureState.Inherit);
+            var transform = previous?.EffectiveTransform ?? PbrTextureTransform.Default;
+            switch (state)
+            {
+                case PbrTextureState.Texture:
+                    if (TryReadGuid(textureBox.Text, out var textureId, out error) == false)
+                    {
+                        binding = PbrTextureBinding.Inherit;
+                        error = $"Enter the {label} UUID.";
+                        return false;
+                    }
+
+                    binding = new PbrTextureBinding(PbrTextureState.Texture, textureId, transform);
+                    break;
+                case PbrTextureState.None:
+                    binding = new PbrTextureBinding(PbrTextureState.None, Guid.Empty, transform);
+                    break;
+                default:
+                    binding = PbrTextureBinding.Inherit;
+                    break;
+            }
+
+            error = null;
+            return true;
+        }
+
+        private static bool TryReadUnit(string? text, string label, out float value, out string? error)
+        {
+            return TryReadFloat(text, label, 0f, 1f, out value, out error);
+        }
+
+        private void SetPbrEditable(bool editable)
+        {
+            ApplyPbrButton.IsEnabled = editable;
+            AssignPbrMaterialButton.IsEnabled = editable;
+            PbrRedBox.IsEnabled = editable;
+            PbrGreenBox.IsEnabled = editable;
+            PbrBlueBox.IsEnabled = editable;
+            PbrAlphaBox.IsEnabled = editable;
+            PbrMetallicBox.IsEnabled = editable;
+            PbrRoughnessBox.IsEnabled = editable;
+            PbrEmissiveRedBox.IsEnabled = editable;
+            PbrEmissiveGreenBox.IsEnabled = editable;
+            PbrEmissiveBlueBox.IsEnabled = editable;
+            PbrAlphaModeBox.IsEnabled = editable;
+            PbrCutoffBox.IsEnabled = editable;
+            PbrDoubleSidedCheck.IsEnabled = editable;
+            PbrBaseColorTextureStateBox.IsEnabled = editable;
+            PbrBaseColorTextureBox.IsEnabled = editable;
+            PbrNormalTextureStateBox.IsEnabled = editable;
+            PbrNormalTextureBox.IsEnabled = editable;
+            PbrMetallicTextureStateBox.IsEnabled = editable;
+            PbrMetallicTextureBox.IsEnabled = editable;
+            PbrEmissiveTextureStateBox.IsEnabled = editable;
+            PbrEmissiveTextureBox.IsEnabled = editable;
+        }
+
+        private void OnPropertiesClick(object? sender, RoutedEventArgs e)
+        {
+            _owner?.RequestObjectProperties(_objectId, CurrentName());
+        }
+
+        private void OnOpenContentsClick(object? sender, RoutedEventArgs e)
+        {
+            if (_owner is null)
+            {
+                return;
+            }
+
+            var window = new ObjectContentsWindow(_owner, _objectId, CurrentName());
+            window.Show(this);
+        }
+
+        private string CurrentName()
+        {
+            return _snapshot is { } snapshot ? DisplayNameOf(snapshot, _name) : _name;
+        }
+
+        private async void OnRefreshClick(object? sender, RoutedEventArgs e)
+        {
+            RefreshFromScene();
+            await LoadPropertiesAsync();
+            await LoadFaceAsync();
+            await LoadPbrFaceAsync();
+            SetStatus(_snapshot is null ? "Object not observed." : "Refreshed from the current object update.");
+        }
+
+        private void OnCloseClick(object? sender, RoutedEventArgs e)
+        {
+            Close();
+        }
+
+        private void SetStatus(string message)
+        {
+            StatusText.Text = message;
+        }
+
+        private static string Describe(MainViewModel.ObjectEditOutcome outcome, string label)
+        {
+            if (outcome.Success == false)
+            {
+                return $"{label} failed: {outcome.Error}";
+            }
+
+            return outcome.Applied > 1
+                ? $"{label} applied to {outcome.Applied} roots."
+                : $"{label} applied.";
+        }
+
+        private static void SelectChoice<T>(ComboBox box, T value)
+        {
+            if (box.ItemsSource is null)
+            {
+                return;
+            }
+
+            foreach (var item in box.ItemsSource)
+            {
+                if (item is Choice<T> choice && EqualityComparer<T>.Default.Equals(choice.Value, value))
+                {
+                    box.SelectedItem = choice;
+                    return;
+                }
+            }
+
+            // Unknown/reserved wire values (for example a texture mapping mode 2 or 3) fall back to
+            // the first choice instead of leaving a stale selection from the previous object.
+            box.SelectedIndex = 0;
+        }
+
+        private static T SelectedValue<T>(ComboBox box, T fallback)
+        {
+            return box.SelectedItem is Choice<T> choice ? choice.Value : fallback;
+        }
+
+        private static bool TryReadFace(string? text, out int face, out string? error)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                face = 0;
+                error = null;
+                return true;
+            }
+
+            if (int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out face) == false
+                || face is < 0 or > ObjectSurfaceCodec.MaximumFaceCount - 1)
+            {
+                error = $"Face must be 0-{ObjectSurfaceCodec.MaximumFaceCount - 1}.";
+                face = 0;
+                return false;
+            }
+
+            error = null;
+            return true;
+        }
+
+        private static bool TryReadByte(string? text, string label, out byte value, out string? error)
+        {
+            if (byte.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out value) == false)
+            {
+                error = $"Enter a {label} value from 0 to 255.";
+                return false;
+            }
+
+            error = null;
+            return true;
+        }
+
+        private static bool TryReadLong(string? text, string label, out long value, out string? error)
+        {
+            if (long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out value) == false
+                || value is < short.MinValue or > short.MaxValue)
+            {
+                error = $"Enter a {label} value from {short.MinValue} to {short.MaxValue}.";
+                return false;
+            }
+
+            error = null;
+            return true;
+        }
+
+        private static bool TryReadFloat(
+            string? text,
+            string label,
+            float minimum,
+            float maximum,
+            out float value,
+            out string? error)
+        {
+            if (float.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out value) == false
+                || float.IsFinite(value) == false
+                || value < minimum
+                || value > maximum)
+            {
+                error = $"Enter a {label} value from {Format(minimum)} to {Format(maximum)}.";
+                return false;
+            }
+
+            error = null;
+            return true;
+        }
+
+        private static bool TryReadGuid(string? text, out Guid value, out string? error)
+        {
+            if (Guid.TryParse(text, out value) == false)
+            {
+                error = "Enter a texture UUID (or use Blank).";
+                return false;
+            }
+
+            error = null;
+            return true;
+        }
+
+        private static string Format(float value)
+        {
+            return value.ToString("0.###", CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>Shape quanta are as small as 0.00002, so keep more digits than the metric fields.</summary>
+        private static string FormatShape(float value)
+        {
+            return value.ToString("0.#####", CultureInfo.InvariantCulture);
+        }
+
+        private static string Format(byte value)
+        {
+            return value.ToString(CultureInfo.InvariantCulture);
+        }
+    }
+}

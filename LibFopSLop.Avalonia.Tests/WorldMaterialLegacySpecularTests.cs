@@ -40,6 +40,34 @@ public sealed class WorldMaterialLegacySpecularTests
     }
 
     [Fact]
+    public void NonFiniteTextureEntryTransformsAreSanitized()
+    {
+        // A malformed attachment can carry NaN/infinite repeat values on the wire; those UVs would
+        // turn every fragment sample in the face into NaN in the shader.
+        var face = new ObjectSurfaceFace(
+            Guid.NewGuid(),
+            255,
+            255,
+            255,
+            255,
+            float.NaN,
+            float.PositiveInfinity,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            Guid.Empty);
+
+        var material = MainViewModel.ToWorldMaterial(face);
+
+        Assert.Equal(Vector2.One, material.TextureScale);
+        Assert.Equal(Vector2.Zero, material.TextureOffset);
+        Assert.Equal(0f, material.TextureRotation);
+    }
+
+    [Fact]
     public void LegacyMaterialMapsExponentAndEnvironmentIntensitySeparately()
     {
         var material = new WorldSurfaceMaterial { LegacyMaterialId = Guid.NewGuid(), Color = Vector4.One };

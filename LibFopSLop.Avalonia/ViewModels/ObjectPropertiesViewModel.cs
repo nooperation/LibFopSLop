@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Numerics;
 using LibFopSLop.Avalonia.Services;
+using LibFopSLop.Avalonia.World;
 using LibFopSLop.Client;
 
 namespace LibFopSLop.Avalonia.ViewModels
@@ -107,9 +108,92 @@ namespace LibFopSLop.Avalonia.ViewModels
         public bool EveryoneCanModify => HasPermission(_properties?.EveryoneMask, ObjectPermissionBits.Modify);
         public bool EveryoneCanCopy => HasPermission(_properties?.EveryoneMask, ObjectPermissionBits.Copy);
         public bool EveryoneCanTransfer => HasPermission(_properties?.EveryoneMask, ObjectPermissionBits.Transfer);
+        public bool EveryoneCanMove => HasPermission(_properties?.EveryoneMask, ObjectPermissionBits.Move);
         public bool NextOwnerCanModify => HasPermission(_properties?.NextOwnerMask, ObjectPermissionBits.Modify);
         public bool NextOwnerCanCopy => HasPermission(_properties?.NextOwnerMask, ObjectPermissionBits.Copy);
         public bool NextOwnerCanTransfer => HasPermission(_properties?.NextOwnerMask, ObjectPermissionBits.Transfer);
+        public bool GroupIsShared => _properties is { } properties
+            && ObjectPermissionEditRules.GroupShared(properties.GroupMask);
+
+        /// <summary>
+        /// Matches LLPanelPermissions: self-owned, or group-owned under the active group with
+        /// GP_OBJECT_MANIPULATE (1 &lt;&lt; 38).
+        /// </summary>
+        public bool CanChangePermissions
+        {
+            get
+            {
+                if (_properties is not { } properties || IsBusy)
+                {
+                    return false;
+                }
+
+                var active = _owner.Client?.Groups.ActiveGroup;
+                return ObjectPermissionEditRules.CanChange(
+                    properties.OwnerId,
+                    IsGroupOwned,
+                    properties.GroupId,
+                    _owner.SelfId,
+                    active?.GroupId ?? Guid.Empty,
+                    active?.GroupPowers ?? 0);
+            }
+        }
+
+        public bool CanChangeGroupShare => CanChangePermissions;
+        public bool CanChangeEveryoneMove => CanChangePermissions
+            && _properties is { } everyoneMove
+            && ObjectPermissionEditRules.EveryoneMove(everyoneMove.OwnerMask);
+        public bool CanChangeEveryoneCopy => CanChangePermissions
+            && _properties is { } everyoneCopy
+            && ObjectPermissionEditRules.EveryoneCopy(everyoneCopy.OwnerMask);
+        public bool CanChangeNextOwnerModify => CanChangePermissions
+            && _properties is { } nextOwnerModify
+            && ObjectPermissionEditRules.NextOwnerModify(nextOwnerModify.BaseMask);
+        public bool CanChangeNextOwnerCopy => CanChangePermissions
+            && _properties is { } nextOwnerCopy
+            && ObjectPermissionEditRules.NextOwnerCopy(nextOwnerCopy.BaseMask);
+        public bool CanChangeNextOwnerTransfer => CanChangePermissions
+            && _properties is { } nextOwnerTransfer
+            && ObjectPermissionEditRules.NextOwnerTransfer(nextOwnerTransfer.NextOwnerMask);
+        public bool IsForSale => _properties?.SaleType is not (0 or null);
+        public int SalePriceValue => _properties?.SalePrice ?? 0;
+        /// <summary>Combo index in floater_tools sale-type order: Original, Copy, Contents.</summary>
+        public int SaleTypeIndex => _properties?.SaleType switch
+        {
+            2 => 1,
+            3 => 2,
+            _ => 0,
+        };
+
+        /// <summary>
+        /// LLPanelPermissions' sale gate: self-owned or group-owned with GP_OBJECT_SET_SALE, plus
+        /// owner transfer. This client's SetSaleInfoAsync additionally requires owner modify.
+        /// </summary>
+        public bool CanChangeSale
+        {
+            get
+            {
+                if (_properties is not { } properties || IsBusy)
+                {
+                    return false;
+                }
+
+                if ((properties.OwnerMask & (uint)ObjectPermissionBits.Transfer) == 0
+                    || (properties.OwnerMask & (uint)ObjectPermissionBits.Modify) == 0)
+                {
+                    return false;
+                }
+
+                var active = _owner.Client?.Groups.ActiveGroup;
+                return ObjectPermissionEditRules.CanChangeSale(
+                    properties.OwnerId,
+                    IsGroupOwned,
+                    properties.GroupId,
+                    _owner.SelfId,
+                    active?.GroupId ?? Guid.Empty,
+                    active?.GroupPowers ?? 0);
+            }
+        }
         public string ClickActionText => _snapshot?.ClickAction is { } action ? DescribeClickAction(action) : "Not reported";
         public string TouchText => _properties?.TouchName is { Length: > 0 } touch ? touch : "Not reported";
         public string SitText => _properties?.SitName is { Length: > 0 } sit ? sit : "Not reported";
@@ -174,6 +258,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 if (SetProperty(ref _isBusy, value))
                 {
+                    RaisePermissionEditStateChanged();
                     RaiseCommands();
                 }
             }
@@ -227,6 +312,128 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 ErrorMessage = ErrorText.Describe(exception);
                 Status = "Could not load object properties.";
+            }
+            finally
+            {
+                IsBusy = false;
+            }
+        }
+
+        public Task ToggleGroupShareAsync(bool enabled)
+        {
+            return SetPermissionAsync(
+                ObjectPermissionField.Group,
+                ObjectPermissionBits.Move | ObjectPermissionBits.Modify | ObjectPermissionBits.Copy,
+                enabled);
+        }
+
+        public Task ToggleEveryoneMoveAsync(bool enabled)
+        {
+            return SetPermissionAsync(ObjectPermissionField.Everyone, ObjectPermissionBits.Move, enabled);
+        }
+
+        public Task ToggleEveryoneCopyAsync(bool enabled)
+        {
+            return SetPermissionAsync(ObjectPermissionField.Everyone, ObjectPermissionBits.Copy, enabled);
+        }
+
+        public Task ToggleNextOwnerModifyAsync(bool enabled)
+        {
+            return SetPermissionAsync(ObjectPermissionField.NextOwner, ObjectPermissionBits.Modify, enabled);
+        }
+
+        public Task ToggleNextOwnerCopyAsync(bool enabled)
+        {
+            return SetPermissionAsync(ObjectPermissionField.NextOwner, ObjectPermissionBits.Copy, enabled);
+        }
+
+        public Task ToggleNextOwnerTransferAsync(bool enabled)
+        {
+            return SetPermissionAsync(ObjectPermissionField.NextOwner, ObjectPermissionBits.Transfer, enabled);
+        }
+
+        private async Task SetPermissionAsync(
+            ObjectPermissionField field,
+            ObjectPermissionBits mask,
+            bool enabled)
+        {
+            var client = _owner.Client;
+            if (client is null || _properties is null || CanChangePermissions == false)
+            {
+                return;
+            }
+
+            IsBusy = true;
+            ErrorMessage = string.Empty;
+            try
+            {
+                var outcome = await _owner.ApplyObjectPermissionAsync(_objectId, field, mask, enabled);
+                if (outcome.Success == false)
+                {
+                    ErrorMessage = outcome.Error ?? "The permission change failed.";
+                    Status = "Could not change permissions.";
+                    // Re-sync the checkboxes with the last known masks; the toggle happened locally.
+                    NotifyDetailsChanged();
+                    return;
+                }
+
+                _properties = await client.Objects
+                    .GetPropertiesAsync(_objectId, _owner.SessionToken)
+                    .ConfigureAwait(true);
+                Status = "Permissions updated.";
+                NotifyDetailsChanged();
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                ErrorMessage = ErrorText.Describe(exception);
+                Status = "Could not change permissions.";
+                NotifyDetailsChanged();
+            }
+            finally
+            {
+                IsBusy = false;
+            }
+        }
+
+        public async Task SaveSaleAsync(bool forSale, int price, ObjectSaleType saleType)
+        {
+            var client = _owner.Client;
+            if (client is null || _properties is null || CanChangeSale == false)
+            {
+                return;
+            }
+
+            if (forSale && price < 0)
+            {
+                ErrorMessage = "The sale price must be zero or more.";
+                return;
+            }
+
+            IsBusy = true;
+            ErrorMessage = string.Empty;
+            try
+            {
+                var sale = new ObjectSale(forSale ? saleType : ObjectSaleType.NotForSale, Math.Max(0, price));
+                var outcome = await _owner.ApplyObjectSaleAsync(_objectId, sale);
+                if (outcome.Success == false)
+                {
+                    ErrorMessage = outcome.Error ?? "The sale update failed.";
+                    Status = "Could not update the sale.";
+                    NotifyDetailsChanged();
+                    return;
+                }
+
+                _properties = await client.Objects
+                    .GetPropertiesAsync(_objectId, _owner.SessionToken)
+                    .ConfigureAwait(true);
+                Status = "Sale info updated.";
+                NotifyDetailsChanged();
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                ErrorMessage = ErrorText.Describe(exception);
+                Status = "Could not update the sale.";
+                NotifyDetailsChanged();
             }
             finally
             {
@@ -388,9 +595,15 @@ namespace LibFopSLop.Avalonia.ViewModels
             OnPropertyChanged(nameof(EveryoneCanModify));
             OnPropertyChanged(nameof(EveryoneCanCopy));
             OnPropertyChanged(nameof(EveryoneCanTransfer));
+            OnPropertyChanged(nameof(EveryoneCanMove));
+            OnPropertyChanged(nameof(GroupIsShared));
+            OnPropertyChanged(nameof(IsForSale));
+            OnPropertyChanged(nameof(SalePriceValue));
+            OnPropertyChanged(nameof(SaleTypeIndex));
             OnPropertyChanged(nameof(NextOwnerCanModify));
             OnPropertyChanged(nameof(NextOwnerCanCopy));
             OnPropertyChanged(nameof(NextOwnerCanTransfer));
+            RaisePermissionEditStateChanged();
             OnPropertyChanged(nameof(ClickActionText));
             OnPropertyChanged(nameof(TouchText));
             OnPropertyChanged(nameof(SitText));
@@ -416,6 +629,18 @@ namespace LibFopSLop.Avalonia.ViewModels
             PayCommand.RaiseCanExecuteChanged();
             ViewOwnerCommand.RaiseCanExecuteChanged();
             ViewCreatorCommand.RaiseCanExecuteChanged();
+        }
+
+        private void RaisePermissionEditStateChanged()
+        {
+            OnPropertyChanged(nameof(CanChangePermissions));
+            OnPropertyChanged(nameof(CanChangeGroupShare));
+            OnPropertyChanged(nameof(CanChangeEveryoneMove));
+            OnPropertyChanged(nameof(CanChangeEveryoneCopy));
+            OnPropertyChanged(nameof(CanChangeNextOwnerModify));
+            OnPropertyChanged(nameof(CanChangeNextOwnerCopy));
+            OnPropertyChanged(nameof(CanChangeNextOwnerTransfer));
+            OnPropertyChanged(nameof(CanChangeSale));
         }
 
         private void ViewOwner()

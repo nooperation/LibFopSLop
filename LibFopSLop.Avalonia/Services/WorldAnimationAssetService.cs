@@ -14,6 +14,51 @@ namespace LibFopSLop.Avalonia.Services
         private readonly Dictionary<Guid, Task<SecondLifeAnimation?>> _cache = [];
         private readonly Queue<Guid> _order = new();
 
+        /// <summary>Diagnostics: decoded animations currently retained by the session cache.</summary>
+        public int CachedEntryCount
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _cache.Count;
+                }
+            }
+        }
+
+        /// <summary>Diagnostics: managed bytes held by completed animation curves.</summary>
+        public long LiveResultBytes
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    long bytes = 0;
+                    foreach (var task in _cache.Values)
+                    {
+                        if (task.IsCompletedSuccessfully == true && task.Result is { } animation)
+                        {
+                            bytes += animation.EstimateMemoryBytes();
+                        }
+                    }
+
+                    return bytes;
+                }
+            }
+        }
+
+        /// <summary>Diagnostics: drops every decoded animation so the next request reloads it.</summary>
+        public int ClearCache()
+        {
+            lock (_gate)
+            {
+                var count = _cache.Count;
+                _cache.Clear();
+                _order.Clear();
+                return count;
+            }
+        }
+
         public Task<SecondLifeAnimation?> GetAsync(SecondLifeClient client, Guid animationId, CancellationToken cancellationToken)
         {
             ArgumentNullException.ThrowIfNull(client);

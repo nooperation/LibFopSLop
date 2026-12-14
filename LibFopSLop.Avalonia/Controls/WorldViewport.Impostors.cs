@@ -154,8 +154,12 @@ namespace LibFopSLop.Avalonia.Controls
             for (var index = 0; index < layout.Roots.Count; index++)
             {
                 var id = layout.Roots[index];
-                if (id == Guid.Empty || (hiddenAvatars is not null && hiddenAvatars.Contains(id)))
+                if (id == Guid.Empty
+                    || (hiddenAvatars is not null && hiddenAvatars.Contains(id))
+                    || IsCloudedAvatar(id) == true)
                 {
+                    // A loading-cloud avatar draws its particle cloud, never an impostor card
+                    // (lldrawpoolavatar.cpp:709-731).
                     continue;
                 }
 
@@ -271,7 +275,7 @@ namespace LibFopSLop.Avalonia.Controls
                 api.DepthMask(true);
                 api.Disable(OpenGlApi.Blend);
                 api.Enable(OpenGlApi.DepthTest);
-                api.Enable(OpenGlApi.CullFaceCapability);
+                SetCullFace(api, true);
                 api.BindFramebuffer(OpenGlApi.Framebuffer, checked((uint)restoreFramebuffer));
                 api.Viewport(0, 0, restoreWidth, restoreHeight);
             }
@@ -281,6 +285,15 @@ namespace LibFopSLop.Avalonia.Controls
         /// Drops cards for avatars that left the overlay. The pool cap is enforced when a new card is
         /// created, so this only follows avatar churn.
         /// </summary>
+        /// <summary>True while the avatar is in the appearance loading-cloud state.</summary>
+        private bool IsCloudedAvatar(Guid avatarId)
+        {
+            return Scene is { } scene
+                && scene.TryGetObject(avatarId, out var avatar)
+                && avatar is not null
+                && avatar.AppearanceLoaded == false;
+        }
+
         private void PruneImpostorCards(OpenGlApi api, WorldSkinLayout layout)
         {
             var stale = _impostorStaleIds;
@@ -289,7 +302,8 @@ namespace LibFopSLop.Avalonia.Controls
             foreach (var (id, _) in _impostorCards)
             {
                 if (layout.Roots.Contains(id) == false
-                    || (hiddenAvatars is not null && hiddenAvatars.Contains(id)))
+                    || (hiddenAvatars is not null && hiddenAvatars.Contains(id))
+                    || IsCloudedAvatar(id) == true)
                 {
                     stale.Add(id);
                 }
@@ -465,7 +479,7 @@ namespace LibFopSLop.Avalonia.Controls
             api.Enable(OpenGlApi.Blend);
             api.BlendFunc(OpenGlApi.SourceAlpha, OpenGlApi.OneMinusSourceAlpha);
             api.DepthMask(false);
-            api.Disable(OpenGlApi.CullFaceCapability);
+            SetCullFace(api, false);
             var hiddenAvatars = HiddenAvatars;
             for (var index = 0; index < layout.Roots.Count; index++)
             {
@@ -539,7 +553,7 @@ namespace LibFopSLop.Avalonia.Controls
             api.BindVertexArray(_vertexArray);
             api.DepthMask(true);
             api.Enable(OpenGlApi.DepthTest);
-            api.Enable(OpenGlApi.CullFaceCapability);
+            SetCullFace(api, true);
             api.Disable(OpenGlApi.Blend);
             _activeMaterialTextureUnit = -1;
             InvalidateMaterialTextureBindings();
