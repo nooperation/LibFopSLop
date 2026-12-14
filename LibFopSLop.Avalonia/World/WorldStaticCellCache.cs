@@ -251,7 +251,15 @@ namespace LibFopSLop.Avalonia.World
         {
             var previousDistance = Vector3.Distance(geometry.CameraPosition, geometry.Center);
             var currentDistance = Vector3.Distance(cameraPosition, geometry.Center);
-            return MathF.Abs(currentDistance - previousDistance) <= MathF.Max(4f, previousDistance * 0.15f);
+            // Cell geometry bakes distance-dependent LOD. The old additive tolerance (4 m or 15%)
+            // invalidated essentially every cell beyond ~27 m on a 48 m camera-margin rebuild, so a
+            // walk re-tessellated most of the region. A smooth multiplicative band (25%) reuses far
+            // cells across the move while still re-tessellating the near cells where a distance change
+            // visibly changes LOD. A step bucket was worse: a tiny move that crossed a boundary threw
+            // the cell away even when its LOD band had not meaningfully changed.
+            var near = MathF.Min(previousDistance, currentDistance);
+            var far = MathF.Max(previousDistance, currentDistance);
+            return far - near <= 4f || far <= near * 1.25f;
         }
 
         internal void Store(int cell, long serial, WorldStaticCellGeometry geometry)

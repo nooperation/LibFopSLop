@@ -148,6 +148,47 @@ public sealed class DecodedTextureDiskCacheTests
     }
 
     [Fact]
+    public async Task RejectsVersionTwoEntriesWrittenByTheBrokenConversion()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "fopslop-decoded-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var cache = new DecodedTextureDiskCache(root);
+            var id = Guid.NewGuid();
+            var directory = Path.Combine(root, "decoded-textures-v1");
+            Directory.CreateDirectory(directory);
+            var path = Path.Combine(directory, $"{id:N}-1024.rgba");
+            var rgbaLength = 4 * 4 * 4;
+            var header = new byte[32];
+            "LFTEX002"u8.CopyTo(header);
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(8), 4);
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(12), 4);
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(16), 1);
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(20), rgbaLength);
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(24), 0);
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(28), 0);
+            await File.WriteAllBytesAsync(path, [.. header, .. new byte[rgbaLength]]);
+
+            // Version 2 wrote all-zero RGBA after the InstallPixels regression; those entries must never
+            // reach the renderer again, so an unknown magic is a miss and the texture is decoded fresh.
+            Assert.Null(await cache.TryReadAsync(id, 1024, CancellationToken.None));
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(root))
+                {
+                    Directory.Delete(root, recursive: true);
+                }
+            }
+            catch (IOException)
+            {
+            }
+        }
+    }
+
+    [Fact]
     public async Task IgnoresMissingOrForeignEntries()
     {
         var root = Path.Combine(Path.GetTempPath(), "fopslop-decoded-" + Guid.NewGuid().ToString("N"));

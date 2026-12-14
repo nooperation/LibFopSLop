@@ -810,8 +810,9 @@ once if no frame arrives within 10 s), `impostors` (with `enabled`, switches the
 beyond `minimumDistance` metres — default 18 — to a baked camera-facing card instead of their full skinned
 batches; the tier is on by default and this action overrides it for A/B runs; a candidate keeps its full
 geometry until its first bake lands (a card is not created until the avatar has drawable overlay batches),
-cards are rebaked about every 2 s from
-the current camera eye, and the farthest `limit` candidates form the active set with ±2-rank hysteresis so small
+cards are rebaked on a distance-scaled period
+(roughly 0.45-1 s) and immediately after a >4° view turn or >0.3 m avatar move, with a 0.2 s global
+bake floor, and the farthest `limit` candidates form the active set with ±2-rank hysteresis so small
 distance changes do not flap; a baked card that leaves the active set stays pooled but is neither drawn nor hidden,
 and `meshBuilds.impostors` reports cards, active cards, bakes, skipped batches and drawn cards),
 `avatarComplexity` (with `limit`; sets the jelly-doll complexity limit — 0 = unlimited — for A/B runs;
@@ -1225,6 +1226,24 @@ the diagnostics URL.
   state-identical in the depth-only program, so only culling breaks a run), and skipped casters by reason
   (sub-texel, frustum/cone-culled, impostor card, jelly doll, invisiprim). Shadow maps are cached, so these
   counters describe the last capture, not the last frame.
+- **Why does the static mesh rebuild while avatars stream?** It no longer should.
+  `meshBuilds.staticRevision` advances only for content the static mesh consumes (object add/remove, face
+  materials, terrain, water, static geometry), while `meshBuilds.preparedStaticRevision` is the revision of
+  the last published build. Avatar/attachment add, remove and mesh-LOD updates still advance the global scene
+  revision for snapshots and diagnostics but no longer schedule a region build. Scheduling is
+  completion-anchored: an expensive build (`lastStaticMs`) scales the interval (3× the last build, clamped
+  1–10 s), a camera move no longer bypasses that interval, and while the static revision is still advancing
+  a ≥1 s build holds off for 20 s. `staticCellCacheHits`/`staticCellCacheMisses` show cell reuse; cells are
+  reused across a 25% multiplicative camera-distance band (LOD hysteresis) instead of the old additive
+  4 m/15% test. Remote-avatar overlays are paced from completion at 3× their last build even while the camera
+  moves; the self overlay is keyed to the self avatar's own revision+epoch (not the global avatar version);
+  the flexible mesh is paced at ≥3× its last build, camera moves included. The edit manipulator reuses its
+  state and VBO while stationary (30 Hz cap while the camera moves, every frame during a drag). Its cache
+  key follows the selected anchor's live transform and, for a single static root, ignores the global
+  object/motion revisions; only moving/attached roots or multi-root selections keep the 250 ms safety
+  refresh. The selection transform hash is memoized against object/transform/motion revisions (250 ms for
+  animation poses) with an O(1) model-id set. Live Ahern: static builds fell to one per 20 s while 15k
+  objects streamed; remote overlays ran ~1/s and flexible ~1.75/s instead of back-to-back.
 
 Pitfalls: the status line's FPS is a 600-frame mean, not an instantaneous counter; `drawStats` describes the last
 main-view pass (not shadow, probe or mirror passes); `renderer.stages` is the last frame while `stagesAverage` is the
@@ -1234,7 +1253,7 @@ are the last available sample per stage and are not a frame total unless every s
 
 ## Asset caching
 
-Asset downloads persist across restarts in `%LOCALAPPDATA%\LibFopSLop\assets\v1` on Windows, with a default 2 GiB least-recently-used budget. Textures (including avatar bakes), meshes, GLTF materials, animations and sounds use the library cache before downloading. A second-tier `decoded-textures-v1` cache stores decoded RGBA, the mip chain and the BC1/BC3 payload, keyed by texture id and decode dimension, so warm starts skip the JPEG2000 decode, mip generation and recompression; it trims to 512 MiB least-recently-used and still reads version-1 RGBA-only entries. An opt-out progressive preview (on by default; `LIBFOPSLOP_PROGRESSIVE_TEXTURES=0` or `false`/`off` disables it) fetches an 8/32/64 KB codestream prefix for demand-capped textures (128/256/512 px), strict-decodes it and returns it, falling back to the whole-asset download for a 200, an undecodable prefix or a transport error; `=2` forces it for every surface as a diagnostics stress mode. Live Moose Beach validation in default mode produced 85 previews, 0 fallbacks and 3 refinements with crisp captures and no renderer warnings. Previews in demand buckets 0–1 are refined in the background by the normal whole-asset download at their demand dimension (one per texture, published through the usual texture-upgrade path); distant/tiny buckets keep their preview. The preview path checks the decoded disk cache first, so warm full assets are never replaced by a prefix. `loadTimeline.progressivePreviews`/`progressiveFallbacks`/`progressiveRefinements` count the outcomes. After a compressed GPU upload the scene drops its own RGBA and mip copy, keeping the BC levels for re-upload after eviction (terrain PBR swatches and non-S3TC hosts keep their pixels). Full and compressed object updates also persist per region in `viewer/object-cache/v1` as gzipped JSON keyed by local id and CRC; RegionHandshakeReply advertises the cache only when rows exist, and matching `ObjectUpdateCached` probes restore objects without a simulator request. In-memory and GPU budgets bound live use. Corrupt entries are fetched again and disk-cache failures appear in diagnostics under `asset-cache`; `/status.objectCache` reports hits, misses and probed rows.
+Asset downloads persist across restarts in `%LOCALAPPDATA%\LibFopSLop\assets\v1` on Windows, with a default 2 GiB least-recently-used budget. Textures (including avatar bakes), meshes, GLTF materials, animations and sounds use the library cache before downloading. A second-tier `decoded-textures-v1` cache stores decoded RGBA, the mip chain and the BC1/BC3 payload, keyed by texture id and decode dimension, so warm starts skip the JPEG2000 decode, mip generation and recompression; it trims to 512 MiB least-recently-used and still reads version-1 RGBA-only entries. An opt-out progressive preview (on by default; `LIBFOPSLOP_PROGRESSIVE_TEXTURES=0` or `false`/`off` disables it) fetches an 8/32/64 KB codestream prefix for demand-capped textures (128/256/512 px), strict-decodes it and returns it, falling back to the whole-asset download for a 200, an undecodable prefix or a transport error; `=2` forces it for every surface as a diagnostics stress mode. Live Moose Beach validation in default mode produced 85 previews, 0 fallbacks and 3 refinements with crisp captures and no renderer warnings. Previews in demand buckets 0–1 are refined in the background by the normal whole-asset download at their demand dimension (one per texture, published through the usual texture-upgrade path); distant/tiny buckets keep their preview. The preview path checks the decoded disk cache first, so warm full assets are never replaced by a prefix. `loadTimeline.progressivePreviews`/`progressiveFallbacks`/`progressiveRefinements` count the outcomes. A texture that already carries a BC payload drops its RGBA and mip copy at apply time (the renderer uploads the compressed levels directly, and alpha-aware picking reads a packed 1-bit-per-texel pick mask built before the release); the BC levels stay resident for re-upload after eviction (terrain PBR swatches and non-S3TC hosts keep their pixels). This keeps a busy region's scene texture bytes near the compressed size instead of pinning decoded pixels for textures referenced by built cells but not yet uploaded. The decoded disk cache is `LFTEX003`; version-2 entries are rejected because a Skia `InstallPixels` conversion experiment silently wrote all-zero RGBA into them (real codestreams rendered black/transparent while synthetic test images still decoded). A texture is opaque when alpha ≥ 254: CoreJ2K round-trips opaque alpha 255 as 254, and the old `!= 255` test classified every decoded texture as alpha-bearing, routing all materials through the blend path. Full and compressed object updates also persist per region in `viewer/object-cache/v1` as gzipped JSON keyed by local id and CRC; RegionHandshakeReply advertises the cache only when rows exist, and matching `ObjectUpdateCached` probes restore objects without a simulator request. In-memory and GPU budgets bound live use. Corrupt entries are fetched again and disk-cache failures appear in diagnostics under `asset-cache`; `/status.objectCache` reports hits, misses and probed rows.
 
 Grid HTTP uses a bounded connection pool (32 per server, HTTP/2 preferred with an HTTP/1.1 fallback) and 10-minute pooled connections; the texture-CDN fallback and map tiles use smaller pools. Texture and mesh downloads start at 12 and 16 requests and adapt between 4–16 and 4–24 with a latency/failure-driven window. Preferences > World sets the total simulator bandwidth (500–10000 Kbps, default 3000), which scales the viewer's default Resend/Land/Wind/Cloud/Task/Texture/Asset shares at login.
 
@@ -1365,8 +1384,10 @@ Grid HTTP uses a bounded connection pool (32 per server, HTTP/2 preferred with a
   Remote overlays keep fully skinned bodies and garments for only the nearest 12 peers (self is
   exempt); the rest of the in-range crowd is drawn as merged low-poly proxy stand-ins. On top of that,
   the farthest remote avatars past 18 m (up to four) are cached as per-avatar 256² billboard
-  impostors on a roughly 2 s rebake cadence, replacing their skinned draw calls with one camera-facing
-  card each. The tier is on by default and can be turned off in Preferences > World or overridden by
+  impostors, replacing their skinned draw calls with one camera-facing card each. The picture period
+  scales with distance (about 0.45 s at 18 m to 1 s far out), and a card is rebaked immediately when
+  the eye-to-avatar direction turns more than 4° or the avatar moves more than 0.3 m; a 0.2 s global
+  floor bounds the added render cost, and bakes pause while a static rebuild is in flight. The tier is on by default and can be turned off in Preferences > World or overridden by
   the diagnostics `impostors` action; a candidate keeps its full geometry until its first bake lands.
   A remote avatar whose appearance data or bakes have not arrived renders the official loading cloud
   particle source instead of a default body, carries the "Loading" name-tag line and never gets a

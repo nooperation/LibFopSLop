@@ -27,6 +27,35 @@ public sealed class TextureImageTests
         Assert.NotNull(decoded);
         Assert.Equal(8, decoded.Width);
         Assert.Equal(8, decoded.Height);
+        var pixel = decoded.GetPixel(0, 0);
+        Assert.True(pixel.Alpha >= 254, $"Diagnostic PNG alpha was {pixel.Alpha} for an opaque source.");
+    }
+
+    [Fact]
+    public void OpaqueJpeg2000DecodesWithOpaqueAlpha()
+    {
+        using var source = new SKBitmap(8, 8);
+        using (var canvas = new SKCanvas(source))
+        {
+            canvas.Clear(SKColors.SteelBlue);
+        }
+
+        var encoded = J2kImage.ToBytes(source);
+        var decoded = TextureImageService.DecodeTextureToRgba(encoded);
+        Assert.NotNull(decoded);
+        Assert.False(decoded.HasAlpha, "An opaque codestream must not report an alpha channel.");
+        for (var texel = 0; texel < decoded.Width * decoded.Height; texel++)
+        {
+            // CoreJ2K's own encoder round-trips opaque alpha as 254; either value is opaque.
+            Assert.True(decoded.Rgba[(texel * 4) + 3] >= 254);
+        }
+
+        // The color channels must survive as well: an InstallPixels conversion experiment in
+        // 2026-12-13 returned a correctly-sized all-zero bitmap for real codestreams while still
+        // reporting success, so alpha-only assertions missed it.
+        Assert.InRange(decoded.Rgba[0], 66, 74);   // SteelBlue R = 70
+        Assert.InRange(decoded.Rgba[1], 126, 134); // G = 130
+        Assert.InRange(decoded.Rgba[2], 176, 184); // B = 180
     }
 
     [Fact]

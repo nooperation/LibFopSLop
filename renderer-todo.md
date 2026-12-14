@@ -1,5 +1,80 @@
 # World renderer TODO
 
+## Performance: static scheduling, overlay cadence and selection caching (2026-12-13)
+
+- [x] **Split the static-content revision from the global scene revision.** `WorldScene.StaticRevision`
+  advances only for content the static mesh consumes; avatar/attachment add/remove and `ApplyGeometry`
+  still bump the global revision (snapshots/diagnostics) but no longer schedule a region build. Terrain,
+  water, face materials, replace/translate/clear and non-avatar object add/remove bump both.
+  `QueueMeshBuild` schedules from `StaticRevision`; `meshBuilds.staticRevision` and
+  `preparedStaticRevision` expose the lag. Live Ahern with ~15k streaming objects: the 20 s holdoff now
+  keeps static builds to one per 20 s instead of ~one per 2 s.
+- [x] **Camera builds obey the completion-anchored interval.** A camera move used to bypass every
+  interval, so a 2–3 s region build ran back-to-back while walking/zooming. The camera path now uses
+  `stationaryInterval = clamp(lastBuildSeconds * 3, 1, 10)` and the streaming holdoff applies with or
+  without camera movement.
+- [x] **Multiplicative cell-cache reuse band.** `WorldStaticCellCache.IsCameraCloseEnough` reuses a cell
+  when the camera distance changes by ≤4 m or stays within 25% (near/far ratio), replacing the additive
+  4 m/15% tolerance that invalidated essentially every cell beyond ~27 m on a 48 m margin rebuild.
+- [x] **Overlay cadence anchored to completion and build cost.** Remote avatars: the 3×-build minimum
+  interval now applies while the camera moves (a 4 m step used to re-arm a 328 ms/171 MB build
+  immediately); self overlay: keyed to the self avatar's own revision+epoch instead of the global
+  `AvatarGeometryVersion`, so peer streaming no longer rebuilds it; flexible mesh: minimum interval is
+  ≥2.5× the last build and camera moves no longer bypass it (a 0.05 s cadence against a 129 ms build ran
+  continuously). Live walking: remote ~1/s, flexible ~1.75–2.5/s (now 3× build), self +13 in 8 s
+  instead of back-to-back.
+- [x] **Selection costs while a selection exists.** `SelectionHighlightLayer` stores an O(1)
+  `ModelObjectIdSet` and memoizes its transform hash against object-transform, motion, avatar-geometry,
+  mesh-upload and family revisions, with a 250 ms refresh for animation poses; a stationary selection no
+  longer takes a scene lock per selected prim per frame. The edit manipulator caches its state and VBO
+  with a key over the projection, viewport, selection, tool mode, hover, `_meshUploads`, the selected
+  anchor's live transform and (only for moving/attached or multi-root selections) the global object/motion
+  revisions. It refreshes at most at 30 Hz while the camera moves, every frame during an active drag, and
+  every 250 ms only when a moving root or multi-root selection needs the safety. A settled Ahern selection
+  (static single-root cube) measured p50 23.8 ms; enabling the manipulator measured p50 25.1 ms, a 1.35 ms
+  overhead (before the anchor key it was 28.4 ms; before any caching, the gizmo rebuilt and uploaded every
+  frame).
+- [x] **Impostor refresh follows the official staleness rules.** Card pictures refresh on a
+  distance-scaled period (~0.45 s at 18 m to 1 s far out) and immediately when the eye-to-avatar direction
+  turns >4° or the avatar moves >0.3 m, instead of a flat 2 s timer. A 0.2 s global bake floor caps the
+  added cost, bakes are skipped while a static rebuild is in flight, and the oldest stale card is chosen
+  so a continuously turning camera does not starve the others. Live forced-impostor Ahern (7 cards):
+  216 bakes in 60 s at the same average rate as the old timer, and an 1.8 rad orbit produced 13 extra
+  bakes; cards showed real avatar pictures, not blanks.
+- [x] **FOV/render-scale-correct pixel culling.** `DrawSceneBatches` computes focal pixels from the actual
+  main-view target height and `_currentFieldOfView` instead of a fixed 60°/`Bounds.Height`; zoomed-out
+  views no longer submit sub-pixel batches and zoomed-in views no longer cull visibly large geometry.
+  Live FOV 15° vs 90°: 403 vs 532 visible batches, p50 30.7 vs 33.2 ms.
+- [x] **Texture CPU pixels released at apply.** `WorldScene.ApplyTextureCore` drops `Rgba`+mips as soon
+  as a texture arrives with a BC payload (the renderer uploads compressed levels directly), instead of
+  waiting for the upload queue to drain. Live Ahern: scene texture bytes 1.01 GB → 236 MB early in a
+  streaming session and 435 MB after a full 16.5k-object load (2,609 textures, 444 compressed),
+  `inboxPending` reports 0 (the `WriteInbox` counter routes through every ClientSession partial). Decode churn is still the largest load-time allocation source (~15 MB/texture in Ahern), so
+  arena/pool work remains a follow-up.
+- [x] **Decoded texture cache corruption found and fixed.** A Skia `InstallPixels` conversion experiment
+  (writing the destination RGBA array directly into the conversion bitmap) returned success but produced
+  an all-zero bitmap for real grid codestreams; CoreJ2K's synthetic test images still decoded correctly,
+  so the unit suite missed it. The live Ahern screenshot was black/transparent, and the decoded disk
+  cache filled with all-zero `LFTEX002` entries that warm starts served forever. Reverted to the
+  allocating `SKBitmap` + `converted.Bytes` path, bumped the cache magic to `LFTEX003` (v2 entries are
+  rejected), and relaxed `HasAlpha` to alpha ≥ 254 because CoreJ2K round-trips opaque 255 as 254 (the
+  old `!= 255` test routed every texture through the blend path). Tests now assert decode RGB (not just
+  dimensions/alpha) and that v2 cache files are rejected. Live after the fix: transparent batches
+  542 → 80, opaque 63 → 194, and the Ahern view renders textured terrain, structures and avatars.
+- New static-build phase diagnostics: `meshBuilds.lastStaticPartitionMs`, `lastStaticCellLoopMs`,
+  `staticCellsReusedLastBuild`, `staticCellsRebuiltLastBuild`. Live Ahern: partition 29–62 ms, cell loop
+  1.6–1.7 s, and the loop is dominated by re-tessellating a dense cell (410k vertices/1,122 batches in
+  the spawn cell), not by object partitioning or duplicate vertex storage (packed cells already store no
+  legacy `WorldVertex` array). Per-object tessellation caching/chunking is the next static-build win.
+- [ ] Remaining: scene submission is ~7 ms for ~460 batches and remote-avatar batches dominate crowded
+  views; instanced/merged batch submission (persistent arenas, per-instance attributes) is the next
+  large CPU win. Settled Ahern soak with corrected textures (16.5k objects, streaming stopped):
+  `collectGarbage` reduced a 4.55 GB heap to 2.65 GB live (0.66 GB gen2 + 1.98 GB LOH) with zero
+  reported fragmentation, but the process kept ~7.8 GB working set; an automatic
+  LOH-compaction/ConserveMemory policy or decode-buffer pooling remains for multi-hour sessions. Idle
+  p50 34.4 ms (29 FPS); the earlier 43.1 ms sample included the decode/alpha regression. Walking p50
+  51.2 ms with one 2.8 s camera build per 8.3 s interval.
+
 ## Static texture-transform baking (2026-12-13)
 
 - [x] **Static prim/sculpt legacy base-texture transforms bake into UV0.** `BuildBatchSet` groups

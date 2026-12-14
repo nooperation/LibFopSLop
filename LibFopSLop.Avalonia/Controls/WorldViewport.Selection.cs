@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Numerics;
 using Avalonia;
 using Avalonia.OpenGL;
@@ -58,6 +59,19 @@ namespace LibFopSLop.Avalonia.Controls
             public (Guid SelectedId, long Generation, long FamilyHash) StaticGeometryKey;
             public bool StaticGeometryValid;
             public Guid[] ModelObjectIds = [];
+            public HashSet<Guid>? ModelObjectIdSet;
+            // The transform hash drives highlight rebuilds. Recompute it only when a transform
+            // revision moves, the selection changes, or 250 ms pass for animated poses that have no
+            // scene revision; otherwise a linkset paid one scene lock per prim per frame.
+            public long TransformHash;
+            public long TransformHashTimestamp;
+            public long TransformHashMeshUploads = -1;
+            public long TransformHashObjectVersion = -1;
+            public long TransformHashMotionRevision = -1;
+            public long TransformHashAvatarGeometryVersion = -1;
+            public long TransformHashFamilyHash = -1;
+            public Guid TransformHashSelectedId;
+            public int TransformHashRootCount = -1;
             public int IndexCount;
             public int TriangleIndexCount;
             public int LineIndexCount;
@@ -70,6 +84,8 @@ namespace LibFopSLop.Avalonia.Controls
                 StaticGeometryKey = default;
                 StaticGeometryValid = false;
                 ModelObjectIds = [];
+                ModelObjectIdSet = null;
+                TransformHashTimestamp = 0;
                 IndexCount = 0;
                 TriangleIndexCount = 0;
                 LineIndexCount = 0;
@@ -500,25 +516,51 @@ namespace LibFopSLop.Avalonia.Controls
             long familyHash,
             Guid selectedObjectId)
         {
-            var transformHash = layer.ModelObjectIds.Length == 0
-                ? 0
-                : WorldSelectionGeometry.ComputeTransformHash(layer.ModelObjectIds, GetModelTransform);
-            foreach (var selected in roots)
+            var meshUploads = Interlocked.Read(ref _meshUploads);
+            var version = Scene?.CaptureVersion() ?? default;
+            var motionRevision = Scene?.MotionRevision ?? -1;
+            var now = Stopwatch.GetTimestamp();
+            if (layer.TransformHashTimestamp == 0
+                || layer.TransformHashMeshUploads != meshUploads
+                || layer.TransformHashObjectVersion != version.ObjectTransformVersion
+                || layer.TransformHashMotionRevision != motionRevision
+                || layer.TransformHashAvatarGeometryVersion != version.AvatarGeometryVersion
+                || layer.TransformHashFamilyHash != familyHash
+                || layer.TransformHashSelectedId != selectedObjectId
+                || layer.TransformHashRootCount != roots.Count
+                || Stopwatch.GetElapsedTime(layer.TransformHashTimestamp, now).TotalSeconds >= 0.25)
             {
-                if (Array.IndexOf(layer.ModelObjectIds, selected.Id) < 0)
+                var transformHash = layer.ModelObjectIds.Length == 0
+                    ? 0
+                    : WorldSelectionGeometry.ComputeTransformHash(layer.ModelObjectIds, GetModelTransform);
+                var modelObjectIds = layer.ModelObjectIdSet;
+                foreach (var selected in roots)
                 {
-                    // Bounds fallbacks (avatars, skinned attachments and extraction failures) are baked
-                    // from the object's live transform, which changes without a mesh rebuild.
-                    transformHash ^= WorldSelectionGeometry.ComputeTransformHash(selected.Id, GetModelTransform);
+                    if (modelObjectIds?.Contains(selected.Id) != true)
+                    {
+                        // Bounds fallbacks (avatars, skinned attachments and extraction failures) are baked
+                        // from the object's live transform, which changes without a mesh rebuild.
+                        transformHash ^= WorldSelectionGeometry.ComputeTransformHash(selected.Id, GetModelTransform);
+                    }
                 }
+
+                layer.TransformHash = transformHash;
+                layer.TransformHashTimestamp = now;
+                layer.TransformHashMeshUploads = meshUploads;
+                layer.TransformHashObjectVersion = version.ObjectTransformVersion;
+                layer.TransformHashMotionRevision = motionRevision;
+                layer.TransformHashAvatarGeometryVersion = version.AvatarGeometryVersion;
+                layer.TransformHashFamilyHash = familyHash;
+                layer.TransformHashSelectedId = selectedObjectId;
+                layer.TransformHashRootCount = roots.Count;
             }
 
             return WorldSelectionGeometry.CreateCacheKey(
                 selectedObjectId,
-                Interlocked.Read(ref _meshUploads),
+                meshUploads,
                 _activeFlexibleMesh?.Generation ?? -1,
                 familyHash,
-                transformHash);
+                layer.TransformHash);
         }
 
         private void RebuildHighlightGeometry(
@@ -618,6 +660,12 @@ namespace LibFopSLop.Avalonia.Controls
             layer.ModelObjectIds = geometry.ModelObjectIds.Count == 0
                 ? []
                 : geometry.ModelObjectIds as Guid[] ?? geometry.ModelObjectIds.ToArray();
+            layer.ModelObjectIdSet = layer.ModelObjectIds.Length == 0
+                ? null
+                : new HashSet<Guid>(layer.ModelObjectIds);
+            // Extraction just changed which ids the hash must cover; force the next capture to
+            // recompute it instead of reusing the pre-extraction value.
+            layer.TransformHashTimestamp = 0;
             UploadHighlightGeometry(api, layer, geometry, triangleIndexCount, lineIndexCount, vertexArray, vertexBuffer, indexBuffer);
             // The key was captured before extraction learned which model objects it contains; record the
             // post-extraction hash so normal frames do not extract twice.

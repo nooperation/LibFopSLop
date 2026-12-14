@@ -894,6 +894,13 @@ namespace LibFopSLop.Avalonia.World
         private static long s_lastCellPartitionAllocBytes;
         private static long s_lastCellTessellationAllocBytes;
         private static long s_lastCellBatchAllocBytes;
+        // Wall-time split of the static-cell path: partitioning the scene into cells versus the
+        // per-cell reuse/tessellate/batch loop. Alloc bytes alone could not tell whether the 2-3 s
+        // Ahern builds were spending their time scanning 17k objects or re-tessellating cells.
+        private static long s_lastCellPartitionMilliseconds;
+        private static long s_lastCellLoopMilliseconds;
+        private static long s_lastCellsReused;
+        private static long s_lastCellsRebuilt;
         // Trees built per LOD in the last static build (0 = 10-slice, 3 = 3-slice). A diagnostics
         // counter so the apparent-angle/projected-size selection can be verified offline.
         private static readonly long[] s_lastTreeLodCounts = new long[4];
@@ -916,6 +923,18 @@ namespace LibFopSLop.Avalonia.World
         public static long LastCellTessellationAllocBytes => Interlocked.Read(ref s_lastCellTessellationAllocBytes);
 
         public static long LastCellBatchAllocBytes => Interlocked.Read(ref s_lastCellBatchAllocBytes);
+
+        /// <summary>Wall time spent partitioning scene objects into 32 m cells in the last static build.</summary>
+        public static long LastCellPartitionMilliseconds => Interlocked.Read(ref s_lastCellPartitionMilliseconds);
+
+        /// <summary>Wall time spent in the per-cell reuse/tessellate/batch loop of the last static build.</summary>
+        public static long LastCellLoopMilliseconds => Interlocked.Read(ref s_lastCellLoopMilliseconds);
+
+        /// <summary>Cells reused from the static-cell cache in the last build.</summary>
+        public static long LastCellsReused => Interlocked.Read(ref s_lastCellsReused);
+
+        /// <summary>Non-empty cells tessellated in the last build.</summary>
+        public static long LastCellsRebuilt => Interlocked.Read(ref s_lastCellsRebuilt);
 
         /// <summary>Trees tessellated at one LOD (0 = 10 slices … 3 = 3 slices) in the last static build.</summary>
         public static long GetLastTreeLodCount(int lod) => Interlocked.Read(ref s_lastTreeLodCounts[Math.Clamp(lod, 0, 3)]);
@@ -1857,6 +1876,7 @@ namespace LibFopSLop.Avalonia.World
             IReadOnlyDictionary<Guid, Matrix4x4[]>? animeshPalettes = null,
             IReadOnlySet<Guid>? hiddenObjects = null)
         {
+            var cellBuildStarted = Stopwatch.GetTimestamp();
             hasAnimatedObjects = false;
             hasDynamicPrims = false;
             var renderCameraPosition = SecondLifeCoordinates.ToRenderPosition(cameraPosition);
@@ -2080,6 +2100,12 @@ namespace LibFopSLop.Avalonia.World
             Interlocked.Exchange(
                 ref s_lastCellPartitionAllocBytes,
                 GC.GetAllocatedBytesForCurrentThread() - partitionAllocStarted);
+            Interlocked.Exchange(
+                ref s_lastCellPartitionMilliseconds,
+                (long)Stopwatch.GetElapsedTime(cellBuildStarted).TotalMilliseconds);
+            var cellLoopStarted = Stopwatch.GetTimestamp();
+            long reusedCells = 0;
+            long rebuiltCells = 0;
             long tessellationAllocBytes = 0;
             long batchAllocBytes = 0;
             // Reuse one scratch cell across every uncached cell. Building a fresh List<WorldVertex>
@@ -2101,6 +2127,7 @@ namespace LibFopSLop.Avalonia.World
                     && reuseCells == true
                     && cache.TryGet(cell, cellSerial, renderCameraPosition, out var cached))
                 {
+                    reusedCells++;
                     // The cached local indices already carry the cell's batch order. Re-resolve
                     // auto-detected alpha from the current textures without regrouping anything.
                     BatchSet batches;
@@ -2134,6 +2161,11 @@ namespace LibFopSLop.Avalonia.World
                         cached.PickTags,
                         cached.PickVertexObjects);
                     continue;
+                }
+
+                if (cellObjects[cell] is not null)
+                {
+                    rebuiltCells++;
                 }
 
                 cellVertices.Clear();
@@ -2367,6 +2399,11 @@ namespace LibFopSLop.Avalonia.World
 
             Interlocked.Exchange(ref s_lastCellTessellationAllocBytes, tessellationAllocBytes);
             Interlocked.Exchange(ref s_lastCellBatchAllocBytes, batchAllocBytes);
+            Interlocked.Exchange(
+                ref s_lastCellLoopMilliseconds,
+                (long)Stopwatch.GetElapsedTime(cellLoopStarted).TotalMilliseconds);
+            Interlocked.Exchange(ref s_lastCellsReused, reusedCells);
+            Interlocked.Exchange(ref s_lastCellsRebuilt, rebuiltCells);
             return new StaticCellBatchResult(baseCell, cellEntries);
         }
 

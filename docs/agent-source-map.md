@@ -1,0 +1,129 @@
+# Agent source map
+
+Last checked against the working tree: 2026-12-13. Paths are repo-relative. This is a routing index,
+not a specification. There is no `AGENTS.md` or `CLAUDE.md` map in the repository; use this file with
+the READMEs and TODO logs.
+
+## 1. Top-level projects and directories
+
+| Path | Responsibility |
+| --- | --- |
+| `LibFopSLop.Protocol/` | `net11.0` class library: LLUDP packets and message codecs, LLSD codecs, login and capability HTTP services, media codecs, file transfer. No session or UI. |
+| `LibFopSLop.Client/` | `net11.0` class library: `SecondLifeClient`, the one-session `ClientSession`, feature clients, observed scene/object state, events and the shared asset disk cache. |
+| `LibFopSLop.Avalonia/` | FopSLop Viewer: Avalonia 12 desktop app, OpenGL `WorldViewport`, view models/views, loopback diagnostics server and offline world fixture. References `LibFopSLop.Client`. |
+| `LibFopSLop.Avalonia.Tests/` | xUnit tests for viewer math, scene/geometry, picking, view models, services and shader source assembly. Has `InternalsVisibleTo` from the app. |
+| `LibFopSLop.Tests/` | xUnit tests for protocol/client: `SimulatorFixture` (offline UDP simulator), `GridFixture` (login/HTTP test data), `SessionTests.<Feature>.cs`, codec/wire tests. |
+| `LibFopSLop.LiveTests/` | Console live-grid checks, one `Features/<Name>Checks.cs` per `--feature`; asserts peer-observable outcomes using smoke accounts. |
+| `LibFopSLop.Cli/` | Console smoke/CLI harness for library login, chat, groups, inventory and movement. |
+| `tools/` | PowerShell launchers, diagnostics CLI, render regression/benchmarks and UI Automation smoke tests. |
+| `docs/` | Protocol audits, coverage ledgers, design memos, API references and the accessibility guide. |
+| `agent-temp/` | Gitignored scratch: captures, JSON probes, logs and render baselines. `session-state/` is likewise gitignored. Never put product source here. |
+
+## 2. Where to look for X
+
+Paths beginning `Controls/`, `World/`, `Character/`, `ViewModels/`, `Views/`, `Services/`, `Input/` or
+`Shaders/` are under `LibFopSLop.Avalonia/`.
+
+| Looking for | Start at | Notes |
+| --- | --- | --- |
+| Renderer/viewport core | `LibFopSLop.Avalonia/Controls/WorldViewport.cs` | `WorldViewport : OpenGlControlBase`; frame loop, GL setup, uploads, draw passes, world/sky/post shader source and framebuffer capture. |
+| Renderer feature partials | `LibFopSLop.Avalonia/Controls/WorldViewport.*.cs` | One partial per feature; see the grouping below. |
+| Scene model and fixture | `LibFopSLop.Avalonia/World/WorldScene.cs`, `WorldSnapshotIndex.cs`, `WorldSceneFixture.cs` | `WorldScene` holds objects, terrain and avatars; the fixture builds a deterministic offline scene from env vars. |
+| Prim/sculpt/mesh builders | `World/SecondLifeSceneGeometry.cs` | `WorldMeshBuilder`, `WorldGeometryFilter`, static cells, `BuildBatchSet`, terrain/prim staging. |
+| Other geometry builders | `World/WorldVolumeMeshBuilder.cs`, `WorldAvatarMeshBuilder.cs`, `WorldAvatarOverlayBuilder.cs`, `WorldAvatarSkinning.cs`, `WorldAvatarProxyBuilder.cs`, `WorldAvatarLod.cs`, `WorldFoliageMeshBuilder.cs`, `WorldHudOverlayBuilder.cs`, `WorldVertexPacker.cs` | Prim volumes, skinned avatar bodies/overlays, proxies/impostors, foliage, HUD, packed vertices. |
+| Caches and materials | `World/WorldStaticCellCache.cs`, `WorldTerrainGeometryCache.cs`, `WorldMaterials.cs`, `WorldTextureCompression.cs` | Static-cell reuse, terrain geometry, material conversion, texture compression. |
+| Picking and culling | `World/WorldMeshPicker.cs`, `WorldFrustum.cs`, `WorldPickPriority.cs`, `WorldSelectionGeometry.cs` | Ray/region picking, frustum tests, pick priority, selection geometry extraction. |
+| Character rig and animation | `LibFopSLop.Avalonia/Character/` | Skeleton, wearable compositor, `.anm` parsing, constraints, head/eye/editing motion, avatar geometry builder. |
+| Shaders | `Controls/WorldViewport.cs` (inline GLSL), `Controls/WorldViewport.Smaa.cs`, `Shaders/SMAA*.glsl`, `Shaders/smaa-*.bin` | World/skinning/sky/post sources are string literals in `WorldViewport.cs`; SMAA passes/tables are embedded resources. Post passes: `WorldViewport.Smaa.cs`, `WorldViewport.Cas.cs`, `WorldViewport.DepthOfField.cs`, `WorldViewport.AutoExposure.cs`, `WorldViewport.ProbeIrradiance.cs`. |
+| Viewer view models | `LibFopSLop.Avalonia/ViewModels/MainViewModel.cs` | Owns session, conversations and window state; feature partials carry world/render, chat, inventory, objects, map, roster, gestures, etc. |
+| Render-state partials | `ViewModels/MainViewModel.RenderWorld.cs`, `MainViewModel.World.cs`, `MainViewModel.Interactions.cs`, `MainViewModel.ObjectEdit.cs`, `MainViewModel.ObjectEdit.Parts.cs` | `RenderWorld` feeds `WorldScene`/meshes and the fixture; `World` holds region/sim stats; the others hold input/object editing state. |
+| Other view models | `ViewModels/PreferencesViewModel.cs`, `ObjectsViewModel.cs`, `InventoryViewModel.cs`, `MapViewModel.cs`, `ProfileViewModel.cs`, `GroupWindowViewModel.cs`, `ItemPropertiesViewModel.cs`, `ObjectContentsViewModel.cs` | Settings UI, windows and feature-specific state. Views are in `Views/*.axaml.cs`; shell is `MainWindow.axaml.cs` at the app root. |
+| Diagnostics server | `LibFopSLop.Avalonia/Services/DiagnosticsServer.cs` | `RouteAsync` holds the GET route table; `HandleInputAsync` holds `/input` action dispatch (early-return blocks plus a `switch (action)`). |
+| Diagnostics plumbing | `Services/DiagnosticsHub.cs`, `Services/DiagnosticsTraceListener.cs` | Env enable/port/token/log, 4096-event ring, `Record(category, message, data)`; traces surface under `trace`. |
+| Diagnostics action helpers | `ViewModels/MainViewModel.ContextMenuDiagnostics.cs`, `tools/sl.ps1` | `contextMenu` snapshot; `sl.ps1` is the one-line `status`/`get`/`do`/`wait`/`events`/`shot` CLI. Endpoint catalogue: Avalonia README, "Renderer diagnostics". |
+| Input | `LibFopSLop.Avalonia/Input/WorldKeyboardBindings.cs`, `WorldCameraInput.cs`, `WorldFlycamInput.cs`, `MouselookPointer.cs`, `GestureKeyboard.cs` | World key bindings, held camera/flycam flags, mouselook recentering, gesture key mapping. |
+| Video/preferences settings | `Services/ViewerSettings.cs`, `ViewModels/PreferencesViewModel.cs`, `Views/PreferencesWindow.axaml.cs` | Persisted settings model (quality, draw distance, render scale, HDR, AA, DoF, CAS, tags, impostors, complexity) and its UI. Settings file: `%LOCALAPPDATA%\LibFopSLop\viewer\settings.json`. |
+| Client session core | `LibFopSLop.Client/ClientSession.cs`, `LibFopSLop.Client/SecondLifeClient.cs`, `LibFopSLop.Avalonia/Services/SlSessionService.cs` | Session state/handlers, public client surface, and the viewer's event-marshalling wrapper. |
+| Client session features | `LibFopSLop.Client/ClientSession.<Feature>.cs`, `SecondLifeClient.<Area>.cs` | One partial per feature area (movement, objects, inventory, groups, appearance, teleport, environment, etc.). |
+| Feature clients | `LibFopSLop.Client/*Client.cs` | `ChatClient`, `GroupsClient`, `FriendsClient`, `ObjectsClient`, `InventoryClient`, `AppearanceClient`, `TeleportClient`, `ParcelClient`, `RegionsClient`, `MarketplaceClient`, etc. |
+| Client events | `LibFopSLop.Client/ClientEvents.cs`, `SceneEvents.cs`, `AppearanceEvents.cs`, `TerrainEvents.cs`, `EventSubscription.cs` | Event records and typed subscription plumbing. |
+| Protocol wire messages | `LibFopSLop.Protocol/Wire/SimMessages.cs`, `SimMessages.<Area>.cs` | Message structs/codecs grouped by area; `SimMessages.Fields.cs`, `SimTextureEntry.cs`, `SimParticles.cs`, `SimExtraParams.cs`. |
+| Packet layer | `LibFopSLop.Protocol/Wire/Packet.cs`, `PacketCodec.cs`, `MessageEncoding.cs`; `LibFopSLop.Protocol/Udp/ReliableCircuit.cs`, `DatagramHub.cs`, `SocketTransport.cs` | Encode/decode, zerocoding table, reliable circuit and transports. |
+| HTTP/capabilities | `LibFopSLop.Protocol/Http/GridHttp.cs`, `GridHttp.<Area>.cs`, `GridLoginXml*.cs`, `RegionCapabilities.cs`, `SimulatorFeatures.cs` | Grid services, login XML, capability grants, per-region features. |
+| LLSD/media codecs | `LibFopSLop.Protocol/LlsdXml.cs`, `LlsdBinary.cs`, `LlsdNotation.cs`, `LlsdZip.cs`, `Media/Jpeg2000Image.cs` | LLSD forms and JPEG 2000 decoding. |
+| Library tests | `LibFopSLop.Tests/SimulatorFixture.cs`, `GridFixture.cs`, `SessionTests.<Feature>.cs`, `WireTests.cs`, `TestData/` | Offline simulator/HTTP fixtures; feature tests mirror the `ClientSession` partial names. |
+| Viewer tests | `LibFopSLop.Avalonia.Tests/World*Tests.cs`, `WorldViewportShaderTests.cs`, `ViewerSettingsTests.cs` | Geometry/scene/picking/viewport behavior and settings. |
+| Live tests | `LibFopSLop.LiveTests/Program.cs`, `Features/<Name>Checks.cs` | Register a new check in `Program.cs` as a `--feature <name>` case. Smoke accounts: `%LOCALAPPDATA%\LibFopSLop\smoke-test.json`. |
+| Render regression/benchmarks | `tools/start-world-fixture.ps1`, `render-regression.ps1`, `render-view-benchmark.ps1`, `benchmark-world-fixture.ps1`, `benchmark-live.ps1`, `capture-ab.ps1` | Fixture launcher (default port 18766); baseline compare (`agent-temp/render-baseline/`); per-view timing JSON (`agent-temp/render-benchmark.json`); live benchmark; before/after pixel diff. |
+| Live UI smoke | `tools/gui-live-smoke.ps1`, `tools/sl.ps1` | UI Automation end-to-end smoke with focused `-Only*` checks; diagnostics CLI for manual probes. |
+| TODO/coverage docs | Section 4 | Entry points for renderer, performance and protocol work. |
+
+`WorldViewport` partials by area:
+- Avatars/interaction: `Avatars`, `Grab`, `Selection`, `RectSelect`, `FaceSelection`, `Manipulator`, `PointAt`, `Motion`, `NameTags`, `ViewerEffects`, `Beam`.
+- Overlays/beacons: `PropertyLines`, `ParcelOwners`, `BanLines`, `LightRadius`, `ProbeVolumes`, `ProbeIrradiance`, `DebugBeacons`, `CategoryHighlights`, `SkyBeacons`, `TransparentHighlight`, `Navigate`, `NavigateMarker`.
+- Rendering/post: `Smaa`, `Cas`, `DepthOfField`, `AutoExposure`, `Impostors`, `Water`.
+
+## 3. Naming and workflow conventions
+
+- **Partial-class pattern.** Feature code is split into files named `<Type>.<Feature>.cs` that all declare
+  the same `sealed partial class`. The unsuffixed file holds shared fields and invariants; suffixes name
+  the feature. Examples: `WorldViewport.Water.cs`, `MainViewModel.ObjectEdit.Parts.cs`,
+  `ClientSession.ObjectInventory.cs`, `SecondLifeClient.Groups.cs`, `GridHttp.ViewerAsset.cs`,
+  `SimMessages.Objects.cs`. Add a new feature as a new partial rather than another service unless the
+  concern is genuinely cross-cutting.
+- **Diagnostics.** The server is opt-in and loopback-only. Enable with `LIBFOPSLOP_DIAGNOSTICS=1`,
+  `LIBFOPSLOP_DIAGNOSTICS_PORT=<port>`, `LIBFOPSLOP_DIAGNOSTICS_TOKEN=...` or
+  `LIBFOPSLOP_DIAGNOSTICS_LOG=<path>`. GET endpoints read state; `POST /input` with
+  `{"action":"<verb>"}` drives the viewer. New actions belong in `DiagnosticsServer.HandleInputAsync`.
+  Emit observable records with `DiagnosticsHub.Record(category, message, data)` so
+  `/events?category=<name>` can assert a result. Prefer `tools/sl.ps1 do ...` / `wait ...` for probes.
+- **Offline fixture.** `LIBFOPSLOP_WORLD_FIXTURE=1` starts the synthetic scene. Variants:
+  `..._DENSITY`, `..._UNIQUE_TEXTURES`, `..._AVATARS`, `..._PARTICLES`, `..._FOLIAGE`, `..._GRAB`,
+  `..._MOVING`, `..._EDIT`. `tools/start-world-fixture.ps1` sets the fixture, an isolated
+  `LIBFOPSLOP_VIEWER_TEST_SETTINGS` file and `LIBFOPSLOP_DIAGNOSTICS_PORT`.
+- **Debug auto-login.** `LIBFOPSLOP_VIEWER_TEST_USER`, `_DIGEST`, `_START`, plus optional `_SETTINGS`,
+  `_THEME`, `_DISCONNECT`, `_NEIGHBOR_REGIONS`. These are Debug-only and set on the child process by the
+  smoke scripts; never print credentials or digests.
+- **Other A/B/trace switches.** `LIBFOPSLOP_GPU_TIMING`, `_PROGRESSIVE_TEXTURES`, `_OCCLUSION`,
+  `_TRACE_PACKETS`, `_TRACE_GENERIC`, `_TRACE_EQ`, `_TRACE_AVATAR_NV`, `_LEGACY_DUMP`, `_SOUND_FIXTURE`;
+  cache overrides `_ASSET_CACHE_DIR`, `_OBJECT_CACHE_DIR`, `_MESH_BLOCK_CACHE_DIR`,
+  `_DECODED_TEXTURE_CACHE_DIR`. Grep `LIBFOPSLOP_` for the full set.
+- **agent-temp scratch.** `agent-temp/` is gitignored. Use `agent-temp/<short-task>/` per experiment for
+  captures, JSON probe output, logs and throwaway console projects (for example `dxgiprobe/`,
+  `gcprobe/`). `agent-temp/render-baseline/` and `agent-temp/render-current/` are the render-regression
+  baseline/current dirs; `session-state/` holds local agent preference/state files. Do not add committed
+  fixtures or product code there.
+- **Test naming.** Library feature tests are `SessionTests.<Feature>.cs` against `SimulatorFixture`;
+  viewer tests are `World*Tests.cs`; live checks are `Features/<Name>Checks.cs` registered in
+  `LibFopSLop.LiveTests/Program.cs`. Assert server-observable outcomes, not just sends.
+- **Style.** Follow `.editorconfig` and `.github/instruction/csharp.instructions.md`: Allman braces,
+  braces on every block, explicit `== true` / `== false`, `var` for locals, guard clauses and blank-line
+  separation of logical sections.
+
+## 4. Agent-facing docs
+
+No `AGENTS.md` or `CLAUDE.md` exists (checked 2026-12-13). These are the repository's working docs:
+
+| Doc | Purpose |
+| --- | --- |
+| `README.md` | Library overview: connect, events, feature clients, inventory/objects, errors and safety. |
+| `LibFopSLop.Avalonia/README.md` | Viewer feature list and the authoritative diagnostics endpoint/action catalogue ("Renderer diagnostics"); very long, search it. |
+| `.github/instruction/csharp.instructions.md`, `.editorconfig` | C# style and formatting rules. |
+| `renderer-todo.md` | Chronological renderer implementation log/backlog with code locations, captures and live results. |
+| `performance-todo.md` | Performance backlog ordered by payoff, with measurements and named code paths. |
+| `viewer-todo.md` | Viewer rendering/HUD/input work log, user-reported issues and verification notes. |
+| `appearance-todo.md` | Client-side wearable layer compositing and avatar physics plan/status. |
+| `docs/viewer-todos.md` | Only the currently open, blocked or recurring viewer UI work. |
+| `docs/parity-audit.md` | Behaviour-parity ledger for in-scope headless features, with evidence labels. |
+| `docs/audit/*.md`, `docs/audit/*.json` | Per-area source-to-source protocol audits; the JSON holds per-message deficiency detail. |
+| `docs/coverage-todos.md` | Generated remaining protocol/capability/live-test TODOs; work from it, do not hand-edit. |
+| `docs/coverage-deficiencies.json` | Machine-readable rows behind the generated coverage docs. |
+| `docs/udp-message-coverage.md` | Generated LLUDP message coverage matrix; edit `tools/Generate-UdpMessageCoverage.ps1`, not the table. |
+| `docs/protocol-notes.md` | Login, startup and protocol implementation notes with source evidence. |
+| `docs/viewer-api-clients.md` | Exact public feature-client API surface for GUI work. |
+| `docs/viewer-api-events.md` | Event, prompt and offer API reference for GUI work. |
+| `docs/viewer-accessibility.md` | Screen-reader/keyboard accessibility guide and known limitations. |
+| `docs/avatar-impostors-design.md` | Impostor/LOD design memo and implementation status. |
+| `docs/progressive-textures-design.md` | HTTP Range texture-preview design memo and implementation status. |
+| `docs/secondlife-reference.md` | Rules for consulting upstream viewer sources as read-only reference; not a build dependency. |
+| `THIRD_PARTY_NOTICES.md` | Attribution, licence and trademark notice. |

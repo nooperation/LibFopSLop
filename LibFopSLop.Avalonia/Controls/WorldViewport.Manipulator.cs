@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Numerics;
 using Avalonia;
@@ -62,6 +63,12 @@ namespace LibFopSLop.Avalonia.Controls
         private float[] _manipulatorVertexData = [];
         private int _manipulatorVertexCount;
         private bool _manipulatorVisible;
+        // The gizmo is screen-constant, so its state and VBO depend on the camera projection and the
+        // selection, not on the frame count. Rebuilding and re-uploading it every frame was pure
+        // waste while the camera and selected objects were stationary.
+        private int _manipulatorRefreshKey = int.MinValue;
+        private long _manipulatorRefreshTimestamp;
+        private bool _manipulatorBufferDirty;
         private bool _manipulatorCanMove;
         private int _manipulatorHoverAxis = -1;
         private int _manipulatorDragAxis = -1;
@@ -585,13 +592,40 @@ namespace LibFopSLop.Avalonia.Controls
         private void DrawMoveManipulator(OpenGlApi api, Matrix4x4 viewProjection, Vector3 eyeRender)
         {
             var viewportSize = new Vector2((float)Bounds.Width, (float)Bounds.Height);
-            if (RefreshManipulatorState(viewportSize, eyeRender, viewProjection) == false)
+            var selectionMayMove = ManipulatorSelectionMayMove();
+            // A multi-root selection can have a non-anchor root move without changing the anchor
+            // transform; keep the periodic safety refresh for it even when no root reports motion.
+            var selectionNeedsSafetyRefresh = selectionMayMove || _selectionRoots.Count > 1;
+            var refreshKey = ComputeManipulatorRefreshKey(viewportSize, viewProjection, selectionMayMove);
+            var now = Stopwatch.GetTimestamp();
+            // Active drags must track the pointer every frame. Otherwise cap refreshes at ~30 Hz even
+            // while the camera moves (the screen-constant gizmo lags at most a frame or two). A
+            // stationary single static root is fully described by the key and needs no periodic
+            // refresh; moving/attached roots and multi-root selections keep the 250 ms safety.
+            var sinceRefresh = Stopwatch.GetElapsedTime(_manipulatorRefreshTimestamp, now).TotalSeconds;
+            var refresh = _manipulatorDragActive
+                || (sinceRefresh >= 0.033
+                    && (refreshKey != _manipulatorRefreshKey
+                        || (selectionNeedsSafetyRefresh && sinceRefresh >= 0.25)));
+            if (refresh)
             {
-                PublishManipulatorReadout(string.Empty, false);
+                _manipulatorRefreshKey = refreshKey;
+                _manipulatorRefreshTimestamp = now;
+                if (RefreshManipulatorState(viewportSize, eyeRender, viewProjection) == false)
+                {
+                    PublishManipulatorReadout(string.Empty, false);
+                    _manipulatorBufferDirty = false;
+                    return;
+                }
+
+                BuildManipulatorGeometry(viewportSize.Y, eyeRender);
+                _manipulatorBufferDirty = true;
+            }
+            else if (_manipulatorVisible == false)
+            {
                 return;
             }
 
-            BuildManipulatorGeometry(viewportSize.Y, eyeRender);
             if (_manipulatorProgram == 0 || _manipulatorVertexCount == 0 || _manipulatorVertexData.Length == 0)
             {
                 return;
@@ -601,20 +635,25 @@ namespace LibFopSLop.Avalonia.Controls
             api.UniformMatrix4fv(_manipulatorViewProjectionLocation, 1, false, MatrixToOpenGlColumnMajor(viewProjection));
             api.BindVertexArray(_manipulatorVertexArray);
             api.BindBuffer(OpenGlApi.ArrayBuffer, _manipulatorVertexBuffer);
-            var handle = System.Runtime.InteropServices.GCHandle.Alloc(
-                _manipulatorVertexData,
-                System.Runtime.InteropServices.GCHandleType.Pinned);
-            try
+            if (_manipulatorBufferDirty == true)
             {
-                api.BufferData(
-                    OpenGlApi.ArrayBuffer,
-                    new IntPtr(_manipulatorVertexData.Length * sizeof(float)),
-                    handle.AddrOfPinnedObject(),
-                    OpenGlApi.DynamicDraw);
-            }
-            finally
-            {
-                handle.Free();
+                var handle = System.Runtime.InteropServices.GCHandle.Alloc(
+                    _manipulatorVertexData,
+                    System.Runtime.InteropServices.GCHandleType.Pinned);
+                try
+                {
+                    api.BufferData(
+                        OpenGlApi.ArrayBuffer,
+                        new IntPtr(_manipulatorVertexData.Length * sizeof(float)),
+                        handle.AddrOfPinnedObject(),
+                        OpenGlApi.DynamicDraw);
+                }
+                finally
+                {
+                    handle.Free();
+                }
+
+                _manipulatorBufferDirty = false;
             }
 
             api.Enable(OpenGlApi.DepthTest);
@@ -634,6 +673,98 @@ namespace LibFopSLop.Avalonia.Controls
             api.DepthMask(true);
             api.Disable(OpenGlApi.Blend);
             SetCullFace(api, true);
+        }
+
+        /// <summary>
+        /// Cheap key for the manipulator's screen-space state: camera projection, viewport, selection,
+        /// tool mode and every scene revision that can move a selected root. Hover changes refresh
+        /// immediately; live drags bypass the cache entirely.
+        /// </summary>
+        private int ComputeManipulatorRefreshKey(Vector2 viewportSize, Matrix4x4 viewProjection, bool selectionMayMove)
+        {
+            var hash = new HashCode();
+            hash.Add(viewportSize.X);
+            hash.Add(viewportSize.Y);
+            hash.Add(viewProjection.M11);
+            hash.Add(viewProjection.M12);
+            hash.Add(viewProjection.M13);
+            hash.Add(viewProjection.M14);
+            hash.Add(viewProjection.M21);
+            hash.Add(viewProjection.M22);
+            hash.Add(viewProjection.M23);
+            hash.Add(viewProjection.M24);
+            hash.Add(viewProjection.M31);
+            hash.Add(viewProjection.M32);
+            hash.Add(viewProjection.M33);
+            hash.Add(viewProjection.M34);
+            hash.Add(viewProjection.M41);
+            hash.Add(viewProjection.M42);
+            hash.Add(viewProjection.M43);
+            hash.Add(viewProjection.M44);
+            hash.Add(_selectionFamilyHash);
+            hash.Add(_selectedObjectId);
+            hash.Add(_selectionRoots.Count);
+            hash.Add(ManipulatorModeIndex);
+            hash.Add(EditLinkedParts);
+            hash.Add(_manipulatorHoverAxis);
+            hash.Add(_manipulatorHoverPlane);
+            hash.Add(_manipulatorHoverCorner);
+            hash.Add(_manipulatorHoverFace);
+            hash.Add(AnimeshPaletteRevision);
+            hash.Add(Interlocked.Read(ref _meshUploads));
+            if (Scene is { } scene)
+            {
+                var version = scene.CaptureVersion();
+                hash.Add(version.AvatarGeometryVersion);
+                hash.Add(scene.StaticRevision);
+                // Follow the selected anchor itself; global ObjectTransformVersion/MotionRevision
+                // change every frame whenever any unrelated prim in the region moves, which forced
+                // the 30 Hz gizmo refresh in a busy scene even for a stationary static selection.
+                if (scene.TryGetRenderTransform(_selectedObjectId, out var anchorTransform))
+                {
+                    hash.Add(anchorTransform.M11);
+                    hash.Add(anchorTransform.M12);
+                    hash.Add(anchorTransform.M13);
+                    hash.Add(anchorTransform.M21);
+                    hash.Add(anchorTransform.M22);
+                    hash.Add(anchorTransform.M23);
+                    hash.Add(anchorTransform.M31);
+                    hash.Add(anchorTransform.M32);
+                    hash.Add(anchorTransform.M33);
+                    hash.Add(anchorTransform.M41);
+                    hash.Add(anchorTransform.M42);
+                    hash.Add(anchorTransform.M43);
+                }
+
+                if (selectionMayMove)
+                {
+                    hash.Add(version.ObjectTransformVersion);
+                    hash.Add(scene.MotionRevision);
+                }
+            }
+
+            return hash.ToHashCode();
+        }
+
+        /// <summary>
+        /// True when any selected root can move on its own (moving prim, attachment, or child of a
+        /// moving parent). Only then do the global transform/motion revisions need to invalidate the
+        /// manipulator cache; a stationary static selection can follow its anchor transform instead.
+        /// </summary>
+        private bool ManipulatorSelectionMayMove()
+        {
+            foreach (var root in _selectionRoots.Values)
+            {
+                if (root.IsMoving
+                    || root.ParentLocalId != 0
+                    || root.Velocity.LengthSquared() > 0.000001f
+                    || root.AngularVelocity.LengthSquared() > 0.000001f)
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         /// <summary>

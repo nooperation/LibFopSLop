@@ -7,6 +7,22 @@ namespace LibFopSLop.Avalonia.Tests;
 
 public sealed class WorldSceneTests
 {
+    /// <summary>
+    /// The scene drops decoded pixels eagerly only when the GL context accepts compressed uploads;
+    /// unit tests have no context, so opt in for the tests that assert that behavior and restore it.
+    /// </summary>
+    private static IDisposable EnableCompressedUploads()
+    {
+        var previous = WorldTextureCompressionSupport.BcAvailable;
+        WorldTextureCompressionSupport.BcAvailable = true;
+        return new BcUploadRestore(previous);
+    }
+
+    private sealed class BcUploadRestore(bool previous) : IDisposable
+    {
+        public void Dispose() => WorldTextureCompressionSupport.BcAvailable = previous;
+    }
+
     [Fact]
     public void CoordinateConversionPreservesRightHandedZUpScene()
     {
@@ -3374,6 +3390,7 @@ public sealed class WorldSceneTests
     [Fact]
     public void ReleasedTextureStillCountsItsCompressedPayload()
     {
+        using var compressedUploads = EnableCompressedUploads();
         var scene = new WorldScene();
         var textureId = Guid.NewGuid();
         var compressed = new WorldCompressedTexture(
@@ -3387,14 +3404,43 @@ public sealed class WorldSceneTests
         };
 
         scene.ApplyTexture(asset);
-        var withPixels = scene.TextureBytes;
-        Assert.True(scene.ReleaseTexturePixels(textureId));
-
-        // The BC payload stays resident for a later re-upload, so it must count against the cache
-        // budget; otherwise released textures look free and the cache over-retains.
+        // ApplyTexture releases the CPU pixels eagerly, but the BC payload stays resident for a later
+        // re-upload, so it must still count against the cache budget; otherwise released textures
+        // look free and the cache over-retains.
         Assert.Equal(compressed.ByteCount, scene.TextureBytes);
         Assert.Equal(compressed.ByteCount, scene.TextureCompressedBytes);
-        Assert.True(withPixels > scene.TextureBytes);
+        Assert.Equal(1, scene.ReleasedTexturePixels);
+        Assert.False(scene.ReleaseTexturePixels(textureId));
+    }
+
+    [Fact]
+    public void CompressedAlphaTextureKeepsAPackedPickMask()
+    {
+        using var compressedUploads = EnableCompressedUploads();
+        var scene = new WorldScene();
+        var textureId = Guid.NewGuid();
+        // 16x1: texel 9 is transparent, all others opaque; texel 9 exercises the second mask byte.
+        var rgba = Enumerable.Repeat(byte.MaxValue, 16 * 4).ToArray();
+        rgba[(9 * 4) + 3] = 0;
+        scene.ApplyTexture(new WorldTextureAsset(textureId, 16, 1, rgba, HasAlpha: true)
+        {
+            Compressed = new WorldCompressedTexture(
+                WorldTextureCompression.Bc1,
+                16,
+                1,
+                new byte[][] { new byte[16] }),
+        });
+
+        Assert.True(scene.TryGetTexture(textureId, out var texture));
+        Assert.NotNull(texture);
+        Assert.Empty(texture.Rgba);
+        Assert.Null(texture.MipLevels);
+        Assert.NotNull(texture.PickAlphaMask);
+        Assert.True(texture.IsPickAlphaVisible(0, 0));
+        Assert.True(texture.IsPickAlphaVisible(8, 0));
+        Assert.False(texture.IsPickAlphaVisible(9, 0));
+        Assert.True(texture.IsPickAlphaVisible(15, 0));
+        Assert.Equal(2, texture.PickAlphaMask!.Length);
     }
 
     [Fact]
@@ -3659,6 +3705,7 @@ public sealed class WorldSceneTests
     [Fact]
     public void ReleasedTexturePixelsKeepTheCompressedPayload()
     {
+        using var compressedUploads = EnableCompressedUploads();
         var scene = new WorldScene();
         var textureId = Guid.NewGuid();
         var rgba = new byte[4 * 4 * 4];
@@ -3675,10 +3722,8 @@ public sealed class WorldSceneTests
         };
 
         scene.ApplyTexture(texture);
-        Assert.True(scene.TextureBytes >= rgba.Length + mip.Length);
-
-        Assert.True(scene.ReleaseTexturePixels(textureId));
-        Assert.Equal(0, scene.TextureBytes);
+        // Compressed textures release their CPU pixels at apply time; only the BC payload stays.
+        Assert.Equal(compressed.ByteCount, scene.TextureBytes);
         Assert.Equal(1, scene.ReleasedTexturePixels);
         Assert.True(scene.TryGetTexture(textureId, out var released));
         Assert.NotNull(released);
@@ -3848,8 +3893,9 @@ public sealed class WorldSceneTests
     }
 
     [Fact]
-    public void SelfAvatarTransformAndTextureReleaseInvalidateCaches()
+    public void SelfAvatarTransformAndTextureApplyInvalidateCaches()
     {
+        using var compressedUploads = EnableCompressedUploads();
         var scene = new WorldScene();
         var avatarId = Guid.NewGuid();
         scene.AddOrUpdate(CreateObject(avatarId, Vector3.Zero) with
@@ -3864,6 +3910,7 @@ public sealed class WorldSceneTests
         Assert.Equal(new Vector3(5, 6, 7), Assert.Single(afterTransform.Objects).Position);
 
         var textureId = Guid.NewGuid();
+        var beforeTexture = scene.Capture();
         scene.ApplyTexture(new WorldTextureAsset(textureId, 4, 4, new byte[64], HasAlpha: false)
         {
             Compressed = new WorldCompressedTexture(
@@ -3872,11 +3919,10 @@ public sealed class WorldSceneTests
                 4,
                 new byte[][] { new byte[8] }),
         });
-        var beforeRelease = scene.Capture();
-        Assert.True(scene.ReleaseTexturePixels(textureId));
-        var afterRelease = scene.Capture();
-        Assert.NotSame(beforeRelease, afterRelease);
-        Assert.Empty(afterRelease.Textures[textureId].Rgba);
+        var afterTexture = scene.Capture();
+        Assert.NotSame(beforeTexture, afterTexture);
+        Assert.Empty(afterTexture.Textures[textureId].Rgba);
+        Assert.NotNull(afterTexture.Textures[textureId].Compressed);
     }
 
     [Fact]

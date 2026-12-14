@@ -13,6 +13,12 @@ namespace LibFopSLop.Avalonia.Controls
         // then drawn as camera-facing cards instead of their full skinned batches. Candidates without
         // a bake still draw their full geometry, so enabling the tier never leaves a hole.
         private const float ImpostorRebakeSeconds = 2f;
+        // Official impostor pictures are refreshed on a distance-scaled period and immediately when
+        // the view turns or the avatar moves (LLVOAvatar::needsImpostorUpdate): near avatars more
+        // often, far avatars at most about once a second.
+        private const float ImpostorMaxAngleCos = 0.99756f; // 4 degrees
+        private const float ImpostorMaxMoveMeters = 0.3f;
+        private const float ImpostorMinimumBakeSeconds = 0.2f;
         private const int MaximumImpostorCards = 8;
         private const int ImpostorCardVertices = 6;
         private const int ImpostorCardFloatsPerVertex = 5;
@@ -48,6 +54,12 @@ namespace LibFopSLop.Avalonia.Controls
 
             /// <summary>Half the baked window's world height; the card uses the same extent.</summary>
             public float HalfExtent { get; set; } = ImpostorHalfHeight;
+
+            /// <summary>Avatar root position when the picture was taken; a 0.3 m move makes it stale.</summary>
+            public Vector3 TakenCenter { get; set; }
+
+            /// <summary>Normalized eye-to-avatar direction at bake time; a 4 degree turn makes it stale.</summary>
+            public Vector3 TakenDirection { get; set; }
         }
 
         private readonly Dictionary<Guid, ImpostorCard> _impostorCards = [];
@@ -60,6 +72,7 @@ namespace LibFopSLop.Avalonia.Controls
         private int _impostorLimit = DefaultImpostorLimit;
         private float _impostorMinimumDistance = DefaultImpostorMinimumDistance;
         private long _impostorBakesCompleted;
+        private long _lastImpostorBakeTimestamp;
         private float _lastImpostorBakeMilliseconds;
         private int _impostorBatchesSkipped;
         private int _impostorCardsDrawn;
@@ -193,31 +206,80 @@ namespace LibFopSLop.Avalonia.Controls
 
             PruneImpostorCards(api, layout);
 
-            var rebakeTicks = ImpostorRebakeSeconds * Stopwatch.Frequency;
+            // A static rebuild is already competing for the render/UI threads; keep the existing
+            // pictures until it finishes instead of adding avatar renders and bakes to the hitch.
+            if (_meshBuild is { IsCompleted: false }
+                || Volatile.Read(ref _pendingStaticBuild) is not null
+                || _staticUpload is not null)
+            {
+                return;
+            }
+
+            // The bake loop runs at most one avatar per frame; this global floor bounds the added
+            // render cost when the view turns continuously and every card becomes stale at once.
+            if (_lastImpostorBakeTimestamp != 0
+                && Stopwatch.GetElapsedTime(_lastImpostorBakeTimestamp, now).TotalSeconds < ImpostorMinimumBakeSeconds)
+            {
+                return;
+            }
+
             Guid bakeId = Guid.Empty;
             var rootIndex = -1;
+            var oldestBake = long.MaxValue;
             for (var index = 0; index < candidates.Count; index++)
             {
-                var (id, _) = candidates[index];
+                var (id, distance) = candidates[index];
                 if (_impostorActive.Contains(id) == false)
                 {
                     continue;
                 }
 
-                if (_impostorCards.TryGetValue(id, out var existing) == false
-                    || now - existing.LastBakeTimestamp > rebakeTicks)
+                var candidateRoot = -1;
+                for (var root = 0; root < layout.Roots.Count; root++)
                 {
-                    bakeId = id;
-                    for (var root = 0; root < layout.Roots.Count; root++)
+                    if (layout.Roots[root] == id)
                     {
-                        if (layout.Roots[root] == id)
-                        {
-                            rootIndex = root;
-                            break;
-                        }
+                        candidateRoot = root;
+                        break;
                     }
+                }
 
-                    break;
+                if (candidateRoot < 0)
+                {
+                    continue;
+                }
+
+                _impostorCards.TryGetValue(id, out var existing);
+                var rootPosition = _remoteSkin.State.GetRootRenderPosition(candidateRoot);
+                var centerOffset = existing?.CenterOffset ?? ImpostorCenterHeight;
+                var target = rootPosition + new Vector3(0f, centerOffset, 0f);
+                var direction = target - eye;
+                if (direction.LengthSquared() < 1e-8f)
+                {
+                    direction = focus - eye;
+                }
+
+                direction = direction.LengthSquared() > 1e-8f ? Vector3.Normalize(direction) : Vector3.UnitZ;
+                // Distance-scaled period (LLVOAvatar refreshes near impostors more often), plus the
+                // official immediate refresh when the view turned 4 degrees or the avatar moved 0.3 m.
+                var period = MathF.Min(ImpostorRebakeSeconds, 0.15f + (distance / 60f));
+                var stale = existing is null
+                    || Stopwatch.GetElapsedTime(existing.LastBakeTimestamp, now).TotalSeconds > period
+                    || Vector3.DistanceSquared(rootPosition, existing.TakenCenter) > ImpostorMaxMoveMeters * ImpostorMaxMoveMeters
+                    || Vector3.Dot(direction, existing.TakenDirection) < ImpostorMaxAngleCos;
+                if (stale == false)
+                {
+                    continue;
+                }
+
+                // Bake the card that has waited longest, so a continuously turning view does not
+                // starve every card but the first in the distance order.
+                var timestamp = existing?.LastBakeTimestamp ?? 0;
+                if (timestamp < oldestBake)
+                {
+                    oldestBake = timestamp;
+                    bakeId = id;
+                    rootIndex = candidateRoot;
                 }
             }
 
@@ -257,9 +319,17 @@ namespace LibFopSLop.Avalonia.Controls
                 }
 
                 RenderAvatarBake(api, remoteMesh, _remoteAvatarVertexArray, _remoteSkin, bakeId, eye, target, halfExtent);
+                var takenRoot = _remoteSkin.State.GetRootRenderPosition(rootIndex);
+                var takenDirection = target - eye;
+                card.TakenCenter = takenRoot;
+                card.TakenDirection = takenDirection.LengthSquared() > 1e-8f
+                    ? Vector3.Normalize(takenDirection)
+                    : Vector3.UnitZ;
                 card.CenterOffset = centerOffset;
                 card.HalfExtent = halfExtent;
-                card.LastBakeTimestamp = Stopwatch.GetTimestamp();
+                var completed = Stopwatch.GetTimestamp();
+                card.LastBakeTimestamp = completed;
+                _lastImpostorBakeTimestamp = completed;
                 card.BakeCount++;
                 Interlocked.Increment(ref _impostorBakesCompleted);
                 _lastImpostorBakeMilliseconds = (float)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
@@ -604,6 +674,7 @@ namespace LibFopSLop.Avalonia.Controls
             _impostorCardsDrawn = 0;
             _impostorBatchesSkipped = 0;
             _impostorBakesCompleted = 0;
+            _lastImpostorBakeTimestamp = 0;
             if (_impostorProgram != 0)
             {
                 api.DeleteProgram(_impostorProgram);

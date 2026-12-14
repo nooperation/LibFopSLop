@@ -332,6 +332,7 @@ namespace LibFopSLop.Avalonia.Controls
         private Guid _preparedFlexibleExcludeWornAvatarId;
         private Vector3 _preparedFlexibleCameraPosition = new(float.NaN);
         private long _lastFlexibleMeshRebuildTimestamp;
+        private long _lastFlexibleMeshBuildCompletedTimestamp;
         private long _lastFlexibleMeshBuildMilliseconds;
         private long _flexibleMeshBuilds;
         private uint _flexibleVertexArray;
@@ -907,6 +908,8 @@ namespace LibFopSLop.Avalonia.Controls
         private long _preparedAvatarGeneration = -1;
         private Vector3 _preparedAvatarCameraPosition = new(float.NaN);
         private Guid _preparedSelfAvatarId;
+        private long _preparedSelfAvatarRevision = -1;
+        private long _preparedSelfAvatarRevisionEpoch = -1;
         private long _preparedAvatarAnimeshRevision = -1;
         private int _avatarIndexCount;
         private int _avatarTriangleCount;
@@ -1126,8 +1129,12 @@ namespace LibFopSLop.Avalonia.Controls
         private readonly Dictionary<Guid, WorldParticleEmitter> _mergedParticleEmitters = [];
         private readonly List<WorldParticleEmitter> _mergedParticleEmitterList = [];
         private long _preparedRevision = -1;
+        // Static-content revision of the last published build. QueueMeshBuild compares this instead
+        // of the global scene revision so peer avatar/attachment streaming does not re-tessellate
+        // and re-upload the whole region.
+        private long _preparedStaticRevision = -1;
 
-        /// <summary>Last scene revision QueueMeshBuild observed, for the streaming rebuild backoff.</summary>
+        /// <summary>Last static scene revision QueueMeshBuild observed, for the streaming rebuild backoff.</summary>
         private long _lastObservedRevision = -1;
 
         /// <summary>When the observed scene revision last advanced; a recent advance means streaming.</summary>
@@ -2467,6 +2474,10 @@ namespace LibFopSLop.Avalonia.Controls
             lastCellPartitionAllocBytes = WorldMeshBuilder.LastCellPartitionAllocBytes,
             lastCellTessellationAllocBytes = WorldMeshBuilder.LastCellTessellationAllocBytes,
             lastCellBatchAllocBytes = WorldMeshBuilder.LastCellBatchAllocBytes,
+            lastStaticPartitionMs = WorldMeshBuilder.LastCellPartitionMilliseconds,
+            lastStaticCellLoopMs = WorldMeshBuilder.LastCellLoopMilliseconds,
+            staticCellsReusedLastBuild = WorldMeshBuilder.LastCellsReused,
+            staticCellsRebuiltLastBuild = WorldMeshBuilder.LastCellsRebuilt,
             // Trees tessellated per LOD in the last static build; LOD 0 is the 10-slice cylinder and
             // LOD 3 the 3-slice one (LLVOTree::idleUpdate). Reused cells are not tessellated again.
             treeLods = new[]
@@ -2481,6 +2492,8 @@ namespace LibFopSLop.Avalonia.Controls
             grassObjects = WorldMeshBuilder.LastGrassObjectCount,
             grassBlades = WorldMeshBuilder.LastGrassBladeCount,
             lastStaticReason = _lastMeshBuildReason,
+            staticRevision = Scene?.StaticRevision ?? -1,
+            preparedStaticRevision = _preparedStaticRevision,
             lastAvatarReason = _lastAvatarBuildReason,
             terrainCacheHits = _terrainCache.Hits,
             terrainCacheMisses = _terrainCache.Misses,
@@ -3799,6 +3812,7 @@ namespace LibFopSLop.Avalonia.Controls
                 _preparedTextureRevision = -1;
                 _lastMeshBuildCompletedTimestamp = 0;
                 _preparedCameraPosition = new Vector3(float.NaN);
+                _lastFlexibleMeshBuildCompletedTimestamp = 0;
                 _preparedFlexibleRevision = -1;
                 _preparedFlexibleJellyRevision = -1;
                 _preparedFlexibleCameraPosition = new Vector3(float.NaN);
@@ -6045,6 +6059,7 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             var version = scene.CaptureVersion();
+            var staticRevision = scene.StaticRevision;
             var failedRevision = Interlocked.Read(ref _meshFailureRevision);
             if (failedRevision == version.Revision)
             {
@@ -6075,13 +6090,13 @@ namespace LibFopSLop.Avalonia.Controls
             var now = Stopwatch.GetTimestamp();
             var flexibleDue = _activeMesh?.HasAnimatedObjects == true
                 && Stopwatch.GetElapsedTime(_lastFlexibleRebuildTimestamp, now).TotalSeconds >= FlexibleRebuildSeconds;
-            var structureChanged = version.Revision != _preparedRevision || version.Generation != _preparedGeneration;
-            if (version.Revision != _lastObservedRevision)
+            var structureChanged = staticRevision != _preparedStaticRevision || version.Generation != _preparedGeneration;
+            if (staticRevision != _lastObservedRevision)
             {
                 // The first observation after a reset is a baseline, not an advance; only a revision
                 // that moves while already tracking counts as streaming.
                 _lastRevisionAdvanceTimestamp = _lastObservedRevision < 0 ? 0 : now;
-                _lastObservedRevision = version.Revision;
+                _lastObservedRevision = staticRevision;
             }
             var revisionAdvancing = _lastRevisionAdvanceTimestamp != 0
                 && Stopwatch.GetElapsedTime(_lastRevisionAdvanceTimestamp, now).TotalSeconds < 2.0;
@@ -6106,12 +6121,10 @@ namespace LibFopSLop.Avalonia.Controls
                 10.0);
             var rebuildInterval = animeshChanged
                 ? 0.0
-                : cameraMoved
-                    ? MinimumStationaryRebuildSeconds
-                    : structureChanged || flexibleDue
-                        ? stationaryInterval
-                        : TextureRebuildSeconds;
-            if (animeshChanged == false && cameraMoved == false && structureChanged == true && lastBuildSeconds >= 1.0)
+                : structureChanged || flexibleDue || cameraMoved
+                    ? stationaryInterval
+                    : TextureRebuildSeconds;
+            if (animeshChanged == false && structureChanged == true && lastBuildSeconds >= 1.0)
             {
                 // A streaming login changes huge static cells faster than a full build finishes. Each
                 // build allocates hundreds of MB and a 10 s cadence kept the LOH at several GB, so
@@ -6121,7 +6134,11 @@ namespace LibFopSLop.Avalonia.Controls
                     ? Math.Max(rebuildInterval, 20.0)
                     : Math.Min(rebuildInterval, MinimumStationaryRebuildSeconds);
             }
-            if (cameraMoved == false
+            // Camera moves used to bypass this gate entirely: a 2-3 s region rebuild then ran
+            // back-to-back for as long as the camera kept moving, pinning the render thread. Apply
+            // the same completion-anchored interval (scaled by the last build cost) to camera LOD
+            // refreshes; the 48 m margin already prevents most walks from reaching this path.
+            if (animeshChanged == false
                 && _preparedRevision >= 0
                 && Stopwatch.GetElapsedTime(_lastMeshBuildCompletedTimestamp, now).TotalSeconds < rebuildInterval)
             {
@@ -6195,6 +6212,7 @@ namespace LibFopSLop.Avalonia.Controls
                     Interlocked.Exchange(ref _pendingStaticBuild, task.Result);
                     _lastMeshBuildCompletedTimestamp = Stopwatch.GetTimestamp();
                     _preparedRevision = snapshot.Revision;
+                    _preparedStaticRevision = staticRevision;
                     _preparedTextureRevision = snapshot.TextureRevision;
                     _preparedGeneration = snapshot.Generation;
                     _preparedCameraPosition = cameraPosition;
@@ -6214,6 +6232,16 @@ namespace LibFopSLop.Avalonia.Controls
             var version = scene.CaptureVersion();
             var geometryVersion = version.AvatarGeometryVersion;
             var selfAvatarId = scene.CaptureSelfAvatarPresentation().AvatarId;
+            // The self overlay only depends on the self avatar's geometry. AvatarGeometryVersion is
+            // global, so a peer's appearance or LOD update used to rebuild and re-upload the
+            // self-only mesh (hundreds of builds in a busy session) for no visible change.
+            var selfRevisionKnown = false;
+            var selfRevision = -1L;
+            var selfRevisionEpoch = -1L;
+            if (selfAvatarId != Guid.Empty)
+            {
+                selfRevisionKnown = scene.TryGetAvatarRevision(selfAvatarId, out selfRevisionEpoch, out selfRevision);
+            }
             // First person hides the entire world avatar (body, hair, attachments) unless
             // FirstPersonAvatarVisible is enabled (llagent.cpp needsRenderAvatar). Passing an empty id
             // to the SelfOnly overlay makes it emit nothing; the effective id is tracked so toggling
@@ -6234,7 +6262,10 @@ namespace LibFopSLop.Avalonia.Controls
             // ObjectAnimation palette appears or disappears.
             var animeshPalettes = AnimeshPalettes;
             var animeshRevision = AnimeshPaletteRevision;
-            var structureChanged = geometryVersion != _preparedAvatarGeometryVersion
+            var structureChanged = (selfRevisionKnown
+                    ? selfRevision != _preparedSelfAvatarRevision
+                        || selfRevisionEpoch != _preparedSelfAvatarRevisionEpoch
+                    : geometryVersion != _preparedAvatarGeometryVersion)
                 || version.Generation != _preparedAvatarGeneration
                 || overlaySelfId != _preparedSelfAvatarId
                 || animeshRevision != _preparedAvatarAnimeshRevision;
@@ -6256,7 +6287,7 @@ namespace LibFopSLop.Avalonia.Controls
             var flexibleTime = FlexibleAnimationTime(now);
             var flexibleSimulator = _flexibleSimulator;
             _lastAvatarFlexibleRebuildTimestamp = now;
-            _lastAvatarBuildReason = cameraMoved ? "camera" : flexibleDue ? "flexible" : geometryVersion != _preparedAvatarGeometryVersion ? "structure" : "texture";
+            _lastAvatarBuildReason = cameraMoved ? "camera" : flexibleDue ? "flexible" : structureChanged ? "structure" : "texture";
             var build = Task.Run(
                 () =>
                 {
@@ -6308,6 +6339,8 @@ namespace LibFopSLop.Avalonia.Controls
                     _preparedAvatarGeneration = result.Generation;
                     _preparedAvatarCameraPosition = cameraPosition;
                     _preparedSelfAvatarId = overlaySelfId;
+                    _preparedSelfAvatarRevision = selfRevision;
+                    _preparedSelfAvatarRevisionEpoch = selfRevisionEpoch;
                     _preparedAvatarAnimeshRevision = animeshRevision;
                     Dispatcher.UIThread.Post(RequestNextFrameRendering);
                 },
@@ -6375,9 +6408,10 @@ namespace LibFopSLop.Avalonia.Controls
             // Flexible prims in the overlay used to bypass this throttle, so a crowd whose hair and
             // skirts animate rebuilt the entire remote mesh back-to-back forever (1.1M vertices and
             // gigabytes of allocation per build at a busy region). Peers animate at the same paced
-            // cadence instead.
+            // cadence instead. Camera movement used to bypass the gate too: walking 4 m re-armed a
+            // 328 ms/171 MB build immediately after the previous one completed, producing a
+            // continuous build/upload/GC loop. Camera-driven LOD refreshes now share the cadence.
             if (_preparedRemoteAvatarGeometryVersion >= 0
-                && cameraMoved == false
                 && animeshRevision == _preparedRemoteAvatarAnimeshRevision
                 && Stopwatch.GetElapsedTime(_lastRemoteAvatarBuildCompletedTimestamp, now).TotalSeconds < minimumInterval)
             {
@@ -6567,9 +6601,24 @@ namespace LibFopSLop.Avalonia.Controls
                             FlexibleRebuildSeconds,
                             SelectAnimatedOverlayRebuildSeconds(true, _activeFlexibleMesh?.NearestAvatarAnimatedDistance ?? 0f))
                         : FlexibleRebuildSeconds;
+            // A 0.05 s animesh cadence cannot be met by a 129 ms build, and camera moves bypassed
+            // the cadence entirely, so the flexible mesh ran back-to-back during movement. Anchor
+            // every rebuild (camera, structure or animation) to the completion time and the last
+            // build cost; palette changes (animeshRevision) may still refresh immediately.
+            var flexibleBuildSeconds = Interlocked.Read(ref _lastFlexibleMeshBuildMilliseconds) / 1000.0;
+            var minimumRebuildInterval = Math.Clamp(flexibleBuildSeconds * 3.0, 0.1, 2.0);
+            dynamicRebuildSeconds = Math.Max(dynamicRebuildSeconds, minimumRebuildInterval);
             var flexibleDue = _flexibleRebuildAfterFreeze
                 || (_preparedFlexibleRevision >= 0
                     && Stopwatch.GetElapsedTime(_lastFlexibleMeshRebuildTimestamp, now).TotalSeconds >= dynamicRebuildSeconds);
+            var sinceCompletion = Stopwatch.GetElapsedTime(_lastFlexibleMeshBuildCompletedTimestamp, now).TotalSeconds;
+            if (_preparedFlexibleRevision >= 0
+                && _preparedFlexibleGeneration == version.Generation
+                && animeshRevision == _preparedAnimeshRevision
+                && sinceCompletion < minimumRebuildInterval)
+            {
+                return;
+            }
             if (structureChanged == false && cameraMoved == false && flexibleDue == false)
             {
                 return;
@@ -6645,6 +6694,7 @@ namespace LibFopSLop.Avalonia.Controls
                     }
 
                     Interlocked.Exchange(ref _pendingFlexibleMesh, task.Result);
+                    _lastFlexibleMeshBuildCompletedTimestamp = Stopwatch.GetTimestamp();
                     _preparedFlexibleRevision = snapshot.Revision;
                     _preparedFlexibleGeneration = snapshot.Generation;
                     _preparedFlexibleJellyRevision = jellyRevision;
@@ -6849,12 +6899,14 @@ namespace LibFopSLop.Avalonia.Controls
             Interlocked.Exchange(ref _pendingRemoteAvatarMesh, null);
             Interlocked.Exchange(ref _pendingFlexibleMesh, null);
             _preparedRevision = -1;
+            _preparedStaticRevision = -1;
             _lastObservedRevision = -1;
             _lastRevisionAdvanceTimestamp = 0;
             _preparedTextureRevision = -1;
             _preparedGeneration = -1;
             _lastMeshBuildCompletedTimestamp = 0;
             _preparedCameraPosition = new Vector3(float.NaN);
+            _lastFlexibleMeshBuildCompletedTimestamp = 0;
             _preparedFlexibleRevision = -1;
             _preparedFlexibleGeneration = -1;
             _preparedFlexibleJellyRevision = -1;
@@ -6935,6 +6987,7 @@ namespace LibFopSLop.Avalonia.Controls
             _activeFlexibleMesh = null;
             _pendingFlexibleMesh = null;
             _flexibleMeshBuild = null;
+            _lastFlexibleMeshBuildCompletedTimestamp = 0;
             _preparedFlexibleRevision = -1;
             _preparedFlexibleGeneration = -1;
             _preparedFlexibleJellyRevision = -1;
@@ -7068,6 +7121,7 @@ namespace LibFopSLop.Avalonia.Controls
             _lastParticleTimestamp = 0;
             _lastFlexibleRebuildTimestamp = 0;
             _lastFlexibleMeshRebuildTimestamp = 0;
+            _lastFlexibleMeshBuildCompletedTimestamp = 0;
             _lastAvatarFlexibleRebuildTimestamp = 0;
             _flexibleSimulator.Clear();
             _textureUploads.Clear();
@@ -13867,6 +13921,7 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 _staticCellCache.Reset();
                 _preparedRevision = -1;
+                _preparedStaticRevision = -1;
                 _lastObservedRevision = -1;
                 _lastRevisionAdvanceTimestamp = 0;
                 RequestNextFrameRendering();
@@ -15075,7 +15130,15 @@ namespace LibFopSLop.Avalonia.Controls
             api.Uniform1i(_specularTextureLocation, 2);
             api.Uniform1i(_emissiveTextureLocation, 3);
             api.Uniform1i(_occlusionTextureLocation, 4);
-            var focalPixels = MathF.Max(1f, (float)Bounds.Height) / (2f * MathF.Tan(MathF.PI / 6f));
+            // Culling works in render pixels: use the main pass's actual target height and vertical
+            // FOV. The old fixed 60 deg/Bounds.Height pair ignored zoom and render scaling, submitting
+            // sub-pixel batches when zoomed out and culling visibly large geometry when zoomed in.
+            // Probe/mirror passes use a 90 deg projection unless the caller supplies the main size.
+            var focalHeight = mainView == true && mainHeight > 0
+                ? (float)mainHeight
+                : MathF.Max(1f, (float)Bounds.Height);
+            var focalFieldOfView = mainView == true ? _currentFieldOfView : MathF.PI / 2f;
+            var focalPixels = MathF.Max(1f, focalHeight) / (2f * MathF.Tan(focalFieldOfView * 0.5f));
             // The static mesh is built with a margin beyond the draw distance so camera movement does not
             // trigger rebuilds; the extra ring is culled here, per batch, at draw time.
             var drawDistance = GetDrawDistance();

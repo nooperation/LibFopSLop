@@ -534,8 +534,7 @@ namespace LibFopSLop.Avalonia.World
                 || textures.TryGetValue(material.TextureId, out var texture) == false
                 || texture.HasAlpha == false
                 || texture.Width <= 0
-                || texture.Height <= 0
-                || texture.Rgba.Length < texture.Width * texture.Height * 4)
+                || texture.Height <= 0)
             {
                 return true;
             }
@@ -550,8 +549,7 @@ namespace LibFopSLop.Avalonia.World
             var sampleV = material.FlipTextureV ? 1f - v : v;
             var x = Math.Clamp((int)(u * texture.Width), 0, texture.Width - 1);
             var y = Math.Clamp((int)(sampleV * texture.Height), 0, texture.Height - 1);
-            var alpha = texture.Rgba[((y * texture.Width) + x) * 4 + 3];
-            return alpha > 32;
+            return texture.IsPickAlphaVisible(x, y);
         }
 
         /// <summary>

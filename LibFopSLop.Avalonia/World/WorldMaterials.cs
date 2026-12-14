@@ -431,7 +431,55 @@ namespace LibFopSLop.Avalonia.World
         /// </summary>
         public bool Preview { get; init; }
 
-        public long ByteCount => Rgba.LongLength + (MipLevels?.Sum(level => (long)level.Length) ?? 0);
+        public long ByteCount => Rgba.LongLength
+            + (MipLevels?.Sum(level => (long)level.Length) ?? 0)
+            + (PickAlphaMask?.LongLength ?? 0);
+
+        /// <summary>
+        /// Packed 1-bit-per-texel mask (bit set = alpha &gt; 32, opaque to picking), built before the
+        /// decoded RGBA is released. The official pick mask reads texture alpha; keeping 1 bit per
+        /// texel preserves llDetectedTouch accuracy at 1/32 of the RGBA footprint.
+        /// </summary>
+        public byte[]? PickAlphaMask { get; init; }
+
+        /// <summary>True when the texel is opaque to picking; missing pixel data accepts.</summary>
+        public bool IsPickAlphaVisible(int x, int y)
+        {
+            var index = (y * Width) + x;
+            if (PickAlphaMask is { } mask)
+            {
+                return (mask[index >> 3] & (1 << (index & 7))) != 0;
+            }
+
+            if (Rgba.Length >= Width * Height * 4)
+            {
+                return Rgba[(index * 4) + 3] > 32;
+            }
+
+            return true;
+        }
+
+        /// <summary>Builds the packed pick mask from decoded RGBA; null when the pixels are incomplete.</summary>
+        public static byte[]? BuildPickAlphaMask(int width, int height, byte[] rgba)
+        {
+            var texels = (long)width * height;
+            if (width <= 0 || height <= 0 || texels > int.MaxValue || rgba.LongLength < texels * 4)
+            {
+                return null;
+            }
+
+            var count = (int)texels;
+            var mask = new byte[(count + 7) >> 3];
+            for (var texel = 0; texel < count; texel++)
+            {
+                if (rgba[(texel * 4) + 3] > 32)
+                {
+                    mask[texel >> 3] |= (byte)(1 << (texel & 7));
+                }
+            }
+
+            return mask;
+        }
 
         /// <summary>
         /// Optional BC1/BC3 payload built on the decode worker. When present the renderer uploads these levels

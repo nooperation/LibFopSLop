@@ -8,9 +8,11 @@ namespace LibFopSLop.Avalonia.Services
     /// JPEG2000 bytes, so a warm start still pays the full decode for every texture; this cache skips both the
     /// network fetch and the decode. Entries are keyed by texture id and the decode dimension cap so the Low
     /// quality tier keeps its own smaller copies.
-    /// Version 2 stores the RGBA payload, the precomputed mip chain and the BC1/BC3 payload when the encoder
-    /// produced one; a warm start therefore skips mip generation and recompression too. Version 1 files (RGBA
-    /// only) are still readable and are rebuilt through the old path. Layout per file: magic, width, height,
+    /// Version 3 stores the RGBA payload, the precomputed mip chain and the BC1/BC3 payload when the encoder
+    /// produced one; a warm start therefore skips mip generation and recompression too. It reuses the version-2
+    /// layout. Version-2 files are rejected: a decode conversion bug (Skia InstallPixels over a managed buffer)
+    /// wrote all-zero RGBA into every entry, so reading them produced black/transparent textures. Version 1 files
+    /// (RGBA only) are still readable and are rebuilt through the old path. Layout per file: magic, width, height,
     /// alpha flag, payload lengths, compression format, then the blocks.
     /// </summary>
     public sealed class DecodedTextureDiskCache
@@ -22,7 +24,7 @@ namespace LibFopSLop.Avalonia.Services
         private const int MaximumMipCount = 16;
 
         private static ReadOnlySpan<byte> MagicV1 => "LFTEX001"u8;
-        private static ReadOnlySpan<byte> MagicV2 => "LFTEX002"u8;
+        private static ReadOnlySpan<byte> MagicV3 => "LFTEX003"u8;
 
         private readonly Lock _trimGate = new();
         private readonly string _directory;
@@ -53,7 +55,7 @@ namespace LibFopSLop.Avalonia.Services
 
                 var magic = new byte[8];
                 await stream.ReadExactlyAsync(magic, cancellationToken).ConfigureAwait(false);
-                var texture = magic.AsSpan().SequenceEqual(MagicV2)
+                var texture = magic.AsSpan().SequenceEqual(MagicV3)
                     ? await ReadV2Async(stream, assetId, maximumDimension, cancellationToken).ConfigureAwait(false)
                     : magic.AsSpan().SequenceEqual(MagicV1)
                         ? await ReadV1Async(stream, assetId, maximumDimension, cancellationToken).ConfigureAwait(false)
@@ -228,7 +230,7 @@ namespace LibFopSLop.Avalonia.Services
             {
                 Directory.CreateDirectory(_directory);
                 var header = new byte[HeaderSizeV2];
-                MagicV2.CopyTo(header);
+                MagicV3.CopyTo(header);
                 BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(8), texture.Width);
                 BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(12), texture.Height);
                 BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(16), texture.HasAlpha ? 1 : 0);

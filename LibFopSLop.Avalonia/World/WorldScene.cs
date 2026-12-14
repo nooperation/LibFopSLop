@@ -444,6 +444,10 @@ namespace LibFopSLop.Avalonia.World
         private long _probeRevision;
         private long _textureBytes;
         private long _revision;
+        // Advances only for content the static mesh actually consumes. Avatar/attachment adds,
+        // removals and mesh-LOD applications still bump _revision (snapshots and diagnostics need
+        // them) but must not schedule a region-wide static rebuild.
+        private long _staticRevision;
         private long _generation;
         private long _textureRevision;
         // Capture-cache invalidators for state that has no public revision of its own.
@@ -512,6 +516,22 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
+        /// <summary>
+        /// Advances when viewer-side motion interpolation moves an object. Kept out of the mesh
+        /// rebuild revisions (static geometry carries velocity/acceleration instead), but UI overlays
+        /// such as the edit manipulator must follow the presented pose.
+        /// </summary>
+        public long MotionRevision
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _motionRevision;
+                }
+            }
+        }
+
         /// <summary>Advances when terrain patches, the terrain material or the water height change.</summary>
         public long TerrainRevision
         {
@@ -520,6 +540,22 @@ namespace LibFopSLop.Avalonia.World
                 lock (_gate)
                 {
                     return _terrainRevision;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Revision of the static (non-avatar) content. The static mesh scheduler uses this instead
+        /// of <see cref="CaptureVersion"/>'s Revision so peer appearance streaming does not re-tessellate
+        /// and re-upload the whole region.
+        /// </summary>
+        public long StaticRevision
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _staticRevision;
                 }
             }
         }
@@ -639,10 +675,12 @@ namespace LibFopSLop.Avalonia.World
         }
 
         /// <summary>
-        /// Drops the CPU RGBA and mip chain once the renderer has uploaded the compressed payload. The BC levels
-        /// stay resident for a later GPU re-upload after eviction, and the asset service's decoded cache still
-        /// holds the original pixels if a CPU consumer needs them. Terrain PBR swatches are excluded because the
-        /// atlas builder resamples their RGBA during later static mesh builds.
+        /// Drops the CPU RGBA and mip chain for a texture whose compressed payload is already resident.
+        /// ApplyTexture does this eagerly; this remains for callers holding a texture that gained a BC
+        /// payload later. The BC levels stay resident for a later GPU re-upload after eviction, and the
+        /// asset service's decoded cache still holds the original pixels if a CPU consumer needs them.
+        /// Terrain PBR swatches are excluded because the atlas builder resamples their RGBA during
+        /// later static mesh builds.
         /// </summary>
         public bool ReleaseTexturePixels(Guid textureId)
         {
@@ -1155,6 +1193,11 @@ namespace LibFopSLop.Avalonia.World
                 {
                     _revision++;
                     _revisionFromObjects++;
+                    if (IsAvatarOrAttachmentLocked(worldObject) == false)
+                    {
+                        _staticRevision++;
+                    }
+
                     if (existing is not null)
                     {
                         _lastStaticUpdateDetail = DescribeDifference(existing, worldObject);
@@ -1825,6 +1868,10 @@ namespace LibFopSLop.Avalonia.World
                 BumpAvatarGeometryLocked(ResolveAvatarOwnerLocked(removed), AvatarGeometryBumpCause.Removal);
                 _revision++;
                 _revisionFromRemovals++;
+                if (IsAvatarOrAttachmentLocked(removed) == false)
+                {
+                    _staticRevision++;
+                }
                 return true;
             }
         }
@@ -2019,6 +2066,20 @@ namespace LibFopSLop.Avalonia.World
                 return new WorldAvatarRevisionSet(
                     _avatarRevisionEpoch,
                     new Dictionary<Guid, long>(_avatarRevisions));
+            }
+        }
+
+        /// <summary>
+        /// Cheap single-avatar revision read for the self-overlay scheduler. The global
+        /// AvatarGeometryVersion also moves when any peer updates, which used to rebuild the
+        /// self-only overlay (and re-upload it) on every remote appearance/LOD change.
+        /// </summary>
+        public bool TryGetAvatarRevision(Guid avatarId, out long epoch, out long revision)
+        {
+            lock (_gate)
+            {
+                epoch = _avatarRevisionEpoch;
+                return _avatarRevisions.TryGetValue(avatarId, out revision);
             }
         }
 
@@ -2260,6 +2321,7 @@ namespace LibFopSLop.Avalonia.World
                 }
                 else
                 {
+                    _staticRevision++;
                     MarkObjectStaticCellsLocked(current.Position, current);
                 }
 
@@ -2579,6 +2641,7 @@ namespace LibFopSLop.Avalonia.World
                 _terrain[(patch.PatchX, patch.PatchY)] = patch;
                 _terrainRevision++;
                 _revision++;
+                _staticRevision++;
                 _revisionFromTerrain++;
             }
         }
@@ -2597,6 +2660,7 @@ namespace LibFopSLop.Avalonia.World
                 _terrainMaterial = material;
                 _terrainRevision++;
                 _revision++;
+                _staticRevision++;
                 _revisionFromTerrain++;
             }
         }
@@ -2731,6 +2795,7 @@ namespace LibFopSLop.Avalonia.World
 
                 _terrainRevision++;
                 _revision++;
+                _staticRevision++;
                 _revisionFromTerrain++;
             }
         }
@@ -2754,6 +2819,7 @@ namespace LibFopSLop.Avalonia.World
                 _waterBodies.AddRange(waterBodies);
                 _terrainRevision++;
                 _revision++;
+                _staticRevision++;
                 _revisionFromWater++;
             }
         }
@@ -2775,6 +2841,7 @@ namespace LibFopSLop.Avalonia.World
                 _waterHeight = waterHeight;
                 _terrainRevision++;
                 _revision++;
+                _staticRevision++;
                 _revisionFromWater++;
             }
         }
@@ -2863,6 +2930,28 @@ namespace LibFopSLop.Avalonia.World
                         texture = texture with { Retain = true };
                     }
                     _textureBytes -= previous.RetainedByteCount;
+                }
+
+                if (texture.Compressed is not null
+                    && WorldTextureCompressionSupport.BcAvailable
+                    && texture.Rgba.Length > 0
+                    && IsTerrainPbrTextureLocked(texture.Id) == false)
+                {
+                    // glCompressedTexImage2D uploads the BC payload directly. Keep a packed 1-bit
+                    // pick mask (the official texture alpha pick test) and drop the RGBA/mips at apply
+                    // time rather than after the upload queue drains: a busy region can hold hundreds
+                    // of decoded textures that are referenced by built cells but not yet uploaded,
+                    // and each one pinned megabytes of LOH.
+                    var pickAlphaMask = texture.HasAlpha && texture.PickAlphaMask is null
+                        ? WorldTextureAsset.BuildPickAlphaMask(texture.Width, texture.Height, texture.Rgba)
+                        : texture.PickAlphaMask;
+                    texture = texture with
+                    {
+                        Rgba = [],
+                        MipLevels = null,
+                        PickAlphaMask = pickAlphaMask,
+                    };
+                    Interlocked.Increment(ref _releasedTexturePixels);
                 }
 
                 _textures[texture.Id] = texture;
@@ -3026,6 +3115,7 @@ namespace LibFopSLop.Avalonia.World
                 else
                 {
                     _revision++;
+                    _staticRevision++;
                     _revisionFromFaceMaterials++;
                     MarkObjectStaticCellsLocked(current.Position, current);
                 }
@@ -3065,6 +3155,7 @@ namespace LibFopSLop.Avalonia.World
                 else
                 {
                     _revision++;
+                    _staticRevision++;
                     _revisionFromFaceMaterials++;
                     MarkObjectStaticCellsLocked(current.Position, current);
                 }
@@ -3114,6 +3205,7 @@ namespace LibFopSLop.Avalonia.World
 
                 MarkAllStaticCellsLocked();
                 _revision++;
+                _staticRevision++;
                 _revisionFromReplace++;
             }
         }
@@ -3175,6 +3267,7 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 _revision++;
+                _staticRevision++;
                 _revisionFromReplace++;
             }
         }
@@ -3214,6 +3307,7 @@ namespace LibFopSLop.Avalonia.World
                 _generation++;
                 _terrainRevision++;
                 _revision++;
+                _staticRevision++;
                 _revisionFromClear++;
                 _textureRevision++;
                 _textureRevisionChanges++;
@@ -3367,6 +3461,7 @@ namespace LibFopSLop.Avalonia.World
                     MarkAllStaticCellsLocked();
                     BumpAllAvatarGeometryLocked(AvatarGeometryBumpCause.Bulk);
                     _revision++;
+                    _staticRevision++;
                 }
             }
         }

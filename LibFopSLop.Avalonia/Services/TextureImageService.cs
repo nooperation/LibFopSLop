@@ -172,10 +172,14 @@ namespace LibFopSLop.Avalonia.Services
             }
 
             var pixels = converted.Bytes;
+
             var hasAlpha = false;
             for (var index = 3; index < pixels.Length; index += 4)
             {
-                if (pixels[index] != byte.MaxValue)
+                // CoreJ2K's own encoder/decoder round-trips an opaque alpha 255 as 254, so treat 254
+                // as opaque. Real transparency has values far below 254; the old !=255 test marked
+                // every texture as alpha-bearing and routed all materials through the blend path.
+                if (pixels[index] < 254)
                 {
                     hasAlpha = true;
                     break;
