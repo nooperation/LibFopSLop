@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace LibFopSLop.Avalonia.World
 {
@@ -354,10 +355,37 @@ namespace LibFopSLop.Avalonia.World
                 shaderRotation);
         }
 
+        // Materials are shared immutable records; resolving auto-detected alpha used to allocate a
+        // fresh Blend copy for every face of every object on every dynamic-mesh rebuild (5,400 copies
+        // ~2 MB per build in a crowd). Cache the variant per source record; the weak key lets replaced
+        // materials collect normally.
+        private static readonly ConditionalWeakTable<WorldSurfaceMaterial, WorldSurfaceMaterial> s_autoAlphaBlends = new();
+
+        private static readonly ConditionalWeakTable<WorldSurfaceMaterial, WorldSurfaceMaterial> s_bakedLegacyTransforms = new();
+
+        /// <summary>
+        /// Returns the shared material variant that has its legacy surface-level transform folded
+        /// into vertex UVs (scale/offset/rotation reset, <see cref="TextureTransformBaked"/> set).
+        /// The unbaked source face material is stable across rebuilds, so caching the variant per
+        /// source record avoids cloning a large material record per face per build.
+        /// </summary>
+        public WorldSurfaceMaterial WithBakedLegacyTextureTransform()
+        {
+            return s_bakedLegacyTransforms.GetValue(
+                this,
+                static material => material with
+                {
+                    TextureScale = Vector2.One,
+                    TextureOffset = Vector2.Zero,
+                    TextureRotation = 0f,
+                    TextureTransformBaked = true,
+                });
+        }
+
         public WorldSurfaceMaterial ResolveTextureAlpha(IReadOnlyDictionary<Guid, WorldTextureAsset> textures)
         {
             return AutoDetectAlpha && AlphaMode == WorldAlphaMode.Opaque && textures.TryGetValue(TextureId, out var texture) && texture.HasAlpha
-                ? this with { AlphaMode = WorldAlphaMode.Blend }
+                ? s_autoAlphaBlends.GetValue(this, static material => material with { AlphaMode = WorldAlphaMode.Blend })
                 : this;
         }
 
@@ -365,7 +393,7 @@ namespace LibFopSLop.Avalonia.World
         public WorldSurfaceMaterial ResolveTextureAlpha(WorldTextureAsset? texture)
         {
             return AutoDetectAlpha && AlphaMode == WorldAlphaMode.Opaque && texture is { HasAlpha: true }
-                ? this with { AlphaMode = WorldAlphaMode.Blend }
+                ? s_autoAlphaBlends.GetValue(this, static material => material with { AlphaMode = WorldAlphaMode.Blend })
                 : this;
         }
     }

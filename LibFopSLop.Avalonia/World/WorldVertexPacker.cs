@@ -86,6 +86,47 @@ namespace LibFopSLop.Avalonia.World
                 unchecked((sbyte)packed[offset + 2]) / 127f);
         }
 
+        /// <summary>
+        /// Rebuilds a full vertex from the packed layout for the per-object static-cell cache. Object
+        /// id and material slot are CPU-only fields passed by the caller; the quantized fields
+        /// round-trip to the same packed bytes when the rebuilt cell is uploaded again.
+        /// </summary>
+        public static WorldVertex Unpack(ReadOnlySpan<byte> packed, int vertexIndex, int materialSlot, Guid objectId)
+        {
+            var data = packed.Slice(vertexIndex * Stride, Stride);
+            var position = new Vector3(
+                BinaryPrimitives.ReadSingleLittleEndian(data.Slice(0, sizeof(float))),
+                BinaryPrimitives.ReadSingleLittleEndian(data.Slice(4, sizeof(float))),
+                BinaryPrimitives.ReadSingleLittleEndian(data.Slice(8, sizeof(float))));
+            var normal = new Vector3(
+                unchecked((sbyte)data[NormalByteOffset]) / 127f,
+                unchecked((sbyte)data[NormalByteOffset + 1]) / 127f,
+                unchecked((sbyte)data[NormalByteOffset + 2]) / 127f);
+            var textureCoordinate = new Vector2(
+                BinaryPrimitives.ReadSingleLittleEndian(data.Slice(TextureCoordinateByteOffset, sizeof(float))),
+                BinaryPrimitives.ReadSingleLittleEndian(data.Slice(TextureCoordinateByteOffset + 4, sizeof(float))));
+            var color = new Vector4(
+                data[ColorByteOffset] / 255f,
+                data[ColorByteOffset + 1] / 255f,
+                data[ColorByteOffset + 2] / 255f,
+                data[ColorByteOffset + 3] / 255f);
+            return new WorldVertex(position, normal, textureCoordinate, color)
+            {
+                MaterialSlot = materialSlot,
+                TextureCoordinate1 = ReadHalfPair(data, TextureCoordinate1ByteOffset),
+                TextureCoordinate2 = ReadHalfPair(data, TextureCoordinate2ByteOffset),
+                TextureCoordinate3 = ReadHalfPair(data, TextureCoordinate3ByteOffset),
+                ObjectId = objectId,
+            };
+        }
+
+        private static Vector2 ReadHalfPair(ReadOnlySpan<byte> packed, int offset)
+        {
+            var x = BinaryPrimitives.ReadUInt16LittleEndian(packed.Slice(offset, sizeof(ushort)));
+            var y = BinaryPrimitives.ReadUInt16LittleEndian(packed.Slice(offset + 2, sizeof(ushort)));
+            return new Vector2((float)BitConverter.UInt16BitsToHalf(x), (float)BitConverter.UInt16BitsToHalf(y));
+        }
+
         private static void WriteHalf(Span<byte> destination, int offset, float value)
         {
             BinaryPrimitives.WriteUInt16LittleEndian(destination.Slice(offset, sizeof(ushort)), BitConverter.HalfToUInt16Bits((Half)value));

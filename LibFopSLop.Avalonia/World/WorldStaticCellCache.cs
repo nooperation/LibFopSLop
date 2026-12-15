@@ -100,14 +100,147 @@ namespace LibFopSLop.Avalonia.World
     }
 
     /// <summary>
+    /// Content key for one object's cached static-cell tessellation. Reference hashes cover immutable
+    /// scene records (geometry asset, primitive parameters, face-material list, avatar geometry) that
+    /// WorldScene replaces rather than mutates; value fields cover pose, shape and the camera-dependent
+    /// LOD choices. Any change makes the object tessellate again instead of reusing stale geometry.
+    /// </summary>
+    public readonly record struct StaticObjectCacheKey(
+        Matrix4x4 Transform,
+        Guid GeometryAssetId,
+        int GeometryLod,
+        int GeometryRef,
+        int ParametersRef,
+        int FaceMaterialsRef,
+        int FaceMaterialCount,
+        int DuplicateCount,
+        int AvatarGeometryRef,
+        float Detail,
+        int TreeLod,
+        int GrassBlades,
+        WorldPrimitiveShape Shape,
+        byte Variant,
+        byte GeometryType,
+        byte SculptType,
+        Vector4 Color);
+
+    /// <summary>
+    /// A contiguous run of triangles in an object's raw index array that share one object-local
+    /// material slot, with the bounds and centroid sum of the positions its indices reference. Cells
+    /// merge runs into batches without walking triangles again.
+    /// </summary>
+    public readonly record struct StaticBatchRun(
+        int IndexStart,
+        int IndexCount,
+        int MaterialSlot,
+        Vector3 Minimum,
+        Vector3 Maximum,
+        Vector3 PositionSum,
+        int PositionCount);
+
+    /// <summary>
+    /// One object's tessellated contribution to a static cell, stored cell-ready: GPU-packed vertices
+    /// (world space, planar mapping and legacy UV baking applied), a per-vertex face slot for pick
+    /// tags, the raw object-local index array, and index runs grouped by local material slot. A cell
+    /// rebuild concatenates these fragments and merges their precomputed run bounds into batches,
+    /// without unpacking vertices, re-tessellating, or re-walking triangles.
+    /// </summary>
+    public sealed class StaticObjectGeometry
+    {
+        public required StaticObjectCacheKey Key { get; init; }
+        public required byte[] PackedVertices { get; init; }
+        public required byte[] FaceSlots { get; init; }
+        public required uint[] RawIndices { get; init; }
+        public required StaticBatchRun[] Runs { get; init; }
+        public required WorldSurfaceMaterial[] Materials { get; init; }
+        /// <summary>Precomputed <see cref="WorldSurfaceMaterial"/> hash per material, so cell assembly does not rehash ~50 fields per face.</summary>
+        public required int[] MaterialHashes { get; init; }
+        /// <summary>Hash of the material with alpha auto-resolution applied to Blend (same as <see cref="MaterialHashes"/> when not applicable).</summary>
+        public required int[] MaterialBlendHashes { get; init; }
+        public bool HasPick { get; init; }
+        public Vector3 PickCenter { get; init; }
+        public float PickRadius { get; init; }
+        public int PickIndexCount { get; init; }
+        public int TreeLod { get; init; }
+        public int GrassBlades { get; init; }
+        public int BucketX { get; init; }
+        public int BucketY { get; init; }
+        public int BucketZ { get; init; }
+        public Vector3 VertexMinimum { get; init; }
+        public Vector3 VertexMaximum { get; init; }
+        public long Bytes { get; init; }
+        public int VertexCount => FaceSlots.Length;
+        public int IndexCount => RawIndices.Length;
+    }
+
+    /// <summary>
+    /// The fragment sequence and assembled geometry of a cell's last rebuild. When a scene revision
+    /// bumps a cell serial but every object still replays the same fragment (and textures / camera
+    /// sorting cannot change the result), the cell content is unchanged and the previous assembled
+    /// arrays and GPU upload can be reused without copying or re-batching 35 MB of vertices.
+    /// </summary>
+    public sealed class StaticCellAssembly
+    {
+        public required (Guid ObjectId, StaticObjectGeometry Geometry)[] Fragments { get; init; }
+
+        public required WorldStaticCellGeometry Geometry { get; init; }
+
+        public required Vector3 CameraPosition { get; init; }
+
+        public required long TextureAlphaRevision { get; init; }
+
+        public required bool HasBlend { get; init; }
+
+        public bool Matches(IReadOnlyList<(Guid ObjectId, StaticObjectGeometry Geometry)> fragments)
+        {
+            if (Fragments.Length != fragments.Count)
+            {
+                return false;
+            }
+
+            for (var index = 0; index < Fragments.Length; index++)
+            {
+                if (Fragments[index].ObjectId != fragments[index].ObjectId
+                    || ReferenceEquals(Fragments[index].Geometry, fragments[index].Geometry) == false)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+    }
+
+    /// <summary>
     /// Per-cell static geometry cache for spatial rebuilds. A cell entry is valid while the scene's
     /// per-cell serial and bulk epoch are unchanged and the caller allows reuse (the camera has not
     /// moved far enough to change projected LOD or the culling ring). Entries include the cell's own
     /// material definitions, which are re-resolved against the current scene textures on replay.
     /// The base terrain/water geometry is cached separately under a <see cref="WorldStaticBaseKey"/>.
+    /// Per-object tessellations are kept separately so a cell invalidated by one new or changed object
+    /// only re-tessellates that object; the LRU budget bounds their extra memory.
     /// </summary>
     public sealed class WorldStaticCellCache
     {
+        /// <summary>Total bytes of per-object tessellations retained across cells.</summary>
+        public const long MaximumObjectCacheBytes = 96L * 1024 * 1024;
+
+        private sealed class CellObjectCache(
+            Dictionary<Guid, StaticObjectGeometry> entries,
+            long bytes,
+            long lastUse)
+        {
+            public Dictionary<Guid, StaticObjectGeometry> Entries { get; } = entries;
+            public long Bytes { get; } = bytes;
+            public long LastUse { get; set; } = lastUse;
+        }
+
+        private readonly CellObjectCache?[] _objectCaches = new CellObjectCache?[WorldScene.StaticCellCount];
+        private readonly StaticCellAssembly?[] _assemblies = new StaticCellAssembly?[WorldScene.StaticCellCount];
+        private long _objectCacheBytes;
+        private long _objectCacheUseSequence;
+        private long _objectCacheGeneration = -1;
+
         private sealed class Entry(long serial, WorldStaticCellGeometry geometry)
         {
             public long Serial { get; } = serial;
@@ -120,11 +253,26 @@ namespace LibFopSLop.Avalonia.World
         private long _generation = -1;
         private long _hits;
         private long _misses;
+        private long _objectHits;
+        private long _objectMisses;
         private WorldStaticCellGeometry? _baseGeometry;
         private WorldStaticBaseKey _baseKey;
         private bool _hasBase;
 
         public long Hits => Interlocked.Read(ref _hits);
+
+        /// <summary>Diagnostics: bytes retained by the per-object tessellation caches.</summary>
+        public long ObjectCacheBytes => Interlocked.Read(ref _objectCacheBytes);
+
+        /// <summary>Objects replayed from a cell's per-object cache.</summary>
+        public long ObjectHits => Interlocked.Read(ref _objectHits);
+
+        /// <summary>Objects tessellated in rebuilt cells.</summary>
+        public long ObjectMisses => Interlocked.Read(ref _objectMisses);
+
+        internal void NoteObjectReuse() => Interlocked.Increment(ref _objectHits);
+
+        internal void NoteObjectTessellated() => Interlocked.Increment(ref _objectMisses);
 
         /// <summary>Diagnostics: bytes retained by cached cell geometry and its pick tables.</summary>
         public long CachedBytes
@@ -145,7 +293,7 @@ namespace LibFopSLop.Avalonia.World
                     bytes += GeometryBytes(_baseGeometry);
                 }
 
-                return bytes;
+                return bytes + Interlocked.Read(ref _objectCacheBytes);
             }
         }
 
@@ -181,12 +329,19 @@ namespace LibFopSLop.Avalonia.World
         public void Reset()
         {
             Array.Clear(_cells);
+            Array.Clear(_objectCaches);
+            Array.Clear(_assemblies);
+            Interlocked.Exchange(ref _objectCacheBytes, 0);
+            _objectCacheUseSequence = 0;
+            _objectCacheGeneration = -1;
             _baseGeometry = null;
             _hasBase = false;
             _epoch = long.MinValue;
             _generation = -1;
             Interlocked.Exchange(ref _hits, 0);
             Interlocked.Exchange(ref _misses, 0);
+            Interlocked.Exchange(ref _objectHits, 0);
+            Interlocked.Exchange(ref _objectMisses, 0);
         }
 
         /// <summary>
@@ -200,10 +355,125 @@ namespace LibFopSLop.Avalonia.World
             }
 
             Array.Clear(_cells);
+            // Object caches are keyed by content (transform, shape, geometry, materials, LOD), not by
+            // cell serial, so a cell-epoch bump (MarkAllStaticCells, e.g. a moved/added root) must
+            // not discard them; only a new scene generation/region or Reset does.
+            if (generation != _objectCacheGeneration)
+            {
+                Array.Clear(_objectCaches);
+                Array.Clear(_assemblies);
+                Interlocked.Exchange(ref _objectCacheBytes, 0);
+                Interlocked.Exchange(ref _objectHits, 0);
+                Interlocked.Exchange(ref _objectMisses, 0);
+                _objectCacheUseSequence = 0;
+                _objectCacheGeneration = generation;
+            }
+
             _baseGeometry = null;
             _hasBase = false;
             _epoch = epoch;
             _generation = generation;
+        }
+
+        /// <summary>
+        /// The last geometry stored for a cell, independent of whether its serial or camera LOD is
+        /// still valid. Used to pre-size rebuild scratch buffers and to detect identical replays.
+        /// </summary>
+        internal bool TryGetCachedGeometry(int cell, out WorldStaticCellGeometry geometry)
+        {
+            if ((uint)cell < (uint)_cells.Length && _cells[cell] is { } entry)
+            {
+                geometry = entry.Geometry;
+                return true;
+            }
+
+            geometry = null!;
+            return false;
+        }
+
+        /// <summary>
+        /// Per-object tessellations saved with the last build of this cell, independent of whether the
+        /// whole cell is still reusable. Null when nothing was cached or the LRU budget evicted it.
+        /// </summary>
+        /// <summary>Fragment sequence and assembled geometry from the last build of this cell.</summary>
+        internal StaticCellAssembly? GetAssembly(int cell)
+        {
+            return (uint)cell < (uint)_assemblies.Length ? _assemblies[cell] : null;
+        }
+
+        internal void StoreAssembly(int cell, StaticCellAssembly assembly)
+        {
+            if ((uint)cell < (uint)_assemblies.Length)
+            {
+                _assemblies[cell] = assembly;
+            }
+        }
+
+        internal IReadOnlyDictionary<Guid, StaticObjectGeometry>? GetObjectCache(int cell)
+        {
+            if ((uint)cell >= (uint)_objectCaches.Length || _objectCaches[cell] is not { } cache)
+            {
+                return null;
+            }
+
+            cache.LastUse = ++_objectCacheUseSequence;
+            return cache.Entries;
+        }
+
+        /// <summary>
+        /// Replaces a cell's object cache and evicts the least recently used other cells until the
+        /// total is within <see cref="MaximumObjectCacheBytes"/>. A single cell larger than the budget
+        /// is dropped rather than allowing an unbounded allocation.
+        /// </summary>
+        internal void StoreObjectCache(int cell, Dictionary<Guid, StaticObjectGeometry> entries, long bytes)
+        {
+            if ((uint)cell >= (uint)_objectCaches.Length)
+            {
+                return;
+            }
+
+            if (_objectCaches[cell] is { } previous)
+            {
+                _objectCaches[cell] = null;
+                Interlocked.Add(ref _objectCacheBytes, -previous.Bytes);
+            }
+
+            if (entries.Count == 0 || bytes <= 0 || bytes > MaximumObjectCacheBytes)
+            {
+                _assemblies[cell] = null;
+                return;
+            }
+
+            _objectCaches[cell] = new CellObjectCache(entries, bytes, ++_objectCacheUseSequence);
+            Interlocked.Add(ref _objectCacheBytes, bytes);
+            while (Interlocked.Read(ref _objectCacheBytes) > MaximumObjectCacheBytes)
+            {
+                var victim = -1;
+                var oldest = long.MaxValue;
+                for (var index = 0; index < _objectCaches.Length; index++)
+                {
+                    if (index == cell || _objectCaches[index] is not { } candidate)
+                    {
+                        continue;
+                    }
+
+                    if (candidate.LastUse < oldest)
+                    {
+                        oldest = candidate.LastUse;
+                        victim = index;
+                    }
+                }
+
+                if (victim < 0)
+                {
+                    break;
+                }
+
+                var evicted = _objectCaches[victim]!;
+                _objectCaches[victim] = null;
+                _assemblies[victim] = null;
+                Interlocked.Add(ref _objectCacheBytes, -evicted.Bytes);
+            }
         }
 
         internal bool TryGetBase(WorldStaticBaseKey key, out WorldStaticCellGeometry geometry)
@@ -239,6 +509,13 @@ namespace LibFopSLop.Avalonia.World
             {
                 Interlocked.Increment(ref _hits);
                 geometry = entry.Geometry;
+                if ((uint)cell < (uint)_objectCaches.Length && _objectCaches[cell] is { } objectCache)
+                {
+                    // Keep an active cell's object cache from being evicted while the cell itself is
+                    // being replayed whole.
+                    objectCache.LastUse = ++_objectCacheUseSequence;
+                }
+
                 return true;
             }
 

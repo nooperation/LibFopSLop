@@ -1,5 +1,560 @@
 # World renderer TODO
 
+## Performance: shared snapshot lookups and proxy-merge buffer reuse (2026-12-14)
+
+- [x] **Snapshot lookup dictionaries shared per object array.** `WorldSnapshotIndex` kept one
+  `ObjectsByLocalId`/`TerrainByCoordinate` dictionary per worker thread, so a `Task.Run` build landing
+  on another thread rebuilt a 15k-entry dictionary. It also built a full `ObjectsById` dictionary on
+  every static/dynamic build that resolved a particle target. All three now publish an immutable
+  dictionary keyed by the snapshot's cached object/terrain array reference, shared read-only across
+  concurrent builds; particle-target lookups skip the by-id index when the target id is empty.
+  Test: `SnapshotsReuseObjectAndTerrainArraysUntilTheirCollectionsChange` asserts sharing.
+- [x] **Avatar proxy builder pools lists and reuses output arrays; merged dynamic buffers recycled.**
+  When proxies were present, `WorldAvatarProxyBuilder.Build` grew fresh `List<WorldVertex>`/`List<uint>`
+  lists and copied them with `ToArray` every flexible rebuild, and `MergeDynamicMeshes` allocated fresh
+  combined arrays because the primary build's retired buffer (the previous merged mesh) never matched
+  its own length. Proxy build lists now come from a bounded shared pool, proxy output arrays reuse
+  exact-length buffers, and the viewport tracks primary, proxy and merged buffers separately in
+  `FlexibleMeshBuildResult` so all three recycle across builds. Fixture `-Avatars 16` (4 proxies + the
+  flexible crowd attachment): **15 builds / 3 s allocated 171 KB total (~11.6 KB/build, lastMs 3 ms)**,
+  down from **23,019 KB total (~1.47 MB/build)**. Full suite 1,165 passed; six-view render regression
+  passed.
+
+## Performance: settling-time flexible deferral and avatar scratch reuse (2026-12-14)
+
+- [x] **Flexible mesh rebuilds deferred while the settling cover hides the world.** Every arriving
+  static object bumped the scene revision, and `QueueFlexibleMeshBuild` treated any revision change as
+  a structure change, rebuilding the growing dynamic mesh dozens of times behind the settling cover.
+  Live Ahern startup before: ~50 flexible builds over ~25 s allocating ~150 MB (individual builds up to
+  7.8 MB while topology grew). The queue now skips rebuilds while `IsSettling` is true after the first
+  build of the current scene generation (a generation change still builds so the old region's mesh is
+  replaced). Fresh live startup after: **1 flexible build (112 KB) during settling**, then the final
+  build at reveal; working set at reveal fell from ~4.7–5.3 GB to ~3.3–4.2 GB. Steady state is ~9
+  builds/s at ~0.19–0.6 MB each with render ~6.4–10 ms at 60 FPS.
+- [x] **Remote avatar overlay revision map captured only on change.** `QueueRemoteAvatarMeshBuild`
+  called `CaptureAvatarRevisions()` (dictionary copy under the scene lock) every rendered frame before
+  the cheap version/LOD checks; it now captures the map only when the geometry version actually moved
+  and avoids the copy entirely when the scene is unchanged. Per-frame renderer allocation settled at
+  **6–9 KB/frame** (was 12–20+ KB).
+- [x] **Overlay scratch builds pooled across worker threads; fragment arrays reuse grown capacity.**
+  The overlay builder's thread-static scratch `OverlayBuild` kept a full overlay-sized vertex/index
+  list alive on every thread-pool thread that ran a startup rebuild; it is now rented from a shared
+  `ConcurrentBag<OverlayBuild>` and released (references dropped, capacities kept) after each build, so
+  only concurrently running builds hold scratch buffers. `AvatarFragment` / `AvatarFragmentGroup` now
+  track used counts against grown arrays (`GrowthSize`, 1.5× growth after the exact first allocation),
+  so an appearance change whose attachment topology differs slightly reuses the existing multi-MB
+  fragment arrays instead of allocating a fresh near-full copy for every streaming update, and stale
+  group slots are cleared so `CachedBytes` reports true retained capacity. Remaining startup burst:
+  the first build of a ~1M-vertex scripted outfit still allocates ~103 MB and takes ~420–815 ms once
+  during settling; keeping the fragment cached makes later rebuilds free until the avatar exits range.
+
+## Performance: skin palette binding cache and volume scratch pooling (2026-12-14)
+
+- [x] **Skinned draw state cached across batches.** `SetSkinUniforms` rebound the palette
+  texture on unit 15, re-set the sampler uniform and re-sent `uSkinPaletteSize`, `uSkinBase` and
+  `uSkinRoot` on every skinned batch (~140 avatar-overlay batches per frame). Texture-unit
+  bindings are shared context state, so the palette handle is now tracked in
+  `_boundMaterialTextureHandles[15]` (updated/invalidated by `UploadSkinPalette` and
+  `InvalidateMaterialTextureBindings`); palette size is sent only when rows change, and base/root
+  only when the slot range/root changes. `SkinLocations.Load` resets those caches per program, and
+  the direct `Enabled=0` writes in the HUD/scene epilogue now update `EnabledValue`.
+- [x] **Volume builder profile/path lists pooled per thread.** `BuildProfile`/`BuildPath` (including
+  the flexible simulation path) allocated a fresh `ProfilePoints`/`PathPoints` list and backing
+  array for every dynamic prim (119 calls per flexible rebuild). Both now rent thread-static
+  reusable lists (profile's fraction uses the requested point count, not `Capacity`/`Count`) so the
+  lists/backing arrays are reused across builds.
+- [x] **Baked legacy texture-transform materials cached per source record.** `BakeLegacyTextureTransform`
+  cloned the large `WorldSurfaceMaterial` record for every face on every rebuild. All baked variants
+  (identity and non-identity transforms alike) now come from a `ConditionalWeakTable` keyed by the
+  unbaked source material; already-baked materials are skipped, UV1 still receives the surface
+  coordinate for picking, and non-identity transforms still bake vertex UVs as before. Live Ahern
+  flexible build allocation dropped further to **~0.37 MB/build** (from ~0.62 MB) with `lastMs` ~13 ms.
+- [x] **Flexible path simulation writes into a stack span.** `WorldFlexibleSimulator.Simulate`
+  returned a fresh `WorldFlexiblePathPoint[]` and `CreatePath` allocated a `Section[9]` (plus a
+  source clone on resolution increase) for every simulated prim. `Simulate` now fills a caller
+  stackalloc span and `RemapSections` only clones when source/destination alias; the flexible path
+  builder consumes the span directly.
+- [x] **Position grids use pooled flat buffers; cap UV scratch on stack.** Replaced the per-prim
+  rectangular `Vector3[,]` outer/inner grids in swept prim and sculpt tessellation with a pooled
+  flat `PositionGrid` (`ArrayPool<Vector3>`), and `AddPathCap` UV arrays use stackalloc up to 64
+  profile points. Swept normals already write flat stack spans. Live Ahern flexible allocation fell
+  to **~0.176 MB/build** (`lastFlexibleMs` ~18 ms; +36 builds / 4 s = 1.6 MB/s). The same sample
+  caught scripted peers settling shortly after load: 8 remote fragments rebuilt (+12 builds) for
+  ~113 MB allocation and frame hitches before settling back to p50 16.76 ms — that startup/settle
+  burst remains the next major target.
+- [x] **Snapshot object/terrain arrays cached by collection version.** `CreateSnapshotLocked`
+  rebuilt `_objects.Values.ToArray()` (~120 KB LOH for 15k objects) and `_terrain.Values.ToArray()`
+  whenever any base-key component moved (texture revision, avatar geometry version, water/wind,
+  etc.), even though the object and terrain collections were unchanged. `_objectsVersion` now
+  increments at every object collection/record mutation and `SnapshotObjectsLocked` /
+  `SnapshotTerrainLocked` reuse the immutable arrays until their own version/revision changes,
+  matching the existing texture-map snapshot cache. Test:
+  `SnapshotsReuseObjectAndTerrainArraysUntilTheirCollectionsChange`.
+  Live steady Ahern: flexible builds ~0.22 MB/build, total allocation ~7.4 MB/s (texture/object
+  update traffic still moves `_objectsVersion` often), p50 16.67 ms / avg 16.85 ms; full suite
+  1,165 passed; six-view render regression passed.
+- [x] **Swept-volume side normals write into stack spans.** `BuildSideNormalGrids`/`ComputeSideNormals`
+  allocated a jagged array of `Vector3[,]` grids plus local/accumulated/normal grids for every swept
+  prim (119 flexible prims per dynamic rebuild). `FillSideNormals`/`ComputeSideNormalsColumns` now
+  write flat row-wide normal buffers into stackalloc spans (heap fallback above 1024 vectors), read
+  positions directly without the local copy, and index by column offset for flat-profile side faces.
+  Live Ahern flexible build allocation fell further to **~0.22 MB/build** (`lastFlexibleMs` ~13 ms;
+  `+34` builds in 4 s = ~1.8 MB/s), total steady allocation ~7.8 MB/s; frame p50 16.67 ms / avg
+  16.84 ms. Full suite 1,164 passed; six-view render regression passed.
+- [x] **Stale avatar fragment arrays recycled on rebuild.** A loaded avatar whose revision/LOD
+  changed rebuilt its whole cached fragment into fresh vertex/skin/slot/group-index arrays (a heavy
+  176k-vertex outfit allocated ~25–35 MB per rebuild). `AvatarFragmentCache.TakeReusable` now removes
+  the invalidated fragment for a loaded avatar and `CaptureFragment` overwrites its arrays in place
+  when topology counts still match; clouded avatars keep their cached bind-pose fragment untouched
+  for when the cloud clears. Latest live diagnosis confirmed the scripted heavy peers were clouded
+  with 0 fragment rebuilds in 12 s once settled; the saved allocation applies whenever an outfit
+  peer does change materials or morph geometry.
+- [x] **Blend/depth-mask state cached across scene batches.** `DrawBatch` issued `Enable/Disable(Blend)`,
+  `BlendFunc` and `DepthMask` on every batch even though runs of opaque/transparent batches share
+  identical state. The viewport now tracks blend enable/depth mask/blend function through
+  `SetBlendEnabled`/`SetDepthMask`/`SetSceneBlendFunc`, invalidated at the start of each
+  `DrawSceneBatches`, before transparent drawing after water-copy/mask passes, and in `DrawHud`.
+  Live Ahern after these: `flex +34 / 4 s` at ~0.37 MB/build (`lastFlexibleMs` ~19 ms), remote builds
+  2 in 4 s totaling 122 KB with 0 fragments rebuilt, total allocation ~8.3 MB/s; frame p50 16.66 ms /
+  avg 16.75 ms, average render 5.58 ms (scene 3.44 ms: setup 0.79 / submit 2.33 / draw 3.12 / cull
+  0.34; particles 0.84 ms; HUD 0.62 ms; mesh upload 0.35 ms). Full suite 1,164 passed; six-view
+  render regression passed.
+  Full suite 1,164 passed; render regression passes all six views. Live Ahern sample after these:
+  flexible build allocation ~0.74 MB/build with `lastFlexibleMs` ~12 ms (down from ~0.78 MB / ~19 ms);
+  frame p50 16.67 ms / avg 16.83 ms, average render **5.32 ms**, stages scene 3.14 ms, particles
+  0.83 ms, HUD 0.61 ms, mesh upload 0.37 ms; scene breakdown setup 0.52 ms / submit 1.53 ms / draw
+  2.05 ms / cull 0.25 ms.
+
+## Performance: avatar overlay revision stability and hidden-body morphs (2026-12-14)
+
+- [x] **Metadata-only avatar/attachment updates keep cached fragments.** Any non-motion update to
+  an avatar or worn attachment bumped the avatar geometry revision, so flags/click-action/hover
+  metadata updates invalidated a peer's whole bind-pose fragment and forced a fresh 100+ MB
+  overlay build. `IsAvatarOverlayGeometryUpdate` now compares only fields the overlay fragment
+  consumes (geometry, materials by content, parameters, scale/avatar proportions, particles,
+  attachment placement, flexible/rigid state); other updates advance only the snapshot revision,
+  and a cloud/body visibility flip advances the global overlay version without touching the
+  per-avatar revision. Test: `AvatarMetadataUpdateKeepsTheCachedFragmentRevision`.
+- [x] **Hidden classic bodies skip blink/hand-pose morph rebuilds.** When a loaded skin-bearing mesh
+  body at ATTACH_AVATAR_CENTER (40) hides the classic body, the blink/`Hands_*` morph geometry is
+  not rendered, yet each blink still rebuilt the body and invalidated the peer's entire overlay
+  (the 97k-vertex mesh-body peer spiked ~20–40 MB per blink). `AvatarShowsClassicBody` mirrors the
+  overlay's visibility rule and disables those geometry rebuilds for hidden classic bodies.
+- [x] **Combined cloud-toggle fragment reuse covered by test.** Added
+  `CloudToggleReusesTheCachedBindPoseAvatarFragment`, exercising `CaptureAvatarOverlay` + fragment
+  cache across cloud→loaded toggles (first build 1 fragment built; cloud build emits the cloud
+  emitter with no fragment; restored build reuses the cached fragment).
+  Full suite 1,164 passed; render regression passes all six views. Live Ahern steady after load:
+  remote overlay builds 2/s allocating **159 KB total** (0 fragments rebuilt), flexible builds
+  ~0.78 MB each, total steady allocation ~11 MB/s (down from ~54–74 MB/s before the flexible and
+  avatar overlay rounds); frame p50 16.72 ms / avg 17.46 ms. Startup still has a burst of heavy
+  fragment rebuilds while the scripted outfit peers settle their materials/cloud state.
+
+## Performance: flexible dynamic-mesh build allocations (2026-12-14)
+
+- [x] **Used-face material slot compaction.** Every flexible/worn prim object carries up to 45
+  face-material entries, but only a handful of faces emit vertices. The dynamic build materialized
+  all 5,400 slots per rebuild (resolving alpha and creating `MaterialSlot` objects), then
+  `BakeLegacyTextureTransform` copied and re-baked every face material again (~2 MB). Dynamic builds
+  now leave the base slot index untouched during tessellation, scan the emitted vertices for the
+  used faces, materialize only those compacted slots, remap vertex `MaterialSlot` values, and bake
+  only the compacted range. Live Ahern: 5,400 → 653 slots.
+- [x] **Auto-detect-alpha material cache.** `WorldSurfaceMaterial.ResolveTextureAlpha` allocated a
+  fresh `with { AlphaMode = Blend }` record per face per build; it now caches the blend variant per
+  source material in a `ConditionalWeakTable` (weak keys let replaced materials collect).
+- [x] **Canonicalization dictionary sized to use.** `CanonicalizeMaterialSlots` pre-sized a
+  `Dictionary<BatchKey, int>` to `slots.Count` even though most slots collapse onto a handful of
+  distinct materials; it now grows organically.
+- [x] **Flexible output arrays reused.** `WorldMeshBuilder.Build` accepts retired `WorldVertex[]` /
+  `uint[]` output arrays and `WorldViewport` retires the previous flexible mesh's arrays at upload;
+  when topology lengths match the next dynamic build copies straight into them instead of allocating
+  ~0.9 MB per rebuild. Test:
+  `DynamicBuildReusesRetiredVertexAndIndexArraysWhenTopologyMatches`.
+  Flexible build allocation dropped from ~9.4 MB/build (measured with 119 flexible prims + animesh)
+  to ~1.6 MB before output reuse and to **~0.78 MB/build** after reuse (`lastFlexibleMs` ~49 → ~19 ms,
+  30 builds / 4 s steady); total suite 1,162 passed and the six-view render regression passes.
+  Remaining in that build is ~0.37 MB of temporary tessellation arrays in
+  `WorldVolumeMeshBuilder.Add` (119 calls); next target. Remote heavy-outfit builds still spike
+  ~100 MB when a scripted 176k-vertex peer clears/recrosses its loading cloud during a sample; the
+  next cloud-toggle investigation should confirm the `WorldScene` revision-stability path is reached
+  in that live sequence.
+
+## Performance: avatar morph LOD and cloud-toggle fragment stability (2026-12-14)
+
+- [x] **Blink/hand-pose body-geometry rebuilds distance-gated.** Eye blinks and `Hands_*` hand poses
+  are small morphs baked into the body mesh, so every blink/fade step synchronously rebuilt and
+  re-tessellated the whole body (`TryBuildAvatarGeometry`) and invalidated the avatar's overlay
+  fragment; in the Ahern crowd this produced ~2–8 geometry revisions/s and drove remote overlay
+  rebuilds and fragment rebuilds around 3/s. Remote peers beyond 16 m now keep their last built
+  morph geometry (the self avatar always updates); blink/blend timers keep running so moving into
+  range snaps to the current weights and closing the blink later rebuilds the open eyes.
+- [x] **Cloud/body visibility toggles keep cached avatar fragments.** `WorldScene` treated an
+  `AppearanceLoaded`-only update like any avatar edit and bumped that avatar's fragment revision,
+  so a heavily dressed peer that clouded while waiting for new baked textures and then cleared
+  re-tessellated a 176k-vertex outfit (~60–100 MB allocation, ~200 ms) every toggle. Those updates
+  now advance only the global `AvatarGeometryVersion` (so the overlay rebuilds the cloud/body
+  choice) while keeping the per-avatar revision stable; the retained bind-pose fragment is reused
+  when the cloud clears. The comparison also ignores transform/motion fields (a cloud refresh can be
+  queued from a tick-start forest snapshot that predates a terse motion update) and equal-content
+  face-material lists. Test:
+  `AppearanceCloudToggleAdvancesOverlayVersionWithoutInvalidatingTheAvatarFragment`.
+- [x] **Material-only avatar updates skip body re-tessellation.** `ApplyAvatarAppearance` rebuilt
+  body geometry whenever `materialsChanged` was true even though `SecondLifeAvatarGeometryOptions`
+  only depends on which body faces carry renderable textures, not which texture ids/colours they
+  use. The cached geometry options record is now compared directly and the body mesh is rebuilt
+  only when parameters or options change (or no cached geometry exists); baked-texture swaps still
+  update the scene avatar's `FaceMaterials` and rebuild the overlay's material groups. Full suite
+  1,161 passed; standard render regression passes all six views. Final live Ahern sample: 55 FPS,
+  p50 16.66 ms / avg 16.87 ms, avg render 7.27 ms (scene 4.77, particles 0.97, HUD 0.60), remote
+  overlay builds only 4 in 12 s with ~1 MB each and 0 fragments rebuilt; geometry revisions slowed to
+  ~1/s. Next allocation target observed in the same sample: flexible dynamic-mesh builds run ~8 Hz,
+  allocating ~6.7 MB per build (~54 MB/s) for only 7,480 vertices / 3,232 triangles / 5 batches
+  (`lastFlexibleMs` 24 ms) — the largest remaining steady allocation source.
+
+## Performance: avatar overlay buffers, capture and emitter fragments (2026-12-14)
+
+- [x] **Retired overlay output arrays reused.** `WorldAvatarOverlayBuilder.Build` now accepts an optional
+  `WorldAvatarOverlayBuffers` from the previous uploaded mesh (vertices, skinning, indices, skin-layout
+  roots/fallbacks/slots); when the new topology has the same counts the build fills those exact-length
+  arrays and leaves them in place for the next upload instead of allocating fresh multi-megabyte arrays.
+  `WorldViewport` captures the retired arrays when swapping `_activeAvatarMesh`/`_activeRemoteAvatarMesh`
+  and passes them into the next self/remote build. Test: `RetiredOverlayBuffersAreReusedWhenTopologyIsUnchanged`.
+- [x] **Avatar overlay capture skips attachment transform maps.** `WorldScene.CaptureAvatarOverlay` shares the
+  cached static snapshot and copies only `AvatarAttachmentSkins` plus published poses/lock for the self and
+  remote overlay builders; the builders never read `AvatarAttachmentTransforms`/`LocalTransforms`. Test:
+  `AvatarOverlayCaptureSharesTheStaticBaseAndSkipsAttachmentTransformMaps`.
+- [x] **Cached fragments replay worn particle emitters.** Avatars with a particle attachment were never cached
+  (`Emitters.Count` mismatch), so a 363-attachment visitor with one emitter rebuilt 176k vertices (~20 MB of
+  output + fragment arrays) every overlay build. `AvatarFragment` now stores its emitters root-relative and
+  `AppendFragment` replays them at the current avatar root/rotation and rebuilds `EmitterRoots`, while the
+  bind-pose geometry fragment stays cached. Test: `CachedAvatarFragmentReplaysWornParticleEmittersAtTheCurrentRoot`.
+- [x] **Overlay pre-sizing estimate bounded.** Pre-sizing walked every avatar (including far/proxied/clouded
+  peers and raw source attachment position counts) and could reserve up to 2.5M vertices per thread-static
+  `OverlayBuild`; with worker-thread rotation this retained hundreds of MB per thread and produced
+  100–250 MB build spikes. The estimate now only counts emitted avatars and caps at 262,144 vertices
+  (indices 1,048,576), letting list growth handle genuinely huge crowds. Full suite 1,160 passed; standard
+  render regression passes all six views. Final live Ahern check: settled frame p50 16.68 ms / avg 17.75 ms,
+  average render 9.1 ms (scene 3.9, particles 0.81, HUD 0.52, mesh upload 0.44, texture upload 0.28),
+  working set back to 3.9 GB after the cap; remote overlay rebuilds still run ~3/s in the spawn crowd when
+  blink/hand-pose body-geometry updates invalidate avatar fragments (next target: distance-gate those
+  morph rebuilds or update morphs without replacing whole body geometry).
+
+## Performance: animation pose publish slimming and tick scratch (2026-12-14)
+
+- [x] **Reusable full pose buffers + matrix-only published poses.** Every animation tick used
+  `BuildPoseDefault` to allocate six bone-sized arrays (~42 KB) per avatar even though the renderer,
+  overlay builder and HUD builder only read `WorldMatrices` from the published `WorldAvatarSkinFrame.Poses` /
+  `WorldSceneSnapshot.AvatarPoses` copy. The tick now builds into a reusable full `AvatarPoseBuffers.Primary`
+  (a lazy alternate is allocated only when constraints/point-at/look-at rebuild the pose), copies only
+  `WorldMatrices` into a fresh `SecondLifeSkeletonPose.CreatePublished` matrix-only pose for the
+  renderer/overlay/HUD, and keeps the full pose in `_avatarSkeletonPoses` for the UI-thread `/skeleton`
+  diagnostics. Skipped (strided/proxy) avatars keep their previous published copy. Test:
+  `PublishedPoseCopiesOnlyWorldMatrices`. Live Ahern tick (14 avatars): pose allocation 593 KB → 132 KB/tick,
+  total animation tick allocation 986 KB → 521 KB/tick; the remaining shares are sample arrays ~130 KB,
+  attachment local-transform dictionary ~186 KB and physics ~32 KB.
+- [x] **No per-avatar constraint collections when no constraints run.** `ApplyAvatarConstraints` allocated a
+  `List` + `HashSet` before checking whether any playing animation has constraints, then allocated
+  `pending.ToArray()` on every flush; it now reuses two fields, clears them per call and passes
+  `CollectionsMarshal.AsSpan(pending)` straight to `TryBuildPoseWithRotations`. Look-at overrides use a
+  stackalloc tuple span, and `TryBuildPoseWithRotations` uses an empty positions array when no blended sample
+  exists (PositionFor treats empty as null).
+- [x] **Sample joint-index cache.** `SecondLifeAnimation.GetJointPrioritiesCached` now also stores each
+  joint's skeleton index alongside the cached priority table, and `Sample` uses the cached indices instead of
+  running `skeleton.IndexOf(joint.JointName)` for every joint of every playing animation at 30 Hz.
+- [x] **Streaming static-build gate arms on 0.5 s builds.** The deferral threshold for expensive static
+  rebuilds while static revisions are still advancing dropped from 1.0 s to 0.5 s, covering the 0.6-0.8 s
+  builds a 15k-object Ahern load performs during streaming. Live settled after load: 16.7 ms p50 / 17.4 ms
+  avg, scene 5.5 ms, particles 1.3 ms, HUD 0.77 ms, 47 MB/s total allocation (14 avatars).
+- [x] **Animation sample buffers pooled.** `SecondLifeAnimation.SampleInto` and `BlendInto` write the
+  sampled rotations/positions and the blended result into caller-owned arrays instead of allocating two
+  bone-sized arrays per animation sample and two more per multi-animation blend. The tick rents temp sample
+  buffers from a reusable per-tick pool and blends into a per-avatar output buffer kept in
+  `_avatarBlendedSamples`; writes and `GetAvatarAnimationSample` (diagnostics `/pose`) are synchronized on
+  `_avatarSampleLock`, and diagnostics receives an immutable copy. Animesh palette sampling uses the same
+  temp pool plus a reused blended scratch sample. Test: `SampleIntoAndBlendIntoReuseArraysWithTheSameResults`
+  (bit-identical per-bone rotations/positions versus `Sample`/`Blend`, including stale destination entries).
+  Live Ahern (14 avatars): `animationSamplesAllocatedBytes` 130 KB → **256 bytes/tick**; total animation tick
+  ~521 KB → ~456 KB/tick (pose copy ~191 KB, attachment local-transform dictionary ~186 KB, physics ~42 KB,
+  animesh palette arrays ~23 KB when due).
+- [x] **Avatar local-transform dictionary reused through a frame lock handshake.**
+  `AdvanceAvatarAnimations` allocated a fresh `Dictionary<Guid, Matrix4x4>` sized to the ~1.7k-entry
+  avatar forest every tick (~186 KB/tick, LOH-pressure) because `WorldAvatarSkinFrame.AttachmentTransforms`
+  is consumed by the render thread. It now alternates two reusable buffers and publishes the non-published
+  one; `WorldScene.AvatarSkinFrameLock` makes the renderer's frame capture + palette advance/renderer emitter
+  update atomic against the publish, while the tick's build (including `ResolveAttachmentChildren`) runs
+  outside the lock on the unpublished buffer. GL palette uploads stay outside the lock. Test:
+  `AttachReusesThePaletteBufferAcrossLayouts` covers the related palette buffer reuse; live Ahern
+  `animationPrepAllocatedBytes` 185,728 → **7,944 bytes/tick**. Animation tick total now ~206 KB/tick
+  settled (14 avatars; pose copy ~126 KB) / ~280 KB during load (15 avatars; pose ~191 KB), with
+  `animationSamplesAllocatedBytes` ~160 bytes.
+- [x] **HUD rebuild avoids unchanged meshes and attachment-transform copies.**
+  `WorldViewport.UpdateHudMesh` rebuilt and re-uploaded the self HUD mesh whenever the global scene/avatar/
+  texture revisions moved, even though peers' geometry churn does not change the HUD; live polling showed
+  periodic 342 KB HUD rebuild allocations. It now computes a HUD subtree signature (object references,
+  transforms/materials/geometry references, skinned pose/skin inputs) from the captured HUD snapshot and
+  skips the builder/upload when unchanged. `WorldScene.CaptureHud` no longer filters/copies the full
+  1.3k-entry attachment transform and local-transform maps (the HUD builder only uses object transforms
+  plus `AvatarAttachmentSkins`/`AvatarPoses` for skinned HUDs), removing ~230 KB per rebuild. Live polling
+  after: no large HUD-mesh allocation frames in the settled loop (only small signature/capture work);
+  render regression hud view unchanged.
+- [x] **Skin palette fallback buffer reuse.** `WorldSkinPaletteState.Attach` allocated a fresh fallback
+  palette float array (~16–160 KB depending on root+slot count, often LOH) plus root positions and LINQ
+  temporaries every time a remote overlay rebuilt/re-uploaded; live polling showed 115–166 KB allocated in
+  remote-avatar upload frames. `WorldSkinPalette.WriteFallbackPalette` now fills the existing buffer and
+  `Attach` reuses `_data`/`_rootPositions` and removes stale presenters without `HashSet`/`ToArray`
+  allocations. Test: `AttachReusesThePaletteBufferAcrossLayouts`.
+- [x] **Mesh-upload allocation split narrowed; active texture-id set and per-mesh texture sets reused.**
+  Added `frameLoop.streamingUploadAllocatedBytesLastFrame`, `skinPaletteAllocatedBytesLastFrame` and
+  `alphaModeAllocatedBytesLastFrame` alongside the existing upload splits. Live settled sampling showed
+  `AdvanceSkinPalettes`/`RefreshActiveBatchAlphaModes` are ~56/0 bytes and the remaining per-upload spikes
+  (self 25 KB, remote 33 KB, flexible 22.6 KB, static 33 KB) were `ActiveTextureIds()` building a fresh
+  union `HashSet<Guid>` of all active textures on every mesh upload. `ActiveTextureIds` now alternates two
+  reusable union HashSets (the scene only holds the published one under its `_gate`, so the other is safe to
+  clear after a swap) and `CollectTextureIds(mesh, previousSet)` clears/refills the per-mesh set in place.
+  Render regression passes; no per-frame mesh-upload allocation remains in steady non-upload frames.
+- [x] **Dynamic flexible-build snapshot stops copying all attachment transforms.**
+  `QueueFlexibleMeshBuild` called `scene.Capture(includeAttachmentState: hasAnimatedWorn)`, which rebuilt a
+  full snapshot every flexible cadence (~6 Hz) copying the ~1.3k-entry world and local attachment transform
+  maps (~250 KB) plus base collections whenever the scene key moved. `WorldScene.CaptureDynamicBuild`
+  shares the cached static base snapshot and builds a filtered local-transform map containing only worn
+  dynamic (flexible/glTF) and animesh attachments the flexible builder can read; missing entries still fall
+  back through `WorldAttachmentHierarchy.ResolveAvatarLocalTransform`. Test:
+  `DynamicBuildSnapshotCopiesOnlyWornDynamicAttachmentTransforms`.
+- [x] **Faster login object stream while the settling cover is up.** `SlSessionService` coalesces object
+  updates on a 40 ms timer and stops each flush at 8 ms to keep input responsive, but an Ahern login
+  queues ~9k updates at once and spent ~70 s streaming the region in. `ObjectFlushBudgetMilliseconds` is
+  now raised to 24 ms while `MainViewModel.IsWorldSettling` is true (and at least 16 ms whenever more than
+  2048 updates are pending), still leaving time in each 40 ms tick for UI/render work. Live Ahern after:
+  region settled **30.7 s** after world select (previously ~70 s), `objectFlushBudgetHits` 635 → 188,
+  `deferredObjectUpdates` 5.6M → 1.17M; settled p50 frame interval 16.67 ms, average render 6.46 ms
+  (p95 9.5 ms), scene 4.23 ms, particles 1.18 ms, HUD 0.68 ms, animation tick ~181 KB/tick
+  (pose copy 130 KB, physics 32 KB, prep 7.9 KB, attachment 8.6 KB, samples 192 B).
+- [x] **Published matrix-only poses reuse two buffers under the skin-frame lock, and pose overrides apply
+  in place.** `AvatarPoseBuffers.NextPublishedPose` alternates two matrix-only pose buffers per avatar;
+  the tick copies `WorldMatrices` under `WorldScene.AvatarSkinFrameLock`; renderer palette advance, overlay
+  builder fallback and HUD builder/signature read under that lock via
+  `WorldSceneSnapshot.AvatarPoseLock`. `TryBuildPoseWithRotations` composes constraint/point-at/look-at
+  overrides in place on the per-avatar sample under `_avatarSampleLock`. Live check: settled p50 16.67 ms,
+  average render 5.98 ms (scene 3.88 ms, particles 0.60 ms, HUD 0.52 ms); animation tick ~106–122 KB/tick
+  (physics 26–32 KB, prep 7.9 KB, attachment 4–9 KB, publish 2.2 KB, samples ~160 B; ~62–73 KB remains in
+  the pose section from constraint/look-at rebuild state, not the published pose copy).
+- [x] **No-blend override samples reuse a per-avatar scratch.** `AvatarPoseBuffers.RentOverrideSample`
+  clears/reuses a rotation-only sample for look-at/point-at/constraint rebuilds when no animation blend
+  exists (all mutations under `_avatarSampleLock`).
+- [x] **Pose evaluation allocates zero bytes per call.**
+  `BuildPoseDefaultInto` was still allocating 5,824 bytes per call (and `DecodeDefaultWeightsInto` the
+  same via physics) because `foreach` over `IReadOnlyList<T>` driver/bone-delta collections allocated an
+  enumerator object per driver/parameter. `SecondLifeAvatarDefinition` now exposes concrete internal
+  arrays/dictionary for the per-tick loops, and `ApplyDrivers`/`BuildSkeletonOffsets`/
+  `FillVisualParameterWeights` use indexed loops over them. Re-measured `BuildPoseDefaultInto`: **5,824 → 0
+  bytes/call**; test `BuildPoseDefaultIntoRepeatedCallsDoNotAllocate`. Live Ahern (12 avatars):
+  `animationTickAllocatedBytes` **~120–170 KB → 32,760 bytes/tick** (prep 7.9 KB, publish 13.3 KB incl.
+  animesh 11.1 KB when due, attachment 8.6 KB, pose 2.2 KB, samples 192 B, physics 48 B); animation tick
+  11 ms during load, 3 ms settled.
+- [x] **Snapshot texture map shared until textures change.** `WorldScene.CreateSnapshotLocked`
+  copied the full ~3k-entry texture dictionary (~150 KB, LOH) whenever the snapshot base key moved for
+  object/avatar/terrain revisions, even though no texture arrived or left. `SnapshotTexturesLocked`
+  caches the dictionary keyed by `_textureRevision` and snapshots share it; texture applies/forgets still
+  force a fresh copy. Test `SnapshotsReuseTheTextureDictionaryUntilTexturesChange`.
+- [ ] Follow-up: animesh `UpdateAnimeshPalettes` still allocates a new palette dictionary and
+  `WorldMeshSkinPalette.Build` arrays each update (15 Hz, ~23–39 KB measured with a few animated meshes);
+  double-buffer the dictionary/palette arrays the same way as avatar skin frames.
+
+## Performance: JPEG2000 fast decode and duplicate texture-apply dedup (2026-12-14)
+
+- [x] **JPEG2000 decode uses CoreJ2K's fast path at every reduction level.**
+  `TextureImageService.DecodeJpeg2000`/`DecodeJpeg2000Prefix` called the legacy
+  `J2kImage.FromBytes(...).As<SKBitmap>()` path whenever a resolution level was requested, which is
+  every normal world texture because `SelectReductionLevel` returns the codestream's decomposition
+  count for full resolution too. That path materializes the full-size `int[]` sample buffer on top
+  of the backend bitmap (~4× per-sample peak memory). They now pass `res` in a `ParameterList` to
+  `J2kImage.DecodeToImage<SKBitmap>(byte[], ParameterList)` and skip the `MemoryStream` allocation
+  as well. A local benchmark against CoreJ2K 2.4.2 confirmed bit-identical pixels to the legacy
+  decoder (the res parameter matches `J2KDecoderConfiguration.ResolutionLevel`): 512² full
+  9.86 → 5.73 MB allocated, 1024² full 38.6 → 22.0 MB, 1024² capped at 512 21.8 → 18.6 MB. Prefix
+  decodes keep strict failure behavior (invalid/incomplete headers throw and the caller returns null).
+- [x] **`CopyToDecodedTexture` reads the fast decoder's bitmap directly.** `DecodeToImage` returns
+  tightly packed Rgba8888/Unpremul bitmaps, so the RGBA `byte[]` is filled straight from
+  `SKBitmap.GetPixels()` with `Marshal.Copy` (`GC.AllocateUninitializedArray`), eliminating the
+  converted `SKBitmap` (another 4 MB at 1024²) and the second `SKBitmap.Bytes` copy. A different
+  color/alpha layout still falls back to the converted-bitmap path.
+- [x] **Duplicate texture arrivals no longer bump `TextureRevision`.** Prioritized
+  `WorldTextureAssetService.GetAsync` calls return a fresh `texture with { Retain = true }` record
+  for the same decoded payload, and `ApplyTextureCore` stores a stripped copy after releasing CPU
+  pixels for BC compression; re-applying either was treated as new content, incrementing
+  `TextureRevision`/`_releasedTexturePixels` and scheduling a static rebuild for no change. Live
+  Ahern startup showed `textureRevisionChanges` 11,265 against 2,263 decodes and 6,284
+  `texturesReleased` against 1,439 scene textures, with remote/static builds thrashing during
+  streaming. `IsSameTextureVersion` recognizes shared BC payloads (including a stripped resident
+  entry versus the original asset) and service copies, touches LRU/retain without bumping revision
+  or releasing again. Live startup after: `textureRevisionChanges` ≈ decode count (1,537 vs 1,523,
+  then 3,115 vs 3,099), `texturesReleased` ≈ decoded textures (3,087), and the settled scene stays
+  at 16.7 ms p50 / 17.8 ms avg (60 Hz) with zero hitches in a 500-frame window. Test:
+  `ReapplyingTheSameTextureCopyDoesNotBumpTextureRevisionOrReleaseAgain`.
+
+## Performance: combined sliced LOD/texture-demand scan (2026-12-14)
+
+- [x] **One object walk does both mesh-LOD and texture demand.** `AdvanceRenderObjectLodScan` previously
+  walked the scene twice (`objects.Count * 2` steps), and `AddObjectTextureDemand` resolved each object's
+  world position independently from the mesh-LOD phase. `ResolveTextureDemandPosition` now runs once per
+  step and feeds both `SelectRenderMeshLod` (optional precomputed position) and the demand priority.
+- [x] **Skip empty texture slots before drawn-radius lookups.** `AddObjectTextureDemand` evaluated
+  `FacePriority(Guid.Empty)` for all six texture slots of every face before `AddTextureDemand` dropped the
+  empty id, so ~15k objects × faces paid six guaranteed-miss dictionary lookups every pass; each slot now
+  checks `Guid.Empty` first. Live Ahern (~15.4k objects): `worldLodMs` 123 → 56–59 ms, `worldTextureDemandMs`
+  118 → 50–52 ms, `worldMeshLodMs` 6 ms; steady frame interval stayed 16.7 ms (60 Hz), render avg 6.65 ms.
+- [x] **Pose-offset scratch and animesh priority cache.** `BuildSkeletonOffsets` reuses per-thread
+  position/scale offset arrays (both callers feed them straight into `CreatePose`), and
+  `UpdateAnimeshPalettes` uses the cached joint priorities and a reused sample list.
+- [x] **Thread-local snapshot indices survive repeated builds.** `WorldSnapshotIndex.ObjectsByLocalId`
+  and `TerrainByCoordinate` cache the source `scene.Objects`/`scene.Terrain` array reference alongside
+  the dictionary and reuse it immediately when the same immutable array is shared by consecutive
+  snapshots (static cached capture, flexible/overlay builds from it), instead of re-clearing and
+  re-inserting 15k objects on every 8+ Hz rebuild.
+- [x] **Per-object unique texture-id cache.** `TextureDemandPosition` now stores the distinct non-empty
+  face-material texture ids (and the distinct `Guid[]` is built once per object instance); unchanged
+  objects reuse the list instead of walking every face's six texture slots each pass. Also fixed a child
+  accuracy issue in the position cache: a child's world position follows its parent chain even when the
+  child `WorldSceneObject` instance is unchanged (such as a moving linkset parent), so cached positions
+  are used only for roots; children reuse only the radius/texture list and re-resolve their transform.
+  Live Ahern verification (~15.5k objects): `worldLodMs` 56–59 → 12 ms (`worldTextureDemandMs` 2 ms,
+  `worldMeshLodMs` 9 ms); animesh palettes 226 → 78 KB/tick and animation publish 232 → 83 KB/tick.
+  Cached positions are versioned by `ObjectTransformVersion` (now bumped for object transform/linkage
+  updates, removals, ReplaceObjects/TranslateAll and moving-object motion), so child objects can also reuse
+  cached world positions until any ancestor placement changes rather than re-walking their parent chain on
+  every scan pass.
+  Steady allocation (~57–74 MB/s) is now mostly remote-avatar overlay rebuilds (~22 MB/s, triggered by
+  near-avatar physics morph geometry updates), flexible mesh rebuilds (~11 MB/s, ~7.7 Hz), and the avatar
+  animation tick (~33 MB/s: pose arrays ~0.5 MB/tick, animation samples ~0.1–0.3 MB/tick).
+
+## Performance: static update filtering and avatar animation allocations (2026-12-14)
+
+- [x] **Non-geometry object updates no longer rebuild the static mesh.** `WorldScene.AddOrUpdate` compares
+  every field the static builder consumes (`StaticGeometryUnchanged`: transform, shape, geometry, parameters,
+  materials, particles, light/probe, owner/region metadata, linkset placement, motion membership) and when
+  only snapshot/UI fields changed (hover text and colour, flags, click action, appearance state, motion
+  bookkeeping) it advances the snapshot revision without bumping `StaticRevision` or marking a cell. Test:
+  `NonGeometryObjectUpdatesDoNotBumpStaticRevision`. The content-reuse test now uses a `RegionHandle` update
+  (static metadata but not part of the static object key) to reach the rebuild path.
+- [x] **Avatar animation tick allocation cut ~63% at steady state.** The 30 Hz tick was allocating 2.8 MB/tick
+  (105 MB/s) in a 15-avatar Ahern crowd; the largest source was `CollectAttachmentSkinPalettes` building a
+  fresh 110-entry `Matrix4x4[]` per worn rigged mesh per tick. Rigged `WorldSkinSlot`s now carry
+  `BindBoneIndex`/`InverseBind`, the tick publishes immutable skeleton poses in `WorldAvatarSkinFrame.Poses`
+  (and `WorldSceneSnapshot.AvatarPoses`, consumed by overlay/HUD fallback builders), and
+  `WorldSkinPalette.WriteSlots` composes the matrix directly into the palette float buffer in the render
+  pass. Also: `BuildPoseDefault` reuses a thread-static visual-weights dictionary, staged parameter lists
+  (`OrderedDrivers`/`OrderedBoneDeltaParameters`) replace per-call LINQ in `ApplyDrivers`/`BuildSkeletonOffsets`,
+  `SecondLifeAnimation.Blend` uses one stack buffer and in-place insertion sort instead of two Lists and an
+  OrderBy per bone, physics reuses a scratch weights dictionary, and joint-priority arrays are cached per
+  animation/skeleton. Live Ahern settled (15,667 objects, 60 Hz): tick 4 ms, 1.04 MB/tick allocated
+  (pose 0.50 MB, samples 0.11 MB, attachment 4.4 KB, publish 0.23 MB incl. animesh 0.23 MB).
+- [x] **Animesh pose scratch.** `SecondLifeSkeleton.PopulatePose` writes into an existing pose object and
+  `SecondLifeAvatarGeometryBuilder.BuildPoseDefaultInto` populates a reused scratch pose;
+  `UpdateAnimeshPalettes` reuses one scratch pose for every animated animesh object instead of allocating
+  six bone-sized arrays (~30 KB) per object per tick. Fresh `BuildPoseDefault` still allocates a new pose
+  through `CreatePoseBuffer`. Test: `BuildPoseDefaultIntoReusesThePoseArrays`.
+- [x] **Remote avatar physics rebuild pacing and request copies.** Live settled Ahern still churned
+  ~22 MB/s of remote-avatar overlay rebuilds because near peers' physics morph geometry updates
+  republished the whole body/overlay at up to 2 Hz; the geometry interval is now tiered by distance
+  (≤4 m 0.5 s, ≤12 m 1 s, ≤24 m 2 s, >24 m skipped) and the per-request copy of the immutable cached
+  wearable weights dictionary was removed. Remaining steady allocation sources in that sample: flexible
+  mesh rebuilds ~11 MB/s (~7.7 Hz) and avatar pose/sample arrays ~33 MB/s at 30 Hz.
+- [x] **Rigged glTF-animated attachments no longer flag overlays as animated.** `WorldAvatarOverlayBuilder`
+  set `HasAnimatedObjects` for any attachment with `GltfAnimation`, including rigged glTF-animated meshes
+  that the builder renders in the rigged branch from the avatar skeleton palette with no glTF time input
+  (`AddObjectMesh` gets a null animation time). Those attachments are not `IsDynamicAttachment`, so they
+  made the remote/self overlay report animated content and rebuild every animation cadence tick (~2 Hz,
+  23 MB/build remote) for identical bind-pose vertices. `isAnimated` now excludes rigged meshes (checked
+  via `IsRiggedMesh`, so ownerless rigged meshes with no avatar ancestor are excluded too). Live
+  Ahern after: remote builds 14 in 12 s (273 MB), self 9 (43 MB), flexible 92 (186 MB), total 71 MB/s,
+  p50 16.8 ms; remaining remote builds track the ~1 Hz near-avatar physics geometry updates (last remote
+  build allocation reached 64 MB with all avatar overlays merged).
+- [x] **Off-screen remote physics geometry updates are deferred.** Remote avatars outside the camera view
+  cone (>4 m, existing 60° cone test) stay in `_avatarPhysicsGeometryPending` instead of rebuilding body
+  geometry and republishing the remote overlay; the next tick facing them rebuilds immediately. Self
+  avatar and nearby peers are unaffected.
+- [x] **Sparse animation-sample arrays.** `SecondLifeAnimation.Sample` allocates the nullable rotation and
+  position arrays only when the animation actually has that curve type (rotation-only keyframe motions no
+  longer allocate an all-null positions array, and `PositionFor`/`Blend` treat an empty array identically).
+  Live Ahern steady after all animation/scan work: animation tick 3–4 ms / **0.65–0.70 MB/tick** (pose
+  0.37 MB, samples 0.09 MB, attachment 4 KB, publish 67 KB incl. animesh 62 KB), frame interval
+  16.7–16.8 ms, render avg 5.5 ms p95 7.3 ms, scene 3.4 ms, particles 0.9 ms, hud 0.47 ms, total steady
+  allocation ~55 MB/s.
+- [x] **Allocation-free per-tick avatar pruning and attachment-transform comparison.**
+  `PruneInactiveAvatarState` and the per-tick removal loops used `Keys.ToArray()` for a dozen
+  per-avatar dictionaries every animation tick even when nobody left; they now gather only stale keys
+  into reused scratch lists. `SetAvatarAttachmentTransforms`/`SetAvatarAttachmentSkins` use explicit
+  early-exit loops instead of capturing LINQ `Any`/`All` lambdas (which allocated delegates/iterators
+  at 30 Hz).
+- [x] **Cheaper flexible-object classification in scene scans.** `WorldVolumeMeshBuilder.IsFlexible`
+  tests the authored `Parameters.PathCurve` directly instead of materializing `EffectiveParameters` and
+  comparing an 18-field record for every scene object on each flexible-filter/static scan (8+ Hz); the
+  default-parameter substitutions (cylinder profile, sphere path 0x20) can never produce `PathFlexible`.
+- [ ] Follow-up: avatar skeleton pose arrays (`CreatePose` ~30 KB/avatar/tick) and animesh palette arrays
+  are the remaining animation-tick allocations; pose-array pooling needs the same immutable-publish rule as
+  the rigged skin refactor. `animationPublishAllocatedBytes` excluding animesh (~5 KB) is now small.
+- [ ] Follow-up: remote overlay builds merge every included avatar into one mesh and allocate up to ~64 MB
+  per rebuild; per-avatar GPU buffers would make a single avatar's physics/fragment change re-upload only
+  that avatar instead of the whole remote overlay.
+- [x] **Animesh palette sampling throttled to 15 Hz.** The 30 Hz animation tick sampled every animated
+  animesh object's pose and palette every tick even though the dynamic mesh consumes them at ~8–10 Hz;
+  `AdvanceAvatarAnimations` now samples at most every ~66 ms (or immediately when the playback/revision
+  changes), halving animesh pose/palette churn with no loss of rendered frame rate.
+- [x] **Overlay/fragment output arrays skip zero-fill.** `WorldAvatarOverlayBuilder.ToMesh` and
+  `CaptureFragment` allocate their fully-overwritten vertex/skin/slot/index arrays with
+  `GC.AllocateUninitializedArray` and `CollectionsMarshal.AsSpan(...).CopyTo`, avoiding zeroing tens of
+  MB per remote overlay rebuild (the packed GPU upload buffer already used ArrayPool/uninitialized).
+  `WorldMeshBuilder.BuildBatches` and the static base-cell arrays do the same for their copied
+  `WorldVertex`/index lists (dynamic-mesh rebuilds copy ~1 MB of 112-byte vertices every ~130 ms), and
+  `WorldViewport.MergeDynamicMeshes` allocates its combined flexible+proxy vertex/index arrays
+  uninitialized before overwriting them.
+- [x] **Overlay builder reuses face maps, index lists and joint maps.** `OverlayBuild` keeps small pools
+  for the per-face index `List<uint>`s, face-map dictionaries and rigged-joint maps across builds (the
+  thread-static build returns group lists to the pool at `Reset`); body/attachment tessellation and
+  `AppendFragment` rent from them instead of allocating and growing fresh lists on every rebuild. Face
+  ordering uses a pooled key list + `Sort()` instead of LINQ `OrderBy`, and `MergeGroups` reuses its
+  lookup dictionary and merged-group list. Live Ahern steady after these passes: ~48 MB/s total
+  allocation (flexible 52 MB/12 s at 8.7 Hz, 0.52 MB / 8 ms per build; remote overlay 246 MB/12 s,
+  3.7 MB / 19 ms per build; animation tick 0.79 MB/tick), frame interval 16.7 ms p50 16.7 ms.
+- [ ] Follow-up: avatar overlay/HUD builders still read `scene.AvatarAttachmentSkins` as fallback when
+  `AvatarPoses` has no entry (manual tests, pre-pose avatars); the live tick no longer updates that
+  dictionary (`attachmentSkinPalettes` on `/status` is 0 in live runs).
+
+## Performance: per-object static-cell fragments and content reuse (2026-12-14)
+
+- [x] **Cell rebuilds replay per-object fragments instead of re-batching raw vertices.** `StaticObjectGeometry`
+  now holds cell-ready packed vertices (44-byte GPU layout), per-vertex face slots, raw object-local indices,
+  and contiguous index runs per material slot with precomputed AABB/centroid sums plus precomputed material
+  hashes. `AssembleStaticCell` concatenates fragments and merges runs into batch groups (same canonical
+  material / blend-bucket grouping and `CompareBatches` ordering as `BuildBatchSet`), so a rebuild no longer
+  unpacks 112-byte vertices, walks triangles or re-packs cell vertices. Live Ahern spawn cell (3366–4000
+  objects): fragment rebuild 115 ms assembly (copy ~20 ms, material ~70 ms, group ~20 ms, sort ~6 ms) vs the
+  previous ~1.2–1.9 s replay (object loop 590 ms, batching 646 ms, packing 440 ms). Whole-cell cache hits still
+  bypass the cell loop entirely.
+- [x] **Material canonicalization uses precomputed record hashes.** `CreateStaticObjectGeometry` records
+  `WorldSurfaceMaterial.GetHashCode()` and the hash of its Blend variant; cell assembly canonicalizes directly
+  against `materials` with a `HashedMaterialComparer` instead of allocating a `MaterialSlot` and two terrain
+  key joins per face and rehashing the ~50-field record on every dictionary lookup. Measured live: a
+  20,301-face cell took 100 ms (~5 µs/face) before; after, a 151,476-face cell took 168 ms (112–148 ms in
+  later builds, ~0.8–1.1 µs/face), roughly a 5× per-face reduction. Pick/bounds and
+  `StaticCellContentReuseSkipsReassemblyAndTracksTextureAlpha` cover equivalence.
+- [x] **Identical-content cell reuse across serial bumps.** `StaticCellAssembly` stores the last fragment
+  sequence and assembled geometry per cell. If a scene revision bumps a cell serial (hover text, flags,
+  redundant updates) but every object replays the same fragment reference and camera sorting/texture alpha
+  cannot change the result, the previous arrays and GPU cell are reused, the entry is marked `Reused` and
+  nothing is copied. `TextureAlphaRevision` on `WorldSceneSnapshot` advances only when a texture appears,
+  disappears or changes `HasAlpha`, so unrelated texture arrivals do not force reassembly. Live Ahern:
+  unchanged-content rebuilds 70–84 ms total (12–14 ms loop, 3.4 MB allocated) vs 200–400 ms / 60 MB after
+  the material-hash fix; 2853-object rebuilds after the first alpha-change reassembly then hit content reuse
+  (loop 12–14 ms, 3.4 MB allocated). Diagnostics:
+  `staticCellsContentReusedLastBuild`, `contentReuseNoPrevious/AlphaMismatch/CameraMismatch/FragmentMismatch`,
+  `lastStaticAssembleCopy/Material/Group/Sort/PickMs`, `lastStaticAssembleMaterialAllocBytes/GcPauseMs/Count`.
+- [ ] Follow-up: assembly still allocates full cell packed/tags/indices arrays when it does run; dirty-fragment
+  patching or pooled per-cell buffers would avoid the remaining ~35 MB LOH write per reassembly. Full initial
+  builds are still dominated by object tessellation + fragment packing (`lastStaticPackMs`).
+- [ ] Follow-up: steady-state draw submission (~500+ static batches/frame) and mobile memory (LOH compaction,
+  decode pooling) remain untouched by this round.
+
 ## Performance: static scheduling, overlay cadence and selection caching (2026-12-13)
 
 - [x] **Split the static-content revision from the global scene revision.** `WorldScene.StaticRevision`

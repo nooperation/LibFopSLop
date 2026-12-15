@@ -38,16 +38,54 @@ namespace LibFopSLop.Avalonia.World
                 return;
             }
 
-            _data = WorldSkinPalette.CreateFallbackPalette(layout);
-            _rootPositions = layout.RootFallbacks.Select(root => SecondLifeCoordinates.ToRenderPosition(root.Position)).ToArray();
-            var roots = new HashSet<Guid>(layout.Roots);
-            foreach (var id in _presenters.Keys.ToArray())
+            var floatCount = WorldSkinPalette.FloatCountFor(layout.MatrixCount);
+            if (_data.Length < floatCount)
             {
-                if (roots.Contains(id) == false)
+                _data = new float[floatCount];
+            }
+
+            WorldSkinPalette.WriteFallbackPalette(_data, layout);
+            if (_rootPositions.Length != layout.RootFallbacks.Count)
+            {
+                _rootPositions = new Vector3[layout.RootFallbacks.Count];
+            }
+
+            for (var index = 0; index < layout.RootFallbacks.Count; index++)
+            {
+                _rootPositions[index] = SecondLifeCoordinates.ToRenderPosition(layout.RootFallbacks[index].Position);
+            }
+
+            if (_presenters.Count > 0)
+            {
+                _stalePresenters.Clear();
+                foreach (var id in _presenters.Keys)
                 {
-                    _presenters.Remove(id);
+                    if (ContainsRoot(layout.Roots, id) == false)
+                    {
+                        _stalePresenters.Add(id);
+                    }
+                }
+
+                for (var index = 0; index < _stalePresenters.Count; index++)
+                {
+                    _presenters.Remove(_stalePresenters[index]);
                 }
             }
+        }
+
+        private readonly List<Guid> _stalePresenters = [];
+
+        private static bool ContainsRoot(IReadOnlyList<Guid> roots, Guid id)
+        {
+            for (var index = 0; index < roots.Count; index++)
+            {
+                if (roots[index] == id)
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         public void MarkUploaded()

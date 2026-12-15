@@ -50,6 +50,46 @@ namespace LibFopSLop.Avalonia.Tests
         }
 
         [Fact]
+        public void RetiredOverlayBuffersAreReusedWhenTopologyIsUnchanged()
+        {
+            var scene = new WorldScene();
+            var avatarId = new Guid("7c7c7c7c-7c7c-7c7c-7c7c-7c7c7c7c7c7c");
+            scene.AddOrUpdate(CreateAvatar(avatarId));
+            scene.SetAvatarGeometry(avatarId, CreateGeometry());
+            var snapshot = scene.Capture();
+            var geometries = scene.CaptureAvatarGeometry();
+            var first = WorldAvatarOverlayBuilder.Build(snapshot, geometries, Vector3.Zero, 64, maximumRemoteAvatars: 8);
+
+            var buffers = new WorldAvatarOverlayBuffers
+            {
+                Vertices = first.Vertices,
+                Skinning = first.Skinning,
+                Indices = first.Indices,
+                Slots = first.SkinLayout!.Slots as WorldSkinSlot[],
+                Roots = first.SkinLayout.Roots as Guid[],
+                RootFallbacks = first.SkinLayout.RootFallbacks as WorldAvatarRoot[],
+            };
+            var second = WorldAvatarOverlayBuilder.Build(snapshot, geometries, Vector3.Zero, 64, maximumRemoteAvatars: 8, reuseBuffers: buffers);
+
+            Assert.Same(first.Vertices, second.Vertices);
+            Assert.Same(first.Skinning, second.Skinning);
+            Assert.Same(first.Indices, second.Indices);
+            Assert.Same(first.SkinLayout!.Slots, second.SkinLayout!.Slots);
+            Assert.Same(first.SkinLayout.Roots, second.SkinLayout.Roots);
+            Assert.Same(first.SkinLayout.RootFallbacks, second.SkinLayout.RootFallbacks);
+            Assert.Equal(first.Vertices.AsSpan().ToArray(), second.Vertices.AsSpan().ToArray());
+            Assert.Equal(first.Indices, second.Indices);
+            Assert.Null(buffers.Vertices);
+            Assert.Null(buffers.Indices);
+
+            var tiny = new WorldAvatarOverlayBuffers { Vertices = Array.Empty<WorldVertex>(), Indices = Array.Empty<uint>() };
+            var third = WorldAvatarOverlayBuilder.Build(snapshot, geometries, Vector3.Zero, 64, maximumRemoteAvatars: 8, reuseBuffers: tiny);
+            Assert.Equal(first.Vertices.Length, third.Vertices.Length);
+            Assert.Empty(tiny.Vertices ?? Array.Empty<WorldVertex>());
+            Assert.Null(tiny.Vertices);
+        }
+
+        [Fact]
         public void OverlayRecordsAvatarLocalBoundsForImpostorFraming()
         {
             var scene = new WorldScene();
@@ -549,6 +589,96 @@ namespace LibFopSLop.Avalonia.Tests
             Build();
             Assert.Equal(3, cache.FragmentsBuilt);
             Assert.Equal(5, cache.FragmentsReused);
+        }
+
+        [Fact]
+        public void CloudToggleReusesTheCachedBindPoseAvatarFragment()
+        {
+            var scene = new WorldScene();
+            var avatarId = new Guid("2e2e2e2e-2e2e-2e2e-2e2e-2e2e2e2e2e2e");
+            var avatar = CreateAvatar(avatarId);
+            scene.AddOrUpdate(avatar);
+            scene.SetAvatarGeometry(avatarId, CreateGeometry());
+            var cache = new WorldAvatarOverlayBuilder.AvatarFragmentCache();
+
+            WorldMesh Build()
+            {
+                return WorldAvatarOverlayBuilder.Build(
+                    scene.CaptureAvatarOverlay(),
+                    scene.CaptureAvatarGeometry(),
+                    new Vector3(10, 10, 25),
+                    64,
+                    filter: AvatarOverlayFilter.RemoteOnly,
+                    avatarRevisions: scene.CaptureAvatarRevisions(),
+                    fragmentCache: cache);
+            }
+
+            var first = Build();
+            Assert.NotEmpty(first.Vertices);
+            Assert.Equal(1, cache.FragmentsBuilt);
+
+            scene.AddOrUpdate(avatar with { AppearanceLoaded = false });
+            var clouded = Build();
+            Assert.Empty(clouded.Vertices);
+            Assert.Single(clouded.ParticleEmitters);
+
+            scene.AddOrUpdate(avatar);
+            var restored = Build();
+            Assert.Equal(first.Vertices.Length, restored.Vertices.Length);
+            Assert.Equal(1, cache.FragmentsBuilt);
+            Assert.Equal(1, cache.FragmentsReused);
+        }
+
+        [Fact]
+        public void CachedAvatarFragmentReplaysWornParticleEmittersAtTheCurrentRoot()
+        {
+            var scene = new WorldScene();
+            var avatarId = new Guid("0c0c0c0c-0c0c-0c0c-0c0c-0c0c0c0c0c0c");
+            var attachmentId = new Guid("1d1d1d1d-1d1d-1d1d-1d1d-1d1d1d1d1d1d");
+            scene.AddOrUpdate(CreateAvatar(avatarId));
+            scene.AddOrUpdate(CreateAttachment(attachmentId, 2) with
+            {
+                LocalId = 44,
+                Particles = new WorldParticleSystem
+                {
+                    BurstPartCount = 1,
+                    TextureId = Guid.NewGuid(),
+                    Particle = new WorldParticleData { MaxAge = 2f },
+                },
+            });
+            scene.SetAvatarGeometry(avatarId, CreateGeometry());
+            var cache = new WorldAvatarOverlayBuilder.AvatarFragmentCache();
+
+            WorldMesh Build()
+            {
+                return WorldAvatarOverlayBuilder.Build(
+                    scene.Capture(),
+                    scene.CaptureAvatarGeometry(),
+                    new Vector3(10, 10, 25),
+                    64,
+                    filter: AvatarOverlayFilter.RemoteOnly,
+                    avatarRevisions: scene.CaptureAvatarRevisions(),
+                    fragmentCache: cache);
+            }
+
+            var first = Build();
+            var firstEmitter = Assert.Single(first.ParticleEmitters, emitter => emitter.ObjectId == attachmentId);
+            Assert.Equal(1, cache.FragmentsBuilt);
+            Assert.Contains(attachmentId, first.SkinLayout!.EmitterRoots.Keys);
+
+            scene.SetAvatarTransform(avatarId, new Vector3(15, 10, 25), Quaternion.Identity);
+            var second = Build();
+
+            // The heavy bind-pose body is reused; only the emitter is replayed using the new root.
+            Assert.Equal(1, cache.FragmentsBuilt);
+            Assert.Equal(1, cache.FragmentsReused);
+            var secondEmitter = Assert.Single(second.ParticleEmitters, emitter => emitter.ObjectId == attachmentId);
+            var moved = secondEmitter.Position - firstEmitter.Position;
+            Assert.Equal(5f, moved.X, 3);
+            Assert.Equal(0f, moved.Y, 3);
+            Assert.Equal(5f, moved.Z, 3);
+            Assert.Contains(attachmentId, second.SkinLayout!.EmitterRoots.Keys);
+            Assert.Equal(first.ParticleEmitters.Count, second.ParticleEmitters.Count);
         }
 
         [Fact]

@@ -129,120 +129,145 @@ namespace LibFopSLop.Avalonia.World
             var flatProfile = profileType is 0x01 or 0x02 or 0x03 or 0x04;
             var pathOpen = path.IsClosed == false;
             var outerFaceBase = pathOpen ? 1 : 0;
-            var outer = new Vector3[path.Count, profile.Count];
-            var inner = hollow > 0.001f ? new Vector3[path.Count, profile.Count] : null;
-            var innerFace = outerFaceBase + faceCount;
-            var endCapFace = innerFace + (inner is not null ? 1 : 0);
-            var beginCutFace = endCapFace + (pathOpen ? 1 : 0);
-            var endCutFace = beginCutFace + 1;
-            for (var pathIndex = 0; pathIndex < path.Count; pathIndex++)
+            var hasInner = hollow > 0.001f;
+            var outer = new PositionGrid(path.Count, profile.Count);
+            var inner = hasInner ? new PositionGrid(path.Count, profile.Count) : default;
+            try
             {
-                var pathPoint = path[pathIndex];
-                for (var profileIndex = 0; profileIndex < profile.Count; profileIndex++)
+                var innerFace = outerFaceBase + faceCount;
+                var endCapFace = innerFace + (hasInner ? 1 : 0);
+                var beginCutFace = endCapFace + (pathOpen ? 1 : 0);
+                var endCutFace = beginCutFace + 1;
+                for (var pathIndex = 0; pathIndex < path.Count; pathIndex++)
                 {
-                    var profilePoint = profile[profileIndex];
-                    outer[pathIndex, profileIndex] = TransformProfilePoint(pathPoint, profilePoint);
-                    if (inner is not null)
+                    var pathPoint = path[pathIndex];
+                    for (var profileIndex = 0; profileIndex < profile.Count; profileIndex++)
                     {
-                        var innerProfilePoint = HollowProfilePoint(parameters, profile, profileIndex, profilePoint);
-                        inner[pathIndex, profileIndex] = TransformProfilePoint(pathPoint, innerProfilePoint * holeScale);
+                        var profilePoint = profile[profileIndex];
+                        outer[pathIndex, profileIndex] = TransformProfilePoint(pathPoint, profilePoint);
+                        if (hasInner)
+                        {
+                            var innerProfilePoint = HollowProfilePoint(parameters, profile, profileIndex, profilePoint);
+                            inner[pathIndex, profileIndex] = TransformProfilePoint(pathPoint, innerProfilePoint * holeScale);
+                        }
                     }
                 }
-            }
 
-            // LLVolumeFace::createSide shares vertices inside each face and accumulates the
-            // adjacent quads' triangle normals, so curved sides shade smoothly instead of
-            // showing one flat normal per quad. Flat profiles keep a separate face per side.
-            var outerSideNormals = BuildSideNormalGrids(outer, path.IsClosed, profile.IsClosed, flatProfile, inward: false);
-            var innerSideNormals = inner is null
-                ? null
-                : BuildSideNormalGrids(inner, path.IsClosed, profile.IsClosed, flatProfile, inward: true);
-            var normalTransform = Matrix4x4.Invert(objectTransform, out var inverseTransform)
-                ? Matrix4x4.Transpose(inverseTransform)
-                : Matrix4x4.Identity;
-            for (var pathIndex = 0; pathIndex < path.Count - 1; pathIndex++)
-            {
-                for (var profileIndex = 0; profileIndex < profile.Count - 1; profileIndex++)
+                // LLVolumeFace::createSide shares vertices inside each face and accumulates the
+                // adjacent quads' triangle normals, so curved sides shade smoothly instead of
+                // showing one flat normal per quad. Flat profiles keep a separate face per side.
+                var normalWidth = flatProfile ? 2 * (profile.Count - 1) : profile.Count;
+                var normalCount = path.Count * normalWidth;
+                Span<Vector3> outerSideNormals = normalCount <= 1024
+                    ? stackalloc Vector3[normalCount]
+                    : new Vector3[normalCount];
+                FillSideNormals(outer, path.IsClosed, profile.IsClosed, flatProfile, inward: false, outerSideNormals, normalWidth);
+                var innerNormalCount = hasInner ? normalCount : 0;
+                Span<Vector3> innerSideNormals = innerNormalCount == 0
+                    ? Span<Vector3>.Empty
+                    : innerNormalCount <= 1024
+                        ? stackalloc Vector3[innerNormalCount]
+                        : new Vector3[innerNormalCount];
+                if (hasInner)
                 {
-                    var outerNormalGrid = flatProfile ? outerSideNormals[profileIndex] : outerSideNormals[0];
-                    var normalColumn = flatProfile ? 0 : profileIndex;
-                    var profileStart = profile.FractionAt(profileIndex);
-                    var profileEnd = profile.FractionAt(profileIndex + 1);
-                    var u0 = profileStart;
-                    var u1 = profileEnd;
-                    if (flatProfile == true)
-                    {
-                        // Flat faces reset U at each profile side: floor(profileT) is the side start.
-                        var startParameter = profileStart * faceCount;
-                        var endParameter = profileEnd * faceCount;
-                        var faceStart = MathF.Floor(startParameter);
-                        u0 = startParameter - faceStart;
-                        u1 = Math.Min(1f, endParameter - faceStart);
-                    }
+                    FillSideNormals(inner, path.IsClosed, profile.IsClosed, flatProfile, inward: true, innerSideNormals, normalWidth);
+                }
 
-                    var outerFace = flatProfile == true
-                        ? Math.Clamp((int)MathF.Floor(profileStart * faceCount), 0, faceCount - 1)
-                        : 0;
-                    var v0 = path[pathIndex].TextureT;
-                    var v1 = path[pathIndex + 1].TextureT;
-                    // LLVolume orders a side quad's vertices s + mNumS*t and emits (BL,TR,TL)
-                    // then (BL,BR,TR). The old order pointed every outer side face inward.
-                    AddSideQuad(
-                        vertices,
-                        indices,
-                        outer[pathIndex, profileIndex],
-                        outer[pathIndex, profileIndex + 1],
-                        outer[pathIndex + 1, profileIndex + 1],
-                        outer[pathIndex + 1, profileIndex],
-                        new Vector2(u0, v0),
-                        new Vector2(u1, v0),
-                        new Vector2(u1, v1),
-                        new Vector2(u0, v1),
-                        Vector3.TransformNormal(outerNormalGrid[pathIndex, normalColumn], normalTransform),
-                        Vector3.TransformNormal(outerNormalGrid[pathIndex, normalColumn + 1], normalTransform),
-                        Vector3.TransformNormal(outerNormalGrid[pathIndex + 1, normalColumn + 1], normalTransform),
-                        Vector3.TransformNormal(outerNormalGrid[pathIndex + 1, normalColumn], normalTransform),
-                        objectTransform,
-                        Vector4.One,
-                        MaterialSlot(firstMaterialSlot, materialCount, outerFaceBase + outerFace),
-                        inward: false);
-                    if (inner is not null)
+                var normalTransform = Matrix4x4.Invert(objectTransform, out var inverseTransform)
+                    ? Matrix4x4.Transpose(inverseTransform)
+                    : Matrix4x4.Identity;
+                for (var pathIndex = 0; pathIndex < path.Count - 1; pathIndex++)
+                {
+                    var normalRow = pathIndex * normalWidth;
+                    var nextNormalRow = (pathIndex + 1) * normalWidth;
+                    for (var profileIndex = 0; profileIndex < profile.Count - 1; profileIndex++)
                     {
-                        var innerNormalGrid = flatProfile ? innerSideNormals![profileIndex] : innerSideNormals![0];
+                        var normalColumn = flatProfile ? profileIndex * 2 : profileIndex;
+                        var profileStart = profile.FractionAt(profileIndex);
+                        var profileEnd = profile.FractionAt(profileIndex + 1);
+                        var u0 = profileStart;
+                        var u1 = profileEnd;
+                        if (flatProfile == true)
+                        {
+                            // Flat faces reset U at each profile side: floor(profileT) is the side start.
+                            var startParameter = profileStart * faceCount;
+                            var endParameter = profileEnd * faceCount;
+                            var faceStart = MathF.Floor(startParameter);
+                            u0 = startParameter - faceStart;
+                            u1 = Math.Min(1f, endParameter - faceStart);
+                        }
+
+                        var outerFace = flatProfile == true
+                            ? Math.Clamp((int)MathF.Floor(profileStart * faceCount), 0, faceCount - 1)
+                            : 0;
+                        var v0 = path[pathIndex].TextureT;
+                        var v1 = path[pathIndex + 1].TextureT;
+                        // LLVolume orders a side quad's vertices s + mNumS*t and emits (BL,TR,TL)
+                        // then (BL,BR,TR). The old order pointed every outer side face inward.
                         AddSideQuad(
                             vertices,
                             indices,
-                            inner[pathIndex, profileIndex],
-                            inner[pathIndex, profileIndex + 1],
-                            inner[pathIndex + 1, profileIndex + 1],
-                            inner[pathIndex + 1, profileIndex],
-                            new Vector2(u1, v0),
+                            outer[pathIndex, profileIndex],
+                            outer[pathIndex, profileIndex + 1],
+                            outer[pathIndex + 1, profileIndex + 1],
+                            outer[pathIndex + 1, profileIndex],
                             new Vector2(u0, v0),
-                            new Vector2(u0, v1),
+                            new Vector2(u1, v0),
                             new Vector2(u1, v1),
-                            Vector3.TransformNormal(innerNormalGrid[pathIndex, normalColumn], normalTransform),
-                            Vector3.TransformNormal(innerNormalGrid[pathIndex, normalColumn + 1], normalTransform),
-                            Vector3.TransformNormal(innerNormalGrid[pathIndex + 1, normalColumn + 1], normalTransform),
-                            Vector3.TransformNormal(innerNormalGrid[pathIndex + 1, normalColumn], normalTransform),
+                            new Vector2(u0, v1),
+                            Vector3.TransformNormal(outerSideNormals[normalRow + normalColumn], normalTransform),
+                            Vector3.TransformNormal(outerSideNormals[normalRow + normalColumn + 1], normalTransform),
+                            Vector3.TransformNormal(outerSideNormals[nextNormalRow + normalColumn + 1], normalTransform),
+                            Vector3.TransformNormal(outerSideNormals[nextNormalRow + normalColumn], normalTransform),
                             objectTransform,
                             Vector4.One,
-                            MaterialSlot(firstMaterialSlot, materialCount, innerFace),
-                            inward: true);
+                            MaterialSlot(firstMaterialSlot, materialCount, outerFaceBase + outerFace),
+                            inward: false);
+                        if (hasInner)
+                        {
+                            AddSideQuad(
+                                vertices,
+                                indices,
+                                inner[pathIndex, profileIndex],
+                                inner[pathIndex, profileIndex + 1],
+                                inner[pathIndex + 1, profileIndex + 1],
+                                inner[pathIndex + 1, profileIndex],
+                                new Vector2(u1, v0),
+                                new Vector2(u0, v0),
+                                new Vector2(u0, v1),
+                                new Vector2(u1, v1),
+                                Vector3.TransformNormal(innerSideNormals[normalRow + normalColumn], normalTransform),
+                                Vector3.TransformNormal(innerSideNormals[normalRow + normalColumn + 1], normalTransform),
+                                Vector3.TransformNormal(innerSideNormals[nextNormalRow + normalColumn + 1], normalTransform),
+                                Vector3.TransformNormal(innerSideNormals[nextNormalRow + normalColumn], normalTransform),
+                                objectTransform,
+                                Vector4.One,
+                                MaterialSlot(firstMaterialSlot, materialCount, innerFace),
+                                inward: true);
+                        }
                     }
                 }
-            }
 
-            if (pathOpen == true)
-            {
-                AddPathCap(vertices, indices, outer, inner, profile, parameters, holeScale, path, start: true, objectTransform, Vector4.One, MaterialSlot(firstMaterialSlot, materialCount, 0));
-                AddPathCap(vertices, indices, outer, inner, profile, parameters, holeScale, path, start: false, objectTransform, Vector4.One, MaterialSlot(firstMaterialSlot, materialCount, endCapFace));
+                if (pathOpen == true)
+                {
+                    AddPathCap(vertices, indices, outer, hasInner, inner, profile, parameters, holeScale, path, start: true, objectTransform, Vector4.One, MaterialSlot(firstMaterialSlot, materialCount, 0));
+                    AddPathCap(vertices, indices, outer, hasInner, inner, profile, parameters, holeScale, path, start: false, objectTransform, Vector4.One, MaterialSlot(firstMaterialSlot, materialCount, endCapFace));
+                }
+                if (profile.IsClosed == false)
+                {
+                    var firstCutSlot = MaterialSlot(firstMaterialSlot, materialCount, beginCutFace);
+                    var lastCutSlot = MaterialSlot(firstMaterialSlot, materialCount, endCutFace);
+                    AddProfileCut(vertices, indices, outer, hasInner, inner, path, profileIndex: 0, objectTransform, Vector4.One, firstCutSlot);
+                    AddProfileCut(vertices, indices, outer, hasInner, inner, path, profileIndex: profile.Count - 1, objectTransform, Vector4.One, lastCutSlot);
+                }
             }
-            if (profile.IsClosed == false)
+            finally
             {
-                var firstCutSlot = MaterialSlot(firstMaterialSlot, materialCount, beginCutFace);
-                var lastCutSlot = MaterialSlot(firstMaterialSlot, materialCount, endCutFace);
-                AddProfileCut(vertices, indices, outer, inner, path, profileIndex: 0, objectTransform, Vector4.One, firstCutSlot);
-                AddProfileCut(vertices, indices, outer, inner, path, profileIndex: profile.Count - 1, objectTransform, Vector4.One, lastCutSlot);
+                outer.Dispose();
+                if (hasInner)
+                {
+                    inner.Dispose();
+                }
             }
         }
 
@@ -380,73 +405,80 @@ namespace LibFopSLop.Avalonia.World
             var profileTextureRepeat = flatProfile == true ? faceCount : 1f;
             var pathOpen = path.IsClosed == false;
             var outerFaceBase = pathOpen ? 1 : 0;
-            var outer = new Vector3[path.Count, profile.Count];
-            for (var pathIndex = 0; pathIndex < path.Count; pathIndex++)
+            var outer = new PositionGrid(path.Count, profile.Count);
+            try
             {
-                var y = (uint)(pathIndex / (float)(path.Count - 1) * sculptMap.Height);
-                for (var profileIndex = 0; profileIndex < profile.Count; profileIndex++)
+                for (var pathIndex = 0; pathIndex < path.Count; pathIndex++)
                 {
-                    var reversed = reverseHorizontal ? profile.Count - profileIndex - 1 : profileIndex;
-                    var x = (uint)(reversed / (float)(profile.Count - 1) * sculptMap.Width);
-                    if (y == 0 && topology == 1)
+                    var y = (uint)(pathIndex / (float)(path.Count - 1) * sculptMap.Height);
+                    for (var profileIndex = 0; profileIndex < profile.Count; profileIndex++)
                     {
-                        x = (uint)(sculptMap.Width / 2);
-                    }
-                    if (y == sculptMap.Height)
-                    {
-                        y = topology == 2 ? 0 : checked((uint)(sculptMap.Height - 1));
-                        if (topology == 1)
+                        var reversed = reverseHorizontal ? profile.Count - profileIndex - 1 : profileIndex;
+                        var x = (uint)(reversed / (float)(profile.Count - 1) * sculptMap.Width);
+                        if (y == 0 && topology == 1)
                         {
                             x = (uint)(sculptMap.Width / 2);
                         }
-                    }
-                    if (x == sculptMap.Width)
-                    {
-                        x = topology is 1 or 2 or 4 ? 0 : checked((uint)(sculptMap.Width - 1));
-                    }
+                        if (y == sculptMap.Height)
+                        {
+                            y = topology == 2 ? 0 : checked((uint)(sculptMap.Height - 1));
+                            if (topology == 1)
+                            {
+                                x = (uint)(sculptMap.Width / 2);
+                            }
+                        }
+                        if (x == sculptMap.Width)
+                        {
+                            x = topology is 1 or 2 or 4 ? 0 : checked((uint)(sculptMap.Width - 1));
+                        }
 
-                    x = Math.Min(x, checked((uint)(sculptMap.Width - 1)));
-                    y = Math.Min(y, checked((uint)(sculptMap.Height - 1)));
-                    var offset = checked((int)((y * (uint)sculptMap.Width + x) * 4));
-                    var position = new Vector3(
-                        sculptMap.Rgba[offset] / 255f - 0.5f,
-                        sculptMap.Rgba[offset + 1] / 255f - 0.5f,
-                        sculptMap.Rgba[offset + 2] / 255f - 0.5f);
-                    if (mirror == true)
-                    {
-                        position.X = -position.X;
-                    }
+                        x = Math.Min(x, checked((uint)(sculptMap.Width - 1)));
+                        y = Math.Min(y, checked((uint)(sculptMap.Height - 1)));
+                        var offset = checked((int)((y * (uint)sculptMap.Width + x) * 4));
+                        var position = new Vector3(
+                            sculptMap.Rgba[offset] / 255f - 0.5f,
+                            sculptMap.Rgba[offset + 1] / 255f - 0.5f,
+                            sculptMap.Rgba[offset + 2] / 255f - 0.5f);
+                        if (mirror == true)
+                        {
+                            position.X = -position.X;
+                        }
 
-                    outer[pathIndex, profileIndex] = position;
+                        outer[pathIndex, profileIndex] = position;
+                    }
+                }
+
+                AddSculptGrid(
+                    vertices,
+                    indices,
+                    outer,
+                    path,
+                    profile,
+                    objectTransform,
+                    firstMaterialSlot,
+                    materialCount,
+                    reverseHorizontal,
+                    profileTextureRepeat,
+                    outerFaceBase,
+                    faceCount,
+                    flatProfile,
+                    topology);
+                var endCapFace = outerFaceBase + faceCount;
+                if (pathOpen == true)
+                {
+                    AddPathCap(vertices, indices, outer, hasInner: false, inner: default, profile, parameters, 1f, path, start: true, objectTransform, Vector4.One, MaterialSlot(firstMaterialSlot, materialCount, 0));
+                    AddPathCap(vertices, indices, outer, hasInner: false, inner: default, profile, parameters, 1f, path, start: false, objectTransform, Vector4.One, MaterialSlot(firstMaterialSlot, materialCount, endCapFace));
+                }
+                if (profile.IsClosed == false)
+                {
+                    var beginCutFace = endCapFace + (pathOpen ? 1 : 0);
+                    AddProfileCut(vertices, indices, outer, hasInner: false, inner: default, path, profileIndex: 0, objectTransform, Vector4.One, MaterialSlot(firstMaterialSlot, materialCount, beginCutFace));
+                    AddProfileCut(vertices, indices, outer, hasInner: false, inner: default, path, profileIndex: profile.Count - 1, objectTransform, Vector4.One, MaterialSlot(firstMaterialSlot, materialCount, beginCutFace + 1));
                 }
             }
-
-            AddSculptGrid(
-                vertices,
-                indices,
-                outer,
-                path,
-                profile,
-                objectTransform,
-                firstMaterialSlot,
-                materialCount,
-                reverseHorizontal,
-                profileTextureRepeat,
-                outerFaceBase,
-                faceCount,
-                flatProfile,
-                topology);
-            var endCapFace = outerFaceBase + faceCount;
-            if (pathOpen == true)
+            finally
             {
-                AddPathCap(vertices, indices, outer, null, profile, parameters, 1f, path, start: true, objectTransform, Vector4.One, MaterialSlot(firstMaterialSlot, materialCount, 0));
-                AddPathCap(vertices, indices, outer, null, profile, parameters, 1f, path, start: false, objectTransform, Vector4.One, MaterialSlot(firstMaterialSlot, materialCount, endCapFace));
-            }
-            if (profile.IsClosed == false)
-            {
-                var beginCutFace = endCapFace + (pathOpen ? 1 : 0);
-                AddProfileCut(vertices, indices, outer, null, path, profileIndex: 0, objectTransform, Vector4.One, MaterialSlot(firstMaterialSlot, materialCount, beginCutFace));
-                AddProfileCut(vertices, indices, outer, null, path, profileIndex: profile.Count - 1, objectTransform, Vector4.One, MaterialSlot(firstMaterialSlot, materialCount, beginCutFace + 1));
+                outer.Dispose();
             }
         }
 
@@ -470,7 +502,7 @@ namespace LibFopSLop.Avalonia.World
         private static void AddSculptGrid(
             List<WorldVertex> vertices,
             List<uint> indices,
-            Vector3[,] positions,
+            PositionGrid positions,
             PathPoints path,
             ProfilePoints profile,
             Matrix4x4 objectTransform,
@@ -483,8 +515,8 @@ namespace LibFopSLop.Avalonia.World
             bool flatProfile,
             byte topology)
         {
-            var pathCount = positions.GetLength(0);
-            var profileCount = positions.GetLength(1);
+            var pathCount = positions.Rows;
+            var profileCount = positions.Columns;
             var firstVertex = vertices.Count;
             var accumulated = new Vector3[pathCount * profileCount];
             var transformed = new Vector3[pathCount * profileCount];
@@ -669,7 +701,7 @@ namespace LibFopSLop.Avalonia.World
             };
             var segmentCount = Math.Max(1, (int)MathF.Ceiling(baseSegments * (end - begin)));
             var pointCount = Math.Max(2, requestedCount ?? (segmentCount + 1));
-            var points = new ProfilePoints(
+            var points = RentProfilePoints(
                 pointCount,
                 // LLProfile::genNGon sets mOpen when (end - begin) * angScale < 0.99; the
                 // half-circle profile uses angScale 0.5, so it is always an open arc.
@@ -802,9 +834,13 @@ namespace LibFopSLop.Avalonia.World
         public static bool IsFlexible(WorldSceneObject worldObject)
         {
             ArgumentNullException.ThrowIfNull(worldObject);
+            // The default-parameter substitution in EffectiveParameters only changes ProfileCurve for
+            // cylinders and PathCurve to 0x20 for spheres; neither can turn a non-flexible curve into
+            // PathFlexible, so the authored PathCurve alone is authoritative. Avoids an 18-field
+            // record comparison per scene object on every flexible-filter build (8+ Hz scans).
             return worldObject.Geometry is null
                 && worldObject.Shape is not (WorldPrimitiveShape.Avatar or WorldPrimitiveShape.Tree or WorldPrimitiveShape.Grass)
-                && IsFlexiblePath(EffectiveParameters(worldObject));
+                && (worldObject.Parameters.PathCurve & PathMask) == PathFlexible;
         }
 
         private static bool IsFlexiblePath(WorldPrimitiveParameters parameters)
@@ -835,7 +871,8 @@ namespace LibFopSLop.Avalonia.World
                 new Vector2(scaleX < 1 ? scaleX : 1, scaleY < 1 ? scaleY : 1),
                 parameters.PathTwistBegin * 0.01f * MathF.PI,
                 parameters.PathTwist * 0.01f * MathF.PI);
-            var points = frame.Simulator.Simulate(
+            Span<WorldFlexiblePathPoint> points = stackalloc WorldFlexiblePathPoint[WorldFlexibleSimulator.MaximumPathPoints];
+            var pointCount = frame.Simulator.Simulate(
                 worldObject.Id,
                 worldObject.Flexible ?? WorldFlexibleParameters.Default,
                 shape,
@@ -844,11 +881,13 @@ namespace LibFopSLop.Avalonia.World
                 scale,
                 Vector3.Distance(frame.CameraPosition, position),
                 frame.Wind,
-                frame.TimeSeconds);
+                frame.TimeSeconds,
+                points);
             var safeScale = Vector3.Max(Vector3.Abs(scale), new Vector3(0.001f));
-            var path = new PathPoints(points.Length, isClosed: false);
-            foreach (var point in points)
+            var path = RentPathPoints(pointCount, isClosed: false);
+            for (var index = 0; index < pointCount; index++)
             {
+                var point = points[index];
                 path.Add(new PathPoint(
                     point.Position / safeScale,
                     Vector3.Transform(Vector3.UnitX, point.Rotation) * point.Scale.X / safeScale,
@@ -878,7 +917,7 @@ namespace LibFopSLop.Avalonia.World
             var segmentCount = Math.Max(1, (int)MathF.Ceiling(baseSegments * (end - begin)));
             var pointCount = Math.Max(2, requestedCount ?? (segmentCount + 1));
             var context = CreatePathContext(parameters, pathType, revolutions, begin, end);
-            var points = new PathPoints(pointCount, context.IsClosed);
+            var points = RentPathPoints(pointCount, context.IsClosed);
             for (var index = 0; index < pointCount; index++)
             {
                 var normalized = index / (float)(pointCount - 1);
@@ -1024,8 +1063,9 @@ namespace LibFopSLop.Avalonia.World
         private static void AddPathCap(
             List<WorldVertex> vertices,
             List<uint> indices,
-            Vector3[,] outer,
-            Vector3[,]? inner,
+            PositionGrid outer,
+            bool hasInner,
+            PositionGrid inner,
             ProfilePoints profile,
             WorldPrimitiveParameters parameters,
             float holeScale,
@@ -1038,7 +1078,9 @@ namespace LibFopSLop.Avalonia.World
             var pathIndex = start == true ? 0 : path.Count - 1;
             // LLVolumeFace::createCap maps cap UVs from the profile point: the top cap uses
             // (x + 0.5, y + 0.5), and the bottom cap mirrors y as (x + 0.5, 0.5 - y).
-            var outerUvs = new Vector2[profile.Count];
+            Span<Vector2> outerUvs = profile.Count <= 64
+                ? stackalloc Vector2[profile.Count]
+                : new Vector2[profile.Count];
             var minimum = new Vector2(float.MaxValue);
             var maximum = new Vector2(float.MinValue);
             for (var index = 0; index < profile.Count; index++)
@@ -1049,11 +1091,11 @@ namespace LibFopSLop.Avalonia.World
                 maximum = Vector2.Max(maximum, uv);
             }
 
-            if (inner is null)
+            if (hasInner == false)
             {
                 var center = path[pathIndex].Center;
                 var centerUv = (minimum + maximum) * 0.5f;
-                for (var profileIndex = 0; profileIndex < outer.GetLength(1) - 1; profileIndex++)
+                for (var profileIndex = 0; profileIndex < outer.Columns - 1; profileIndex++)
                 {
                     if (start == true)
                     {
@@ -1090,14 +1132,16 @@ namespace LibFopSLop.Avalonia.World
                 return;
             }
 
-            var innerUvs = new Vector2[profile.Count];
+            Span<Vector2> innerUvs = profile.Count <= 64
+                ? stackalloc Vector2[profile.Count]
+                : new Vector2[profile.Count];
             for (var index = 0; index < profile.Count; index++)
             {
                 var innerPoint = HollowProfilePoint(parameters, profile, index, profile[index]) * holeScale;
                 innerUvs[index] = CapUv(innerPoint, start);
             }
 
-            for (var profileIndex = 0; profileIndex < outer.GetLength(1) - 1; profileIndex++)
+            for (var profileIndex = 0; profileIndex < outer.Columns - 1; profileIndex++)
             {
                 if (start == true)
                 {
@@ -1148,8 +1192,9 @@ namespace LibFopSLop.Avalonia.World
         private static void AddProfileCut(
             List<WorldVertex> vertices,
             List<uint> indices,
-            Vector3[,] outer,
-            Vector3[,]? inner,
+            PositionGrid outer,
+            bool hasInner,
+            PositionGrid inner,
             PathPoints path,
             int profileIndex,
             Matrix4x4 transform,
@@ -1158,8 +1203,8 @@ namespace LibFopSLop.Avalonia.World
         {
             for (var pathIndex = 0; pathIndex < path.Count - 1; pathIndex++)
             {
-                var firstInner = inner is null ? path[pathIndex].Center : inner[pathIndex, profileIndex];
-                var secondInner = inner is null ? path[pathIndex + 1].Center : inner[pathIndex + 1, profileIndex];
+                var firstInner = hasInner ? inner[pathIndex, profileIndex] : path[pathIndex].Center;
+                var secondInner = hasInner ? inner[pathIndex + 1, profileIndex] : path[pathIndex + 1].Center;
                 // createSide gives a profile cut two columns (s = 0 and s = 1) and uses the
                 // path's texture T as v, so the cut is textured once along the sweep rather
                 // than stretching the full image across every quad.
@@ -1309,64 +1354,78 @@ namespace LibFopSLop.Avalonia.World
         }
 
         /// <summary>
-        /// Builds the per-face normal grids for a swept side surface. Flat profiles get one grid per
-        /// profile side, so box edges stay hard; curved profiles share one grid around the sweep.
+        /// Fills the flat normal buffer for a swept side surface. Flat profiles keep a separate
+        /// two-column face per profile side (box edges stay hard); curved profiles share one
+        /// profile-wide grid around the sweep.
         /// </summary>
-        private static Vector3[][,] BuildSideNormalGrids(
-            Vector3[,] positions,
+        private static void FillSideNormals(
+            PositionGrid positions,
             bool pathClosed,
             bool profileClosed,
             bool flatProfile,
-            bool inward)
+            bool inward,
+            Span<Vector3> destination,
+            int destinationWidth)
         {
-            var profileCount = positions.GetLength(1);
+            var profileCount = positions.Columns;
             if (flatProfile == true)
             {
-                var grids = new Vector3[profileCount - 1][,];
-                for (var segment = 0; segment < grids.Length; segment++)
+                for (var segment = 0; segment < profileCount - 1; segment++)
                 {
-                    grids[segment] = ComputeSideNormals(
+                    ComputeSideNormalsColumns(
                         positions,
                         segment,
                         2,
                         pathClosed,
                         profileClosed: false,
-                        inward);
+                        inward,
+                        destination,
+                        destinationWidth,
+                        segment * 2);
                 }
 
-                return grids;
+                return;
             }
 
-            return [ComputeSideNormals(positions, 0, profileCount, pathClosed, profileClosed, inward)];
+            ComputeSideNormalsColumns(
+                positions,
+                0,
+                profileCount,
+                pathClosed,
+                profileClosed,
+                inward,
+                destination,
+                destinationWidth,
+                0);
         }
 
-        private static Vector3[,] ComputeSideNormals(
-            Vector3[,] positions,
+        private static void ComputeSideNormalsColumns(
+            PositionGrid positions,
             int profileStart,
             int columns,
             bool pathClosed,
             bool profileClosed,
-            bool inward)
+            bool inward,
+            Span<Vector3> destination,
+            int destinationWidth,
+            int destinationColumn)
         {
-            var pathCount = positions.GetLength(0);
-            var local = new Vector3[pathCount, columns];
-            for (var pathIndex = 0; pathIndex < pathCount; pathIndex++)
-            {
-                for (var column = 0; column < columns; column++)
-                {
-                    local[pathIndex, column] = positions[pathIndex, profileStart + column];
-                }
-            }
-
-            var accumulated = new Vector3[pathCount, columns];
+            var pathCount = positions.Rows;
+            var total = pathCount * columns;
+            Span<Vector3> accumulated = total <= 512
+                ? stackalloc Vector3[total]
+                : new Vector3[total];
+            accumulated.Clear();
             for (var pathIndex = 0; pathIndex < pathCount - 1; pathIndex++)
             {
+                var row = pathIndex * columns;
+                var nextRow = (pathIndex + 1) * columns;
                 for (var column = 0; column < columns - 1; column++)
                 {
-                    var bottomLeft = local[pathIndex, column];
-                    var bottomRight = local[pathIndex, column + 1];
-                    var topRight = local[pathIndex + 1, column + 1];
-                    var topLeft = local[pathIndex + 1, column];
+                    var bottomLeft = positions[pathIndex, profileStart + column];
+                    var bottomRight = positions[pathIndex, profileStart + column + 1];
+                    var topRight = positions[pathIndex + 1, profileStart + column + 1];
+                    var topLeft = positions[pathIndex + 1, profileStart + column];
                     var first = Vector3.Cross(topRight - bottomLeft, topLeft - bottomLeft);
                     var second = Vector3.Cross(bottomRight - bottomLeft, topRight - bottomLeft);
                     if (inward == true)
@@ -1377,20 +1436,21 @@ namespace LibFopSLop.Avalonia.World
 
                     // createSide adds each triangle's normal to its vertices and adds both once
                     // more at the quad's shared top-right corner to even out the diagonal split.
-                    accumulated[pathIndex, column] += first + second;
-                    accumulated[pathIndex, column + 1] += second;
-                    accumulated[pathIndex + 1, column] += first;
-                    accumulated[pathIndex + 1, column + 1] += 2f * (first + second);
+                    accumulated[row + column] += first + second;
+                    accumulated[row + column + 1] += second;
+                    accumulated[nextRow + column] += first;
+                    accumulated[nextRow + column + 1] += 2f * (first + second);
                 }
             }
 
             if (pathClosed == true && pathCount > 1)
             {
+                var lastRow = (pathCount - 1) * columns;
                 for (var column = 0; column < columns; column++)
                 {
-                    var sum = accumulated[0, column] + accumulated[pathCount - 1, column];
-                    accumulated[0, column] = sum;
-                    accumulated[pathCount - 1, column] = sum;
+                    var sum = accumulated[column] + accumulated[lastRow + column];
+                    accumulated[column] = sum;
+                    accumulated[lastRow + column] = sum;
                 }
             }
 
@@ -1398,42 +1458,43 @@ namespace LibFopSLop.Avalonia.World
             {
                 for (var pathIndex = 0; pathIndex < pathCount; pathIndex++)
                 {
-                    var sum = accumulated[pathIndex, 0] + accumulated[pathIndex, columns - 1];
-                    accumulated[pathIndex, 0] = sum;
-                    accumulated[pathIndex, columns - 1] = sum;
+                    var row = pathIndex * columns;
+                    var sum = accumulated[row] + accumulated[row + columns - 1];
+                    accumulated[row] = sum;
+                    accumulated[row + columns - 1] = sum;
                 }
             }
 
-            var normals = new Vector3[pathCount, columns];
             for (var pathIndex = 0; pathIndex < pathCount; pathIndex++)
             {
+                var row = pathIndex * columns;
+                var destinationRow = pathIndex * destinationWidth + destinationColumn;
                 for (var column = 0; column < columns; column++)
                 {
-                    var normal = accumulated[pathIndex, column];
+                    var normal = accumulated[row + column];
                     if (normal.LengthSquared() < 0.000001f)
                     {
-                        normal = FallbackSideNormal(local, pathIndex, column, pathClosed, profileClosed, inward);
+                        normal = FallbackSideNormal(positions, profileStart, columns, pathIndex, column, pathClosed, profileClosed, inward);
                     }
 
-                    normals[pathIndex, column] = normal.LengthSquared() < 0.000001f
+                    destination[destinationRow + column] = normal.LengthSquared() < 0.000001f
                         ? Vector3.UnitZ
                         : Vector3.Normalize(normal);
                 }
             }
-
-            return normals;
         }
 
         private static Vector3 FallbackSideNormal(
-            Vector3[,] local,
+            PositionGrid positions,
+            int profileStart,
+            int columns,
             int pathIndex,
             int column,
             bool pathClosed,
             bool profileClosed,
             bool inward)
         {
-            var pathCount = local.GetLength(0);
-            var columns = local.GetLength(1);
+            var pathCount = positions.Rows;
             var previousPath = pathClosed == true
                 ? (pathIndex - 1 + pathCount) % pathCount
                 : Math.Max(0, pathIndex - 1);
@@ -1448,15 +1509,15 @@ namespace LibFopSLop.Avalonia.World
                 : Math.Min(columns - 1, column + 1);
             // A converged row (sphere poles) has no usable triangle normals. The quad's position
             // relative to the volume center still gives a usable outward direction there.
-            var position = local[pathIndex, column];
+            var position = positions[pathIndex, profileStart + column];
             if (position.LengthSquared() >= 0.000001f)
             {
                 var radial = Vector3.Normalize(position);
                 return inward == true ? -radial : radial;
             }
 
-            var tangentPath = local[nextPath, column] - local[previousPath, column];
-            var tangentProfile = local[pathIndex, nextColumn] - local[pathIndex, previousColumn];
+            var tangentPath = positions[nextPath, profileStart + column] - positions[previousPath, profileStart + column];
+            var tangentProfile = positions[pathIndex, profileStart + nextColumn] - positions[pathIndex, profileStart + previousColumn];
             var normal = Vector3.Cross(tangentProfile, tangentPath);
             return inward == true ? -normal : normal;
         }
@@ -1511,23 +1572,102 @@ namespace LibFopSLop.Avalonia.World
             });
         }
 
-        private sealed class ProfilePoints(
-            int capacity,
-            bool isClosed,
-            float begin,
-            float end) : List<Vector2>(capacity)
+        /// <summary>
+        /// Row/column view over a pooled flat Vector3 buffer for the swept prim's path-by-profile
+        /// position grid; replaces a per-prim rectangular Vector3[,] allocation.
+        /// </summary>
+        private readonly struct PositionGrid : IDisposable
         {
-            public bool IsClosed { get; } = isClosed;
+            private readonly Vector3[] _data;
 
-            public float FractionAt(int index)
+            public PositionGrid(int rows, int columns)
             {
-                return Lerp(begin, end, index / (float)(Capacity - 1));
+                Rows = rows;
+                Columns = columns;
+                _data = System.Buffers.ArrayPool<Vector3>.Shared.Rent(rows * columns);
+            }
+
+            public int Rows { get; }
+
+            public int Columns { get; }
+
+            public Vector3 this[int row, int column]
+            {
+                get => _data[row * Columns + column];
+                set => _data[row * Columns + column] = value;
+            }
+
+            public void Dispose()
+            {
+                if (_data is not null)
+                {
+                    System.Buffers.ArrayPool<Vector3>.Shared.Return(_data);
+                }
             }
         }
 
-        private sealed class PathPoints(int capacity, bool isClosed) : List<PathPoint>(capacity)
+        [ThreadStatic]
+        private static ProfilePoints? t_profilePoints;
+
+        [ThreadStatic]
+        private static PathPoints? t_pathPoints;
+
+        private static ProfilePoints RentProfilePoints(int capacity, bool isClosed, float begin, float end)
         {
-            public bool IsClosed { get; } = isClosed;
+            var points = t_profilePoints ??= new ProfilePoints();
+            points.Reset(capacity, isClosed, begin, end);
+            return points;
+        }
+
+        private static PathPoints RentPathPoints(int capacity, bool isClosed)
+        {
+            var points = t_pathPoints ??= new PathPoints();
+            points.Reset(capacity, isClosed);
+            return points;
+        }
+
+        private sealed class ProfilePoints : List<Vector2>
+        {
+            private float _begin;
+            private float _end;
+            private int _count;
+
+            public bool IsClosed { get; private set; }
+
+            public void Reset(int capacity, bool isClosed, float begin, float end)
+            {
+                Clear();
+                if (Capacity < capacity)
+                {
+                    Capacity = capacity;
+                }
+
+                IsClosed = isClosed;
+                _begin = begin;
+                _end = end;
+                _count = capacity;
+            }
+
+            public float FractionAt(int index)
+            {
+                return Lerp(_begin, _end, index / (float)(_count - 1));
+            }
+        }
+
+        private sealed class PathPoints : List<PathPoint>
+        {
+            public bool IsClosed { get; private set; }
+
+            public void Reset(int capacity, bool isClosed)
+            {
+                Clear();
+                if (Capacity < capacity)
+                {
+                    Capacity = capacity;
+                }
+
+                IsClosed = isClosed;
+            }
         }
 
         private readonly record struct PathContext(

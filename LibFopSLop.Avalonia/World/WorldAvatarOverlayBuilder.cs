@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -11,6 +12,21 @@ namespace LibFopSLop.Avalonia.World
         All,
         SelfOnly,
         RemoteOnly,
+    }
+
+    /// <summary>
+    /// Retired overlay output arrays offered back to the next build. When topology is unchanged the build
+    /// copies straight into these exact-length arrays instead of allocating multi-megabyte vertex/skin/index
+    /// buffers on every rebuild. Each slot is consumed (cleared) by <see cref="WorldAvatarOverlayBuilder.Build"/>.
+    /// </summary>
+    public sealed class WorldAvatarOverlayBuffers
+    {
+        public WorldVertex[]? Vertices;
+        public WorldVertexSkin[]? Skinning;
+        public uint[]? Indices;
+        public WorldSkinSlot[]? Slots;
+        public Guid[]? Roots;
+        public WorldAvatarRoot[]? RootFallbacks;
     }
 
     /// <summary>
@@ -140,9 +156,13 @@ namespace LibFopSLop.Avalonia.World
         /// <summary>Room for limbs and held items to swing beyond their bind-pose extent when culling against the root.</summary>
         private const float AnimationMargin = 0.75f;
 
-        /// <summary>Per-thread scratch build; each build returns before the next one on that thread can start.</summary>
-        [ThreadStatic]
-        private static OverlayBuild? t_overlayBuild;
+        /// <summary>
+        /// Shared scratch-build pool. A thread-static scratch used to keep a full overlay-sized vertex/index
+        /// list alive on every thread that ever ran a remote build; a startup burst spread over the thread
+        /// pool reserved the crowd's buffers several times over. Renting and releasing one build per
+        /// concurrent build keeps the large lists to the number of builds actually running at once.
+        /// </summary>
+        private static readonly ConcurrentBag<OverlayBuild> s_overlayBuildPool = [];
 
         public static WorldMesh Build(
             WorldSceneSnapshot scene,
@@ -160,7 +180,8 @@ namespace LibFopSLop.Avalonia.World
             long jellyRevision = 0,
             IReadOnlySet<Guid>? hiddenAvatars = null,
             IReadOnlyDictionary<Guid, Matrix4x4[]>? animeshPalettes = null,
-            long animeshRevision = 0)
+            long animeshRevision = 0,
+            WorldAvatarOverlayBuffers? reuseBuffers = null)
         {
             ArgumentNullException.ThrowIfNull(scene);
             ArgumentNullException.ThrowIfNull(geometries);
@@ -202,9 +223,12 @@ namespace LibFopSLop.Avalonia.World
 
                 return false;
             }
-            // Reuse the large vertex/skin/index lists across builds on the same worker thread; growing
-            // them from zero allocated several megabytes per crowded overlay build.
-            var build = t_overlayBuild ??= new OverlayBuild();
+            // Reuse the large vertex/skin/index lists across builds; growing them from zero allocated
+            // several megabytes per crowded overlay build, and per-thread copies multiplied that by the
+            // number of worker threads a startup burst happened to land on.
+            var build = s_overlayBuildPool.TryTake(out var pooledBuild) ? pooledBuild : new OverlayBuild();
+            try
+            {
             build.Reset(
                 scene,
                 objectsByLocalId,
@@ -312,61 +336,6 @@ namespace LibFopSLop.Avalonia.World
                     || (meshBodyAvatars.Contains(avatarId) && pendingMeshBodyGeometry.Contains(avatarId) == false);
             }
 
-            // Pre-size the output buffers from the geometry we already know about. Growing large
-            // List<WorldVertex>/List<uint> buffers by doubling was the overlay builder's dominant
-            // allocation source in crowded regions.
-            long estimatedVertices = 0;
-            foreach (var avatar in scene.Objects)
-            {
-                if (avatar.Shape != WorldPrimitiveShape.Avatar)
-                {
-                    continue;
-                }
-
-                var isSelf = selfAvatarId != Guid.Empty && avatar.Id == selfAvatarId;
-                if (filter != AvatarOverlayFilter.All && (filter == AvatarOverlayFilter.SelfOnly) != isSelf)
-                {
-                    continue;
-                }
-
-                if (HidesClassicBody(avatar.Id) == false
-                    && geometries.TryGetValue(avatar.Id, out var estimatedBody) == true)
-                {
-                    estimatedVertices += estimatedBody.VertexCount;
-                }
-
-                if (wornByAvatar.TryGetValue(avatar.Id, out var estimatedWorn) == true)
-                {
-                    foreach (var attachment in estimatedWorn)
-                    {
-                        estimatedVertices += attachment.Geometry is { Positions.Length: > 0 } attachmentGeometry ? attachmentGeometry.Positions.Length : 1024;
-                    }
-                }
-            }
-
-            if (filter != AvatarOverlayFilter.SelfOnly)
-            {
-                foreach (var attachment in ownerless)
-                {
-                    estimatedVertices += attachment.Geometry is { Positions.Length: > 0 } attachmentGeometry ? attachmentGeometry.Positions.Length : 1024;
-                }
-            }
-
-            var vertexCapacity = (int)Math.Clamp(estimatedVertices, 4096, 2_500_000);
-            if (build.Vertices.Capacity < vertexCapacity)
-            {
-                build.Vertices.Capacity = vertexCapacity;
-            }
-            if (build.Skins.Capacity < vertexCapacity)
-            {
-                build.Skins.Capacity = vertexCapacity;
-            }
-            var indexCapacity = Math.Min(vertexCapacity * 4, 16_000_000);
-            if (build.Indices.Capacity < indexCapacity)
-            {
-                build.Indices.Capacity = indexCapacity;
-            }
-
             var maximumDistanceSquared = (drawDistance + DrawDistanceMargin) * (drawDistance + DrawDistanceMargin);
             // RenderAvatarMaxNonImpostors: beyond the nearest N peers, drawing every body and garment costs far
             // more than it adds. The self avatar is never limited.
@@ -385,6 +354,90 @@ namespace LibFopSLop.Avalonia.World
                 {
                     visibleRemoteAvatars = selection.FullAvatars.ToHashSet();
                 }
+            }
+
+            // Pre-size the output buffers from the geometry we already know about, but only for the
+            // avatars this build will actually emit. Estimating from every avatar in the region (including
+            // far/proxied/clouded peers) could reserve millions of vertices per fresh build thread, turning
+            // a small overlay into a 100+ MB allocation the first time a task landed on that thread.
+            long estimatedVertices = 0;
+            foreach (var avatar in scene.Objects)
+            {
+                if (avatar.Shape != WorldPrimitiveShape.Avatar)
+                {
+                    continue;
+                }
+
+                var isSelf = selfAvatarId != Guid.Empty && avatar.Id == selfAvatarId;
+                if (filter != AvatarOverlayFilter.All && (filter == AvatarOverlayFilter.SelfOnly) != isSelf)
+                {
+                    continue;
+                }
+
+                if (isSelf == false && hiddenAvatars is not null && hiddenAvatars.Contains(avatar.Id))
+                {
+                    continue;
+                }
+
+                if (isSelf == false
+                    && visibleRemoteAvatars is not null
+                    && visibleRemoteAvatars.Contains(avatar.Id) == false)
+                {
+                    continue;
+                }
+
+                if (avatar.AppearanceLoaded == false)
+                {
+                    continue;
+                }
+
+                var estimatedRoot = WorldAvatarRoot.FromObject(avatar, objectsByLocalId);
+                if (HorizontalDistanceSquared(cameraPosition, estimatedRoot.Position) > maximumDistanceSquared)
+                {
+                    continue;
+                }
+
+                var jelly = jellyAvatars is not null && jellyAvatars.ContainsKey(avatar.Id);
+                if (HidesClassicBody(avatar.Id) == false
+                    && geometries.TryGetValue(avatar.Id, out var estimatedBody) == true)
+                {
+                    estimatedVertices += estimatedBody.VertexCount;
+                }
+
+                if (jelly == false && wornByAvatar.TryGetValue(avatar.Id, out var estimatedWorn) == true)
+                {
+                    foreach (var attachment in estimatedWorn)
+                    {
+                        estimatedVertices += attachment.Geometry is { Positions.Length: > 0 } attachmentGeometry ? attachmentGeometry.Positions.Length : 1024;
+                    }
+                }
+            }
+
+            if (filter != AvatarOverlayFilter.SelfOnly)
+            {
+                foreach (var attachment in ownerless)
+                {
+                    estimatedVertices += attachment.Geometry is { Positions.Length: > 0 } attachmentGeometry ? attachmentGeometry.Positions.Length : 1024;
+                }
+            }
+
+            // The estimate is deliberately capped: a single sculpt/mesh attachment can report far more
+            // source positions than it tessellates, and these lists are thread-static (kept per worker
+            // thread), so an unbounded reservation of millions of vertices can retain hundreds of MB per
+            // thread. Beyond the cap normal list growth handles genuinely huge crowds.
+            var vertexCapacity = (int)Math.Clamp(estimatedVertices + (estimatedVertices / 8), 4096, 262_144);
+            if (build.Vertices.Capacity < vertexCapacity)
+            {
+                build.Vertices.Capacity = vertexCapacity;
+            }
+            if (build.Skins.Capacity < vertexCapacity)
+            {
+                build.Skins.Capacity = vertexCapacity;
+            }
+            var indexCapacity = Math.Min(vertexCapacity * 4, 1_048_576);
+            if (build.Indices.Capacity < indexCapacity)
+            {
+                build.Indices.Capacity = indexCapacity;
             }
 
             foreach (var avatar in scene.Objects)
@@ -498,21 +551,30 @@ namespace LibFopSLop.Avalonia.World
                     }
                 }
 
-                // Particle sources and flexible/animated content bake frame- or root-dependent state,
-                // so those avatars stay uncached and rebuild every pass.
+                // Flexible/animated content bakes frame-dependent state, so those avatars stay uncached.
+                // Particle emitters are stored alongside the fragment (root-relative) so a heavily
+                // dressed avatar with one particle attachment can still reuse its bind-pose mesh.
                 if (fragmentCache is not null
-                    && build.Emitters.Count == fragmentEmitterStart
                     && build.HasAnimatedObjects == animatedBefore
                     && build.NearestAnimatedDistance == nearestAnimatedBefore)
                 {
+                    // A loaded avatar whose revision/LOD changed replaced its invalid cached fragment;
+                    // recycle that fragment's array objects when the new topology counts still match.
+                    // A clouded avatar keeps its cached bind-pose fragment for when the cloud clears.
+                    var reusableFragment = avatar.AppearanceLoaded
+                        ? fragmentCache.TakeReusable(avatar.Id)
+                        : null;
                     fragmentCache.Store(
                         avatar.Id,
                         fragmentRevision,
                         build.CaptureFragment(
+                            context,
                             fragmentVertexStart,
                             fragmentSkinStart,
                             fragmentSlotStart,
-                            fragmentGroupStart));
+                            fragmentGroupStart,
+                            fragmentEmitterStart,
+                            reusableFragment));
                 }
             }
 
@@ -525,7 +587,13 @@ namespace LibFopSLop.Avalonia.World
                 }
             }
 
-            return build.ToMesh(cameraPosition);
+            return build.ToMesh(cameraPosition, reuseBuffers);
+            }
+            finally
+            {
+                build.Release();
+                s_overlayBuildPool.Add(build);
+            }
         }
 
         /// <summary>
@@ -621,7 +689,7 @@ namespace LibFopSLop.Avalonia.World
                     : new WorldVertexSkin(geometry.SkinJoints![index] + new Vector4(jointOffset), geometry.SkinWeights![index]));
             }
 
-            var faceIndexes = new Dictionary<int, List<uint>>();
+            var faceIndexes = build.RentFaceMap();
             for (var index = 0; index + 2 < geometry.Indices.Length; index += 3)
             {
                 var first = geometry.Indices[index];
@@ -633,7 +701,7 @@ namespace LibFopSLop.Avalonia.World
                 var face = Math.Clamp(geometry.MaterialSlots[first], 0, Math.Max(0, faceMaterials.Count - 1));
                 if (faceIndexes.TryGetValue(face, out var faceList) == false)
                 {
-                    faceList = [];
+                    faceList = build.RentIndexList();
                     faceIndexes[face] = faceList;
                 }
 
@@ -649,10 +717,20 @@ namespace LibFopSLop.Avalonia.World
 
             var scale = MathF.Max(MathF.Abs(context.Root.Scale.X), MathF.Max(MathF.Abs(context.Root.Scale.Y), MathF.Abs(context.Root.Scale.Z)));
             var boundingRadius = MathF.Max(1.5f, radius * scale + AnimationMargin);
-            foreach (var pair in faceIndexes.OrderBy(pair => pair.Key))
+            var faceKeys = build.RentFaceKeys();
+            foreach (var face in faceIndexes.Keys)
             {
-                build.AddGroup(context, faceMaterials[pair.Key].ResolveTextureAlpha(build.Scene.Textures), pair.Value, boundingRadius, avatar.Id);
+                faceKeys.Add(face);
             }
+
+            faceKeys.Sort();
+            foreach (var face in faceKeys)
+            {
+                build.AddGroup(context, faceMaterials[face].ResolveTextureAlpha(build.Scene.Textures), faceIndexes[face], boundingRadius, avatar.Id);
+            }
+
+            build.ReturnFaceKeys(faceKeys);
+            build.ReturnFaceMap(faceIndexes);
         }
 
         private static void AddAttachment(OverlayBuild build, AvatarContext context, WorldSceneObject attachment)
@@ -737,8 +815,17 @@ namespace LibFopSLop.Avalonia.World
                 }
             }
             var geometry = attachment.Geometry;
-            var isRigged = ownerAvatar is not null && WorldAttachmentHierarchy.IsRiggedMesh(attachment);
-            var isAnimated = WorldVolumeMeshBuilder.IsFlexible(attachment) || geometry?.GltfAnimation is not null;
+            var isRiggedMesh = WorldAttachmentHierarchy.IsRiggedMesh(attachment);
+            var isRigged = ownerAvatar is not null && isRiggedMesh;
+            // Flexible and non-rigged glTF-animated attachments are already routed to the dynamic prim
+            // mesh (IsDynamicAttachment above). A rigged glTF-animated mesh is still drawn by the rigged
+            // branch below using the avatar skeleton palette; nothing in the overlay payload depends on
+            // its glTF animation clock, so marking the overlay animated only forced the whole remote/self
+            // overlay to rebuild every animation cadence tick for identical bind-pose output. Check the
+            // mesh's rig status rather than only `isRigged`: an ownerless rigged mesh has no ownerAvatar
+            // but is still not a flexible/animated overlay fragment.
+            var isAnimated = isRiggedMesh == false
+                && (WorldVolumeMeshBuilder.IsFlexible(attachment) || geometry?.GltfAnimation is not null);
             if (isAnimated == true)
             {
                 build.HasAnimatedObjects = true;
@@ -816,7 +903,7 @@ namespace LibFopSLop.Avalonia.World
                 build.Vertices[index] = vertex with { ObjectId = attachment.Id };
             }
 
-            var faceIndexes = new Dictionary<int, List<uint>>();
+            var faceIndexes = build.RentFaceMap();
             for (var index = startIndex; index + 2 < build.Indices.Count; index += 3)
             {
                 var first = build.Indices[index];
@@ -828,7 +915,7 @@ namespace LibFopSLop.Avalonia.World
                 var face = Math.Clamp(build.Vertices[checked((int)first)].MaterialSlot, 0, faceMaterials.Count - 1);
                 if (faceIndexes.TryGetValue(face, out var faceList) == false)
                 {
-                    faceList = [];
+                    faceList = build.RentIndexList();
                     faceIndexes[face] = faceList;
                 }
 
@@ -843,10 +930,20 @@ namespace LibFopSLop.Avalonia.World
             }
 
             var boundingRadius = MathF.Max(0.5f, radius + AnimationMargin);
-            foreach (var pair in faceIndexes.OrderBy(pair => pair.Key))
+            var faceKeys = build.RentFaceKeys();
+            foreach (var face in faceIndexes.Keys)
             {
-                build.AddGroup(context, faceMaterials[pair.Key].ResolveTextureAlpha(build.Scene.Textures), pair.Value, boundingRadius, attachment.Id);
+                faceKeys.Add(face);
             }
+
+            faceKeys.Sort();
+            foreach (var face in faceKeys)
+            {
+                build.AddGroup(context, faceMaterials[face].ResolveTextureAlpha(build.Scene.Textures), faceIndexes[face], boundingRadius, attachment.Id);
+            }
+
+            build.ReturnFaceKeys(faceKeys);
+            build.ReturnFaceMap(faceIndexes);
         }
 
         /// <summary>
@@ -860,10 +957,15 @@ namespace LibFopSLop.Avalonia.World
             int vertexCount)
         {
             var geometry = attachment.Geometry!;
+            var skin = geometry.Skin!;
             var skinWeights = geometry.SkinWeights!;
-            var lastJoint = geometry.Skin!.JointNames.Length - 1;
+            var lastJoint = skin.JointNames.Length - 1;
+            var skeleton = SecondLifeAvatarGeometryBuilder.Skeleton;
+            var pelvisIndex = skeleton.IndexOf("mPelvis");
             build.Scene.AvatarAttachmentSkins.TryGetValue(attachment.Id, out var buildPalette);
-            var slotsByJoint = new Dictionary<int, int>();
+            build.Scene.AvatarPoses.TryGetValue(context.AvatarId, out var avatarPose);
+            var avatarPoseLock = build.Scene.AvatarPoseLock;
+            var slotsByJoint = build.RentIntMap();
             for (var index = 0; index < vertexCount; index++)
             {
                 var weights = skinWeights.Weights[index];
@@ -879,8 +981,49 @@ namespace LibFopSLop.Avalonia.World
                     if (slotsByJoint.TryGetValue(joint, out var slot) == false)
                     {
                         slot = build.Slots.Count;
-                        var fallback = buildPalette is { Length: > 0 } ? buildPalette[Math.Min(joint, buildPalette.Length - 1)] : Matrix4x4.Identity;
-                        build.Slots.Add(new WorldSkinSlot(WorldSkinSlotKind.Rigged, context.AvatarId, attachment.Id, joint, fallback));
+                        var inverseBind = joint < skin.InverseBindMatrices.Length
+                            ? skin.InverseBindMatrices[joint]
+                            : Matrix4x4.Identity;
+                        var boneIndex = joint < skin.JointNames.Length
+                            ? skeleton.IndexOf(skin.JointNames[joint])
+                            : -1;
+                        if (boneIndex < 0)
+                        {
+                            // The viewer scrubs unknown joint names to mPelvis before skinning.
+                            boneIndex = pelvisIndex;
+                        }
+
+                        Matrix4x4 fallback;
+                        if (avatarPose is not null)
+                        {
+                            if (avatarPoseLock is not null)
+                            {
+                                lock (avatarPoseLock)
+                                {
+                                    fallback = boneIndex >= 0 && boneIndex < avatarPose.WorldMatrices.Length
+                                        ? inverseBind * avatarPose.WorldMatrices[boneIndex]
+                                        : inverseBind;
+                                }
+                            }
+                            else
+                            {
+                                fallback = boneIndex >= 0 && boneIndex < avatarPose.WorldMatrices.Length
+                                    ? inverseBind * avatarPose.WorldMatrices[boneIndex]
+                                    : inverseBind;
+                            }
+                        }
+                        else
+                        {
+                            fallback = buildPalette is { Length: > 0 }
+                                ? buildPalette[Math.Min(joint, buildPalette.Length - 1)]
+                                : Matrix4x4.Identity;
+                        }
+
+                        build.Slots.Add(new WorldSkinSlot(WorldSkinSlotKind.Rigged, context.AvatarId, attachment.Id, joint, fallback)
+                        {
+                            BindBoneIndex = boneIndex,
+                            InverseBind = inverseBind,
+                        });
                         slotsByJoint[joint] = slot;
                     }
 
@@ -889,6 +1032,8 @@ namespace LibFopSLop.Avalonia.World
 
                 build.Skins.Add(new WorldVertexSkin(joints, weights));
             }
+
+            build.ReturnIntMap(slotsByJoint);
         }
 
         private static void AddPrimitive(
@@ -1006,10 +1151,13 @@ namespace LibFopSLop.Avalonia.World
             return false;
         }
 
-        private static List<AvatarBatchGroup> MergeGroups(List<AvatarBatchGroup> groups)
+        private static List<AvatarBatchGroup> MergeGroups(
+            List<AvatarBatchGroup> groups,
+            Dictionary<(WorldSurfaceMaterial Material, Guid TransparentIdentity, int RootIndex), int> byKey,
+            List<AvatarBatchGroup> merged)
         {
-            var byKey = new Dictionary<(WorldSurfaceMaterial Material, Guid TransparentIdentity, int RootIndex), int>();
-            var merged = new List<AvatarBatchGroup>(groups.Count);
+            byKey.Clear();
+            merged.Clear();
             foreach (var group in groups)
             {
                 // Each batch is drawn with one avatar root, so geometry of different avatars never merges.
@@ -1078,10 +1226,12 @@ namespace LibFopSLop.Avalonia.World
                         bytes += fragment.Vertices.LongLength * Unsafe.SizeOf<WorldVertex>()
                             + fragment.Skins.LongLength * Unsafe.SizeOf<WorldVertexSkin>()
                             + fragment.Slots.LongLength * Unsafe.SizeOf<WorldSkinSlot>();
-                        foreach (var group in fragment.Groups)
+                        for (var groupIndex = 0; groupIndex < fragment.GroupCount; groupIndex++)
                         {
-                            bytes += group.Indexes.LongLength * sizeof(uint);
+                            bytes += fragment.Groups[groupIndex].Indexes.LongLength * sizeof(uint);
                         }
+                        // Capacity (LongLength) rather than used counts: report the memory the cache
+                        // actually retains, growth slack included.
                     }
 
                     return bytes;
@@ -1112,6 +1262,15 @@ namespace LibFopSLop.Avalonia.World
                 return _fragments.TryGetValue(avatarId, out var fragment) && fragment.Revision == revision
                     ? fragment
                     : null;
+            }
+
+            /// <summary>
+            /// Removes and returns a previously cached fragment so a rebuild with the same topology
+            /// can overwrite its arrays instead of allocating fresh multi-megabyte buffers.
+            /// </summary>
+            internal AvatarFragment? TakeReusable(Guid avatarId)
+            {
+                return _fragments.Remove(avatarId, out var fragment) ? fragment : null;
             }
 
             internal void Store(Guid avatarId, long revision, AvatarFragment? fragment)
@@ -1165,19 +1324,54 @@ namespace LibFopSLop.Avalonia.World
         private static void AppendFragment(OverlayBuild build, AvatarContext context, AvatarFragment fragment)
         {
             var vertexBase = (uint)build.Vertices.Count;
-            build.Vertices.AddRange(fragment.Vertices);
-            build.Skins.AddRange(fragment.Skins);
-            build.Slots.AddRange(fragment.Slots);
-            foreach (var group in fragment.Groups)
+            AppendRange(build.Vertices, fragment.Vertices, fragment.VertexCount);
+            AppendRange(build.Skins, fragment.Skins, fragment.SkinCount);
+            AppendRange(build.Slots, fragment.Slots, fragment.SlotCount);
+            for (var groupIndex = 0; groupIndex < fragment.GroupCount; groupIndex++)
             {
-                var indexes = new List<uint>(group.Indexes.Length);
-                foreach (var index in group.Indexes)
+                var group = fragment.Groups[groupIndex];
+                var indexCount = group.IndexCount;
+                var indexes = build.RentIndexList(indexCount);
+                for (var index = 0; index < indexCount; index++)
                 {
-                    indexes.Add(vertexBase + index);
+                    indexes.Add(vertexBase + group.Indexes[index]);
                 }
 
                 build.AddGroup(context, group.Material, indexes, group.BoundingRadius, group.ObjectId);
             }
+
+            if (fragment.Emitters.Length > 0)
+            {
+                var rootMatrix = context.Root.ToMatrix();
+                var rootRotation = Quaternion.Normalize(context.Root.Rotation);
+                foreach (var emitter in fragment.Emitters)
+                {
+                    var position = Vector3.Transform(emitter.LocalPosition, rootMatrix);
+                    var targetPosition = Vector3.Transform(emitter.LocalTargetPosition, rootMatrix);
+                    var rotation = Quaternion.Normalize(rootRotation * emitter.LocalRotation);
+                    build.Emitters.Add(new WorldParticleEmitter(emitter.ObjectId, position, rotation, emitter.System, targetPosition)
+                    {
+                        RegionHandle = emitter.RegionHandle,
+                        OwnerId = emitter.OwnerId,
+                    });
+                    if (context.RootIndex > 0)
+                    {
+                        build.EmitterRoots[emitter.ObjectId] = context.RootIndex;
+                    }
+                }
+            }
+        }
+
+        private static void AppendRange<T>(List<T> destination, T[] source, int count)
+        {
+            if (count <= 0)
+            {
+                return;
+            }
+
+            var start = destination.Count;
+            CollectionsMarshal.SetCount(destination, start + count);
+            source.AsSpan(0, count).CopyTo(CollectionsMarshal.AsSpan(destination).Slice(start, count));
         }
 
         /// <summary>One avatar's cached bind-pose contribution; indices in groups are fragment-relative.</summary>
@@ -1186,13 +1380,38 @@ namespace LibFopSLop.Avalonia.World
             WorldVertex[] Vertices,
             WorldVertexSkin[] Skins,
             WorldSkinSlot[] Slots,
-            AvatarFragmentGroup[] Groups);
+            AvatarFragmentGroup[] Groups)
+        {
+            // Arrays keep their grown capacity; the counts say how much of each array belongs to the
+            // current fragment. Reusing the capacity while attachments stream in avoids reallocating a
+            // near-full multi-megabyte fragment for every small appearance change.
+            public int VertexCount { get; init; } = Vertices.Length;
+            public int SkinCount { get; init; } = Skins.Length;
+            public int SlotCount { get; init; } = Slots.Length;
+            public int GroupCount { get; init; } = Groups.Length;
+
+            /// <summary>Particle emitters owned by this avatar, in root-relative space.</summary>
+            public AvatarFragmentEmitter[] Emitters { get; init; } = Array.Empty<AvatarFragmentEmitter>();
+        }
+
+        public sealed record AvatarFragmentEmitter(
+            Guid ObjectId,
+            Vector3 LocalPosition,
+            Quaternion LocalRotation,
+            Vector3 LocalTargetPosition,
+            WorldParticleSystem System,
+            ulong RegionHandle,
+            Guid OwnerId);
 
         public readonly record struct AvatarFragmentGroup(
             WorldSurfaceMaterial Material,
             uint[] Indexes,
             float BoundingRadius,
-            Guid ObjectId);
+            Guid ObjectId)
+        {
+            /// <summary>Used length of <see cref="Indexes"/>; the array may carry growth capacity beyond it.</summary>
+            public int IndexCount { get; init; } = Indexes.Length;
+        }
 
         /// <summary>True when any of the object's resolved faces paints the given texture.</summary>
         public static bool UsesTexture(WorldSceneObject worldObject, Guid textureId)
@@ -1286,6 +1505,88 @@ namespace LibFopSLop.Avalonia.World
 
             public float NearestAnimatedDistance { get; set; } = float.PositiveInfinity;
 
+            private readonly List<List<uint>> _indexListPool = [];
+            private readonly List<Dictionary<int, List<uint>>> _faceMapPool = [];
+            private readonly List<Dictionary<int, int>> _intMapPool = [];
+            private readonly List<List<int>> _faceKeyListPool = [];
+            private readonly Dictionary<(WorldSurfaceMaterial Material, Guid TransparentIdentity, int RootIndex), int> _mergeLookup = [];
+            private readonly List<AvatarBatchGroup> _mergedGroups = [];
+
+            public List<int> RentFaceKeys()
+            {
+                var pool = _faceKeyListPool;
+                if (pool.Count == 0)
+                {
+                    return [];
+                }
+
+                var list = pool[^1];
+                pool.RemoveAt(pool.Count - 1);
+                return list;
+            }
+
+            public void ReturnFaceKeys(List<int> list)
+            {
+                list.Clear();
+                _faceKeyListPool.Add(list);
+            }
+
+            public List<uint> RentIndexList(int capacity = 0)
+            {
+                var pool = _indexListPool;
+                if (pool.Count == 0)
+                {
+                    return capacity > 0 ? new List<uint>(capacity) : [];
+                }
+
+                var list = pool[^1];
+                pool.RemoveAt(pool.Count - 1);
+                if (capacity > 0 && list.Capacity < capacity)
+                {
+                    list.Capacity = capacity;
+                }
+
+                return list;
+            }
+
+            public Dictionary<int, List<uint>> RentFaceMap()
+            {
+                var pool = _faceMapPool;
+                if (pool.Count == 0)
+                {
+                    return [];
+                }
+
+                var map = pool[^1];
+                pool.RemoveAt(pool.Count - 1);
+                return map;
+            }
+
+            public void ReturnFaceMap(Dictionary<int, List<uint>> map)
+            {
+                map.Clear();
+                _faceMapPool.Add(map);
+            }
+
+            public Dictionary<int, int> RentIntMap()
+            {
+                var pool = _intMapPool;
+                if (pool.Count == 0)
+                {
+                    return [];
+                }
+
+                var map = pool[^1];
+                pool.RemoveAt(pool.Count - 1);
+                return map;
+            }
+
+            public void ReturnIntMap(Dictionary<int, int> map)
+            {
+                map.Clear();
+                _intMapPool.Add(map);
+            }
+
             public void Reset(
                 WorldSceneSnapshot scene,
                 IReadOnlyDictionary<uint, WorldSceneObject> objectsByLocalId,
@@ -1306,6 +1607,12 @@ namespace LibFopSLop.Avalonia.World
                 Roots.Add(Guid.Empty);
                 RootFallbacks.Clear();
                 RootFallbacks.Add(WorldAvatarRoot.Identity);
+                foreach (var group in Groups)
+                {
+                    group.Indexes.Clear();
+                    _indexListPool.Add(group.Indexes);
+                }
+
                 Groups.Clear();
                 Emitters.Clear();
                 EmitterRoots.Clear();
@@ -1343,10 +1650,13 @@ namespace LibFopSLop.Avalonia.World
             /// the fragment's first vertex so it can be appended at any later position in the output.
             /// </summary>
             public AvatarFragment? CaptureFragment(
+                AvatarContext context,
                 int vertexStart,
                 int skinStart,
                 int slotStart,
-                int groupStart)
+                int groupStart,
+                int emitterStart,
+                AvatarFragment? reuse = null)
             {
                 // Body geometry lives in groups, not in the scratch Indices list; the groups carry
                 // every final index, so a body-only avatar still produces a complete fragment.
@@ -1355,12 +1665,30 @@ namespace LibFopSLop.Avalonia.World
                     return null;
                 }
 
-                var groups = new AvatarFragmentGroup[Groups.Count - groupStart];
-                for (var groupIndex = 0; groupIndex < groups.Length; groupIndex++)
+                var groupCount = Groups.Count - groupStart;
+                var vertexCount = Vertices.Count - vertexStart;
+                var skinCount = Skins.Count - skinStart;
+                var slotCount = Slots.Count - slotStart;
+                var reuseGroups = reuse?.Groups;
+                var groups = reuseGroups is not null && reuseGroups.Length >= groupCount
+                    ? reuseGroups
+                    : GC.AllocateUninitializedArray<AvatarFragmentGroup>(GrowthSize(groupCount, reuseGroups?.Length ?? 0));
+                if (reuseGroups is not null && groupCount < groups.Length)
+                {
+                    Array.Clear(groups, groupCount, groups.Length - groupCount);
+                }
+                for (var groupIndex = 0; groupIndex < groupCount; groupIndex++)
                 {
                     var group = Groups[groupStart + groupIndex];
-                    var indexes = new uint[group.Indexes.Count];
-                    for (var index = 0; index < indexes.Length; index++)
+                    var reusableIndexes = reuseGroups is not null && groupIndex < reuseGroups.Length
+                        ? reuseGroups[groupIndex].Indexes
+                        : null;
+                    var indexCount = group.Indexes.Count;
+                    // Every used index is overwritten below; skip zero-initializing large index arrays.
+                    var indexes = reusableIndexes is not null && reusableIndexes.Length >= indexCount
+                        ? reusableIndexes
+                        : GC.AllocateUninitializedArray<uint>(GrowthSize(indexCount, reusableIndexes?.Length ?? 0));
+                    for (var index = 0; index < indexCount; index++)
                     {
                         indexes[index] = group.Indexes[index] - (uint)vertexStart;
                     }
@@ -1369,24 +1697,120 @@ namespace LibFopSLop.Avalonia.World
                         group.Material,
                         indexes,
                         group.BoundingRadius,
-                        group.ObjectId);
+                        group.ObjectId)
+                    {
+                        IndexCount = indexCount,
+                    };
                 }
 
-                // Copy straight into right-sized arrays; List.GetRange allocates an intermediate
-                // list, which doubled the fragment copy for every rebuilt avatar in a crowd.
-                var vertices = new WorldVertex[Vertices.Count - vertexStart];
-                Vertices.CopyTo(vertexStart, vertices, 0, vertices.Length);
-                var skins = new WorldVertexSkin[Skins.Count - skinStart];
-                Skins.CopyTo(skinStart, skins, 0, skins.Length);
-                var slots = new WorldSkinSlot[Slots.Count - slotStart];
-                Slots.CopyTo(slotStart, slots, 0, slots.Length);
-                return new AvatarFragment(0, vertices, skins, slots, groups);
+                // Copy straight into reusable/grown arrays; List.GetRange allocates an intermediate
+                // list, which doubled the fragment copy for every rebuilt avatar in a crowd. The copies
+                // overwrite every used element, so uninitialized arrays avoid zero-filling multi-megabyte
+                // buffers.
+                var vertices = CopyRangeOrReuse(Vertices, vertexStart, vertexCount, reuse?.Vertices);
+                var skins = CopyRangeOrReuse(Skins, skinStart, skinCount, reuse?.Skins);
+                var slots = CopyRangeOrReuse(Slots, slotStart, slotCount, reuse?.Slots);
+
+                AvatarFragmentEmitter[]? emitters = null;
+                var emitterCount = Emitters.Count - emitterStart;
+                if (emitterCount > 0)
+                {
+                    emitters = GC.AllocateUninitializedArray<AvatarFragmentEmitter>(emitterCount);
+                    var rootMatrix = context.Root.ToMatrix();
+                    Matrix4x4.Invert(rootMatrix, out var inverseRoot);
+                    var rootRotation = Quaternion.Normalize(context.Root.Rotation);
+                    var inverseRootRotation = Quaternion.Inverse(rootRotation);
+                    for (var index = 0; index < emitterCount; index++)
+                    {
+                        var emitter = Emitters[emitterStart + index];
+                        emitters[index] = new AvatarFragmentEmitter(
+                            emitter.ObjectId,
+                            Vector3.Transform(emitter.Position, inverseRoot),
+                            Quaternion.Normalize(inverseRootRotation * emitter.Rotation),
+                            Vector3.Transform(emitter.TargetPosition, inverseRoot),
+                            emitter.System,
+                            emitter.RegionHandle,
+                            emitter.OwnerId);
+                    }
+                }
+
+                return new AvatarFragment(0, vertices, skins, slots, groups)
+                {
+                    VertexCount = vertexCount,
+                    SkinCount = skinCount,
+                    SlotCount = slotCount,
+                    GroupCount = groupCount,
+                    Emitters = emitters ?? Array.Empty<AvatarFragmentEmitter>(),
+                };
             }
 
-            public WorldMesh ToMesh(Vector3 cameraPosition)
+            /// <summary>
+            /// Releases references to the scene and last build's materials before the scratch build waits
+            /// in the shared pool, while keeping the grown list/dictionary capacities for the next rent.
+            /// </summary>
+            public void Release()
             {
+                Scene = null!;
+                ObjectsByLocalId = null!;
+                FlexibleFrame = null!;
+                foreach (var group in Groups)
+                {
+                    group.Indexes.Clear();
+                    _indexListPool.Add(group.Indexes);
+                }
+
+                Groups.Clear();
+                _mergeLookup.Clear();
+                _mergedGroups.Clear();
+                Vertices.Clear();
+                Indices.Clear();
+                Skins.Clear();
+                Slots.Clear();
+                Roots.Clear();
+                RootFallbacks.Clear();
+                Emitters.Clear();
+                EmitterRoots.Clear();
+                HasAnimatedObjects = false;
+                NearestAnimatedDistance = float.PositiveInfinity;
+            }
+
+            private static int GrowthSize(int count, int capacity)
+            {
+                if (capacity >= count)
+                {
+                    return capacity;
+                }
+
+                var grown = capacity == 0 ? count : capacity + Math.Max(capacity / 2, 32);
+                return Math.Max(count, grown);
+            }
+
+            public WorldMesh ToMesh(Vector3 cameraPosition, WorldAvatarOverlayBuffers? reuseBuffers = null)
+            {
+                WorldVertex[]? reuseVertices = null;
+                WorldVertexSkin[]? reuseSkinning = null;
+                uint[]? reuseIndices = null;
+                WorldSkinSlot[]? reuseSlots = null;
+                Guid[]? reuseRoots = null;
+                WorldAvatarRoot[]? reuseRootFallbacks = null;
+                if (reuseBuffers is not null)
+                {
+                    reuseVertices = reuseBuffers.Vertices;
+                    reuseSkinning = reuseBuffers.Skinning;
+                    reuseIndices = reuseBuffers.Indices;
+                    reuseSlots = reuseBuffers.Slots;
+                    reuseRoots = reuseBuffers.Roots;
+                    reuseRootFallbacks = reuseBuffers.RootFallbacks;
+                    reuseBuffers.Vertices = null;
+                    reuseBuffers.Skinning = null;
+                    reuseBuffers.Indices = null;
+                    reuseBuffers.Slots = null;
+                    reuseBuffers.Roots = null;
+                    reuseBuffers.RootFallbacks = null;
+                }
+
                 var cameraRenderPosition = SecondLifeCoordinates.ToRenderPosition(cameraPosition);
-                var ordered = MergeGroups(Groups)
+                var ordered = MergeGroups(Groups, _mergeLookup, _mergedGroups)
                     .OrderBy(group => group.Material.AlphaMode == WorldAlphaMode.Blend ? 1 : 0)
                     .ThenByDescending(group => group.Material.AlphaMode == WorldAlphaMode.Blend ? Vector3.DistanceSquared(group.Center, cameraRenderPosition) : 0)
                     .ToArray();
@@ -1399,7 +1823,12 @@ namespace LibFopSLop.Avalonia.World
                     indexCount += group.Indexes.Count;
                 }
 
-                var meshIndices = new uint[indexCount];
+                var meshIndices = indexCount == 0
+                    ? Array.Empty<uint>()
+                    : (reuseIndices is not null && reuseIndices.Length == indexCount
+                        ? reuseIndices
+                        : GC.AllocateUninitializedArray<uint>(indexCount));
+                reuseIndices = null;
                 var batches = new List<WorldDrawBatch>(ordered.Length);
                 var indexOffset = 0;
                 foreach (var group in ordered)
@@ -1415,24 +1844,83 @@ namespace LibFopSLop.Avalonia.World
                     });
                 }
 
-                var vertices = Vertices.ToArray();
+                var vertices = ToArrayOrReuse(Vertices, ref reuseVertices);
                 return new WorldMesh(vertices, meshIndices, batches, Scene.Textures, Scene.Generation)
                 {
                     HasAnimatedObjects = HasAnimatedObjects,
                     NearestAnimatedDistance = NearestAnimatedDistance,
                     // Copy: the build lists/dictionaries are reused by the next build on this thread.
                     ParticleEmitters = Emitters.Count == 0 ? Array.Empty<WorldParticleEmitter>() : Emitters.ToArray(),
-                    Skinning = Skins.ToArray(),
+                    Skinning = ToArrayOrReuse(Skins, ref reuseSkinning),
                     // Bind-pose local extents so impostor cards frame the whole body (head to feet,
                     // including worn attachments) instead of a fixed 3 m window.
                     AvatarBounds = ComputeAvatarBounds(vertices, meshIndices, batches),
-                    SkinLayout = new WorldSkinLayout(Roots.ToArray(), RootFallbacks.ToArray(), Slots.ToArray())
+                    SkinLayout = new WorldSkinLayout(
+                        ToArrayOrReuse(Roots, ref reuseRoots),
+                        ToArrayOrReuse(RootFallbacks, ref reuseRootFallbacks),
+                        ToArrayOrReuse(Slots, ref reuseSlots))
                     {
                         EmitterRoots = EmitterRoots.Count == 0
                             ? new Dictionary<Guid, int>()
                             : new Dictionary<Guid, int>(EmitterRoots),
                     },
                 };
+            }
+
+            private static T[] ToArrayOrReuse<T>(List<T> list, ref T[]? reusable)
+            {
+                var array = reusable;
+                reusable = null;
+                if (list.Count == 0)
+                {
+                    return Array.Empty<T>();
+                }
+
+                if (array is null || array.Length != list.Count)
+                {
+                    array = GC.AllocateUninitializedArray<T>(list.Count);
+                }
+
+                CollectionsMarshal.AsSpan(list).CopyTo(array);
+                return array;
+            }
+
+            private static T[] ToArrayUninitialized<T>(List<T> list)
+            {
+                if (list.Count == 0)
+                {
+                    return Array.Empty<T>();
+                }
+
+                var array = GC.AllocateUninitializedArray<T>(list.Count);
+                CollectionsMarshal.AsSpan(list).CopyTo(array);
+                return array;
+            }
+
+            private static T[] CopyRangeOrReuse<T>(List<T> list, int start, int count, T[]? reusable)
+            {
+                if (count <= 0)
+                {
+                    return Array.Empty<T>();
+                }
+
+                var array = reusable is not null && reusable.Length >= count
+                    ? reusable
+                    : GC.AllocateUninitializedArray<T>(GrowthSize(count, reusable?.Length ?? 0));
+                CollectionsMarshal.AsSpan(list).Slice(start, count).CopyTo(array);
+                return array;
+            }
+
+            private static T[] CopyRangeUninitialized<T>(List<T> list, int start, int count)
+            {
+                if (count <= 0)
+                {
+                    return Array.Empty<T>();
+                }
+
+                var array = GC.AllocateUninitializedArray<T>(count);
+                CollectionsMarshal.AsSpan(list).Slice(start, count).CopyTo(array);
+                return array;
             }
 
             /// <summary>

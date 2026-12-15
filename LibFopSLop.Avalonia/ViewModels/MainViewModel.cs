@@ -288,6 +288,14 @@ namespace LibFopSLop.Avalonia.ViewModels
             animationAvatarMs = Interlocked.Read(ref _animationAvatarMilliseconds),
             animationJellySkipped = Volatile.Read(ref _animationJellySkipped),
             animationPublishMs = Interlocked.Read(ref _animationPublishMilliseconds),
+            animationPrepAllocatedBytes = Interlocked.Read(ref _animationPrepAllocatedBytes),
+            animationAvatarAllocatedBytes = Interlocked.Read(ref _animationAvatarAllocatedBytes),
+            animationPublishAllocatedBytes = Interlocked.Read(ref _animationPublishAllocatedBytes),
+            animationSamplesAllocatedBytes = Interlocked.Read(ref _animationSamplesAllocatedBytes),
+            animationPoseAllocatedBytes = Interlocked.Read(ref _animationPoseAllocatedBytes),
+            animationAttachmentAllocatedBytes = Interlocked.Read(ref _animationAttachmentAllocatedBytes),
+            animationPhysicsAllocatedBytes = Interlocked.Read(ref _animationPhysicsAllocatedBytes),
+            animationAnimeshAllocatedBytes = Interlocked.Read(ref _animationAnimeshAllocatedBytes),
             worldTicks = Interlocked.Read(ref _worldTickCount),
             animationTicks = Interlocked.Read(ref _animationTickCount),
             lastEventMs = Interlocked.Read(ref _lastClientEventMilliseconds),
@@ -576,7 +584,15 @@ namespace LibFopSLop.Avalonia.ViewModels
         public bool IsWorldSettling
         {
             get => _isWorldSettling;
-            private set => SetProperty(ref _isWorldSettling, value);
+            private set
+            {
+                if (SetProperty(ref _isWorldSettling, value) == true)
+                {
+                    // The settling cover hides the world while the region streams in; give the
+                    // coalesced object flush a larger slice so login does not crawl at 8 ms / 40 ms.
+                    _session.ObjectFlushBudgetMilliseconds = value ? 24 : 8;
+                }
+            }
         }
 
         public string WorldSettlingText

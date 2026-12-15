@@ -1,8 +1,11 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Globalization;
+using System.Runtime.InteropServices;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using CoreJ2K;
+using CoreJ2K.j2k.util;
 using LibFopSLop.Client;
 using LibFopSLop.Protocol;
 using LibFopSLop.Protocol.Http;
@@ -164,14 +167,42 @@ namespace LibFopSLop.Avalonia.Services
 
         private static DecodedTexture CopyToDecodedTexture(SKBitmap source)
         {
-            var info = new SKImageInfo(source.Width, source.Height, SKColorType.Rgba8888, SKAlphaType.Unpremul);
-            using var converted = new SKBitmap(info);
-            if (source.CopyTo(converted, SKColorType.Rgba8888) == false)
+            // CoreJ2K's fast decoder already produces tightly packed Rgba8888/Unpremul bitmaps. Copying
+            // straight out of its pixel memory into the managed RGBA array avoids allocating a second
+            // converted SKBitmap and a second full-size pixel copy per decode (4 MB each at 1024 px).
+            byte[] pixels;
+            if (source.ColorType == SKColorType.Rgba8888
+                && source.AlphaType == SKAlphaType.Unpremul
+                && source.GetPixels() is var sourcePixels
+                && sourcePixels != IntPtr.Zero)
             {
-                throw new InvalidOperationException("The decoded JPEG2000 image could not be converted to RGBA.");
+                var length = checked(source.Width * source.Height * 4);
+                pixels = GC.AllocateUninitializedArray<byte>(length);
+                var rowBytes = source.RowBytes;
+                if (rowBytes == source.Width * 4)
+                {
+                    Marshal.Copy(sourcePixels, pixels, 0, length);
+                }
+                else
+                {
+                    var rowLength = source.Width * 4;
+                    for (var y = 0; y < source.Height; y++)
+                    {
+                        Marshal.Copy(sourcePixels + (y * rowBytes), pixels, y * rowLength, rowLength);
+                    }
+                }
             }
+            else
+            {
+                var info = new SKImageInfo(source.Width, source.Height, SKColorType.Rgba8888, SKAlphaType.Unpremul);
+                using var converted = new SKBitmap(info);
+                if (source.CopyTo(converted, SKColorType.Rgba8888) == false)
+                {
+                    throw new InvalidOperationException("The decoded JPEG2000 image could not be converted to RGBA.");
+                }
 
-            var pixels = converted.Bytes;
+                pixels = converted.Bytes;
+            }
 
             var hasAlpha = false;
             for (var index = 3; index < pixels.Length; index += 4)
@@ -186,7 +217,7 @@ namespace LibFopSLop.Avalonia.Services
                 }
             }
 
-            return new DecodedTexture(converted.Width, converted.Height, pixels, hasAlpha);
+            return new DecodedTexture(source.Width, source.Height, pixels, hasAlpha);
         }
 
         /// <summary>
@@ -221,26 +252,25 @@ namespace LibFopSLop.Avalonia.Services
 
         private static SKBitmap? DecodeJpeg2000(byte[] texture, int reductionLevel)
         {
-            using var input = new MemoryStream(texture, writable: false);
             if (reductionLevel <= 0)
             {
-                return J2kImage.DecodeToImage<SKBitmap>(input);
+                return J2kImage.DecodeToImage<SKBitmap>(texture);
             }
 
             try
             {
-                var configuration = new CoreJ2K.Configuration.J2KDecoderConfiguration
-                {
-                    ResolutionLevel = reductionLevel,
-                };
-                using var image = J2kImage.FromBytes(texture, configuration);
-                return image.As<SKBitmap>();
+                // CoreJ2K's DecodeToImage fast path writes 8-bit samples straight into the SKBitmap,
+                // skipping the full-size int[] sample buffer the legacy FromBytes().As<SKBitmap>()
+                // path allocates (~4 extra bytes per sample). The legacy `res` parameter carries the
+                // same codestream resolution level as J2KDecoderConfiguration.ResolutionLevel.
+                var parameters = new ParameterList();
+                parameters["res"] = reductionLevel.ToString(CultureInfo.InvariantCulture);
+                return J2kImage.DecodeToImage<SKBitmap>(texture, parameters);
             }
             catch (Exception exception)
             {
                 Debug.WriteLine($"Reduced-resolution JPEG2000 decode failed ({exception.Message}); decoding full size.");
-                input.Position = 0;
-                return J2kImage.DecodeToImage<SKBitmap>(input);
+                return J2kImage.DecodeToImage<SKBitmap>(texture);
             }
         }
 
@@ -250,18 +280,14 @@ namespace LibFopSLop.Avalonia.Services
         /// </summary>
         private static SKBitmap? DecodeJpeg2000Prefix(byte[] texture, int reductionLevel)
         {
-            using var input = new MemoryStream(texture, writable: false);
             if (reductionLevel <= 0)
             {
-                return J2kImage.DecodeToImage<SKBitmap>(input);
+                return J2kImage.DecodeToImage<SKBitmap>(texture);
             }
 
-            var configuration = new CoreJ2K.Configuration.J2KDecoderConfiguration
-            {
-                ResolutionLevel = reductionLevel,
-            };
-            using var image = J2kImage.FromBytes(texture, configuration);
-            return image.As<SKBitmap>();
+            var parameters = new ParameterList();
+            parameters["res"] = reductionLevel.ToString(CultureInfo.InvariantCulture);
+            return J2kImage.DecodeToImage<SKBitmap>(texture, parameters);
         }
 
         public sealed record DecodedTexture(int Width, int Height, byte[] Rgba, bool HasAlpha);

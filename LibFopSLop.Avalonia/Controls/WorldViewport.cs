@@ -319,9 +319,19 @@ namespace LibFopSLop.Avalonia.Controls
         private PreparedMesh? _staticUpload;
         private long _staticUploadVertexOffset;
         private long _staticUploadIndexOffset;
-        private PreparedMesh? _pendingFlexibleMesh;
-        private Task<PreparedMesh>? _flexibleMeshBuild;
+        private FlexibleMeshBuildResult? _pendingFlexibleMesh;
+        private Task<FlexibleMeshBuildResult>? _flexibleMeshBuild;
         private WorldMesh? _activeFlexibleMesh;
+        // The primary dynamic mesh's buffers and the merged (primary + avatar proxies) buffers are
+        // recycled separately: when proxies are present the active mesh holds the merged arrays, so
+        // retiring only the merged arrays made the primary build miss its exact-length reuse check and
+        // allocate fresh vertex/index arrays on every flexible rebuild.
+        private WorldVertex[]? _flexiblePrimaryVertices;
+        private uint[]? _flexiblePrimaryIndices;
+        private WorldVertex[]? _flexibleProxyVertices;
+        private uint[]? _flexibleProxyIndices;
+        private WorldVertex[]? _mergedFlexibleVertices;
+        private uint[]? _mergedFlexibleIndices;
         private long _preparedFlexibleRevision = -1;
         private long _preparedAnimeshRevision = -1;
         private long _preparedStaticAnimeshRevision = -1;
@@ -346,6 +356,11 @@ namespace LibFopSLop.Avalonia.Controls
         private HashSet<Guid> _activeAvatarTextureIds = [];
         private HashSet<Guid> _activeRemoteAvatarTextureIds = [];
         private HashSet<Guid>? _activeTextureIdCache;
+        // Two reusable union sets alternate so rebuilding the active set on every mesh upload does
+        // not allocate a fresh multi-hundred-entry HashSet; the scene only ever holds the published
+        // one, so clearing the other after a swap is safe under WorldScene's _gate.
+        private readonly HashSet<Guid>[] _activeTextureIdBuffers = [[], []];
+        private int _activeTextureIdPublishedIndex;
         private long _alphaTextureRevision = -1;
         private const int MaximumGpuTextureDimension = 1024;
         private const int UltraGpuTextureDimension = 2048;
@@ -390,6 +405,8 @@ namespace LibFopSLop.Avalonia.Controls
         private float _hudAspect;
         private Guid _hudSelfId;
         private long _hudScanTimestamp;
+        private long _hudContentSignature;
+        private bool _hudContentSignatureValid;
         // HUD attachment geometry changes on attach/detach, appearance and texture updates, not on
         // every object revision. A busy region's revision changes every frame, and rebuilding the
         // whole HUD overlay then allocated 340-540 KB/frame; cap rebuilds at 4 Hz.
@@ -900,6 +917,7 @@ namespace LibFopSLop.Avalonia.Controls
         private int _frameOccludedStaticCells;
         private long _occludedStaticCells;
         private WorldMesh? _activeAvatarMesh;
+        private WorldAvatarOverlayBuffers? _retiredAvatarBuffers;
         private PreparedMesh? _pendingAvatarMesh;
         private Task? _avatarMeshBuild;
         private long _preparedAvatarGeometryVersion = -1;
@@ -917,6 +935,7 @@ namespace LibFopSLop.Avalonia.Controls
         private uint _remoteAvatarVertexBuffer;
         private uint _remoteAvatarIndexBuffer;
         private WorldMesh? _activeRemoteAvatarMesh;
+        private WorldAvatarOverlayBuffers? _retiredRemoteAvatarBuffers;
         private PreparedMesh? _pendingRemoteAvatarMesh;
         private Task? _remoteAvatarMeshBuild;
         private long _preparedRemoteAvatarGeometryVersion = -1;
@@ -1088,6 +1107,11 @@ namespace LibFopSLop.Avalonia.Controls
         // cull toggle in the viewport goes through SetCullFace, which keeps this tracked state exact
         // within a GL context; context (re)creation clears it.
         private bool? _cullFaceEnabled;
+        private bool? _blendEnabledState;
+        private bool? _depthMaskState;
+        private uint _cachedBlendSource;
+        private uint _cachedBlendDestination;
+        private bool _hasCachedBlendFunc;
         private int _drawCullFaceCalls;
         private int _drawCullFaceSkips;
         // Shadow-pass submissions for the most recent main-view frame (cascades, spot slots and point
@@ -1221,6 +1245,9 @@ namespace LibFopSLop.Avalonia.Controls
         private long _remoteAvatarUploadAllocatedBytes;
         private long _flexibleUploadAllocatedBytes;
         private long _hudMeshUploadAllocatedBytes;
+        private long _streamingUploadAllocatedBytes;
+        private long _skinPaletteAllocatedBytes;
+        private long _alphaModeAllocatedBytes;
         private bool _isAttached;
         private DispatcherTimer? _initializationWatchdog;
         private Matrix4x4? _renderedViewProjection;
@@ -1520,6 +1547,15 @@ namespace LibFopSLop.Avalonia.Controls
             long Revision,
             long TextureRevision,
             long Generation);
+
+        private sealed record FlexibleMeshBuildResult(
+            PreparedMesh Prepared,
+            WorldVertex[] PrimaryVertices,
+            uint[] PrimaryIndices,
+            WorldVertex[] ProxyVertices,
+            uint[] ProxyIndices,
+            WorldVertex[]? MergedVertices,
+            uint[]? MergedIndices);
 
         public WorldViewport()
         {
@@ -2478,6 +2514,24 @@ namespace LibFopSLop.Avalonia.Controls
             lastStaticCellLoopMs = WorldMeshBuilder.LastCellLoopMilliseconds,
             staticCellsReusedLastBuild = WorldMeshBuilder.LastCellsReused,
             staticCellsRebuiltLastBuild = WorldMeshBuilder.LastCellsRebuilt,
+            staticCellsContentReusedLastBuild = WorldMeshBuilder.LastCellsContentReused,
+            contentReuseNoPrevious = WorldMeshBuilder.LastContentReuseNoPrevious,
+            contentReuseAlphaMismatch = WorldMeshBuilder.LastContentReuseAlphaMismatch,
+            contentReuseCameraMismatch = WorldMeshBuilder.LastContentReuseCameraMismatch,
+            contentReuseFragmentMismatch = WorldMeshBuilder.LastContentReuseFragmentMismatch,
+            objectsReusedLastBuild = WorldMeshBuilder.LastObjectsReused,
+            objectsTessellatedLastBuild = WorldMeshBuilder.LastObjectsTessellated,
+            lastStaticObjectLoopMs = WorldMeshBuilder.LastCellObjectLoopMilliseconds,
+            lastStaticBatchBuildMs = WorldMeshBuilder.LastCellBatchMilliseconds,
+            lastStaticPackMs = WorldMeshBuilder.LastCellPackMilliseconds,
+            lastStaticAssembleCopyMs = WorldMeshBuilder.LastAssembleCopyMilliseconds,
+            lastStaticAssembleMaterialMs = WorldMeshBuilder.LastAssembleMaterialMilliseconds,
+            lastStaticAssembleGroupMs = WorldMeshBuilder.LastAssembleGroupMilliseconds,
+            lastStaticAssembleSortMs = WorldMeshBuilder.LastAssembleSortMilliseconds,
+            lastStaticAssemblePickMs = WorldMeshBuilder.LastAssemblePickMilliseconds,
+            lastStaticAssembleMaterialAllocBytes = WorldMeshBuilder.LastAssembleMaterialAllocBytes,
+            lastStaticAssembleMaterialGcPauseMs = WorldMeshBuilder.LastAssembleMaterialGcPauseMilliseconds,
+            lastStaticAssembleMaterialCount = WorldMeshBuilder.LastAssembleMaterialCount,
             // Trees tessellated per LOD in the last static build; LOD 0 is the 10-slice cylinder and
             // LOD 3 the 3-slice one (LLVOTree::idleUpdate). Reused cells are not tessellated again.
             treeLods = new[]
@@ -2802,6 +2856,7 @@ namespace LibFopSLop.Avalonia.Controls
                 activeRemoteAvatarBytes = MeshBytes(_activeRemoteAvatarMesh),
                 activeFlexibleBytes = MeshBytes(_activeFlexibleMesh),
                 staticCellCacheBytes = _staticCellCache.CachedBytes,
+                staticObjectCacheBytes = _staticCellCache.ObjectCacheBytes,
                 terrainCachePatches = _terrainCache.PatchCount,
                 terrainCacheBytes = _terrainCache.CachedBytes,
                 avatarFragments = _remoteAvatarFragments.CachedFragments,
@@ -3038,6 +3093,9 @@ namespace LibFopSLop.Avalonia.Controls
             remoteAvatarUploadAllocatedBytesLastFrame = _remoteAvatarUploadAllocatedBytes,
             flexibleUploadAllocatedBytesLastFrame = _flexibleUploadAllocatedBytes,
             hudMeshUploadAllocatedBytesLastFrame = _hudMeshUploadAllocatedBytes,
+            streamingUploadAllocatedBytesLastFrame = _streamingUploadAllocatedBytes,
+            skinPaletteAllocatedBytesLastFrame = _skinPaletteAllocatedBytes,
+            alphaModeAllocatedBytesLastFrame = _alphaModeAllocatedBytes,
             attached = _isAttached,
             visible = IsEffectivelyVisible,
             // Initialization diagnosis: the OpenGL surface can fail to attach or produce frames when the
@@ -4722,8 +4780,10 @@ namespace LibFopSLop.Avalonia.Controls
                 }
             }
             _staticUploadAllocatedBytes = GC.GetAllocatedBytesForCurrentThread() - staticUploadAllocStart;
+            var streamingUploadAllocStart = GC.GetAllocatedBytesForCurrentThread();
             ProcessUploadMesh(api);
             ProcessStaticCellUploads(api);
+            _streamingUploadAllocatedBytes = GC.GetAllocatedBytesForCurrentThread() - streamingUploadAllocStart;
             var avatarMesh = Interlocked.Exchange(ref _pendingAvatarMesh, null);
             var selfAvatarUploadAllocStart = GC.GetAllocatedBytesForCurrentThread();
             if (avatarMesh is not null)
@@ -4748,8 +4808,12 @@ namespace LibFopSLop.Avalonia.Controls
                 UploadFlexibleMesh(api, flexibleMesh);
             }
             _flexibleUploadAllocatedBytes = GC.GetAllocatedBytesForCurrentThread() - flexibleUploadAllocStart;
+            var skinPaletteAllocStart = GC.GetAllocatedBytesForCurrentThread();
             AdvanceSkinPalettes(api);
+            _skinPaletteAllocatedBytes = GC.GetAllocatedBytesForCurrentThread() - skinPaletteAllocStart;
+            var alphaModeAllocStart = GC.GetAllocatedBytesForCurrentThread();
             RefreshActiveBatchAlphaModes();
+            _alphaModeAllocatedBytes = GC.GetAllocatedBytesForCurrentThread() - alphaModeAllocStart;
             var hudUploadAllocStart = GC.GetAllocatedBytesForCurrentThread();
             UpdateHudMesh(api, pixelWidth, pixelHeight);
             _hudMeshUploadAllocatedBytes = GC.GetAllocatedBytesForCurrentThread() - hudUploadAllocStart;
@@ -5474,13 +5538,32 @@ namespace LibFopSLop.Avalonia.Controls
             var now = Stopwatch.GetTimestamp();
             var frameSeconds = _lastSkinTimestamp == 0 ? 0 : Stopwatch.GetElapsedTime(_lastSkinTimestamp, now).TotalSeconds;
             _lastSkinTimestamp = now;
-            var frame = Scene?.CaptureAvatarSkinFrame() ?? WorldAvatarSkinFrame.Empty;
-            var presentation = Scene?.CaptureSelfAvatarPresentation() ?? default;
-            Advance(_selfSkin);
-            Advance(_remoteSkin);
+            var scene = Scene;
+            var presentation = scene?.CaptureSelfAvatarPresentation() ?? default;
+            var frame = WorldAvatarSkinFrame.Empty;
+            if (scene is null)
+            {
+                AdvanceState(_selfSkin);
+                AdvanceState(_remoteSkin);
+            }
+            else
+            {
+                // The animation tick reuses two attachment-local-transform dictionaries; hold the
+                // scene handshake lock while consuming frame.AttachmentTransforms so the next tick
+                // cannot overwrite the buffer this frame is reading. GL uploads stay outside the lock.
+                lock (scene.AvatarSkinFrameLock)
+                {
+                    frame = scene.CaptureAvatarSkinFrame();
+                    AdvanceState(_selfSkin);
+                    AdvanceState(_remoteSkin);
+                }
+            }
+
+            UploadSkinPalette(api, _selfSkin);
+            UploadSkinPalette(api, _remoteSkin);
             UpdateMouselookEyeHeight();
 
-            void Advance(SkinPaletteBinding binding)
+            void AdvanceState(SkinPaletteBinding binding)
             {
                 if (binding.State.Layout is not { } layout)
                 {
@@ -5488,7 +5571,6 @@ namespace LibFopSLop.Avalonia.Controls
                 }
 
                 binding.State.Advance(frame, presentation.AvatarId, presentation.Pose, now, frameSeconds);
-                UploadSkinPalette(api, binding);
                 foreach (var pair in layout.EmitterRoots)
                 {
                     if (frame.AttachmentTransforms.TryGetValue(pair.Key, out var local) == false)
@@ -5571,7 +5653,8 @@ namespace LibFopSLop.Avalonia.Controls
             camera.MouselookEyeHeight = _mouselookEyeHeightSmoothed;
         }
 
-        private static void UploadSkinPalette(OpenGlApi api, SkinPaletteBinding binding)        {
+        private void UploadSkinPalette(OpenGlApi api, SkinPaletteBinding binding)
+        {
             if (binding.State.Layout is not { } layout || binding.State.Data.Length == 0)
             {
                 return;
@@ -5581,7 +5664,12 @@ namespace LibFopSLop.Avalonia.Controls
             var data = System.Runtime.InteropServices.GCHandle.Alloc(binding.State.Data, System.Runtime.InteropServices.GCHandleType.Pinned);
             try
             {
-                api.ActiveTexture(OpenGlApi.Texture0 + (uint)SkinPaletteTextureUnit);
+                if (_activeMaterialTextureUnit != SkinPaletteTextureUnit)
+                {
+                    api.ActiveTexture(OpenGlApi.Texture0 + (uint)SkinPaletteTextureUnit);
+                    _activeMaterialTextureUnit = SkinPaletteTextureUnit;
+                }
+
                 if (binding.Texture == 0)
                 {
                     api.GenTextures(1, out var handle);
@@ -5590,6 +5678,7 @@ namespace LibFopSLop.Avalonia.Controls
                 }
 
                 api.BindTexture(OpenGlApi.Texture2D, binding.Texture);
+                _boundMaterialTextureHandles[SkinPaletteTextureUnit] = binding.Texture;
                 if (binding.Rows != rows)
                 {
                     api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMinFilter, OpenGlApi.Nearest);
@@ -5612,6 +5701,7 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 data.Free();
                 api.ActiveTexture(OpenGlApi.Texture0);
+                _activeMaterialTextureUnit = 0;
             }
         }
 
@@ -5687,19 +5777,47 @@ namespace LibFopSLop.Avalonia.Controls
                 return;
             }
 
-            api.ActiveTexture(OpenGlApi.Texture0 + (uint)SkinPaletteTextureUnit);
-            api.BindTexture(OpenGlApi.Texture2D, skin.Texture);
-            _activeMaterialTextureUnit = -1;
-            api.Uniform1i(locations.Palette, SkinPaletteTextureUnit);
-            api.Uniform2f(locations.PaletteSize, WorldSkinPalette.TexelsPerRow, Math.Max(1, skin.Rows));
+            // The palette texture stays bound on its own texture unit across material binds, so
+            // repeated skinned batches (same avatar's material batches, alternating with material
+            // unit binds) only need to switch units/bind when the palette texture actually changes.
+            if (_boundMaterialTextureHandles[SkinPaletteTextureUnit] != skin.Texture)
+            {
+                if (_activeMaterialTextureUnit != SkinPaletteTextureUnit)
+                {
+                    api.ActiveTexture(OpenGlApi.Texture0 + (uint)SkinPaletteTextureUnit);
+                    _activeMaterialTextureUnit = SkinPaletteTextureUnit;
+                }
+
+                api.BindTexture(OpenGlApi.Texture2D, skin.Texture);
+                _boundMaterialTextureHandles[SkinPaletteTextureUnit] = skin.Texture;
+            }
+
+            var rows = (float)Math.Max(1, skin.Rows);
+            if (locations.PaletteSizeRows != rows)
+            {
+                api.Uniform2f(locations.PaletteSize, WorldSkinPalette.TexelsPerRow, rows);
+                locations.PaletteSizeRows = rows;
+            }
+
             if (locations.EnabledValue != 1f)
             {
                 api.Uniform1f(locations.Enabled, 1);
                 locations.EnabledValue = 1f;
             }
 
-            api.Uniform1f(locations.Base, batch.SkinBase);
-            api.Uniform1f(locations.Root, batch.SkinRoot);
+            var baseValue = batch.SkinBase;
+            if (locations.BaseValue != baseValue)
+            {
+                api.Uniform1f(locations.Base, baseValue);
+                locations.BaseValue = baseValue;
+            }
+
+            var rootValue = batch.SkinRoot;
+            if (locations.RootValue != rootValue)
+            {
+                api.Uniform1f(locations.Root, rootValue);
+                locations.RootValue = rootValue;
+            }
         }
 
         private void CompleteFrame(
@@ -6124,12 +6242,14 @@ namespace LibFopSLop.Avalonia.Controls
                 : structureChanged || flexibleDue || cameraMoved
                     ? stationaryInterval
                     : TextureRebuildSeconds;
-            if (animeshChanged == false && structureChanged == true && lastBuildSeconds >= 1.0)
+            if (animeshChanged == false && structureChanged == true && lastBuildSeconds >= 0.5)
             {
                 // A streaming login changes huge static cells faster than a full build finishes. Each
                 // build allocates hundreds of MB and a 10 s cadence kept the LOH at several GB, so
                 // while revisions are still advancing hold the expensive rebuild off; once the scene
-                // goes quiet (no revision advance for 2 s) publish the final state promptly.
+                // goes quiet (no revision advance for 2 s) publish the final state promptly. Builds
+                // over 0.5 s arm this hold (previously 1 s): a 15k-object Ahern load still runs
+                // 0.6-0.8 s builds while its objects stream in.
                 rebuildInterval = revisionAdvancing
                     ? Math.Max(rebuildInterval, 20.0)
                     : Math.Min(rebuildInterval, MinimumStationaryRebuildSeconds);
@@ -6280,7 +6400,7 @@ namespace LibFopSLop.Avalonia.Controls
                 return;
             }
 
-            var snapshot = scene.Capture();
+            var snapshot = scene.CaptureAvatarOverlay();
             var geometries = scene.CaptureAvatarGeometry();
             var token = _meshLifetime.Token;
             var drawDistance = GetDrawDistance();
@@ -6288,6 +6408,8 @@ namespace LibFopSLop.Avalonia.Controls
             var flexibleSimulator = _flexibleSimulator;
             _lastAvatarFlexibleRebuildTimestamp = now;
             _lastAvatarBuildReason = cameraMoved ? "camera" : flexibleDue ? "flexible" : structureChanged ? "structure" : "texture";
+            var reuseBuffers = _retiredAvatarBuffers;
+            _retiredAvatarBuffers = null;
             var build = Task.Run(
                 () =>
                 {
@@ -6303,7 +6425,8 @@ namespace LibFopSLop.Avalonia.Controls
                         overlaySelfId,
                         AvatarOverlayFilter.SelfOnly,
                         animeshPalettes: animeshPalettes,
-                        animeshRevision: animeshRevision));
+                        animeshRevision: animeshRevision,
+                        reuseBuffers: reuseBuffers));
                     Interlocked.Exchange(ref _lastAvatarBuildMilliseconds, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
                     var avatarBuildAllocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
                     Interlocked.Exchange(ref _lastAvatarBuildAllocationBytes, avatarBuildAllocated);
@@ -6368,7 +6491,6 @@ namespace LibFopSLop.Avalonia.Controls
             var version = scene.CaptureVersion();
             var selfAvatarId = scene.CaptureSelfAvatarPresentation().AvatarId;
             var cameraPosition = camera.CapturePose().Eye;
-            var avatarRevisions = scene.CaptureAvatarRevisions();
             var avatarCount = scene.AvatarCount;
             var cameraMoved = float.IsFinite(_preparedRemoteAvatarCameraPosition.X) == false
                 || Vector2.DistanceSquared(
@@ -6385,18 +6507,28 @@ namespace LibFopSLop.Avalonia.Controls
             var hiddenAvatars = HiddenAvatars;
             var animeshPalettes = AnimeshPalettes;
             var animeshRevision = AnimeshPaletteRevision;
+            WorldAvatarRevisionSet? pendingRevisions = null;
             if (version.Generation == _preparedRemoteAvatarGeneration
                 && selfAvatarId == _preparedRemoteSelfAvatarId
                 && cameraMoved == false
                 && flexibleDue == false
                 && jellyRevision == _preparedRemoteAvatarJellyRevision
-                && animeshRevision == _preparedRemoteAvatarAnimeshRevision
-                && (version.AvatarGeometryVersion == _preparedRemoteAvatarGeometryVersion
-                    || RemoteIncludedAvatarsChanged(avatarRevisions, avatarCount) == false))
+                && animeshRevision == _preparedRemoteAvatarAnimeshRevision)
             {
-                // The version may have moved only for avatars this overlay does not draw; the cached
-                // fragments would produce an identical mesh, so the merge/pack can be skipped.
-                return;
+                if (version.AvatarGeometryVersion == _preparedRemoteAvatarGeometryVersion)
+                {
+                    return;
+                }
+
+                // Capture the revision map only when something actually changed; doing it before
+                // these checks allocated a dictionary on every rendered frame.
+                pendingRevisions = scene.CaptureAvatarRevisions();
+                if (RemoteIncludedAvatarsChanged(pendingRevisions, avatarCount) == false)
+                {
+                    // The version may have moved only for avatars this overlay does not draw; the cached
+                    // fragments would produce an identical mesh, so the merge/pack can be skipped.
+                    return;
+                }
             }
 
             // In a crowded region the remote overlay can take seconds to build. Anchor the cadence
@@ -6418,13 +6550,16 @@ namespace LibFopSLop.Avalonia.Controls
                 return;
             }
 
-            var snapshot = scene.Capture();
+            var avatarRevisions = pendingRevisions ?? scene.CaptureAvatarRevisions();
+            var snapshot = scene.CaptureAvatarOverlay();
             var geometries = scene.CaptureAvatarGeometry();
             var token = _meshLifetime.Token;
             var drawDistance = GetDrawDistance();
             var flexibleTime = FlexibleAnimationTime(now);
             var flexibleSimulator = _flexibleSimulator;
             _lastRemoteAvatarFlexibleRebuildTimestamp = now;
+            var reuseBuffers = _retiredRemoteAvatarBuffers;
+            _retiredRemoteAvatarBuffers = null;
             var build = Task.Run(
                 () =>
                 {
@@ -6446,7 +6581,8 @@ namespace LibFopSLop.Avalonia.Controls
                         jellyRevision,
                         hiddenAvatars,
                         animeshPalettes: animeshPalettes,
-                        animeshRevision: animeshRevision));
+                        animeshRevision: animeshRevision,
+                        reuseBuffers: reuseBuffers));
                     _remoteAvatarFragments.PruneNotIncluded();
                     Interlocked.Exchange(ref _lastRemoteAvatarBuildMilliseconds, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
                     var remoteBuildAllocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
@@ -6568,12 +6704,30 @@ namespace LibFopSLop.Avalonia.Controls
             if (hasDynamicPrims == false && hasProxyAvatars == false)
             {
                 _activeFlexibleMesh = null;
+                _flexiblePrimaryVertices = null;
+                _flexiblePrimaryIndices = null;
+                _flexibleProxyVertices = null;
+                _flexibleProxyIndices = null;
+                _mergedFlexibleVertices = null;
+                _mergedFlexibleIndices = null;
                 _flexibleIndexCount = 0;
                 _flexibleTriangleCount = 0;
                 return;
             }
 
             var version = scene.CaptureVersion();
+            if (IsSettling == true
+                && _preparedFlexibleRevision >= 0
+                && version.Generation == _preparedFlexibleGeneration)
+            {
+                // The settling cover hides the world and the object stream is still arriving: every new
+                // prim bumps the scene revision, so rebuilding the dynamic mesh behind the cover
+                // re-tessellated and reallocated the growing flexible mesh dozens of times during
+                // region entry. Keep the first settling build (or a scene generation change), then wait
+                // for the reveal.
+                return;
+            }
+
             var cameraPosition = camera.CapturePose().Eye;
             var volumeLodFactor = (float)VolumeLodFactor;
             var selfAvatarId = scene.CaptureSelfAvatarPresentation().AvatarId;
@@ -6629,11 +6783,19 @@ namespace LibFopSLop.Avalonia.Controls
             // Worn dynamic attachments are placed by their live joint-following transforms, so only
             // capture the attachment dictionaries when such objects exist; otherwise keep the cheap
             // shared static snapshot.
-            var snapshot = scene.Capture(includeAttachmentState: hasAnimatedWorn);
+            var snapshot = hasAnimatedWorn || animeshPalettes.Count > 0
+                ? scene.CaptureDynamicBuild(animeshPalettes)
+                : scene.Capture(includeAttachmentState: false);
             var token = _meshLifetime.Token;
             var drawDistance = GetDrawDistance();
             var flexibleTime = FlexibleAnimationTime(now);
             var flexibleSimulator = _flexibleSimulator;
+            var reuseVertices = _flexiblePrimaryVertices;
+            var reuseIndices = _flexiblePrimaryIndices;
+            var reuseProxyVertices = _flexibleProxyVertices;
+            var reuseProxyIndices = _flexibleProxyIndices;
+            var reuseMergedVertices = _mergedFlexibleVertices;
+            var reuseMergedIndices = _mergedFlexibleIndices;
             var build = Task.Run(
                 () =>
                 {
@@ -6655,7 +6817,9 @@ namespace LibFopSLop.Avalonia.Controls
                             hiddenAvatars: hiddenAvatars,
                             animeshPalettes: animeshPalettes,
                             excludeWornAvatarId: excludeWornAvatarId,
-                            hiddenObjects: hiddenObjects)
+                            hiddenObjects: hiddenObjects,
+                            reuseVertices: reuseVertices,
+                            reuseIndices: reuseIndices)
                         : null;
                     var proxyMesh = hasProxyAvatars
                         ? WorldAvatarProxyBuilder.Build(
@@ -6664,19 +6828,32 @@ namespace LibFopSLop.Avalonia.Controls
                             drawDistance,
                             selfAvatarId,
                             MaximumFullRemoteAvatars,
-                            hiddenAvatars)
+                            hiddenAvatars,
+                            reuseProxyVertices,
+                            reuseProxyIndices)
                         : null;
+                    var mergedVertices = reuseMergedVertices;
+                    var mergedIndices = reuseMergedIndices;
                     var prepared = PrepareMesh(MergeDynamicMeshes(
                         flexibleMesh,
                         proxyMesh,
                         snapshot.Generation,
-                        snapshot.Textures));
+                        snapshot.Textures,
+                        ref mergedVertices,
+                        ref mergedIndices));
                     Interlocked.Exchange(ref _lastFlexibleMeshBuildMilliseconds, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
                     var flexibleBuildAllocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
                     Interlocked.Exchange(ref _lastFlexibleMeshBuildAllocationBytes, flexibleBuildAllocated);
                     Interlocked.Add(ref _flexibleMeshBuildAllocatedBytes, flexibleBuildAllocated);
                     Interlocked.Increment(ref _flexibleMeshBuilds);
-                    return prepared;
+                    return new FlexibleMeshBuildResult(
+                        prepared,
+                        flexibleMesh?.Vertices ?? Array.Empty<WorldVertex>(),
+                        flexibleMesh?.Indices ?? Array.Empty<uint>(),
+                        proxyMesh?.Vertices ?? Array.Empty<WorldVertex>(),
+                        proxyMesh?.Indices ?? Array.Empty<uint>(),
+                        mergedVertices,
+                        mergedIndices);
                 },
                 token);
             _flexibleMeshBuild = build;
@@ -6713,25 +6890,39 @@ namespace LibFopSLop.Avalonia.Controls
             WorldMesh? primary,
             WorldMesh? secondary,
             long generation,
-            IReadOnlyDictionary<Guid, WorldTextureAsset> textures)
+            IReadOnlyDictionary<Guid, WorldTextureAsset> textures,
+            ref WorldVertex[]? mergedVertices,
+            ref uint[]? mergedIndices)
         {
             if (primary is null && secondary is null)
             {
+                mergedVertices = null;
+                mergedIndices = null;
                 return new WorldMesh([], [], [], textures, generation) { HasDynamicPrims = true };
             }
 
             if (primary is null)
             {
+                mergedVertices = null;
+                mergedIndices = null;
                 return secondary!;
             }
 
             if (secondary is null)
             {
+                mergedVertices = null;
+                mergedIndices = null;
                 return primary;
             }
 
-            var vertices = new WorldVertex[primary.Vertices.Length + secondary.Vertices.Length];
-            Array.Copy(primary.Vertices, vertices, primary.Vertices.Length);
+            // Every element is written below; skip zero-filling multi-megabyte vertex/index buffers.
+            // Reuse the previous merged buffers when the combined topology is unchanged.
+            var vertexCount = primary.Vertices.Length + secondary.Vertices.Length;
+            var vertices = mergedVertices is not null && mergedVertices.Length == vertexCount
+                ? mergedVertices
+                : GC.AllocateUninitializedArray<WorldVertex>(vertexCount);
+            mergedVertices = vertices;
+            primary.Vertices.AsSpan().CopyTo(vertices);
             // Both meshes number their material slots from zero, but picks resolve a face through the
             // merged mesh's slot table, so give the secondary mesh a disjoint slot range and carry a
             // combined slot -> texture-entry map. MaterialSlot is CPU-only (never uploaded).
@@ -6774,8 +6965,12 @@ namespace LibFopSLop.Avalonia.Controls
                         : index;
             }
 
-            var indices = new uint[primary.Indices.Length + secondary.Indices.Length];
-            Array.Copy(primary.Indices, indices, primary.Indices.Length);
+            var indexCount = primary.Indices.Length + secondary.Indices.Length;
+            var indices = mergedIndices is not null && mergedIndices.Length == indexCount
+                ? mergedIndices
+                : GC.AllocateUninitializedArray<uint>(indexCount);
+            mergedIndices = indices;
+            primary.Indices.AsSpan().CopyTo(indices);
             var vertexOffset = (uint)primary.Vertices.Length;
             for (var index = 0; index < secondary.Indices.Length; index++)
             {
@@ -6957,6 +7152,7 @@ namespace LibFopSLop.Avalonia.Controls
             _avatarVertexBuffer = 0;
             _avatarIndexBuffer = 0;
             _activeAvatarMesh = null;
+            _retiredAvatarBuffers = null;
             _pendingAvatarMesh = null;
             _avatarMeshBuild = null;
             _preparedAvatarGeometryVersion = -1;
@@ -6970,6 +7166,7 @@ namespace LibFopSLop.Avalonia.Controls
             _remoteAvatarVertexBuffer = 0;
             _remoteAvatarIndexBuffer = 0;
             _activeRemoteAvatarMesh = null;
+            _retiredRemoteAvatarBuffers = null;
             _pendingRemoteAvatarMesh = null;
             _remoteAvatarMeshBuild = null;
             _preparedRemoteAvatarGeometryVersion = -1;
@@ -6985,6 +7182,12 @@ namespace LibFopSLop.Avalonia.Controls
             _flexibleVertexBuffer = 0;
             _flexibleIndexBuffer = 0;
             _activeFlexibleMesh = null;
+            _flexiblePrimaryVertices = null;
+            _flexiblePrimaryIndices = null;
+            _flexibleProxyVertices = null;
+            _flexibleProxyIndices = null;
+            _mergedFlexibleVertices = null;
+            _mergedFlexibleIndices = null;
             _pendingFlexibleMesh = null;
             _flexibleMeshBuild = null;
             _lastFlexibleMeshBuildCompletedTimestamp = 0;
@@ -13754,7 +13957,7 @@ namespace LibFopSLop.Avalonia.Controls
             SyncParticleEmitters(mesh.Generation);
             PruneMissingSelection("scene-missing");
 
-            _activeStaticTextureIds = CollectTextureIds(mesh);
+            _activeStaticTextureIds = CollectTextureIds(mesh, _activeStaticTextureIds);
             _activeTextureIdCache = null;
 
             // Queue only textures the active meshes actually reference. The old loop enqueued the
@@ -13843,7 +14046,7 @@ namespace LibFopSLop.Avalonia.Controls
             SyncParticleEmitters(mesh.Generation);
             PruneMissingSelection("scene-missing");
 
-            _activeStaticTextureIds = CollectTextureIds(mesh);
+            _activeStaticTextureIds = CollectTextureIds(mesh, _activeStaticTextureIds);
             _activeTextureIdCache = null;
             EnqueueMissingActiveTextures();
             _indexCount = mesh.EffectiveIndexCount;
@@ -14229,9 +14432,10 @@ namespace LibFopSLop.Avalonia.Controls
             }
         }
 
-        private static HashSet<Guid> CollectTextureIds(WorldMesh mesh)
+        private static HashSet<Guid> CollectTextureIds(WorldMesh mesh, HashSet<Guid>? reuse = null)
         {
-            var textures = new HashSet<Guid>();
+            var textures = reuse ?? new HashSet<Guid>();
+            textures.Clear();
             foreach (var batch in mesh.Batches)
             {
                 foreach (var textureId in batch.TerrainTextureIds)
@@ -14355,6 +14559,24 @@ namespace LibFopSLop.Avalonia.Controls
             return divisor;
         }
 
+        private static WorldAvatarOverlayBuffers? CaptureRetiredOverlayBuffers(WorldMesh? previous)
+        {
+            if (previous is null)
+            {
+                return null;
+            }
+
+            return new WorldAvatarOverlayBuffers
+            {
+                Vertices = previous.Vertices,
+                Skinning = previous.Skinning,
+                Indices = previous.Indices,
+                Slots = previous.SkinLayout?.Slots as WorldSkinSlot[],
+                Roots = previous.SkinLayout?.Roots as Guid[],
+                RootFallbacks = previous.SkinLayout?.RootFallbacks as WorldAvatarRoot[],
+            };
+        }
+
         private void UploadAvatarMesh(OpenGlApi api, PreparedMesh prepared)
         {
             var mesh = prepared.Mesh;
@@ -14368,12 +14590,13 @@ namespace LibFopSLop.Avalonia.Controls
             ConfigureSkinnedVertexAttributes(api, mesh.Skinning is not null);
 
             _selfSkin.State.Attach(mesh.SkinLayout);
+            _retiredAvatarBuffers = CaptureRetiredOverlayBuffers(_activeAvatarMesh);
             _activeAvatarMesh = mesh;
             // The directional shadow cascades draw the dynamic meshes; a swapped overlay (frozen pose,
             // worn attachment motion) invalidates the captured maps even when the static revision and
             // light are unchanged.
             _shadowNeedsCapture = true;
-            _activeAvatarTextureIds = CollectTextureIds(mesh);
+            _activeAvatarTextureIds = CollectTextureIds(mesh, _activeAvatarTextureIds);
             _activeTextureIdCache = null;
             _avatarIndexCount = mesh.Indices.Length;
             _avatarTriangleCount = mesh.Indices.Length / 3;
@@ -14394,9 +14617,10 @@ namespace LibFopSLop.Avalonia.Controls
             ConfigureSkinnedVertexAttributes(api, mesh.Skinning is not null);
 
             _remoteSkin.State.Attach(mesh.SkinLayout);
+            _retiredRemoteAvatarBuffers = CaptureRetiredOverlayBuffers(_activeRemoteAvatarMesh);
             _activeRemoteAvatarMesh = mesh;
             _shadowNeedsCapture = true;
-            _activeRemoteAvatarTextureIds = CollectTextureIds(mesh);
+            _activeRemoteAvatarTextureIds = CollectTextureIds(mesh, _activeRemoteAvatarTextureIds);
             _activeTextureIdCache = null;
             _remoteAvatarIndexCount = mesh.Indices.Length;
             _remoteAvatarTriangleCount = mesh.Indices.Length / 3;
@@ -14405,8 +14629,9 @@ namespace LibFopSLop.Avalonia.Controls
         }
 
         /// <summary>Uploads the flexible-prim mesh rebuilt on the flexible simulation cadence.</summary>
-        private void UploadFlexibleMesh(OpenGlApi api, PreparedMesh prepared)
+        private void UploadFlexibleMesh(OpenGlApi api, FlexibleMeshBuildResult result)
         {
+            var prepared = result.Prepared;
             var mesh = prepared.Mesh;
             api.BindVertexArray(_flexibleVertexArray);
             api.BindBuffer(OpenGlApi.ArrayBuffer, _flexibleVertexBuffer);
@@ -14417,8 +14642,15 @@ namespace LibFopSLop.Avalonia.Controls
             ConfigureStaticVertexAttributes(api);
             api.DisableVertexAttribArray(SkinWeightAttribute);
 
+            _flexiblePrimaryVertices = result.PrimaryVertices;
+            _flexiblePrimaryIndices = result.PrimaryIndices;
+            _flexibleProxyVertices = result.ProxyVertices;
+            _flexibleProxyIndices = result.ProxyIndices;
+            _mergedFlexibleVertices = result.MergedVertices;
+            _mergedFlexibleIndices = result.MergedIndices;
+
             _activeFlexibleMesh = mesh;
-            _activeFlexibleTextureIds = CollectTextureIds(mesh);
+            _activeFlexibleTextureIds = CollectTextureIds(mesh, _activeFlexibleTextureIds);
             // A freeze rebuilds the flexible prims once at the frozen clock; without this the shadow map
             // could keep the pre-freeze flexible pose for the whole session (the two-state regression bug).
             _shadowNeedsCapture = true;
@@ -14560,7 +14792,40 @@ namespace LibFopSLop.Avalonia.Controls
             _hudSelfId = selfId;
             _hudAspect = aspect;
             var hudSnapshot = scene.CaptureHud(selfId);
-            var mesh = hudSnapshot is null ? null : WorldHudOverlayBuilder.Build(hudSnapshot, selfId, aspect);
+            if (hudSnapshot is not null)
+            {
+                // The global scene/avatar revisions advance for every resident and object, but the
+                // HUD mesh only changes when the self avatar's HUD subtree (or a skinned HUD pose)
+                // actually changes. Comparing the captured HUD signature avoids rebuilding and
+                // re-uploading the same mesh every scan interval in a busy region.
+                long signature;
+                lock (scene.AvatarSkinFrameLock)
+                {
+                    signature = ComputeHudSignature(hudSnapshot, selfId);
+                }
+                if (identityChanged == false && _hudContentSignatureValid == true && signature == _hudContentSignature)
+                {
+                    return;
+                }
+
+                _hudContentSignature = signature;
+                _hudContentSignatureValid = true;
+            }
+            else
+            {
+                _hudContentSignatureValid = false;
+            }
+
+            WorldMesh? mesh = null;
+            if (hudSnapshot is not null)
+            {
+                // The HUD mesh may read published avatar poses for skinned HUD parts; synchronize
+                // with the animation tick's reusable pose buffers.
+                lock (scene.AvatarSkinFrameLock)
+                {
+                    mesh = WorldHudOverlayBuilder.Build(hudSnapshot, selfId, aspect);
+                }
+            }
             if (mesh is null)
             {
                 _activeHudMesh = null;
@@ -14588,9 +14853,66 @@ namespace LibFopSLop.Avalonia.Controls
             // HUD-only textures are not referenced by any other active mesh; tracking them keeps the
             // upload queue, the missing-texture refill and the VRAM trim from treating them as unused
             // and leaving every HUD face on the white fallback texture.
-            _activeHudTextureIds = CollectTextureIds(mesh);
+            _activeHudTextureIds = CollectTextureIds(mesh, _activeHudTextureIds);
             _activeTextureIdCache = null;
             EnqueueMissingActiveTextures();
+        }
+
+        private static long ComputeHudSignature(WorldSceneSnapshot snapshot, Guid selfId)
+        {
+            var hash = new HashCode();
+            hash.Add(selfId);
+            var hasSkinned = false;
+            foreach (var worldObject in snapshot.Objects)
+            {
+                hash.Add(RuntimeHelpers.GetHashCode(worldObject));
+                hash.Add(worldObject.Id);
+                hash.Add(worldObject.Shape);
+                hash.Add(worldObject.AttachmentPoint);
+                hash.Add(worldObject.ParentLocalId);
+                hash.Add(worldObject.Position);
+                hash.Add(worldObject.Rotation);
+                hash.Add(worldObject.Scale);
+                hash.Add(worldObject.Color);
+                hash.Add(worldObject.FaceMaterials.Count);
+                if (worldObject.FaceMaterials.Count > 0)
+                {
+                    hash.Add(RuntimeHelpers.GetHashCode(worldObject.FaceMaterials));
+                }
+                if (worldObject.Geometry is { } geometry)
+                {
+                    hash.Add(RuntimeHelpers.GetHashCode(geometry));
+                    if (geometry.Skin is not null)
+                    {
+                        hasSkinned = true;
+                    }
+                }
+            }
+
+            if (hasSkinned == true
+                && snapshot.AvatarPoses.TryGetValue(selfId, out var pose) == true)
+            {
+                hash.Add(pose.WorldMatrices.Length);
+                foreach (var matrix in pose.WorldMatrices)
+                {
+                    hash.Add(matrix);
+                }
+            }
+
+            if (snapshot.AvatarAttachmentSkins.Count > 0)
+            {
+                foreach (var pair in snapshot.AvatarAttachmentSkins)
+                {
+                    hash.Add(pair.Key);
+                    hash.Add(pair.Value.Length);
+                    foreach (var matrix in pair.Value)
+                    {
+                        hash.Add(matrix);
+                    }
+                }
+            }
+
+            return hash.ToHashCode();
         }
 
         /// <summary>
@@ -14638,6 +14960,7 @@ namespace LibFopSLop.Avalonia.Controls
             SetCullFace(api, true);
             api.SetCullFace(OpenGlApi.Back);
             api.Disable(OpenGlApi.Blend);
+            InvalidateBlendStateCache();
             api.Clear(OpenGlApi.DepthBufferBit);
             api.UseProgram(_program);
             var aspect = pixelWidth / (float)pixelHeight;
@@ -14659,6 +14982,7 @@ namespace LibFopSLop.Avalonia.Controls
             api.Uniform1f(_atmosFogEnabledLocation, 0);
             api.Uniform1f(_waterFogEnabledLocation, 0);
             api.Uniform1f(_skinLocations.Enabled, 0);
+            _skinLocations.EnabledValue = 0f;
             api.BindVertexArray(_hudVertexArray);
             foreach (var batch in _activeHudMesh.Batches)
             {
@@ -15078,6 +15402,7 @@ namespace LibFopSLop.Avalonia.Controls
             int mainWidth = 0,
             int mainHeight = 0)
         {
+            InvalidateBlendStateCache();
             var scenePassStart = mainView == true ? Stopwatch.GetTimestamp() : 0L;
             if (mainView == true)
             {
@@ -15290,6 +15615,7 @@ namespace LibFopSLop.Avalonia.Controls
                 _sceneTransparentSortTicks += Stopwatch.GetTimestamp() - sortStart;
             }
 
+            InvalidateBlendStateCache();
             DrawTransparentList(transparentPost);
 
             if (mainView == true)
@@ -15306,6 +15632,7 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             api.Uniform1f(_skinLocations.Enabled, 0);
+            _skinLocations.EnabledValue = 0f;
             if (mainView == true)
             {
                 _sceneDrawMilliseconds = _sceneDrawTicks * 1000.0 / Stopwatch.Frequency;
@@ -15641,6 +15968,58 @@ namespace LibFopSLop.Avalonia.Controls
             _drawCullFaceCalls++;
         }
 
+        private void InvalidateBlendStateCache()
+        {
+            _blendEnabledState = null;
+            _depthMaskState = null;
+            _hasCachedBlendFunc = false;
+        }
+
+        private void SetBlendEnabled(OpenGlApi api, bool enabled)
+        {
+            if (_blendEnabledState == enabled)
+            {
+                return;
+            }
+
+            if (enabled)
+            {
+                api.Enable(OpenGlApi.Blend);
+            }
+            else
+            {
+                api.Disable(OpenGlApi.Blend);
+            }
+
+            _blendEnabledState = enabled;
+        }
+
+        private void SetDepthMask(OpenGlApi api, bool enabled)
+        {
+            if (_depthMaskState == enabled)
+            {
+                return;
+            }
+
+            api.DepthMask(enabled);
+            _depthMaskState = enabled;
+        }
+
+        private void SetSceneBlendFunc(OpenGlApi api, uint source, uint destination)
+        {
+            if (_hasCachedBlendFunc == true
+                && _cachedBlendSource == source
+                && _cachedBlendDestination == destination)
+            {
+                return;
+            }
+
+            api.BlendFunc(source, destination);
+            _cachedBlendSource = source;
+            _cachedBlendDestination = destination;
+            _hasCachedBlendFunc = true;
+        }
+
         /// <summary>
         /// Diagnostics override for the legacy emboss bump: 0 uses each material's own bump value,
         /// 1/2/3 force brightness/darkness/both on every classic material for an A/B capture.
@@ -15951,8 +16330,8 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 // The exclusion mask pass writes only the alpha channel (the caller masks colour)
                 // and must replace alpha rather than blend it, so blending stays disabled.
-                api.Disable(OpenGlApi.Blend);
-                api.DepthMask(false);
+                SetBlendEnabled(api, false);
+                SetDepthMask(api, false);
             }
             else if (avatarTransparentPass != 0)
             {
@@ -15961,30 +16340,30 @@ namespace LibFopSLop.Avalonia.Controls
                 //   1/3 = colour passes with depth writes off, culling off;
                 //   2   = depth-only pass (colour mask off, depth writes on);
                 //   4/5 = below 64x64 px: inside faces (front-cull) then outside faces (back-cull).
-                api.Enable(OpenGlApi.Blend);
-                api.BlendFunc(OpenGlApi.SourceAlpha, OpenGlApi.OneMinusSourceAlpha);
+                SetBlendEnabled(api, true);
+                SetSceneBlendFunc(api, OpenGlApi.SourceAlpha, OpenGlApi.OneMinusSourceAlpha);
                 switch (avatarTransparentPass)
                 {
                     case 2:
-                        api.Disable(OpenGlApi.Blend);
-                        api.DepthMask(true);
+                        SetBlendEnabled(api, false);
+                        SetDepthMask(api, true);
                         api.ColorMask(false, false, false, false);
                         SetCullFace(api, false);
                         break;
                     case 4:
-                        api.DepthMask(false);
+                        SetDepthMask(api, false);
                         api.ColorMask(true, true, true, true);
                         SetCullFace(api, true);
                         api.SetCullFace(OpenGlApi.Front);
                         break;
                     case 5:
-                        api.DepthMask(true);
+                        SetDepthMask(api, true);
                         api.ColorMask(true, true, true, true);
                         SetCullFace(api, true);
                         api.SetCullFace(OpenGlApi.Back);
                         break;
                     default:
-                        api.DepthMask(false);
+                        SetDepthMask(api, false);
                         api.ColorMask(true, true, true, true);
                         SetCullFace(api, false);
                         break;
@@ -15992,14 +16371,14 @@ namespace LibFopSLop.Avalonia.Controls
             }
             else if (material.AlphaMode == WorldAlphaMode.Blend)
             {
-                api.Enable(OpenGlApi.Blend);
-                api.BlendFunc(OpenGlApi.SourceAlpha, OpenGlApi.OneMinusSourceAlpha);
-                api.DepthMask(false);
+                SetBlendEnabled(api, true);
+                SetSceneBlendFunc(api, OpenGlApi.SourceAlpha, OpenGlApi.OneMinusSourceAlpha);
+                SetDepthMask(api, false);
             }
             else
             {
-                api.Disable(OpenGlApi.Blend);
-                api.DepthMask(true);
+                SetBlendEnabled(api, false);
+                SetDepthMask(api, true);
             }
 
             if (_sceneTimingActive == true)
@@ -16601,7 +16980,10 @@ namespace LibFopSLop.Avalonia.Controls
                 return cached;
             }
 
-            var textures = new HashSet<Guid>(_activeHudTextureIds);
+            var nextIndex = 1 - _activeTextureIdPublishedIndex;
+            var textures = _activeTextureIdBuffers[nextIndex];
+            textures.Clear();
+            textures.UnionWith(_activeHudTextureIds);
             textures.UnionWith(_activeAvatarTextureIds);
             textures.UnionWith(_activeStaticTextureIds);
             textures.UnionWith(_activeRemoteAvatarTextureIds);
@@ -16609,6 +16991,7 @@ namespace LibFopSLop.Avalonia.Controls
             textures.UnionWith(_activeEnvironmentTextureIds);
             textures.Remove(Guid.Empty);
             _activeTextureIdCache = textures;
+            _activeTextureIdPublishedIndex = nextIndex;
             Scene?.SetActiveTextureIds(textures);
             return textures;
         }
@@ -19282,6 +19665,12 @@ namespace LibFopSLop.Avalonia.Controls
             /// </summary>
             public float EnabledValue { get; set; } = float.NaN;
 
+            public float PaletteSizeRows { get; set; } = float.NaN;
+
+            public float BaseValue { get; set; } = float.NaN;
+
+            public float RootValue { get; set; } = float.NaN;
+
             public void Load(OpenGlApi api, uint program)
             {
                 Palette = api.GetUniformLocation(program, "uSkinPalette");
@@ -19292,6 +19681,9 @@ namespace LibFopSLop.Avalonia.Controls
                 api.Uniform1i(Palette, SkinPaletteTextureUnit);
                 api.Uniform1f(Enabled, 0);
                 EnabledValue = 0f;
+                PaletteSizeRows = float.NaN;
+                BaseValue = float.NaN;
+                RootValue = float.NaN;
             }
         }
 

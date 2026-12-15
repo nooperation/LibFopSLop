@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using Avalonia.Threading;
@@ -125,12 +126,21 @@ namespace LibFopSLop.Avalonia.ViewModels
         // scene object instance remains. Linked prims resolve their parent chain every pass otherwise.
         private readonly Dictionary<Guid, TextureDemandPosition> _textureDemandPositions = [];
         private long _textureDemandPositionsGeneration = -1;
-        private readonly record struct TextureDemandPosition(WorldSceneObject WorldObject, Vector3 Position, float Radius);
+        private readonly record struct TextureDemandPosition(
+            WorldSceneObject WorldObject,
+            Vector3 Position,
+            float Radius,
+            bool PositionFromPose,
+            long TransformVersion,
+            Guid[] Textures);
+        private readonly HashSet<Guid> _textureDemandTextureSet = [];
+        private readonly List<Guid> _textureDemandTextureList = [];
         private Vector3 _renderObjectLodScanCameraPosition;
         private Vector3 _renderObjectLodScanCameraForward;
         private bool _renderObjectLodScanHasCameraForward;
         private long _renderObjectLodScanMeshTicks;
         private long _renderObjectLodScanDemandTicks;
+        private long _renderObjectLodScanTransformVersion;
         private readonly WorldTextureAssetService _worldTextureAssets = new(new DecodedTextureDiskCache(ResolveDecodedTextureCacheDirectory()));
 
         /// <summary>Diagnostics: the decoded world texture cache (its CacheBytes/UpgradedBytes feed /memory).</summary>
@@ -256,6 +266,91 @@ namespace LibFopSLop.Avalonia.ViewModels
         private readonly Dictionary<Guid, SecondLifeAnimationSample> _avatarBlendedSamples = new();
         /// <summary>The last fully composed skeleton pose per avatar (animation + point-at), for /skeleton.</summary>
         private readonly Dictionary<Guid, SecondLifeSkeletonPose> _avatarSkeletonPoses = new();
+        /// <summary>Matrix-only pose copies published to the renderer/overlay builders each tick.</summary>
+        private readonly Dictionary<Guid, SecondLifeSkeletonPose> _avatarPublishedPoses = new();
+        /// <summary>Reusable full pose buffers for the 30 Hz tick (Primary plus a lazy alternate for rebuilds).</summary>
+        private readonly Dictionary<Guid, AvatarPoseBuffers> _avatarPoseBuffers = new();
+
+        private sealed class AvatarPoseBuffers
+        {
+            public SecondLifeSkeletonPose Primary { get; } = SecondLifeAvatarGeometryBuilder.CreateDefaultPose();
+
+            public SecondLifeSkeletonPose Alternate { get; private set; } = null!;
+
+            public SecondLifeSkeletonPose Other(SecondLifeSkeletonPose current)
+            {
+                if (ReferenceEquals(current, Primary) == false)
+                {
+                    return Primary;
+                }
+
+                return Alternate ??= SecondLifeAvatarGeometryBuilder.CreateDefaultPose();
+            }
+
+            private SecondLifeSkeletonPose? _publishedPrimary;
+            private SecondLifeSkeletonPose? _publishedAlternate;
+            private int _publishedIndex = 1;
+
+            /// <summary>
+            /// Alternates two matrix-only published pose buffers; readers synchronize on the scene's
+            /// AvatarSkinFrameLock while reading WorldMatrices, and the tick copies under that lock.
+            /// </summary>
+            public SecondLifeSkeletonPose NextPublishedPose(int boneCount)
+            {
+                var next = _publishedIndex == 0 ? 1 : 0;
+                _publishedIndex = next;
+                if (next == 0)
+                {
+                    if (_publishedPrimary is null || _publishedPrimary.WorldMatrices.Length != boneCount)
+                    {
+                        _publishedPrimary = SecondLifeSkeletonPose.CreatePublishedBuffer(boneCount);
+                    }
+
+                    return _publishedPrimary;
+                }
+
+                if (_publishedAlternate is null || _publishedAlternate.WorldMatrices.Length != boneCount)
+                {
+                    _publishedAlternate = SecondLifeSkeletonPose.CreatePublishedBuffer(boneCount);
+                }
+
+                return _publishedAlternate;
+            }
+
+            private SecondLifeAnimationSample? _overrideSample;
+
+            /// <summary>
+            /// Reusable sample for look-at/point-at/constraint rebuilds when no animation sample was
+            /// blended (blank animation array): all rotations are cleared before applying overrides.
+            /// Caller holds _avatarSampleLock.
+            /// </summary>
+            public SecondLifeAnimationSample RentOverrideSample(int boneCount)
+            {
+                if (_overrideSample is null || _overrideSample.Rotations.Length != boneCount)
+                {
+                    _overrideSample = new SecondLifeAnimationSample(
+                        new Quaternion?[boneCount],
+                        Array.Empty<Vector3?>());
+                }
+                else
+                {
+                    Array.Clear(_overrideSample.Rotations, 0, _overrideSample.Rotations.Length);
+                }
+
+                return _overrideSample;
+            }
+        }
+
+        private AvatarPoseBuffers GetAvatarPoseBuffers(Guid avatarId)
+        {
+            if (_avatarPoseBuffers.TryGetValue(avatarId, out var buffers) == false)
+            {
+                buffers = new AvatarPoseBuffers();
+                _avatarPoseBuffers[avatarId] = buffers;
+            }
+
+            return buffers;
+        }
         // LLKeyframeMotion joint-constraint state per (avatar, animation, constraint index). The solver
         // keeps a pelvis-space position history between ticks for the intermediate-joint smoothing.
         private readonly Dictionary<(Guid AvatarId, Guid AnimationId, int Index), SecondLifeConstraintRuntime> _avatarConstraintStates = new();
@@ -274,6 +369,10 @@ namespace LibFopSLop.Avalonia.ViewModels
         private readonly Dictionary<Guid, uint> _avatarHandPoses = new();
         private readonly Dictionary<Guid, AvatarHandPoseBlend> _avatarHandPoseBlends = new();
         private const uint DefaultHandPose = 1; // LLHandMotion::HAND_POSE_RELAXED
+        // Blinks and hand poses are tiny head/hand morphs. Rebuilding a full body mesh for them
+        // rebuilds and re-skins the peer's entire overlay fragment; beyond this radius they are
+        // sub-pixel, so keep the last built morph for distant peers (the self avatar always updates).
+        private const float MorphGeometryUpdateDistanceSquared = 16f * 16f;
 
         /// <summary>
         /// An in-progress hand pose cross-fade (LLHandMotion blends morph weights over
@@ -328,11 +427,34 @@ namespace LibFopSLop.Avalonia.ViewModels
         private readonly List<WorldSceneObject> _animationObjectBuffer = [];
         private readonly List<(Guid AvatarId, float DistanceSquared)> _animationRemoteAvatars = [];
         private readonly HashSet<Guid> _animationFullRemoteAvatars = [];
-        // These are cleared at the start of each tick. Local transform/skin dictionaries and avatar
-        // roots stay per-tick because the published WorldAvatarSkinFrame retains them.
+        // These are cleared at the start of each tick. The local-transform dictionary is reused
+        // through a two-buffer handshake with the renderer (AvatarSkinFrameLock); avatar roots and
+        // skin dictionaries stay per-tick because the published WorldAvatarSkinFrame retains them.
         private readonly Dictionary<Guid, Matrix4x4> _animationAttachmentTransforms = [];
+        private readonly Dictionary<Guid, Matrix4x4>[] _animationAttachmentLocalTransformBuffers = [[], []];
+        private int _animationAttachmentLocalTransformPublishedIndex;
         private readonly HashSet<Guid> _animationActiveAvatars = [];
         private readonly List<(SecondLifeAnimationSample Sample, int[] Priorities, float Weight)> _animationSamples = [];
+        // Sample buffers are reused across avatars within a tick; per-avatar blended output buffers
+        // live in _avatarBlendedSamples and are mutated under _avatarSampleLock so diagnostics can
+        // take a consistent copy.
+        private readonly object _avatarSampleLock = new();
+        private readonly List<SecondLifeAnimationSample> _animationSampleBufferPool = [];
+        private int _animationSampleBufferUsed;
+        private readonly List<(int Index, Quaternion Rotation)> _avatarConstraintPending = [];
+        private readonly HashSet<int> _avatarConstraintPendingJoints = [];
+        private readonly Dictionary<int, float> _animationPhysicsWeightsScratch = [];
+        private readonly List<(SecondLifeAnimationSample Sample, int[] Priorities, float Weight)> _animeshSamples = new(4);
+        private SecondLifeAnimationSample? _animeshBlendedScratch;
+        private SecondLifeSkeletonPose? _animeshPoseScratch;
+        private readonly List<Guid> _animationPruneScratch = [];
+        private readonly List<Guid> _avatarPruneScratch = [];
+        // The dynamic mesh rebuilds at ~8-10 Hz while the animation timer runs at 30 Hz; sampling
+        // animesh poses/palettes at 15 Hz keeps them fresher than every rebuild without paying the
+        // full 30 Hz pose+palette allocation cost.
+        private const double AnimeshPaletteUpdateSeconds = 1.0 / 15.0;
+        private long _lastAnimeshPaletteUpdateTimestamp;
+        private long _lastAnimeshPaletteUpdateRevision = -1;
         private readonly Dictionary<Guid, long> _textureRetryTimestamps = [];
         private int _missingTextureScanCursor;
         private long _missingTextureScanGeneration = -1;
@@ -341,6 +463,14 @@ namespace LibFopSLop.Avalonia.ViewModels
         private long _animationAvatarMilliseconds;
         private int _animationJellySkipped;
         private long _animationPublishMilliseconds;
+        private long _animationPrepAllocatedBytes;
+        private long _animationAvatarAllocatedBytes;
+        private long _animationPublishAllocatedBytes;
+        private long _animationSamplesAllocatedBytes;
+        private long _animationPoseAllocatedBytes;
+        private long _animationAttachmentAllocatedBytes;
+        private long _animationPhysicsAllocatedBytes;
+        private long _animationAnimeshAllocatedBytes;
         // Region-entry load milestones; -1 means the milestone has not been observed for the current region.
         private long _loadTimelineStartedTimestamp;
         private double _loadFirstTerrainMilliseconds = -1;
@@ -356,6 +486,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private readonly HashSet<Guid> _avatarAnimationInFlight = [];
         private static readonly IReadOnlyDictionary<Guid, Matrix4x4> s_emptyAttachmentTransforms = new Dictionary<Guid, Matrix4x4>();
         private static readonly IReadOnlyDictionary<Guid, Matrix4x4[]> s_emptyAttachmentSkins = new Dictionary<Guid, Matrix4x4[]>();
+        private static readonly IReadOnlyDictionary<Guid, SecondLifeSkeletonPose> s_emptyPoses = new Dictionary<Guid, SecondLifeSkeletonPose>();
         private static readonly IReadOnlyDictionary<int, float> s_emptyPhysicsWeights = new Dictionary<int, float>();
         private bool _attachmentBonesEnabled = true;
         private bool _physicsTestEnabled;
@@ -2293,15 +2424,21 @@ namespace LibFopSLop.Avalonia.ViewModels
                 RefreshNameTagDirectory();
             }
 
+            // Geometry depends on the visual parameters, the included face set and wearable weights,
+            // not on the texture ids/colours inside the face materials. A new bake texture that keeps
+            // the same included faces must not re-tessellate the whole body (and invalidate the
+            // avatar's overlay fragment geometry): only a changed geometry-options record rebuilds.
+            var options = CreateAvatarGeometryOptions(materials);
+            var optionsChanged = _avatarAppearanceOptions.TryGetValue(avatarId, out var cachedOptions) == false
+                || cachedOptions != options;
             var geometryNeedsRebuild = parametersChanged == true
-                || materialsChanged == true
+                || optionsChanged == true
                 || _avatarAppearanceGeometry.ContainsKey(avatarId) == false;
             WorldAvatarGeometry? geometry = _avatarAppearanceGeometry.TryGetValue(avatarId, out var cachedGeometry) == true
                 ? cachedGeometry
                 : null;
             if (geometryNeedsRebuild == true)
             {
-                var options = CreateAvatarGeometryOptions(materials);
                 _avatarAppearanceOptions[avatarId] = options;
                 geometry = TryBuildAvatarGeometry(
                     avatarId,
@@ -2918,6 +3055,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             Prune(_avatarCloudFirstSeen);
             PruneSet(_avatarTexturesEverLoaded);
             Prune(_avatarTitles);
+            Prune(_avatarSkeletonPoses);
+            Prune(_avatarPublishedPoses);
+            Prune(_avatarPoseBuffers);
 
             void Prune<T>(Dictionary<Guid, T> dictionary)
             {
@@ -2926,12 +3066,21 @@ namespace LibFopSLop.Avalonia.ViewModels
                     return;
                 }
 
-                foreach (var avatarId in dictionary.Keys.ToArray())
+                // Most ticks have no departed avatars; gather only stale keys into a reused list
+                // instead of allocating Keys.ToArray() for every dictionary at 30 Hz.
+                var stale = _avatarPruneScratch;
+                stale.Clear();
+                foreach (var pair in dictionary)
                 {
-                    if (activeAvatars.Contains(avatarId) == false)
+                    if (activeAvatars.Contains(pair.Key) == false)
                     {
-                        dictionary.Remove(avatarId);
+                        stale.Add(pair.Key);
                     }
+                }
+
+                for (var index = 0; index < stale.Count; index++)
+                {
+                    dictionary.Remove(stale[index]);
                 }
             }
 
@@ -2942,13 +3091,47 @@ namespace LibFopSLop.Avalonia.ViewModels
                     return;
                 }
 
-                foreach (var avatarId in set.ToArray())
+                var stale = _avatarPruneScratch;
+                stale.Clear();
+                foreach (var avatarId in set)
                 {
                     if (activeAvatars.Contains(avatarId) == false)
                     {
-                        set.Remove(avatarId);
+                        stale.Add(avatarId);
                     }
                 }
+
+                for (var index = 0; index < stale.Count; index++)
+                {
+                    set.Remove(stale[index]);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Removes entries whose avatar is no longer in the scene using a reused scratch list,
+        /// avoiding a Keys.ToArray() allocation per per-avatar dictionary on every animation tick.
+        /// </summary>
+        private void PruneInactiveFrom<T>(Dictionary<Guid, T> dictionary, HashSet<Guid> activeAvatars)
+        {
+            if (dictionary.Count == 0)
+            {
+                return;
+            }
+
+            var stale = _animationPruneScratch;
+            stale.Clear();
+            foreach (var pair in dictionary)
+            {
+                if (activeAvatars.Contains(pair.Key) == false)
+                {
+                    stale.Add(pair.Key);
+                }
+            }
+
+            for (var index = 0; index < stale.Count; index++)
+            {
+                dictionary.Remove(stale[index]);
             }
         }
 
@@ -3283,6 +3466,11 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             EnsureCloudParticleTexture();
+            var tickAllocatedStart = GC.GetAllocatedBytesForCurrentThread();
+            long avatarSamplesAllocated = 0;
+            long avatarPoseAllocated = 0;
+            long avatarAttachmentAllocated = 0;
+            long avatarPhysicsAllocated = 0;
             var stageStarted = Stopwatch.GetTimestamp();
             var objects = _animationObjectBuffer;
             // Walking the scene's parent index avoids copying every region prim at 30 Hz; only avatar
@@ -3349,12 +3537,18 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
             var attachmentTransforms = _animationAttachmentTransforms;
             attachmentTransforms.Clear();
-            var attachmentLocalTransforms = new Dictionary<Guid, Matrix4x4>();
+            // The renderer reads the published local-transform dictionary until the next frame;
+            // build into the other scratch buffer so a slow frame never sees a partially rewritten map.
+            var localTransformBufferIndex = 1 - _animationAttachmentLocalTransformPublishedIndex;
+            var attachmentLocalTransforms = _animationAttachmentLocalTransformBuffers[localTransformBufferIndex];
+            attachmentLocalTransforms.Clear();
             var attachmentSkins = new Dictionary<Guid, Matrix4x4[]>();
-            var avatarRoots = new Dictionary<Guid, WorldAvatarRoot>();
+            var avatarRoots = new Dictionary<Guid, WorldAvatarRoot>(Math.Clamp(objects.Count / 8, 8, 64));
             var geometryRequests = new List<AvatarGeometryRequest>();
             var remoteGeometryRequests = new List<AvatarGeometryRequest>();
             Interlocked.Exchange(ref _animationPrepMilliseconds, (long)Stopwatch.GetElapsedTime(stageStarted).TotalMilliseconds);
+            var prepAllocatedEnd = GC.GetAllocatedBytesForCurrentThread();
+            Interlocked.Exchange(ref _animationPrepAllocatedBytes, prepAllocatedEnd - tickAllocatedStart);
             stageStarted = Stopwatch.GetTimestamp();
 
             // Only the nearest peers render as full avatars; skip rebuilding poses for the proxy stand-ins.
@@ -3383,6 +3577,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
             }
 
+            _animationSampleBufferUsed = 0;
             var jellyAvatars = JellyAvatarColors;
             var jellySkipped = 0;
             foreach (var avatar in objects)
@@ -3454,6 +3649,16 @@ namespace LibFopSLop.Avalonia.ViewModels
                     }
                 }
 
+                IReadOnlyList<WorldSceneObject> avatarWorn = wornObjectsByAvatar.TryGetValue(avatar.Id, out var avatarWornList)
+                    ? avatarWornList
+                    : Array.Empty<WorldSceneObject>();
+                // A loaded mesh body hides the classic body mesh that carries the blink/hand-pose
+                // morphs; rebuilding it then invalidates the peer's whole overlay fragment (a 97k
+                // vertex outfit) for a morph that is not even drawn.
+                var showsClassicBody = _avatarAppearanceGeometry.ContainsKey(avatar.Id)
+                    && AvatarShowsClassicBody(avatarWorn);
+                var updatesMorphGeometry = showsClassicBody
+                    && (isSelfForStride || distanceSquared <= MorphGeometryUpdateDistanceSquared);
                 if (_avatarLocomotion.ContainsKey(avatar.Id) == true
                     && (_avatarMotionSamples.TryGetValue(avatar.Id, out var motionSample) == false
                         || Stopwatch.GetElapsedTime(motionSample.Timestamp, now).TotalSeconds >= 0.7))
@@ -3461,6 +3666,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     SetAvatarLocomotion(avatar.Id, AvatarLocomotion.Idle, 0);
                 }
 
+                var sampleAllocStart = GC.GetAllocatedBytesForCurrentThread();
                 SecondLifeAnimationSample? blended = null;
                 var activeHandPose = DefaultHandPose;
                 var handPosePriority = int.MinValue;
@@ -3502,22 +3708,32 @@ namespace LibFopSLop.Avalonia.ViewModels
                             activeHandPose = entry.Animation.HandPose;
                         }
 
-                        var animationSample = entry.Animation.Sample(skeleton, entry.Animation.ResolveTime(elapsed));
+                        var animationSample = RentAnimationSampleBuffer(skeleton.Bones.Count);
+                        entry.Animation.SampleInto(skeleton, entry.Animation.ResolveTime(elapsed), animationSample);
                         if (WorldAvatarOverlayBuilder.DebugIgnoreAnimationPositions == true)
                         {
-                            animationSample = new SecondLifeAnimationSample(
-                                animationSample.Rotations,
-                                new Vector3?[skeleton.Bones.Count]);
+                            Array.Clear(animationSample.Positions, 0, animationSample.Positions.Length);
                         }
 
                         samples.Add((
                             animationSample,
-                            entry.Animation.GetJointPriorities(skeleton),
+                            entry.Animation.GetJointPrioritiesCached(skeleton),
                             weight));
                     }
 
-                    blended = SecondLifeAnimation.Blend(samples);
+                    if (samples.Count > 0)
+                    {
+                        var output = GetAvatarBlendedSampleBuffer(avatar.Id, skeleton.Bones.Count);
+                        lock (_avatarSampleLock)
+                        {
+                            SecondLifeAnimation.BlendInto(samples, output);
+                        }
+
+                        blended = output;
+                    }
                 }
+
+                avatarSamplesAllocated += GC.GetAllocatedBytesForCurrentThread() - sampleAllocStart;
 
                 // LLEditingMotion also requests a relaxed right hand (HAND_POSE_RELAXED_R) while a
                 // POINTAT hint is active, with its own Hand Pose Priority (lleditingmotion.cpp).
@@ -3552,7 +3768,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     handPoseBlend.LastBuild = 0;
                 }
 
-                if (handPoseBlend is not null
+                if (updatesMorphGeometry
+                    && handPoseBlend is not null
                     && _avatarAppearanceParameters.TryGetValue(avatar.Id, out var handPoseParameters)
                     && _avatarAppearanceOptions.TryGetValue(avatar.Id, out var handPoseOptions))
                 {
@@ -3592,7 +3809,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     || Math.Abs(blinkRight - blinkState.AppliedRight) >= 0.2f
                     || ((blinkLeft == 0f && blinkRight == 0f)
                         && (blinkState.AppliedLeft != 0f || blinkState.AppliedRight != 0f));
-                if (blinkChanged
+                if (updatesMorphGeometry
+                    && blinkChanged
                     && (blinkLeft > 0f || blinkRight > 0f || blinkState.AppliedLeft > 0f || blinkState.AppliedRight > 0f)
                     && _avatarAppearanceParameters.TryGetValue(avatar.Id, out var blinkParameters)
                     && _avatarAppearanceOptions.TryGetValue(avatar.Id, out var blinkOptions))
@@ -3631,13 +3849,10 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 if (blended is not null)
                 {
-                    _avatarBlendedSamples[avatar.Id] = blended;
+                    SetAvatarBlendedSample(avatar.Id, blended);
                 }
 
                 var wearableWeights = GetAvatarWearableWeights(avatar.Id);
-                IReadOnlyList<WorldSceneObject> avatarWorn = wornObjectsByAvatar.TryGetValue(avatar.Id, out var avatarWornList)
-                    ? avatarWornList
-                    : Array.Empty<WorldSceneObject>();
                 SecondLifeJointOverrides jointOverrides;
                 var jointOverrideSignature = JointOverrideSignature(avatarWorn);
                 if (_avatarJointOverrides.TryGetValue(avatar.Id, out var cachedJointOverrides) == true
@@ -3666,19 +3881,26 @@ namespace LibFopSLop.Avalonia.ViewModels
                         continue;
                     }
                 }
+                var poseAllocStart = GC.GetAllocatedBytesForCurrentThread();
                 SecondLifeSkeletonPose? pose = null;
+                var poseBuffers = GetAvatarPoseBuffers(avatar.Id);
                 try
                 {
                     // Physics morphs that move collision volumes reach rigged meshes through the pose, as in the viewer.
                     var physicsPoseWeights = _avatarPhysics.TryGetValue(avatar.Id, out var posePhysics) == true && posePhysics.HasDrivenWeights
                         ? posePhysics.DrivenWeights
                         : null;
-                    pose = SecondLifeAvatarGeometryBuilder.BuildPoseDefault(
+                    // Build into a reusable full pose (local/world transforms included) and publish only
+                    // a fresh matrix-only copy to the renderer/overlay builders.
+                    var currentPose = poseBuffers.Primary;
+                    SecondLifeAvatarGeometryBuilder.BuildPoseDefaultInto(
+                        currentPose,
                         parameters,
                         blended,
                         weightOverrides: physicsPoseWeights,
                         baseWeightOverrides: wearableWeights,
                         jointOverrides: jointOverrides);
+                    pose = currentPose;
 
                     // LLKeyframeMotion::applyConstraints runs the .anm joint constraints on the posed
                     // skeleton before the editing/look-at motions override their own joints.
@@ -3692,7 +3914,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                         now,
                         distanceSquared,
                         pose,
-                        blended) is { } constrained)
+                        blended,
+                        poseBuffers) is { } constrained)
                     {
                         blended = constrained.Blended;
                         pose = constrained.Pose;
@@ -3704,6 +3927,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                         avatar,
                         skeleton,
                         pose,
+                        poseBuffers.Other(pose),
+                        poseBuffers,
                         blended,
                         parameters,
                         physicsPoseWeights,
@@ -3715,7 +3940,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     {
                         blended = pointAtBlended;
                         pose = pointAtPose!;
-                        _avatarBlendedSamples[avatar.Id] = pointAtBlended!;
+                        SetAvatarBlendedSample(avatar.Id, pointAtBlended!);
                     }
 
                     // A received (or injected) LOOK_AT row turns the head, neck and torso like
@@ -3724,6 +3949,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                         avatar,
                         skeleton,
                         pose,
+                        poseBuffers.Other(pose),
+                        poseBuffers,
                         blended,
                         parameters,
                         physicsPoseWeights,
@@ -3735,10 +3962,19 @@ namespace LibFopSLop.Avalonia.ViewModels
                     {
                         blended = lookAtBlended;
                         pose = lookAtPose!;
-                        _avatarBlendedSamples[avatar.Id] = lookAtBlended!;
+                        SetAvatarBlendedSample(avatar.Id, lookAtBlended!);
                     }
 
                     _avatarSkeletonPoses[avatar.Id] = pose;
+                    var publishedPose = poseBuffers.NextPublishedPose(pose.WorldMatrices.Length);
+                    lock (RenderScene.AvatarSkinFrameLock)
+                    {
+                        pose.WorldMatrices.AsSpan().CopyTo(publishedPose.WorldMatrices);
+                        _avatarPublishedPoses[avatar.Id] = publishedPose;
+                    }
+
+                    avatarPoseAllocated += GC.GetAllocatedBytesForCurrentThread() - poseAllocStart;
+                    var attachmentAllocStart = GC.GetAllocatedBytesForCurrentThread();
 
                     // The body, its attachments and rigged meshes are all skinned on the GPU from this one pose, so held
                     // items and the hand can no longer drift apart while a geometry rebuild catches up. The frame's
@@ -3752,13 +3988,17 @@ namespace LibFopSLop.Avalonia.ViewModels
                     frame.LocalTransforms.Clear();
                     frame.Skins.Clear();
                     CollectAttachmentTransforms(objectsByLocalId, avatar, pose, jointOverrides, frame.Transforms, frame.LocalTransforms, avatarWorn);
-                    CollectAttachmentSkinPalettes(pose, avatarWorn, frame.Skins);
+                    // Rigged attachment skin matrices are composed by the render frame from the published
+                    // skeleton pose (WorldSkinSlot.InverseBind * pose.WorldMatrices[bone]); the tick no
+                    // longer allocates one Matrix4x4[] palette per worn rigged mesh.
+                    frame.Skins.Clear();
                     if (_avatarAppearanceGeometry.TryGetValue(avatar.Id, out var bodyGeometry) == true && bodyGeometry.Palette is { } recipe)
                     {
                         _avatarBodyPalettes[avatar.Id] = SecondLifeAvatarGeometryBuilder.EvaluatePalette(recipe, pose);
                     }
                     _avatarAttachmentFrames[avatar.Id] = frame;
                     MergeAvatarAttachmentFrame(avatar.Id, attachmentTransforms, attachmentLocalTransforms, attachmentSkins);
+                    avatarAttachmentAllocated += GC.GetAllocatedBytesForCurrentThread() - attachmentAllocStart;
                 }
                 catch (Exception exception)
                 {
@@ -3775,6 +4015,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 // The viewer runs the same spring/damper physics for every avatar. Peer physics tuning
                 // parameters are transmitted in the appearance; the driven morph values are not.
                 var physicsChanged = false;
+                var physicsAllocStart = GC.GetAllocatedBytesForCurrentThread();
                 if (pose is not null && hasAppearance == true)
                 {
                     if (_avatarPhysics.TryGetValue(avatar.Id, out var physics) == false)
@@ -3788,18 +4029,21 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                     if (physics is not null)
                     {
-                        var physicsWeights = SecondLifeAvatarGeometryBuilder.DecodeDefaultWeights(
+                        SecondLifeAvatarGeometryBuilder.DecodeDefaultWeightsInto(
                             parameters,
-                            wearableWeights);
+                            wearableWeights,
+                            _animationPhysicsWeightsScratch);
                         physicsChanged = physics.Update(
                             now / (double)Stopwatch.Frequency,
                             pose,
-                            physicsWeights,
+                            _animationPhysicsWeightsScratch,
                             avatar.Position,
                             avatar.Rotation,
                             _physicsTestEnabled);
                     }
                 }
+
+                avatarPhysicsAllocated += GC.GetAllocatedBytesForCurrentThread() - physicsAllocStart;
 
                 // Animation reaches the body through the palette; only physics morphs change the bind-pose vertices
                 // (LLPolyMorphTarget), so they are the one reason to rebuild a body after its appearance.
@@ -3819,15 +4063,34 @@ namespace LibFopSLop.Avalonia.ViewModels
                     continue;
                 }
 
+                // Peers outside the camera view cone do not need body morphs updated: the overlay still
+                // draws their last pose, and this object stays in _avatarPhysicsGeometryPending so the
+                // next tick that turns the camera toward them rebuilds immediately (subject to the
+                // distance tier below). This avoids rebuilding/republishing overlays for crowd members
+                // behind or beside the camera at every physics cadence.
+                if (isSelfAvatar == false
+                    && hasCameraForward == true
+                    && distanceSquared > 4f * 4f
+                    && Vector3.Dot(avatar.Position - cameraPosition, cameraForward)
+                        < 0.5f * MathF.Sqrt(distanceSquared + 0.0001f))
+                {
+                    continue;
+                }
+
                 // A physics rebuild also rebuilds the overlay that holds the body. Peers are paced by distance and distant
                 // jiggle is skipped, so a moving crowd does not keep the remote overlay rebuilding back to back.
+                // Remote avatar geometry updates are the main steady-state allocation/CPU source in a crowd:
+                // each body rebuild invalidates the overlay fragment and republishes ~12 MB of merged GPU
+                // buffers. Tier the interval so only peers close enough to notice the jiggle exceed 1 Hz.
                 var geometryIntervalSeconds = isSelfAvatar
                     ? 0.0
                     : distanceSquared > 24f * 24f
                         ? double.PositiveInfinity
-                        : distanceSquared > 8f * 8f
-                            ? 1.0
-                            : 0.5;
+                        : distanceSquared > 12f * 12f
+                            ? 2.0
+                            : distanceSquared > 4f * 4f
+                                ? 1.0
+                                : 0.5;
                 if (geometryIntervalSeconds > 0
                     && _avatarGeometryRequestTimestamps.TryGetValue(avatar.Id, out var lastGeometryRequest)
                     && Stopwatch.GetElapsedTime(lastGeometryRequest, now).TotalSeconds < geometryIntervalSeconds)
@@ -3845,7 +4108,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                     MergeHandPoseWeights(
                         physicsOverrides,
                         _avatarHandPoses.GetValueOrDefault(avatar.Id, DefaultHandPose)),
-                    wearableWeights?.ToDictionary(pair => pair.Key, pair => pair.Value),
+                    // The wearable weights dictionary is replaced wholesale when the composition
+                    // changes and the background builder only reads it while the request is current.
+                    wearableWeights,
                     previousGeometry);
                 _avatarGeometryRequestTimestamps[avatar.Id] = now;
                 _avatarPhysicsGeometryPending.Remove(avatar.Id);
@@ -3871,52 +4136,25 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             Interlocked.Exchange(ref _animationAvatarMilliseconds, (long)Stopwatch.GetElapsedTime(stageStarted).TotalMilliseconds);
             Interlocked.Exchange(ref _animationJellySkipped, jellySkipped);
+            var avatarAllocatedEnd = GC.GetAllocatedBytesForCurrentThread();
+            Interlocked.Exchange(ref _animationAvatarAllocatedBytes, avatarAllocatedEnd - prepAllocatedEnd);
+            Interlocked.Exchange(ref _animationSamplesAllocatedBytes, avatarSamplesAllocated);
+            Interlocked.Exchange(ref _animationPoseAllocatedBytes, avatarPoseAllocated);
+            Interlocked.Exchange(ref _animationAttachmentAllocatedBytes, avatarAttachmentAllocated);
+            Interlocked.Exchange(ref _animationPhysicsAllocatedBytes, avatarPhysicsAllocated);
             stageStarted = Stopwatch.GetTimestamp();
 
-            foreach (var avatarId in _avatarPhysics.Keys.ToArray())
-            {
-                if (activeAvatars.Contains(avatarId) == false)
-                {
-                    _avatarPhysics.Remove(avatarId);
-                }
-            }
-            foreach (var avatarId in _avatarBodyPalettes.Keys.ToArray())
-            {
-                if (activeAvatars.Contains(avatarId) == false)
-                {
-                    _avatarBodyPalettes.Remove(avatarId);
-                }
-            }
+            PruneInactiveFrom(_avatarPhysics, activeAvatars);
+            PruneInactiveFrom(_avatarBodyPalettes, activeAvatars);
             _avatarPhysicsGeometryPending.IntersectWith(activeAvatars);
-            foreach (var avatarId in _avatarBlendedSamples.Keys.ToArray())
+            lock (_avatarSampleLock)
             {
-                if (activeAvatars.Contains(avatarId) == false)
-                {
-                    _avatarBlendedSamples.Remove(avatarId);
-                }
+                PruneInactiveFrom(_avatarBlendedSamples, activeAvatars);
             }
-            foreach (var avatarId in _avatarJointOverrides.Keys.ToArray())
-            {
-                if (activeAvatars.Contains(avatarId) == false)
-                {
-                    _avatarJointOverrides.Remove(avatarId);
-                    _avatarJointOverrideSignatures.Remove(avatarId);
-                }
-            }
-            foreach (var avatarId in _avatarAttachmentFrames.Keys.ToArray())
-            {
-                if (activeAvatars.Contains(avatarId) == false)
-                {
-                    _avatarAttachmentFrames.Remove(avatarId);
-                }
-            }
-            foreach (var avatarId in _avatarGeometryRequestTimestamps.Keys.ToArray())
-            {
-                if (activeAvatars.Contains(avatarId) == false)
-                {
-                    _avatarGeometryRequestTimestamps.Remove(avatarId);
-                }
-            }
+            PruneInactiveFrom(_avatarJointOverrides, activeAvatars);
+            PruneInactiveFrom(_avatarJointOverrideSignatures, activeAvatars);
+            PruneInactiveFrom(_avatarAttachmentFrames, activeAvatars);
+            PruneInactiveFrom(_avatarGeometryRequestTimestamps, activeAvatars);
 
             // Per-avatar appearance state lives only while the avatar is in the scene. The removal
             // event clears most of it, but a busy region cycles thousands of unique visitors and any
@@ -3925,19 +4163,52 @@ namespace LibFopSLop.Avalonia.ViewModels
             // the current avatar count instead of the session's visitor count.
             PruneInactiveAvatarState(activeAvatars);
 
-            UpdateAnimeshPalettes(_session.Client, skeleton, now);
+            var animeshRevision = Interlocked.Read(ref _animeshPaletteRevision);
+            var animeshUpdateDue = _animeshPlaybacks.Count == 0
+                || animeshRevision != _lastAnimeshPaletteUpdateRevision
+                || _lastAnimeshPaletteUpdateTimestamp == 0
+                || Stopwatch.GetElapsedTime(_lastAnimeshPaletteUpdateTimestamp, now).TotalSeconds >= AnimeshPaletteUpdateSeconds;
+            if (animeshUpdateDue == true)
+            {
+                var animeshAllocStart = GC.GetAllocatedBytesForCurrentThread();
+                UpdateAnimeshPalettes(_session.Client, skeleton, now);
+                _lastAnimeshPaletteUpdateTimestamp = now;
+                _lastAnimeshPaletteUpdateRevision = Interlocked.Read(ref _animeshPaletteRevision);
+                Interlocked.Exchange(ref _animationAnimeshAllocatedBytes, GC.GetAllocatedBytesForCurrentThread() - animeshAllocStart);
+            }
+            else
+            {
+                Interlocked.Exchange(ref _animationAnimeshAllocatedBytes, 0);
+            }
 
             ResolveAttachmentChildren(objects, objectsByLocalId, attachmentTransforms, attachmentLocalTransforms);
             RenderScene.SetAvatarAttachmentTransforms(
                 _attachmentBonesEnabled == true ? attachmentTransforms : s_emptyAttachmentTransforms,
                 _attachmentBonesEnabled == true ? attachmentLocalTransforms : s_emptyAttachmentTransforms);
-            RenderScene.SetAvatarAttachmentSkins(_attachmentBonesEnabled == true ? attachmentSkins : s_emptyAttachmentSkins);
-            RenderScene.SetAvatarSkinFrame(new WorldAvatarSkinFrame(
+            var avatarPoses = new Dictionary<Guid, SecondLifeSkeletonPose>(activeAvatars.Count);
+            foreach (var avatarId in activeAvatars)
+            {
+                if (_avatarPublishedPoses.TryGetValue(avatarId, out var activePose) == true)
+                {
+                    avatarPoses[avatarId] = activePose;
+                }
+            }
+
+            var publishedLocalTransforms = _attachmentBonesEnabled == true ? attachmentLocalTransforms : s_emptyAttachmentTransforms;
+            var skinFrame = new WorldAvatarSkinFrame(
                 avatarRoots,
                 new Dictionary<Guid, Matrix4x4[]>(_avatarBodyPalettes),
-                _attachmentBonesEnabled == true ? attachmentLocalTransforms : s_emptyAttachmentTransforms,
+                publishedLocalTransforms,
                 _attachmentBonesEnabled == true ? attachmentSkins : s_emptyAttachmentSkins,
-                ++_avatarSkinFrameVersion));
+                ++_avatarSkinFrameVersion)
+            {
+                Poses = _attachmentBonesEnabled == true ? avatarPoses : s_emptyPoses,
+            };
+            lock (RenderScene.AvatarSkinFrameLock)
+            {
+                RenderScene.SetAvatarSkinFrame(skinFrame);
+                _animationAttachmentLocalTransformPublishedIndex = localTransformBufferIndex;
+            }
             if (geometryRequests.Count > 0)
             {
                 _selfAvatarGeometryBuildInFlight = true;
@@ -3950,6 +4221,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             Interlocked.Exchange(ref _animationPublishMilliseconds, (long)Stopwatch.GetElapsedTime(stageStarted).TotalMilliseconds);
+            Interlocked.Exchange(ref _animationPublishAllocatedBytes, GC.GetAllocatedBytesForCurrentThread() - avatarAllocatedEnd);
         }
 
         /// <summary>
@@ -4057,7 +4329,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             var palettes = new Dictionary<Guid, Matrix4x4[]>(_animeshPlaybacks.Count);
-            var samples = new List<(SecondLifeAnimationSample Sample, int[] Priorities, float Weight)>(4);
+            var samples = _animeshSamples;
+            var poseScratch = _animeshPoseScratch ??= SecondLifeAvatarGeometryBuilder.CreateDefaultPose();
             foreach (var (objectId, playback) in _animeshPlaybacks)
             {
                 // Fetch whatever the signaled set needs. Each animation's clock starts when its own
@@ -4081,6 +4354,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
 
                 samples.Clear();
+                _animationSampleBufferUsed = 0;
                 foreach (var animationId in playback.Sequences.Keys)
                 {
                     if (playback.Animations.TryGetValue(animationId, out var animation) == false
@@ -4096,20 +4370,33 @@ namespace LibFopSLop.Avalonia.ViewModels
                         continue;
                     }
 
+                    var animationSample = RentAnimationSampleBuffer(skeleton.Bones.Count);
+                    animation.SampleInto(skeleton, animation.ResolveTime(elapsed), animationSample);
                     samples.Add((
-                        animation.Sample(skeleton, animation.ResolveTime(elapsed)),
-                        animation.GetJointPriorities(skeleton),
+                        animationSample,
+                        animation.GetJointPrioritiesCached(skeleton),
                         weight));
                 }
 
-                var sample = SecondLifeAnimation.Blend(samples);
-                if (sample is null)
+                if (samples.Count == 0)
                 {
                     continue;
                 }
 
-                var pose = SecondLifeAvatarGeometryBuilder.BuildPoseDefault(ReadOnlySpan<byte>.Empty, sample);
-                palettes[objectId] = WorldMeshSkinPalette.Build(skeleton, skin, pose);
+                var sample = _animeshBlendedScratch;
+                if (sample is null
+                    || sample.Rotations.Length != skeleton.Bones.Count
+                    || sample.Positions.Length != skeleton.Bones.Count)
+                {
+                    sample = new SecondLifeAnimationSample(
+                        new Quaternion?[skeleton.Bones.Count],
+                        new Vector3?[skeleton.Bones.Count]);
+                    _animeshBlendedScratch = sample;
+                }
+
+                SecondLifeAnimation.BlendInto(samples, sample);
+                SecondLifeAvatarGeometryBuilder.BuildPoseDefaultInto(poseScratch, ReadOnlySpan<byte>.Empty, sample);
+                palettes[objectId] = WorldMeshSkinPalette.Build(skeleton, skin, poseScratch);
             }
 
             var keysChanged = palettes.Count != _animeshPalettes.Count;
@@ -4322,6 +4609,37 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// its head/upper/lower baked textures are missing. RenderUnloadedAvatar draws a default body
         /// instead; the self avatar and the offline fixture always render.
         /// </summary>
+        /// <summary>
+        /// Mirrors the avatar overlay's classic-body visibility rule: a skin-bearing worn mesh at
+        /// ATTACH_AVATAR_CENTER (40) hides the classic body once every known mesh piece has arrived.
+        /// </summary>
+        private static bool AvatarShowsClassicBody(IReadOnlyList<WorldSceneObject> worn)
+        {
+            var hasMeshBody = false;
+            var pendingMeshBody = false;
+            for (var index = 0; index < worn.Count; index++)
+            {
+                var attachment = worn[index];
+                if (attachment.AttachmentPoint != 40)
+                {
+                    continue;
+                }
+
+                if (attachment.Geometry?.Skin is not null)
+                {
+                    hasMeshBody = true;
+                }
+                else if (attachment.Geometry is null
+                    && attachment.GeometryAssetId != Guid.Empty
+                    && (attachment.GeometryType & 0x3F) is 5 or 6)
+                {
+                    pendingMeshBody = true;
+                }
+            }
+
+            return hasMeshBody == false || pendingMeshBody;
+        }
+
         private bool IsAvatarAppearanceClouded(Guid avatarId)
         {
             if (_avatarCloudOverrides.TryGetValue(avatarId, out var overridden) == true)
@@ -4478,7 +4796,57 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary>The last blended animation sample for one avatar, for live diagnostics.</summary>
         public SecondLifeAnimationSample? GetAvatarAnimationSample(Guid avatarId)
         {
-            return _avatarBlendedSamples.GetValueOrDefault(avatarId);
+            lock (_avatarSampleLock)
+            {
+                if (_avatarBlendedSamples.TryGetValue(avatarId, out var sample) == false)
+                {
+                    return null;
+                }
+
+                // The tick reuses the sample arrays; hand the diagnostics endpoint an immutable copy.
+                return new SecondLifeAnimationSample(
+                    (Quaternion?[])sample.Rotations.Clone(),
+                    (Vector3?[])sample.Positions.Clone());
+            }
+        }
+
+        private SecondLifeAnimationSample RentAnimationSampleBuffer(int boneCount)
+        {
+            if (_animationSampleBufferUsed >= _animationSampleBufferPool.Count)
+            {
+                _animationSampleBufferPool.Add(new SecondLifeAnimationSample(
+                    new Quaternion?[boneCount],
+                    new Vector3?[boneCount]));
+            }
+
+            return _animationSampleBufferPool[_animationSampleBufferUsed++];
+        }
+
+        private SecondLifeAnimationSample GetAvatarBlendedSampleBuffer(Guid avatarId, int boneCount)
+        {
+            lock (_avatarSampleLock)
+            {
+                if (_avatarBlendedSamples.TryGetValue(avatarId, out var sample) == true
+                    && sample.Rotations.Length == boneCount
+                    && sample.Positions.Length == boneCount)
+                {
+                    return sample;
+                }
+
+                var created = new SecondLifeAnimationSample(
+                    new Quaternion?[boneCount],
+                    new Vector3?[boneCount]);
+                _avatarBlendedSamples[avatarId] = created;
+                return created;
+            }
+        }
+
+        private void SetAvatarBlendedSample(Guid avatarId, SecondLifeAnimationSample sample)
+        {
+            lock (_avatarSampleLock)
+            {
+                _avatarBlendedSamples[avatarId] = sample;
+            }
         }
 
         /// <summary>The worn-mesh joint overrides last applied to one avatar, for live diagnostics.</summary>
@@ -4505,7 +4873,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             long now,
             float distanceSquared,
             SecondLifeSkeletonPose basePose,
-            SecondLifeAnimationSample? baseBlended)
+            SecondLifeAnimationSample? baseBlended,
+            AvatarPoseBuffers poseBuffers)
         {
             if (_avatarAnimationPlaybacks.TryGetValue(avatar.Id, out var playback) == false
                 || ConstraintSolvingEnabled == false)
@@ -4529,8 +4898,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             // Overrides are accumulated and applied in one pose rebuild when the chains move
             // disjoint joints, which is the common case (e.g. stand_2's two hands). A chain that
             // shares a joint with an unsent chain flushes first, so it sees those rotations.
-            var pending = new List<(int Index, Quaternion Rotation)>();
-            var pendingJoints = new HashSet<int>();
+            // Both collectors are reused across avatars/ticks; this method runs once per avatar
+            // every tick, so allocating them here also paid for avatars with no constraints at all.
+            var pending = _avatarConstraintPending;
+            var pendingJoints = _avatarConstraintPendingJoints;
+            pending.Clear();
+            pendingJoints.Clear();
 
             bool Flush(ReadOnlySpan<byte> parameterBytes)
             {
@@ -4546,7 +4919,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                     weightOverrides,
                     baseWeightOverrides,
                     jointOverrides,
-                    pending.ToArray(),
+                    CollectionsMarshal.AsSpan(pending),
+                    poseBuffers.Other(pose),
+                    poseBuffers,
                     out var constrainedBlended,
                     out var constrainedPose) == false
                     || constrainedPose is null)
@@ -4650,7 +5025,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             if (blended is not null)
             {
-                _avatarBlendedSamples[avatar.Id] = blended;
+                SetAvatarBlendedSample(avatar.Id, blended);
             }
 
             return (blended, pose);
@@ -4705,6 +5080,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             WorldSceneObject avatar,
             SecondLifeSkeleton skeleton,
             SecondLifeSkeletonPose basePose,
+            SecondLifeSkeletonPose targetPose,
+            AvatarPoseBuffers poseBuffers,
             SecondLifeAnimationSample? blended,
             ReadOnlySpan<byte> parameters,
             IReadOnlyDictionary<int, float>? weightOverrides,
@@ -4778,6 +5155,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     solved.ShoulderRotation,
                     solved.ElbowRotation,
                     solved.WristRotation,
+                    targetPose,
+                    poseBuffers,
                     out resultBlended,
                     out resultPose);
             }
@@ -4819,6 +5198,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 shoulder,
                 elbow,
                 wrist,
+                targetPose,
+                poseBuffers,
                 out resultBlended,
                 out resultPose);
         }
@@ -4914,6 +5295,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             WorldSceneObject avatar,
             SecondLifeSkeleton skeleton,
             SecondLifeSkeletonPose basePose,
+            SecondLifeSkeletonPose targetPose,
+            AvatarPoseBuffers poseBuffers,
             SecondLifeAnimationSample? blended,
             ReadOnlySpan<byte> parameters,
             IReadOnlyDictionary<int, float>? weightOverrides,
@@ -4982,7 +5365,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             var headWorld = Quaternion.CreateFromRotationMatrix(
                 Matrix4x4.CreateFromQuaternion(solved.HeadRotation) * neckWorld);
 
-            var overrides = new (int Index, Quaternion Rotation)[7];
+            Span<(int Index, Quaternion Rotation)> overrides = stackalloc (int, Quaternion)[7];
             overrides[0] = (solved.TorsoIndex, solved.TorsoRotation);
             overrides[1] = (solved.NeckIndex, solved.NeckRotation);
             overrides[2] = (solved.HeadIndex, solved.HeadRotation);
@@ -5003,7 +5386,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                 weightOverrides,
                 baseWeightOverrides,
                 jointOverrides,
-                overrides.AsSpan(0, overrideCount),
+                overrides[..overrideCount],
+                targetPose,
+                poseBuffers,
                 out resultBlended,
                 out resultPose);
         }
@@ -5022,7 +5407,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             return Quaternion.Normalize(rest);
         }
 
-        private static bool TryBuildPointAtPose(
+        private bool TryBuildPointAtPose(
             SecondLifeSkeleton skeleton,
             SecondLifeAnimationSample? blended,
             ReadOnlySpan<byte> parameters,
@@ -5035,6 +5420,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             Quaternion shoulder,
             Quaternion elbow,
             Quaternion wrist,
+            SecondLifeSkeletonPose targetPose,
+            AvatarPoseBuffers poseBuffers,
             out SecondLifeAnimationSample? resultBlended,
             out SecondLifeSkeletonPose? resultPose)
         {
@@ -5050,6 +5437,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     (elbowIndex, elbow),
                     (wristIndex, wrist),
                 ],
+                targetPose,
+                poseBuffers,
                 out resultBlended,
                 out resultPose);
         }
@@ -5059,7 +5448,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// sample. The point-at arm overrides and the look-at torso/neck/head overrides both go
         /// through here so one tick rebuilds the pose once.
         /// </summary>
-        private static bool TryBuildPoseWithRotations(
+        private bool TryBuildPoseWithRotations(
             SecondLifeSkeleton skeleton,
             SecondLifeAnimationSample? blended,
             ReadOnlySpan<byte> parameters,
@@ -5067,29 +5456,50 @@ namespace LibFopSLop.Avalonia.ViewModels
             IReadOnlyDictionary<int, float>? baseWeightOverrides,
             SecondLifeJointOverrides jointOverrides,
             ReadOnlySpan<(int Index, Quaternion Rotation)> overrides,
+            SecondLifeSkeletonPose targetPose,
+            AvatarPoseBuffers poseBuffers,
             out SecondLifeAnimationSample? resultBlended,
             out SecondLifeSkeletonPose? resultPose)
         {
-            var rotations = new Quaternion?[skeleton.Bones.Count];
             if (blended is not null)
             {
-                Array.Copy(blended.Rotations, rotations, rotations.Length);
-            }
+                // Constraints, point-at and look-at overrides compose on the per-avatar output
+                // sample; applying them in place avoids reallocating two bone-sized arrays for
+                // every constraint flush/look-at rebuild at 30 Hz. Diagnostics copies under the
+                // same lock.
+                lock (_avatarSampleLock)
+                {
+                    foreach (var (index, rotation) in overrides)
+                    {
+                        blended.Rotations[index] = rotation;
+                    }
+                }
 
-            foreach (var (index, rotation) in overrides)
+                resultBlended = blended;
+            }
+            else
             {
-                rotations[index] = rotation;
+                // Reuse the per-avatar override sample when there is no animation blend to mutate.
+                lock (_avatarSampleLock)
+                {
+                    var sample = poseBuffers.RentOverrideSample(skeleton.Bones.Count);
+                    foreach (var (index, rotation) in overrides)
+                    {
+                        sample.Rotations[index] = rotation;
+                    }
+
+                    resultBlended = sample;
+                }
             }
 
-            resultBlended = new SecondLifeAnimationSample(
-                rotations,
-                blended?.Positions ?? new Vector3?[skeleton.Bones.Count]);
-            resultPose = SecondLifeAvatarGeometryBuilder.BuildPoseDefault(
+            SecondLifeAvatarGeometryBuilder.BuildPoseDefaultInto(
+                targetPose,
                 parameters,
                 resultBlended,
                 weightOverrides: weightOverrides,
                 baseWeightOverrides: baseWeightOverrides,
                 jointOverrides: jointOverrides);
+            resultPose = targetPose;
             return true;
         }
 
@@ -5875,6 +6285,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _renderObjectLodScanHasCameraForward = hasCameraForward;
             _renderObjectLodScanMeshTicks = 0;
             _renderObjectLodScanDemandTicks = 0;
+            _renderObjectLodScanTransformVersion = version.ObjectTransformVersion;
             _textureDemand.Clear();
             _renderObjectLodScanRequested = false;
             _renderObjectLodScanActive = true;
@@ -5930,36 +6341,34 @@ namespace LibFopSLop.Avalonia.ViewModels
             _textureDemandDrawn = drawnTextureRadii?.Count ?? 0;
             var budgetTicks = Stopwatch.Frequency / 250; // 4 ms
             var sliceStarted = Stopwatch.GetTimestamp();
-            // The mesh-LOD phase runs before the demand phase, like the original scan; counting both
-            // object lists with one cursor lets one slice budget cover the whole pass.
-            var totalSteps = objects.Count * 2;
+            // One pass over the object list does both the mesh-LOD check and the texture demand; the
+            // old two-phase scan walked all 15k objects twice per pass. The resolved world position
+            // is shared between the mesh-LOD distance test and the demand priority calculation.
+            var totalSteps = objects.Count;
             while (_renderObjectLodScanCursor < totalSteps)
             {
                 var stepStarted = Stopwatch.GetTimestamp();
-                if (_renderObjectLodScanCursor < objects.Count)
+                var worldObject = objects[_renderObjectLodScanCursor];
+                var (worldPosition, worldRadius, worldTextures) = ResolveTextureDemandPosition(scene, worldObject, objectsByLocalId);
+                if ((worldObject.GeometryType & 0x3F) == 5
+                    && SelectRenderMeshLod(worldObject, cameraPosition, scene, objectsByLocalId, worldPosition) != worldObject.GeometryLod)
                 {
-                    var worldObject = objects[_renderObjectLodScanCursor];
-                    if ((worldObject.GeometryType & 0x3F) == 5
-                        && SelectRenderMeshLod(worldObject, cameraPosition, scene, objectsByLocalId) != worldObject.GeometryLod)
-                    {
-                        QueueRenderGeometry(client, worldObject);
-                    }
-
-                    _renderObjectLodScanMeshTicks += Stopwatch.GetTimestamp() - stepStarted;
-                }
-                else
-                {
-                    AddObjectTextureDemand(
-                        scene,
-                        objects[_renderObjectLodScanCursor - objects.Count],
-                        cameraPosition,
-                        cameraForward,
-                        hasCameraForward,
-                        objectsByLocalId,
-                        drawnTextureRadii);
-                    _renderObjectLodScanDemandTicks += Stopwatch.GetTimestamp() - stepStarted;
+                    QueueRenderGeometry(client, worldObject);
                 }
 
+                var meshDone = Stopwatch.GetTimestamp();
+                _renderObjectLodScanMeshTicks += meshDone - stepStarted;
+                AddObjectTextureDemand(
+                    worldObject,
+                    worldPosition,
+                    worldRadius,
+                    worldTextures,
+                    cameraPosition,
+                    cameraForward,
+                    hasCameraForward,
+                    objectsByLocalId,
+                    drawnTextureRadii);
+                _renderObjectLodScanDemandTicks += Stopwatch.GetTimestamp() - meshDone;
                 _renderObjectLodScanCursor++;
                 if (Stopwatch.GetTimestamp() - sliceStarted >= budgetTicks)
                 {
@@ -5997,9 +6406,100 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// large or close surfaces jump ahead of distant/tiny ones, and surfaces outside the view cone
         /// fall behind visible work until they come back into view.
         /// </summary>
-        private void AddObjectTextureDemand(
+        private (Vector3 Position, float Radius, Guid[] Textures) ResolveTextureDemandPosition(
             WorldSceneSnapshot scene,
             WorldSceneObject worldObject,
+            IReadOnlyDictionary<uint, WorldSceneObject> objectsByLocalId)
+        {
+            var hasPosedTransform = scene.AvatarAttachmentTransforms.TryGetValue(worldObject.Id, out var posedTransform);
+            var transformVersion = _renderObjectLodScanTransformVersion;
+            if (_textureDemandPositions.TryGetValue(worldObject.Id, out var cached)
+                && ReferenceEquals(cached.WorldObject, worldObject) == true)
+            {
+                if (hasPosedTransform == true)
+                {
+                    return (Vector3.Transform(Vector3.Zero, posedTransform), cached.Radius, cached.Textures);
+                }
+
+                // A cached world position is valid only while the scene's placement version is
+                // unchanged: child transforms follow a parent chain even when the child instance
+                // did not change, so parent movement/reparenting bumps ObjectTransformVersion.
+                if (cached.PositionFromPose == false && cached.TransformVersion == transformVersion)
+                {
+                    return (cached.Position, cached.Radius, cached.Textures);
+                }
+
+                var updatedPosition = Vector3.Transform(
+                    Vector3.Zero,
+                    SecondLifeCoordinates.ResolveObjectTransform(worldObject, objectsByLocalId));
+                _textureDemandPositions[worldObject.Id] = cached with
+                {
+                    Position = updatedPosition,
+                    PositionFromPose = false,
+                    TransformVersion = transformVersion,
+                };
+                return (updatedPosition, cached.Radius, cached.Textures);
+            }
+
+            var radius = MathF.Max(0.1f, worldObject.Scale.Length() * 0.5f);
+            var textures = CollectObjectTextures(worldObject);
+            var position = hasPosedTransform
+                ? Vector3.Transform(Vector3.Zero, posedTransform)
+                : Vector3.Transform(Vector3.Zero, SecondLifeCoordinates.ResolveObjectTransform(worldObject, objectsByLocalId));
+            _textureDemandPositions[worldObject.Id] = new TextureDemandPosition(
+                worldObject,
+                position,
+                radius,
+                hasPosedTransform,
+                transformVersion,
+                textures);
+            return (position, radius, textures);
+        }
+
+        /// <summary>
+        /// The distinct non-empty texture ids referenced by an object's face materials, in face/slot
+        /// order. Cached alongside the object instance so a scan pass does not walk every face's six
+        /// texture slots again for unchanged objects.
+        /// </summary>
+        private Guid[] CollectObjectTextures(WorldSceneObject worldObject)
+        {
+            var materials = worldObject.FaceMaterials;
+            if (materials.Count == 0)
+            {
+                return Array.Empty<Guid>();
+            }
+
+            var seen = _textureDemandTextureSet;
+            var list = _textureDemandTextureList;
+            seen.Clear();
+            list.Clear();
+            for (var face = 0; face < materials.Count; face++)
+            {
+                var material = materials[face];
+                Add(material.TextureId);
+                Add(material.NormalTextureId);
+                Add(material.SpecularTextureId);
+                Add(material.PbrMetallicRoughnessTextureId);
+                Add(material.PbrEmissiveTextureId);
+                Add(material.OcclusionTextureId);
+            }
+
+            return list.Count == 0 ? Array.Empty<Guid>() : list.ToArray();
+
+            void Add(Guid textureId)
+            {
+                if (textureId != Guid.Empty && seen.Add(textureId) == true)
+                {
+                    list.Add(textureId);
+                }
+            }
+        }
+
+        private void AddObjectTextureDemand(
+            WorldSceneObject worldObject,
+            Vector3 position,
+            float radius,
+            Guid[] textures,
             Vector3 cameraPosition,
             Vector3 cameraForward,
             bool hasCameraForward,
@@ -6007,28 +6507,6 @@ namespace LibFopSLop.Avalonia.ViewModels
             IReadOnlyDictionary<Guid, float>? drawnTextureRadii)
         {
             var demand = _textureDemand;
-            Vector3 position;
-            float radius;
-            if (scene.AvatarAttachmentTransforms.TryGetValue(worldObject.Id, out var posedTransform))
-            {
-                position = Vector3.Transform(Vector3.Zero, posedTransform);
-                radius = MathF.Max(0.1f, worldObject.Scale.Length() * 0.5f);
-            }
-            else if (_textureDemandPositions.TryGetValue(worldObject.Id, out var cached)
-                && ReferenceEquals(cached.WorldObject, worldObject))
-            {
-                // The same scene object instance resolves to the same world position; skip the parent
-                // chain walk. Any update replaces the instance and misses this cache.
-                position = cached.Position;
-                radius = cached.Radius;
-            }
-            else
-            {
-                position = Vector3.Transform(Vector3.Zero, SecondLifeCoordinates.ResolveObjectTransform(worldObject, objectsByLocalId));
-                radius = MathF.Max(0.1f, worldObject.Scale.Length() * 0.5f);
-                _textureDemandPositions[worldObject.Id] = new TextureDemandPosition(worldObject, position, radius);
-            }
-
             var distance = MathF.Max(0.1f, Vector3.Distance(cameraPosition, position));
             var projected = radius / distance;
             var offScreen = false;
@@ -6071,16 +6549,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return priority;
             }
 
-            var materials = worldObject.FaceMaterials;
-            for (var face = 0; face < materials.Count; face++)
+            for (var textureIndex = 0; textureIndex < textures.Length; textureIndex++)
             {
-                var material = materials[face];
-                AddTextureDemand(demand, material.TextureId, FacePriority(material.TextureId));
-                AddTextureDemand(demand, material.NormalTextureId, FacePriority(material.NormalTextureId));
-                AddTextureDemand(demand, material.SpecularTextureId, FacePriority(material.SpecularTextureId));
-                AddTextureDemand(demand, material.PbrMetallicRoughnessTextureId, FacePriority(material.PbrMetallicRoughnessTextureId));
-                AddTextureDemand(demand, material.PbrEmissiveTextureId, FacePriority(material.PbrEmissiveTextureId));
-                AddTextureDemand(demand, material.OcclusionTextureId, FacePriority(material.OcclusionTextureId));
+                var textureId = textures[textureIndex];
+                AddTextureDemand(demand, textureId, FacePriority(textureId));
             }
 
             if (worldObject.Particles is { TextureId: var particleTextureId })
@@ -6110,16 +6582,18 @@ namespace LibFopSLop.Avalonia.ViewModels
             WorldSceneObject worldObject,
             Vector3 cameraPosition,
             WorldSceneSnapshot? scene = null,
-            IReadOnlyDictionary<uint, WorldSceneObject>? objectsByLocalId = null)
+            IReadOnlyDictionary<uint, WorldSceneObject>? objectsByLocalId = null,
+            Vector3? precomputedPosition = null)
         {
             Vector3 position;
             WorldSceneObject? ownerAvatar;
             if (scene is not null)
             {
                 objectsByLocalId ??= scene.Objects.ToDictionary(item => item.LocalId);
-                position = scene.AvatarAttachmentTransforms.TryGetValue(worldObject.Id, out var posedTransform)
-                    ? Vector3.Transform(Vector3.Zero, posedTransform)
-                    : Vector3.Transform(Vector3.Zero, SecondLifeCoordinates.ResolveObjectTransform(worldObject, objectsByLocalId));
+                position = precomputedPosition
+                    ?? (scene.AvatarAttachmentTransforms.TryGetValue(worldObject.Id, out var posedTransform)
+                        ? Vector3.Transform(Vector3.Zero, posedTransform)
+                        : Vector3.Transform(Vector3.Zero, SecondLifeCoordinates.ResolveObjectTransform(worldObject, objectsByLocalId)));
                 ownerAvatar = WorldAttachmentHierarchy.TryFindAvatarAncestor(worldObject, objectsByLocalId, out var owner) ? owner : null;
             }
             else

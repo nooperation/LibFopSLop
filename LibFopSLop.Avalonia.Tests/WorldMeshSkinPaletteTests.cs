@@ -58,6 +58,135 @@ public sealed class WorldMeshSkinPaletteTests
         Assert.InRange(translated.Z, 0.2499f, 0.2501f);
     }
 
+    [Fact]
+    public void RiggedSlotComposesTheSameMatrixFromAPublishedPose()
+    {
+        var definition = SecondLifeAvatarGeometryBuilder.Definition;
+        var skeleton = definition.Skeleton;
+        var pelvis = skeleton.IndexOf("mPelvis");
+        var offsets = new Vector3[skeleton.Bones.Count];
+        offsets[pelvis] = new Vector3(0.1f, -0.2f, 0.3f);
+        var pose = skeleton.CreatePose(offsets);
+        var inverseBind = Invert(skeleton.CreatePose().WorldMatrices[pelvis]);
+        var skin = new WorldMeshSkin(["mPelvis"], [inverseBind], Matrix4x4.Identity);
+        var expected = WorldMeshSkinPalette.Build(skeleton, skin, pose)[0];
+
+        var avatarId = Guid.NewGuid();
+        var layout = new WorldSkinLayout(
+            [avatarId],
+            [WorldAvatarRoot.Identity],
+            [
+                new WorldSkinSlot(WorldSkinSlotKind.Rigged, avatarId, Guid.NewGuid(), 0, Matrix4x4.Identity)
+                {
+                    BindBoneIndex = pelvis,
+                    InverseBind = inverseBind,
+                },
+            ]);
+        var frame = new WorldAvatarSkinFrame(
+            new Dictionary<Guid, WorldAvatarRoot>(),
+            new Dictionary<Guid, Matrix4x4[]>(),
+            new Dictionary<Guid, Matrix4x4>(),
+            new Dictionary<Guid, Matrix4x4[]>(),
+            1)
+        {
+            Poses = new Dictionary<Guid, SecondLifeSkeletonPose> { [avatarId] = pose },
+        };
+        var data = new float[WorldSkinPalette.FloatCountFor(layout.MatrixCount)];
+        WorldSkinPalette.WriteSlots(data, layout, frame);
+        var actual = WorldSkinPalette.Read(data, layout.FirstSlot);
+        AssertMatrixNear(expected, actual, 0.0001f);
+    }
+
+    [Fact]
+    public void BuildPoseDefaultIntoReusesThePoseArrays()
+    {
+        var scratch = SecondLifeAvatarGeometryBuilder.CreateDefaultPose();
+        var fresh = SecondLifeAvatarGeometryBuilder.BuildPoseDefault(ReadOnlySpan<byte>.Empty, null);
+        SecondLifeAvatarGeometryBuilder.BuildPoseDefaultInto(scratch, ReadOnlySpan<byte>.Empty, null);
+        Assert.Equal(fresh.LocalPositions, scratch.LocalPositions);
+        Assert.Equal(fresh.LocalScales, scratch.LocalScales);
+        Assert.Equal(fresh.WorldMatrices, scratch.WorldMatrices);
+
+        // A second population over a dirtied scratch pose must produce the same result again.
+        scratch.LocalPositions[0] = new Vector3(999, 999, 999);
+        scratch.WorldMatrices[^1] = new Matrix4x4();
+        SecondLifeAvatarGeometryBuilder.BuildPoseDefaultInto(scratch, ReadOnlySpan<byte>.Empty, null);
+        Assert.Equal(fresh.WorldMatrices, scratch.WorldMatrices);
+    }
+
+    [Fact]
+    public void PublishedPoseCopiesOnlyWorldMatrices()
+    {
+        var scratch = SecondLifeAvatarGeometryBuilder.CreateDefaultPose();
+        SecondLifeAvatarGeometryBuilder.BuildPoseDefaultInto(scratch, ReadOnlySpan<byte>.Empty, null);
+        var published = SecondLifeSkeletonPose.CreatePublished(scratch);
+        Assert.Equal(scratch.WorldMatrices, published.WorldMatrices);
+        Assert.NotSame(scratch.WorldMatrices, published.WorldMatrices);
+        Assert.Empty(published.LocalPositions);
+        Assert.Empty(published.LocalScales);
+        Assert.Empty(published.LocalRotations);
+        Assert.Empty(published.WorldPositions);
+        Assert.Empty(published.WorldRotations);
+
+        // Re-populating the tick scratch must not alter the published matrix snapshot.
+        var original = published.WorldMatrices[^1];
+        scratch.WorldMatrices[^1] = new Matrix4x4();
+        Assert.Equal(original, published.WorldMatrices[^1]);
+
+        var buffer = SecondLifeSkeletonPose.CreatePublishedBuffer(scratch.WorldMatrices.Length);
+        scratch.WorldMatrices.AsSpan().CopyTo(buffer.WorldMatrices);
+        Assert.Equal(scratch.WorldMatrices, buffer.WorldMatrices);
+        Assert.Empty(buffer.LocalPositions);
+        Assert.Empty(buffer.WorldRotations);
+    }
+
+    [Fact]
+    public void AttachReusesThePaletteBufferAcrossLayouts()
+    {
+        var objectId = Guid.NewGuid();
+        var layout = new WorldSkinLayout(
+            new List<Guid> { Guid.Empty, Guid.NewGuid() },
+            new List<WorldAvatarRoot>
+            {
+                WorldAvatarRoot.Identity,
+                new(Vector3.One, Quaternion.Identity, Vector3.One, Vector3.Zero, Vector3.Zero, 0, false),
+            },
+            new List<WorldSkinSlot>
+            {
+                new(WorldSkinSlotKind.Fixed, Guid.Empty, objectId, 0, Matrix4x4.CreateTranslation(1, 2, 3)),
+            });
+        var state = new WorldSkinPaletteState();
+        state.Attach(layout);
+        var buffer = state.Data;
+        Assert.Equal(WorldSkinPalette.CreateFallbackPalette(layout), buffer);
+
+        var changed = layout with
+        {
+            Slots = new List<WorldSkinSlot>
+            {
+                new(WorldSkinSlotKind.Fixed, Guid.Empty, objectId, 0, Matrix4x4.CreateTranslation(4, 5, 6)),
+            },
+        };
+        state.Attach(changed);
+        Assert.Same(buffer, state.Data);
+        Assert.Equal(WorldSkinPalette.CreateFallbackPalette(changed), state.Data);
+    }
+
+    [Fact]
+    public void BuildPoseDefaultIntoRepeatedCallsDoNotAllocate()
+    {
+        var pose = SecondLifeAvatarGeometryBuilder.CreateDefaultPose();
+        SecondLifeAvatarGeometryBuilder.BuildPoseDefaultInto(pose, ReadOnlySpan<byte>.Empty, null);
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 100; i++)
+        {
+            SecondLifeAvatarGeometryBuilder.BuildPoseDefaultInto(pose, ReadOnlySpan<byte>.Empty, null);
+        }
+
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.True(allocated == 0, $"BuildPoseDefaultInto allocated {allocated} bytes over 100 calls.");
+    }
+
     private static Matrix4x4 Invert(Matrix4x4 matrix)
     {
         Assert.True(Matrix4x4.Invert(matrix, out var inverse));

@@ -121,6 +121,17 @@ namespace LibFopSLop.Avalonia.Character
         /// Builds the same distorted skeleton pose used for a skinned body, without building geometry. Worn
         /// attachments use it to follow their attachment-point joint during animations.
         /// </summary>
+        // BuildPoseDefault only needs the weights dictionary while it derives offsets; the animation tick
+        // calls it once per avatar at 30 Hz, and a fresh 1,000-entry dictionary per call was a large part
+        // of the tick's allocation churn. The dictionary is cleared and refilled per call on the calling thread.
+        [ThreadStatic]
+        private static Dictionary<int, float>? t_poseWeights;
+
+        public static SecondLifeSkeletonPose CreateDefaultPose()
+        {
+            return s_defaultDefinition.Value.Skeleton.CreatePose();
+        }
+
         public static SecondLifeSkeletonPose BuildPoseDefault(
             ReadOnlySpan<byte> visualParameters,
             SecondLifeAnimationSample? animationSample,
@@ -128,13 +139,39 @@ namespace LibFopSLop.Avalonia.Character
             IReadOnlyDictionary<int, float>? baseWeightOverrides = null,
             SecondLifeJointOverrides? jointOverrides = null)
         {
+            var pose = s_defaultDefinition.Value.Skeleton.CreatePoseBuffer();
+            BuildPoseDefaultInto(pose, visualParameters, animationSample, weightOverrides, baseWeightOverrides, jointOverrides);
+            return pose;
+        }
+
+        /// <summary>
+        /// Populates an existing default-skeleton pose object. Used by the animesh palette tick, which
+        /// consumes the pose synchronously and reuses one scratch pose per thread instead of allocating
+        /// six bone-sized arrays per animated object per tick.
+        /// </summary>
+        public static void BuildPoseDefaultInto(
+            SecondLifeSkeletonPose pose,
+            ReadOnlySpan<byte> visualParameters,
+            SecondLifeAnimationSample? animationSample,
+            IReadOnlyDictionary<int, float>? weightOverrides = null,
+            IReadOnlyDictionary<int, float>? baseWeightOverrides = null,
+            SecondLifeJointOverrides? jointOverrides = null)
+        {
+            ArgumentNullException.ThrowIfNull(pose);
             var definition = s_defaultDefinition.Value;
-            var weights = DecodeVisualParameterWeights(definition, visualParameters, baseWeightOverrides);
+            var weights = t_poseWeights;
+            if (weights is null || weights.Capacity < definition.ParametersById.Count)
+            {
+                weights = new Dictionary<int, float>(definition.ParametersById.Count);
+                t_poseWeights = weights;
+            }
+
+            FillVisualParameterWeights(definition, visualParameters, baseWeightOverrides, weights);
             var sex = ResolveSex(definition, weights);
             ApplyDrivers(definition, weights);
             ApplyWeightOverrides(definition, weights, weightOverrides);
             var (positionOffsets, scaleOffsets) = BuildSkeletonOffsets(definition, weights, sex);
-            return definition.Skeleton.CreatePose(positionOffsets, scaleOffsets, animationSample, jointOverrides: jointOverrides);
+            definition.Skeleton.PopulatePose(pose, positionOffsets, scaleOffsets, animationSample, jointOverrides: jointOverrides);
         }
 
         /// <summary>
@@ -147,9 +184,29 @@ namespace LibFopSLop.Avalonia.Character
             IReadOnlyDictionary<int, float>? baseWeightOverrides = null)
         {
             var definition = s_defaultDefinition.Value;
-            var weights = DecodeVisualParameterWeights(definition, visualParameters, baseWeightOverrides);
-            ApplyDrivers(definition, weights);
+            var weights = new Dictionary<int, float>(definition.ParametersById.Count);
+            DecodeDefaultWeightsInto(visualParameters, baseWeightOverrides, weights);
             return weights;
+        }
+
+        /// <summary>
+        /// Clears and fills an existing dictionary with the default definition's post-driver weights.
+        /// Used by the animation tick, which passes it straight to the physics controller and discards it.
+        /// </summary>
+        public static void DecodeDefaultWeightsInto(
+            ReadOnlySpan<byte> visualParameters,
+            IReadOnlyDictionary<int, float>? baseWeightOverrides,
+            Dictionary<int, float> destination)
+        {
+            ArgumentNullException.ThrowIfNull(destination);
+            var definition = s_defaultDefinition.Value;
+            if (destination.Capacity < definition.ParametersById.Count)
+            {
+                destination.EnsureCapacity(definition.ParametersById.Count);
+            }
+
+            FillVisualParameterWeights(definition, visualParameters, baseWeightOverrides, destination);
+            ApplyDrivers(definition, destination);
         }
 
         public static SecondLifeAttachmentPointDefinition? GetAttachmentPoint(byte id)
@@ -276,7 +333,18 @@ namespace LibFopSLop.Avalonia.Character
             IReadOnlyDictionary<int, float>? baseWeightOverrides = null)
         {
             var weights = new Dictionary<int, float>(definition.ParametersById.Count);
-            foreach (var parameter in definition.ParametersById.Values)
+            FillVisualParameterWeights(definition, visualParameters, baseWeightOverrides, weights);
+            return weights;
+        }
+
+        private static void FillVisualParameterWeights(
+            SecondLifeAvatarDefinition definition,
+            ReadOnlySpan<byte> visualParameters,
+            IReadOnlyDictionary<int, float>? baseWeightOverrides,
+            Dictionary<int, float> weights)
+        {
+            weights.Clear();
+            foreach (var parameter in definition.ParametersByIdInternal.Values)
             {
                 weights[parameter.Id] = parameter.DefaultWeight;
             }
@@ -297,7 +365,6 @@ namespace LibFopSLop.Avalonia.Character
             // For the self avatar the worn wearables are authoritative: LLWearable::writeToAvatar copies each
             // wearable's saved parameters onto the appearance, and drivers recalculate from those values.
             ApplyWeightOverrides(definition, weights, baseWeightOverrides);
-            return weights;
         }
 
         public static SecondLifeVisualParamSex ResolveSex(
@@ -319,16 +386,20 @@ namespace LibFopSLop.Avalonia.Character
             SecondLifeAvatarDefinition definition,
             IDictionary<int, float> weights)
         {
-            foreach (var driver in definition.ParametersById.Values.Where(parameter => parameter.IsDriver == true).OrderBy(parameter => parameter.Id))
+            var drivers = definition.OrderedDriversInternal;
+            for (var driverIndex = 0; driverIndex < drivers.Length; driverIndex++)
             {
+                var driver = drivers[driverIndex];
                 if (weights.TryGetValue(driver.Id, out var driverWeight) == false)
                 {
                     continue;
                 }
 
                 driverWeight = Math.Clamp(driverWeight, driver.MinWeight, driver.MaxWeight);
-                foreach (var drivenInfo in driver.DrivenParameters)
+                var drivenParameters = driver.DrivenParameters;
+                for (var infoIndex = 0; infoIndex < drivenParameters.Count; infoIndex++)
                 {
+                    var drivenInfo = drivenParameters[infoIndex];
                     var driven = definition.GetParameter(drivenInfo.DrivenId);
                     if (driven is null)
                     {
@@ -395,17 +466,40 @@ namespace LibFopSLop.Avalonia.Character
             return info.Max2 >= driver.MaxWeight ? drivenMax : drivenMin;
         }
 
+        [ThreadStatic]
+        private static Vector3[]? t_positionOffsets;
+
+        [ThreadStatic]
+        private static Vector3[]? t_scaleOffsets;
+
         private static (Vector3[] PositionOffsets, Vector3[] ScaleOffsets) BuildSkeletonOffsets(
             SecondLifeAvatarDefinition definition,
             IReadOnlyDictionary<int, float> weights,
             SecondLifeVisualParamSex sex)
         {
-            var positionOffsets = new Vector3[definition.Skeleton.Bones.Count];
-            var scaleOffsets = new Vector3[definition.Skeleton.Bones.Count];
-            foreach (var parameter in definition.ParametersById.Values
-                .Where(parameter => parameter.BoneDeltas.Count > 0)
-                .OrderBy(parameter => parameter.Id))
+            // Both callers pass the offsets straight into CreatePose and discard them; reusing
+            // per-thread scratch arrays avoids two bone-sized allocations per avatar per tick.
+            var boneCount = definition.Skeleton.Bones.Count;
+            var positionOffsets = t_positionOffsets;
+            if (positionOffsets is null || positionOffsets.Length != boneCount)
             {
+                positionOffsets = new Vector3[boneCount];
+                t_positionOffsets = positionOffsets;
+            }
+
+            var scaleOffsets = t_scaleOffsets;
+            if (scaleOffsets is null || scaleOffsets.Length != boneCount)
+            {
+                scaleOffsets = new Vector3[boneCount];
+                t_scaleOffsets = scaleOffsets;
+            }
+
+            Array.Clear(positionOffsets);
+            Array.Clear(scaleOffsets);
+            var boneDeltaParameters = definition.OrderedBoneDeltaParametersInternal;
+            for (var parameterIndex = 0; parameterIndex < boneDeltaParameters.Length; parameterIndex++)
+            {
+                var parameter = boneDeltaParameters[parameterIndex];
                 if (weights.TryGetValue(parameter.Id, out var weight) == false)
                 {
                     continue;
@@ -417,8 +511,10 @@ namespace LibFopSLop.Avalonia.Character
                     continue;
                 }
 
-                foreach (var delta in parameter.BoneDeltas)
+                var boneDeltas = parameter.BoneDeltas;
+                for (var deltaIndex = 0; deltaIndex < boneDeltas.Count; deltaIndex++)
                 {
+                    var delta = boneDeltas[deltaIndex];
                     var boneIndex = definition.Skeleton.IndexOf(delta.BoneName);
                     if (boneIndex < 0)
                     {

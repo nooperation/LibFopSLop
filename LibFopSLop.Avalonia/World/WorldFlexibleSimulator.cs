@@ -19,6 +19,8 @@ namespace LibFopSLop.Avalonia.World
     /// </summary>
     public sealed class WorldFlexibleSimulator
     {
+        internal const int MaximumPathPoints = (1 << MaximumSections) + 1;
+
         private const int MaximumSections = 3;
         private const float MaximumInternalTension = 0.99f;
         private const float MaximumFrameSeconds = 0.2f;
@@ -36,7 +38,7 @@ namespace LibFopSLop.Avalonia.World
             _states.Clear();
         }
 
-        internal WorldFlexiblePathPoint[] Simulate(
+        internal int Simulate(
             Guid objectId,
             WorldFlexibleParameters attributes,
             WorldFlexibleShape shape,
@@ -45,7 +47,8 @@ namespace LibFopSLop.Avalonia.World
             Vector3 scale,
             float cameraDistance,
             WorldWindField wind,
-            float timeSeconds)
+            float timeSeconds,
+            Span<WorldFlexiblePathPoint> destination)
         {
             ArgumentNullException.ThrowIfNull(attributes);
             ArgumentNullException.ThrowIfNull(wind);
@@ -68,7 +71,7 @@ namespace LibFopSLop.Avalonia.World
                     Step(state, attributes, framePosition, frameRotation, scale, wind, stepSeconds);
                 }
 
-                return CreatePath(state, framePosition, frameRotation, scale);
+                return CreatePath(state, framePosition, frameRotation, scale, destination);
             }
         }
 
@@ -238,26 +241,30 @@ namespace LibFopSLop.Avalonia.World
         }
 
         /// <summary>The path-point half of doFlexibleUpdate: remap to render resolution and move into prim space.</summary>
-        private static WorldFlexiblePathPoint[] CreatePath(FlexibleState state, Vector3 framePosition, Quaternion frameRotation, Vector3 scale)
+        private static int CreatePath(
+            FlexibleState state,
+            Vector3 framePosition,
+            Quaternion frameRotation,
+            Vector3 scale,
+            Span<WorldFlexiblePathPoint> destination)
         {
             var renderCount = 1 << state.RenderResolution;
-            var rendered = new Section[(1 << MaximumSections) + 1];
+            Span<Section> rendered = stackalloc Section[MaximumPathPoints];
             RemapSections(state.Sections, state.SimulateResolution, rendered, state.RenderResolution, scale.Z);
             var inverseFrame = Quaternion.Inverse(frameRotation);
-            var points = new WorldFlexiblePathPoint[renderCount + 1];
             for (var index = 0; index <= renderCount; index++)
             {
                 var section = rendered[index];
                 var position = Vector3.Transform(section.Position - framePosition, inverseFrame);
                 var rotation = Quaternion.Concatenate(Quaternion.Concatenate(section.AxisRotation, section.Rotation), inverseFrame);
-                points[index] = new WorldFlexiblePathPoint(position, Quaternion.Normalize(rotation), section.Scale, index / (float)renderCount);
+                destination[index] = new WorldFlexiblePathPoint(position, Quaternion.Normalize(rotation), section.Scale, index / (float)renderCount);
             }
 
-            return points;
+            return renderCount + 1;
         }
 
         /// <summary>LLVolumeImplFlexible::remapSections; a source resolution of -1 generates a straight chain.</summary>
-        private static void RemapSections(Section[] source, int sourceResolution, Section[] destination, int destinationResolution, float length)
+        private static void RemapSections(Section[] source, int sourceResolution, Span<Section> destination, int destinationResolution, float length)
         {
             var outputCount = 1 << destinationResolution;
             if (sourceResolution == -1)
@@ -283,14 +290,19 @@ namespace LibFopSLop.Avalonia.World
             }
             else if (sourceResolution < destinationResolution)
             {
-                var copy = (Section[])source.Clone();
+                // Only clone when destination aliases the source (in-place resolution change);
+                // the settle path writes into a separate scratch buffer.
+                var copy = source.AsSpan().Overlaps(destination)
+                    ? source.AsSpan().ToArray()
+                    : null;
+                var sourceSpan = copy is null ? source.AsSpan() : copy.AsSpan();
                 var shift = destinationResolution - sourceResolution;
                 var steps = 1 << shift;
                 var sourceSectionLength = length / (1 << sourceResolution);
                 for (var index = outputCount - steps; index >= 0; index -= steps)
                 {
-                    var last = copy[index >> shift];
-                    var next = copy[(index >> shift) + 1];
+                    var last = sourceSpan[index >> shift];
+                    var next = sourceSpan[(index >> shift) + 1];
 
                     // Cubic Hermite position: At^3 + Bt^2 + Ct + D.
                     var d = last.Position;
@@ -315,11 +327,11 @@ namespace LibFopSLop.Avalonia.World
                     destination[index + steps] = next;
                 }
 
-                destination[0] = copy[0];
+                destination[0] = sourceSpan[0];
             }
-            else if (ReferenceEquals(source, destination) == false)
+            else
             {
-                Array.Copy(source, destination, outputCount + 1);
+                source.AsSpan(0, outputCount + 1).CopyTo(destination);
             }
         }
 

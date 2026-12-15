@@ -1,4 +1,5 @@
 using System.Numerics;
+using LibFopSLop.Avalonia.Character;
 
 namespace LibFopSLop.Avalonia.World
 {
@@ -32,8 +33,18 @@ namespace LibFopSLop.Avalonia.World
     /// <summary>
     /// One avatar-local palette matrix. The overlay assigns slots when it is built; each animation tick only refreshes the
     /// matrices, so animation never rebuilds or re-uploads geometry. <see cref="Fallback"/> is used until a pose arrives.
+    /// Rigged attachment slots carry the inverse bind matrix and skeleton bone index so the render frame can
+    /// compose the palette directly from the avatar's published skeleton pose instead of the animation tick
+    /// precomputing one Matrix4x4 array per rigged attachment.
     /// </summary>
-    public readonly record struct WorldSkinSlot(WorldSkinSlotKind Kind, Guid AvatarId, Guid ObjectId, int Index, Matrix4x4 Fallback);
+    public readonly record struct WorldSkinSlot(WorldSkinSlotKind Kind, Guid AvatarId, Guid ObjectId, int Index, Matrix4x4 Fallback)
+    {
+        /// <summary>Skeleton bone index this rigged slot samples, or -1 when the slot has no pose binding.</summary>
+        public int BindBoneIndex { get; init; } = -1;
+
+        /// <summary>Mesh inverse-bind matrix multiplied by the posed joint matrix for a rigged slot.</summary>
+        public Matrix4x4 InverseBind { get; init; }
+    }
 
     /// <summary>
     /// Where one avatar stands in region space, with the simulator motion that dead-reckons it between updates. Seated
@@ -136,6 +147,16 @@ namespace LibFopSLop.Avalonia.World
         IReadOnlyDictionary<Guid, Matrix4x4[]> AttachmentSkins,
         long Version)
     {
+        private static readonly IReadOnlyDictionary<Guid, SecondLifeSkeletonPose> EmptyPoses =
+            new Dictionary<Guid, SecondLifeSkeletonPose>();
+
+        /// <summary>
+        /// Avatar-local skeleton poses published by the animation tick. Rigged mesh slots compose their
+        /// inverse-bind * posed-joint matrix directly from these immutable poses, avoiding a fresh
+        /// Matrix4x4[] palette array per rigged attachment per 30 Hz tick.
+        /// </summary>
+        public IReadOnlyDictionary<Guid, SecondLifeSkeletonPose> Poses { get; init; } = EmptyPoses;
+
         public static WorldAvatarSkinFrame Empty { get; } = new(
             new Dictionary<Guid, WorldAvatarRoot>(),
             new Dictionary<Guid, Matrix4x4[]>(),
@@ -233,6 +254,13 @@ namespace LibFopSLop.Avalonia.World
                 {
                     WorldSkinSlotKind.Body when frame.BodyPalettes.TryGetValue(slot.AvatarId, out var body) && slot.Index < body.Length => body[slot.Index],
                     WorldSkinSlotKind.Rigid when frame.AttachmentTransforms.TryGetValue(slot.ObjectId, out var rigid) => rigid,
+                    WorldSkinSlotKind.Rigged when slot.BindBoneIndex >= 0
+                        && frame.Poses.TryGetValue(slot.AvatarId, out var pose) == true
+                        && slot.BindBoneIndex < pose.WorldMatrices.Length
+                        => slot.InverseBind * pose.WorldMatrices[slot.BindBoneIndex],
+                    WorldSkinSlotKind.Rigged when slot.BindBoneIndex >= 0
+                        && frame.Poses.ContainsKey(slot.AvatarId) == true
+                        => slot.InverseBind,
                     WorldSkinSlotKind.Rigged when frame.AttachmentSkins.TryGetValue(slot.ObjectId, out var rigged) && rigged.Length > 0
                         => rigged[Math.Min(slot.Index, rigged.Length - 1)],
                     _ => slot.Fallback,
@@ -247,6 +275,25 @@ namespace LibFopSLop.Avalonia.World
             ArgumentNullException.ThrowIfNull(layout);
 
             var data = new float[FloatCountFor(layout.MatrixCount)];
+            WriteFallbackPalette(data, layout);
+            return data;
+        }
+
+        /// <summary>
+        /// Fills an existing palette buffer with the layout's fallback roots and slots. Used when an
+        /// overlay is swapped so the new palette reuses the previous upload buffer instead of
+        /// allocating a fresh (up to ~160 KB) array on every remote-avatar rebuild.
+        /// </summary>
+        public static void WriteFallbackPalette(Span<float> data, WorldSkinLayout layout)
+        {
+            ArgumentNullException.ThrowIfNull(layout);
+            var floatCount = FloatCountFor(layout.MatrixCount);
+            if (data.Length < floatCount)
+            {
+                throw new ArgumentException("Palette buffer is smaller than the layout requires.", nameof(data));
+            }
+
+            data[..floatCount].Clear();
             for (var index = 0; index < layout.Roots.Count; index++)
             {
                 Write(data, index, layout.RootFallbacks[index].ToMatrix());
@@ -256,8 +303,6 @@ namespace LibFopSLop.Avalonia.World
             {
                 Write(data, layout.FirstSlot + index, layout.Slots[index].Fallback);
             }
-
-            return data;
         }
 
         /// <summary>

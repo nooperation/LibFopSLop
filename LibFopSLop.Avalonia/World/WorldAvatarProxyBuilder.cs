@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.InteropServices;
 
 namespace LibFopSLop.Avalonia.World
 {
@@ -10,13 +11,75 @@ namespace LibFopSLop.Avalonia.World
     /// </summary>
     public static class WorldAvatarProxyBuilder
     {
+        // Task.Run flexible builds hop between worker threads, so pool the growing lists globally
+        // instead of per thread. Bounded like WorldMeshBuilder's build lists.
+        private static readonly Lock s_poolGate = new();
+        private static readonly Stack<List<WorldVertex>> s_vertexListPool = new();
+        private static readonly Stack<List<uint>> s_indexListPool = new();
+
+        private static List<WorldVertex> RentVertexList()
+        {
+            lock (s_poolGate)
+            {
+                if (s_vertexListPool.Count > 0)
+                {
+                    var list = s_vertexListPool.Pop();
+                    list.Clear();
+                    return list;
+                }
+            }
+
+            return new List<WorldVertex>(1024);
+        }
+
+        private static void ReturnVertexList(List<WorldVertex> list)
+        {
+            list.Clear();
+            lock (s_poolGate)
+            {
+                if (s_vertexListPool.Count < 2)
+                {
+                    s_vertexListPool.Push(list);
+                }
+            }
+        }
+
+        private static List<uint> RentIndexList()
+        {
+            lock (s_poolGate)
+            {
+                if (s_indexListPool.Count > 0)
+                {
+                    var list = s_indexListPool.Pop();
+                    list.Clear();
+                    return list;
+                }
+            }
+
+            return new List<uint>(4096);
+        }
+
+        private static void ReturnIndexList(List<uint> list)
+        {
+            list.Clear();
+            lock (s_poolGate)
+            {
+                if (s_indexListPool.Count < 2)
+                {
+                    s_indexListPool.Push(list);
+                }
+            }
+        }
+
         public static WorldMesh? Build(
             WorldSceneSnapshot scene,
             Vector3 cameraPosition,
             float drawDistance,
             Guid selfAvatarId,
             int maximumFullRemoteAvatars,
-            IReadOnlySet<Guid>? hiddenAvatars = null)
+            IReadOnlySet<Guid>? hiddenAvatars = null,
+            WorldVertex[]? reuseVertices = null,
+            uint[]? reuseIndices = null)
         {
             ArgumentNullException.ThrowIfNull(scene);
             if (maximumFullRemoteAvatars < 0)
@@ -39,81 +102,97 @@ namespace LibFopSLop.Avalonia.World
             }
 
             var material = new WorldSurfaceMaterial { Color = Vector4.One };
-            var vertices = new List<WorldVertex>();
-            var indices = new List<uint>();
-            var batches = new List<WorldDrawBatch>();
-            foreach (var avatar in scene.Objects)
+            var vertices = RentVertexList();
+            var indices = RentIndexList();
+            try
             {
-                if (avatar.Shape != WorldPrimitiveShape.Avatar || selection.ProxyAvatars.Contains(avatar.Id) == false)
+                var batches = new List<WorldDrawBatch>();
+                foreach (var avatar in scene.Objects)
                 {
-                    continue;
+                    if (avatar.Shape != WorldPrimitiveShape.Avatar || selection.ProxyAvatars.Contains(avatar.Id) == false)
+                    {
+                        continue;
+                    }
+
+                    if (hiddenAvatars is not null && hiddenAvatars.Contains(avatar.Id))
+                    {
+                        // Blocked residents are AOA_INVISIBLE on the official viewer; no proxy either.
+                        continue;
+                    }
+
+                    if (avatar.AppearanceLoaded == false)
+                    {
+                        // A loading avatar is drawn as the cloud particle source, never as a proxy body
+                        // (lldrawpoolavatar.cpp:709-731).
+                        continue;
+                    }
+
+                    var transform = Matrix4x4.CreateScale(1f, 1f, 1.35f)
+                        * SecondLifeCoordinates.ResolveObjectTransform(avatar, objectsByLocalId);
+                    var proxy = avatar with
+                    {
+                        AvatarGeometry = null,
+                        Avatar = null,
+                        FaceMaterials = Array.Empty<WorldSurfaceMaterial>(),
+                        Scale = Vector3.One,
+                    };
+                    var startVertex = vertices.Count;
+                    var startIndex = indices.Count;
+                    WorldAvatarMeshBuilder.Add(vertices, indices, proxy, transform, firstMaterialSlot: 0, materialCount: 1);
+                    if (vertices.Count == startVertex || indices.Count == startIndex)
+                    {
+                        continue;
+                    }
+
+                    for (var vertexIndex = startVertex; vertexIndex < vertices.Count; vertexIndex++)
+                    {
+                        vertices[vertexIndex] = vertices[vertexIndex] with { ObjectId = avatar.Id };
+                    }
+
+                    var renderPosition = SecondLifeCoordinates.ToRenderPosition(transform.Translation);
+                    var center = renderPosition + new Vector3(0, 0.9f, 0);
+                    batches.Add(new WorldDrawBatch(
+                        startIndex,
+                        indices.Count - startIndex,
+                        material,
+                        center,
+                        false,
+                        Array.Empty<Guid>(),
+                        Array.Empty<float>(),
+                        Array.Empty<float>())
+                    {
+                        BoundingRadius = 1.2f,
+                    });
                 }
 
-                if (hiddenAvatars is not null && hiddenAvatars.Contains(avatar.Id))
+                if (batches.Count == 0)
                 {
-                    // Blocked residents are AOA_INVISIBLE on the official viewer; no proxy either.
-                    continue;
+                    return null;
                 }
 
-                if (avatar.AppearanceLoaded == false)
+                var outputVertices = reuseVertices is not null && reuseVertices.Length == vertices.Count
+                    ? reuseVertices
+                    : GC.AllocateUninitializedArray<WorldVertex>(vertices.Count);
+                CollectionsMarshal.AsSpan(vertices).CopyTo(outputVertices);
+                var outputIndices = reuseIndices is not null && reuseIndices.Length == indices.Count
+                    ? reuseIndices
+                    : GC.AllocateUninitializedArray<uint>(indices.Count);
+                CollectionsMarshal.AsSpan(indices).CopyTo(outputIndices);
+                return new WorldMesh(
+                    outputVertices,
+                    outputIndices,
+                    batches,
+                    scene.Textures,
+                    scene.Generation)
                 {
-                    // A loading avatar is drawn as the cloud particle source, never as a proxy body
-                    // (lldrawpoolavatar.cpp:709-731).
-                    continue;
-                }
-
-                var transform = Matrix4x4.CreateScale(1f, 1f, 1.35f)
-                    * SecondLifeCoordinates.ResolveObjectTransform(avatar, objectsByLocalId);
-                var proxy = avatar with
-                {
-                    AvatarGeometry = null,
-                    Avatar = null,
-                    FaceMaterials = Array.Empty<WorldSurfaceMaterial>(),
-                    Scale = Vector3.One,
+                    HasDynamicPrims = true,
                 };
-                var startVertex = vertices.Count;
-                var startIndex = indices.Count;
-                WorldAvatarMeshBuilder.Add(vertices, indices, proxy, transform, firstMaterialSlot: 0, materialCount: 1);
-                if (vertices.Count == startVertex || indices.Count == startIndex)
-                {
-                    continue;
-                }
-
-                for (var vertexIndex = startVertex; vertexIndex < vertices.Count; vertexIndex++)
-                {
-                    vertices[vertexIndex] = vertices[vertexIndex] with { ObjectId = avatar.Id };
-                }
-
-                var renderPosition = SecondLifeCoordinates.ToRenderPosition(transform.Translation);
-                var center = renderPosition + new Vector3(0, 0.9f, 0);
-                batches.Add(new WorldDrawBatch(
-                    startIndex,
-                    indices.Count - startIndex,
-                    material,
-                    center,
-                    false,
-                    Array.Empty<Guid>(),
-                    Array.Empty<float>(),
-                    Array.Empty<float>())
-                {
-                    BoundingRadius = 1.2f,
-                });
             }
-
-            if (batches.Count == 0)
+            finally
             {
-                return null;
+                ReturnVertexList(vertices);
+                ReturnIndexList(indices);
             }
-
-            return new WorldMesh(
-                vertices.ToArray(),
-                indices.ToArray(),
-                batches,
-                scene.Textures,
-                scene.Generation)
-            {
-                HasDynamicPrims = true,
-            };
         }
     }
 }

@@ -1991,6 +1991,46 @@ public sealed class WorldSceneTests
     }
 
     [Fact]
+    public void DynamicBuildReusesRetiredVertexAndIndexArraysWhenTopologyMatches()
+    {
+        var scene = new WorldScene();
+        var id = Guid.NewGuid();
+        var original = CreateObject(id, new Vector3(1, 2, 3));
+        scene.AddOrUpdate(original);
+        scene.AddOrUpdate(original with { Position = new Vector3(4, 5, 6) });
+        var snapshot = scene.Capture();
+        var moving = Assert.Single(snapshot.Objects);
+
+        WorldMesh Build(WorldVertex[]? vertices = null, uint[]? indices = null)
+        {
+            return WorldMeshBuilder.Build(
+                snapshot,
+                Vector3.Zero,
+                64,
+                includeAvatars: false,
+                geometryFilter: WorldGeometryFilter.Flexible,
+                publishedStaticRevision: moving.MovingSinceRevision,
+                reuseVertices: vertices,
+                reuseIndices: indices);
+        }
+
+        var first = Build();
+        Assert.NotEmpty(first.Vertices);
+        Assert.NotEmpty(first.Indices);
+
+        var second = Build(first.Vertices, first.Indices);
+        Assert.Same(first.Vertices, second.Vertices);
+        Assert.Same(first.Indices, second.Indices);
+        Assert.Equal(first.Indices, second.Indices);
+        Assert.Equal(first.Vertices.Length, second.Vertices.Length);
+
+        var third = Build(Array.Empty<WorldVertex>(), Array.Empty<uint>());
+        Assert.NotSame(first.Vertices, third.Vertices);
+        Assert.Equal(first.Vertices.Length, third.Vertices.Length);
+        Assert.Equal(first.Indices, third.Indices);
+    }
+
+    [Fact]
     public void TransformQuietMovingPrimsBakeIntoMergedWorldSpaceBatches()
     {
         var scene = new WorldScene();
@@ -2157,6 +2197,205 @@ public sealed class WorldSceneTests
             staticCellCache: cache,
             reuseStaticCells: false);
         Assert.Contains(rebuilt.StaticCells, layout => layout.ContainsObject(firstId));
+    }
+
+    [Fact]
+    public void StaticCellObjectCacheReusesUnchangedObjectsAndMatchesFreshBuild()
+    {
+        var scene = new WorldScene();
+        var ids = new[] { Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid() };
+        var positions = new[]
+        {
+            new Vector3(2, 2, 0),
+            new Vector3(4, 6, 0),
+            new Vector3(8, 3, 0),
+            new Vector3(10, 10, 0),
+        };
+        for (var index = 0; index < ids.Length; index++)
+        {
+            scene.AddOrUpdate(CreateObject(ids[index], positions[index]) with { LocalId = (uint)(10 + index) });
+        }
+
+        var cache = new WorldStaticCellCache();
+        var cold = WorldMeshBuilder.Build(
+            scene.Capture(),
+            Vector3.Zero,
+            200,
+            includeAvatars: false,
+            geometryFilter: WorldGeometryFilter.Static,
+            staticCellCache: cache,
+            reuseStaticCells: true);
+        Assert.True(cache.ObjectCacheBytes > 0);
+        Assert.Equal(4, cache.ObjectMisses);
+        Assert.Equal(0, cache.ObjectHits);
+        Assert.Contains(cold.StaticCells, layout => layout.ContainsObject(ids[0]));
+
+        // Change one object's color (the default face material when FaceMaterials is empty), which
+        // bumps the cell serial and invalidates the whole-cell cache but not the other objects.
+        scene.AddOrUpdate(CreateObject(ids[1], positions[1]) with
+        {
+            LocalId = 11,
+            Color = new Vector4(0.2f, 0.6f, 0.9f, 1f),
+        });
+        var snapshot = scene.Capture();
+        var warm = WorldMeshBuilder.Build(
+            snapshot,
+            Vector3.Zero,
+            200,
+            includeAvatars: false,
+            geometryFilter: WorldGeometryFilter.Static,
+            staticCellCache: cache,
+            reuseStaticCells: true);
+        Assert.Equal(5, cache.ObjectMisses);
+        Assert.Equal(3, cache.ObjectHits);
+
+        var fresh = WorldMeshBuilder.Build(
+            snapshot,
+            Vector3.Zero,
+            200,
+            includeAvatars: false,
+            geometryFilter: WorldGeometryFilter.Static,
+            staticCellCache: new WorldStaticCellCache(),
+            reuseStaticCells: false);
+        var warmCell = Assert.Single(warm.StaticCells, layout => layout.CellIndex == 0);
+        var freshCell = Assert.Single(fresh.StaticCells, layout => layout.CellIndex == 0);
+        Assert.Equal(freshCell.PackedVertices, warmCell.PackedVertices);
+        Assert.Equal(freshCell.LocalIndices, warmCell.LocalIndices);
+        Assert.Equal(freshCell.PickTags, warmCell.PickTags);
+        Assert.Equal(freshCell.Materials, warmCell.Materials);
+        Assert.Equal(freshCell.LocalBatches.Count, warmCell.LocalBatches.Count);
+        for (var index = 0; index < freshCell.LocalBatches.Count; index++)
+        {
+            Assert.Equal(freshCell.LocalBatches[index].StartIndex, warmCell.LocalBatches[index].StartIndex);
+            Assert.Equal(freshCell.LocalBatches[index].IndexCount, warmCell.LocalBatches[index].IndexCount);
+            Assert.Equal(freshCell.LocalBatches[index].Material.TextureId, warmCell.LocalBatches[index].Material.TextureId);
+        }
+    }
+
+    [Fact]
+    public void StaticCellContentReuseSkipsReassemblyAndTracksTextureAlpha()
+    {
+        var scene = new WorldScene();
+        var id = Guid.NewGuid();
+        var textureId = Guid.NewGuid();
+        var worldObject = CreateObject(id, new Vector3(4, 4, 0)) with
+        {
+            LocalId = 10,
+            FaceMaterials = [new WorldSurfaceMaterial { TextureId = textureId }],
+        };
+        scene.AddOrUpdate(worldObject);
+        var cache = new WorldStaticCellCache();
+        var cold = WorldMeshBuilder.Build(
+            scene.Capture(),
+            Vector3.Zero,
+            200,
+            includeAvatars: false,
+            geometryFilter: WorldGeometryFilter.Static,
+            staticCellCache: cache,
+            reuseStaticCells: true);
+        var coldCell = Assert.Single(cold.StaticCells, layout => layout.CellIndex == 0);
+
+        // The region handle is consumed by static-build metadata but is not part of the static
+        // object cache key, so the update bumps the cell serial and every fragment still replays
+        // the same object geometry.
+        scene.AddOrUpdate(worldObject with { RegionHandle = 1UL });
+        var warm = WorldMeshBuilder.Build(
+            scene.Capture(),
+            Vector3.Zero,
+            200,
+            includeAvatars: false,
+            geometryFilter: WorldGeometryFilter.Static,
+            staticCellCache: cache,
+            reuseStaticCells: true);
+        var warmCell = Assert.Single(warm.StaticCells, layout => layout.CellIndex == 0);
+        Assert.Equal(1, cache.ObjectHits);
+        Assert.Same(coldCell.PackedVertices, warmCell.PackedVertices);
+        Assert.Same(coldCell.LocalIndices, warmCell.LocalIndices);
+        Assert.Same(coldCell.LocalBatches, warmCell.LocalBatches);
+
+        // An unrelated opaque texture arrival keeps the resolved alpha unchanged and still reuses.
+        scene.ApplyTexture(new WorldTextureAsset(Guid.NewGuid(), 1, 1, [10, 20, 30, 255], HasAlpha: false));
+        scene.AddOrUpdate(worldObject with { RegionHandle = 2UL });
+        var unrelated = WorldMeshBuilder.Build(
+            scene.Capture(),
+            Vector3.Zero,
+            200,
+            includeAvatars: false,
+            geometryFilter: WorldGeometryFilter.Static,
+            staticCellCache: cache,
+            reuseStaticCells: true);
+        var unrelatedCell = Assert.Single(unrelated.StaticCells, layout => layout.CellIndex == 0);
+        Assert.Same(coldCell.PackedVertices, unrelatedCell.PackedVertices);
+
+        // The face texture gaining alpha changes auto-detected alpha, so the cell must reassemble and
+        // emit a blend batch matching a fresh build.
+        scene.ApplyTexture(new WorldTextureAsset(textureId, 1, 1, [255, 255, 255, 128], HasAlpha: true));
+        // Another cell-serial bump takes the rebuild path where content reuse compares the texture
+        // alpha revision and must reassemble.
+        scene.AddOrUpdate(worldObject with { RegionHandle = 3UL });
+        var alphaSnapshot = scene.Capture();
+        var alpha = WorldMeshBuilder.Build(
+            alphaSnapshot,
+            Vector3.Zero,
+            200,
+            includeAvatars: false,
+            geometryFilter: WorldGeometryFilter.Static,
+            staticCellCache: cache,
+            reuseStaticCells: true);
+        var alphaCell = Assert.Single(alpha.StaticCells, layout => layout.CellIndex == 0);
+        Assert.NotSame(coldCell.PackedVertices, alphaCell.PackedVertices);
+        Assert.Contains(alphaCell.LocalBatches, batch => batch.Material.AlphaMode == WorldAlphaMode.Blend);
+
+        var fresh = WorldMeshBuilder.Build(
+            alphaSnapshot,
+            Vector3.Zero,
+            200,
+            includeAvatars: false,
+            geometryFilter: WorldGeometryFilter.Static,
+            staticCellCache: new WorldStaticCellCache(),
+            reuseStaticCells: false);
+        var freshCell = Assert.Single(fresh.StaticCells, layout => layout.CellIndex == 0);
+        Assert.Equal(freshCell.PackedVertices, alphaCell.PackedVertices);
+        Assert.Equal(freshCell.LocalIndices, alphaCell.LocalIndices);
+        Assert.Equal(freshCell.LocalBatches.Count, alphaCell.LocalBatches.Count);
+        for (var index = 0; index < freshCell.LocalBatches.Count; index++)
+        {
+            Assert.Equal(freshCell.LocalBatches[index].StartIndex, alphaCell.LocalBatches[index].StartIndex);
+            Assert.Equal(freshCell.LocalBatches[index].IndexCount, alphaCell.LocalBatches[index].IndexCount);
+            Assert.Equal(freshCell.LocalBatches[index].Material.AlphaMode, alphaCell.LocalBatches[index].Material.AlphaMode);
+        }
+    }
+
+    [Fact]
+    public void NonGeometryObjectUpdatesDoNotBumpStaticRevision()
+    {
+        var scene = new WorldScene();
+        var id = Guid.NewGuid();
+        var worldObject = CreateObject(id, new Vector3(4, 4, 0)) with { LocalId = 10 };
+        scene.AddOrUpdate(worldObject);
+        var staticRevision = scene.StaticRevision;
+        var revision = scene.Revision;
+        var cellSerial = scene.Capture();
+
+        // Hover text/colour, flags and click action are snapshot/UI state, not static mesh input.
+        scene.AddOrUpdate(worldObject with
+        {
+            HoverText = "hello",
+            HoverTextColor = new Vector4(0.2f, 0.4f, 0.8f, 1f),
+            ClickAction = ObjectClickAction.Touch,
+        });
+        Assert.True(scene.Revision > revision);
+        Assert.Equal(staticRevision, scene.StaticRevision);
+        var afterUi = scene.Capture();
+        Assert.Equal(cellSerial.StaticCellSerials, afterUi.StaticCellSerials);
+        Assert.Equal("hello", afterUi.Objects.Single(item => item.Id == id).HoverText);
+
+        // Geometry, transform and metadata consumed by static builds still bump.
+        scene.AddOrUpdate(worldObject with { RegionHandle = 77UL });
+        Assert.True(scene.StaticRevision > staticRevision);
+        staticRevision = scene.StaticRevision;
+        scene.AddOrUpdate(worldObject with { Position = new Vector3(6, 4, 0) });
+        Assert.True(scene.StaticRevision > staticRevision);
     }
 
     [Fact]
@@ -3736,6 +3975,260 @@ public sealed class WorldSceneTests
         var plainId = Guid.NewGuid();
         scene.ApplyTexture(new WorldTextureAsset(plainId, 1, 1, new byte[4], HasAlpha: false));
         Assert.False(scene.ReleaseTexturePixels(plainId));
+    }
+
+    [Fact]
+    public void ReapplyingTheSameTextureCopyDoesNotBumpTextureRevisionOrReleaseAgain()
+    {
+        using var compressedUploads = EnableCompressedUploads();
+        var scene = new WorldScene();
+        var textureId = Guid.NewGuid();
+        var rgba = new byte[4 * 4 * 4];
+        var compressed = new WorldCompressedTexture(
+            WorldTextureCompression.Bc1,
+            4,
+            4,
+            new byte[][] { new byte[8], new byte[8] });
+        var texture = new WorldTextureAsset(textureId, 4, 4, rgba, HasAlpha: false)
+        {
+            MipLevels = [new byte[2 * 2 * 4]],
+            Compressed = compressed,
+        };
+        var generation = scene.CaptureVersion().Generation;
+
+        Assert.True(scene.ApplyTexture(generation, texture));
+        var revision = scene.CaptureVersion().TextureRevision;
+        Assert.Equal(1, scene.ReleasedTexturePixels);
+
+        // Prioritized service requests return a fresh record sharing the decoded arrays.
+        Assert.False(scene.ApplyTexture(generation, texture with { Retain = true }));
+        Assert.Equal(revision, scene.CaptureVersion().TextureRevision);
+        Assert.Equal(1, scene.ReleasedTexturePixels);
+        Assert.True(scene.TryGetTexture(textureId, out var resident));
+        Assert.NotNull(resident);
+        Assert.True(resident.Retain);
+
+        // Loading the original asset again after ApplyTexture stripped its CPU pixels is also a no-op.
+        Assert.False(scene.ApplyTexture(generation, texture));
+        Assert.Equal(revision, scene.CaptureVersion().TextureRevision);
+        Assert.Equal(1, scene.ReleasedTexturePixels);
+
+        // A genuinely different payload (for example a demand upgrade) still replaces the entry.
+        var upgraded = texture with
+        {
+            Compressed = new WorldCompressedTexture(
+                WorldTextureCompression.Bc1,
+                4,
+                4,
+                new byte[][] { new byte[8] }),
+        };
+        Assert.True(scene.ApplyTexture(generation, upgraded));
+        Assert.Equal(revision + 1, scene.CaptureVersion().TextureRevision);
+    }
+
+    [Fact]
+    public void DynamicBuildSnapshotCopiesOnlyWornDynamicAttachmentTransforms()
+    {
+        var scene = new WorldScene();
+        var avatar = CreateObject(Guid.NewGuid(), Vector3.Zero) with
+        {
+            LocalId = 10,
+            Shape = WorldPrimitiveShape.Avatar,
+        };
+        var dynamicAttachment = CreateObject(Guid.NewGuid(), Vector3.Zero) with
+        {
+            LocalId = 11,
+            ParentLocalId = 10,
+            AttachmentPoint = 1,
+            Parameters = new WorldPrimitiveParameters { PathCurve = 0x80 },
+        };
+        var rigidAttachment = CreateObject(Guid.NewGuid(), Vector3.Zero) with
+        {
+            LocalId = 12,
+            ParentLocalId = 10,
+            AttachmentPoint = 2,
+        };
+        var animeshAttachment = CreateObject(Guid.NewGuid(), Vector3.Zero) with
+        {
+            LocalId = 13,
+            ParentLocalId = 10,
+            AttachmentPoint = 3,
+        };
+        scene.AddOrUpdate(avatar);
+        scene.AddOrUpdate(dynamicAttachment);
+        scene.AddOrUpdate(rigidAttachment);
+        scene.AddOrUpdate(animeshAttachment);
+        var transforms = new Dictionary<Guid, Matrix4x4>
+        {
+            [dynamicAttachment.Id] = Matrix4x4.CreateTranslation(1, 0, 0),
+            [rigidAttachment.Id] = Matrix4x4.CreateTranslation(2, 0, 0),
+            [animeshAttachment.Id] = Matrix4x4.CreateTranslation(3, 0, 0),
+        };
+        scene.SetAvatarAttachmentTransforms(transforms, transforms);
+
+        var snapshot = scene.CaptureDynamicBuild();
+        Assert.Single(snapshot.AvatarAttachmentLocalTransforms);
+        Assert.True(snapshot.AvatarAttachmentLocalTransforms.ContainsKey(dynamicAttachment.Id));
+        Assert.Empty(snapshot.AvatarAttachmentTransforms);
+        Assert.Empty(snapshot.AvatarAttachmentSkins);
+
+        var withAnimesh = scene.CaptureDynamicBuild(new Dictionary<Guid, Matrix4x4[]>
+        {
+            [animeshAttachment.Id] = [],
+        });
+        Assert.Equal(2, withAnimesh.AvatarAttachmentLocalTransforms.Count);
+        Assert.True(withAnimesh.AvatarAttachmentLocalTransforms.ContainsKey(dynamicAttachment.Id));
+        Assert.True(withAnimesh.AvatarAttachmentLocalTransforms.ContainsKey(animeshAttachment.Id));
+        Assert.False(withAnimesh.AvatarAttachmentLocalTransforms.ContainsKey(rigidAttachment.Id));
+    }
+
+    [Fact]
+    public void AppearanceCloudToggleAdvancesOverlayVersionWithoutInvalidatingTheAvatarFragment()
+    {
+        var scene = new WorldScene();
+        var avatarId = Guid.NewGuid();
+        var avatar = CreateObject(avatarId, Vector3.Zero) with
+        {
+            LocalId = 10,
+            Shape = WorldPrimitiveShape.Avatar,
+        };
+        scene.AddOrUpdate(avatar);
+        var revisionsBefore = scene.CaptureAvatarRevisions();
+        var geometryVersion = scene.AvatarGeometryVersion;
+
+        scene.AddOrUpdate(avatar with { AppearanceLoaded = false });
+
+        Assert.True(scene.AvatarGeometryVersion > geometryVersion);
+        Assert.Equal(
+            revisionsBefore.Revisions[avatarId],
+            scene.CaptureAvatarRevisions().Revisions[avatarId]);
+        Assert.False(scene.Capture().Objects.Single(worldObject => worldObject.Id == avatarId).AppearanceLoaded);
+
+        // Clearing the cloud again keeps the same per-avatar revision so the retained fragment hits.
+        scene.AddOrUpdate(avatar);
+        Assert.Equal(
+            revisionsBefore.Revisions[avatarId],
+            scene.CaptureAvatarRevisions().Revisions[avatarId]);
+        Assert.True(scene.Capture().Objects.Single(worldObject => worldObject.Id == avatarId).AppearanceLoaded);
+    }
+
+    [Fact]
+    public void AvatarMetadataUpdateKeepsTheCachedFragmentRevision()
+    {
+        var scene = new WorldScene();
+        var avatarId = Guid.NewGuid();
+        var avatar = CreateObject(avatarId, Vector3.Zero) with
+        {
+            LocalId = 10,
+            Shape = WorldPrimitiveShape.Avatar,
+        };
+        scene.AddOrUpdate(avatar);
+        var revisionsBefore = scene.CaptureAvatarRevisions();
+        var geometryVersion = scene.AvatarGeometryVersion;
+        var revisionBefore = scene.Capture().Revision;
+
+        scene.AddOrUpdate(avatar with { HoverText = "hello" });
+
+        Assert.Equal(
+            revisionsBefore.Revisions[avatarId],
+            scene.CaptureAvatarRevisions().Revisions[avatarId]);
+        Assert.Equal(geometryVersion, scene.AvatarGeometryVersion);
+        Assert.True(scene.Capture().Revision > revisionBefore);
+        Assert.Equal("hello", scene.Capture().Objects.Single(worldObject => worldObject.Id == avatarId).HoverText);
+
+        scene.AddOrUpdate(avatar with { Scale = new Vector3(2f) });
+        Assert.True(scene.CaptureAvatarRevisions().Revisions[avatarId] > revisionsBefore.Revisions[avatarId]);
+        Assert.True(scene.AvatarGeometryVersion > geometryVersion);
+    }
+
+    [Fact]
+    public void AvatarOverlayCaptureSharesTheStaticBaseAndSkipsAttachmentTransformMaps()
+    {
+        var scene = new WorldScene();
+        var avatar = CreateObject(Guid.NewGuid(), Vector3.Zero) with
+        {
+            LocalId = 10,
+            Shape = WorldPrimitiveShape.Avatar,
+        };
+        var attachment = CreateObject(Guid.NewGuid(), Vector3.Zero) with
+        {
+            LocalId = 11,
+            ParentLocalId = 10,
+            AttachmentPoint = 1,
+        };
+        scene.AddOrUpdate(avatar);
+        scene.AddOrUpdate(attachment);
+        var transforms = new Dictionary<Guid, Matrix4x4>
+        {
+            [attachment.Id] = Matrix4x4.CreateTranslation(2, 0, 0),
+        };
+        scene.SetAvatarAttachmentTransforms(transforms, transforms);
+
+        var staticBase = scene.Capture(includeAttachmentState: false);
+        var overlay = scene.CaptureAvatarOverlay();
+
+        Assert.Same(staticBase.Objects, overlay.Objects);
+        Assert.Same(staticBase.Textures, overlay.Textures);
+        Assert.Empty(overlay.AvatarAttachmentTransforms);
+        Assert.Empty(overlay.AvatarAttachmentLocalTransforms);
+        Assert.Same(scene.AvatarSkinFrameLock, overlay.AvatarPoseLock);
+    }
+
+    [Fact]
+    public void SnapshotsReuseObjectAndTerrainArraysUntilTheirCollectionsChange()
+    {
+        var scene = new WorldScene();
+        var objectId = Guid.NewGuid();
+        var original = CreateObject(objectId, new Vector3(1, 2, 3));
+        scene.AddOrUpdate(original);
+        var first = scene.Capture(includeAttachmentState: false);
+
+        scene.ApplyTexture(new WorldTextureAsset(Guid.NewGuid(), 1, 1, [10, 20, 30, 255], false));
+        var afterTexture = scene.Capture(includeAttachmentState: false);
+        Assert.NotSame(first, afterTexture);
+        Assert.Same(first.Objects, afterTexture.Objects);
+        Assert.Same(first.Terrain, afterTexture.Terrain);
+        // Builders on any thread share the read-only lookup tables for one object array.
+        var localFirst = WorldSnapshotIndex.ObjectsByLocalId(first);
+        Assert.Same(localFirst, WorldSnapshotIndex.ObjectsByLocalId(afterTexture));
+        var byIdFirst = WorldSnapshotIndex.ObjectsById(first);
+        Assert.Same(byIdFirst, WorldSnapshotIndex.ObjectsById(afterTexture));
+        Assert.Same(
+            WorldSnapshotIndex.TerrainByCoordinate(first),
+            WorldSnapshotIndex.TerrainByCoordinate(afterTexture));
+
+        scene.AddOrUpdate(original with { HoverText = "changed" });
+        var afterObject = scene.Capture(includeAttachmentState: false);
+        Assert.NotSame(first.Objects, afterObject.Objects);
+        Assert.NotSame(localFirst, WorldSnapshotIndex.ObjectsByLocalId(afterObject));
+        Assert.NotSame(byIdFirst, WorldSnapshotIndex.ObjectsById(afterObject));
+        Assert.Equal("changed", afterObject.Objects.Single(worldObject => worldObject.Id == objectId).HoverText);
+
+        // Terrain changes invalidate only the terrain array.
+        scene.AddOrUpdate(new WorldTerrainPatch(0, 0, 4, new float[16]));
+        var afterTerrain = scene.Capture(includeAttachmentState: false);
+        Assert.Same(afterObject.Objects, afterTerrain.Objects);
+        Assert.NotSame(afterObject.Terrain, afterTerrain.Terrain);
+    }
+
+    [Fact]
+    public void SnapshotsReuseTheTextureDictionaryUntilTexturesChange()
+    {
+        var scene = new WorldScene();
+        var firstId = Guid.NewGuid();
+        scene.ApplyTexture(new WorldTextureAsset(firstId, 1, 1, [10, 20, 30, 255], false));
+        var first = scene.Capture(includeAttachmentState: false);
+        scene.AddOrUpdate(CreateObject(Guid.NewGuid(), new Vector3(1, 2, 3)));
+        var second = scene.Capture(includeAttachmentState: false);
+        Assert.NotSame(first, second);
+        Assert.Same(first.Textures, second.Textures);
+
+        var secondId = Guid.NewGuid();
+        scene.ApplyTexture(new WorldTextureAsset(secondId, 1, 1, [40, 50, 60, 255], false));
+        var third = scene.Capture(includeAttachmentState: false);
+        Assert.NotSame(second.Textures, third.Textures);
+        Assert.True(third.Textures.ContainsKey(firstId));
+        Assert.True(third.Textures.ContainsKey(secondId));
     }
 
     [Fact]

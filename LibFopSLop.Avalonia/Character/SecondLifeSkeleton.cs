@@ -173,6 +173,36 @@ namespace LibFopSLop.Avalonia.Character
             IReadOnlyList<Matrix4x4>? rotationOverrides = null,
             SecondLifeJointOverrides? jointOverrides = null)
         {
+            var pose = CreatePoseBuffer();
+            PopulatePose(pose, positionOffsets, scaleOffsets, animation, positionOverrides, scaleOverrides, rotationOverrides, jointOverrides);
+            return pose;
+        }
+
+        internal SecondLifeSkeletonPose CreatePoseBuffer()
+        {
+            return new SecondLifeSkeletonPose(Bones.Count);
+        }
+
+        /// <summary>
+        /// Writes the pose into an existing pose object's arrays. Callers that only consume the pose
+        /// synchronously (such as animesh palette evaluation) reuse one scratch pose to avoid allocating
+        /// six bone-sized arrays per object per tick.
+        /// </summary>
+        internal void PopulatePose(
+            SecondLifeSkeletonPose pose,
+            IReadOnlyList<Vector3>? positionOffsets = null,
+            IReadOnlyList<Vector3>? scaleOffsets = null,
+            SecondLifeAnimationSample? animation = null,
+            IReadOnlyList<Vector3>? positionOverrides = null,
+            IReadOnlyList<Vector3>? scaleOverrides = null,
+            IReadOnlyList<Matrix4x4>? rotationOverrides = null,
+            SecondLifeJointOverrides? jointOverrides = null)
+        {
+            ArgumentNullException.ThrowIfNull(pose);
+            if (pose.LocalPositions.Length != Bones.Count)
+            {
+                throw new ArgumentException("Pose bone count must match the skeleton bone count.", nameof(pose));
+            }
             if (positionOffsets is not null && positionOffsets.Count != Bones.Count)
             {
                 throw new ArgumentException("Position offset count must match the skeleton bone count.", nameof(positionOffsets));
@@ -194,7 +224,6 @@ namespace LibFopSLop.Avalonia.Character
                 throw new ArgumentException("Rotation override count must match the skeleton bone count.", nameof(rotationOverrides));
             }
 
-            var pose = new SecondLifeSkeletonPose(Bones.Count);
             for (var index = 0; index < Bones.Count; index++)
             {
                 var bone = Bones[index];
@@ -247,8 +276,6 @@ namespace LibFopSLop.Avalonia.Character
                     * pose.WorldRotations[index]
                     * Matrix4x4.CreateTranslation(pose.WorldPositions[index]);
             }
-
-            return pose;
         }
 
         public static Matrix4x4 CreateRotation(Vector3 degrees)
@@ -403,6 +430,35 @@ namespace LibFopSLop.Avalonia.Character
             WorldPositions = new Vector3[boneCount];
             WorldRotations = new Matrix4x4[boneCount];
             WorldMatrices = new Matrix4x4[boneCount];
+        }
+
+        /// <summary>
+        /// Matrix-only pose for publishing to the renderer/overlay builders. Those consumers only
+        /// read <see cref="WorldMatrices"/>; the full local/world transform arrays stay in the
+        /// animation tick's reusable scratch pose, so the 30 Hz publish no longer allocates six
+        /// bone-sized arrays per avatar.
+        /// </summary>
+        private SecondLifeSkeletonPose(Matrix4x4[] worldMatrices)
+        {
+            LocalPositions = Array.Empty<Vector3>();
+            LocalScales = Array.Empty<Vector3>();
+            LocalRotations = Array.Empty<Matrix4x4>();
+            WorldPositions = Array.Empty<Vector3>();
+            WorldRotations = Array.Empty<Matrix4x4>();
+            WorldMatrices = worldMatrices;
+        }
+
+        internal static SecondLifeSkeletonPose CreatePublished(SecondLifeSkeletonPose source)
+        {
+            ArgumentNullException.ThrowIfNull(source);
+            var matrices = GC.AllocateUninitializedArray<Matrix4x4>(source.WorldMatrices.Length);
+            source.WorldMatrices.AsSpan().CopyTo(matrices);
+            return new SecondLifeSkeletonPose(matrices);
+        }
+
+        internal static SecondLifeSkeletonPose CreatePublishedBuffer(int boneCount)
+        {
+            return new SecondLifeSkeletonPose(new Matrix4x4[boneCount]);
         }
 
         public Vector3[] LocalPositions { get; }

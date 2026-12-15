@@ -213,6 +213,66 @@ namespace LibFopSLop.Avalonia.Tests
         }
 
         [Fact]
+        public void SampleIntoAndBlendIntoReuseArraysWithTheSameResults()
+        {
+            var animation = SecondLifeAnimation.Load(CreatePelvisRotationAnimation(90));
+            var skeleton = SecondLifeSkeleton.LoadDefault();
+            var boneCount = skeleton.Bones.Count;
+            var priorities = animation.GetJointPriorities(skeleton);
+            var referenceBase = animation.Sample(skeleton, 0);
+            var referenceGesture = animation.Sample(skeleton, 1);
+            var referenceBlend = SecondLifeAnimation.Blend(
+            [
+                (referenceBase, priorities, 1f),
+                (referenceGesture, priorities, 0.5f),
+            ]);
+            Assert.NotNull(referenceBlend);
+
+            var baseBuffer = new SecondLifeAnimationSample(
+                new Quaternion?[boneCount],
+                new Vector3?[boneCount]);
+            var gestureBuffer = new SecondLifeAnimationSample(
+                new Quaternion?[boneCount],
+                new Vector3?[boneCount]);
+            var pelvis = skeleton.IndexOf("mPelvis");
+            baseBuffer.Rotations[pelvis] = Quaternion.Identity;
+            baseBuffer.Positions[pelvis] = new Vector3(9, 9, 9);
+            animation.SampleInto(skeleton, 0, baseBuffer);
+            animation.SampleInto(skeleton, 1, gestureBuffer);
+            for (var index = 0; index < boneCount; index++)
+            {
+                Assert.Equal(referenceBase.RotationFor(index), baseBuffer.RotationFor(index));
+                Assert.Equal(referenceBase.PositionFor(index), baseBuffer.PositionFor(index));
+                Assert.Equal(referenceGesture.RotationFor(index), gestureBuffer.RotationFor(index));
+                Assert.Equal(referenceGesture.PositionFor(index), gestureBuffer.PositionFor(index));
+            }
+
+            var blendDestination = new SecondLifeAnimationSample(
+                new Quaternion?[boneCount],
+                new Vector3?[boneCount]);
+            blendDestination.Rotations[pelvis] = Quaternion.Identity;
+            SecondLifeAnimation.BlendInto(
+                [(baseBuffer, priorities, 1f), (gestureBuffer, priorities, 0.5f)],
+                blendDestination);
+            for (var index = 0; index < boneCount; index++)
+            {
+                Assert.Equal(referenceBlend.RotationFor(index), blendDestination.RotationFor(index));
+                Assert.Equal(referenceBlend.PositionFor(index), blendDestination.PositionFor(index));
+            }
+
+            var singleDestination = new SecondLifeAnimationSample(
+                new Quaternion?[boneCount],
+                new Vector3?[boneCount]);
+            singleDestination.Rotations[pelvis] = Quaternion.Identity;
+            SecondLifeAnimation.BlendInto([(baseBuffer, priorities, 1f)], singleDestination);
+            for (var index = 0; index < boneCount; index++)
+            {
+                Assert.Equal(referenceBase.RotationFor(index), singleDestination.RotationFor(index));
+                Assert.Equal(referenceBase.PositionFor(index), singleDestination.PositionFor(index));
+            }
+        }
+
+        [Fact]
         public void InvalidAnimationVersionIsRejected()
         {
             var bytes = CreatePelvisRotationAnimation(90);

@@ -254,6 +254,14 @@ namespace LibFopSLop.Avalonia.Character
 
         private readonly Dictionary<int, SecondLifeVisualParamDefinition> _paramsById;
         private readonly Dictionary<byte, SecondLifeAttachmentPointDefinition> _attachmentPointsById;
+        private readonly SecondLifeVisualParamDefinition[] _orderedDrivers;
+        private readonly SecondLifeVisualParamDefinition[] _orderedBoneDeltaParameters;
+
+        internal Dictionary<int, SecondLifeVisualParamDefinition> ParametersByIdInternal => _paramsById;
+
+        internal SecondLifeVisualParamDefinition[] OrderedDriversInternal => _orderedDrivers;
+
+        internal SecondLifeVisualParamDefinition[] OrderedBoneDeltaParametersInternal => _orderedBoneDeltaParameters;
 
         private SecondLifeAvatarDefinition(
             SecondLifeSkeleton skeleton,
@@ -267,6 +275,12 @@ namespace LibFopSLop.Avalonia.Character
             Skeleton = skeleton;
             Meshes = meshes;
             _paramsById = new Dictionary<int, SecondLifeVisualParamDefinition>(paramsById);
+            // Pose evaluation runs per avatar per animation tick; sort once here instead of allocating
+            // LINQ ordering enumerators on every driver/bone-delta pass.
+            _orderedDrivers = _paramsById.Values.Where(parameter => parameter.IsDriver == true).OrderBy(parameter => parameter.Id).ToArray();
+            _orderedBoneDeltaParameters = _paramsById.Values.Where(parameter => parameter.BoneDeltas.Count > 0).OrderBy(parameter => parameter.Id).ToArray();
+            OrderedDrivers = _orderedDrivers;
+            OrderedBoneDeltaParameters = _orderedBoneDeltaParameters;
             TransmittedParameters = transmittedParameters;
             AttachmentPoints = attachmentPoints;
             _attachmentPointsById = attachmentPoints.ToDictionary(point => point.Id);
@@ -289,6 +303,12 @@ namespace LibFopSLop.Avalonia.Character
 
         /// <summary>The unique parameters in groups 0 and 3, sorted by id, in AvatarAppearance wire order.</summary>
         public IReadOnlyList<SecondLifeVisualParamDefinition> TransmittedParameters { get; }
+
+        /// <summary>Driver parameters in ascending id order (LLDriverParam application order).</summary>
+        public IReadOnlyList<SecondLifeVisualParamDefinition> OrderedDrivers { get; }
+
+        /// <summary>Parameters with skeletal bone deltas in ascending id order.</summary>
+        public IReadOnlyList<SecondLifeVisualParamDefinition> OrderedBoneDeltaParameters { get; }
 
         public static SecondLifeAvatarDefinition LoadDefault()
         {

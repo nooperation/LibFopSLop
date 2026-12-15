@@ -53,8 +53,16 @@ namespace LibFopSLop.Avalonia.Services
         public long DeferredObjectUpdates => Interlocked.Read(ref _deferredObjectUpdates);
 
         // A login flood can queue thousands of object updates. Applying them all in one tick would block input
-        // for the duration; a soft 8 ms budget spreads the remaining ones over subsequent 40 ms ticks.
-        private static readonly TimeSpan s_objectFlushBudget = TimeSpan.FromMilliseconds(8);
+        // for the duration; a soft 8 ms budget spreads the remaining ones over subsequent 40 ms ticks. While
+        // the settling cover hides the world (and input is not being used) the view model raises this to
+        // drain the initial region stream several times faster; the 40 ms timer still leaves UI time.
+        private int _objectFlushBudgetMilliseconds = 8;
+
+        public int ObjectFlushBudgetMilliseconds
+        {
+            get => Volatile.Read(ref _objectFlushBudgetMilliseconds);
+            set => Volatile.Write(ref _objectFlushBudgetMilliseconds, Math.Clamp(value, 1, 38));
+        }
 
         private void FlushAvatarChanges()
         {
@@ -83,7 +91,14 @@ namespace LibFopSLop.Avalonia.Services
         private void FlushObjectChanges()
         {
             var started = Stopwatch.GetTimestamp();
-            while (Stopwatch.GetElapsedTime(started) < s_objectFlushBudget)
+            var budgetMilliseconds = ObjectFlushBudgetMilliseconds;
+            if (_pendingObjectChanges.Count > 2048)
+            {
+                budgetMilliseconds = Math.Max(budgetMilliseconds, 16);
+            }
+
+            var budget = TimeSpan.FromMilliseconds(budgetMilliseconds);
+            while (Stopwatch.GetElapsedTime(started) < budget)
             {
                 if (_pendingObjectChanges.Dequeue() is not { } change)
                 {

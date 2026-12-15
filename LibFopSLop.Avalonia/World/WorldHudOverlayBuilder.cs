@@ -1,4 +1,5 @@
 using System.Numerics;
+using LibFopSLop.Avalonia.Character;
 
 namespace LibFopSLop.Avalonia.World
 {
@@ -78,7 +79,8 @@ namespace LibFopSLop.Avalonia.World
                     : worldObject.FaceMaterials;
                 var startVertex = vertices.Count;
                 var firstIndex = indices.Count;
-                AddGeometry(vertices, indices, worldObject, transform, faceMaterials.Count, scene.AvatarAttachmentSkins);
+                scene.AvatarPoses.TryGetValue(owner.Id, out var ownerPose);
+                AddGeometry(vertices, indices, worldObject, transform, faceMaterials.Count, scene.AvatarAttachmentSkins, ownerPose, scene.AvatarPoseLock);
                 if (vertices.Count == startVertex || indices.Count == firstIndex)
                 {
                     vertices.RemoveRange(startVertex, vertices.Count - startVertex);
@@ -186,7 +188,9 @@ namespace LibFopSLop.Avalonia.World
             WorldSceneObject worldObject,
             Matrix4x4 transform,
             int materialCount,
-            IReadOnlyDictionary<Guid, Matrix4x4[]> attachmentSkins)
+            IReadOnlyDictionary<Guid, Matrix4x4[]> attachmentSkins,
+            SecondLifeSkeletonPose? ownerPose,
+            object? avatarPoseLock)
         {
             if (worldObject.Geometry is { SculptMap: { } sculptMap })
             {
@@ -194,12 +198,34 @@ namespace LibFopSLop.Avalonia.World
             }
             else if (worldObject.Geometry is not null)
             {
-                // Rigged HUD parts use the avatar's attachment palette on the CPU; HUDs never enter the
-                // animated overlay path, so this is the only place their bind pose is posed.
-                IReadOnlyList<Matrix4x4>? palette = worldObject.Geometry.Skin is not null
-                    && attachmentSkins.TryGetValue(worldObject.Id, out var attachmentPalette) == true
-                    ? attachmentPalette
-                    : null;
+                // Rigged HUD parts use the owner's current skeleton pose on the CPU; HUDs never enter the
+                // animated overlay path, so this is the only place their bind pose is posed. Fall back to
+                // the last published attachment palette when no pose is available.
+                IReadOnlyList<Matrix4x4>? palette = null;
+                if (worldObject.Geometry.Skin is { } riggedSkin)
+                {
+                    if (ownerPose is not null)
+                    {
+                        if (avatarPoseLock is not null)
+                        {
+                            lock (avatarPoseLock)
+                            {
+                                palette = WorldMeshSkinPalette.Build(SecondLifeAvatarGeometryBuilder.Skeleton, riggedSkin, ownerPose);
+                            }
+                        }
+                        else
+                        {
+                            palette = WorldMeshSkinPalette.Build(SecondLifeAvatarGeometryBuilder.Skeleton, riggedSkin, ownerPose);
+                        }
+                    }
+                    else
+                    {
+                        palette = attachmentSkins.TryGetValue(worldObject.Id, out var attachmentPalette) == true
+                            ? attachmentPalette
+                            : null;
+                    }
+                }
+
                 WorldMeshBuilder.AddObjectMesh(vertices, indices, worldObject, transform, 0, materialCount, palette, null);
             }
             else if (worldObject.Shape is WorldPrimitiveShape.Tree or WorldPrimitiveShape.Grass)

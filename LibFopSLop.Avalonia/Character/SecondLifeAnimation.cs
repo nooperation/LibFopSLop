@@ -91,7 +91,21 @@ namespace LibFopSLop.Avalonia.Character
             HandPose = handPose;
             Joints = joints;
             Constraints = constraints;
+            foreach (var joint in joints)
+            {
+                if (joint.RotationKeys.Count > 0)
+                {
+                    _hasRotationKeys = true;
+                }
+                if (joint.PositionKeys.Count > 0)
+                {
+                    _hasPositionKeys = true;
+                }
+            }
         }
+
+        private readonly bool _hasRotationKeys;
+        private readonly bool _hasPositionKeys;
 
         public int BasePriority { get; }
 
@@ -239,17 +253,55 @@ namespace LibFopSLop.Avalonia.Character
         /// <summary>Per-bone joint priorities declared by this animation; int.MinValue means the bone is untouched.</summary>
         public int[] GetJointPriorities(SecondLifeSkeleton skeleton)
         {
+            return (int[])GetJointPrioritiesCached(skeleton).Clone();
+        }
+
+        /// <summary>
+        /// The cached priorities array for the default skeleton; callers must not mutate it. The animation
+        /// tick consults this for every playing animation of every avatar (30 Hz), so the per-call array
+        /// allocation the public API needs for safety is avoided here.
+        /// </summary>
+        internal int[] GetJointPrioritiesCached(SecondLifeSkeleton skeleton)
+        {
             ArgumentNullException.ThrowIfNull(skeleton);
-            var priorities = Enumerable.Repeat(int.MinValue, skeleton.Bones.Count).ToArray();
-            foreach (var joint in Joints)
+            if (ReferenceEquals(_maxPrioritySkeleton, skeleton)
+                && _jointPriorities is not null
+                && _jointIndexes is not null)
             {
+                return _jointPriorities;
+            }
+
+            var priorities = new int[skeleton.Bones.Count];
+            Array.Fill(priorities, int.MinValue);
+            var jointIndexes = new int[Joints.Count];
+            for (var jointIndex = 0; jointIndex < Joints.Count; jointIndex++)
+            {
+                var joint = Joints[jointIndex];
                 var index = skeleton.IndexOf(joint.JointName);
+                jointIndexes[jointIndex] = index;
                 if (index >= 0)
                 {
                     // LLJoint::USE_MOTION_PRIORITY (-1) means "use the motion's base priority".
                     var priority = joint.Priority == -1 ? BasePriority : joint.Priority;
                     priorities[index] = Math.Max(priorities[index], priority);
                 }
+            }
+
+            _jointPriorities = priorities;
+            _jointIndexes = jointIndexes;
+            _maxPrioritySkeleton = skeleton;
+            _maxPriority = int.MinValue;
+            foreach (var priority in priorities)
+            {
+                if (priority > _maxPriority)
+                {
+                    _maxPriority = priority;
+                }
+            }
+
+            if (_maxPriority < BasePriority)
+            {
+                _maxPriority = BasePriority;
             }
 
             return priorities;
@@ -262,27 +314,13 @@ namespace LibFopSLop.Avalonia.Character
         /// </summary>
         public int GetMaxPriority(SecondLifeSkeleton skeleton)
         {
-            ArgumentNullException.ThrowIfNull(skeleton);
-            if (ReferenceEquals(_maxPrioritySkeleton, skeleton))
-            {
-                return _maxPriority;
-            }
-
-            var max = BasePriority;
-            foreach (var priority in GetJointPriorities(skeleton))
-            {
-                if (priority > max)
-                {
-                    max = priority;
-                }
-            }
-
-            _maxPriority = max;
-            _maxPrioritySkeleton = skeleton;
-            return max;
+            GetJointPrioritiesCached(skeleton);
+            return _maxPriority;
         }
 
         private SecondLifeSkeleton? _maxPrioritySkeleton;
+        private int[]? _jointPriorities;
+        private int[]? _jointIndexes;
         private int _maxPriority;
 
         /// <summary>
@@ -334,11 +372,67 @@ namespace LibFopSLop.Avalonia.Character
             var boneCount = samples[0].Priorities.Length;
             var rotations = new Quaternion?[boneCount];
             var positions = new Vector3?[boneCount];
+            BlendCore(samples, rotations, positions, boneCount);
+            return new SecondLifeAnimationSample(rotations, positions);
+        }
+
+        /// <summary>
+        /// Blends into caller-owned arrays. The animation tick reuses per-avatar sample buffers, so
+        /// the per-tick rotation/position arrays are not allocated fresh for every avatar.
+        /// </summary>
+        internal static void BlendInto(
+            IReadOnlyList<(SecondLifeAnimationSample Sample, int[] Priorities, float Weight)> samples,
+            SecondLifeAnimationSample destination)
+        {
+            ArgumentNullException.ThrowIfNull(samples);
+            ArgumentNullException.ThrowIfNull(destination);
+            if (samples.Count == 0)
+            {
+                return;
+            }
+
+            var boneCount = Math.Min(samples[0].Priorities.Length, Math.Min(destination.Rotations.Length, destination.Positions.Length));
+            if (samples.Count == 1)
+            {
+                var source = samples[0].Sample;
+                Array.Clear(destination.Rotations, 0, destination.Rotations.Length);
+                Array.Clear(destination.Positions, 0, destination.Positions.Length);
+                Array.Copy(source.Rotations, destination.Rotations, Math.Min(source.Rotations.Length, destination.Rotations.Length));
+                Array.Copy(source.Positions, destination.Positions, Math.Min(source.Positions.Length, destination.Positions.Length));
+                return;
+            }
+
+            BlendCore(samples, destination.Rotations, destination.Positions, boneCount);
+        }
+
+        private static void BlendCore(
+            IReadOnlyList<(SecondLifeAnimationSample Sample, int[] Priorities, float Weight)> samples,
+            Quaternion?[] rotations,
+            Vector3?[] positions,
+            int boneCount)
+        {
+            var sampleCount = samples.Count;
+            // The previous implementation allocated two Lists and a LINQ OrderBy enumerator per bone per
+            // blend (hundreds of small allocations per avatar per tick). Gather states into one reusable
+            // stack buffer for the common few-animation case and sort in place.
+            const int StackStateLimit = 32;
+            var rotationHeap = sampleCount > StackStateLimit
+                ? new (int Priority, int Order, float Weight, Quaternion Value)[sampleCount]
+                : null;
+            var positionHeap = sampleCount > StackStateLimit
+                ? new (int Priority, int Order, float Weight, Vector3 Value)[sampleCount]
+                : null;
+            Span<(int Priority, int Order, float Weight, Quaternion Value)> rotationStates = sampleCount <= StackStateLimit
+                ? stackalloc (int, int, float, Quaternion)[sampleCount]
+                : rotationHeap;
+            Span<(int Priority, int Order, float Weight, Vector3 Value)> positionStates = sampleCount <= StackStateLimit
+                ? stackalloc (int, int, float, Vector3)[sampleCount]
+                : positionHeap;
             for (var index = 0; index < boneCount; index++)
             {
-                var rotationStates = new List<(int Priority, int Order, float Weight, Quaternion Value)>();
-                var positionStates = new List<(int Priority, int Order, float Weight, Vector3 Value)>();
-                for (var order = 0; order < samples.Count; order++)
+                var rotationCount = 0;
+                var positionCount = 0;
+                for (var order = 0; order < sampleCount; order++)
                 {
                     var (sample, priorities, weight) = samples[order];
                     if (index >= priorities.Length || index >= sample.Rotations.Length)
@@ -354,32 +448,46 @@ namespace LibFopSLop.Avalonia.Character
 
                     if (sample.Rotations[index] is { } rotation)
                     {
-                        rotationStates.Add((priorities[index], order, blendWeight, rotation));
+                        rotationStates[rotationCount++] = (priorities[index], order, blendWeight, rotation);
                     }
                     if (index < sample.Positions.Length && sample.Positions[index] is { } position)
                     {
-                        positionStates.Add((priorities[index], order, blendWeight, position));
+                        positionStates[positionCount++] = (priorities[index], order, blendWeight, position);
                     }
                 }
 
-                rotations[index] = BlendRotations(rotationStates);
-                positions[index] = BlendPositions(positionStates);
+                rotations[index] = BlendRotations(rotationStates[..rotationCount]);
+                positions[index] = BlendPositions(positionStates[..positionCount]);
             }
-
-            return new SecondLifeAnimationSample(rotations, positions);
         }
 
         private static Quaternion? BlendRotations(
-            List<(int Priority, int Order, float Weight, Quaternion Value)> states)
+            Span<(int Priority, int Order, float Weight, Quaternion Value)> states)
         {
-            if (states.Count == 0)
+            if (states.Length == 0)
             {
                 return null;
             }
 
+            // Highest priority first; later samples win priority ties (LLJointStateBlender order).
+            for (var index = 1; index < states.Length; index++)
+            {
+                var state = states[index];
+                var cursor = index - 1;
+                while (cursor >= 0
+                    && (states[cursor].Priority < state.Priority
+                        || (states[cursor].Priority == state.Priority && states[cursor].Order < state.Order)))
+                {
+                    states[cursor + 1] = states[cursor];
+                    cursor--;
+                }
+
+                states[cursor + 1] = state;
+            }
+
             Quaternion? blended = null;
             var weightSum = 0f;
-            foreach (var state in states.OrderBy(state => state.Priority).ThenBy(state => state.Order).Reverse())
+            foreach (var state in states)
             {
                 if (blended is null)
                 {
@@ -407,16 +515,31 @@ namespace LibFopSLop.Avalonia.Character
         }
 
         private static Vector3? BlendPositions(
-            List<(int Priority, int Order, float Weight, Vector3 Value)> states)
+            Span<(int Priority, int Order, float Weight, Vector3 Value)> states)
         {
-            if (states.Count == 0)
+            if (states.Length == 0)
             {
                 return null;
             }
 
+            for (var index = 1; index < states.Length; index++)
+            {
+                var state = states[index];
+                var cursor = index - 1;
+                while (cursor >= 0
+                    && (states[cursor].Priority < state.Priority
+                        || (states[cursor].Priority == state.Priority && states[cursor].Order < state.Order)))
+                {
+                    states[cursor + 1] = states[cursor];
+                    cursor--;
+                }
+
+                states[cursor + 1] = state;
+            }
+
             Vector3? blended = null;
             var weightSum = 0f;
-            foreach (var state in states.OrderBy(state => state.Priority).ThenBy(state => state.Order).Reverse())
+            foreach (var state in states)
             {
                 if (blended is null)
                 {
@@ -452,27 +575,96 @@ namespace LibFopSLop.Avalonia.Character
         public SecondLifeAnimationSample Sample(SecondLifeSkeleton skeleton, float time)
         {
             ArgumentNullException.ThrowIfNull(skeleton);
-            var rotations = new Quaternion?[skeleton.Bones.Count];
-            var positions = new Vector3?[skeleton.Bones.Count];
-            foreach (var joint in Joints)
+            // Most keyframe motions only animate rotations; PositionFor/Blend treat an empty array
+            // the same as an all-null bone-count array, so avoid allocating the unused positions array
+            // (and vice versa) for every sample of every playing animation each animation tick.
+            var rotations = _hasRotationKeys ? new Quaternion?[skeleton.Bones.Count] : Array.Empty<Quaternion?>();
+            var positions = _hasPositionKeys ? new Vector3?[skeleton.Bones.Count] : Array.Empty<Vector3?>();
+            if (_hasRotationKeys == false && _hasPositionKeys == false)
             {
-                var index = skeleton.IndexOf(joint.JointName);
+                return new SecondLifeAnimationSample(rotations, positions);
+            }
+
+            // Joint name -> skeleton index is resolved once per skeleton alongside the priority table;
+            // the tick used to do an ordinal string lookup for every joint of every animation at 30 Hz.
+            var jointIndexes = GetSampleJointIndexes(skeleton);
+            for (var jointIndex = 0; jointIndex < Joints.Count; jointIndex++)
+            {
+                var index = jointIndexes[jointIndex];
                 if (index < 0)
                 {
                     continue;
                 }
 
-                if (joint.RotationKeys.Count > 0)
+                var joint = Joints[jointIndex];
+                if (_hasRotationKeys == true && joint.RotationKeys.Count > 0)
                 {
                     rotations[index] = SampleRotation(joint.RotationKeys, time);
                 }
-                if (joint.PositionKeys.Count > 0)
+                if (_hasPositionKeys == true && joint.PositionKeys.Count > 0)
                 {
                     positions[index] = SamplePosition(joint.PositionKeys, time);
                 }
             }
 
             return new SecondLifeAnimationSample(rotations, positions);
+        }
+
+        /// <summary>
+        /// Writes this animation's sampled joint overrides into caller-owned arrays (which must be at
+        /// least <c>skeleton.Bones.Count</c> long); entries not animated by this motion are cleared.
+        /// Used by the 30 Hz animation tick to reuse sample buffers instead of allocating per avatar.
+        /// </summary>
+        internal void SampleInto(SecondLifeSkeleton skeleton, float time, SecondLifeAnimationSample destination)
+        {
+            ArgumentNullException.ThrowIfNull(skeleton);
+            ArgumentNullException.ThrowIfNull(destination);
+            var boneCount = skeleton.Bones.Count;
+            if (destination.Rotations.Length < boneCount || destination.Positions.Length < boneCount)
+            {
+                throw new ArgumentException("Sample destination arrays must cover the skeleton bone count.", nameof(destination));
+            }
+
+            var rotations = destination.Rotations;
+            var positions = destination.Positions;
+            Array.Clear(rotations, 0, boneCount);
+            Array.Clear(positions, 0, boneCount);
+            if (_hasRotationKeys == false && _hasPositionKeys == false)
+            {
+                return;
+            }
+
+            var jointIndexes = GetSampleJointIndexes(skeleton);
+            for (var jointIndex = 0; jointIndex < Joints.Count; jointIndex++)
+            {
+                var index = jointIndexes[jointIndex];
+                if (index < 0)
+                {
+                    continue;
+                }
+
+                var joint = Joints[jointIndex];
+                if (_hasRotationKeys == true && joint.RotationKeys.Count > 0)
+                {
+                    rotations[index] = SampleRotation(joint.RotationKeys, time);
+                }
+                if (_hasPositionKeys == true && joint.PositionKeys.Count > 0)
+                {
+                    positions[index] = SamplePosition(joint.PositionKeys, time);
+                }
+            }
+        }
+
+        private int[] GetSampleJointIndexes(SecondLifeSkeleton skeleton)
+        {
+            if (ReferenceEquals(_maxPrioritySkeleton, skeleton) == false
+                || _jointPriorities is null
+                || _jointIndexes is null)
+            {
+                GetJointPrioritiesCached(skeleton);
+            }
+
+            return _jointIndexes!;
         }
 
         private static Quaternion SampleRotation(IReadOnlyList<SecondLifeRotationKey> keys, float time)

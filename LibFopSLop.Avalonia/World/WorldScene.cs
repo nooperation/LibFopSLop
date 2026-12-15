@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Numerics;
+using LibFopSLop.Avalonia.Character;
 using LibFopSLop.Avalonia.Input;
 
 namespace LibFopSLop.Avalonia.World
@@ -308,8 +309,28 @@ namespace LibFopSLop.Avalonia.World
         /// <summary>Classic mesh skin palettes for attachment objects, keyed by object id and expressed in avatar-local space.</summary>
         public IReadOnlyDictionary<Guid, Matrix4x4[]> AvatarAttachmentSkins { get; init; } = new Dictionary<Guid, Matrix4x4[]>();
 
+        /// <summary>
+        /// The latest published skeleton pose per avatar, used by overlay/HUD builders to compose rigged
+        /// attachment fallback palettes without the animation tick precomputing per-attachment arrays.
+        /// </summary>
+        public IReadOnlyDictionary<Guid, SecondLifeSkeletonPose> AvatarPoses { get; init; } =
+            new Dictionary<Guid, SecondLifeSkeletonPose>();
+
+        /// <summary>
+        /// Lock coordinating the animation tick's reuse of published matrix-only pose buffers with
+        /// snapshot/overlay/HUD readers. Null only for snapshots constructed manually by tests.
+        /// </summary>
+        public object? AvatarPoseLock { get; init; }
+
         /// <summary>Advances when textures arrive without changing object geometry, so the viewport can coalesce them.</summary>
         public long TextureRevision { get; init; }
+
+        /// <summary>
+        /// Advances only when a texture's presence or alpha classification changes, which is the only
+        /// texture state that affects static-cell material alpha resolution. Lets a cell whose
+        /// fragments are unchanged skip reassembly across unrelated texture arrivals.
+        /// </summary>
+        public long TextureAlphaRevision { get; init; }
 
         /// <summary>
         /// Per-cell change serials for spatial static geometry caching, row-major over the 32 m cells of the
@@ -395,6 +416,11 @@ namespace LibFopSLop.Avalonia.World
         private long _staticCellEpoch;
         private long _terrainRevision;
         private readonly Dictionary<Guid, WorldSceneObject> _objects = [];
+        private long _objectsVersion;
+        private WorldSceneObject[]? _snapshotObjectsCache;
+        private long _snapshotObjectsVersion = -1;
+        private WorldTerrainPatch[]? _snapshotTerrainCache;
+        private long _snapshotTerrainRevision = -1;
         private readonly Dictionary<uint, Guid> _objectIdsByLocalId = [];
         // Parent local id -> child object ids, maintained incrementally so the animation tick can walk
         // avatar subtrees instead of copying every region object at 30 Hz.
@@ -450,6 +476,7 @@ namespace LibFopSLop.Avalonia.World
         private long _staticRevision;
         private long _generation;
         private long _textureRevision;
+        private long _textureAlphaRevision;
         // Capture-cache invalidators for state that has no public revision of its own.
         private long _attachmentStateVersion;
         private long _objectTransformVersion;
@@ -669,6 +696,7 @@ namespace LibFopSLop.Avalonia.World
                 _textureLruNodes.Clear();
                 _textureBytes = 0;
                 _textureRevision++;
+                _textureAlphaRevision++;
                 _textureRevisionChanges++;
                 return count;
             }
@@ -953,6 +981,7 @@ namespace LibFopSLop.Avalonia.World
                         Rotation = rotation,
                         Velocity = nextVelocity,
                     };
+                    _objectsVersion++;
                     advanced++;
                 }
             }
@@ -960,6 +989,8 @@ namespace LibFopSLop.Avalonia.World
             if (advanced > 0)
             {
                 _motionRevision++;
+                // Child transforms follow a moving parent even when the child instance is unchanged.
+                _objectTransformVersion++;
             }
 
             return advanced;
@@ -1169,12 +1200,45 @@ namespace LibFopSLop.Avalonia.World
                 UpdateAvatarCountLocked(existing, worldObject);
                 TrackParentLocked(existing, worldObject);
                 _objects[worldObject.Id] = worldObject;
+                _objectsVersion++;
                 _objectIdsByLocalId[worldObject.LocalId] = worldObject.Id;
                 if (avatarOnlyUpdate)
                 {
-                    if (IsMotionOnlyUpdate(existing!, worldObject) == false)
+                    var placementChanged = existing!.Position != worldObject.Position
+                        || existing.Rotation != worldObject.Rotation
+                        || existing.Scale != worldObject.Scale
+                        || existing.LocalId != worldObject.LocalId
+                        || existing.ParentLocalId != worldObject.ParentLocalId;
+                    if (IsMotionOnlyUpdate(existing, worldObject) == false)
                     {
-                        BumpAvatarGeometryLocked(ResolveAvatarOwnerLocked(worldObject), AvatarGeometryBumpCause.Update);
+                        if (IsAvatarOverlayGeometryUpdate(existing, worldObject) == true)
+                        {
+                            BumpAvatarGeometryLocked(ResolveAvatarOwnerLocked(worldObject), AvatarGeometryBumpCause.Update);
+                        }
+                        else
+                        {
+                            // The cached overlay fragment's geometry/materials are unchanged. A
+                            // cloud/body visibility flip still advances the global overlay version
+                            // so the builder swaps cloud for body (while the per-avatar revision
+                            // stays stable so the retained bind-pose fragment is reused when the
+                            // cloud clears); updates to fields only read by snapshots/UI (flags,
+                            // click action, hover text, owner metadata) only advance the snapshot
+                            // revision and never invalidate a heavy outfit's fragment.
+                            if (existing.AppearanceLoaded != worldObject.AppearanceLoaded)
+                            {
+                                _avatarGeometryVersion++;
+                                _avatarVersionChanges++;
+                                _avatarVersionChangesFromUpdates++;
+                            }
+
+                            _revision++;
+                            _revisionFromObjects++;
+                        }
+
+                        if (placementChanged == true)
+                        {
+                            _objectTransformVersion++;
+                        }
                     }
                     else
                     {
@@ -1189,10 +1253,34 @@ namespace LibFopSLop.Avalonia.World
                     // they do not change the static geometry, but snapshots carry the new transform.
                     _objectTransformVersion++;
                 }
+                else if (existing is not null
+                    && IsAvatarOrAttachmentLocked(worldObject) == false
+                    && StaticGeometryUnchanged(existing, worldObject) == true)
+                {
+                    // Hover text, flags, click action and similar fields are read from snapshots by
+                    // the UI, hover-text, pick and click passes; the static region mesh ignores them.
+                    // Updating them must not bump the static revision or invalidate a cell (a busy
+                    // region's hover-text updates otherwise keep the static builder rebuilding).
+                    _revision++;
+                    _revisionFromObjects++;
+                }
                 else
                 {
                     _revision++;
                     _revisionFromObjects++;
+                    if (existing is null
+                        || existing.Position != worldObject.Position
+                        || existing.Rotation != worldObject.Rotation
+                        || existing.Scale != worldObject.Scale
+                        || existing.LocalId != worldObject.LocalId
+                        || existing.ParentLocalId != worldObject.ParentLocalId)
+                    {
+                        // Child world transforms are resolved through their parent chain even when the
+                        // child object instance is unchanged; version placement edits so cached child
+                        // positions (texture demand) invalidate when any ancestor moves or reparents.
+                        _objectTransformVersion++;
+                    }
+
                     if (IsAvatarOrAttachmentLocked(worldObject) == false)
                     {
                         _staticRevision++;
@@ -1410,6 +1498,95 @@ namespace LibFopSLop.Avalonia.World
         }
 
         /// <summary>
+        /// True when the update cannot change anything the static region mesh consumes: prim
+        /// geometry, transform, linkset placement, materials, LOD inputs, dynamic-mesh membership
+        /// or the particle/light/probe metadata collected during partitioning. Ignored fields
+        /// (hover text and colour, flags, click action, appearance state, motion bookkeeping) are
+        /// read from snapshots by the overlay/UI passes.
+        /// </summary>
+        private static bool StaticGeometryUnchanged(WorldSceneObject existing, WorldSceneObject updated)
+        {
+            if (existing.Position != updated.Position
+                || existing.Rotation != updated.Rotation
+                || existing.Scale != updated.Scale
+                || existing.Color != updated.Color
+                || existing.Shape != updated.Shape
+                || existing.Variant != updated.Variant
+                || existing.LocalId != updated.LocalId
+                || existing.ParentLocalId != updated.ParentLocalId
+                || existing.AttachmentPoint != updated.AttachmentPoint
+                || existing.GeometryAssetId != updated.GeometryAssetId
+                || existing.GeometryType != updated.GeometryType
+                || existing.SculptType != updated.SculptType
+                || existing.GeometryLod != updated.GeometryLod
+                || ReferenceEquals(existing.Geometry, updated.Geometry) == false
+                || existing.Parameters != updated.Parameters
+                || existing.Particles != updated.Particles
+                || existing.Light != updated.Light
+                || existing.LightImage != updated.LightImage
+                || existing.ReflectionProbe != updated.ReflectionProbe
+                || existing.Flexible != updated.Flexible
+                || existing.Avatar != updated.Avatar
+                || existing.AvatarGeometry != updated.AvatarGeometry
+                || existing.OwnerId != updated.OwnerId
+                || existing.RegionHandle != updated.RegionHandle
+                || existing.IsMoving != updated.IsMoving)
+            {
+                return false;
+            }
+
+            if (ReferenceEquals(existing.FaceMaterials, updated.FaceMaterials) == false
+                && existing.FaceMaterials.SequenceEqual(updated.FaceMaterials) == false)
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// True when an avatar/worn-object update changes fields the cached bind-pose overlay fragment
+        /// depends on. Transform/motion, cloud visibility, flags, click action, hover text and owner
+        /// metadata do not change the fragment geometry or materials.
+        /// </summary>
+        private static bool IsAvatarOverlayGeometryUpdate(WorldSceneObject existing, WorldSceneObject updated)
+        {
+            if (existing.Scale != updated.Scale
+                || existing.Shape != updated.Shape
+                || existing.Color != updated.Color
+                || existing.Variant != updated.Variant
+                || existing.LocalId != updated.LocalId
+                || existing.ParentLocalId != updated.ParentLocalId
+                || existing.Parameters != updated.Parameters
+                || existing.Particles != updated.Particles
+                || existing.Light != updated.Light
+                || existing.ReflectionProbe != updated.ReflectionProbe
+                || existing.LightImage != updated.LightImage
+                || existing.GeometryAssetId != updated.GeometryAssetId
+                || existing.GeometryType != updated.GeometryType
+                || existing.SculptType != updated.SculptType
+                || existing.GeometryLod != updated.GeometryLod
+                || ReferenceEquals(existing.Geometry, updated.Geometry) == false
+                || existing.Avatar != updated.Avatar
+                || ReferenceEquals(existing.AvatarGeometry, updated.AvatarGeometry) == false
+                || existing.Flexible != updated.Flexible
+                || existing.AttachmentPoint != updated.AttachmentPoint
+                || existing.OwnerId != updated.OwnerId
+                || existing.RegionHandle != updated.RegionHandle)
+            {
+                return true;
+            }
+
+            if (ReferenceEquals(existing.FaceMaterials, updated.FaceMaterials) == false
+                && existing.FaceMaterials.SequenceEqual(updated.FaceMaterials) == false)
+            {
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
         /// True when only the transform or simulator motion changed. Rigid attachments are composed from their position and
         /// rotation every animation tick, and avatar roots every frame, so these never need a new overlay.
         /// </summary>
@@ -1551,6 +1728,7 @@ namespace LibFopSLop.Avalonia.World
                     IsMoving = true,
                     MovingSinceRevision = movingSinceRevision,
                 };
+                _objectsVersion++;
                 _movingObjectCount++;
             }
         }
@@ -1820,6 +1998,7 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 _objects.Remove(id);
+                _objectsVersion++;
 
                 if (_objectIdsByLocalId.TryGetValue(removed.LocalId, out var mappedId) == true && mappedId == id)
                 {
@@ -1868,6 +2047,7 @@ namespace LibFopSLop.Avalonia.World
                 BumpAvatarGeometryLocked(ResolveAvatarOwnerLocked(removed), AvatarGeometryBumpCause.Removal);
                 _revision++;
                 _revisionFromRemovals++;
+                _objectTransformVersion++;
                 if (IsAvatarOrAttachmentLocked(removed) == false)
                 {
                     _staticRevision++;
@@ -1921,6 +2101,7 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 _objects[avatarId] = current with { Position = position, Rotation = rotation };
+                _objectsVersion++;
                 _objectTransformVersion++;
                 // The renderer places avatars from per-frame roots, so moving one never rebuilds the overlay.
             }
@@ -1955,6 +2136,7 @@ namespace LibFopSLop.Avalonia.World
                     // fresh sample; otherwise the avatar stays grounded until its next sim update.
                     MotionTimestamp = Stopwatch.GetTimestamp(),
                 };
+                _objectsVersion++;
                 _objectTransformVersion++;
             }
         }
@@ -2188,13 +2370,40 @@ namespace LibFopSLop.Avalonia.World
             ArgumentNullException.ThrowIfNull(transforms);
             lock (_gate)
             {
-                var changed = _avatarAttachmentTransforms.Count != transforms.Count
-                    || transforms.Any(pair => _avatarAttachmentTransforms.TryGetValue(pair.Key, out var current) == false
-                        || current != pair.Value);
-                var localChanged = localTransforms is not null
-                    && (_avatarAttachmentLocalTransforms.Count != localTransforms.Count
-                        || localTransforms.Any(pair => _avatarAttachmentLocalTransforms.TryGetValue(pair.Key, out var current) == false
-                            || current != pair.Value));
+                // Explicit loops: LINQ Any with capturing lambdas allocated delegates/iterators on
+                // every 30 Hz animation tick, and both dictionaries usually change on the first entry.
+                var changed = _avatarAttachmentTransforms.Count != transforms.Count;
+                if (changed == false)
+                {
+                    foreach (var pair in transforms)
+                    {
+                        if (_avatarAttachmentTransforms.TryGetValue(pair.Key, out var current) == false
+                            || current != pair.Value)
+                        {
+                            changed = true;
+                            break;
+                        }
+                    }
+                }
+
+                var localChanged = false;
+                if (localTransforms is not null)
+                {
+                    localChanged = _avatarAttachmentLocalTransforms.Count != localTransforms.Count;
+                    if (localChanged == false)
+                    {
+                        foreach (var pair in localTransforms)
+                        {
+                            if (_avatarAttachmentLocalTransforms.TryGetValue(pair.Key, out var current) == false
+                                || current != pair.Value)
+                            {
+                                localChanged = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+
                 if (changed == false && localChanged == false)
                 {
                     return;
@@ -2211,7 +2420,8 @@ namespace LibFopSLop.Avalonia.World
 
                 if (localChanged == true)
                 {
-                    _avatarAttachmentLocalTransforms.Clear();                    foreach (var pair in localTransforms!)
+                    _avatarAttachmentLocalTransforms.Clear();
+                    foreach (var pair in localTransforms!)
                     {
                         _avatarAttachmentLocalTransforms[pair.Key] = pair.Value;
                     }
@@ -2248,9 +2458,21 @@ namespace LibFopSLop.Avalonia.World
             ArgumentNullException.ThrowIfNull(skins);
             lock (_gate)
             {
-                if (_avatarAttachmentSkins.Count == skins.Count
-                    && skins.All(pair => _avatarAttachmentSkins.TryGetValue(pair.Key, out var current)
-                        && current.AsSpan().SequenceEqual(pair.Value)))
+                var unchanged = _avatarAttachmentSkins.Count == skins.Count;
+                if (unchanged == true)
+                {
+                    foreach (var pair in skins)
+                    {
+                        if (_avatarAttachmentSkins.TryGetValue(pair.Key, out var current) == false
+                            || current.AsSpan().SequenceEqual(pair.Value) == false)
+                        {
+                            unchanged = false;
+                            break;
+                        }
+                    }
+                }
+
+                if (unchanged == true)
                 {
                     return;
                 }
@@ -2266,18 +2488,33 @@ namespace LibFopSLop.Avalonia.World
         }
 
         /// <summary>
+        /// Coordinates publication of the animation skin frame with the renderer's consumption of
+        /// avatar-local attachment transforms. The animation tick reuses two local-transform
+        /// dictionaries, so the renderer must finish reading one frame's dictionary before a later
+        /// tick writes into the buffer that frame used; holding this lock while capturing and
+        /// advancing the palette makes that handshake explicit without locking the whole tick.
+        /// </summary>
+        public object AvatarSkinFrameLock { get; } = new();
+
+        /// <summary>
         /// Publishes one animation tick of avatar placement. The renderer reads it every frame without copying the scene, so
         /// animation and movement never rebuild avatar geometry.
         /// </summary>
         public void SetAvatarSkinFrame(WorldAvatarSkinFrame frame)
         {
             ArgumentNullException.ThrowIfNull(frame);
-            Volatile.Write(ref _avatarSkinFrame, frame);
+            lock (AvatarSkinFrameLock)
+            {
+                Volatile.Write(ref _avatarSkinFrame, frame);
+            }
         }
 
         public WorldAvatarSkinFrame CaptureAvatarSkinFrame()
         {
-            return Volatile.Read(ref _avatarSkinFrame);
+            lock (AvatarSkinFrameLock)
+            {
+                return Volatile.Read(ref _avatarSkinFrame);
+            }
         }
 
         public IReadOnlyDictionary<Guid, Matrix4x4[]> CaptureAvatarAttachmentSkins()
@@ -2314,6 +2551,7 @@ namespace LibFopSLop.Avalonia.World
                     return false;
                 }
                 _objects[objectId] = current with { Geometry = geometry, FaceMaterials = materials };
+                _objectsVersion++;
                 _revision++;
                 if (IsAvatarOrAttachmentLocked(current) == true)
                 {
@@ -2918,10 +3156,21 @@ namespace LibFopSLop.Avalonia.World
                     return false;
                 }
 
+                var previousHadAlpha = false;
                 if (_textures.TryGetValue(texture.Id, out var previous) == true)
                 {
-                    if (ReferenceEquals(previous, texture))
+                    if (ReferenceEquals(previous, texture) || IsSameTextureVersion(previous, texture) == true)
                     {
+                        // A textured object update can have several load tasks waiting on the same
+                        // shareable download task; prioritize callers receive a fresh `with { Retain = true }`
+                        // record. Treating those copies (and a stripped previous entry whose BC payload
+                        // and original asset are the same) as new content bumped TextureRevision,
+                        // re-released pixels and kicked off a static rebuild per arrival. Keep the
+                        // existing resident version and only remember the retain promotion.
+                        if (previous.Retain == false && texture.Retain == true)
+                        {
+                            _textures[texture.Id] = previous with { Retain = true };
+                        }
                         TouchTextureLocked(texture.Id);
                         return false;
                     }
@@ -2929,7 +3178,13 @@ namespace LibFopSLop.Avalonia.World
                     {
                         texture = texture with { Retain = true };
                     }
+                    previousHadAlpha = previous.HasAlpha;
                     _textureBytes -= previous.RetainedByteCount;
+                }
+
+                if (previousHadAlpha != texture.HasAlpha)
+                {
+                    _textureAlphaRevision++;
                 }
 
                 if (texture.Compressed is not null
@@ -2997,6 +3252,10 @@ namespace LibFopSLop.Avalonia.World
                     if (_textures.Remove(candidate, out var removed) == true)
                     {
                         _textureBytes -= removed.RetainedByteCount;
+                        if (removed.HasAlpha == true)
+                        {
+                            _textureAlphaRevision++;
+                        }
                     }
                 }
 
@@ -3005,6 +3264,33 @@ namespace LibFopSLop.Avalonia.World
                 _textureRevisionChanges++;
                 return true;
             }
+        }
+
+        /// <summary>
+        /// True when <paramref name="incoming"/> carries the same decoded payload as the resident
+        /// texture, including the common service-copy case (`with { Retain = true }`) and re-applying
+        /// the original asset over an entry whose RGBA/mips were released after BC compression.
+        /// </summary>
+        private static bool IsSameTextureVersion(WorldTextureAsset previous, WorldTextureAsset incoming)
+        {
+            if (previous.Width != incoming.Width
+                || previous.Height != incoming.Height
+                || previous.HasAlpha != incoming.HasAlpha
+                || ReferenceEquals(previous.Compressed, incoming.Compressed) == false)
+            {
+                return false;
+            }
+
+            if (previous.Rgba.Length == 0 && previous.Compressed is not null)
+            {
+                // ApplyTexture released the CPU pixels because the BC payload is resident; the
+                // original asset (which still carries RGBA/mips) is the same version of that payload.
+                return true;
+            }
+
+            return ReferenceEquals(previous.Rgba, incoming.Rgba)
+                && ReferenceEquals(previous.MipLevels, incoming.MipLevels)
+                && ReferenceEquals(previous.PickAlphaMask, incoming.PickAlphaMask);
         }
 
         /// <summary>Marks a texture as most recently used. Caller holds <see cref="_gate"/>.</summary>
@@ -3045,6 +3331,10 @@ namespace LibFopSLop.Avalonia.World
 
                 _textureBytes -= removed.RetainedByteCount;
                 _textureRevision++;
+                if (removed.HasAlpha == true)
+                {
+                    _textureAlphaRevision++;
+                }
                 _textureRevisionChanges++;
                 return true;
             }
@@ -3108,6 +3398,7 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 _objects[objectId] = current with { FaceMaterials = Array.AsReadOnly(materials) };
+                _objectsVersion++;
                 if (IsAvatarOrAttachmentLocked(current))
                 {
                     BumpAvatarGeometryLocked(ResolveAvatarOwnerLocked(current), AvatarGeometryBumpCause.Materials);
@@ -3148,6 +3439,7 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 _objects[objectId] = current with { FaceMaterials = materials };
+                _objectsVersion++;
                 if (IsAvatarOrAttachmentLocked(current))
                 {
                     BumpAvatarGeometryLocked(ResolveAvatarOwnerLocked(current), AvatarGeometryBumpCause.Materials);
@@ -3170,6 +3462,7 @@ namespace LibFopSLop.Avalonia.World
             lock (_gate)
             {
                 _objects.Clear();
+                _objectsVersion++;
                 _objectIdsByLocalId.Clear();
                 _childIdsByParentLocalId.Clear();
                 _flexibleObjectCount = 0;
@@ -3186,6 +3479,7 @@ namespace LibFopSLop.Avalonia.World
                         ? worldObject with { MovingSinceRevision = 0 }
                         : worldObject;
                     _objects[stored.Id] = stored;
+                    _objectsVersion++;
                     _objectIdsByLocalId[stored.LocalId] = stored.Id;
                     AddChildLocked(stored.ParentLocalId, stored.Id);
                     if (WorldVolumeMeshBuilder.IsFlexible(stored))
@@ -3207,6 +3501,7 @@ namespace LibFopSLop.Avalonia.World
                 _revision++;
                 _staticRevision++;
                 _revisionFromReplace++;
+                _objectTransformVersion++;
             }
         }
 
@@ -3240,6 +3535,7 @@ namespace LibFopSLop.Avalonia.World
                 {
                     var worldObject = _objects[id];
                     _objects[id] = worldObject with { Position = worldObject.Position + offset };
+                    _objectsVersion++;
                 }
 
                 if (_terrain.Count > 0)
@@ -3269,6 +3565,7 @@ namespace LibFopSLop.Avalonia.World
                 _revision++;
                 _staticRevision++;
                 _revisionFromReplace++;
+                _objectTransformVersion++;
             }
         }
 
@@ -3278,6 +3575,7 @@ namespace LibFopSLop.Avalonia.World
             {
                 MarkAllStaticCellsLocked();
                 _objects.Clear();
+                _objectsVersion++;
                 _objectIdsByLocalId.Clear();
                 _childIdsByParentLocalId.Clear();
                 _flexibleObjectCount = 0;
@@ -3310,6 +3608,7 @@ namespace LibFopSLop.Avalonia.World
                 _staticRevision++;
                 _revisionFromClear++;
                 _textureRevision++;
+                _textureAlphaRevision++;
                 _textureRevisionChanges++;
             }
         }
@@ -3416,6 +3715,7 @@ namespace LibFopSLop.Avalonia.World
                                 : worldObject.ParentLocalId,
                         };
                         _objects[preserved.Id] = preserved;
+                        _objectsVersion++;
                         _objectIdsByLocalId[preserved.LocalId] = preserved.Id;
                         AddChildLocked(preserved.ParentLocalId, preserved.Id);
                         if (WorldVolumeMeshBuilder.IsFlexible(preserved))
@@ -3545,6 +3845,126 @@ namespace LibFopSLop.Avalonia.World
         }
 
         /// <summary>
+        /// Capture for the dynamic (flexible/moving/animesh) mesh build. It shares the cached static
+        /// collections and copies only the attachment-local transforms the dynamic builder can read
+        /// (worn flexible/glTF/animesh attachments) instead of the full 1.3k-entry world+local maps
+        /// (~250 KB per flexible rebuild at 6 Hz). Missing entries fall back to the object transform
+        /// through <see cref="WorldAttachmentHierarchy.ResolveAvatarLocalTransform"/>.
+        /// </summary>
+        public WorldSceneSnapshot CaptureDynamicBuild(IReadOnlyDictionary<Guid, Matrix4x4[]>? animeshPalettes = null)
+        {
+            lock (_gate)
+            {
+                var key = CaptureKeyLocked();
+                WorldSceneSnapshot basis;
+                if (_hasCachedStatic == true && _cachedStaticKey.Equals(key) == true)
+                {
+                    basis = _cachedStaticSnapshot!;
+                }
+                else
+                {
+                    basis = CreateSnapshotLocked(includeAttachmentState: false);
+                    _cachedStaticSnapshot = basis;
+                    _cachedStaticKey = key;
+                    _hasCachedStatic = true;
+                }
+
+                var localTransforms = new Dictionary<Guid, Matrix4x4>();
+                if (_avatarAttachmentLocalTransforms.Count > 0)
+                {
+                    foreach (var pair in _avatarAttachmentLocalTransforms)
+                    {
+                        if (_objects.TryGetValue(pair.Key, out var worldObject) == false)
+                        {
+                            continue;
+                        }
+
+                        if (WorldAttachmentHierarchy.IsDynamicAttachment(worldObject) == true
+                            || (animeshPalettes is not null && animeshPalettes.ContainsKey(pair.Key) == true))
+                        {
+                            localTransforms[pair.Key] = pair.Value;
+                        }
+                    }
+                }
+
+                return new WorldSceneSnapshot(
+                    basis.Revision,
+                    basis.Generation,
+                    basis.Objects,
+                    basis.Terrain,
+                    basis.Textures,
+                    basis.TerrainMaterial)
+                {
+                    WaterHeight = basis.WaterHeight,
+                    WaterBodies = basis.WaterBodies,
+                    TerrainMaterials = basis.TerrainMaterials,
+                    Wind = basis.Wind,
+                    AvatarAttachmentTransforms = WorldSceneSnapshot.EmptyTransforms,
+                    AvatarAttachmentLocalTransforms = localTransforms,
+                    AvatarAttachmentSkins = WorldSceneSnapshot.EmptySkins,
+                    TextureRevision = basis.TextureRevision,
+                    TextureAlphaRevision = basis.TextureAlphaRevision,
+                    AvatarPoses = _avatarSkinFrame.Poses,
+                    AvatarPoseLock = AvatarSkinFrameLock,
+                    StaticCellSerials = basis.StaticCellSerials,
+                    StaticCellEpoch = basis.StaticCellEpoch,
+                    TerrainRevision = basis.TerrainRevision,
+                };
+            }
+        }
+
+        /// <summary>
+        /// Capture for the avatar overlay builders (self and remote). They read object records, textures,
+        /// rigged skin palettes and published poses, but never the per-attachment world/local transform maps;
+        /// skipping those copies avoids reallocating two 1.3k-entry dictionaries on every overlay rebuild.
+        /// </summary>
+        public WorldSceneSnapshot CaptureAvatarOverlay()
+        {
+            lock (_gate)
+            {
+                var key = CaptureKeyLocked();
+                WorldSceneSnapshot basis;
+                if (_hasCachedStatic == true && _cachedStaticKey.Equals(key) == true)
+                {
+                    basis = _cachedStaticSnapshot!;
+                }
+                else
+                {
+                    basis = CreateSnapshotLocked(includeAttachmentState: false);
+                    _cachedStaticSnapshot = basis;
+                    _cachedStaticKey = key;
+                    _hasCachedStatic = true;
+                }
+
+                return new WorldSceneSnapshot(
+                    basis.Revision,
+                    basis.Generation,
+                    basis.Objects,
+                    basis.Terrain,
+                    basis.Textures,
+                    basis.TerrainMaterial)
+                {
+                    WaterHeight = basis.WaterHeight,
+                    WaterBodies = basis.WaterBodies,
+                    TerrainMaterials = basis.TerrainMaterials,
+                    Wind = basis.Wind,
+                    AvatarAttachmentTransforms = WorldSceneSnapshot.EmptyTransforms,
+                    AvatarAttachmentLocalTransforms = WorldSceneSnapshot.EmptyTransforms,
+                    AvatarAttachmentSkins = _avatarAttachmentSkins.Count == 0
+                        ? WorldSceneSnapshot.EmptySkins
+                        : _avatarAttachmentSkins.ToDictionary(pair => pair.Key, pair => pair.Value),
+                    TextureRevision = basis.TextureRevision,
+                    TextureAlphaRevision = basis.TextureAlphaRevision,
+                    AvatarPoses = _avatarSkinFrame.Poses,
+                    AvatarPoseLock = AvatarSkinFrameLock,
+                    StaticCellSerials = basis.StaticCellSerials,
+                    StaticCellEpoch = basis.StaticCellEpoch,
+                    TerrainRevision = basis.TerrainRevision,
+                };
+            }
+        }
+
+        /// <summary>
         /// Capture only the self avatar and its HUD attachment subtrees for the screen-space HUD
         /// builder. The full Capture() copies every object, texture and avatar skin and was allocating
         /// ~0.5 MB per HUD rebuild in a busy region; the builder only needs these objects.
@@ -3613,6 +4033,9 @@ namespace LibFopSLop.Avalonia.World
                         _terrainMaterial)
                     {
                         TextureRevision = _textureRevision,
+                        TextureAlphaRevision = _textureAlphaRevision,
+                        AvatarPoses = _avatarSkinFrame.Poses,
+                        AvatarPoseLock = AvatarSkinFrameLock,
                     };
                 }
 
@@ -3625,6 +4048,21 @@ namespace LibFopSLop.Avalonia.World
                     }
                 }
 
+                IReadOnlyDictionary<Guid, Matrix4x4[]> skins = WorldSceneSnapshot.EmptySkins;
+                if (_avatarAttachmentSkins.Count > 0)
+                {
+                    var filteredSkins = new Dictionary<Guid, Matrix4x4[]>();
+                    foreach (var pair in _avatarAttachmentSkins)
+                    {
+                        if (included.Contains(pair.Key) == true)
+                        {
+                            filteredSkins[pair.Key] = pair.Value;
+                        }
+                    }
+
+                    skins = filteredSkins;
+                }
+
                 return new WorldSceneSnapshot(
                     _revision,
                     _generation,
@@ -3635,16 +4073,16 @@ namespace LibFopSLop.Avalonia.World
                 {
                     WaterHeight = _waterHeight,
                     Wind = _wind,
-                    AvatarAttachmentTransforms = _avatarAttachmentTransforms
-                        .Where(entry => included.Contains(entry.Key))
-                        .ToDictionary(entry => entry.Key, entry => entry.Value),
-                    AvatarAttachmentLocalTransforms = _avatarAttachmentLocalTransforms
-                        .Where(entry => included.Contains(entry.Key))
-                        .ToDictionary(entry => entry.Key, entry => entry.Value),
-                    AvatarAttachmentSkins = _avatarAttachmentSkins
-                        .Where(entry => included.Contains(entry.Key))
-                        .ToDictionary(entry => entry.Key, entry => entry.Value),
+                    // The HUD builder resolves attachment placement from the object transforms and only
+                    // reads AvatarAttachmentSkins/AvatarPoses for skinned HUD meshes; copying the full
+                    // 1.3k-entry attachment transform maps for every HUD rebuild was ~230 KB per rebuild.
+                    AvatarAttachmentTransforms = WorldSceneSnapshot.EmptyTransforms,
+                    AvatarAttachmentLocalTransforms = WorldSceneSnapshot.EmptyTransforms,
+                    AvatarAttachmentSkins = skins,
                     TextureRevision = _textureRevision,
+                    TextureAlphaRevision = _textureAlphaRevision,
+                    AvatarPoses = _avatarSkinFrame.Poses,
+                    AvatarPoseLock = AvatarSkinFrameLock,
                 };
             }
         }
@@ -3669,14 +4107,60 @@ namespace LibFopSLop.Avalonia.World
                 _terrainMaterial);
         }
 
+        private Dictionary<Guid, WorldTextureAsset>? _snapshotTexturesCache;
+        private long _snapshotTexturesRevision = -1;
+
+        /// <summary>
+        /// Snapshot texture maps only need a fresh copy when a texture actually arrives or leaves;
+        /// object/avatar/terrain revisions otherwise reused the same immutable dictionary instead of
+        /// re-copying ~3k entries (~150 KB on the LOH) on every snapshot.
+        /// </summary>
+        /// <summary>
+        /// Snapshot object/terrain arrays only depend on their own collections; texture arrivals,
+        /// avatar geometry revisions and water/wind changes reuse the same immutable arrays instead
+        /// of re-scanning and re-copying 15k object references (~120 KB LOH) on every snapshot.
+        /// </summary>
+        private WorldSceneObject[] SnapshotObjectsLocked()
+        {
+            if (_snapshotObjectsCache is null || _snapshotObjectsVersion != _objectsVersion)
+            {
+                _snapshotObjectsCache = _objects.Values.ToArray();
+                _snapshotObjectsVersion = _objectsVersion;
+            }
+
+            return _snapshotObjectsCache;
+        }
+
+        private WorldTerrainPatch[] SnapshotTerrainLocked()
+        {
+            if (_snapshotTerrainCache is null || _snapshotTerrainRevision != _terrainRevision)
+            {
+                _snapshotTerrainCache = _terrain.Values.ToArray();
+                _snapshotTerrainRevision = _terrainRevision;
+            }
+
+            return _snapshotTerrainCache;
+        }
+
+        private Dictionary<Guid, WorldTextureAsset> SnapshotTexturesLocked()
+        {
+            if (_snapshotTexturesCache is null || _snapshotTexturesRevision != _textureRevision)
+            {
+                _snapshotTexturesCache = new Dictionary<Guid, WorldTextureAsset>(_textures);
+                _snapshotTexturesRevision = _textureRevision;
+            }
+
+            return _snapshotTexturesCache;
+        }
+
         private WorldSceneSnapshot CreateSnapshotLocked(bool includeAttachmentState)
         {
             return new WorldSceneSnapshot(
                 _revision,
                 _generation,
-                _objects.Values.ToArray(),
-                _terrain.Values.ToArray(),
-                new Dictionary<Guid, WorldTextureAsset>(_textures),
+                SnapshotObjectsLocked(),
+                SnapshotTerrainLocked(),
+                SnapshotTexturesLocked(),
                 _terrainMaterial)
             {
                 WaterHeight = _waterHeight,
@@ -3693,6 +4177,9 @@ namespace LibFopSLop.Avalonia.World
                     ? _avatarAttachmentSkins.ToDictionary(pair => pair.Key, pair => pair.Value)
                     : WorldSceneSnapshot.EmptySkins,
                 TextureRevision = _textureRevision,
+                TextureAlphaRevision = _textureAlphaRevision,
+                AvatarPoses = _avatarSkinFrame.Poses,
+                AvatarPoseLock = AvatarSkinFrameLock,
                 StaticCellSerials = (long[])_staticCellSerials.Clone(),
                 StaticCellEpoch = _staticCellEpoch,
                 TerrainRevision = _terrainRevision,
@@ -3717,6 +4204,9 @@ namespace LibFopSLop.Avalonia.World
                 AvatarAttachmentLocalTransforms = new Dictionary<Guid, Matrix4x4>(_avatarAttachmentLocalTransforms),
                 AvatarAttachmentSkins = _avatarAttachmentSkins.ToDictionary(pair => pair.Key, pair => pair.Value),
                 TextureRevision = basis.TextureRevision,
+                TextureAlphaRevision = basis.TextureAlphaRevision,
+                AvatarPoses = basis.AvatarPoses,
+                AvatarPoseLock = basis.AvatarPoseLock,
                 StaticCellSerials = basis.StaticCellSerials,
                 StaticCellEpoch = basis.StaticCellEpoch,
                 TerrainRevision = basis.TerrainRevision,
