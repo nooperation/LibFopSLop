@@ -5,6 +5,69 @@ namespace LibFopSLop.Avalonia.World
     internal static class WorldFoliageMeshBuilder
     {
         private static readonly int[] s_treeLodSlices = [10, 5, 4, 3];
+        private const int MaximumCachedSlices = 32;
+        private static readonly (float[] Cos, float[] Sin, float[] U)[] s_sliceTables = BuildSliceTables(MaximumCachedSlices);
+        private const int MaximumGrassTemplates = 1024;
+        private static readonly Lock s_grassTemplateGate = new();
+        private static readonly Dictionary<GrassTemplateKey, GrassBlade[]> s_grassTemplates = [];
+        private static long s_grassTemplateHits;
+        private static long s_grassTemplateMisses;
+
+        internal static long GrassTemplateHits
+        {
+            get
+            {
+                lock (s_grassTemplateGate)
+                {
+                    return s_grassTemplateHits;
+                }
+            }
+        }
+
+        internal static long GrassTemplateMisses
+        {
+            get
+            {
+                lock (s_grassTemplateGate)
+                {
+                    return s_grassTemplateMisses;
+                }
+            }
+        }
+
+        internal static int GrassTemplateCount
+        {
+            get
+            {
+                lock (s_grassTemplateGate)
+                {
+                    return s_grassTemplates.Count;
+                }
+            }
+        }
+
+        private static (float[] Cos, float[] Sin, float[] U)[] BuildSliceTables(int maximumSlices)
+        {
+            var tables = new (float[] Cos, float[] Sin, float[] U)[maximumSlices + 1];
+            for (var slices = 1; slices <= maximumSlices; slices++)
+            {
+                var cosines = new float[slices];
+                var sines = new float[slices];
+                var uCoordinates = new float[slices];
+                for (var column = 0; column < slices; column++)
+                {
+                    var angle = column == slices - 1 ? 0f : column * 360f / (slices - 1);
+                    var radians = angle * MathF.PI / 180f;
+                    cosines[column] = MathF.Cos(radians);
+                    sines[column] = MathF.Sin(radians);
+                    uCoordinates[column] = column == slices - 1 ? 0.49f : (angle / 360f) * 0.5f;
+                }
+
+                tables[slices] = (cosines, sines, uCoordinates);
+            }
+
+            return tables;
+        }
 
         public static void Add(
             List<WorldVertex> vertices,
@@ -95,13 +158,13 @@ namespace LibFopSLop.Avalonia.World
             var branches = Math.Max(1, (int)species.Branches);
             var constantTwist = 360f / species.Branches;
             const float DegreesToRadians = MathF.PI / 180f;
+            var translation = Matrix4x4.CreateTranslation(0f, 0f, scale * length) * matrix;
+            var baseRotation = Matrix4x4.CreateRotationZ(20f * DegreesToRadians)
+                * Matrix4x4.CreateRotationY(droop * DegreesToRadians);
             for (var branch = 0; branch < branches; branch++)
             {
-                var translation = Matrix4x4.CreateTranslation(0f, 0f, scale * length) * matrix;
                 var angle = (constantTwist + ((branch % 2 == 0) ? species.Twist : -species.Twist)) * branch;
-                var rotation = Matrix4x4.CreateRotationZ(20f * DegreesToRadians)
-                    * Matrix4x4.CreateRotationY(droop * DegreesToRadians)
-                    * Matrix4x4.CreateRotationZ(angle * DegreesToRadians);
+                var rotation = baseRotation * Matrix4x4.CreateRotationZ(angle * DegreesToRadians);
                 AddBranch(
                     vertices,
                     indices,
@@ -116,7 +179,6 @@ namespace LibFopSLop.Avalonia.World
 
             if (trunkDepth > 0)
             {
-                var translation = Matrix4x4.CreateTranslation(0f, 0f, scale * length) * matrix;
                 AddBranch(
                     vertices,
                     indices,
@@ -149,6 +211,15 @@ namespace LibFopSLop.Avalonia.World
             var noiseScale = species.NoiseScale;
             // LLVOTree: z_inc stays 1 for the 3-slice LOD (its two middle rows are z=0 and z=1).
             var zIncrement = slices > 3 ? 1f / (slices - 3) : 1f;
+            var sliceTable = slices > 0 && slices < s_sliceTables.Length
+                ? s_sliceTables[slices]
+                : default;
+            var sliceCos = sliceTable.Cos ?? Array.Empty<float>();
+            var sliceSin = sliceTable.Sin ?? Array.Empty<float>();
+            var sliceU = sliceTable.U ?? Array.Empty<float>();
+            var hasSliceTable = sliceCos.Length >= slices && sliceSin.Length >= slices && sliceU.Length >= slices;
+            var hasNormalMatrix = Matrix4x4.Invert(matrix, out var inverseMatrix);
+            var normalMatrix = hasNormalMatrix ? Matrix4x4.Transpose(inverseMatrix) : Matrix4x4.Identity;
             var first = checked((uint)vertices.Count);
             for (var row = 0; row < slices; row++)
             {
@@ -172,10 +243,24 @@ namespace LibFopSLop.Avalonia.World
 
                 for (var column = 0; column < slices; column++)
                 {
-                    var angle = column == slices - 1 ? 0f : column * 360f / (slices - 1);
-                    var radians = angle * MathF.PI / 180f;
-                    var x = MathF.Cos(radians);
-                    var y = MathF.Sin(radians);
+                    float x;
+                    float y;
+                    float uvX;
+                    if (hasSliceTable == true)
+                    {
+                        x = sliceCos[column];
+                        y = sliceSin[column];
+                        uvX = sliceU[column];
+                    }
+                    else
+                    {
+                        var angle = column == slices - 1 ? 0f : column * 360f / (slices - 1);
+                        var radians = angle * MathF.PI / 180f;
+                        x = MathF.Cos(radians);
+                        y = MathF.Sin(radians);
+                        uvX = column == slices - 1 ? 0.49f : (angle / 360f) * 0.5f;
+                    }
+
                     // The official profile widens around z=0.66, then adds turbulence from the species
                     // noise_mag/noise_scale (llvotree.cpp:772-800).
                     var startRadius = radius * (1f + 1.2f * MathF.Abs(z - 0.66f));
@@ -185,13 +270,11 @@ namespace LibFopSLop.Avalonia.World
                         z * 4f * noiseScale,
                         5f) * species.NoiseMag);
                     var position = new Vector3(x * turbulentRadius, y * turbulentRadius, z);
-                    var uv = new Vector2(
-                        column == slices - 1 ? 0.49f : (angle / 360f) * 0.5f,
-                        (1f - z / 2f) * species.RepeatTrunkZ);
+                    var uv = new Vector2(uvX, (1f - z / 2f) * species.RepeatTrunkZ);
                     AddVertex(
                         vertices,
                         Vector3.Transform(position, matrix),
-                        TransformNormal(new Vector3(x, y, 0f), matrix),
+                        TransformNormal(new Vector3(x, y, 0f), in normalMatrix, hasNormalMatrix),
                         uv,
                         Vector4.One);
                 }
@@ -232,40 +315,49 @@ namespace LibFopSLop.Avalonia.World
             const float S2 = 0.707106781f;
             const float S3 = 0.577350269f;
 
+            var hasNormalMatrix = Matrix4x4.Invert(matrix, out var inverseMatrix);
+            var normalMatrix = hasNormalMatrix ? Matrix4x4.Transpose(inverseMatrix) : Matrix4x4.Identity;
             // The X-spanning quad: bottom-left, top-right, top-left, bottom-right, then the same four
             // corners with the normals mirrored across X for the back face.
             var first = checked((uint)vertices.Count);
-            AddLeafVertex(vertices, matrix, new Vector3(-HalfWidth, 0f, 0f), new Vector3(-S2, -S2, 0f), new Vector2(LeafLeft, LeafBottom));
-            AddLeafVertex(vertices, matrix, new Vector3(HalfWidth, 0f, 1f), new Vector3(S3, -S3, S3), new Vector2(LeafRight, LeafTop));
-            AddLeafVertex(vertices, matrix, new Vector3(-HalfWidth, 0f, 1f), new Vector3(-S3, -S3, S3), new Vector2(LeafLeft, LeafTop));
-            AddLeafVertex(vertices, matrix, new Vector3(HalfWidth, 0f, 0f), new Vector3(S2, -S2, 0f), new Vector2(LeafRight, LeafBottom));
-            AddLeafVertex(vertices, matrix, new Vector3(-HalfWidth, 0f, 0f), new Vector3(-S2, S2, 0f), new Vector2(LeafLeft, LeafBottom));
-            AddLeafVertex(vertices, matrix, new Vector3(HalfWidth, 0f, 1f), new Vector3(S3, S3, S3), new Vector2(LeafRight, LeafTop));
-            AddLeafVertex(vertices, matrix, new Vector3(-HalfWidth, 0f, 1f), new Vector3(-S3, S3, S3), new Vector2(LeafLeft, LeafTop));
-            AddLeafVertex(vertices, matrix, new Vector3(HalfWidth, 0f, 0f), new Vector3(S2, S2, 0f), new Vector2(LeafRight, LeafBottom));
+            AddLeafVertex(vertices, matrix, in normalMatrix, hasNormalMatrix, new Vector3(-HalfWidth, 0f, 0f), new Vector3(-S2, -S2, 0f), new Vector2(LeafLeft, LeafBottom));
+            AddLeafVertex(vertices, matrix, in normalMatrix, hasNormalMatrix, new Vector3(HalfWidth, 0f, 1f), new Vector3(S3, -S3, S3), new Vector2(LeafRight, LeafTop));
+            AddLeafVertex(vertices, matrix, in normalMatrix, hasNormalMatrix, new Vector3(-HalfWidth, 0f, 1f), new Vector3(-S3, -S3, S3), new Vector2(LeafLeft, LeafTop));
+            AddLeafVertex(vertices, matrix, in normalMatrix, hasNormalMatrix, new Vector3(HalfWidth, 0f, 0f), new Vector3(S2, -S2, 0f), new Vector2(LeafRight, LeafBottom));
+            AddLeafVertex(vertices, matrix, in normalMatrix, hasNormalMatrix, new Vector3(-HalfWidth, 0f, 0f), new Vector3(-S2, S2, 0f), new Vector2(LeafLeft, LeafBottom));
+            AddLeafVertex(vertices, matrix, in normalMatrix, hasNormalMatrix, new Vector3(HalfWidth, 0f, 1f), new Vector3(S3, S3, S3), new Vector2(LeafRight, LeafTop));
+            AddLeafVertex(vertices, matrix, in normalMatrix, hasNormalMatrix, new Vector3(-HalfWidth, 0f, 1f), new Vector3(-S3, S3, S3), new Vector2(LeafLeft, LeafTop));
+            AddLeafVertex(vertices, matrix, in normalMatrix, hasNormalMatrix, new Vector3(HalfWidth, 0f, 0f), new Vector3(S2, S2, 0f), new Vector2(LeafRight, LeafBottom));
             AddLeafIndices(indices, first);
 
             // The perpendicular Y-spanning quad.
             first = checked((uint)vertices.Count);
-            AddLeafVertex(vertices, matrix, new Vector3(0f, -HalfWidth, 0f), new Vector3(S2, -S2, 0f), new Vector2(LeafLeft, LeafBottom));
-            AddLeafVertex(vertices, matrix, new Vector3(0f, HalfWidth, 1f), new Vector3(S3, S3, S3), new Vector2(LeafRight, LeafTop));
-            AddLeafVertex(vertices, matrix, new Vector3(0f, -HalfWidth, 1f), new Vector3(S3, -S3, S3), new Vector2(LeafLeft, LeafTop));
-            AddLeafVertex(vertices, matrix, new Vector3(0f, HalfWidth, 0f), new Vector3(S2, S2, 0f), new Vector2(LeafRight, LeafBottom));
-            AddLeafVertex(vertices, matrix, new Vector3(0f, -HalfWidth, 0f), new Vector3(-S2, -S2, 0f), new Vector2(LeafLeft, LeafBottom));
-            AddLeafVertex(vertices, matrix, new Vector3(0f, HalfWidth, 1f), new Vector3(-S3, S3, S3), new Vector2(LeafRight, LeafTop));
-            AddLeafVertex(vertices, matrix, new Vector3(0f, -HalfWidth, 1f), new Vector3(-S3, -S3, S3), new Vector2(LeafLeft, LeafTop));
-            AddLeafVertex(vertices, matrix, new Vector3(0f, HalfWidth, 0f), new Vector3(-S2, S2, 0f), new Vector2(LeafRight, LeafBottom));
+            AddLeafVertex(vertices, matrix, in normalMatrix, hasNormalMatrix, new Vector3(0f, -HalfWidth, 0f), new Vector3(S2, -S2, 0f), new Vector2(LeafLeft, LeafBottom));
+            AddLeafVertex(vertices, matrix, in normalMatrix, hasNormalMatrix, new Vector3(0f, HalfWidth, 1f), new Vector3(S3, S3, S3), new Vector2(LeafRight, LeafTop));
+            AddLeafVertex(vertices, matrix, in normalMatrix, hasNormalMatrix, new Vector3(0f, -HalfWidth, 1f), new Vector3(S3, -S3, S3), new Vector2(LeafLeft, LeafTop));
+            AddLeafVertex(vertices, matrix, in normalMatrix, hasNormalMatrix, new Vector3(0f, HalfWidth, 0f), new Vector3(S2, S2, 0f), new Vector2(LeafRight, LeafBottom));
+            AddLeafVertex(vertices, matrix, in normalMatrix, hasNormalMatrix, new Vector3(0f, -HalfWidth, 0f), new Vector3(-S2, -S2, 0f), new Vector2(LeafLeft, LeafBottom));
+            AddLeafVertex(vertices, matrix, in normalMatrix, hasNormalMatrix, new Vector3(0f, HalfWidth, 1f), new Vector3(-S3, S3, S3), new Vector2(LeafRight, LeafTop));
+            AddLeafVertex(vertices, matrix, in normalMatrix, hasNormalMatrix, new Vector3(0f, -HalfWidth, 1f), new Vector3(-S3, -S3, S3), new Vector2(LeafLeft, LeafTop));
+            AddLeafVertex(vertices, matrix, in normalMatrix, hasNormalMatrix, new Vector3(0f, HalfWidth, 0f), new Vector3(-S2, S2, 0f), new Vector2(LeafRight, LeafBottom));
             AddLeafIndices(indices, first);
         }
 
         private static void AddLeafVertex(
             List<WorldVertex> vertices,
-            Matrix4x4 matrix,
+            in Matrix4x4 matrix,
+            in Matrix4x4 normalMatrix,
+            bool hasNormalMatrix,
             Vector3 position,
             Vector3 normal,
             Vector2 uv)
         {
-            AddVertex(vertices, Vector3.Transform(position, matrix), TransformNormal(normal, matrix), uv, Vector4.One);
+            AddVertex(
+                vertices,
+                Vector3.Transform(position, matrix),
+                TransformNormal(normal, in normalMatrix, hasNormalMatrix),
+                uv,
+                Vector4.One);
         }
 
         private static void AddLeafIndices(List<uint> indices, uint first)
@@ -284,14 +376,14 @@ namespace LibFopSLop.Avalonia.World
             indices.Add(first + 7);
         }
 
-        private static Vector3 TransformNormal(Vector3 normal, Matrix4x4 matrix)
+        private static Vector3 TransformNormal(Vector3 normal, in Matrix4x4 normalMatrix, bool hasNormalMatrix)
         {
-            if (Matrix4x4.Invert(matrix, out var inverse) == false)
+            if (hasNormalMatrix == false)
             {
                 return Vector3.Normalize(normal);
             }
 
-            var transformed = Vector3.TransformNormal(normal, Matrix4x4.Transpose(inverse));
+            var transformed = Vector3.TransformNormal(normal, normalMatrix);
             return transformed.LengthSquared() > 1e-12f ? Vector3.Normalize(transformed) : Vector3.UnitZ;
         }
 
@@ -321,33 +413,60 @@ namespace LibFopSLop.Avalonia.World
             }
 
             var patchSize = ResolvePatchSize(terrain);
-            var random = new FoliageRandom(worldObject.Id, worldObject.LocalId);
+            var template = GetGrassTemplate(worldObject, in species);
             var bladeCount = Math.Clamp(grassBlades, 1, 32);
-            for (var blade = 0; blade < bladeCount; blade++)
+            TerrainHeightSampler sampler;
+            if (terrain is not null && patchSize > 0)
             {
-                var gaussian = MathF.Sqrt(-2f * MathF.Log(MathF.Max(random.NextFloat(), 1e-6f)));
-                var spreadAngle = 2f * MathF.PI * random.NextFloat();
-                var x = translation.X + (gaussian * MathF.Sin(spreadAngle) * 0.15f * scale.X);
-                var y = translation.Y + (gaussian * MathF.Cos(spreadAngle) * 0.15f * scale.Y);
-                var rotation = random.NextFloat() * MathF.PI;
-                var leanX = random.NextFloat() * 0.25f * 0.25f;
-                var leanY = random.NextFloat() * 0.25f * 0.25f;
-                var widthMod = 0.5f + random.NextFloat();
-                var halfX = MathF.Sin(rotation) * 0.25f * species.BladeSizeX * widthMod;
-                var halfY = MathF.Cos(rotation) * 0.25f * species.BladeSizeX * widthMod;
+                var neighbors = default(TerrainPatchGrid3x3);
+                var centerGlobalX = (int)MathF.Floor(translation.X);
+                var centerGlobalY = (int)MathF.Floor(translation.Y);
+                var centerPatchX = FloorDivide(centerGlobalX, patchSize);
+                var centerPatchY = FloorDivide(centerGlobalY, patchSize);
+                for (var offsetY = -1; offsetY <= 1; offsetY++)
+                {
+                    for (var offsetX = -1; offsetX <= 1; offsetX++)
+                    {
+                        if (terrain.TryGetValue((centerPatchX + offsetX, centerPatchY + offsetY), out var patch) == true
+                            && patch.Size == patchSize)
+                        {
+                            neighbors[offsetY + 1, offsetX + 1] = patch;
+                        }
+                    }
+                }
+
+                sampler = new TerrainHeightSampler(
+                    terrain,
+                    patchSize,
+                    centerPatchX,
+                    centerPatchY,
+                    neighbors);
+            }
+            else
+            {
+                sampler = default;
+            }
+
+            for (var bladeIndex = 0; bladeIndex < bladeCount; bladeIndex++)
+            {
+                var blade = template[bladeIndex];
+                var x = translation.X + (blade.SpreadX * scale.X);
+                var y = translation.Y + (blade.SpreadY * scale.Y);
+                var halfX = blade.HalfX;
+                var halfY = blade.HalfY;
                 // llvograss.cpp:522-523 uses xf for the second corner's Y offset too; keep the shipped
                 // viewer's silhouette rather than "fixing" it.
                 var firstX = x + halfX;
                 var firstY = y + halfY;
                 var secondX = x - halfX;
                 var secondY = y - halfX;
-                var firstGround = SampleGroundHeight(terrain, patchSize, firstX, firstY) ?? translation.Z;
-                var secondGround = SampleGroundHeight(terrain, patchSize, secondX, secondY) ?? translation.Z;
-                var height = 0.5f * species.BladeSizeY * widthMod;
+                var firstGround = sampler.SampleGroundHeight(firstX, firstY) ?? translation.Z;
+                var secondGround = sampler.SampleGroundHeight(secondX, secondY) ?? translation.Z;
+                var height = blade.Height;
                 var bottom = new Vector3(firstX, firstY, firstGround);
-                var top = new Vector3(firstX + leanX, firstY + leanY, firstGround + height);
+                var top = new Vector3(firstX + blade.LeanX, firstY + blade.LeanY, firstGround + height);
                 var otherBottom = new Vector3(secondX, secondY, secondGround);
-                var otherTop = new Vector3(secondX + leanX, secondY + leanY, secondGround + height);
+                var otherTop = new Vector3(secondX + blade.LeanX, secondY + blade.LeanY, secondGround + height);
                 var normal = Vector3.Cross(bottom - top, top - otherBottom);
                 if (normal.LengthSquared() < 1e-8f)
                 {
@@ -383,6 +502,52 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
+        private static GrassBlade[] GetGrassTemplate(WorldSceneObject worldObject, in WorldGrassSpecies species)
+        {
+            var key = new GrassTemplateKey(worldObject.Id, worldObject.LocalId, worldObject.Variant);
+            lock (s_grassTemplateGate)
+            {
+                if (s_grassTemplates.TryGetValue(key, out var cached) == true)
+                {
+                    s_grassTemplateHits++;
+                    return cached;
+                }
+
+                if (s_grassTemplates.Count >= MaximumGrassTemplates)
+                {
+                    s_grassTemplates.Clear();
+                }
+
+                var blades = new GrassBlade[32];
+                var random = new FoliageRandom(worldObject.Id, worldObject.LocalId);
+                for (var blade = 0; blade < blades.Length; blade++)
+                {
+                    var gaussian = MathF.Sqrt(-2f * MathF.Log(MathF.Max(random.NextFloat(), 1e-6f)));
+                    var spreadAngle = 2f * MathF.PI * random.NextFloat();
+                    var spreadX = gaussian * MathF.Sin(spreadAngle) * 0.15f;
+                    var spreadY = gaussian * MathF.Cos(spreadAngle) * 0.15f;
+                    var rotation = random.NextFloat() * MathF.PI;
+                    var leanX = random.NextFloat() * 0.25f * 0.25f;
+                    var leanY = random.NextFloat() * 0.25f * 0.25f;
+                    var widthMod = 0.5f + random.NextFloat();
+                    var halfX = MathF.Sin(rotation) * 0.25f * species.BladeSizeX * widthMod;
+                    var halfY = MathF.Cos(rotation) * 0.25f * species.BladeSizeX * widthMod;
+                    var height = 0.5f * species.BladeSizeY * widthMod;
+                    blades[blade] = new GrassBlade(spreadX, spreadY, leanX, leanY, halfX, halfY, height);
+                }
+
+                s_grassTemplates[key] = blades;
+                s_grassTemplateMisses++;
+                return blades;
+            }
+        }
+
+        private static int FloorDivide(int value, int divisor)
+        {
+            var quotient = value / divisor;
+            return value - (quotient * divisor) < 0 ? quotient - 1 : quotient;
+        }
+
         private static int ResolvePatchSize(IReadOnlyDictionary<(int X, int Y), WorldTerrainPatch>? terrain)
         {
             if (terrain is null)
@@ -398,78 +563,144 @@ namespace LibFopSLop.Avalonia.World
             return 0;
         }
 
-        /// <summary>Bilinear terrain height at a region coordinate, like LLSurface::resolveHeightRegion.</summary>
-        private static float? SampleGroundHeight(
-            IReadOnlyDictionary<(int X, int Y), WorldTerrainPatch>? terrain,
-            int patchSize,
-            float x,
-            float y)
+        private readonly record struct GrassTemplateKey(Guid ObjectId, uint LocalId, byte Variant);
+
+        private readonly struct GrassBlade
         {
-            if (terrain is null || patchSize <= 0)
+            public GrassBlade(
+                float spreadX,
+                float spreadY,
+                float leanX,
+                float leanY,
+                float halfX,
+                float halfY,
+                float height)
             {
-                return null;
+                SpreadX = spreadX;
+                SpreadY = spreadY;
+                LeanX = leanX;
+                LeanY = leanY;
+                HalfX = halfX;
+                HalfY = halfY;
+                Height = height;
             }
 
-            var x0 = (int)MathF.Floor(x);
-            var y0 = (int)MathF.Floor(y);
-            if (TrySampleHeight(terrain, patchSize, x0, y0, out var h00) == false)
-            {
-                return null;
-            }
-
-            if (TrySampleHeight(terrain, patchSize, x0 + 1, y0, out var h10) == false)
-            {
-                h10 = h00;
-            }
-
-            if (TrySampleHeight(terrain, patchSize, x0, y0 + 1, out var h01) == false)
-            {
-                h01 = h00;
-            }
-
-            if (TrySampleHeight(terrain, patchSize, x0 + 1, y0 + 1, out var h11) == false)
-            {
-                h11 = h00;
-            }
-
-            var fx = x - x0;
-            var fy = y - y0;
-            var near = h00 + ((h10 - h00) * fx);
-            var far = h01 + ((h11 - h01) * fx);
-            return near + ((far - near) * fy);
+            public readonly float SpreadX;
+            public readonly float SpreadY;
+            public readonly float LeanX;
+            public readonly float LeanY;
+            public readonly float HalfX;
+            public readonly float HalfY;
+            public readonly float Height;
         }
 
-        private static bool TrySampleHeight(
-            IReadOnlyDictionary<(int X, int Y), WorldTerrainPatch> terrain,
-            int patchSize,
-            int globalX,
-            int globalY,
-            out float height)
+        /// <summary>
+        /// Samples bilinear terrain height around a grass object through a pre-resolved 3x3 patch
+        /// neighbourhood, falling back to the region index for coordinates outside it.
+        /// </summary>
+        private ref struct TerrainHeightSampler
         {
-            var patchX = globalX / patchSize;
-            var localX = globalX - (patchX * patchSize);
-            if (localX < 0)
+            private readonly IReadOnlyDictionary<(int X, int Y), WorldTerrainPatch>? _terrain;
+            private readonly TerrainPatchGrid3x3 _neighbors;
+            private readonly int _patchSize;
+            private readonly int _centerPatchX;
+            private readonly int _centerPatchY;
+
+            public TerrainHeightSampler(
+                IReadOnlyDictionary<(int X, int Y), WorldTerrainPatch> terrain,
+                int patchSize,
+                int centerPatchX,
+                int centerPatchY,
+                TerrainPatchGrid3x3 neighbors)
             {
-                patchX--;
-                localX += patchSize;
+                _terrain = terrain;
+                _neighbors = neighbors;
+                _patchSize = patchSize;
+                _centerPatchX = centerPatchX;
+                _centerPatchY = centerPatchY;
             }
 
-            var patchY = globalY / patchSize;
-            var localY = globalY - (patchY * patchSize);
-            if (localY < 0)
+            /// <summary>Bilinear terrain height at a region coordinate, like LLSurface::resolveHeightRegion.</summary>
+            public float? SampleGroundHeight(float x, float y)
             {
-                patchY--;
-                localY += patchSize;
+                if (_terrain is null || _patchSize <= 0)
+                {
+                    return null;
+                }
+
+                var x0 = (int)MathF.Floor(x);
+                var y0 = (int)MathF.Floor(y);
+                if (TrySampleHeight(x0, y0, out var h00) == false)
+                {
+                    return null;
+                }
+
+                if (TrySampleHeight(x0 + 1, y0, out var h10) == false)
+                {
+                    h10 = h00;
+                }
+
+                if (TrySampleHeight(x0, y0 + 1, out var h01) == false)
+                {
+                    h01 = h00;
+                }
+
+                if (TrySampleHeight(x0 + 1, y0 + 1, out var h11) == false)
+                {
+                    h11 = h00;
+                }
+
+                var fx = x - x0;
+                var fy = y - y0;
+                var near = h00 + ((h10 - h00) * fx);
+                var far = h01 + ((h11 - h01) * fx);
+                return near + ((far - near) * fy);
             }
 
-            if (terrain.TryGetValue((patchX, patchY), out var patch) == true && patch.Size == patchSize)
+            private readonly bool TrySampleHeight(int globalX, int globalY, out float height)
             {
-                height = patch.HeightAt(localX, localY);
-                return true;
-            }
+                var patchX = globalX / _patchSize;
+                var localX = globalX - (patchX * _patchSize);
+                if (localX < 0)
+                {
+                    patchX--;
+                    localX += _patchSize;
+                }
 
-            height = 0f;
-            return false;
+                var patchY = globalY / _patchSize;
+                var localY = globalY - (patchY * _patchSize);
+                if (localY < 0)
+                {
+                    patchY--;
+                    localY += _patchSize;
+                }
+
+                var offsetX = patchX - _centerPatchX + 1;
+                var offsetY = patchY - _centerPatchY + 1;
+                if ((uint)offsetX < 3u && (uint)offsetY < 3u)
+                {
+                    var neighbor = _neighbors[offsetY, offsetX];
+                    if (neighbor is not null)
+                    {
+                        height = neighbor.HeightAt(localX, localY);
+                        return true;
+                    }
+
+                    height = 0f;
+                    return false;
+                }
+
+                if (_terrain is not null
+                    && _terrain.TryGetValue((patchX, patchY), out var patch) == true
+                    && patch.Size == _patchSize)
+                {
+                    height = patch.HeightAt(localX, localY);
+                    return true;
+                }
+
+                height = 0f;
+                return false;
+            }
         }
 
         /// <summary>Small deterministic xorshift so every rebuild and capture plants the same blades.</summary>
@@ -502,9 +733,10 @@ namespace LibFopSLop.Avalonia.World
             Vector2 textureCoordinate,
             Vector4 color)
         {
+            // Normals arrive normalised; ToRenderDirection is a pure axis rotation and preserves length.
             vertices.Add(new WorldVertex(
                 SecondLifeCoordinates.ToRenderPosition(position),
-                Vector3.Normalize(SecondLifeCoordinates.ToRenderDirection(normal)),
+                SecondLifeCoordinates.ToRenderDirection(normal),
                 textureCoordinate,
                 color));
         }

@@ -5,6 +5,13 @@ namespace LibFopSLop.Avalonia.World
     /// <summary>Terrain geometry for one patch in patch-local vertex indices, reused across static mesh rebuilds.</summary>
     internal sealed record TerrainPatchGeometry(WorldVertex[] Vertices, uint[] Indices);
 
+    /// <summary>One patch to resolve through <see cref="WorldTerrainGeometryCache.ResolveBatch"/>.</summary>
+    internal readonly record struct WorldTerrainPatchRequest(
+        WorldTerrainPatch Patch,
+        IReadOnlyDictionary<(int X, int Y), WorldTerrainPatch> Terrain,
+        int DetailStep,
+        int MaterialSlot);
+
     /// <summary>
     /// Caches tessellated terrain per patch. Scene rebuilds triggered by camera movement, flexible prims or texture
     /// arrivals used to resample every patch's height field and rebuild its normals and UVs. A patch only depends on
@@ -86,14 +93,7 @@ namespace LibFopSLop.Avalonia.World
             ArgumentNullException.ThrowIfNull(patch);
             ArgumentNullException.ThrowIfNull(terrain);
 
-            var key = new TerrainPatchKey(
-                patch,
-                Compatible(terrain, patch.PatchX - 1, patch.PatchY, patch.Size),
-                Compatible(terrain, patch.PatchX + 1, patch.PatchY, patch.Size),
-                Compatible(terrain, patch.PatchX, patch.PatchY - 1, patch.Size),
-                Compatible(terrain, patch.PatchX, patch.PatchY + 1, patch.Size),
-                detailStep,
-                materialSlot);
+            var key = CreateKey(patch, terrain, detailStep, materialSlot);
             TerrainPatchGeometry geometry;
             lock (_gate)
             {
@@ -116,6 +116,109 @@ namespace LibFopSLop.Avalonia.World
             }
 
             WorldMeshBuilder.AppendTerrainGeometry(vertices, indices, geometry);
+        }
+
+        /// <summary>
+        /// Resolves a batch of visible patches against the cache, building cache misses in parallel on
+        /// free work-budget slots while keeping the returned geometry in request order. Results match
+        /// calling <see cref="Append"/> for each request in turn; callers append them deterministically.
+        /// </summary>
+        internal TerrainPatchGeometry[] ResolveBatch(IReadOnlyList<WorldTerrainPatchRequest> requests)
+        {
+            ArgumentNullException.ThrowIfNull(requests);
+            var count = requests.Count;
+            var results = new TerrainPatchGeometry[count];
+            if (count == 0)
+            {
+                return results;
+            }
+
+            var keys = new TerrainPatchKey[count];
+            var misses = new List<int>();
+            lock (_gate)
+            {
+                for (var index = 0; index < count; index++)
+                {
+                    var request = requests[index];
+                    var key = CreateKey(request.Patch, request.Terrain, request.DetailStep, request.MaterialSlot);
+                    keys[index] = key;
+                    if (_patches.TryGetValue(key, out var cached) == true)
+                    {
+                        results[index] = cached;
+                        _hits++;
+                    }
+                    else
+                    {
+                        misses.Add(index);
+                    }
+                }
+            }
+
+            if (misses.Count > 0)
+            {
+                if (misses.Count >= 8)
+                {
+                    // Patch tessellation is independent; split a region/LOD rebuild over free budget
+                    // slots while the static build's caller participates.
+                    WorldWorkBudget.RunIndexed(
+                        misses.Count,
+                        missIndex =>
+                        {
+                            var index = misses[missIndex];
+                            var request = requests[index];
+                            results[index] = WorldMeshBuilder.BuildTerrainPatch(
+                                request.Patch,
+                                request.Terrain,
+                                request.DetailStep,
+                                request.MaterialSlot);
+                        },
+                        maximumHelpers: 3);
+                }
+                else
+                {
+                    foreach (var index in misses)
+                    {
+                        var request = requests[index];
+                        results[index] = WorldMeshBuilder.BuildTerrainPatch(
+                            request.Patch,
+                            request.Terrain,
+                            request.DetailStep,
+                            request.MaterialSlot);
+                    }
+                }
+
+                lock (_gate)
+                {
+                    foreach (var index in misses)
+                    {
+                        if (_patches.Count >= MaximumPatches)
+                        {
+                            _patches.Clear();
+                        }
+
+                        _patches[keys[index]] = results[index];
+                        _misses++;
+                    }
+                }
+            }
+
+            return results;
+        }
+
+        private static TerrainPatchKey CreateKey(
+            WorldTerrainPatch patch,
+            IReadOnlyDictionary<(int X, int Y), WorldTerrainPatch> terrain,
+            int detailStep,
+            int materialSlot)
+        {
+            return new TerrainPatchKey(
+                patch,
+                Compatible(terrain, patch.PatchX - 1, patch.PatchY, patch.Size),
+                Compatible(terrain, patch.PatchX + 1, patch.PatchY, patch.Size),
+                Compatible(terrain, patch.PatchX, patch.PatchY - 1, patch.Size),
+                Compatible(terrain, patch.PatchX, patch.PatchY + 1, patch.Size),
+                detailStep,
+                materialSlot);
         }
 
         private static WorldTerrainPatch? Compatible(

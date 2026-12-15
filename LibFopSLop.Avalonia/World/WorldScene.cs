@@ -422,6 +422,9 @@ namespace LibFopSLop.Avalonia.World
         private WorldTerrainPatch[]? _snapshotTerrainCache;
         private long _snapshotTerrainRevision = -1;
         private readonly Dictionary<uint, Guid> _objectIdsByLocalId = [];
+        private readonly Dictionary<Guid, Matrix4x4> _rigidRenderTransformCache = [];
+        private long _rigidRenderTransformCacheObjectsVersion = -1;
+        private long _rigidRenderTransformCacheTransformVersion = -1;
         // Parent local id -> child object ids, maintained incrementally so the animation tick can walk
         // avatar subtrees instead of copying every region object at 30 Hz.
         private readonly Dictionary<uint, List<Guid>> _childIdsByParentLocalId = [];
@@ -840,25 +843,45 @@ namespace LibFopSLop.Avalonia.World
                     return false;
                 }
 
-                var local = Matrix4x4.CreateFromQuaternion(worldObject.Rotation)
-                    * Matrix4x4.CreateTranslation(worldObject.Position);
-                var parentLocalId = worldObject.ParentLocalId;
-                for (var depth = 0; parentLocalId != 0 && depth < 64; depth++)
-                {
-                    if (_objectIdsByLocalId.TryGetValue(parentLocalId, out var parentId) == false
-                        || _objects.TryGetValue(parentId, out var parent) == false)
-                    {
-                        break;
-                    }
-
-                    local *= Matrix4x4.CreateFromQuaternion(parent.Rotation)
-                        * Matrix4x4.CreateTranslation(parent.Position);
-                    parentLocalId = parent.ParentLocalId;
-                }
-
-                transform = Matrix4x4.CreateScale(worldObject.Scale) * local;
+                transform = Matrix4x4.CreateScale(worldObject.Scale)
+                    * ResolveRigidRenderTransformLocked(worldObject);
                 return true;
             }
+        }
+
+        private Matrix4x4 ResolveRigidRenderTransformLocked(WorldSceneObject worldObject)
+        {
+            if (_rigidRenderTransformCacheObjectsVersion != _objectsVersion
+                || _rigidRenderTransformCacheTransformVersion != _objectTransformVersion)
+            {
+                _rigidRenderTransformCache.Clear();
+                _rigidRenderTransformCacheObjectsVersion = _objectsVersion;
+                _rigidRenderTransformCacheTransformVersion = _objectTransformVersion;
+            }
+
+            if (_rigidRenderTransformCache.TryGetValue(worldObject.Id, out var cached) == true)
+            {
+                return cached;
+            }
+
+            var local = Matrix4x4.CreateFromQuaternion(worldObject.Rotation)
+                * Matrix4x4.CreateTranslation(worldObject.Position);
+            var parentLocalId = worldObject.ParentLocalId;
+            for (var depth = 0; parentLocalId != 0 && depth < 64; depth++)
+            {
+                if (_objectIdsByLocalId.TryGetValue(parentLocalId, out var parentId) == false
+                    || _objects.TryGetValue(parentId, out var parent) == false)
+                {
+                    break;
+                }
+
+                local *= Matrix4x4.CreateFromQuaternion(parent.Rotation)
+                    * Matrix4x4.CreateTranslation(parent.Position);
+                parentLocalId = parent.ParentLocalId;
+            }
+
+            _rigidRenderTransformCache[worldObject.Id] = local;
+            return local;
         }
 
         // LLViewerObject motion interpolation constants (llviewerobject.cpp:129-143).
@@ -1010,23 +1033,7 @@ namespace LibFopSLop.Avalonia.World
                     return false;
                 }
 
-                var local = Matrix4x4.CreateFromQuaternion(worldObject.Rotation)
-                    * Matrix4x4.CreateTranslation(worldObject.Position);
-                var parentLocalId = worldObject.ParentLocalId;
-                for (var depth = 0; parentLocalId != 0 && depth < 64; depth++)
-                {
-                    if (_objectIdsByLocalId.TryGetValue(parentLocalId, out var parentId) == false
-                        || _objects.TryGetValue(parentId, out var parent) == false)
-                    {
-                        break;
-                    }
-
-                    local *= Matrix4x4.CreateFromQuaternion(parent.Rotation)
-                        * Matrix4x4.CreateTranslation(parent.Position);
-                    parentLocalId = parent.ParentLocalId;
-                }
-
-                transform = local;
+                transform = ResolveRigidRenderTransformLocked(worldObject);
                 return true;
             }
         }

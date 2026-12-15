@@ -1,4 +1,8 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.InteropServices;
 using LibFopSLop.Avalonia.World;
 using LibFopSLop.Client;
 using LibFopSLop.Protocol.Http;
@@ -12,6 +16,10 @@ namespace LibFopSLop.Avalonia.Services
         private const int MaximumSourceBytes = 32 * 1024 * 1024;
         private const int MaximumDimension = 4096;
         private const int MaximumAvatarBakedDimension = 512;
+        // Output levels at or above this many pixels (e.g. a 1024x1024 downsample) are split across
+        // free work-budget slots; smaller levels (including most mip levels) are cheaper inline than
+        // the task handoff overhead.
+        private const long ParallelFilterPixels = 512L * 1024;
 
         // A texture without an on-screen demand bucket yet decodes at the full tier cap; the first demand
         // refresh (within a second) downgrades queued copies that are only visible far away.
@@ -45,6 +53,8 @@ namespace LibFopSLop.Avalonia.Services
         private long _decodeImageAllocatedBytes;
         private long _decodeMipAllocatedBytes;
         private long _decodeCompressAllocatedBytes;
+        private long _lastMipDecodeTicks;
+        private long _lastCompressDecodeTicks;
         private long _previewDecodeAllocatedBytes;
         private long _fullDecodeAllocatedBytes;
         private long _smallAssetPreviewSkips;
@@ -65,6 +75,14 @@ namespace LibFopSLop.Avalonia.Services
 
         /// <summary>Of <see cref="DecodedAllocatedBytes"/>: BC1/BC3 block compression.</summary>
         public long DecodeCompressAllocatedBytes => Interlocked.Read(ref _decodeCompressAllocatedBytes);
+
+        /// <summary>Wall-clock milliseconds spent building the mip chain for the latest decoded texture.</summary>
+        public double DecodeMipLastMilliseconds =>
+            Interlocked.Read(ref _lastMipDecodeTicks) * 1000.0 / Stopwatch.Frequency;
+
+        /// <summary>Wall-clock milliseconds spent BC-compressing the latest decoded texture chain.</summary>
+        public double DecodeCompressLastMilliseconds =>
+            Interlocked.Read(ref _lastCompressDecodeTicks) * 1000.0 / Stopwatch.Frequency;
 
         /// <summary>Of <see cref="DecodedAllocatedBytes"/>: progressive prefix preview decodes.</summary>
         public long PreviewDecodeAllocatedBytes => Interlocked.Read(ref _previewDecodeAllocatedBytes);
@@ -681,8 +699,21 @@ namespace LibFopSLop.Avalonia.Services
             }
 
             using var lease = await WorldWorkBudget.AcquireAsync(WorldWorkPriority.Normal, cancellationToken).ConfigureAwait(false);
-            var cachedMips = cached.MipLevels ?? BuildMipLevels(cached.Width, cached.Height, cached.Rgba);
+            IReadOnlyList<byte[]>? cachedMips;
+            if (cached.MipLevels is not null)
+            {
+                cachedMips = cached.MipLevels;
+            }
+            else
+            {
+                var mipStarted = Stopwatch.GetTimestamp();
+                cachedMips = BuildMipLevels(cached.Width, cached.Height, cached.Rgba);
+                Interlocked.Exchange(ref _lastMipDecodeTicks, Stopwatch.GetTimestamp() - mipStarted);
+            }
+
+            var compressStarted = Stopwatch.GetTimestamp();
             var cachedCompressed = CompressForGpu(cached.Width, cached.Height, cached.Rgba, cached.HasAlpha, cachedMips);
+            Interlocked.Exchange(ref _lastCompressDecodeTicks, Stopwatch.GetTimestamp() - compressStarted);
 
             return cached with
             {
@@ -773,11 +804,15 @@ namespace LibFopSLop.Avalonia.Services
                     // without a glGenerateMipmap stall for every power-of-two texture. S3TC payloads are
                     // built here too; only the render thread's glCompressedTexImage2D remains.
                     var mipStarted = GC.GetAllocatedBytesForCurrentThread();
+                    var mipTimestamp = Stopwatch.GetTimestamp();
                     var mipLevels = BuildMipLevels(image.Width, image.Height, image.Rgba);
+                    Interlocked.Exchange(ref _lastMipDecodeTicks, Stopwatch.GetTimestamp() - mipTimestamp);
                     var mipAllocated = GC.GetAllocatedBytesForCurrentThread() - mipStarted;
                     Interlocked.Add(ref _decodeMipAllocatedBytes, mipAllocated);
                     var compressStarted = GC.GetAllocatedBytesForCurrentThread();
+                    var compressTimestamp = Stopwatch.GetTimestamp();
                     var compressed = CompressForGpu(image.Width, image.Height, image.Rgba, image.HasAlpha, mipLevels);
+                    Interlocked.Exchange(ref _lastCompressDecodeTicks, Stopwatch.GetTimestamp() - compressTimestamp);
                     var compressAllocated = GC.GetAllocatedBytesForCurrentThread() - compressStarted;
                     Interlocked.Add(ref _decodeCompressAllocatedBytes, compressAllocated);
                     return new DecodedTextureResult(image, mipLevels, compressed);
@@ -955,7 +990,10 @@ namespace LibFopSLop.Avalonia.Services
         }
 
         /// <summary>Box-filter downscale used to keep several avatars' baked textures inside the CPU/GPU budgets.</summary>
-        private static TextureImageService.DecodedTexture Downsample(TextureImageService.DecodedTexture source, int maximumDimension)
+        internal static TextureImageService.DecodedTexture Downsample(
+            TextureImageService.DecodedTexture source,
+            int maximumDimension,
+            bool useSimd = true)
         {
             if (source.Width <= 0
                 || source.Height <= 0
@@ -974,42 +1012,78 @@ namespace LibFopSLop.Avalonia.Services
             }
 
             var pixels = new byte[checked(width * height * 4)];
-            for (var y = 0; y < height; y++)
+            var simd = useSimd && Vector128.IsHardwareAccelerated;
+            if (simd && source.Width == width * 2 && source.Height == height * 2)
             {
-                var sourceYStart = y * source.Height / height;
-                var sourceYEnd = Math.Max(sourceYStart + 1, (y + 1) * source.Height / height);
-                for (var x = 0; x < width; x++)
-                {
-                    var sourceXStart = x * source.Width / width;
-                    var sourceXEnd = Math.Max(sourceXStart + 1, (x + 1) * source.Width / width);
-                    long red = 0;
-                    long green = 0;
-                    long blue = 0;
-                    long alpha = 0;
-                    var count = 0;
-                    for (var sourceY = sourceYStart; sourceY < sourceYEnd; sourceY++)
-                    {
-                        var rowOffset = sourceY * source.Width * 4;
-                        for (var sourceX = sourceXStart; sourceX < sourceXEnd; sourceX++)
-                        {
-                            var offset = rowOffset + sourceX * 4;
-                            red += source.Rgba[offset];
-                            green += source.Rgba[offset + 1];
-                            blue += source.Rgba[offset + 2];
-                            alpha += source.Rgba[offset + 3];
-                            count++;
-                        }
-                    }
+                BoxFilter2x2Simd(
+                    source.Rgba,
+                    source.Width,
+                    source.Height,
+                    pixels,
+                    width,
+                    height,
+                    roundingBias: 0);
+                return new TextureImageService.DecodedTexture(width, height, pixels, source.HasAlpha);
+            }
 
-                    var destinationOffset = (y * width + x) * 4;
-                    pixels[destinationOffset] = (byte)(red / count);
-                    pixels[destinationOffset + 1] = (byte)(green / count);
-                    pixels[destinationOffset + 2] = (byte)(blue / count);
-                    pixels[destinationOffset + 3] = (byte)(alpha / count);
+            if (simd && (long)width * height >= ParallelFilterPixels && height > 1)
+            {
+                WorldWorkBudget.RunIndexed(
+                    height,
+                    y => DownsampleRow(source.Rgba, source.Width, source.Height, pixels, width, height, y),
+                    maximumHelpers: 3);
+            }
+            else
+            {
+                for (var y = 0; y < height; y++)
+                {
+                    DownsampleRow(source.Rgba, source.Width, source.Height, pixels, width, height, y);
                 }
             }
 
             return new TextureImageService.DecodedTexture(width, height, pixels, source.HasAlpha);
+        }
+
+        private static void DownsampleRow(
+            byte[] sourceRgba,
+            int sourceWidth,
+            int sourceHeight,
+            byte[] destination,
+            int width,
+            int height,
+            int y)
+        {
+            var sourceYStart = y * sourceHeight / height;
+            var sourceYEnd = Math.Max(sourceYStart + 1, (y + 1) * sourceHeight / height);
+            for (var x = 0; x < width; x++)
+            {
+                var sourceXStart = x * sourceWidth / width;
+                var sourceXEnd = Math.Max(sourceXStart + 1, (x + 1) * sourceWidth / width);
+                long red = 0;
+                long green = 0;
+                long blue = 0;
+                long alpha = 0;
+                var count = 0;
+                for (var sourceY = sourceYStart; sourceY < sourceYEnd; sourceY++)
+                {
+                    var rowOffset = sourceY * sourceWidth * 4;
+                    for (var sourceX = sourceXStart; sourceX < sourceXEnd; sourceX++)
+                    {
+                        var offset = rowOffset + sourceX * 4;
+                        red += sourceRgba[offset];
+                        green += sourceRgba[offset + 1];
+                        blue += sourceRgba[offset + 2];
+                        alpha += sourceRgba[offset + 3];
+                        count++;
+                    }
+                }
+
+                var destinationOffset = (y * width + x) * 4;
+                destination[destinationOffset] = (byte)(red / count);
+                destination[destinationOffset + 1] = (byte)(green / count);
+                destination[destinationOffset + 2] = (byte)(blue / count);
+                destination[destinationOffset + 3] = (byte)(alpha / count);
+            }
         }
 
         /// <summary>
@@ -1017,7 +1091,11 @@ namespace LibFopSLop.Avalonia.Services
         /// worker. The renderer uploads these levels instead of calling glGenerateMipmap on the render thread.
         /// Non-power-of-two textures keep their existing no-mip sampling.
         /// </summary>
-        private static IReadOnlyList<byte[]>? BuildMipLevels(int width, int height, byte[] rgba)
+        internal static IReadOnlyList<byte[]>? BuildMipLevels(
+            int width,
+            int height,
+            byte[] rgba,
+            bool useSimd = true)
         {
             if (IsPowerOfTwo(width) == false
                 || IsPowerOfTwo(height) == false
@@ -1027,6 +1105,7 @@ namespace LibFopSLop.Avalonia.Services
                 return null;
             }
 
+            var simd = useSimd && Vector128.IsHardwareAccelerated;
             var levels = new List<byte[]>();
             var source = rgba;
             var sourceWidth = width;
@@ -1036,28 +1115,20 @@ namespace LibFopSLop.Avalonia.Services
                 var nextWidth = Math.Max(1, sourceWidth / 2);
                 var nextHeight = Math.Max(1, sourceHeight / 2);
                 var next = new byte[checked(nextWidth * nextHeight * 4)];
-                for (var y = 0; y < nextHeight; y++)
+                if (simd && sourceWidth >= 2 && sourceHeight >= 2)
                 {
-                    var sourceY0 = y * 2;
-                    var sourceY1 = Math.Min(sourceY0 + 1, sourceHeight - 1);
-                    for (var x = 0; x < nextWidth; x++)
-                    {
-                        var sourceX0 = x * 2;
-                        var sourceX1 = Math.Min(sourceX0 + 1, sourceWidth - 1);
-                        var offset00 = (sourceY0 * sourceWidth + sourceX0) * 4;
-                        var offset01 = (sourceY0 * sourceWidth + sourceX1) * 4;
-                        var offset10 = (sourceY1 * sourceWidth + sourceX0) * 4;
-                        var offset11 = (sourceY1 * sourceWidth + sourceX1) * 4;
-                        var destinationOffset = (y * nextWidth + x) * 4;
-                        for (var channel = 0; channel < 4; channel++)
-                        {
-                            next[destinationOffset + channel] = (byte)(
-                                (source[offset00 + channel]
-                                    + source[offset01 + channel]
-                                    + source[offset10 + channel]
-                                    + source[offset11 + channel] + 2) / 4);
-                        }
-                    }
+                    BoxFilter2x2Simd(
+                        source,
+                        sourceWidth,
+                        sourceHeight,
+                        next,
+                        nextWidth,
+                        nextHeight,
+                        roundingBias: 2);
+                }
+                else
+                {
+                    BuildMipLevelScalar(source, sourceWidth, sourceHeight, next, nextWidth, nextHeight);
                 }
 
                 levels.Add(next);
@@ -1067,6 +1138,119 @@ namespace LibFopSLop.Avalonia.Services
             }
 
             return levels;
+        }
+
+        private static void BuildMipLevelScalar(
+            byte[] source,
+            int sourceWidth,
+            int sourceHeight,
+            byte[] next,
+            int nextWidth,
+            int nextHeight)
+        {
+            for (var y = 0; y < nextHeight; y++)
+            {
+                var sourceY0 = y * 2;
+                var sourceY1 = Math.Min(sourceY0 + 1, sourceHeight - 1);
+                for (var x = 0; x < nextWidth; x++)
+                {
+                    var sourceX0 = x * 2;
+                    var sourceX1 = Math.Min(sourceX0 + 1, sourceWidth - 1);
+                    var offset00 = (sourceY0 * sourceWidth + sourceX0) * 4;
+                    var offset01 = (sourceY0 * sourceWidth + sourceX1) * 4;
+                    var offset10 = (sourceY1 * sourceWidth + sourceX0) * 4;
+                    var offset11 = (sourceY1 * sourceWidth + sourceX1) * 4;
+                    var destinationOffset = (y * nextWidth + x) * 4;
+                    for (var channel = 0; channel < 4; channel++)
+                    {
+                        next[destinationOffset + channel] = (byte)(
+                            (source[offset00 + channel]
+                                + source[offset01 + channel]
+                                + source[offset10 + channel]
+                                + source[offset11 + channel] + 2) / 4);
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// Vectorized 2x2 box filter for exact 2:1 dimensions. <paramref name="roundingBias"/> is 0 for
+        /// truncating averages (Downsample) and 2 for the rounded mip-chain average ((sum + 2) >> 2).
+        /// </summary>
+        private static void BoxFilter2x2Simd(
+            byte[] source,
+            int sourceWidth,
+            int sourceHeight,
+            byte[] destination,
+            int destinationWidth,
+            int destinationHeight,
+            int roundingBias)
+        {
+            if ((long)destinationWidth * destinationHeight >= ParallelFilterPixels && destinationHeight > 1)
+            {
+                WorldWorkBudget.RunIndexed(
+                    destinationHeight,
+                    y => BoxFilter2x2Row(source, sourceWidth, destination, destinationWidth, y, roundingBias),
+                    maximumHelpers: 3);
+                return;
+            }
+
+            for (var y = 0; y < destinationHeight; y++)
+            {
+                BoxFilter2x2Row(source, sourceWidth, destination, destinationWidth, y, roundingBias);
+            }
+        }
+
+        private static void BoxFilter2x2Row(
+            byte[] source,
+            int sourceWidth,
+            byte[] destination,
+            int destinationWidth,
+            int y,
+            int roundingBias)
+        {
+            var sourceStride = sourceWidth * 4;
+            var destinationStride = destinationWidth * 4;
+            var row0 = y * 2 * sourceStride;
+            var row1 = row0 + sourceStride;
+            var destRow = y * destinationStride;
+            ref byte sourceRef = ref MemoryMarshal.GetReference(source.AsSpan());
+            var swapPairs = Vector128.Create((ushort)4, 5, 6, 7, 0, 1, 2, 3);
+            var bias = Vector128.Create((ushort)roundingBias);
+            var x = 0;
+            for (; x + 1 < destinationWidth; x += 2)
+            {
+                var sourceOffset = x * 8;
+                var top = Vector128.LoadUnsafe(ref sourceRef, (nuint)(row0 + sourceOffset));
+                var bottom = Vector128.LoadUnsafe(ref sourceRef, (nuint)(row1 + sourceOffset));
+                var topWide = Vector128.Widen(top);
+                var bottomWide = Vector128.Widen(bottom);
+                var lower = Vector128.Add(topWide.Lower, bottomWide.Lower);
+                var upper = Vector128.Add(topWide.Upper, bottomWide.Upper);
+                var pair0 = Vector128.Add(lower, Vector128.Shuffle(lower, swapPairs));
+                var pair1 = Vector128.Add(upper, Vector128.Shuffle(upper, swapPairs));
+                var sums = Vector128.Create(pair0.GetLower(), pair1.GetLower());
+                var averaged = Vector128.ShiftRightLogical(Vector128.Add(sums, bias), 2);
+                var narrowed = Vector128.Narrow(averaged, Vector128<ushort>.Zero);
+                BinaryPrimitives.WriteUInt64LittleEndian(
+                    destination.AsSpan(destRow + x * 4, 8),
+                    narrowed.AsUInt64().GetElement(0));
+            }
+
+            if (x < destinationWidth)
+            {
+                var sourceOffset = x * 8;
+                var topOffset = row0 + sourceOffset;
+                var bottomOffset = row1 + sourceOffset;
+                for (var channel = 0; channel < 4; channel++)
+                {
+                    var sum = source[topOffset + channel]
+                        + source[topOffset + 4 + channel]
+                        + source[bottomOffset + channel]
+                        + source[bottomOffset + 4 + channel];
+                    destination[destRow + x * 4 + channel] = (byte)((sum + roundingBias) >> 2);
+                }
+            }
         }
 
         private static bool IsPowerOfTwo(int value)

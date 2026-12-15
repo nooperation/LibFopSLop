@@ -311,14 +311,39 @@ namespace LibFopSLop.Avalonia.World
         /// </summary>
         public static WorldMesh Resolve(WorldMesh mesh, ReadOnlySpan<float> palette)
         {
+            return Resolve(mesh, palette, null, null);
+        }
+
+        /// <summary>
+        /// <see cref="Resolve(WorldMesh, ReadOnlySpan{float})"/> into caller-owned scratch: <paramref name="vertexBuffer"/>
+        /// (exactly the mesh's vertex count) receives the skinned vertices and <paramref name="resolvedBuffer"/> the
+        /// per-vertex dedupe flags, so repeated picks do not allocate a fresh (often multi-megabyte) clone.
+        /// </summary>
+        internal static WorldMesh Resolve(WorldMesh mesh, ReadOnlySpan<float> palette, WorldVertex[]? vertexBuffer, bool[]? resolvedBuffer)
+        {
             ArgumentNullException.ThrowIfNull(mesh);
             if (mesh.Skinning is not { } skins || skins.Length != mesh.Vertices.Length)
             {
                 return mesh;
             }
 
-            var vertices = (WorldVertex[])mesh.Vertices.Clone();
-            var resolved = new bool[vertices.Length];
+            var source = mesh.Vertices;
+            var vertices = vertexBuffer is not null && vertexBuffer.Length == source.Length
+                ? vertexBuffer
+                : new WorldVertex[source.Length];
+            Array.Copy(source, vertices, source.Length);
+            bool[] resolved;
+            if (resolvedBuffer is not null && resolvedBuffer.Length >= source.Length)
+            {
+                resolved = resolvedBuffer;
+                Array.Clear(resolved, 0, source.Length);
+            }
+            else
+            {
+                resolved = new bool[source.Length];
+            }
+
+            var indices = mesh.Indices;
             foreach (var batch in mesh.Batches)
             {
                 if (batch.SkinRoot < 0)
@@ -327,23 +352,104 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 var root = Read(palette, batch.SkinRoot);
-                var end = Math.Min(mesh.Indices.Length, batch.StartIndex + batch.IndexCount);
+                var end = Math.Min(indices.Length, batch.StartIndex + batch.IndexCount);
                 for (var position = batch.StartIndex; position < end; position++)
                 {
-                    var vertexIndex = (int)mesh.Indices[position];
-                    if (vertexIndex >= vertices.Length || resolved[vertexIndex] == true)
+                    var vertexIndex = (int)indices[position];
+                    if ((uint)vertexIndex >= (uint)vertices.Length || resolved[vertexIndex] == true)
                     {
                         continue;
                     }
 
                     resolved[vertexIndex] = true;
-                    var vertex = vertices[vertexIndex];
-                    var (skinnedPosition, skinnedNormal) = SkinVertex(palette, batch.SkinBase, root, vertex.Position, vertex.Normal, skins[vertexIndex]);
-                    vertices[vertexIndex] = vertex with { Position = skinnedPosition, Normal = skinnedNormal };
+                    ref var vertex = ref vertices[vertexIndex];
+                    var (skinnedPosition, skinnedNormal) = SkinVertexFast(palette, batch.SkinBase, root, vertex.Position, vertex.Normal, skins[vertexIndex]);
+                    vertex = vertex with { Position = skinnedPosition, Normal = skinnedNormal };
                 }
             }
 
             return mesh with { Vertices = vertices, Skinning = null };
+        }
+
+        /// <summary>
+        /// The pick-path skinning kernel. Blends the influences' palette columns directly as three
+        /// <see cref="Vector4"/>s (12 floats per influence instead of four 16-float matrices), applies the blended
+        /// affine transform with dot products, then the root. Matches <see cref="SkinVertex"/> within float rounding.
+        /// </summary>
+        internal static (Vector3 Position, Vector3 Normal) SkinVertexFast(
+            ReadOnlySpan<float> palette,
+            int skinBase,
+            in Matrix4x4 root,
+            Vector3 renderPosition,
+            Vector3 renderNormal,
+            in WorldVertexSkin skin)
+        {
+            var column0 = Vector4.Zero;
+            var column1 = Vector4.Zero;
+            var column2 = Vector4.Zero;
+            var total = 0f;
+            AccumulateColumns(palette, skinBase, skin.Joints.X, skin.Weights.X, ref column0, ref column1, ref column2, ref total);
+            AccumulateColumns(palette, skinBase, skin.Joints.Y, skin.Weights.Y, ref column0, ref column1, ref column2, ref total);
+            AccumulateColumns(palette, skinBase, skin.Joints.Z, skin.Weights.Z, ref column0, ref column1, ref column2, ref total);
+            AccumulateColumns(palette, skinBase, skin.Joints.W, skin.Weights.W, ref column0, ref column1, ref column2, ref total);
+
+            var position = ToSecondLife(renderPosition);
+            var normal = ToSecondLife(renderNormal);
+            if (total > 0.000001f)
+            {
+                var scale = 1f / total;
+                column0 *= scale;
+                column1 *= scale;
+                column2 *= scale;
+                var point = new Vector4(position, 1f);
+                var direction = new Vector4(normal, 0f);
+                position = new Vector3(Vector4.Dot(column0, point), Vector4.Dot(column1, point), Vector4.Dot(column2, point));
+                normal = new Vector3(Vector4.Dot(column0, direction), Vector4.Dot(column1, direction), Vector4.Dot(column2, direction));
+            }
+
+            position = Vector3.Transform(position, root);
+            normal = Vector3.TransformNormal(normal, root);
+            if (normal.LengthSquared() > 0.000001f)
+            {
+                normal = Vector3.Normalize(normal);
+            }
+
+            return (SecondLifeCoordinates.ToRenderPosition(position), SecondLifeCoordinates.ToRenderDirection(normal));
+        }
+
+        private static void AccumulateColumns(
+            ReadOnlySpan<float> palette,
+            int skinBase,
+            float joint,
+            float weight,
+            ref Vector4 column0,
+            ref Vector4 column1,
+            ref Vector4 column2,
+            ref float total)
+        {
+            if (weight <= 0)
+            {
+                return;
+            }
+
+            var matrixIndex = skinBase + (int)joint;
+            var offset = matrixIndex * FloatsPerMatrix;
+            if (matrixIndex < 0 || offset + FloatsPerMatrix > palette.Length)
+            {
+                // Read() falls back to identity for an out-of-range joint.
+                column0 += new Vector4(weight, 0, 0, 0);
+                column1 += new Vector4(0, weight, 0, 0);
+                column2 += new Vector4(0, 0, weight, 0);
+            }
+            else
+            {
+                var slice = palette.Slice(offset, FloatsPerMatrix);
+                column0 += new Vector4(slice[..4]) * weight;
+                column1 += new Vector4(slice.Slice(4, 4)) * weight;
+                column2 += new Vector4(slice.Slice(8, 4)) * weight;
+            }
+
+            total += weight;
         }
 
         /// <summary>Skins one overlay vertex on the CPU with the same math as the vertex shader.</summary>

@@ -78,5 +78,47 @@ namespace LibFopSLop.Avalonia.Tests
             Assert.True(WorldWorkBudget.Capacity >= 1);
             Assert.True(WorldWorkBudget.Capacity <= WorldWorkBudget.MaximumCapacity);
         }
+
+        [Fact]
+        public void TryAcquireOnlySucceedsWhileSlotsAreFree()
+        {
+            var budget = new WorldWorkBudgetCore(1);
+            Assert.True(budget.TryAcquire(out var held));
+            Assert.Equal(1, budget.InUse);
+            Assert.False(budget.TryAcquire(out _));
+            held.Dispose();
+            Assert.Equal(0, budget.InUse);
+            Assert.True(budget.TryAcquire(out var again));
+            again.Dispose();
+            Assert.Equal(0, budget.InUse);
+        }
+
+        [Fact]
+        public void RunIndexedExecutesEveryItemExactlyOnce()
+        {
+            const int itemCount = 128;
+            var visits = new int[itemCount];
+            WorldWorkBudget.RunIndexed(
+                itemCount,
+                index => Interlocked.Increment(ref visits[index]),
+                maximumHelpers: 3);
+
+            Assert.All(visits, visit => Assert.Equal(1, visit));
+        }
+
+        [Fact]
+        public void RunIndexedRethrowsBodyFailure()
+        {
+            Assert.Throws<InvalidOperationException>(() => WorldWorkBudget.RunIndexed(
+                64,
+                index =>
+                {
+                    if (index == 5)
+                    {
+                        throw new InvalidOperationException("item failed");
+                    }
+                },
+                maximumHelpers: 3));
+        }
     }
 }

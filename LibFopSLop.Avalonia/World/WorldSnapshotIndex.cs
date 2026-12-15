@@ -1,3 +1,7 @@
+using System.Collections.Concurrent;
+using System.Numerics;
+using System.Runtime.CompilerServices;
+
 namespace LibFopSLop.Avalonia.World
 {
     /// <summary>
@@ -20,6 +24,110 @@ namespace LibFopSLop.Avalonia.World
         private static LocalIdIndex? s_localIdIndex;
         private static IdIndex? s_idIndex;
         private static TerrainIndex? s_terrainIndex;
+        private static readonly ConditionalWeakTable<Dictionary<uint, WorldSceneObject>, TransformCache> s_transformCaches = new();
+
+        /// <summary>
+        /// Memoized parent-chain rigid transforms for one snapshot's shared local-id dictionary. The
+        /// dictionary keeps its entries small (only queried objects), so overlay builders touching a
+        /// few objects do not pay for the whole scene while static cell workers reuse the same chains.
+        /// </summary>
+        private sealed class TransformCache(Dictionary<uint, WorldSceneObject> objectsByLocalId)
+        {
+            private readonly ConcurrentDictionary<uint, (WorldSceneObject Object, Matrix4x4 Rigid)> _rigid = new();
+
+            public bool TryResolve(WorldSceneObject worldObject, out Matrix4x4 transform)
+            {
+                if (_rigid.TryGetValue(worldObject.LocalId, out var cached) == false
+                    || ReferenceEquals(cached.Object, worldObject) == false)
+                {
+                    if (TryComputeRigid(worldObject, out cached) == false)
+                    {
+                        transform = default;
+                        return false;
+                    }
+                }
+
+                transform = Matrix4x4.CreateScale(worldObject.Scale) * cached.Rigid;
+                return true;
+            }
+
+            private bool TryComputeRigid(
+                WorldSceneObject worldObject,
+                out (WorldSceneObject Object, Matrix4x4 Rigid) resolved)
+            {
+                // Walk up to a memoized ancestor (or a root/missing parent), then compose back down in
+                // the same association as SecondLifeCoordinates.ResolveRigidTransform's recursion.
+                var chain = new List<(WorldSceneObject Object, Matrix4x4 Local)>();
+                var visiting = new HashSet<uint>();
+                var current = worldObject;
+                var hasParentRigid = false;
+                var parentRigid = Matrix4x4.Identity;
+                while (true)
+                {
+                    if (_rigid.TryGetValue(current.LocalId, out var cached) == true)
+                    {
+                        if (ReferenceEquals(cached.Object, current) == false)
+                        {
+                            resolved = default;
+                            return false;
+                        }
+
+                        parentRigid = cached.Rigid;
+                        hasParentRigid = true;
+                        break;
+                    }
+
+                    if (visiting.Add(current.LocalId) == false)
+                    {
+                        resolved = default;
+                        return false;
+                    }
+
+                    var local = Matrix4x4.CreateFromQuaternion(current.Rotation)
+                        * Matrix4x4.CreateTranslation(current.Position);
+                    chain.Add((current, local));
+                    if (current.ParentLocalId == 0
+                        || objectsByLocalId.TryGetValue(current.ParentLocalId, out current) == false)
+                    {
+                        break;
+                    }
+                }
+
+                var rigid = parentRigid;
+                for (var index = chain.Count - 1; index >= 0; index--)
+                {
+                    var (entryObject, entryLocal) = chain[index];
+                    if (index == chain.Count - 1 && hasParentRigid == false)
+                    {
+                        rigid = entryLocal;
+                    }
+                    else
+                    {
+                        rigid = entryLocal * rigid;
+                    }
+
+                    _rigid[entryObject.LocalId] = (entryObject, rigid);
+                }
+
+                resolved = (worldObject, rigid);
+                return true;
+            }
+        }
+
+        public static bool TryResolveObjectTransform(
+            WorldSceneObject worldObject,
+            IReadOnlyDictionary<uint, WorldSceneObject> byLocalId,
+            out Matrix4x4 transform)
+        {
+            if (byLocalId is Dictionary<uint, WorldSceneObject> shared
+                && s_transformCaches.TryGetValue(shared, out var cache) == true)
+            {
+                return cache.TryResolve(worldObject, out transform);
+            }
+
+            transform = default;
+            return false;
+        }
 
         public static Dictionary<uint, WorldSceneObject> ObjectsByLocalId(WorldSceneSnapshot scene)
         {
@@ -45,6 +153,7 @@ namespace LibFopSLop.Avalonia.World
                     index[worldObject.LocalId] = worldObject;
                 }
 
+                s_transformCaches.Add(index, new TransformCache(index));
                 Volatile.Write(ref s_localIdIndex, new LocalIdIndex(source, index));
                 return index;
             }

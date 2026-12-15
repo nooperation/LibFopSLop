@@ -1,3 +1,7 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.InteropServices;
+
 namespace LibFopSLop.Avalonia.World
 {
     /// <summary>GPU texture compression families the renderer can upload.</summary>
@@ -66,6 +70,9 @@ namespace LibFopSLop.Avalonia.World
     public static class WorldTextureCompressor
     {
         private const int BlockSize = 4;
+        // Below this many blocks, forking helper rows costs more than it saves; the base level and
+        // large mips of 512px+ textures clear it.
+        private const int ParallelBlockThreshold = 8 * 1024;
 
         /// <summary>
         /// Compresses the base level and any mip levels at once, so the renderer can upload a full compressed
@@ -78,6 +85,27 @@ namespace LibFopSLop.Avalonia.World
             bool hasAlpha,
             IReadOnlyList<byte[]>? mipLevels)
         {
+            return CompressCore(width, height, rgba, hasAlpha, mipLevels, useSimd: true);
+        }
+
+        internal static WorldCompressedTexture? CompressScalar(
+            int width,
+            int height,
+            byte[] rgba,
+            bool hasAlpha,
+            IReadOnlyList<byte[]>? mipLevels)
+        {
+            return CompressCore(width, height, rgba, hasAlpha, mipLevels, useSimd: false);
+        }
+
+        private static WorldCompressedTexture? CompressCore(
+            int width,
+            int height,
+            byte[] rgba,
+            bool hasAlpha,
+            IReadOnlyList<byte[]>? mipLevels,
+            bool useSimd)
+        {
             ArgumentNullException.ThrowIfNull(rgba);
             if (width <= 0
                 || height <= 0
@@ -88,10 +116,11 @@ namespace LibFopSLop.Avalonia.World
                 return null;
             }
 
+            var simd = useSimd && Vector128.IsHardwareAccelerated;
             var format = hasAlpha ? WorldTextureCompression.Bc3 : WorldTextureCompression.Bc1;
             var levels = new List<byte[]>((mipLevels?.Count ?? 0) + 1)
             {
-                CompressLevel(width, height, rgba, format),
+                CompressLevel(width, height, rgba, format, simd),
             };
             if (mipLevels is not null)
             {
@@ -106,40 +135,70 @@ namespace LibFopSLop.Avalonia.World
                         break;
                     }
 
-                    levels.Add(CompressLevel(levelWidth, levelHeight, level, format));
+                    levels.Add(CompressLevel(levelWidth, levelHeight, level, format, simd));
                 }
             }
 
             return new WorldCompressedTexture(format, width, height, levels);
         }
 
-        private static byte[] CompressLevel(int width, int height, byte[] rgba, WorldTextureCompression format)
+        private static byte[] CompressLevel(
+            int width,
+            int height,
+            byte[] rgba,
+            WorldTextureCompression format,
+            bool simd)
         {
             var blocksWide = (width + BlockSize - 1) / BlockSize;
             var blocksHigh = (height + BlockSize - 1) / BlockSize;
             var blockBytes = format == WorldTextureCompression.Bc3 ? 16 : 8;
             var destination = GC.AllocateUninitializedArray<byte>(blocksWide * blocksHigh * blockBytes);
-            var destinationOffset = 0;
-            Span<byte> block = stackalloc byte[64];
+            if (simd && blocksWide * blocksHigh >= ParallelBlockThreshold && blocksHigh > 1)
+            {
+                // Block rows are independent and write disjoint ranges, so splitting them keeps the
+                // output byte-identical while letting an isolated decode use otherwise-idle budget slots.
+                WorldWorkBudget.RunIndexed(
+                    blocksHigh,
+                    blockY => CompressBlockRow(width, height, rgba, blocksWide, blockBytes, blockY, format, simd, destination),
+                    maximumHelpers: 3);
+                return destination;
+            }
+
             for (var blockY = 0; blockY < blocksHigh; blockY++)
             {
-                for (var blockX = 0; blockX < blocksWide; blockX++)
-                {
-                    LoadBlock(width, height, rgba, blockX, blockY, block);
-                    if (format == WorldTextureCompression.Bc3)
-                    {
-                        EncodeBc3Block(block, destination.AsSpan(destinationOffset, 16));
-                    }
-                    else
-                    {
-                        EncodeBc1Block(block, destination.AsSpan(destinationOffset, 8));
-                    }
-
-                    destinationOffset += blockBytes;
-                }
+                CompressBlockRow(width, height, rgba, blocksWide, blockBytes, blockY, format, simd, destination);
             }
 
             return destination;
+        }
+
+        private static void CompressBlockRow(
+            int width,
+            int height,
+            byte[] rgba,
+            int blocksWide,
+            int blockBytes,
+            int blockY,
+            WorldTextureCompression format,
+            bool simd,
+            byte[] destination)
+        {
+            var destinationOffset = blockY * blocksWide * blockBytes;
+            Span<byte> block = stackalloc byte[64];
+            for (var blockX = 0; blockX < blocksWide; blockX++)
+            {
+                LoadBlock(width, height, rgba, blockX, blockY, block);
+                if (format == WorldTextureCompression.Bc3)
+                {
+                    EncodeBc3Block(block, destination.AsSpan(destinationOffset, 16), simd);
+                }
+                else
+                {
+                    EncodeBc1Block(block, destination.AsSpan(destinationOffset, 8), simd);
+                }
+
+                destinationOffset += blockBytes;
+            }
         }
 
         private static void LoadBlock(
@@ -150,13 +209,33 @@ namespace LibFopSLop.Avalonia.World
             int blockY,
             Span<byte> block)
         {
+            var sourceX = blockX * BlockSize;
+            var sourceY = blockY * BlockSize;
+            if (sourceX + BlockSize <= width && sourceY + BlockSize <= height)
+            {
+                // Interior blocks are four contiguous 16-byte rows; a bulk copy beats per-pixel clamping.
+                var rowBytes = width * 4;
+                var sourceOffset = (sourceY * width + sourceX) * 4;
+                ref byte source = ref rgba[sourceOffset];
+                ref byte target = ref MemoryMarshal.GetReference(block);
+                for (var y = 0; y < BlockSize; y++)
+                {
+                    Unsafe.CopyBlockUnaligned(
+                        ref Unsafe.Add(ref target, y * 16),
+                        ref Unsafe.Add(ref source, y * rowBytes),
+                        16);
+                }
+
+                return;
+            }
+
             for (var y = 0; y < BlockSize; y++)
             {
-                var sourceY = Math.Min(blockY * BlockSize + y, height - 1);
+                var clampedY = Math.Min(sourceY + y, height - 1);
                 for (var x = 0; x < BlockSize; x++)
                 {
-                    var sourceX = Math.Min(blockX * BlockSize + x, width - 1);
-                    var sourceOffset = (sourceY * width + sourceX) * 4;
+                    var clampedX = Math.Min(sourceX + x, width - 1);
+                    var sourceOffset = (clampedY * width + clampedX) * 4;
                     var destinationOffset = (y * BlockSize + x) * 4;
                     block[destinationOffset] = rgba[sourceOffset];
                     block[destinationOffset + 1] = rgba[sourceOffset + 1];
@@ -166,7 +245,7 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
-        private static void EncodeBc1Block(ReadOnlySpan<byte> block, Span<byte> destination)
+        private static void EncodeBc1Block(ReadOnlySpan<byte> block, Span<byte> destination, bool simd)
         {
             // Farthest-luminance endpoints track anti-correlated channels far better than independent
             // per-channel min/max, which can put both endpoints off the block's actual color line.
@@ -218,27 +297,35 @@ namespace LibFopSLop.Avalonia.World
                 palette[12 + channel] = (byte)((palette[channel] + 2 * palette[4 + channel] + 1) / 3);
             }
 
-            uint indices = 0;
-            for (var pixel = 0; pixel < BlockSize * BlockSize; pixel++)
+            uint indices;
+            if (simd)
             {
-                var offset = pixel * 4;
-                var best = 0;
-                var bestDistance = int.MaxValue;
-                for (var entry = 0; entry < 4; entry++)
+                indices = FindBc1IndicesSimd(block, palette);
+            }
+            else
+            {
+                indices = 0;
+                for (var pixel = 0; pixel < BlockSize * BlockSize; pixel++)
                 {
-                    var paletteOffset = entry * 4;
-                    var red = block[offset] - palette[paletteOffset];
-                    var green = block[offset + 1] - palette[paletteOffset + 1];
-                    var blue = block[offset + 2] - palette[paletteOffset + 2];
-                    var distance = red * red + green * green + blue * blue;
-                    if (distance < bestDistance)
+                    var offset = pixel * 4;
+                    var best = 0;
+                    var bestDistance = int.MaxValue;
+                    for (var entry = 0; entry < 4; entry++)
                     {
-                        bestDistance = distance;
-                        best = entry;
+                        var paletteOffset = entry * 4;
+                        var red = block[offset] - palette[paletteOffset];
+                        var green = block[offset + 1] - palette[paletteOffset + 1];
+                        var blue = block[offset + 2] - palette[paletteOffset + 2];
+                        var distance = red * red + green * green + blue * blue;
+                        if (distance < bestDistance)
+                        {
+                            bestDistance = distance;
+                            best = entry;
+                        }
                     }
-                }
 
-                indices |= (uint)best << (pixel * 2);
+                    indices |= (uint)best << (pixel * 2);
+                }
             }
 
             destination[0] = (byte)color0;
@@ -251,7 +338,70 @@ namespace LibFopSLop.Avalonia.World
             destination[7] = (byte)(indices >> 24);
         }
 
-        private static void EncodeBc3Block(ReadOnlySpan<byte> block, Span<byte> destination)
+        private static uint FindBc1IndicesSimd(ReadOnlySpan<byte> block, ReadOnlySpan<byte> palette)
+        {
+            // One lane per pixel in a row; RGB are deinterleaved so four pixels' distances to a
+            // palette entry evaluate in parallel.
+            var redShuffle = Vector128.Create(
+                (byte)0, 4, 8, 12, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 0, 0, 0);
+            var greenShuffle = Vector128.Create(
+                (byte)1, 5, 9, 13, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 0, 0, 0);
+            var blueShuffle = Vector128.Create(
+                (byte)2, 6, 10, 14, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 0, 0, 0);
+            ref byte blockRef = ref MemoryMarshal.GetReference(block);
+            uint indices = 0;
+            for (var row = 0; row < BlockSize; row++)
+            {
+                var bytes = Vector128.LoadUnsafe(ref blockRef, (nuint)(row * 16));
+                var red = ChannelVector(bytes, redShuffle);
+                var green = ChannelVector(bytes, greenShuffle);
+                var blue = ChannelVector(bytes, blueShuffle);
+                var bestDistance = Bc1Distance(red, green, blue, palette, 0);
+                var bestIndex = Vector128<int>.Zero;
+                for (var entry = 1; entry < 4; entry++)
+                {
+                    var distance = Bc1Distance(red, green, blue, palette, entry);
+                    var less = Vector128.LessThan(distance, bestDistance);
+                    bestDistance = Vector128.ConditionalSelect(less, distance, bestDistance);
+                    bestIndex = Vector128.ConditionalSelect(less, Vector128.Create(entry), bestIndex);
+                }
+
+                var firstPixel = row * 4;
+                indices |= (uint)bestIndex.GetElement(0) << (firstPixel * 2);
+                indices |= (uint)bestIndex.GetElement(1) << ((firstPixel + 1) * 2);
+                indices |= (uint)bestIndex.GetElement(2) << ((firstPixel + 2) * 2);
+                indices |= (uint)bestIndex.GetElement(3) << ((firstPixel + 3) * 2);
+            }
+
+            return indices;
+        }
+
+        private static Vector128<int> ChannelVector(Vector128<byte> bytes, Vector128<byte> shuffle)
+        {
+            var channel = Vector128.Shuffle(bytes, shuffle);
+            return Vector128.WidenLower(Vector128.WidenLower(channel)).AsInt32();
+        }
+
+        private static Vector128<int> Bc1Distance(
+            Vector128<int> red,
+            Vector128<int> green,
+            Vector128<int> blue,
+            ReadOnlySpan<byte> palette,
+            int entry)
+        {
+            var offset = entry * 4;
+            var redDelta = Vector128.Subtract(red, Vector128.Create((int)palette[offset]));
+            var greenDelta = Vector128.Subtract(green, Vector128.Create((int)palette[offset + 1]));
+            var blueDelta = Vector128.Subtract(blue, Vector128.Create((int)palette[offset + 2]));
+            return Vector128.Add(
+                Vector128.Add(Vector128.Multiply(redDelta, redDelta), Vector128.Multiply(greenDelta, greenDelta)),
+                Vector128.Multiply(blueDelta, blueDelta));
+        }
+
+        private static void EncodeBc3Block(ReadOnlySpan<byte> block, Span<byte> destination, bool simd)
         {
             byte minimumAlpha = byte.MaxValue;
             byte maximumAlpha = 0;
@@ -293,6 +443,22 @@ namespace LibFopSLop.Avalonia.World
                 palette[7] = 255;
             }
 
+            var alphaIndices = simd
+                ? FindBc3AlphaIndicesSimd(block, palette)
+                : FindBc3AlphaIndicesScalar(block, palette);
+
+            destination[0] = alpha0;
+            destination[1] = alpha1;
+            for (var index = 0; index < 6; index++)
+            {
+                destination[2 + index] = (byte)(alphaIndices >> (index * 8));
+            }
+
+            EncodeBc1Block(block, destination.Slice(8, 8), simd);
+        }
+
+        private static ulong FindBc3AlphaIndicesScalar(ReadOnlySpan<byte> block, ReadOnlySpan<int> palette)
+        {
             ulong alphaIndices = 0;
             for (var pixel = 0; pixel < BlockSize * BlockSize; pixel++)
             {
@@ -312,14 +478,58 @@ namespace LibFopSLop.Avalonia.World
                 alphaIndices |= (ulong)best << (pixel * 3);
             }
 
-            destination[0] = alpha0;
-            destination[1] = alpha1;
-            for (var index = 0; index < 6; index++)
+            return alphaIndices;
+        }
+
+        private static ulong FindBc3AlphaIndicesSimd(ReadOnlySpan<byte> block, ReadOnlySpan<int> palette)
+        {
+            var alphaShuffle = Vector128.Create(
+                (byte)3, 7, 11, 15, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 0, 0, 0);
+            var entry0 = Vector128.Create((short)palette[0]);
+            var entry1 = Vector128.Create((short)palette[1]);
+            var entry2 = Vector128.Create((short)palette[2]);
+            var entry3 = Vector128.Create((short)palette[3]);
+            var entry4 = Vector128.Create((short)palette[4]);
+            var entry5 = Vector128.Create((short)palette[5]);
+            var entry6 = Vector128.Create((short)palette[6]);
+            var entry7 = Vector128.Create((short)palette[7]);
+            ref byte blockRef = ref MemoryMarshal.GetReference(block);
+            ulong alphaIndices = 0;
+            for (var row = 0; row < BlockSize; row++)
             {
-                destination[2 + index] = (byte)(alphaIndices >> (index * 8));
+                var bytes = Vector128.LoadUnsafe(ref blockRef, (nuint)(row * 16));
+                var alphas = Vector128.WidenLower(Vector128.Shuffle(bytes, alphaShuffle)).AsInt16();
+                var bestDistance = Vector128.Abs(Vector128.Subtract(alphas, entry0));
+                var bestIndex = Vector128<short>.Zero;
+                UpdateAlphaDistance(alphas, entry1, 1, ref bestDistance, ref bestIndex);
+                UpdateAlphaDistance(alphas, entry2, 2, ref bestDistance, ref bestIndex);
+                UpdateAlphaDistance(alphas, entry3, 3, ref bestDistance, ref bestIndex);
+                UpdateAlphaDistance(alphas, entry4, 4, ref bestDistance, ref bestIndex);
+                UpdateAlphaDistance(alphas, entry5, 5, ref bestDistance, ref bestIndex);
+                UpdateAlphaDistance(alphas, entry6, 6, ref bestDistance, ref bestIndex);
+                UpdateAlphaDistance(alphas, entry7, 7, ref bestDistance, ref bestIndex);
+                var firstPixel = row * 4;
+                alphaIndices |= (ulong)bestIndex.GetElement(0) << (firstPixel * 3);
+                alphaIndices |= (ulong)bestIndex.GetElement(1) << ((firstPixel + 1) * 3);
+                alphaIndices |= (ulong)bestIndex.GetElement(2) << ((firstPixel + 2) * 3);
+                alphaIndices |= (ulong)bestIndex.GetElement(3) << ((firstPixel + 3) * 3);
             }
 
-            EncodeBc1Block(block, destination.Slice(8, 8));
+            return alphaIndices;
+        }
+
+        private static void UpdateAlphaDistance(
+            Vector128<short> alphas,
+            Vector128<short> entry,
+            short entryIndex,
+            ref Vector128<short> bestDistance,
+            ref Vector128<short> bestIndex)
+        {
+            var distance = Vector128.Abs(Vector128.Subtract(alphas, entry));
+            var less = Vector128.LessThan(distance, bestDistance);
+            bestDistance = Vector128.ConditionalSelect(less, distance, bestDistance);
+            bestIndex = Vector128.ConditionalSelect(less, Vector128.Create(entryIndex), bestIndex);
         }
 
         private static ushort Pack565(byte red, byte green, byte blue)

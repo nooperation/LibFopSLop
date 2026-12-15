@@ -136,19 +136,25 @@ crowd (`-Avatars 16`) before/after each item.
     still dominates capture; GPU simulation (GLES 3.1 compute/transform feedback) remains a later
     option once instancing is in place.
 
-- [ ] **Evaluate GPU-deforming flexible prims (section-transform skinning) instead of CPU re-tessellation.**
-  Impact **M (stretch)**. Flexible prims simulate and rebuild geometry on the CPU every ~0.125–0.2 s at
-  ~12–25 ms per build (~0.18–0.6 MB allocation and a dynamic VBO re-upload; `WorldFlexibleSimulator.cs`,
-  `WorldVolumeMeshBuilder.cs`, `QueueFlexibleMeshBuild`). Fixed-topology flexi prims could upload simulated
-  path/profile section transforms or packed joint matrices into a palette texture — reusing the existing
-  avatar GPU skinning mechanism (`WorldViewport.cs:7583-7638`, `uSkinPalette`) — and deform a fixed
-  bind-pose mesh in the vertex shader, turning most rebuilds into a small palette update. Normals/winding and
-  curved-section tessellation need care; prototype and measure GPU vertex cost on Intel/mobile before
-  committing, and compare CPU build time/allocations saved. If GLES 3.1 compute/SSBO is available, consider
-  a compute path for simulation sections with the existing CPU path as fallback.
+- [x] **Evaluate GPU-deforming flexible prims (section-transform skinning) instead of CPU re-tessellation.**
+  Evaluated 2026-12-15 — **not implemented (CPU re-tessellation kept)**. Added per-phase profiling
+  (`flexibleEstimateMs`, `flexibleObjectMs`, `flexibleBatchMs`, `flexibleAddMs`, `flexibleSimulateMs`,
+  `flexibleAddAllocBytes`, `flexiblePrimitiveCount`, `wornFlexiblePrimitiveCount`,
+  `otherDynamicObjectCount` in `/status.meshBuilds`). Live Ahern: 167 flexible prims (163 worn by
+  avatars), 8,066 vertices / 4,620 triangles across 14 batches; a flexible rebuild takes 25–61 ms at
+  ~5 Hz, of which the per-prim `WorldVolumeMeshBuilder.Add` path is only **4.2–4.9 ms** (simulation
+  ~1.2–1.3 ms, geometry/normals ~2.9–3.6 ms) with ~71 KB allocated per build. The dominant cost is the
+  scene scan/estimate pass (5–7 ms) and per-object transform/caching/batching phase (13–17 ms), none of
+  which GPU deformation removes. The worn prims average ~50 vertices each, so a palette/instance state
+  change per prim plus vertex texture fetches would cost more on mobile than the CPU work saved, and
+  curved-section normals, picking, shadow casters and proxy/merged dynamic buffers would all need
+  GPU-deformed equivalents. Kept the existing CPU path; CPU-side wins for this path belong to the
+  coordinate-swizzle/affine-transform and build-loop items in the SIMD pass below. Revisit only if large
+  non-worn flexible prims become common or GLES 3.1 compute/SSBO becomes the baseline (then evaluate a
+  compute section path).
 
-- [ ] **SIMD + chunk-parallel texture mip/BC compression; add mobile GPU texture formats.** Impact **M**
-  (texture-heavy region load/mobile bandwidth). Texture decode/mip/BC already run on worker slots, but each
+- [x] **SIMD + chunk-parallel texture mip/BC compression; add mobile GPU texture formats.** Done 2026-12-15.
+  Impact **M** (texture-heavy region load/mobile bandwidth). Texture decode/mip/BC already run on worker slots, but each
   large texture's box-filter mip chain (`WorldTextureAssetService.BuildMipLevels`, `:1040-1090`), power-of-two
   downsample (`:978-1033`), and BC1/BC3 block encoder (`World/WorldTextureCompression.cs:76-330`) are scalar
   nested pixel/block loops. Vectorize the row/channel box filters and block endpoint/palette distance searches
@@ -160,9 +166,49 @@ crowd (`-Avatars 16`) before/after each item.
   some hardware versus the worker-built mip chain (currently intentionally avoids render-thread stalls).
   Measure `DecodeImageAllocatedBytes`/`DecodeMipAllocatedBytes`/`DecodeCompressAllocatedBytes`, texture settle
   timeline and GPU texture bytes.
+  - Implemented: `WorldTextureCompressor` now vectorizes BC1 palette search (rows deinterleaved into four
+    RGB `Vector128<int>` lanes) and BC3 alpha search (four alphas × eight `Vector128<short>` entries) with
+    the same tie-breaking as the scalar path, bulk-copies 16-byte rows for interior blocks, and splits levels
+    with >= 8,192 blocks into independent block rows via `WorldWorkBudget.RunIndexed`; scalar fallback stays
+    for non-accelerated hosts and `CompressScalar` is the test reference. `WorldTextureAssetService` uses a
+    vectorized 2x2 box filter for mip levels (`(sum + 2) >> 2`) and exact-2:1 `Downsample` (`sum >> 2`) with
+    scalar general-ratio/edge fallbacks (`DownsampleRow`, `BuildMipLevelScalar`), row-splitting only when the
+    output is >= 524,288 pixels (mip levels stay inline; fork/join cost outweighed small-level savings).
+  - `WorldWorkBudget` gained non-blocking `TryAcquire` and `RunIndexed` (caller plus up to three helpers
+    that only start on immediately free slots; runs inline when the budget is busy, so a decode job holding
+    a slot cannot deadlock against queued waiters). `/status.loadTimeline` reports `textureMipLastMs` and
+    `textureCompressLastMs` alongside the existing allocation counters.
+  - Evaluated/deferred: mobile ETC2/EAC (GLES 3 baseline) and ASTC (extension) compression needs
+    from-scratch encoders (no package additions), new format enums/GL internal formats/disk-cache validation
+    and feature detection, and cannot be validated without a mobile GL host; RGBA fallback already uploads
+    uncompressed when `BcAvailable` is false. Also note BC encoding currently runs unconditionally, including
+    on non-S3TC hosts after GL init, so context-aware skipping belongs with the mobile format work (tracked
+    as a follow-up below). GPU `glGenerateMipmap` was evaluated and not adopted: the worker-built 1024 px
+    chain now takes ~2.5–3 ms off the render thread and must exist before BC compression anyway, whereas GL
+    mip generation would stall the upload path and cannot feed the compressor.
+  - Verification: new tests compare SIMD vs scalar byte-for-byte (`WorldTextureCompressionTests`: sizes
+    1x1–64x64, flat/gradient blocks, 517x513 parallel path; `WorldTextureFilterTests`: mip/downsample
+    including the parallel row-split path and odd/non-power-of-two cases; `WorldWorkBudgetTests`: `TryAcquire`,
+    `RunIndexed` completeness/failure). Full suite **1,209 passed**; six-view fixture render regression
+    **passed**. Release microbenchmark (1024x1024 RGBA, 8-core host, median of 10): mip chain 5.8–8.7 →
+    **3.1–3.9 ms** SIMD (2.0–2.8 ms inline); BC1 (no alpha) 43–66 → **7.6–12.1 ms** SIMD+block rows (inline
+    14.9–24.7 ms); BC3 (alpha ramp) 56–97 → **7.7–12.3 ms** (inline 20–35 ms); 2048²→1024² downsample
+    20–38 → **1.6–2.8 ms** (inline 5.4–8.9 ms). Output bytes are identical; allocations are unchanged apart
+    from the small per-split closure/lease array. Fixture textures are tiny synthetic images (13 KB
+    compressed), so no live decode timing was observed; the new status timings cover real region loads.
 
-- [ ] **Parallelize/SIMD terrain and foliage generation; cache or template grass.** Impact **M/L**.
-  `BuildTerrainPatch` (`SecondLifeSceneGeometry.cs:2987-3055`) samples five heights and normalizes per vertex
+- [ ] **Mobile GPU texture formats: ETC2/EAC and ASTC (where exposed) + skip unused BC compression.** Impact
+  **M (mobile)**. Deferred from the texture SIMD/parallel item (2026-12-15). GLES 3 guarantees ETC2/EAC and
+  some devices expose ASTC, while S3TC/BC is often unavailable. Add format-aware compression (from-scratch
+  encoders since no external packages are used, or confirm a package), extend `WorldTextureCompression`/
+  `WorldCompressedTexture`/disk-cache validation and GL internal formats (`GL_COMPRESSED_RGB8_ETC2`,
+  `GL_COMPRESSED_RGBA8_ETC2_EAC`, ASTC enums), feature-detect extensions in
+  `WorldTextureCompressionSupport`, and retain RGBA fallback when none are available (existing fallback
+  works). Also make BC compression context-aware so hosts without S3TC stop paying encode cost and holding
+  BC payloads after GL init; validate on a mobile GL host once one exists.
+
+- [x] **Parallelize/SIMD terrain and foliage generation; cache or template grass.** Done 2026-12-15.
+  Impact **M/L**. `BuildTerrainPatch` (`SecondLifeSceneGeometry.cs:2987-3055`) samples five heights and normalizes per vertex
   in nested scalar loops with matrix-based coordinate conversions; patches are independent and cached, so
   generate dirty patches on workers/row batches and SIMD height sampling/normals. `WorldFoliageMeshBuilder`
   builds tree/grass blade matrices with several `Matrix4x4` ops and per-vertex inverse-transpose normals, and
@@ -173,6 +219,45 @@ crowd (`-Avatars 16`) before/after each item.
   foliage/grass counts (`grassObjects`, `grassBlades`), static build phases and camera LOD rebuild cost. Also
   cache parent-chain world transforms (`WorldScene.TryGetRenderTransform`/`ResolveObjectTransform`) per
   snapshot version so parallel cell/overlay workers do not repeat chain multiplies.
+  - Terrain: `BuildTerrainPatch` resolves the 3x3 patch neighbourhood once per patch
+    (`TerrainPatchGrid3x3`/`TerrainPatchSampler`, dictionary fallback for out-of-range detail steps), writes
+    directly into exact-size vertex/index arrays, and runs a `Vector128<float>` row path (four vertices at
+    once for difference/normal-length/divide, render-space position and UV; scalar tail/non-accelerated/large
+    rows fall back). The redundant post-rotation normal normalize was removed.
+    `WorldTerrainGeometryCache.ResolveBatch` builds visible cache misses through `WorldWorkBudget.RunIndexed`
+    (up to three helpers when at least eight patches miss) and stores them deterministically; the build loop
+    appends resolved geometry in patch order with the same per-patch pick bounds.
+  - Coordinate swaps: `SecondLifeCoordinates.ToRenderPosition`/`ToSecondLifePosition`/`ToRenderDirection`/
+    `ToSecondLifeDirection` are direct axis swizzles instead of 4x4 transforms (used by terrain, foliage,
+    particles and geometry builders); the matrix-conjugation helpers (`ToRenderSpaceTransform`/
+    `CreateRenderSpaceRigidDelta`) remain in the SIMD-pass coordinate item below.
+  - Foliage: `WorldFoliageMeshBuilder` computes inverse-transpose normal matrices once per branch
+    cylinder/leaf cluster instead of per vertex (Cypress LOD0 drops from ~5,296 `Matrix4x4.Invert` calls to
+    121), caches slice cos/sin/UV tables, hoists per-branch translation/base rotation, and drops the
+    redundant normalize in `AddVertex`. Grass blade placement (Box-Muller gaussian, lean, width/height) is
+    cached per object as a deterministic 32-blade template (bounded 1024 entries, thread-safe; LOD prefix
+    reuses the same sequence), and each grass object resolves a 3x3 terrain neighbourhood for bilinear
+    height sampling instead of doing eight dictionary lookups per blade. Grass is now included in the static
+    object cache with a `GrassTerrainRevision` key, and cells containing grass fold `scene.TerrainRevision`
+    into their cache serial so terrain edits invalidate both the cell and the grass fragment (also fixing
+    stale grass cells after terrain updates).
+  - Transforms: `WorldSnapshotIndex` attaches a `ConditionalWeakTable` `TransformCache` to each shared
+    snapshot local-id dictionary; `ResolveObjectTransform` reuses memoized parent-chain rigid transforms
+    across parallel workers (exact same composition association as the direct recursion, cycle fallback).
+    `WorldScene.TryGetRenderTransform`/`TryGetRigidRenderTransform` cache per-object rigid chains per
+    objects/transform version. `/status.meshBuilds` adds `grassTemplates`, `grassTemplateHits`,
+    `grassTemplateMisses`.
+  - Verification: new `WorldTerrainFoliageOptimizationTests` cover exact terrain patch equality against a
+    dictionary-sampling reference at detail steps 1/2/4 (including negative patches and mismatched/fallback
+    neighbour sizes), `ResolveBatch` vs sequential `Append` with hit/miss/cache-byte parity, coordinate
+    swizzles, grass bilinear heights across neighbouring patches, template repeat/prefix determinism, grass
+    fragment reuse from the cell object cache and terrain-update invalidation, and snapshot transform cache
+    parity with direct resolution. Full suite **1,220 passed**; six-view fixture render regression
+    **passed**; `-Foliage` fixture loaded 1 grass object / 4 blades with template counters and terrain
+    cache misses/hits. Release microbenchmark (tiered JIT disabled, 16x16 patch region at detail 1):
+    dictionary sampling 8.9 ms → sampler+SIMD **5.6 ms** serial and **~2.0–2.7 ms** with `ResolveBatch` on
+    free budget slots (~7.9 ms when the budget is busy); Cypress LOD0 0.43 ms and 256 grass objects × 32
+    blades 1.98 ms with cached templates/sampler.
 
 - [ ] **Evaluate GPU picking / offload CPU-skinned picking.** Impact **L/M** (after CPU skinning fusion).
   Picking/selection currently switches to CPU paths: `WorldSkinPalette.Resolve` clones and skins the whole
@@ -212,7 +297,10 @@ and x64 SSE, with guarded paths if needed). Rough priority: **H** = measurable s
   with a static matrix for what is just `(x, z, -y)` (and its inverse); there are ~74/44/40/9 call sites
   respectively, including per-vertex loops (`WorldAvatarOverlayBuilder.AddBody`, `WorldVolumeMeshBuilder`,
   `WorldParticles.CaptureBatches`, `WorldSkinPaletteState.Advance`) and per-particle capture. Replace with
-  direct component swizzles. `ToRenderSpaceTransform` (`:348`) and `CreateRenderSpaceRigidDelta` (`:357`) also
+  direct component swizzles. **Partial (2026-12-15):** the four axis-swap conversion methods are now direct
+  swizzles (done with the terrain/foliage item; tests in `WorldTerrainFoliageOptimizationTests`); remaining
+  work is the `ToRenderSpaceTransform`/`CreateRenderSpaceRigidDelta` conjugation below.
+  `ToRenderSpaceTransform` (`:348`) and `CreateRenderSpaceRigidDelta` (`:357`) also
   do `s_toSecondLife * transform * s_toRender` (two full 4x4 multiplies; the latter even calls
   `Matrix4x4.Invert(s_toRender)` instead of using the cached inverse) on every object/prim/model-batch cache
   miss (`WorldVolumeMeshBuilder.cs:318`, `WorldViewport.cs:5753`); conjugate rows/columns directly or keep

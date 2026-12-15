@@ -1043,6 +1043,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             textureDecodeImageAllocatedBytes = _worldTextureAssets.DecodeImageAllocatedBytes,
             textureMipAllocatedBytes = _worldTextureAssets.DecodeMipAllocatedBytes,
             textureCompressAllocatedBytes = _worldTextureAssets.DecodeCompressAllocatedBytes,
+            textureMipLastMs = Math.Round(_worldTextureAssets.DecodeMipLastMilliseconds, 2),
+            textureCompressLastMs = Math.Round(_worldTextureAssets.DecodeCompressLastMilliseconds, 2),
             texturePreviewDecodeAllocatedBytes = _worldTextureAssets.PreviewDecodeAllocatedBytes,
             textureFullDecodeAllocatedBytes = _worldTextureAssets.FullDecodeAllocatedBytes,
             smallAssetPreviewSkips = _worldTextureAssets.SmallAssetPreviewSkips,

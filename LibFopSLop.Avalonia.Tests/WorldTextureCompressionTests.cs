@@ -106,6 +106,86 @@ public sealed class WorldTextureCompressionTests
         Assert.Null(WorldTextureCompressor.Compress(0, 4, [], hasAlpha: false, mipLevels: null));
     }
 
+    [Theory]
+    [InlineData(1, 1, false)]
+    [InlineData(1, 1, true)]
+    [InlineData(3, 3, true)]
+    [InlineData(4, 4, false)]
+    [InlineData(4, 4, true)]
+    [InlineData(7, 5, false)]
+    [InlineData(7, 5, true)]
+    [InlineData(16, 16, false)]
+    [InlineData(16, 16, true)]
+    [InlineData(37, 19, true)]
+    [InlineData(64, 64, false)]
+    [InlineData(64, 64, true)]
+    public void SimdCompressionMatchesScalarOutput(int width, int height, bool hasAlpha)
+    {
+        var random = new Random(width * 1009 + height * 31 + (hasAlpha ? 7 : 0));
+        var rgba = new byte[width * height * 4];
+        random.NextBytes(rgba);
+
+        var simd = WorldTextureCompressor.Compress(width, height, rgba, hasAlpha, mipLevels: null);
+        var scalar = WorldTextureCompressor.CompressScalar(width, height, rgba, hasAlpha, mipLevels: null);
+
+        Assert.NotNull(simd);
+        Assert.NotNull(scalar);
+        Assert.Equal(scalar.Format, simd.Format);
+        Assert.Equal(scalar.LevelCount, simd.LevelCount);
+        for (var level = 0; level < scalar.LevelCount; level++)
+        {
+            Assert.Equal(scalar.Levels[level], simd.Levels[level]);
+        }
+    }
+
+    [Fact]
+    public void SimdCompressionMatchesScalarOnFlatAndGradientBlocks()
+    {
+        const int size = 32;
+        var rgba = new byte[size * size * 4];
+        for (var y = 0; y < size; y++)
+        {
+            for (var x = 0; x < size; x++)
+            {
+                var offset = (y * size + x) * 4;
+                rgba[offset] = (byte)(x * 8);
+                rgba[offset + 1] = (byte)(y * 8);
+                rgba[offset + 2] = (byte)((x + y) * 4);
+                rgba[offset + 3] = x < 16 ? (byte)0 : (byte)(y < 16 ? 255 : 128);
+            }
+        }
+
+        foreach (var hasAlpha in new[] { false, true })
+        {
+            var simd = WorldTextureCompressor.Compress(size, size, rgba, hasAlpha, mipLevels: null);
+            var scalar = WorldTextureCompressor.CompressScalar(size, size, rgba, hasAlpha, mipLevels: null);
+            Assert.NotNull(simd);
+            Assert.NotNull(scalar);
+            Assert.Equal(scalar.Levels[0], simd.Levels[0]);
+        }
+    }
+
+    [Fact]
+    public void ParallelLargeLevelCompressionMatchesScalarOutput()
+    {
+        const int width = 517;
+        const int height = 513;
+        var random = new Random(4242);
+        var rgba = new byte[width * height * 4];
+        random.NextBytes(rgba);
+        for (var offset = 3; offset < rgba.Length; offset += 4)
+        {
+            rgba[offset] = (byte)(offset / 4 % 256);
+        }
+
+        var simd = WorldTextureCompressor.Compress(width, height, rgba, hasAlpha: true, mipLevels: null);
+        var scalar = WorldTextureCompressor.CompressScalar(width, height, rgba, hasAlpha: true, mipLevels: null);
+
+        Assert.NotNull(simd);
+        Assert.NotNull(scalar);
+        Assert.Equal(scalar.Levels[0], simd.Levels[0]);
+    }
+
     private static int[] DecodeBc1(byte[] block)
     {
         var color0 = (ushort)(block[0] | (block[1] << 8));

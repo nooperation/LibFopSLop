@@ -24,9 +24,16 @@ namespace LibFopSLop.Avalonia.World
         /// <summary>True when slot matrices changed since the last full upload.</summary>
         public bool SlotsDirty { get; private set; }
 
+        /// <summary>
+        /// Bumped whenever <see cref="Data"/> may have changed (attach or frame advance). CPU consumers such as the
+        /// pick-path skin resolve cache their output by it, so several picks in one rendered frame skin once.
+        /// </summary>
+        public long Version { get; private set; }
+
         /// <summary>Starts presenting a newly uploaded overlay; presenters of avatars that are still present carry over.</summary>
         public void Attach(WorldSkinLayout? layout)
         {
+            Version++;
             Layout = layout;
             _frameVersion = -1;
             SlotsDirty = true;
@@ -140,6 +147,7 @@ namespace LibFopSLop.Avalonia.World
                 return;
             }
 
+            Version++;
             if (frame.Version != _frameVersion)
             {
                 _frameVersion = frame.Version;

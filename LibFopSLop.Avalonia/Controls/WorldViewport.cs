@@ -2570,6 +2570,9 @@ namespace LibFopSLop.Avalonia.Controls
             primitiveTemplates = WorldVolumeMeshBuilder.PrimitiveTemplateCount,
             primitiveTemplateHits = WorldVolumeMeshBuilder.PrimitiveTemplateHits,
             primitiveTemplateMisses = WorldVolumeMeshBuilder.PrimitiveTemplateMisses,
+            grassTemplates = WorldFoliageMeshBuilder.GrassTemplateCount,
+            grassTemplateHits = WorldFoliageMeshBuilder.GrassTemplateHits,
+            grassTemplateMisses = WorldFoliageMeshBuilder.GrassTemplateMisses,
             activeVertices = _activeMesh?.EffectiveVertexCount ?? 0,
             activeTriangles = _triangleCount,
             activeAvatarVertices = _activeAvatarMesh?.Vertices.Length ?? 0,
@@ -19996,9 +19999,37 @@ namespace LibFopSLop.Avalonia.Controls
         /// <summary>Skins an overlay on the CPU with the palette currently on screen, for picking.</summary>
         private static WorldMesh ResolveSkinned(WorldMesh mesh, SkinPaletteBinding skin)
         {
-            return mesh.Skinning is not null && ReferenceEquals(skin.State.Layout, mesh.SkinLayout)
-                ? WorldSkinPalette.Resolve(mesh, skin.State.Data)
-                : mesh;
+            if (mesh.Skinning is null || ReferenceEquals(skin.State.Layout, mesh.SkinLayout) == false)
+            {
+                return mesh;
+            }
+
+            // Hover (20 Hz, up to two rays), click and diagnostics picks all run on the UI thread and
+            // only read the result synchronously, so one cached resolve per (mesh, palette version)
+            // and reused scratch arrays replace a full-overlay clone + skin on every pick.
+            var version = skin.State.Version;
+            if (skin.ResolvedMesh is { } cached
+                && ReferenceEquals(skin.ResolvedSource, mesh)
+                && skin.ResolvedVersion == version)
+            {
+                skin.ResolveHits++;
+                return cached;
+            }
+
+            var started = Stopwatch.GetTimestamp();
+            var resolved = WorldSkinPalette.Resolve(mesh, skin.State.Data, skin.ResolvedVertices, skin.ResolvedFlags);
+            skin.ResolvedVertices = resolved.Vertices;
+            if (skin.ResolvedFlags is null || skin.ResolvedFlags.Length < resolved.Vertices.Length)
+            {
+                skin.ResolvedFlags = new bool[resolved.Vertices.Length];
+            }
+
+            skin.ResolvedSource = mesh;
+            skin.ResolvedVersion = version;
+            skin.ResolvedMesh = resolved;
+            skin.ResolveMisses++;
+            skin.LastResolveMilliseconds = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+            return resolved;
         }
 
         /// <summary>Uniform locations of the shared skinning block in one shader program.</summary>
@@ -20052,11 +20083,33 @@ namespace LibFopSLop.Avalonia.Controls
 
             public int Rows { get; set; }
 
+            /// <summary>Pick-path CPU skin cache: the overlay last resolved and the palette version it used.</summary>
+            public WorldMesh? ResolvedSource { get; set; }
+
+            public long ResolvedVersion { get; set; } = -1;
+
+            public WorldMesh? ResolvedMesh { get; set; }
+
+            public WorldVertex[]? ResolvedVertices { get; set; }
+
+            public bool[]? ResolvedFlags { get; set; }
+
+            public long ResolveHits { get; set; }
+
+            public long ResolveMisses { get; set; }
+
+            public double LastResolveMilliseconds { get; set; }
+
             public void Reset()
             {
                 Texture = 0;
                 Rows = 0;
                 State.Attach(null);
+                ResolvedSource = null;
+                ResolvedMesh = null;
+                ResolvedVertices = null;
+                ResolvedFlags = null;
+                ResolvedVersion = -1;
             }
         }
 

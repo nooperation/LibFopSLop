@@ -149,6 +149,27 @@ namespace LibFopSLop.Avalonia.World
             return pending.AsTask().GetAwaiter().GetResult();
         }
 
+        /// <summary>
+        /// Acquires a slot only if one is free right now. Used by work that already holds a slot and
+        /// wants opportunistic helpers without queueing (which could deadlock when every slot waits on
+        /// helpers that are themselves queued).
+        /// </summary>
+        public bool TryAcquire(out WorldWorkLease lease)
+        {
+            lock (_gate)
+            {
+                if (_inUse < _capacity)
+                {
+                    _inUse++;
+                    lease = new WorldWorkLease(this);
+                    return true;
+                }
+            }
+
+            lease = default;
+            return false;
+        }
+
         public async Task<T> RunAsync<T>(
             WorldWorkPriority priority,
             CancellationToken cancellationToken,
@@ -237,6 +258,135 @@ namespace LibFopSLop.Avalonia.World
             CancellationToken cancellationToken = default)
         {
             return s_core.Enter(priority, cancellationToken);
+        }
+
+        /// <summary>Acquires a slot only if one is free right now; never queues.</summary>
+        public static bool TryAcquire(out WorldWorkLease lease)
+        {
+            return s_core.TryAcquire(out lease);
+        }
+
+        /// <summary>
+        /// Runs independent indexed items on the calling thread plus up to <paramref name="maximumHelpers"/>
+        /// helper tasks that borrow currently free budget slots. Helpers are only started when a slot is
+        /// immediately available, so callers already holding a budget slot can split a large job without
+        /// deadlocking against queued waiters; when the budget is busy the items run serially inline.
+        /// </summary>
+        public static void RunIndexed(int itemCount, Action<int> body, int maximumHelpers = 3)
+        {
+            ArgumentNullException.ThrowIfNull(body);
+            if (itemCount <= 0)
+            {
+                return;
+            }
+
+            if (itemCount == 1 || maximumHelpers <= 0)
+            {
+                for (var index = 0; index < itemCount; index++)
+                {
+                    body(index);
+                }
+
+                return;
+            }
+
+            var helperLimit = Math.Min(maximumHelpers, itemCount - 1);
+            var leases = new WorldWorkLease[helperLimit];
+            var helperCount = 0;
+            for (; helperCount < helperLimit; helperCount++)
+            {
+                if (TryAcquire(out leases[helperCount]) == false)
+                {
+                    break;
+                }
+            }
+
+            if (helperCount == 0)
+            {
+                for (var index = 0; index < itemCount; index++)
+                {
+                    body(index);
+                }
+
+                return;
+            }
+
+            var next = -1;
+            var tasks = new Task[helperCount];
+            try
+            {
+                for (var helper = 0; helper < helperCount; helper++)
+                {
+                    var lease = leases[helper];
+                    var task = Task.Run(() =>
+                    {
+                        try
+                        {
+                            while (true)
+                            {
+                                var index = Interlocked.Increment(ref next);
+                                if (index >= itemCount)
+                                {
+                                    return;
+                                }
+
+                                body(index);
+                            }
+                        }
+                        finally
+                        {
+                            lease.Dispose();
+                        }
+                    });
+                    leases[helper] = default;
+                    tasks[helper] = task;
+                }
+            }
+            catch
+            {
+                for (var helper = 0; helper < helperCount; helper++)
+                {
+                    leases[helper].Dispose();
+                }
+
+                throw;
+            }
+
+            Exception? failure = null;
+            try
+            {
+                while (true)
+                {
+                    var index = Interlocked.Increment(ref next);
+                    if (index >= itemCount)
+                    {
+                        break;
+                    }
+
+                    body(index);
+                }
+            }
+            catch (Exception exception)
+            {
+                Interlocked.Exchange(ref next, itemCount);
+                failure = exception;
+            }
+            finally
+            {
+                try
+                {
+                    Task.WaitAll(tasks);
+                }
+                catch (AggregateException exception)
+                {
+                    failure ??= exception.Flatten().InnerExceptions[0];
+                }
+            }
+
+            if (failure is not null)
+            {
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+            }
         }
 
         /// <summary>

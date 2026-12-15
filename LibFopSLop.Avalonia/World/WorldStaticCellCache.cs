@@ -102,8 +102,9 @@ namespace LibFopSLop.Avalonia.World
     /// <summary>
     /// Content key for one object's cached static-cell tessellation. Reference hashes cover immutable
     /// scene records (geometry asset, primitive parameters, face-material list, avatar geometry) that
-    /// WorldScene replaces rather than mutates; value fields cover pose, shape and the camera-dependent
-    /// LOD choices. Any change makes the object tessellate again instead of reusing stale geometry.
+    /// WorldScene replaces rather than mutates; value fields cover pose, shape, camera-dependent LOD
+    /// choices and (for grass) the terrain revision that blade heights depend on. Any change makes the
+    /// object tessellate again instead of reusing stale geometry.
     /// </summary>
     public readonly record struct StaticObjectCacheKey(
         Matrix4x4 Transform,
@@ -122,7 +123,8 @@ namespace LibFopSLop.Avalonia.World
         byte Variant,
         byte GeometryType,
         byte SculptType,
-        Vector4 Color);
+        Vector4 Color,
+        long GrassTerrainRevision);
 
     /// <summary>
     /// A contiguous run of triangles in an object's raw index array that share one object-local

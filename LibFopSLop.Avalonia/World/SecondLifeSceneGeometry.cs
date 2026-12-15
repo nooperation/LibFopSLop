@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using LibFopSLop.Avalonia.Services;
 
 namespace LibFopSLop.Avalonia.World
@@ -331,15 +332,17 @@ namespace LibFopSLop.Avalonia.World
         // s_toRender is a rotation, so its inverse is its transpose.
         private static readonly Matrix4x4 s_toSecondLife = Matrix4x4.Transpose(s_toRender);
 
+        // s_toRender is the fixed axis swap (x, y, z) -> (x, z, -y); these avoid a full 4x4
+        // transform per vertex/particle in the hot build loops.
         public static Vector3 ToRenderPosition(Vector3 position)
         {
-            return Vector3.Transform(position, s_toRender);
+            return new Vector3(position.X, position.Z, -position.Y);
         }
 
         /// <summary>The inverse of <see cref="ToRenderPosition"/>: a render-space point back to Second Life region space.</summary>
         public static Vector3 ToSecondLifePosition(Vector3 position)
         {
-            return Vector3.Transform(position, s_toSecondLife);
+            return new Vector3(position.X, -position.Z, position.Y);
         }
 
         /// <summary>
@@ -369,13 +372,13 @@ namespace LibFopSLop.Avalonia.World
 
         public static Vector3 ToRenderDirection(Vector3 direction)
         {
-            return Vector3.TransformNormal(direction, s_toRender);
+            return new Vector3(direction.X, direction.Z, -direction.Y);
         }
 
         /// <summary>The inverse of <see cref="ToRenderDirection"/>: a render-space direction back to Second Life space.</summary>
         public static Vector3 ToSecondLifeDirection(Vector3 direction)
         {
-            return Vector3.TransformNormal(direction, s_toSecondLife);
+            return new Vector3(direction.X, -direction.Z, direction.Y);
         }
 
         [ThreadStatic]
@@ -385,6 +388,10 @@ namespace LibFopSLop.Avalonia.World
         {
             ArgumentNullException.ThrowIfNull(worldObject);
             ArgumentNullException.ThrowIfNull(byLocalId);
+            if (WorldSnapshotIndex.TryResolveObjectTransform(worldObject, byLocalId, out var cached) == true)
+            {
+                return cached;
+            }
 
             var visited = t_resolveVisited ??= [];
             visited.Clear();
@@ -1543,47 +1550,64 @@ namespace LibFopSLop.Avalonia.World
                 else
                 {
                     var terrainByCoordinate = WorldSnapshotIndex.TerrainByCoordinate(scene);
-
-                    foreach (var patch in scene.Terrain)
+                    if (terrainCache is null)
                     {
-                        var patchCenter = new Vector3(
-                            patch.PatchX * patch.Size + patch.Size / 2f,
-                            patch.PatchY * patch.Size + patch.Size / 2f,
-                            0);
-                        if (HorizontalDistanceSquared(cameraPosition, patchCenter) <= maximumDistanceSquared)
+                        foreach (var patch in scene.Terrain)
                         {
-                            // Per-patch detail like LLPatchVertexArray's render-level table: near ground
-                            // keeps 1 m vertices while far patches coarsen, instead of flattening the
-                            // ground under the camera whenever the draw distance is large.
-                            var patchDistance = MathF.Sqrt(HorizontalDistanceSquared(cameraPosition, patchCenter));
-                            var patchStep = TerrainDetailStepForDistance(patchDistance);
-                            var patchTerrainSlot = terrainSlots[patch.RegionHandle];
-                            var patchFirstVertex = vertices.Count;
-                            var patchFirstIndex = indices.Count;
-                            if (terrainCache is null)
+                            var patchCenter = new Vector3(
+                                patch.PatchX * patch.Size + patch.Size / 2f,
+                                patch.PatchY * patch.Size + patch.Size / 2f,
+                                0);
+                            var patchDistanceSquared = HorizontalDistanceSquared(cameraPosition, patchCenter);
+                            if (patchDistanceSquared <= maximumDistanceSquared)
                             {
-                                AddTerrain(vertices, indices, patch, terrainByCoordinate, patchStep, patchTerrainSlot);
-                            }
-                            else
-                            {
-                                terrainCache.Append(vertices, indices, patch, terrainByCoordinate, patchStep, patchTerrainSlot);
-                            }
-
-                            var patchIndexCount = indices.Count - patchFirstIndex;
-                            if (patchIndexCount > 0 && vertices.Count > patchFirstVertex)
-                            {
-                                // Terrain is pickable only with includeTerrain, and ObjectId.Empty marks
-                                // that; per-patch bounds let ground picks skip patches past the hit.
-                                var (patchPickCenter, patchPickRadius) = ComputeBounds(
+                                // Per-patch detail like LLPatchVertexArray's render-level table: near ground
+                                // keeps 1 m vertices while far patches coarsen, instead of flattening the
+                                // ground under the camera whenever the draw distance is large.
+                                var patchStep = TerrainDetailStepForDistance(MathF.Sqrt(patchDistanceSquared));
+                                var patchFirstVertex = vertices.Count;
+                                var patchFirstIndex = indices.Count;
+                                AddTerrain(
                                     vertices,
-                                    patchFirstVertex,
-                                    vertices.Count - patchFirstVertex);
-                                basePickObjects.Add(new WorldPickObject(
-                                    Guid.Empty,
-                                    patchPickCenter,
-                                    patchPickRadius,
-                                    patchFirstIndex,
-                                    patchIndexCount));
+                                    indices,
+                                    patch,
+                                    terrainByCoordinate,
+                                    patchStep,
+                                    terrainSlots[patch.RegionHandle]);
+                                AddTerrainPickObject(vertices, indices, patchFirstVertex, patchFirstIndex, basePickObjects);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        var requests = new List<WorldTerrainPatchRequest>(scene.Terrain.Count);
+                        foreach (var patch in scene.Terrain)
+                        {
+                            var patchCenter = new Vector3(
+                                patch.PatchX * patch.Size + patch.Size / 2f,
+                                patch.PatchY * patch.Size + patch.Size / 2f,
+                                0);
+                            var patchDistanceSquared = HorizontalDistanceSquared(cameraPosition, patchCenter);
+                            if (patchDistanceSquared <= maximumDistanceSquared)
+                            {
+                                var patchStep = TerrainDetailStepForDistance(MathF.Sqrt(patchDistanceSquared));
+                                requests.Add(new WorldTerrainPatchRequest(
+                                    patch,
+                                    terrainByCoordinate,
+                                    patchStep,
+                                    terrainSlots[patch.RegionHandle]));
+                            }
+                        }
+
+                        if (requests.Count > 0)
+                        {
+                            var geometries = terrainCache.ResolveBatch(requests);
+                            for (var requestIndex = 0; requestIndex < requests.Count; requestIndex++)
+                            {
+                                var patchFirstVertex = vertices.Count;
+                                var patchFirstIndex = indices.Count;
+                                AppendTerrainGeometry(vertices, indices, geometries[requestIndex]);
+                                AddTerrainPickObject(vertices, indices, patchFirstVertex, patchFirstIndex, basePickObjects);
                             }
                         }
                     }
@@ -2296,6 +2320,7 @@ namespace LibFopSLop.Avalonia.World
             var cellEntries = new StaticCellEntry?[WorldScene.StaticCellCount];
             var cellObjects = new List<WorldSceneObject>?[WorldScene.StaticCellCount];
             var cellUncacheable = new bool[WorldScene.StaticCellCount];
+            var cellHasGrass = new bool[WorldScene.StaticCellCount];
             // An animated object's cell membership changes what its cell can contain (an animesh object
             // is excluded from static cells), but ObjectAnimation does not touch the scene's cell
             // serials. Fold the palette set of each cell into the cache serial so only the affected
@@ -2468,6 +2493,10 @@ namespace LibFopSLop.Avalonia.World
 
                 var cell = StaticCellOf(worldPosition);
                 (cellObjects[cell] ??= []).Add(worldObject);
+                if (worldObject.Shape == WorldPrimitiveShape.Grass)
+                {
+                    cellHasGrass[cell] = true;
+                }
                 if (duplicateCounts.Count > 0
                     && CanDeduplicate(worldObject)
                     && CreateDuplicateKey(worldObject) is { } duplicateKey
@@ -2532,6 +2561,13 @@ namespace LibFopSLop.Avalonia.World
             for (var cell = 0; cell < cellCount; cell++)
             {
                 var cellSerial = HashCode.Combine(scene.StaticCellSerials[cell], cellPaletteSerials[cell]);
+                if (cellHasGrass[cell] == true)
+                {
+                    // Grass blade bases follow terrain heights, so a terrain update invalidates any cell
+                    // containing grass even though no object transform changed.
+                    cellSerial = HashCode.Combine(cellSerial, scene.TerrainRevision);
+                }
+
                 cellSerials[cell] = cellSerial;
                 var cacheable = cellUncacheable[cell] == false;
                 if (cacheable == true
@@ -2830,11 +2866,10 @@ namespace LibFopSLop.Avalonia.World
                             }
                         }
 
-                        // Grass blades sample the terrain height and glTF-animated meshes depend on the
-                        // animation clock; both are rebuilt every time. Other objects in the same cell
-                        // (including duplicate-compensated ones) can still replay.
-                        var canCacheObject = worldObject.Shape != WorldPrimitiveShape.Grass
-                            && worldObject.Geometry?.GltfAnimation is null;
+                        // Grass blades sample the terrain height, which is folded into the cache key via the
+                        // terrain revision; glTF-animated meshes depend on the animation clock and are
+                        // still rebuilt every time.
+                        var canCacheObject = worldObject.Geometry?.GltfAnimation is null;
                         var cacheKey = new StaticObjectCacheKey(
                             transform,
                             worldObject.GeometryAssetId,
@@ -2852,7 +2887,8 @@ namespace LibFopSLop.Avalonia.World
                             worldObject.Variant,
                             worldObject.GeometryType,
                             worldObject.SculptType,
-                            worldObject.Color);
+                            worldObject.Color,
+                            worldObject.Shape == WorldPrimitiveShape.Grass ? scene.TerrainRevision : 0);
                         StaticObjectGeometry geometry;
                         if (canCacheObject == true
                             && objectCache is not null
@@ -3440,6 +3476,31 @@ namespace LibFopSLop.Avalonia.World
             AppendTerrainGeometry(vertices, indices, BuildTerrainPatch(patch, terrain, detailStep, materialSlot));
         }
 
+        private static void AddTerrainPickObject(
+            List<WorldVertex> vertices,
+            List<uint> indices,
+            int patchFirstVertex,
+            int patchFirstIndex,
+            List<WorldPickObject> basePickObjects)
+        {
+            var patchIndexCount = indices.Count - patchFirstIndex;
+            if (patchIndexCount > 0 && vertices.Count > patchFirstVertex)
+            {
+                // Terrain is pickable only with includeTerrain, and ObjectId.Empty marks that; per-patch
+                // bounds let ground picks skip patches past the hit.
+                var (patchPickCenter, patchPickRadius) = ComputeBounds(
+                    vertices,
+                    patchFirstVertex,
+                    vertices.Count - patchFirstVertex);
+                basePickObjects.Add(new WorldPickObject(
+                    Guid.Empty,
+                    patchPickCenter,
+                    patchPickRadius,
+                    patchFirstIndex,
+                    patchIndexCount));
+            }
+        }
+
         internal static void AppendTerrainGeometry(
             List<WorldVertex> vertices,
             List<uint> indices,
@@ -3459,65 +3520,285 @@ namespace LibFopSLop.Avalonia.World
             int detailStep,
             int materialSlot)
         {
-            var hasEast = HasCompatibleTerrainPatch(terrain, patch.PatchX + 1, patch.PatchY, patch.Size);
-            var hasNorth = HasCompatibleTerrainPatch(terrain, patch.PatchX, patch.PatchY + 1, patch.Size);
-            var maximumLocalX = hasEast == true ? patch.Size : patch.Size - 1;
-            var maximumLocalY = hasNorth == true ? patch.Size : patch.Size - 1;
+            var size = patch.Size;
+            var hasEast = HasCompatibleTerrainPatch(terrain, patch.PatchX + 1, patch.PatchY, size);
+            var hasNorth = HasCompatibleTerrainPatch(terrain, patch.PatchX, patch.PatchY + 1, size);
+            var maximumLocalX = hasEast == true ? size : size - 1;
+            var maximumLocalY = hasNorth == true ? size : size - 1;
             var localXCoordinates = BuildTerrainCoordinates(maximumLocalX, detailStep);
             var localYCoordinates = BuildTerrainCoordinates(maximumLocalY, detailStep);
-            var rowWidth = localXCoordinates.Count;
-            var patchVertices = new List<WorldVertex>(rowWidth * localYCoordinates.Count);
-            var patchIndices = new List<uint>();
+            var rowWidth = localXCoordinates.Length;
+            var rowCount = localYCoordinates.Length;
+            var patchVertices = new WorldVertex[rowWidth * rowCount];
+            var triangleCount = checked((rowWidth - 1) * (rowCount - 1) * 2);
+            var patchIndices = new uint[triangleCount * 3];
             // Terrain detail comes entirely from the four height-blended textures; the viewer does not
             // tint the surface with a vertex colour.
             var color = Vector4.One;
-            var patchOriginX = patch.PatchX * patch.Size;
-            var patchOriginY = patch.PatchY * patch.Size;
+            var patchOriginX = patch.PatchX * size;
+            var patchOriginY = patch.PatchY * size;
 
-            foreach (var localY in localYCoordinates)
+            // Sampled coordinates stay within detailStep of the patch and its east/north neighbour;
+            // resolve that small patch neighbourhood once instead of a dictionary lookup per sample.
+            var minimumOffset = -((detailStep + size - 1) / size);
+            var maximumOffset = 1 + (detailStep / size);
+            TerrainPatchSampler sampler;
+            if (minimumOffset == -1 && maximumOffset == 1)
             {
-                foreach (var localX in localXCoordinates)
+                var neighbors = default(TerrainPatchGrid3x3);
+                for (var offsetY = -1; offsetY <= 1; offsetY++)
                 {
-                    var globalX = patchOriginX + localX;
-                    var globalY = patchOriginY + localY;
-                    var left = SampleTerrainHeight(terrain, patch, globalX - detailStep, globalY);
-                    var right = SampleTerrainHeight(terrain, patch, globalX + detailStep, globalY);
-                    var down = SampleTerrainHeight(terrain, patch, globalX, globalY - detailStep);
-                    var up = SampleTerrainHeight(terrain, patch, globalX, globalY + detailStep);
-                    var normal = Vector3.Normalize(new Vector3(left - right, down - up, 2f * detailStep));
-                    var position = new Vector3(
-                        globalX * TerrainCellSize,
-                        globalY * TerrainCellSize,
-                        SampleTerrainHeight(terrain, patch, globalX, globalY));
-                    patchVertices.Add(new WorldVertex(
-                        SecondLifeCoordinates.ToRenderPosition(position),
-                        Vector3.Normalize(SecondLifeCoordinates.ToRenderDirection(normal)),
-                        new Vector2(globalX * TerrainDetailScale, globalY * TerrainDetailScale),
-                        color)
+                    for (var offsetX = -1; offsetX <= 1; offsetX++)
                     {
-                        MaterialSlot = materialSlot,
-                    });
+                        if (terrain.TryGetValue((patch.PatchX + offsetX, patch.PatchY + offsetY), out var neighbor) == true
+                            && neighbor.Size == size)
+                        {
+                            neighbors[offsetY + 1, offsetX + 1] = neighbor;
+                        }
+                    }
+                }
+
+                sampler = new TerrainPatchSampler(patch, neighbors);
+            }
+            else
+            {
+                sampler = new TerrainPatchSampler(patch, terrain);
+            }
+
+            var vertexIndex = 0;
+            var useSimd = Vector128.IsHardwareAccelerated && rowWidth >= 4 && rowWidth <= 256;
+            if (useSimd == true)
+            {
+                Span<float> rowScratch = stackalloc float[256 * 5];
+                var leftSpan = rowScratch[..rowWidth];
+                var rightSpan = rowScratch.Slice(rowWidth, rowWidth);
+                var downSpan = rowScratch.Slice(rowWidth * 2, rowWidth);
+                var upSpan = rowScratch.Slice(rowWidth * 3, rowWidth);
+                var centerSpan = rowScratch.Slice(rowWidth * 4, rowWidth);
+                ref float leftRef = ref MemoryMarshal.GetReference(leftSpan);
+                ref float rightRef = ref MemoryMarshal.GetReference(rightSpan);
+                ref float downRef = ref MemoryMarshal.GetReference(downSpan);
+                ref float upRef = ref MemoryMarshal.GetReference(upSpan);
+                ref float centerRef = ref MemoryMarshal.GetReference(centerSpan);
+                ref int localXRef = ref MemoryMarshal.GetArrayDataReference(localXCoordinates);
+                var originXVector = Vector128.Create((float)patchOriginX);
+                var cellSizeVector = Vector128.Create(TerrainCellSize);
+                var detailScaleVector = Vector128.Create(TerrainDetailScale);
+                var heightStepVector = Vector128.Create(2f * detailStep);
+                for (var rowIndex = 0; rowIndex < rowCount; rowIndex++)
+                {
+                    var globalY = patchOriginY + localYCoordinates[rowIndex];
+                    for (var x = 0; x < rowWidth; x++)
+                    {
+                        var globalX = patchOriginX + localXCoordinates[x];
+                        leftSpan[x] = sampler.Sample(globalX - detailStep, globalY);
+                        rightSpan[x] = sampler.Sample(globalX + detailStep, globalY);
+                        downSpan[x] = sampler.Sample(globalX, globalY - detailStep);
+                        upSpan[x] = sampler.Sample(globalX, globalY + detailStep);
+                        centerSpan[x] = sampler.Sample(globalX, globalY);
+                    }
+
+                    var globalYFloat = globalY * TerrainCellSize;
+                    var renderYPosition = Vector128.Create(globalYFloat);
+                    var negativeRenderZ = Vector128.Negate(renderYPosition);
+                    var uvY = Vector128.Create(globalY * TerrainDetailScale);
+                    var column = 0;
+                    for (; column + 3 < rowWidth; column += 4)
+                    {
+                        var localXs = Vector128.LoadUnsafe(ref localXRef, (nuint)column);
+                        var globalXs = Vector128.Add(Vector128.ConvertToSingle(localXs), originXVector);
+                        var globalXsCells = Vector128.Multiply(globalXs, cellSizeVector);
+                        var left = Vector128.LoadUnsafe(ref leftRef, (nuint)column);
+                        var right = Vector128.LoadUnsafe(ref rightRef, (nuint)column);
+                        var down = Vector128.LoadUnsafe(ref downRef, (nuint)column);
+                        var up = Vector128.LoadUnsafe(ref upRef, (nuint)column);
+                        var center = Vector128.LoadUnsafe(ref centerRef, (nuint)column);
+                        var deltaX = Vector128.Subtract(left, right);
+                        var deltaY = Vector128.Subtract(down, up);
+                        var lengthSquared = Vector128.Add(
+                            Vector128.Add(
+                                Vector128.Multiply(deltaX, deltaX),
+                                Vector128.Multiply(deltaY, deltaY)),
+                            Vector128.Multiply(heightStepVector, heightStepVector));
+                        var length = Vector128.Sqrt(lengthSquared);
+                        var normalX = Vector128.Divide(deltaX, length);
+                        var normalY = Vector128.Divide(deltaY, length);
+                        var normalZ = Vector128.Divide(heightStepVector, length);
+                        var uvX = Vector128.Multiply(globalXs, detailScaleVector);
+                        for (var lane = 0; lane < 4; lane++)
+                        {
+                            patchVertices[vertexIndex++] = new WorldVertex(
+                                new Vector3(
+                                    globalXsCells.GetElement(lane),
+                                    center.GetElement(lane),
+                                    negativeRenderZ.GetElement(lane)),
+                                new Vector3(
+                                    normalX.GetElement(lane),
+                                    normalZ.GetElement(lane),
+                                    -normalY.GetElement(lane)),
+                                new Vector2(uvX.GetElement(lane), uvY.GetElement(lane)),
+                                color)
+                            {
+                                MaterialSlot = materialSlot,
+                            };
+                        }
+                    }
+
+                    for (; column < rowWidth; column++)
+                    {
+                        var globalX = patchOriginX + localXCoordinates[column];
+                        var normal = Vector3.Normalize(new Vector3(
+                            leftSpan[column] - rightSpan[column],
+                            downSpan[column] - upSpan[column],
+                            2f * detailStep));
+                        patchVertices[vertexIndex++] = new WorldVertex(
+                            SecondLifeCoordinates.ToRenderPosition(new Vector3(
+                                globalX * TerrainCellSize,
+                                globalYFloat,
+                                centerSpan[column])),
+                            SecondLifeCoordinates.ToRenderDirection(normal),
+                            new Vector2(globalX * TerrainDetailScale, globalY * TerrainDetailScale),
+                            color)
+                        {
+                            MaterialSlot = materialSlot,
+                        };
+                    }
+                }
+            }
+            else
+            {
+                foreach (var localY in localYCoordinates)
+                {
+                    var globalY = patchOriginY + localY;
+                    foreach (var localX in localXCoordinates)
+                    {
+                        var globalX = patchOriginX + localX;
+                        var left = sampler.Sample(globalX - detailStep, globalY);
+                        var right = sampler.Sample(globalX + detailStep, globalY);
+                        var down = sampler.Sample(globalX, globalY - detailStep);
+                        var up = sampler.Sample(globalX, globalY + detailStep);
+                        var normal = Vector3.Normalize(new Vector3(left - right, down - up, 2f * detailStep));
+                        var position = new Vector3(
+                            globalX * TerrainCellSize,
+                            globalY * TerrainCellSize,
+                            sampler.Sample(globalX, globalY));
+                        patchVertices[vertexIndex++] = new WorldVertex(
+                            SecondLifeCoordinates.ToRenderPosition(position),
+                            SecondLifeCoordinates.ToRenderDirection(normal),
+                            new Vector2(globalX * TerrainDetailScale, globalY * TerrainDetailScale),
+                            color)
+                        {
+                            MaterialSlot = materialSlot,
+                        };
+                    }
                 }
             }
 
-            for (var y = 0; y < localYCoordinates.Count - 1; y++)
+            var indexIndex = 0;
+            for (var y = 0; y < rowCount - 1; y++)
             {
-                for (var x = 0; x < localXCoordinates.Count - 1; x++)
+                for (var x = 0; x < rowWidth - 1; x++)
                 {
                     var lowerLeft = checked((uint)(y * rowWidth + x));
                     var lowerRight = lowerLeft + 1;
                     var upperLeft = lowerLeft + checked((uint)rowWidth);
                     var upperRight = upperLeft + 1;
-                    patchIndices.Add(lowerLeft);
-                    patchIndices.Add(lowerRight);
-                    patchIndices.Add(upperRight);
-                    patchIndices.Add(lowerLeft);
-                    patchIndices.Add(upperRight);
-                    patchIndices.Add(upperLeft);
+                    patchIndices[indexIndex++] = lowerLeft;
+                    patchIndices[indexIndex++] = lowerRight;
+                    patchIndices[indexIndex++] = upperRight;
+                    patchIndices[indexIndex++] = lowerLeft;
+                    patchIndices[indexIndex++] = upperRight;
+                    patchIndices[indexIndex++] = upperLeft;
                 }
             }
 
-            return new TerrainPatchGeometry(patchVertices.ToArray(), patchIndices.ToArray());
+            return new TerrainPatchGeometry(patchVertices, patchIndices);
+        }
+
+        private ref struct TerrainPatchSampler
+        {
+            private readonly WorldTerrainPatch _fallback;
+            private readonly TerrainPatchGrid3x3 _neighbors;
+            private readonly IReadOnlyDictionary<(int X, int Y), WorldTerrainPatch>? _terrain;
+            private readonly int _size;
+            private readonly int _basePatchX;
+            private readonly int _basePatchY;
+            private readonly bool _useNeighbors;
+
+            public TerrainPatchSampler(
+                WorldTerrainPatch fallback,
+                TerrainPatchGrid3x3 neighbors)
+            {
+                _fallback = fallback;
+                _neighbors = neighbors;
+                _terrain = null;
+                _size = fallback.Size;
+                _basePatchX = fallback.PatchX;
+                _basePatchY = fallback.PatchY;
+                _useNeighbors = true;
+            }
+
+            public TerrainPatchSampler(
+                WorldTerrainPatch fallback,
+                IReadOnlyDictionary<(int X, int Y), WorldTerrainPatch> terrain)
+            {
+                _fallback = fallback;
+                _neighbors = default;
+                _terrain = terrain;
+                _size = fallback.Size;
+                _basePatchX = fallback.PatchX;
+                _basePatchY = fallback.PatchY;
+                _useNeighbors = false;
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public float Sample(int globalX, int globalY)
+            {
+                var patchX = Math.DivRem(globalX, _size, out var localX);
+                var patchY = Math.DivRem(globalY, _size, out var localY);
+                if (localX < 0)
+                {
+                    patchX--;
+                    localX += _size;
+                }
+
+                if (localY < 0)
+                {
+                    patchY--;
+                    localY += _size;
+                }
+
+                if (_useNeighbors == true)
+                {
+                    var column = patchX - _basePatchX + 1;
+                    var row = patchY - _basePatchY + 1;
+                    if ((uint)column < 3u && (uint)row < 3u)
+                    {
+                        var neighbor = _neighbors[row, column];
+                        if (neighbor is not null)
+                        {
+                            return neighbor.Heights[localY * _size + localX];
+                        }
+
+                        return SampleFallback(globalX, globalY);
+                    }
+                }
+                else if (_terrain is not null
+                    && _terrain.TryGetValue((patchX, patchY), out var neighbor) == true
+                    && neighbor.Size == _size)
+                {
+                    return neighbor.Heights[localY * _size + localX];
+                }
+
+                return SampleFallback(globalX, globalY);
+            }
+
+            private readonly float SampleFallback(int globalX, int globalY)
+            {
+                var fallbackX = Math.Clamp(globalX - _basePatchX * _size, 0, _size - 1);
+                var fallbackY = Math.Clamp(globalY - _basePatchY * _size, 0, _size - 1);
+                return _fallback.Heights[fallbackY * _size + fallbackX];
+            }
         }
 
         /// <summary>Batched indices and batch runs for one cell (or the base), local to that geometry.</summary>
@@ -4581,48 +4862,27 @@ namespace LibFopSLop.Avalonia.World
             return terrain.TryGetValue((patchX, patchY), out var neighbor) == true && neighbor.Size == size;
         }
 
-        private static List<int> BuildTerrainCoordinates(int maximum, int detailStep)
+        private static int[] BuildTerrainCoordinates(int maximum, int detailStep)
         {
-            var coordinates = new List<int>(maximum / detailStep + 2);
+            var count = maximum / detailStep + 1;
+            if ((count - 1) * detailStep != maximum)
+            {
+                count++;
+            }
+
+            var coordinates = new int[count];
+            var index = 0;
             for (var coordinate = 0; coordinate <= maximum; coordinate += detailStep)
             {
-                coordinates.Add(coordinate);
+                coordinates[index++] = coordinate;
             }
-            if (coordinates[^1] != maximum)
+
+            if (index < count)
             {
-                coordinates.Add(maximum);
+                coordinates[index] = maximum;
             }
 
             return coordinates;
-        }
-
-        private static float SampleTerrainHeight(
-            IReadOnlyDictionary<(int X, int Y), WorldTerrainPatch> terrain,
-            WorldTerrainPatch fallback,
-            int globalX,
-            int globalY)
-        {
-            var patchX = Math.DivRem(globalX, fallback.Size, out var localX);
-            var patchY = Math.DivRem(globalY, fallback.Size, out var localY);
-            if (localX < 0)
-            {
-                patchX--;
-                localX += fallback.Size;
-            }
-            if (localY < 0)
-            {
-                patchY--;
-                localY += fallback.Size;
-            }
-
-            if (terrain.TryGetValue((patchX, patchY), out var patch) == true && patch.Size == fallback.Size)
-            {
-                return patch.HeightAt(localX, localY);
-            }
-
-            var fallbackX = Math.Clamp(globalX - fallback.PatchX * fallback.Size, 0, fallback.Size - 1);
-            var fallbackY = Math.Clamp(globalY - fallback.PatchY * fallback.Size, 0, fallback.Size - 1);
-            return fallback.HeightAt(fallbackX, fallbackY);
         }
 
         /// <summary>
