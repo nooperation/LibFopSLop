@@ -3,6 +3,7 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using LibFopSLop.Avalonia.Character;
+using LibFopSLop.Avalonia.Services;
 
 namespace LibFopSLop.Avalonia.World
 {
@@ -181,7 +182,8 @@ namespace LibFopSLop.Avalonia.World
             IReadOnlySet<Guid>? hiddenAvatars = null,
             IReadOnlyDictionary<Guid, Matrix4x4[]>? animeshPalettes = null,
             long animeshRevision = 0,
-            WorldAvatarOverlayBuffers? reuseBuffers = null)
+            WorldAvatarOverlayBuffers? reuseBuffers = null,
+            CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(scene);
             ArgumentNullException.ThrowIfNull(geometries);
@@ -226,13 +228,16 @@ namespace LibFopSLop.Avalonia.World
             // Reuse the large vertex/skin/index lists across builds; growing them from zero allocated
             // several megabytes per crowded overlay build, and per-thread copies multiplied that by the
             // number of worker threads a startup burst happened to land on.
+            var flexibleFrame = flexibleSimulator is null
+                ? null
+                : new WorldFlexibleFrame(flexibleSimulator, cameraPosition, scene.Wind, timeSeconds);
             var build = s_overlayBuildPool.TryTake(out var pooledBuild) ? pooledBuild : new OverlayBuild();
             try
             {
             build.Reset(
                 scene,
                 objectsByLocalId,
-                flexibleSimulator is null ? null : new WorldFlexibleFrame(flexibleSimulator, cameraPosition, scene.Wind, timeSeconds),
+                flexibleFrame,
                 timeSeconds,
                 cameraPosition);
 
@@ -440,6 +445,9 @@ namespace LibFopSLop.Avalonia.World
                 build.Indices.Capacity = indexCapacity;
             }
 
+            var entries = new List<AvatarOverlayEntry>();
+            var workUnits = new List<AvatarWorkUnit>();
+            var parallelWorkers = Math.Min(3, Math.Max(0, WorldWorkBudget.Capacity - 1)) + 1;
             foreach (var avatar in scene.Objects)
             {
                 if (avatar.Shape != WorldPrimitiveShape.Avatar)
@@ -472,7 +480,6 @@ namespace LibFopSLop.Avalonia.World
                     continue;
                 }
 
-                var context = build.BeginAvatar(avatar, root);
                 var revision = 0L;
                 if (avatarRevisions is not null)
                 {
@@ -486,95 +493,317 @@ namespace LibFopSLop.Avalonia.World
                     revision,
                     SculptLodIndex(cameraPosition, root.Position, FragmentLodRadius),
                     avatar.AppearanceLoaded);
-                if (fragmentCache is not null && fragmentCache.TryGet(avatar.Id, fragmentRevision) is { } cached)
+                var entry = new AvatarOverlayEntry
+                {
+                    Avatar = avatar,
+                    Root = root,
+                    FragmentRevision = fragmentRevision,
+                };
+                entries.Add(entry);
+                if (fragmentCache is not null && fragmentCache.TryGet(avatar.Id, fragmentRevision) is { } cachedFragment)
                 {
                     // This avatar's bind-pose geometry is unchanged; only its root moved, and the draw
                     // path applies roots per frame. Reuse the fragment and skip re-tessellating the crowd.
-                    AppendFragment(build, context, cached);
-                    fragmentCache.MarkReused();
+                    entry.CachedFragment = cachedFragment;
                     continue;
                 }
 
-                var fragmentVertexStart = build.Vertices.Count;
-                var fragmentSkinStart = build.Skins.Count;
-                var fragmentSlotStart = build.Slots.Count;
-                var fragmentGroupStart = build.Groups.Count;
-                var fragmentEmitterStart = build.Emitters.Count;
-                var animatedBefore = build.HasAnimatedObjects;
-                var nearestAnimatedBefore = build.NearestAnimatedDistance;
-
-                var jellyColor = Vector4.One;
-                var jelly = jellyAvatars is not null && jellyAvatars.TryGetValue(avatar.Id, out jellyColor);
                 if (avatar.AppearanceLoaded == false)
                 {
                     // A not-yet-loaded avatar draws no body or attachments; LLVOAvatar replaces it with
                     // the loading cloud particle source (lldrawpoolavatar.cpp:709-731,
                     // llvoavatar.cpp:3462-3494).
-                    AddLoadingCloud(build, context, avatar);
+                    entry.IsCloud = true;
+                    continue;
+                }
+
+                entry.ReusableFragment = fragmentCache?.TakeReusable(avatar.Id);
+                var jellyColor = Vector4.One;
+                var jelly = jellyAvatars is not null && jellyAvatars.TryGetValue(avatar.Id, out jellyColor);
+                entry.IsJelly = jelly;
+                entry.JellyColor = jellyColor;
+                var includeBody = geometries.TryGetValue(avatar.Id, out var bodyGeometry) == true
+                    && bodyGeometry.VertexCount > 0
+                    && bodyGeometry.Indices.Length > 0
+                    && (jelly || HidesClassicBody(avatar.Id) == false);
+                entry.IncludeBody = includeBody;
+                entry.BodyGeometry = includeBody ? bodyGeometry : null;
+                List<WorldSceneObject>? worn = null;
+                if (jelly == false && wornByAvatar.TryGetValue(avatar.Id, out var wornList) == true)
+                {
+                    worn = wornList;
+                    entry.Worn = wornList;
+                }
+
+                var bodyVertices = includeBody && entry.BodyGeometry is { } includedBody
+                    ? includedBody.VertexCount
+                    : 0;
+                var wornVertices = 0L;
+                if (worn is not null)
+                {
+                    foreach (var wornObject in worn)
+                    {
+                        wornVertices += EstimateAvatarObjectVertices(wornObject);
+                    }
+                }
+
+                var estimatedTotal = bodyVertices + wornVertices;
+                var splitAttachments = parallelWorkers > 1
+                    && worn is not null
+                    && worn.Count >= 2
+                    && (wornVertices >= 16_384 || worn.Count >= 48);
+                if (splitAttachments == true)
+                {
+                    if (includeBody == true)
+                    {
+                        var bodyUnit = new AvatarWorkUnit
+                        {
+                            Entry = entry,
+                            IncludeBody = true,
+                            EstimatedVertices = bodyVertices,
+                        };
+                        entry.Units.Add(bodyUnit);
+                        workUnits.Add(bodyUnit);
+                    }
+
+                    var chunkCount = Math.Min(worn!.Count, Math.Min(8, Math.Max(2, parallelWorkers * 2)));
+                    var targetWeight = wornVertices <= 0 ? 0.0 : (double)wornVertices / chunkCount;
+                    var start = 0;
+                    for (var chunkIndex = 0; chunkIndex < chunkCount && start < worn.Count; chunkIndex++)
+                    {
+                        var remainingChunks = chunkCount - chunkIndex;
+                        int end;
+                        long chunkWeight = 0;
+                        if (remainingChunks == 1)
+                        {
+                            end = worn.Count;
+                            for (var index = start; index < end; index++)
+                            {
+                                chunkWeight += EstimateAvatarObjectVertices(worn[index]);
+                            }
+                        }
+                        else
+                        {
+                            var maximumEnd = worn.Count - (remainingChunks - 1);
+                            end = start;
+                            while (end < maximumEnd)
+                            {
+                                var weight = EstimateAvatarObjectVertices(worn[end]);
+                                if (end > start && chunkWeight + weight > targetWeight)
+                                {
+                                    break;
+                                }
+
+                                chunkWeight += weight;
+                                end++;
+                                if (chunkWeight >= targetWeight)
+                                {
+                                    break;
+                                }
+                            }
+
+                            if (end == start)
+                            {
+                                end = start + 1;
+                                chunkWeight = EstimateAvatarObjectVertices(worn[start]);
+                            }
+                        }
+
+                        if (end > worn.Count)
+                        {
+                            end = worn.Count;
+                        }
+
+                        if (end <= start)
+                        {
+                            break;
+                        }
+
+                        var chunkUnit = new AvatarWorkUnit
+                        {
+                            Entry = entry,
+                            IncludeBody = false,
+                            WornStart = start,
+                            WornCount = end - start,
+                            EstimatedVertices = chunkWeight,
+                        };
+                        entry.Units.Add(chunkUnit);
+                        workUnits.Add(chunkUnit);
+                        start = end;
+                    }
+
+                    if (start < worn.Count)
+                    {
+                        long remainingWeight = 0;
+                        for (var index = start; index < worn.Count; index++)
+                        {
+                            remainingWeight += EstimateAvatarObjectVertices(worn[index]);
+                        }
+
+                        var remainingUnit = new AvatarWorkUnit
+                        {
+                            Entry = entry,
+                            IncludeBody = false,
+                            WornStart = start,
+                            WornCount = worn.Count - start,
+                            EstimatedVertices = remainingWeight,
+                        };
+                        entry.Units.Add(remainingUnit);
+                        workUnits.Add(remainingUnit);
+                    }
+                }
+                else if (includeBody == true || (worn is not null && worn.Count > 0))
+                {
+                    var unit = new AvatarWorkUnit
+                    {
+                        Entry = entry,
+                        IncludeBody = includeBody,
+                        WornStart = 0,
+                        WornCount = worn?.Count ?? 0,
+                        EstimatedVertices = estimatedTotal,
+                    };
+                    entry.Units.Add(unit);
+                    workUnits.Add(unit);
+                }
+
+                if (entry.Units.Count == 1)
+                {
+                    entry.Units[0].ReuseFragment = entry.ReusableFragment;
+                }
+            }
+
+            if (workUnits.Count > 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (workUnits.Count > 1 && parallelWorkers > 1)
+                {
+                    RunAvatarWorkUnits(
+                        workUnits,
+                        scene,
+                        objectsByLocalId,
+                        flexibleFrame,
+                        timeSeconds,
+                        cameraPosition,
+                        filter == AvatarOverlayFilter.SelfOnly ? WorldWorkPriority.High : WorldWorkPriority.Normal,
+                        cancellationToken);
                 }
                 else
                 {
-                    if (geometries.TryGetValue(avatar.Id, out var geometry) == true
-                        && geometry.VertexCount > 0
-                        && geometry.Indices.Length > 0
-                        && (jelly || HidesClassicBody(avatar.Id) == false))
+                    foreach (var unit in workUnits)
                     {
-                        // Jelly dolls always show the system body, flat-coloured and unlit; their worn
-                        // attachments were skipped when the groups were collected.
-                        AddBody(
-                            build,
-                            context,
-                            jelly
-                                ? avatar with
-                                {
-                                    FaceMaterials =
-                                    [
-                                        new WorldSurfaceMaterial
-                                        {
-                                            Color = jellyColor,
-                                            AlphaMode = WorldAlphaMode.Opaque,
-                                            AutoDetectAlpha = false,
-                                            Fullbright = true,
-                                        },
-                                    ],
-                                }
-                                : avatar,
-                            geometry);
-                    }
-
-                    if (jelly == false && wornByAvatar.TryGetValue(avatar.Id, out var worn) == true)
-                    {
-                        foreach (var attachment in worn)
-                        {
-                            AddAttachment(build, context, attachment);
-                        }
+                        cancellationToken.ThrowIfCancellationRequested();
+                        ProcessAvatarWorkUnit(unit, scene, objectsByLocalId, flexibleFrame, timeSeconds, cameraPosition, cancellationToken);
                     }
                 }
 
-                // Flexible/animated content bakes frame-dependent state, so those avatars stay uncached.
-                // Particle emitters are stored alongside the fragment (root-relative) so a heavily
-                // dressed avatar with one particle attachment can still reuse its bind-pose mesh.
-                if (fragmentCache is not null
-                    && build.HasAnimatedObjects == animatedBefore
-                    && build.NearestAnimatedDistance == nearestAnimatedBefore)
+                foreach (var unit in workUnits)
                 {
-                    // A loaded avatar whose revision/LOD changed replaced its invalid cached fragment;
-                    // recycle that fragment's array objects when the new topology counts still match.
-                    // A clouded avatar keeps its cached bind-pose fragment for when the cloud clears.
-                    var reusableFragment = avatar.AppearanceLoaded
-                        ? fragmentCache.TakeReusable(avatar.Id)
-                        : null;
-                    fragmentCache.Store(
-                        avatar.Id,
-                        fragmentRevision,
-                        build.CaptureFragment(
-                            context,
-                            fragmentVertexStart,
-                            fragmentSkinStart,
-                            fragmentSlotStart,
-                            fragmentGroupStart,
-                            fragmentEmitterStart,
-                            reusableFragment));
+                    if (unit.Error is { } error)
+                    {
+                        System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error).Throw();
+                    }
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
+            foreach (var entry in entries)
+            {
+                var context = build.BeginAvatar(entry.Avatar, entry.Root);
+                if (entry.CachedFragment is { } cached)
+                {
+                    AppendFragment(build, context, cached);
+                    fragmentCache?.MarkReused();
+                    continue;
+                }
+
+                if (entry.IsCloud == true)
+                {
+                    AddLoadingCloud(build, context, entry.Avatar);
+                    fragmentCache?.Store(entry.Avatar.Id, entry.FragmentRevision, null);
+                    continue;
+                }
+
+                if (entry.Units.Count == 0)
+                {
+                    fragmentCache?.Store(entry.Avatar.Id, entry.FragmentRevision, null);
+                    continue;
+                }
+
+                var anyAnimated = false;
+                var nearestAnimated = float.PositiveInfinity;
+                foreach (var unit in entry.Units)
+                {
+                    if (unit.HasAnimatedObjects == true)
+                    {
+                        anyAnimated = true;
+                    }
+
+                    nearestAnimated = MathF.Min(nearestAnimated, unit.NearestAnimatedDistance);
+                }
+
+                if (anyAnimated == true)
+                {
+                    build.HasAnimatedObjects = true;
+                    build.NearestAnimatedDistance = MathF.Min(build.NearestAnimatedDistance, nearestAnimated);
+                }
+
+                if (fragmentCache is not null && anyAnimated == false)
+                {
+                    var fragment = entry.Units.Count == 1
+                        ? entry.Units[0].Fragment
+                        : MergeAvatarUnitFragments(entry);
+                    if (fragment is not null)
+                    {
+                        AppendFragment(build, context, fragment);
+                    }
+                    else
+                    {
+                        foreach (var unit in entry.Units)
+                        {
+                            if (unit.OrphanEmitters is { } orphanEmitters)
+                            {
+                                AppendFragmentEmitters(build, context, orphanEmitters);
+                            }
+                        }
+                    }
+
+                    fragmentCache.Store(entry.Avatar.Id, entry.FragmentRevision, fragment);
+                }
+                else if (entry.Units.Count == 1)
+                {
+                    var unit = entry.Units[0];
+                    if (unit.Fragment is { } fragment)
+                    {
+                        AppendFragment(build, context, fragment);
+                    }
+
+                    if (unit.OrphanEmitters is { } orphanEmitters)
+                    {
+                        AppendFragmentEmitters(build, context, orphanEmitters);
+                    }
+                }
+                else
+                {
+                    var slotOffset = 0;
+                    foreach (var unit in entry.Units)
+                    {
+                        if (unit.Fragment is { } fragment)
+                        {
+                            if (slotOffset > 0)
+                            {
+                                OffsetFragmentSkinJoints(fragment, slotOffset);
+                            }
+
+                            AppendFragment(build, context, fragment);
+                            slotOffset += fragment.SlotCount;
+                        }
+
+                        if (unit.OrphanEmitters is { } orphanEmitters)
+                        {
+                            AppendFragmentEmitters(build, context, orphanEmitters);
+                        }
+                    }
                 }
             }
 
@@ -601,6 +830,400 @@ namespace LibFopSLop.Avalonia.World
         /// avatar root whose particles fade over four seconds and are pulled back to the source
         /// (TARGET_POS), producing a soft drifting puff in place of the body.
         /// </summary>
+        private sealed class AvatarOverlayEntry
+        {
+            public required WorldSceneObject Avatar;
+            public required WorldAvatarRoot Root;
+            public long FragmentRevision;
+            public AvatarFragment? CachedFragment;
+            public AvatarFragment? ReusableFragment;
+            public bool IsCloud;
+            public bool IsJelly;
+            public Vector4 JellyColor;
+            public bool IncludeBody;
+            public WorldAvatarGeometry? BodyGeometry;
+            public List<WorldSceneObject>? Worn;
+            public List<AvatarWorkUnit> Units { get; } = new(1);
+        }
+
+        private sealed class AvatarWorkUnit
+        {
+            public required AvatarOverlayEntry Entry;
+            public bool IncludeBody;
+            public int WornStart;
+            public int WornCount;
+            public long EstimatedVertices;
+            public AvatarFragment? ReuseFragment;
+            public AvatarFragment? Fragment;
+            public AvatarFragmentEmitter[]? OrphanEmitters;
+            public bool HasAnimatedObjects;
+            public float NearestAnimatedDistance = float.PositiveInfinity;
+            public Exception? Error;
+        }
+
+        private static long EstimateAvatarObjectVertices(WorldSceneObject worldObject)
+        {
+            return worldObject.Geometry is { Positions.Length: > 0 } geometry ? geometry.Positions.Length : 1024;
+        }
+
+        private static int FragmentArrayGrowth(int count, int capacity)
+        {
+            if (capacity >= count)
+            {
+                return capacity;
+            }
+
+            var grown = capacity == 0 ? count : capacity + Math.Max(capacity / 2, 32);
+            return Math.Max(count, grown);
+        }
+
+        private static void ProcessAvatarWorkUnit(
+            AvatarWorkUnit unit,
+            WorldSceneSnapshot scene,
+            IReadOnlyDictionary<uint, WorldSceneObject> objectsByLocalId,
+            WorldFlexibleFrame? flexibleFrame,
+            float timeSeconds,
+            Vector3 cameraPosition,
+            CancellationToken cancellationToken)
+        {
+            try
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var scratch = s_overlayBuildPool.TryTake(out var pooled) ? pooled : new OverlayBuild();
+                try
+                {
+                    scratch.Reset(scene, objectsByLocalId, flexibleFrame, timeSeconds, cameraPosition);
+                    var capacity = (int)Math.Clamp(unit.EstimatedVertices + (unit.EstimatedVertices / 8), 4096, 262_144);
+                    if (scratch.Vertices.Capacity < capacity)
+                    {
+                        scratch.Vertices.Capacity = capacity;
+                    }
+
+                    if (scratch.Skins.Capacity < capacity)
+                    {
+                        scratch.Skins.Capacity = capacity;
+                    }
+
+                    var indexCapacity = Math.Min(capacity * 4, 1_048_576);
+                    if (scratch.Indices.Capacity < indexCapacity)
+                    {
+                        scratch.Indices.Capacity = indexCapacity;
+                    }
+
+                    var entry = unit.Entry;
+                    var context = scratch.BeginAvatar(entry.Avatar, entry.Root);
+                    if (unit.IncludeBody == true && entry.BodyGeometry is { } bodyGeometry)
+                    {
+                        var bodyAvatar = entry.Avatar;
+                        if (entry.IsJelly == true)
+                        {
+                            bodyAvatar = bodyAvatar with
+                            {
+                                FaceMaterials =
+                                [
+                                    new WorldSurfaceMaterial
+                                    {
+                                        Color = entry.JellyColor,
+                                        AlphaMode = WorldAlphaMode.Opaque,
+                                        AutoDetectAlpha = false,
+                                        Fullbright = true,
+                                    },
+                                ],
+                            };
+                        }
+
+                        AddBody(scratch, context, bodyAvatar, bodyGeometry);
+                    }
+
+                    if (entry.Worn is { } worn && unit.WornCount > 0)
+                    {
+                        var end = unit.WornStart + unit.WornCount;
+                        for (var index = unit.WornStart; index < end; index++)
+                        {
+                            cancellationToken.ThrowIfCancellationRequested();
+                            AddAttachment(scratch, context, worn[index]);
+                        }
+                    }
+
+                    unit.Fragment = scratch.CaptureFragment(context, 0, 0, 0, 0, 0, unit.ReuseFragment);
+                    if (unit.Fragment is null)
+                    {
+                        unit.OrphanEmitters = CaptureFragmentEmitters(scratch, context, 0);
+                    }
+
+                    unit.HasAnimatedObjects = scratch.HasAnimatedObjects;
+                    unit.NearestAnimatedDistance = scratch.NearestAnimatedDistance;
+                }
+                finally
+                {
+                    scratch.Release();
+                    s_overlayBuildPool.Add(scratch);
+                }
+            }
+            catch (Exception exception)
+            {
+                unit.Error = exception;
+            }
+        }
+
+        private static void RunAvatarWorkUnits(
+            List<AvatarWorkUnit> units,
+            WorldSceneSnapshot scene,
+            IReadOnlyDictionary<uint, WorldSceneObject> objectsByLocalId,
+            WorldFlexibleFrame? flexibleFrame,
+            float timeSeconds,
+            Vector3 cameraPosition,
+            WorldWorkPriority priority,
+            CancellationToken cancellationToken)
+        {
+            var workerCount = Math.Min(
+                Math.Min(3, Math.Max(0, WorldWorkBudget.Capacity - 1)),
+                Math.Max(0, units.Count - 1));
+            if (workerCount <= 0)
+            {
+                foreach (var unit in units)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    ProcessAvatarWorkUnit(unit, scene, objectsByLocalId, flexibleFrame, timeSeconds, cameraPosition, cancellationToken);
+                }
+
+                return;
+            }
+
+            var nextIndex = -1;
+            using var stopWait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            var threads = new Thread[workerCount];
+            for (var workerIndex = 0; workerIndex < workerCount; workerIndex++)
+            {
+                var thread = new Thread(() =>
+                {
+                    try
+                    {
+                        while (true)
+                        {
+                            using (WorldWorkBudget.Enter(priority, stopWait.Token))
+                            {
+                                var itemIndex = Interlocked.Increment(ref nextIndex);
+                                if (itemIndex >= units.Count)
+                                {
+                                    break;
+                                }
+
+                                ProcessAvatarWorkUnit(
+                                    units[itemIndex],
+                                    scene,
+                                    objectsByLocalId,
+                                    flexibleFrame,
+                                    timeSeconds,
+                                    cameraPosition,
+                                    cancellationToken);
+                            }
+                        }
+                    }
+                    catch (OperationCanceledException)
+                    {
+                    }
+                    catch (Exception exception)
+                    {
+                        DiagnosticsHub.Record("renderer", "Avatar overlay worker failed.", new
+                        {
+                            type = exception.GetType().Name,
+                            message = exception.Message,
+                        });
+                    }
+                })
+                {
+                    Name = "Avatar overlay worker",
+                    IsBackground = true,
+                };
+                threads[workerIndex] = thread;
+                thread.Start();
+            }
+
+            while (true)
+            {
+                var itemIndex = Interlocked.Increment(ref nextIndex);
+                if (itemIndex >= units.Count)
+                {
+                    break;
+                }
+
+                ProcessAvatarWorkUnit(
+                    units[itemIndex],
+                    scene,
+                    objectsByLocalId,
+                    flexibleFrame,
+                    timeSeconds,
+                    cameraPosition,
+                    cancellationToken);
+            }
+
+            stopWait.Cancel();
+            foreach (var thread in threads)
+            {
+                thread.Join();
+            }
+        }
+
+        private static AvatarFragment? MergeAvatarUnitFragments(AvatarOverlayEntry entry)
+        {
+            var units = entry.Units;
+            var vertexTotal = 0;
+            var skinTotal = 0;
+            var slotTotal = 0;
+            var groupTotal = 0;
+            var emitterTotal = 0;
+            foreach (var unit in units)
+            {
+                if (unit.Fragment is { } fragment)
+                {
+                    vertexTotal += fragment.VertexCount;
+                    skinTotal += fragment.SkinCount;
+                    slotTotal += fragment.SlotCount;
+                    groupTotal += fragment.GroupCount;
+                    emitterTotal += fragment.Emitters.Length;
+                }
+
+                if (unit.OrphanEmitters is { } orphanEmitters)
+                {
+                    emitterTotal += orphanEmitters.Length;
+                }
+            }
+
+            if (vertexTotal == 0 || groupTotal == 0)
+            {
+                return null;
+            }
+
+            var reuse = entry.ReusableFragment;
+            var vertices = reuse is not null && reuse.Vertices.Length >= vertexTotal
+                ? reuse.Vertices
+                : GC.AllocateUninitializedArray<WorldVertex>(FragmentArrayGrowth(vertexTotal, reuse?.Vertices.Length ?? 0));
+            var skins = reuse is not null && reuse.Skins.Length >= skinTotal
+                ? reuse.Skins
+                : GC.AllocateUninitializedArray<WorldVertexSkin>(FragmentArrayGrowth(skinTotal, reuse?.Skins.Length ?? 0));
+            var slots = reuse is not null && reuse.Slots.Length >= slotTotal
+                ? reuse.Slots
+                : GC.AllocateUninitializedArray<WorldSkinSlot>(FragmentArrayGrowth(slotTotal, reuse?.Slots.Length ?? 0));
+            var reuseGroups = reuse?.Groups;
+            var groups = reuseGroups is not null && reuseGroups.Length >= groupTotal
+                ? reuseGroups
+                : GC.AllocateUninitializedArray<AvatarFragmentGroup>(FragmentArrayGrowth(groupTotal, reuseGroups?.Length ?? 0));
+            if (reuseGroups is not null && groupTotal < groups.Length)
+            {
+                Array.Clear(groups, groupTotal, groups.Length - groupTotal);
+            }
+
+            var emitters = emitterTotal > 0
+                ? GC.AllocateUninitializedArray<AvatarFragmentEmitter>(emitterTotal)
+                : null;
+            var vertexCursor = 0;
+            var skinCursor = 0;
+            var slotCursor = 0;
+            var groupCursor = 0;
+            var emitterCursor = 0;
+            var slotOffset = 0;
+            foreach (var unit in units)
+            {
+                if (unit.Fragment is { } fragment)
+                {
+                    if (fragment.VertexCount > 0)
+                    {
+                        fragment.Vertices.AsSpan(0, fragment.VertexCount).CopyTo(vertices.AsSpan(vertexCursor, fragment.VertexCount));
+                    }
+
+                    if (fragment.SlotCount > 0)
+                    {
+                        fragment.Slots.AsSpan(0, fragment.SlotCount).CopyTo(slots.AsSpan(slotCursor, fragment.SlotCount));
+                    }
+
+                    for (var skinIndex = 0; skinIndex < fragment.SkinCount; skinIndex++)
+                    {
+                        var skin = fragment.Skins[skinIndex];
+                        if (slotOffset == 0)
+                        {
+                            skins[skinCursor + skinIndex] = skin;
+                        }
+                        else
+                        {
+                            var joints = skin.Joints;
+                            skins[skinCursor + skinIndex] = new WorldVertexSkin(
+                                new Vector4(
+                                    joints.X + slotOffset,
+                                    joints.Y + slotOffset,
+                                    joints.Z + slotOffset,
+                                    joints.W + slotOffset),
+                                skin.Weights);
+                        }
+                    }
+
+                    for (var groupIndex = 0; groupIndex < fragment.GroupCount; groupIndex++)
+                    {
+                        var group = fragment.Groups[groupIndex];
+                        var indexCount = group.IndexCount;
+                        var reusableIndexes = reuseGroups is not null && groupCursor < reuseGroups.Length
+                            ? reuseGroups[groupCursor].Indexes
+                            : null;
+                        var indexes = reusableIndexes is not null && reusableIndexes.Length >= indexCount
+                            ? reusableIndexes
+                            : GC.AllocateUninitializedArray<uint>(FragmentArrayGrowth(indexCount, reusableIndexes?.Length ?? 0));
+                        for (var index = 0; index < indexCount; index++)
+                        {
+                            indexes[index] = group.Indexes[index] + (uint)vertexCursor;
+                        }
+
+                        groups[groupCursor] = new AvatarFragmentGroup(group.Material, indexes, group.BoundingRadius, group.ObjectId)
+                        {
+                            IndexCount = indexCount,
+                        };
+                        groupCursor++;
+                    }
+
+                    if (fragment.Emitters.Length > 0 && emitters is not null)
+                    {
+                        fragment.Emitters.AsSpan().CopyTo(emitters.AsSpan(emitterCursor, fragment.Emitters.Length));
+                        emitterCursor += fragment.Emitters.Length;
+                    }
+
+                    vertexCursor += fragment.VertexCount;
+                    skinCursor += fragment.SkinCount;
+                    slotCursor += fragment.SlotCount;
+                    slotOffset += fragment.SlotCount;
+                }
+
+                if (unit.OrphanEmitters is { } orphan && emitters is not null)
+                {
+                    orphan.AsSpan().CopyTo(emitters.AsSpan(emitterCursor, orphan.Length));
+                    emitterCursor += orphan.Length;
+                }
+            }
+
+            return new AvatarFragment(0, vertices, skins, slots, groups)
+            {
+                VertexCount = vertexTotal,
+                SkinCount = skinTotal,
+                SlotCount = slotTotal,
+                GroupCount = groupTotal,
+                Emitters = emitters ?? Array.Empty<AvatarFragmentEmitter>(),
+            };
+        }
+
+        private static void OffsetFragmentSkinJoints(AvatarFragment fragment, int slotOffset)
+        {
+            var offset = (float)slotOffset;
+            for (var index = 0; index < fragment.SkinCount; index++)
+            {
+                var skin = fragment.Skins[index];
+                fragment.Skins[index] = new WorldVertexSkin(
+                    new Vector4(
+                        skin.Joints.X + offset,
+                        skin.Joints.Y + offset,
+                        skin.Joints.Z + offset,
+                        skin.Joints.W + offset),
+                    skin.Weights);
+            }
+        }
+
         private static void AddLoadingCloud(OverlayBuild build, AvatarContext context, WorldSceneObject avatar)
         {
             var position = context.Root.Position;
@@ -1321,6 +1944,35 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
+        private static AvatarFragmentEmitter[]? CaptureFragmentEmitters(OverlayBuild build, AvatarContext context, int emitterStart)
+        {
+            var emitterCount = build.Emitters.Count - emitterStart;
+            if (emitterCount <= 0)
+            {
+                return null;
+            }
+
+            var emitters = GC.AllocateUninitializedArray<AvatarFragmentEmitter>(emitterCount);
+            var rootMatrix = context.Root.ToMatrix();
+            Matrix4x4.Invert(rootMatrix, out var inverseRoot);
+            var rootRotation = Quaternion.Normalize(context.Root.Rotation);
+            var inverseRootRotation = Quaternion.Inverse(rootRotation);
+            for (var index = 0; index < emitterCount; index++)
+            {
+                var emitter = build.Emitters[emitterStart + index];
+                emitters[index] = new AvatarFragmentEmitter(
+                    emitter.ObjectId,
+                    Vector3.Transform(emitter.Position, inverseRoot),
+                    Quaternion.Normalize(inverseRootRotation * emitter.Rotation),
+                    Vector3.Transform(emitter.TargetPosition, inverseRoot),
+                    emitter.System,
+                    emitter.RegionHandle,
+                    emitter.OwnerId);
+            }
+
+            return emitters;
+        }
+
         private static void AppendFragment(OverlayBuild build, AvatarContext context, AvatarFragment fragment)
         {
             var vertexBase = (uint)build.Vertices.Count;
@@ -1340,24 +1992,31 @@ namespace LibFopSLop.Avalonia.World
                 build.AddGroup(context, group.Material, indexes, group.BoundingRadius, group.ObjectId);
             }
 
-            if (fragment.Emitters.Length > 0)
+            AppendFragmentEmitters(build, context, fragment.Emitters);
+        }
+
+        private static void AppendFragmentEmitters(OverlayBuild build, AvatarContext context, AvatarFragmentEmitter[] emitters)
+        {
+            if (emitters.Length == 0)
             {
-                var rootMatrix = context.Root.ToMatrix();
-                var rootRotation = Quaternion.Normalize(context.Root.Rotation);
-                foreach (var emitter in fragment.Emitters)
+                return;
+            }
+
+            var rootMatrix = context.Root.ToMatrix();
+            var rootRotation = Quaternion.Normalize(context.Root.Rotation);
+            foreach (var emitter in emitters)
+            {
+                var position = Vector3.Transform(emitter.LocalPosition, rootMatrix);
+                var targetPosition = Vector3.Transform(emitter.LocalTargetPosition, rootMatrix);
+                var rotation = Quaternion.Normalize(rootRotation * emitter.LocalRotation);
+                build.Emitters.Add(new WorldParticleEmitter(emitter.ObjectId, position, rotation, emitter.System, targetPosition)
                 {
-                    var position = Vector3.Transform(emitter.LocalPosition, rootMatrix);
-                    var targetPosition = Vector3.Transform(emitter.LocalTargetPosition, rootMatrix);
-                    var rotation = Quaternion.Normalize(rootRotation * emitter.LocalRotation);
-                    build.Emitters.Add(new WorldParticleEmitter(emitter.ObjectId, position, rotation, emitter.System, targetPosition)
-                    {
-                        RegionHandle = emitter.RegionHandle,
-                        OwnerId = emitter.OwnerId,
-                    });
-                    if (context.RootIndex > 0)
-                    {
-                        build.EmitterRoots[emitter.ObjectId] = context.RootIndex;
-                    }
+                    RegionHandle = emitter.RegionHandle,
+                    OwnerId = emitter.OwnerId,
+                });
+                if (context.RootIndex > 0)
+                {
+                    build.EmitterRoots[emitter.ObjectId] = context.RootIndex;
                 }
             }
         }
@@ -1711,28 +2370,7 @@ namespace LibFopSLop.Avalonia.World
                 var skins = CopyRangeOrReuse(Skins, skinStart, skinCount, reuse?.Skins);
                 var slots = CopyRangeOrReuse(Slots, slotStart, slotCount, reuse?.Slots);
 
-                AvatarFragmentEmitter[]? emitters = null;
-                var emitterCount = Emitters.Count - emitterStart;
-                if (emitterCount > 0)
-                {
-                    emitters = GC.AllocateUninitializedArray<AvatarFragmentEmitter>(emitterCount);
-                    var rootMatrix = context.Root.ToMatrix();
-                    Matrix4x4.Invert(rootMatrix, out var inverseRoot);
-                    var rootRotation = Quaternion.Normalize(context.Root.Rotation);
-                    var inverseRootRotation = Quaternion.Inverse(rootRotation);
-                    for (var index = 0; index < emitterCount; index++)
-                    {
-                        var emitter = Emitters[emitterStart + index];
-                        emitters[index] = new AvatarFragmentEmitter(
-                            emitter.ObjectId,
-                            Vector3.Transform(emitter.Position, inverseRoot),
-                            Quaternion.Normalize(inverseRootRotation * emitter.Rotation),
-                            Vector3.Transform(emitter.TargetPosition, inverseRoot),
-                            emitter.System,
-                            emitter.RegionHandle,
-                            emitter.OwnerId);
-                    }
-                }
+                var emitters = CaptureFragmentEmitters(this, context, emitterStart);
 
                 return new AvatarFragment(0, vertices, skins, slots, groups)
                 {

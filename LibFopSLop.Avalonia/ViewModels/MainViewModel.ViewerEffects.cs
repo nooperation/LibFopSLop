@@ -147,6 +147,14 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// </summary>
         private void HandlePointAtEffect(SimViewerEffect effect)
         {
+            lock (_avatarStateLock)
+            {
+                HandlePointAtEffectCore(effect);
+            }
+        }
+
+        private void HandlePointAtEffectCore(SimViewerEffect effect)
+        {
             if (SimMessages.TryReadPointAtEffectData(
                 effect.TypeData,
                 out var sourceId,
@@ -179,6 +187,14 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// fade-out. The client pre-converts a targetless position to region-local metres.
         /// </summary>
         private void HandleLookAtEffect(ViewerEffectReceivedEvent received)
+        {
+            lock (_avatarStateLock)
+            {
+                HandleLookAtEffectCore(received);
+            }
+        }
+
+        private void HandleLookAtEffectCore(ViewerEffectReceivedEvent received)
         {
             var effect = received.Effect;
             if (SimMessages.TryReadLookAtEffectData(
@@ -231,9 +247,12 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary>Drops an avatar's look-at target and starts the head fade-out if it was posing.</summary>
         private void RemoveAvatarLookAt(Guid avatarId)
         {
-            if (_avatarLookAt.Remove(avatarId))
+            lock (_avatarStateLock)
             {
-                _avatarLookAtFadeOuts[avatarId] = Stopwatch.GetTimestamp();
+                if (_avatarLookAt.Remove(avatarId))
+                {
+                    _avatarLookAtFadeOuts[avatarId] = Stopwatch.GetTimestamp();
+                }
             }
         }
 
@@ -250,35 +269,41 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            if (targetType is SimMessages.LookAtTargetNone or SimMessages.LookAtTargetClear)
+            lock (_avatarStateLock)
             {
-                RemoveAvatarLookAt(sourceAvatarId);
-                return;
-            }
+                if (targetType is SimMessages.LookAtTargetNone or SimMessages.LookAtTargetClear)
+                {
+                    RemoveAvatarLookAt(sourceAvatarId);
+                    return;
+                }
 
-            _avatarLookAt[sourceAvatarId] = new AvatarLookAtState(
-                targetId,
-                offsetOrRegionPosition,
-                targetId == Guid.Empty,
-                targetType);
-            _avatarLookAtFadeOuts.Remove(sourceAvatarId);
+                _avatarLookAt[sourceAvatarId] = new AvatarLookAtState(
+                    targetId,
+                    offsetOrRegionPosition,
+                    targetId == Guid.Empty,
+                    targetType);
+                _avatarLookAtFadeOuts.Remove(sourceAvatarId);
+            }
         }
 
         /// <summary>Diagnostics snapshot of every retained LOOK_AT row and whether it is posing a head.</summary>
         internal IReadOnlyList<WorldAvatarLookAtSnapshot> CaptureLookAtStates()
         {
-            var rows = new List<WorldAvatarLookAtSnapshot>(_avatarLookAt.Count);
-            foreach (var pair in _avatarLookAt)
+            lock (_avatarStateLock)
             {
-                rows.Add(new WorldAvatarLookAtSnapshot(
-                    pair.Key,
-                    pair.Value.TargetId,
-                    pair.Value.TargetType,
-                    pair.Value.TargetId != Guid.Empty,
-                    _avatarHeadMotions.ContainsKey(pair.Key)));
-            }
+                var rows = new List<WorldAvatarLookAtSnapshot>(_avatarLookAt.Count);
+                foreach (var pair in _avatarLookAt)
+                {
+                    rows.Add(new WorldAvatarLookAtSnapshot(
+                        pair.Key,
+                        pair.Value.TargetId,
+                        pair.Value.TargetType,
+                        pair.Value.TargetId != Guid.Empty,
+                        _avatarHeadMotions.ContainsKey(pair.Key)));
+                }
 
-            return rows;
+                return rows;
+            }
         }
 
         /// <summary>
@@ -325,52 +350,58 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            _avatarPointAt.Remove(avatarId);
-            _avatarPointAtBlends.Remove(avatarId);
-            _avatarPointAtSolved.Remove(avatarId);
-            _avatarPointAtFailure.Remove(avatarId);
-            // Keep the look-at target (the effect still drives the rebuilt skeleton) but restart the
-            // head smoothing from rest.
-            _avatarHeadMotions.Remove(avatarId);
-            _avatarLookAtFadeOuts.Remove(avatarId);
-
-            // Drop the derived pose state so the next tick rebuilds the skeleton, joint overrides and
-            // attachment frames from the appearance and the current motion set.
-            _avatarJointOverrides.Remove(avatarId);
-            _avatarJointOverrideSignatures.Remove(avatarId);
-            _avatarBlendedSamples.Remove(avatarId);
-            _avatarMotionSamples.Remove(avatarId);
-            _avatarAttachmentFrames.Remove(avatarId);
-
-            if (resetAnimations == false)
+            lock (_avatarStateLock)
             {
-                DiagnosticsHub.Record("avatar-reset", "Avatar skeleton reset.", new { avatarId, resetAnimations });
-                return;
-            }
+                _avatarPointAt.Remove(avatarId);
+                _avatarPointAtBlends.Remove(avatarId);
+                _avatarPointAtSolved.Remove(avatarId);
+                _avatarPointAtFailure.Remove(avatarId);
+                // Keep the look-at target (the effect still drives the rebuilt skeleton) but restart the
+                // head smoothing from rest.
+                _avatarHeadMotions.Remove(avatarId);
+                _avatarLookAtFadeOuts.Remove(avatarId);
 
-            _avatarAnimationPlaybacks.Remove(avatarId);
-            _avatarAnimationPending.Remove(avatarId);
-            _avatarAnimationNextAttempt.Remove(avatarId);
-            if (avatarId == _selfId)
-            {
-                if (Client is { } client)
+                // Drop the derived pose state so the next tick rebuilds the skeleton, joint overrides and
+                // attachment frames from the appearance and the current motion set.
+                _avatarJointOverrides.Remove(avatarId);
+                _avatarJointOverrideSignatures.Remove(avatarId);
+                lock (_avatarSampleLock)
                 {
-                    _ = StopSelfAnimationsAsync(client);
+                    _avatarBlendedSamples.Remove(avatarId);
                 }
-            }
-            else
-            {
-                // Non-self: flush the motions and restart the simulator's signaled set.
-                var signals = _avatarAnimationSignals.GetValueOrDefault(avatarId) ?? Array.Empty<AvatarAnimationSignal>();
-                RequestAvatarAnimations(avatarId, signals);
-            }
+                _avatarMotionSamples.Remove(avatarId);
+                _avatarAttachmentFrames.Remove(avatarId);
 
-            DiagnosticsHub.Record("avatar-reset", "Avatar skeleton and animations reset.", new
-            {
-                avatarId,
-                resetAnimations,
-                self = avatarId == _selfId,
-            });
+                if (resetAnimations == false)
+                {
+                    DiagnosticsHub.Record("avatar-reset", "Avatar skeleton reset.", new { avatarId, resetAnimations });
+                    return;
+                }
+
+                _avatarAnimationPlaybacks.Remove(avatarId);
+                _avatarAnimationPending.Remove(avatarId);
+                _avatarAnimationNextAttempt.Remove(avatarId);
+                if (avatarId == _selfId)
+                {
+                    if (Client is { } client)
+                    {
+                        _ = StopSelfAnimationsAsync(client);
+                    }
+                }
+                else
+                {
+                    // Non-self: flush the motions and restart the simulator's signaled set.
+                    var signals = _avatarAnimationSignals.GetValueOrDefault(avatarId) ?? Array.Empty<AvatarAnimationSignal>();
+                    RequestAvatarAnimations(avatarId, signals);
+                }
+
+                DiagnosticsHub.Record("avatar-reset", "Avatar skeleton and animations reset.", new
+                {
+                    avatarId,
+                    resetAnimations,
+                    self = avatarId == _selfId,
+                });
+            }
         }
 
         /// <summary>The self avatar menu's "Stop animations" (gAgent.stopCurrentAnimations).</summary>
@@ -428,6 +459,14 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// </summary>
         public void UpdatePointAt(Guid targetObjectId, Vector3 localOffset, bool grab)
         {
+            lock (_avatarStateLock)
+            {
+                UpdatePointAtCore(targetObjectId, localOffset, grab);
+            }
+        }
+
+        private void UpdatePointAtCore(Guid targetObjectId, Vector3 localOffset, bool grab)
+        {
             if (_settings.WorldSelectionHints == false)
             {
                 return;
@@ -467,6 +506,14 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// priority row suppresses selection updates), and a cleared selection clears the row.
         /// </summary>
         public void UpdateSelectionLookAt(Guid targetObjectId, Vector3 localOffset)
+        {
+            lock (_avatarStateLock)
+            {
+                UpdateSelectionLookAtCore(targetObjectId, localOffset);
+            }
+        }
+
+        private void UpdateSelectionLookAtCore(Guid targetObjectId, Vector3 localOffset)
         {
             if (_settings.WorldLookAtHints == false || IsMouselook)
             {

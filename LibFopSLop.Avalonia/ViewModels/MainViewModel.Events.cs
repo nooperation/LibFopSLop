@@ -524,28 +524,36 @@ namespace LibFopSLop.Avalonia.ViewModels
             RegionName = entered.Name;
             var previousRegionHandle = _renderRegionHandle;
             _renderRegionHandle = entered.RegionHandle;
-            if (previousRegionHandle != 0
-                && previousRegionHandle != entered.RegionHandle
-                && WorldTerrainCoordinates.TryGetSceneOffset(
-                    entered.RegionHandle,
-                    previousRegionHandle,
-                    out var regionShift))
+            if (previousRegionHandle != entered.RegionHandle)
             {
-                // The streamed world already contains the destination region through its child agent;
-                // shift it into the new region's frame so the crossing is seamless. Clearing here left
-                // an empty-looking border until the simulator re-streamed terrain and objects, which it
-                // does not do for data a child agent already received.
-                RenderScene.TranslateAll(regionShift);
-            }
-            else if (previousRegionHandle != entered.RegionHandle)
-            {
-                RenderScene.ClearPreservingSelfAvatar(_selfId);
-                // Client-side derender ids belong to the replaced region's object set.
-                ClearDerenderedObjects();
-                // A non-adjacent entry discards the old patches, so their region materials go too. Adjacent
-                // crossings keep both: the streamed patches stay and their regions' materials remain valid.
-                _terrainMaterialsByRegion.Clear();
-                RenderScene.SetTerrainMaterials(_terrainMaterialsByRegion);
+                lock (_avatarStateLock)
+                {
+                    // Any pending animation tick captured the old scene frame; skip it and let the
+                    // next pump re-capture from the shifted/replaced scene.
+                    _avatarSessionEpoch++;
+                    if (previousRegionHandle != 0
+                        && WorldTerrainCoordinates.TryGetSceneOffset(
+                            entered.RegionHandle,
+                            previousRegionHandle,
+                            out var regionShift))
+                    {
+                        // The streamed world already contains the destination region through its child agent;
+                        // shift it into the new region's frame so the crossing is seamless. Clearing here left
+                        // an empty-looking border until the simulator re-streamed terrain and objects, which it
+                        // does not do for data a child agent already received.
+                        RenderScene.TranslateAll(regionShift);
+                    }
+                    else
+                    {
+                        RenderScene.ClearPreservingSelfAvatar(_selfId);
+                        // Client-side derender ids belong to the replaced region's object set.
+                        ClearDerenderedObjects();
+                        // A non-adjacent entry discards the old patches, so their region materials go too. Adjacent
+                        // crossings keep both: the streamed patches stay and their regions' materials remain valid.
+                        _terrainMaterialsByRegion.Clear();
+                        RenderScene.SetTerrainMaterials(_terrainMaterialsByRegion);
+                    }
+                }
             }
 
             if (previousRegionHandle != entered.RegionHandle)
@@ -577,10 +585,13 @@ namespace LibFopSLop.Avalonia.ViewModels
             RefreshRenderWaterBodies();
             // Animesh playback is keyed by object id; drop the previous region's set and reseed from
             // any ObjectAnimation states that arrived before this view model subscribed.
-            _animeshPlaybacks.Clear();
-            _animeshPalettes = s_emptyAnimeshPalettes;
-            Interlocked.Increment(ref _animeshPaletteRevision);
-            SeedObjectAnimations();
+            lock (_avatarStateLock)
+            {
+                _animeshPlaybacks.Clear();
+                _animeshPalettes = s_emptyAnimeshPalettes;
+                Interlocked.Increment(ref _animeshPaletteRevision);
+                SeedObjectAnimations();
+            }
             BeginRenderLoadTimeline();
             if (_nextRegionEntryIsTeleport == true)
             {

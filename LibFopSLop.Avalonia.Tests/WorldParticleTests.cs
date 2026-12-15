@@ -379,6 +379,91 @@ public sealed class WorldParticleTests
     }
 
     [Fact]
+    public void InstancedBillboardsMatchLegacyQuadsAndUseCompactLayout()
+    {
+        var system = CreateSystem();
+        var simulator = new WorldParticleSimulator();
+        simulator.SyncEmitters(
+        [
+            new WorldParticleEmitter(Guid.NewGuid(), Vector3.Zero, Quaternion.Identity, system, Vector3.Zero),
+            new WorldParticleEmitter(Guid.NewGuid(), new Vector3(3, 0, 0), Quaternion.Identity, system, Vector3.Zero),
+        ], generation: 1);
+        simulator.Update(0.01f, Vector3.Zero);
+        var viewNormal = Vector3.Normalize(new Vector3(0.2f, 0.9f, -0.3f));
+        var camera = new Vector3(0, 0, 10);
+
+        var legacySnapshot = simulator.CaptureBatches(camera, 1000, viewNormal)
+            .Select(batch => (
+                batch.TextureId,
+                batch.BlendSource,
+                batch.BlendDest,
+                batch.Fullbright,
+                VertexCount: batch.VertexCount,
+                Vertices: batch.Vertices.AsSpan(0, batch.VertexCount).ToArray()))
+            .ToArray();
+        var instancedBatches = simulator.CaptureBatches(camera, 1000, viewNormal, instancedBillboards: true);
+
+        Assert.Equal(13 * sizeof(float), Marshal.SizeOf<WorldParticleInstance>());
+        Assert.Equal(legacySnapshot.Length, instancedBatches.Count);
+        for (var batchIndex = 0; batchIndex < legacySnapshot.Length; batchIndex++)
+        {
+            var legacy = legacySnapshot[batchIndex];
+            var instanced = instancedBatches[batchIndex];
+            Assert.True(instanced.UsesInstancing);
+            Assert.Equal(0, instanced.VertexCount);
+            Assert.Equal(legacy.VertexCount / 6, instanced.InstanceCount);
+            Assert.Equal(legacy.TextureId, instanced.TextureId);
+            Assert.Equal(legacy.BlendSource, instanced.BlendSource);
+            Assert.Equal(legacy.BlendDest, instanced.BlendDest);
+            Assert.Equal(legacy.Fullbright, instanced.Fullbright);
+
+            int[] corners = [-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1];
+            var instances = instanced.Instances.AsSpan(0, instanced.InstanceCount);
+            for (var instanceIndex = 0; instanceIndex < instances.Length; instanceIndex++)
+            {
+                var instance = instances[instanceIndex];
+                for (var corner = 0; corner < 6; corner++)
+                {
+                    var vertex = legacy.Vertices[instanceIndex * 6 + corner];
+                    var reconstructed = instance.Position
+                        + instance.Right * corners[corner * 2]
+                        + instance.Up * corners[corner * 2 + 1];
+                    Assert.InRange(Vector3.Distance(reconstructed, vertex.Position), 0f, 0.0005f);
+                    Assert.InRange(Vector4.Distance(instance.Color, vertex.Color), 0f, 0.0005f);
+                    Assert.Equal(vertex.TextureCoordinate, new Vector2((corners[corner * 2] + 1) / 2f, (corners[corner * 2 + 1] + 1) / 2f));
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public void InstancedCaptureFallsBackToLegacyVerticesForBeams()
+    {
+        var beamSystem = CreateSystem() with
+        {
+            Particle = CreateSystem().Particle with
+            {
+                Flags = 0x200,
+                StartScale = new Vector2(1, 1),
+                EndScale = new Vector2(1, 1),
+            },
+        };
+        var simulator = new WorldParticleSimulator();
+        simulator.SyncEmitters(
+        [
+            new WorldParticleEmitter(Guid.NewGuid(), Vector3.Zero, Quaternion.Identity, beamSystem, new Vector3(0, 0, 5)),
+        ], generation: 1);
+        simulator.Update(0.01f, Vector3.Zero);
+
+        var legacy = Assert.Single(simulator.CaptureBatches(new Vector3(0, 0, 10), 64));
+        var fallback = Assert.Single(simulator.CaptureBatches(new Vector3(0, 0, 10), 64, instancedBillboards: true));
+        Assert.False(fallback.UsesInstancing);
+        Assert.Equal(legacy.VertexCount, fallback.VertexCount);
+        Assert.Equal(fallback.VertexCount, fallback.Vertices.AsSpan(0, fallback.VertexCount).Length);
+        Assert.Same(legacy.Vertices, fallback.Vertices);
+    }
+
+    [Fact]
     public void ParticlesSampleTheirOwnRegionsWindLattice()
     {
         // A source in a neighbour region must use that region's wind (llviewerpartsim.cpp:347 samples

@@ -21,6 +21,20 @@ namespace LibFopSLop.Avalonia.World
         private static readonly Dictionary<PrimitiveTemplateKey, PrimitiveTemplate> s_templates = [];
         private static long s_templateHits;
         private static long s_templateMisses;
+        private static long s_flexibleAddTicks;
+        private static long s_flexibleSimulateTicks;
+        private static long s_flexibleAddAllocBytes;
+
+        internal static double LastFlexibleAddMilliseconds => Interlocked.Read(ref s_flexibleAddTicks) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+        internal static double LastFlexibleSimulateMilliseconds => Interlocked.Read(ref s_flexibleSimulateTicks) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+        internal static long LastFlexibleAddAllocatedBytes => Interlocked.Read(ref s_flexibleAddAllocBytes);
+
+        internal static void ResetFlexibleTiming()
+        {
+            Interlocked.Exchange(ref s_flexibleAddTicks, 0);
+            Interlocked.Exchange(ref s_flexibleSimulateTicks, 0);
+            Interlocked.Exchange(ref s_flexibleAddAllocBytes, 0);
+        }
 
         internal static long PrimitiveTemplateHits
         {
@@ -82,7 +96,11 @@ namespace LibFopSLop.Avalonia.World
                 return;
             }
 
+            var flexibleStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+            var flexibleAllocBefore = GC.GetAllocatedBytesForCurrentThread();
             AddUncached(vertices, indices, worldObject, parameters, objectTransform, firstMaterialSlot, materialCount, flexibleFrame, detail);
+            Interlocked.Add(ref s_flexibleAddAllocBytes, GC.GetAllocatedBytesForCurrentThread() - flexibleAllocBefore);
+            Interlocked.Add(ref s_flexibleAddTicks, System.Diagnostics.Stopwatch.GetTimestamp() - flexibleStarted);
         }
 
         private static void AddUncached(
@@ -872,6 +890,7 @@ namespace LibFopSLop.Avalonia.World
                 parameters.PathTwistBegin * 0.01f * MathF.PI,
                 parameters.PathTwist * 0.01f * MathF.PI);
             Span<WorldFlexiblePathPoint> points = stackalloc WorldFlexiblePathPoint[WorldFlexibleSimulator.MaximumPathPoints];
+            var simulateStarted = System.Diagnostics.Stopwatch.GetTimestamp();
             var pointCount = frame.Simulator.Simulate(
                 worldObject.Id,
                 worldObject.Flexible ?? WorldFlexibleParameters.Default,
@@ -883,6 +902,7 @@ namespace LibFopSLop.Avalonia.World
                 frame.Wind,
                 frame.TimeSeconds,
                 points);
+            Interlocked.Add(ref s_flexibleSimulateTicks, System.Diagnostics.Stopwatch.GetTimestamp() - simulateStarted);
             var safeScale = Vector3.Max(Vector3.Abs(scale), new Vector3(0.001f));
             var path = RentPathPoints(pointCount, isClosed: false);
             for (var index = 0; index < pointCount; index++)

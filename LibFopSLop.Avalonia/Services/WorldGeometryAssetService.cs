@@ -43,10 +43,8 @@ namespace LibFopSLop.Avalonia.Services
         /// bodies must not queue behind it or the avatar stays headless/undressed while the scene fills.
         /// </summary>
         private const int PriorityDownloadConcurrency = 8;
-        private static readonly int s_parallelDecodes = Math.Clamp(Environment.ProcessorCount, 4, 8);
         private readonly Lock _gate = new();
         private readonly Dictionary<AssetKey, CacheEntry> _cache = [];
-        private readonly SemaphoreSlim _decoderSlots = new(s_parallelDecodes, s_parallelDecodes);
         private readonly SemaphoreSlim _priorityDownloads = new(PriorityDownloadConcurrency, PriorityDownloadConcurrency);
         private readonly AdaptiveDownloadGate _downloadGate =
             new(new AdaptiveDownloadConcurrency(InitialDownloadConcurrency, MinimumDownloadConcurrency, MaximumDownloadConcurrency));
@@ -475,15 +473,10 @@ namespace LibFopSLop.Avalonia.Services
 
         private async Task<T> DecodeAsync<T>(Func<T> decode)
         {
-            await _decoderSlots.WaitAsync().ConfigureAwait(false);
-            try
-            {
-                return await Task.Run(decode).ConfigureAwait(false);
-            }
-            finally
-            {
-                _decoderSlots.Release();
-            }
+            return await WorldWorkBudget.RunAsync(
+                WorldWorkPriority.Normal,
+                CancellationToken.None,
+                decode).ConfigureAwait(false);
         }
 
         private void TrimCompletedEntries()

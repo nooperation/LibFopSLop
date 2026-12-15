@@ -387,6 +387,18 @@ namespace LibFopSLop.Avalonia.Controls
         // GPU capacity of the dynamic particle vertex buffer; the per-frame upload then uses
         // BufferSubData so a varying particle count does not reallocate the buffer every frame.
         private int _particleVertexBufferCapacityBytes;
+        // Instanced billboard path: static unit quad + compact per-particle instance stream.
+        private uint _particleInstanceVertexArray;
+        private uint _particleQuadBuffer;
+        private uint _particleInstanceBuffer;
+        private int _particleInstanceBufferCapacityBytes;
+        private int _particleInstancingLocation = -1;
+        private int _particleNormalLocation = -1;
+        private float _particleInstancingValue;
+        private bool _particleInstancingSupported;
+        private int _particleInstancedBatchCount;
+        private int _particleInstancedParticleCount;
+        private int _particleLegacyBatchCount;
         // Projected radius over distance (max across the batches actually submitted this second) per
         // texture, published for the texture-demand scan instead of the object-level radius estimate.
         private readonly Dictionary<Guid, float> _drawnTextureProjectedRadii = [];
@@ -2572,6 +2584,15 @@ namespace LibFopSLop.Avalonia.Controls
             activeFlexibleVertices = _activeFlexibleMesh?.Vertices.Length ?? 0,
             activeFlexibleTriangles = _flexibleTriangleCount,
             flexibleBatches = _activeFlexibleMesh?.Batches.Count ?? 0,
+            flexibleEstimateMs = WorldMeshBuilder.LastFlexibleEstimateMilliseconds,
+            flexibleObjectMs = WorldMeshBuilder.LastFlexibleObjectMilliseconds,
+            flexibleBatchMs = WorldMeshBuilder.LastFlexibleBatchMilliseconds,
+            flexibleAddMs = WorldVolumeMeshBuilder.LastFlexibleAddMilliseconds,
+            flexibleSimulateMs = WorldVolumeMeshBuilder.LastFlexibleSimulateMilliseconds,
+            flexibleAddAllocBytes = WorldVolumeMeshBuilder.LastFlexibleAddAllocatedBytes,
+            flexiblePrimitiveCount = WorldMeshBuilder.LastFlexiblePrimitiveCount,
+            wornFlexiblePrimitiveCount = WorldMeshBuilder.LastWornFlexiblePrimitiveCount,
+            otherDynamicObjectCount = WorldMeshBuilder.LastOtherDynamicObjectCount,
             modelBatches = CountModelBatches(_activeMesh) + CountModelBatches(_activeFlexibleMesh),
             movingPrims = WorldMeshBuilder.LastMovingPrimCount,
             dormantMovingPrims = WorldMeshBuilder.LastDormantMovingPrimCount,
@@ -3082,6 +3103,10 @@ namespace LibFopSLop.Avalonia.Controls
             particleVertexMilliseconds = Math.Round(_particleVertexMilliseconds, 3),
             particleStagingMilliseconds = Math.Round(_particleStagingMilliseconds, 3),
             particleSubmitMilliseconds = Math.Round(_particleSubmitMilliseconds, 3),
+            particleInstancingSupported = _particleInstancingSupported,
+            particleInstancedBatches = _particleInstancedBatchCount,
+            particleInstancedParticles = _particleInstancedParticleCount,
+            particleLegacyBatches = _particleLegacyBatchCount,
             renderAllocatedBytesPerFrame = Math.Round(_renderAllocatedBytesPerFrame, 1),
             // Last-frame allocation split inside the render callback (bytes, current thread).
             sceneAllocatedBytesLastFrame = _sceneAllocatedBytes,
@@ -5976,6 +6001,19 @@ namespace LibFopSLop.Avalonia.Controls
                 api.DeleteBuffers(1, ref _particleVertexBuffer);
                 _particleVertexBufferCapacityBytes = 0;
             }
+            if (_particleInstanceBuffer != 0)
+            {
+                api.DeleteBuffers(1, ref _particleInstanceBuffer);
+                _particleInstanceBufferCapacityBytes = 0;
+            }
+            if (_particleQuadBuffer != 0)
+            {
+                api.DeleteBuffers(1, ref _particleQuadBuffer);
+            }
+            if (_particleInstanceVertexArray != 0)
+            {
+                api.DeleteVertexArrays(1, ref _particleInstanceVertexArray);
+            }
             if (_vertexBuffer != 0)
             {
                 api.DeleteBuffers(1, ref _vertexBuffer);
@@ -6275,7 +6313,9 @@ namespace LibFopSLop.Avalonia.Controls
             _preparedStaticAnimeshRevision = animeshRevision;
             _lastMeshBuildReason = cameraMoved ? "camera" : flexibleDue ? "flexible" : structureChanged ? "revision" : "texture";
 
-            _meshBuild = Task.Run(
+            _meshBuild = WorldWorkBudget.RunAsync(
+                    WorldWorkPriority.High,
+                    token,
                     () =>
                     {
                         var started = Stopwatch.GetTimestamp();
@@ -6298,7 +6338,8 @@ namespace LibFopSLop.Avalonia.Controls
                             reuseStaticCells: true,
                             volumeLodFactor: volumeLodFactor,
                             animeshPalettes: animeshPalettes,
-                            hiddenObjects: hiddenObjects));
+                            hiddenObjects: hiddenObjects,
+                            cancellationToken: token));
                         Interlocked.Exchange(ref _lastMeshBuildMilliseconds, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
                         var staticBuildAllocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
                         Interlocked.Exchange(ref _lastMeshBuildAllocationBytes, staticBuildAllocated);
@@ -6307,8 +6348,7 @@ namespace LibFopSLop.Avalonia.Controls
                         Interlocked.Exchange(ref _lastMeshTriangleCount, prepared.Mesh.EffectiveIndexCount / 3);
                         Interlocked.Increment(ref _staticMeshBuilds);
                         return prepared;
-                    },
-                    token)
+                    })
                 .ContinueWith(task =>
                 {
                     if (task.IsCompletedSuccessfully == false || token.IsCancellationRequested == true)
@@ -6410,7 +6450,9 @@ namespace LibFopSLop.Avalonia.Controls
             _lastAvatarBuildReason = cameraMoved ? "camera" : flexibleDue ? "flexible" : structureChanged ? "structure" : "texture";
             var reuseBuffers = _retiredAvatarBuffers;
             _retiredAvatarBuffers = null;
-            var build = Task.Run(
+            var build = WorldWorkBudget.RunAsync(
+                WorldWorkPriority.High,
+                token,
                 () =>
                 {
                     var started = Stopwatch.GetTimestamp();
@@ -6426,7 +6468,8 @@ namespace LibFopSLop.Avalonia.Controls
                         AvatarOverlayFilter.SelfOnly,
                         animeshPalettes: animeshPalettes,
                         animeshRevision: animeshRevision,
-                        reuseBuffers: reuseBuffers));
+                        reuseBuffers: reuseBuffers,
+                        cancellationToken: token));
                     Interlocked.Exchange(ref _lastAvatarBuildMilliseconds, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
                     var avatarBuildAllocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
                     Interlocked.Exchange(ref _lastAvatarBuildAllocationBytes, avatarBuildAllocated);
@@ -6438,8 +6481,7 @@ namespace LibFopSLop.Avalonia.Controls
                         snapshot.Revision,
                         snapshot.TextureRevision,
                         snapshot.Generation);
-                },
-                token);
+                });
             _avatarMeshBuild = build;
             _ = build.ContinueWith(
                 task =>
@@ -6560,7 +6602,9 @@ namespace LibFopSLop.Avalonia.Controls
             _lastRemoteAvatarFlexibleRebuildTimestamp = now;
             var reuseBuffers = _retiredRemoteAvatarBuffers;
             _retiredRemoteAvatarBuffers = null;
-            var build = Task.Run(
+            var build = WorldWorkBudget.RunAsync(
+                WorldWorkPriority.Low,
+                token,
                 () =>
                 {
                     var started = Stopwatch.GetTimestamp();
@@ -6582,7 +6626,8 @@ namespace LibFopSLop.Avalonia.Controls
                         hiddenAvatars,
                         animeshPalettes: animeshPalettes,
                         animeshRevision: animeshRevision,
-                        reuseBuffers: reuseBuffers));
+                        reuseBuffers: reuseBuffers,
+                        cancellationToken: token));
                     _remoteAvatarFragments.PruneNotIncluded();
                     Interlocked.Exchange(ref _lastRemoteAvatarBuildMilliseconds, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
                     var remoteBuildAllocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
@@ -6594,8 +6639,7 @@ namespace LibFopSLop.Avalonia.Controls
                         snapshot.Revision,
                         snapshot.TextureRevision,
                         snapshot.Generation);
-                },
-                token);
+                });
             _remoteAvatarMeshBuild = build;
             _ = build.ContinueWith(
                 task =>
@@ -6796,7 +6840,9 @@ namespace LibFopSLop.Avalonia.Controls
             var reuseProxyIndices = _flexibleProxyIndices;
             var reuseMergedVertices = _mergedFlexibleVertices;
             var reuseMergedIndices = _mergedFlexibleIndices;
-            var build = Task.Run(
+            var build = WorldWorkBudget.RunAsync(
+                WorldWorkPriority.Normal,
+                token,
                 () =>
                 {
                     var started = Stopwatch.GetTimestamp();
@@ -6854,8 +6900,7 @@ namespace LibFopSLop.Avalonia.Controls
                         proxyMesh?.Indices ?? Array.Empty<uint>(),
                         mergedVertices,
                         mergedIndices);
-                },
-                token);
+                });
             _flexibleMeshBuild = build;
             _ = build.ContinueWith(
                 task =>
@@ -7216,6 +7261,17 @@ namespace LibFopSLop.Avalonia.Controls
             _particleVertexArray = 0;
             _particleVertexBuffer = 0;
             _particleVertexBufferCapacityBytes = 0;
+            _particleInstanceVertexArray = 0;
+            _particleQuadBuffer = 0;
+            _particleInstanceBuffer = 0;
+            _particleInstanceBufferCapacityBytes = 0;
+            _particleInstancingLocation = -1;
+            _particleNormalLocation = -1;
+            _particleInstancingValue = 0f;
+            _particleInstancingSupported = false;
+            _particleInstancedBatchCount = 0;
+            _particleInstancedParticleCount = 0;
+            _particleLegacyBatchCount = 0;
             _program = 0;
             _skyProgram = 0;
             _skyVertexArray = 0;
@@ -7363,11 +7419,13 @@ namespace LibFopSLop.Avalonia.Controls
             api.GenBuffers(1, out _particleVertexBuffer);
 
             var shaderErrors = new List<string>();
+            string? selectedShaderName = null;
             foreach (var shaderSources in GetShaderSources(gl.ContextInfo.Version.Type))
             {
                 try
                 {
                     _program = CreateLinkedProgram(api, shaderSources.VertexShader, shaderSources.FragmentShader);
+                    selectedShaderName = shaderSources.Name;
                     break;
                 }
                 catch (NotSupportedException exception)
@@ -7404,6 +7462,13 @@ namespace LibFopSLop.Avalonia.Controls
             _atmosSunlightLocation = api.GetUniformLocation(_program, "uAtmosSunlight");
             _atmosSunGlowFactorLocation = api.GetUniformLocation(_program, "uAtmosSunGlowFactor");
             _atmosCloudShadowLocation = api.GetUniformLocation(_program, "uAtmosCloudShadow");
+            _particleInstancingLocation = api.GetUniformLocation(_program, "uParticleInstancing");
+            _particleNormalLocation = api.GetUniformLocation(_program, "uParticleNormal");
+            _particleInstancingValue = 0f;
+            if (_particleInstancingLocation >= 0)
+            {
+                api.Uniform1f(_particleInstancingLocation, 0f);
+            }
             _textureLocation = api.GetUniformLocation(_program, "uBaseTexture");
             _normalTextureLocation = api.GetUniformLocation(_program, "uNormalTexture");
             _hdrSceneLocation = api.GetUniformLocation(_program, "uHdrScene");
@@ -7562,6 +7627,7 @@ namespace LibFopSLop.Avalonia.Controls
             CreateSpotShadowResources(api);
             CreateMirrorResources(api);
             CreateWaterReflectionResources(api);
+            InitializeParticleInstancingResources(api, selectedShaderName);
             api.Enable(OpenGlApi.DepthTest);
             api.DepthFunc(OpenGlApi.LessOrEqual);
             SetCullFace(api, true);
@@ -7637,6 +7703,36 @@ namespace LibFopSLop.Avalonia.Controls
             }
             """;
 
+        // Instanced particle billboards reuse the existing attribute slots (0-7) so the scene shader keeps
+        // its original vertex input layout and legacy GLES2 contexts never bind an attribute index >= 8.
+        // The unit quad supplies aPosition (corner) and aTextureCoordinate (UV); per-instance attributes
+        // carry Right in aNormal, Color in aColor, Position.xy/z in aTextureCoordinate1/2,
+        // and Up.xyz in aTextureCoordinate3/aSkinWeight.
+        private const string ParticleInstancingAttributes = """
+            uniform float uParticleInstancing;
+            uniform vec3 uParticleNormal;
+            """;
+
+        private const string ParticleInstancingBranch = """
+            if (uParticleInstancing > 0.5)
+            {
+                vec3 particleCenter = vec3(aTextureCoordinate1, aTextureCoordinate2.x);
+                vec3 particleRight = aNormal;
+                vec3 particleUp = vec3(aTextureCoordinate3, aSkinWeight.x);
+                vec4 particleWorldPosition = vec4(particleCenter + aPosition.x * particleRight + aPosition.y * particleUp, 1.0);
+                gl_Position = uViewProjection * particleWorldPosition;
+                vNormal = uParticleNormal;
+                vPosition = particleWorldPosition.xyz;
+                vTextureCoordinate = aTextureCoordinate;
+                vTextureCoordinate1 = aTextureCoordinate;
+                vTextureCoordinate2 = aTextureCoordinate;
+                vTextureCoordinate3 = aTextureCoordinate;
+                vColor = aColor;
+                vHeight = particleWorldPosition.y;
+                return;
+            }
+            """;
+
         internal static IReadOnlyList<(string Name, string VertexShader, string FragmentShader)> GetShaderSources(GlProfileType profileType)
         {
             var modernVertex = """
@@ -7648,6 +7744,7 @@ namespace LibFopSLop.Avalonia.Controls
                 in vec2 aTextureCoordinate3;
                 in vec4 aColor;
                 in vec4 aSkinWeight;
+                PARTICLE_INSTANCING_ATTRIBUTES
                 uniform mat4 uViewProjection;
                 uniform mat4 uModel;
                 SKINNING
@@ -7661,6 +7758,7 @@ namespace LibFopSLop.Avalonia.Controls
                 out float vHeight;
                 void main()
                 {
+                    PARTICLE_INSTANCING_BRANCH
                     vec4 skinnedPosition = vec4(skinPosition(aPosition, aNormal), 1.0);
                     vec4 worldPosition = uModel * skinnedPosition;
                     gl_Position = uViewProjection * worldPosition;
@@ -9260,6 +9358,8 @@ namespace LibFopSLop.Avalonia.Controls
                 .Replace("OUTPUT", "outputColor", StringComparison.Ordinal);
             modernFragment = modernFragment.Replace("uniform sampler2D uBaseTexture;", "uniform sampler2D uBaseTexture;\nout vec4 outputColor;", StringComparison.Ordinal);
             var compatibilityVertex = modernVertex
+                .Replace("PARTICLE_INSTANCING_ATTRIBUTES", string.Empty, StringComparison.Ordinal)
+                .Replace("PARTICLE_INSTANCING_BRANCH", string.Empty, StringComparison.Ordinal)
                 .Replace("in vec3", "attribute vec3", StringComparison.Ordinal)
                 .Replace("in vec2", "attribute vec2", StringComparison.Ordinal)
                 .Replace("in vec4", "attribute vec4", StringComparison.Ordinal)
@@ -9268,6 +9368,9 @@ namespace LibFopSLop.Avalonia.Controls
                 .Replace("out vec4", "varying vec4", StringComparison.Ordinal)
                 .Replace("out float", "varying float", StringComparison.Ordinal)
                 .Replace("texture(", "texture2D(", StringComparison.Ordinal);
+            modernVertex = modernVertex
+                .Replace("PARTICLE_INSTANCING_ATTRIBUTES", ParticleInstancingAttributes, StringComparison.Ordinal)
+                .Replace("PARTICLE_INSTANCING_BRANCH", ParticleInstancingBranch, StringComparison.Ordinal);
             var compatibilityFragment = fragmentBody
                 .Replace("VARYING", "varying", StringComparison.Ordinal)
                 .Replace("TEX", "texture2D", StringComparison.Ordinal)
@@ -16497,12 +16600,93 @@ namespace LibFopSLop.Avalonia.Controls
             }
         }
 
+        private void InitializeParticleInstancingResources(OpenGlApi api, string? selectedShaderName)
+        {
+            _particleInstancingSupported = _particleInstancingLocation >= 0
+                && _particleNormalLocation >= 0
+                && api.DrawArraysInstanced is not null
+                && api.VertexAttribDivisor is not null
+                && (selectedShaderName == "GLSL ES 3.00" || selectedShaderName == "GLSL 1.50");
+            if (_particleInstancingSupported == false)
+            {
+                return;
+            }
+
+            // Unit quad matching WriteQuad's corner order and UVs: aPosition carries the corner
+            // offsets, aTextureCoordinate the UV; the remaining scene attributes (1,3,4-7) are
+            // per-instance pointers into the compact instance stream with divisor 1.
+            var quad = new float[]
+            {
+                -1f, -1f, 0f, 0f, 0f,
+                 1f, -1f, 0f, 1f, 0f,
+                 1f,  1f, 0f, 1f, 1f,
+                -1f, -1f, 0f, 0f, 0f,
+                 1f,  1f, 0f, 1f, 1f,
+                -1f,  1f, 0f, 0f, 1f,
+            };
+            const int quadStride = 5 * sizeof(float);
+            const int instanceStride = 13 * sizeof(float);
+            api.GenVertexArrays(1, out _particleInstanceVertexArray);
+            api.BindVertexArray(_particleInstanceVertexArray);
+            api.GenBuffers(1, out _particleQuadBuffer);
+            api.GenBuffers(1, out _particleInstanceBuffer);
+            api.BindBuffer(OpenGlApi.ArrayBuffer, _particleQuadBuffer);
+            var quadHandle = System.Runtime.InteropServices.GCHandle.Alloc(
+                quad,
+                System.Runtime.InteropServices.GCHandleType.Pinned);
+            try
+            {
+                api.BufferData(
+                    OpenGlApi.ArrayBuffer,
+                    new IntPtr(quad.Length * sizeof(float)),
+                    quadHandle.AddrOfPinnedObject(),
+                    OpenGlApi.StaticDraw);
+            }
+            finally
+            {
+                quadHandle.Free();
+            }
+
+            api.EnableVertexAttribArray(0);
+            api.VertexAttribPointer(0, 3, OpenGlApi.Float, false, quadStride, IntPtr.Zero);
+            api.EnableVertexAttribArray(2);
+            api.VertexAttribPointer(2, 2, OpenGlApi.Float, false, quadStride, new IntPtr(3 * sizeof(float)));
+            api.BindBuffer(OpenGlApi.ArrayBuffer, _particleInstanceBuffer);
+            // aNormal = Right.xyz
+            api.EnableVertexAttribArray(1);
+            api.VertexAttribPointer(1, 3, OpenGlApi.Float, false, instanceStride, new IntPtr(3 * sizeof(float)));
+            // aColor = Color
+            api.EnableVertexAttribArray(3);
+            api.VertexAttribPointer(3, 4, OpenGlApi.Float, false, instanceStride, new IntPtr(9 * sizeof(float)));
+            // aTextureCoordinate1 = Position.xy, aTextureCoordinate2.x = Position.z
+            api.EnableVertexAttribArray(4);
+            api.VertexAttribPointer(4, 2, OpenGlApi.Float, false, instanceStride, IntPtr.Zero);
+            api.EnableVertexAttribArray(5);
+            api.VertexAttribPointer(5, 1, OpenGlApi.Float, false, instanceStride, new IntPtr(2 * sizeof(float)));
+            // aTextureCoordinate3 = Up.xy, aSkinWeight.x = Up.z
+            api.EnableVertexAttribArray(6);
+            api.VertexAttribPointer(6, 2, OpenGlApi.Float, false, instanceStride, new IntPtr(6 * sizeof(float)));
+            api.EnableVertexAttribArray(7);
+            api.VertexAttribPointer(7, 1, OpenGlApi.Float, false, instanceStride, new IntPtr(8 * sizeof(float)));
+            var divisor = api.VertexAttribDivisor!;
+            divisor(1, 1);
+            divisor(3, 1);
+            divisor(4, 1);
+            divisor(5, 1);
+            divisor(6, 1);
+            divisor(7, 1);
+        }
+
         private void DrawParticles(OpenGlApi api, Vector3 cameraPositionRender, Vector3 cameraFocusRender, float maximumDistance)
         {
             var cameraDirection = cameraPositionRender - cameraFocusRender;
             var particleNormal = cameraDirection.LengthSquared() > 0.000001f ? Vector3.Normalize(cameraDirection) : Vector3.UnitY;
             var captureStart = Stopwatch.GetTimestamp();
-            var batches = _particles.CaptureBatches(cameraPositionRender, maximumDistance, particleNormal);
+            var batches = _particles.CaptureBatches(
+                cameraPositionRender,
+                maximumDistance,
+                particleNormal,
+                _particleInstancingSupported);
             _particleCaptureMilliseconds = Stopwatch.GetElapsedTime(captureStart).TotalMilliseconds;
             var captureTimings = _particles.CaptureTimings;
             _particleCollectMilliseconds = captureTimings.CollectMilliseconds;
@@ -16510,81 +16694,253 @@ namespace LibFopSLop.Avalonia.Controls
             _particleVertexMilliseconds = captureTimings.VertexMilliseconds;
             _particleStagingMilliseconds = 0;
             _particleSubmitMilliseconds = 0;
+            _particleInstancedBatchCount = 0;
+            _particleInstancedParticleCount = 0;
+            _particleLegacyBatchCount = 0;
             if (batches.Count == 0)
             {
                 return;
             }
 
-            // The simulator writes the final interleaved layout directly (position, normal, UV,
-            // colour), so the per-batch pools upload as-is: no per-frame staging copy or second
-            // float buffer to grow.
+            // The simulator writes either final interleaved vertices (position, normal, UV, colour)
+            // or compact per-billboard instance records, so the pools upload as-is.
             const int floatsPerVertex = 12;
-            var totalBytes = 0;
+            const int instanceStride = 13 * sizeof(float);
+            var totalVertexBytes = 0;
+            var totalInstanceBytes = 0;
             foreach (var batch in batches)
             {
-                totalBytes += batch.VertexCount * floatsPerVertex * sizeof(float);
+                if (batch.UsesInstancing == true)
+                {
+                    totalInstanceBytes += batch.InstanceCount * instanceStride;
+                    _particleInstancedBatchCount++;
+                    _particleInstancedParticleCount += batch.InstanceCount;
+                }
+                else
+                {
+                    totalVertexBytes += batch.VertexCount * floatsPerVertex * sizeof(float);
+                    _particleLegacyBatchCount++;
+                }
             }
 
-            api.BindVertexArray(_particleVertexArray);
-            api.BindBuffer(OpenGlApi.ArrayBuffer, _particleVertexBuffer);
             var submitStart = Stopwatch.GetTimestamp();
-            if (_particleVertexBufferCapacityBytes < totalBytes)
+            if (totalVertexBytes > 0)
             {
-                var capacity = Math.Max(totalBytes, _particleVertexBufferCapacityBytes * 2);
-                api.BufferData(
-                    OpenGlApi.ArrayBuffer,
-                    new IntPtr(capacity),
-                    IntPtr.Zero,
-                    OpenGlApi.DynamicDraw);
-                _particleVertexBufferCapacityBytes = capacity;
-            }
-
-            var byteOffset = 0;
-            foreach (var batch in batches)
-            {
-                var byteCount = batch.VertexCount * floatsPerVertex * sizeof(float);
-                var vertexHandle = System.Runtime.InteropServices.GCHandle.Alloc(
-                    batch.Vertices,
-                    System.Runtime.InteropServices.GCHandleType.Pinned);
-                try
+                api.BindBuffer(OpenGlApi.ArrayBuffer, _particleVertexBuffer);
+                if (_particleVertexBufferCapacityBytes < totalVertexBytes)
                 {
-                    api.BufferSubData(
+                    var capacity = Math.Max(totalVertexBytes, _particleVertexBufferCapacityBytes * 2);
+                    api.BufferData(
                         OpenGlApi.ArrayBuffer,
-                        new IntPtr(byteOffset),
-                        new IntPtr(byteCount),
-                        vertexHandle.AddrOfPinnedObject());
-                }
-                finally
-                {
-                    vertexHandle.Free();
+                        new IntPtr(capacity),
+                        IntPtr.Zero,
+                        OpenGlApi.DynamicDraw);
+                    _particleVertexBufferCapacityBytes = capacity;
                 }
 
-                byteOffset += byteCount;
+                var byteOffset = 0;
+                foreach (var batch in batches)
+                {
+                    if (batch.UsesInstancing == true)
+                    {
+                        continue;
+                    }
+
+                    var byteCount = batch.VertexCount * floatsPerVertex * sizeof(float);
+                    var vertexHandle = System.Runtime.InteropServices.GCHandle.Alloc(
+                        batch.Vertices,
+                        System.Runtime.InteropServices.GCHandleType.Pinned);
+                    try
+                    {
+                        api.BufferSubData(
+                            OpenGlApi.ArrayBuffer,
+                            new IntPtr(byteOffset),
+                            new IntPtr(byteCount),
+                            vertexHandle.AddrOfPinnedObject());
+                    }
+                    finally
+                    {
+                        vertexHandle.Free();
+                    }
+
+                    byteOffset += byteCount;
+                }
             }
 
-            var stride = floatsPerVertex * sizeof(float);
-            api.EnableVertexAttribArray(0);
-            api.VertexAttribPointer(0, 3, OpenGlApi.Float, false, stride, IntPtr.Zero);
-            api.EnableVertexAttribArray(1);
-            api.VertexAttribPointer(1, 3, OpenGlApi.Float, false, stride, new IntPtr(3 * sizeof(float)));
-            api.EnableVertexAttribArray(2);
-            api.VertexAttribPointer(2, 2, OpenGlApi.Float, false, stride, new IntPtr(6 * sizeof(float)));
-            api.EnableVertexAttribArray(3);
-            api.VertexAttribPointer(3, 4, OpenGlApi.Float, false, stride, new IntPtr(8 * sizeof(float)));
+            if (totalInstanceBytes > 0)
+            {
+                api.BindBuffer(OpenGlApi.ArrayBuffer, _particleInstanceBuffer);
+                if (_particleInstanceBufferCapacityBytes < totalInstanceBytes)
+                {
+                    var capacity = Math.Max(totalInstanceBytes, _particleInstanceBufferCapacityBytes * 2);
+                    api.BufferData(
+                        OpenGlApi.ArrayBuffer,
+                        new IntPtr(capacity),
+                        IntPtr.Zero,
+                        OpenGlApi.DynamicDraw);
+                    _particleInstanceBufferCapacityBytes = capacity;
+                }
+
+                var byteOffset = 0;
+                foreach (var batch in batches)
+                {
+                    if (batch.UsesInstancing == false)
+                    {
+                        continue;
+                    }
+
+                    var byteCount = batch.InstanceCount * instanceStride;
+                    var instanceHandle = System.Runtime.InteropServices.GCHandle.Alloc(
+                        batch.Instances,
+                        System.Runtime.InteropServices.GCHandleType.Pinned);
+                    try
+                    {
+                        api.BufferSubData(
+                            OpenGlApi.ArrayBuffer,
+                            new IntPtr(byteOffset),
+                            new IntPtr(byteCount),
+                            instanceHandle.AddrOfPinnedObject());
+                    }
+                    finally
+                    {
+                        instanceHandle.Free();
+                    }
+
+                    byteOffset += byteCount;
+                }
+            }
+
+            api.UseProgram(_program);
+            // Particle geometry is already in render space: clear scene skinning/model state so it
+            // is never transformed by the last drawn batch.
+            if (_skinLocations.EnabledValue != 0f)
+            {
+                api.Uniform1f(_skinLocations.Enabled, 0);
+                _skinLocations.EnabledValue = 0f;
+            }
+
+            api.UniformMatrix4fv(_modelLocation, 1, false, MatrixToOpenGlColumnMajor(Matrix4x4.Identity));
+            _lastModelUniform = Matrix4x4.Identity;
+            _modelUniformDirty = false;
+            if (_particleNormalLocation >= 0)
+            {
+                api.Uniform3f(_particleNormalLocation, particleNormal.X, particleNormal.Y, particleNormal.Z);
+            }
+
             SetParticleMaterialUniforms(api);
             SetCullFace(api, false);
             api.Enable(OpenGlApi.Blend);
             api.DepthMask(false);
-            var firstVertex = 0;
             InvalidateMaterialTextureBindings();
+            var legacyStride = floatsPerVertex * sizeof(float);
+            var boundLegacy = false;
+            if (totalVertexBytes > 0)
+            {
+                api.BindVertexArray(_particleVertexArray);
+                api.BindBuffer(OpenGlApi.ArrayBuffer, _particleVertexBuffer);
+                api.EnableVertexAttribArray(0);
+                api.VertexAttribPointer(0, 3, OpenGlApi.Float, false, legacyStride, IntPtr.Zero);
+                api.EnableVertexAttribArray(1);
+                api.VertexAttribPointer(1, 3, OpenGlApi.Float, false, legacyStride, new IntPtr(3 * sizeof(float)));
+                api.EnableVertexAttribArray(2);
+                api.VertexAttribPointer(2, 2, OpenGlApi.Float, false, legacyStride, new IntPtr(6 * sizeof(float)));
+                api.EnableVertexAttribArray(3);
+                api.VertexAttribPointer(3, 4, OpenGlApi.Float, false, legacyStride, new IntPtr(8 * sizeof(float)));
+                boundLegacy = true;
+            }
+
+            var firstVertex = 0;
+            var instancedByteOffset = 0;
+            bool? instancingState = null;
             foreach (var batch in batches)
             {
+                var usesInstancing = batch.UsesInstancing;
+                if (instancingState != usesInstancing)
+                {
+                    instancingState = usesInstancing;
+                    var value = usesInstancing == true ? 1f : 0f;
+                    if (_particleInstancingLocation >= 0)
+                    {
+                        api.Uniform1f(_particleInstancingLocation, value);
+                    }
+
+                    _particleInstancingValue = value;
+                }
+
+                if (usesInstancing == true)
+                {
+                    api.BindVertexArray(_particleInstanceVertexArray);
+                    api.BindBuffer(OpenGlApi.ArrayBuffer, _particleInstanceBuffer);
+                    api.VertexAttribPointer(
+                        1,
+                        3,
+                        OpenGlApi.Float,
+                        false,
+                        instanceStride,
+                        new IntPtr(instancedByteOffset + (3 * sizeof(float))));
+                    api.VertexAttribPointer(
+                        3,
+                        4,
+                        OpenGlApi.Float,
+                        false,
+                        instanceStride,
+                        new IntPtr(instancedByteOffset + (9 * sizeof(float))));
+                    api.VertexAttribPointer(
+                        4,
+                        2,
+                        OpenGlApi.Float,
+                        false,
+                        instanceStride,
+                        new IntPtr(instancedByteOffset));
+                    api.VertexAttribPointer(
+                        5,
+                        1,
+                        OpenGlApi.Float,
+                        false,
+                        instanceStride,
+                        new IntPtr(instancedByteOffset + (2 * sizeof(float))));
+                    api.VertexAttribPointer(
+                        6,
+                        2,
+                        OpenGlApi.Float,
+                        false,
+                        instanceStride,
+                        new IntPtr(instancedByteOffset + (6 * sizeof(float))));
+                    api.VertexAttribPointer(
+                        7,
+                        1,
+                        OpenGlApi.Float,
+                        false,
+                        instanceStride,
+                        new IntPtr(instancedByteOffset + (8 * sizeof(float))));
+                    boundLegacy = false;
+                }
+                else if (boundLegacy == false)
+                {
+                    api.BindVertexArray(_particleVertexArray);
+                    boundLegacy = true;
+                }
+
                 BindTexture(api, 0, batch.TextureId);
                 api.Uniform1i(_textureLocation, 0);
                 api.Uniform4f(_materialFlagsLocation, 1, 0, 0, batch.Fullbright ? 1 : 0);
                 api.BlendFunc(ToOpenGlBlend(batch.BlendSource, destination: false), ToOpenGlBlend(batch.BlendDest, destination: true));
-                api.DrawArrays(OpenGlApi.Triangles, firstVertex, batch.VertexCount);
-                firstVertex += batch.VertexCount;
+                if (usesInstancing == true)
+                {
+                    api.DrawArraysInstanced!(OpenGlApi.Triangles, 0, 6, batch.InstanceCount);
+                    instancedByteOffset += batch.InstanceCount * instanceStride;
+                }
+                else
+                {
+                    api.DrawArrays(OpenGlApi.Triangles, firstVertex, batch.VertexCount);
+                    firstVertex += batch.VertexCount;
+                }
+            }
+
+            if (_particleInstancingLocation >= 0 && _particleInstancingValue != 0f)
+            {
+                api.Uniform1f(_particleInstancingLocation, 0f);
+                _particleInstancingValue = 0f;
             }
 
             api.DepthMask(true);

@@ -21,14 +21,11 @@ namespace LibFopSLop.Avalonia.Services
         private const int MinimumDownloadConcurrency = 4;
         private const int MaximumDownloadConcurrency = 16;
 
-        // Decoding JPEG2000 at full resolution is CPU-bound; leaving a core for the UI and render threads keeps
-        // the viewer responsive while a streaming region fills its texture queue.
-        private static readonly int s_decodeParallelism = Math.Max(1, Environment.ProcessorCount - 1);
-
         private readonly Lock _gate = new();
         private readonly Dictionary<Guid, CacheEntry> _cache = [];
         private readonly PriorityQueue<CacheEntry, (int Priority, long Sequence)> _downloads = new();
-        private readonly SemaphoreSlim _decodeSlots = new(s_decodeParallelism, s_decodeParallelism);
+        // Decode/mip/compression work shares the process-wide CPU work budget with mesh builds and
+        // static-cell workers; the budget leaves two cores for the render thread, UI and GC.
         private readonly SemaphoreSlim _upgradeSlots = new(2, 2);
         private readonly AdaptiveDownloadConcurrency _downloadConcurrency =
             new(InitialDownloadConcurrency, MinimumDownloadConcurrency, MaximumDownloadConcurrency);
@@ -683,17 +680,9 @@ namespace LibFopSLop.Avalonia.Services
                 return cached with { Retain = retain };
             }
 
+            using var lease = await WorldWorkBudget.AcquireAsync(WorldWorkPriority.Normal, cancellationToken).ConfigureAwait(false);
             var cachedMips = cached.MipLevels ?? BuildMipLevels(cached.Width, cached.Height, cached.Rgba);
-            WorldCompressedTexture? cachedCompressed;
-            await _decodeSlots.WaitAsync(cancellationToken).ConfigureAwait(false);
-            try
-            {
-                cachedCompressed = CompressForGpu(cached.Width, cached.Height, cached.Rgba, cached.HasAlpha, cachedMips);
-            }
-            finally
-            {
-                _decodeSlots.Release();
-            }
+            var cachedCompressed = CompressForGpu(cached.Width, cached.Height, cached.Rgba, cached.HasAlpha, cachedMips);
 
             return cached with
             {
@@ -761,61 +750,52 @@ namespace LibFopSLop.Avalonia.Services
                 return null;
             }
 
-            DecodedTextureResult decodedResult;
-            await _decodeSlots.WaitAsync(token).ConfigureAwait(false);
-            try
+            var decodedResult = await WorldWorkBudget.RunAsync(WorldWorkPriority.Normal, token, () =>
             {
-                decodedResult = await Task.Run(() =>
+                var allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
+                try
                 {
-                    var allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
-                    try
+                    var image = strictPrefix
+                        ? TextureImageService.DecodeTextureToRgbaPrefix(bytes, maximumDimension)
+                        : TextureImageService.DecodeTextureToRgba(bytes, maximumDimension);
+                    var imageAllocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
+                    Interlocked.Add(ref _decodeImageAllocatedBytes, imageAllocated);
+                    if (image is null)
                     {
-                        var image = strictPrefix
-                            ? TextureImageService.DecodeTextureToRgbaPrefix(bytes, maximumDimension)
-                            : TextureImageService.DecodeTextureToRgba(bytes, maximumDimension);
-                        var imageAllocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
-                        Interlocked.Add(ref _decodeImageAllocatedBytes, imageAllocated);
-                        if (image is null)
-                        {
-                            return default;
-                        }
-                        if (Math.Max(image.Width, image.Height) > maximumDimension)
-                        {
-                            image = Downsample(image, maximumDimension);
-                        }
+                        return default;
+                    }
+                    if (Math.Max(image.Width, image.Height) > maximumDimension)
+                    {
+                        image = Downsample(image, maximumDimension);
+                    }
 
-                        // Build the mip chain on the decode worker so the render thread can upload it
-                        // without a glGenerateMipmap stall for every power-of-two texture. S3TC payloads are
-                        // built here too; only the render thread's glCompressedTexImage2D remains.
-                        var mipStarted = GC.GetAllocatedBytesForCurrentThread();
-                        var mipLevels = BuildMipLevels(image.Width, image.Height, image.Rgba);
-                        var mipAllocated = GC.GetAllocatedBytesForCurrentThread() - mipStarted;
-                        Interlocked.Add(ref _decodeMipAllocatedBytes, mipAllocated);
-                        var compressStarted = GC.GetAllocatedBytesForCurrentThread();
-                        var compressed = CompressForGpu(image.Width, image.Height, image.Rgba, image.HasAlpha, mipLevels);
-                        var compressAllocated = GC.GetAllocatedBytesForCurrentThread() - compressStarted;
-                        Interlocked.Add(ref _decodeCompressAllocatedBytes, compressAllocated);
-                        return new DecodedTextureResult(image, mipLevels, compressed);
-                    }
-                    finally
+                    // Build the mip chain on the decode worker so the render thread can upload it
+                    // without a glGenerateMipmap stall for every power-of-two texture. S3TC payloads are
+                    // built here too; only the render thread's glCompressedTexImage2D remains.
+                    var mipStarted = GC.GetAllocatedBytesForCurrentThread();
+                    var mipLevels = BuildMipLevels(image.Width, image.Height, image.Rgba);
+                    var mipAllocated = GC.GetAllocatedBytesForCurrentThread() - mipStarted;
+                    Interlocked.Add(ref _decodeMipAllocatedBytes, mipAllocated);
+                    var compressStarted = GC.GetAllocatedBytesForCurrentThread();
+                    var compressed = CompressForGpu(image.Width, image.Height, image.Rgba, image.HasAlpha, mipLevels);
+                    var compressAllocated = GC.GetAllocatedBytesForCurrentThread() - compressStarted;
+                    Interlocked.Add(ref _decodeCompressAllocatedBytes, compressAllocated);
+                    return new DecodedTextureResult(image, mipLevels, compressed);
+                }
+                finally
+                {
+                    var totalAllocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
+                    Interlocked.Add(ref _decodedAllocatedBytes, totalAllocated);
+                    if (strictPrefix == true)
                     {
-                        var totalAllocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
-                        Interlocked.Add(ref _decodedAllocatedBytes, totalAllocated);
-                        if (strictPrefix == true)
-                        {
-                            Interlocked.Add(ref _previewDecodeAllocatedBytes, totalAllocated);
-                        }
-                        else
-                        {
-                            Interlocked.Add(ref _fullDecodeAllocatedBytes, totalAllocated);
-                        }
+                        Interlocked.Add(ref _previewDecodeAllocatedBytes, totalAllocated);
                     }
-                }, token).ConfigureAwait(false);
-            }
-            finally
-            {
-                _decodeSlots.Release();
-            }
+                    else
+                    {
+                        Interlocked.Add(ref _fullDecodeAllocatedBytes, totalAllocated);
+                    }
+                }
+            }).ConfigureAwait(false);
 
             var decoded = decodedResult.Image;
             if (decoded is null

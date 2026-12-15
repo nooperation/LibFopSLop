@@ -131,6 +131,14 @@ namespace LibFopSLop.Avalonia.Controls
             SetCullFace = Load<GlCullFace>(gl, "glCullFace");
             DrawElements = Load<GlDrawElements>(gl, "glDrawElements");
             DrawArrays = Load<GlDrawArrays>(gl, "glDrawArrays");
+            // Instanced particle billboards: GLES 3.0 / GL 3.3 core plus the extension entry points
+            // used by ANGLE's ES2 path and desktop GL's ARB_instanced_arrays contexts.
+            DrawArraysInstanced = TryLoad<GlDrawArraysInstanced>(gl, "glDrawArraysInstanced")
+                ?? TryLoad<GlDrawArraysInstanced>(gl, "glDrawArraysInstancedANGLE")
+                ?? TryLoad<GlDrawArraysInstanced>(gl, "glDrawArraysInstancedARB");
+            VertexAttribDivisor = TryLoad<GlVertexAttribDivisor>(gl, "glVertexAttribDivisor")
+                ?? TryLoad<GlVertexAttribDivisor>(gl, "glVertexAttribDivisorANGLE")
+                ?? TryLoad<GlVertexAttribDivisor>(gl, "glVertexAttribDivisorARB");
             BindFramebuffer = Load<GlBindFramebuffer>(gl, "glBindFramebuffer");
             BlitFramebuffer = TryLoad<GlBlitFramebuffer>(gl, "glBlitFramebuffer");
             GenFramebuffers = TryLoad<GlGenFramebuffers>(gl, "glGenFramebuffers");
@@ -210,6 +218,8 @@ namespace LibFopSLop.Avalonia.Controls
         public GlCullFace SetCullFace { get; }
         public GlDrawElements DrawElements { get; }
         public GlDrawArrays DrawArrays { get; }
+        public GlDrawArraysInstanced? DrawArraysInstanced { get; }
+        public GlVertexAttribDivisor? VertexAttribDivisor { get; }
         public GlBindFramebuffer BindFramebuffer { get; }
         public GlBlitFramebuffer? BlitFramebuffer { get; }
         public GlGenFramebuffers? GenFramebuffers { get; }
@@ -323,6 +333,8 @@ namespace LibFopSLop.Avalonia.Controls
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlCullFace(uint mode);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlDrawElements(uint mode, int count, uint type, IntPtr indices);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlDrawArrays(uint mode, int first, int count);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlDrawArraysInstanced(uint mode, int first, int count, int instanceCount);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlVertexAttribDivisor(uint index, uint divisor);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlBindFramebuffer(uint target, uint framebuffer);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlBlitFramebuffer(int srcX0, int srcY0, int srcX1, int srcY1, int dstX0, int dstY0, int dstX1, int dstY1, uint mask, uint filter);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlGenFramebuffers(int count, out uint framebuffers);

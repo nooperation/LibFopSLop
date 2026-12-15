@@ -491,6 +491,7 @@ namespace LibFopSLop.Avalonia.Services
                 },
                 camera = CaptureCameraStatus(_viewModel.RenderCamera),
                 timers = _viewModel.TimerDiagnostics,
+                workBudget = WorldWorkBudget.Snapshot(),
                 loadTimeline = _viewModel.RenderLoadDiagnostics,
                 objectCache = new
                 {
@@ -7265,6 +7266,11 @@ namespace LibFopSLop.Avalonia.Services
                         // A/B switch for frame-pacing work: stop or resume the 30 Hz pose tick while
                         // leaving the 3D view rendering.
                         _viewModel.PauseAvatarAnimation = ReadFlag(root, "enabled") == false;
+                        break;
+                    case "avatarParallel":
+                        // A/B switch for the per-avatar parallel pose prepass; off keeps the worker's
+                        // serial sampling/pose path for comparison.
+                        _viewModel.AvatarParallelPosingEnabled = ReadFlag(root, "enabled");
                         break;
                     case "constraintsEnabled":
                         // A/B switch for the joint-constraint solver: off leaves constrained .anm

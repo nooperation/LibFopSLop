@@ -138,6 +138,18 @@ namespace LibFopSLop.Avalonia.World
         Vector2 TextureCoordinate,
         Vector4 Color);
 
+    /// <summary>
+    /// One GPU-instanced billboard: center position, half-extent right and up axes (already
+    /// scaled), and the final glow-folded colour. 13 floats = 52 bytes, replacing six 12-float
+    /// vertices (288 bytes) and the per-vertex billboard expansion on the CPU.
+    /// </summary>
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    public readonly record struct WorldParticleInstance(
+        Vector3 Position,
+        Vector3 Right,
+        Vector3 Up,
+        Vector4 Color);
+
     /// <summary>Particles sharing a texture and blend function, ordered back to front.</summary>
     public sealed record WorldParticleBatch(
         Guid TextureId,
@@ -152,6 +164,17 @@ namespace LibFopSLop.Avalonia.World
         /// so the array may be longer than the vertices written this frame.
         /// </summary>
         public int VertexCount { get; init; } = Vertices.Length;
+
+        /// <summary>
+        /// When non-null, this batch is drawn with instancing from a unit quad and these compact
+        /// per-billboard records instead of <see cref="Vertices"/>.
+        /// </summary>
+        public WorldParticleInstance[]? Instances { get; init; }
+
+        /// <summary>Number of valid entries in <see cref="Instances"/>.</summary>
+        public int InstanceCount { get; init; }
+
+        public bool UsesInstancing => Instances is not null;
     }
 
     /// <summary>
@@ -185,6 +208,7 @@ namespace LibFopSLop.Avalonia.World
         private readonly Dictionary<ParticleBatchKey, List<ParticleDraw>> _batchGroups = [];
         private readonly Dictionary<ParticleBatchKey, float> _batchMaxDistances = [];
         private readonly Dictionary<ParticleBatchKey, WorldParticleVertex[]> _batchVertexPools = [];
+        private readonly Dictionary<ParticleBatchKey, WorldParticleInstance[]> _batchInstancePools = [];
         private readonly Dictionary<ParticleBatchKey, int[]> _batchIndexPools = [];
         private readonly List<KeyValuePair<ParticleBatchKey, List<ParticleDraw>>> _orderedGroups = [];
         private readonly List<WorldParticleBatch> _batches = [];
@@ -441,7 +465,8 @@ namespace LibFopSLop.Avalonia.World
         public IReadOnlyList<WorldParticleBatch> CaptureBatches(
             Vector3 cameraPositionRender,
             float maximumDistance,
-            Vector3? viewNormal = null)
+            Vector3? viewNormal = null,
+            bool instancedBillboards = false)
         {
             var vertexNormal = viewNormal is { } provided && provided.LengthSquared() > 0.000001f
                 ? Vector3.Normalize(provided)
@@ -572,6 +597,47 @@ namespace LibFopSLop.Avalonia.World
 
                 indices.AsSpan(0, draws.Count).Sort(
                     (left, right) => draws[right].DistanceSquared.CompareTo(draws[left].DistanceSquared));
+                var useInstances = instancedBillboards;
+                if (useInstances == true)
+                {
+                    // Beams and ribbons keep their dedicated CPU expansion; a batch mixing them
+                    // with plain billboards falls back to the legacy vertex path to preserve order.
+                    foreach (var draw in draws)
+                    {
+                        if ((draw.Flags & (BeamFlag | RibbonFlag)) != 0)
+                        {
+                            useInstances = false;
+                            break;
+                        }
+                    }
+                }
+
+                if (useInstances == true)
+                {
+                    var requiredInstances = draws.Count;
+                    if (_batchInstancePools.TryGetValue(key, out var instances) == false
+                        || instances.Length < requiredInstances)
+                    {
+                        instances = new WorldParticleInstance[Math.Max(requiredInstances, (instances?.Length ?? 0) * 2)];
+                        _batchInstancePools[key] = instances;
+                    }
+
+                    var instanceSpan = instances.AsSpan(0, requiredInstances);
+                    for (var index = 0; index < draws.Count; index++)
+                    {
+                        AddBillboardInstance(ref instanceSpan[index], draws[indices[index]], cameraPositionRender);
+                    }
+
+                    _batches.Add(new WorldParticleBatch(key.TextureId, key.BlendSource, key.BlendDest, Array.Empty<WorldParticleVertex>())
+                    {
+                        Fullbright = key.Fullbright,
+                        VertexCount = 0,
+                        Instances = instances,
+                        InstanceCount = requiredInstances,
+                    });
+                    continue;
+                }
+
                 var requiredVertices = draws.Count * 6;
                 if (_batchVertexPools.TryGetValue(key, out var vertices) == false
                     || vertices.Length < requiredVertices)
@@ -618,10 +684,30 @@ namespace LibFopSLop.Avalonia.World
                 return;
             }
 
+            ComputeBillboardAxes(draw, cameraPosition, out var right, out var up);
+            WriteQuad(vertices, draw.Position, right, up, draw.Scale.X * 0.5f, draw.Scale.Y * 0.5f, color, viewNormal);
+        }
+
+        private static void AddBillboardInstance(ref WorldParticleInstance instance, ParticleDraw draw, Vector3 cameraPosition)
+        {
+            var color = draw.Color;
+            var glow = Math.Clamp(draw.Glow, 0, 1);
+            var rgb = color with { W = 1 } * (1 + glow * 2);
+            color = new Vector4(rgb.X, rgb.Y, rgb.Z, color.W);
+            ComputeBillboardAxes(draw, cameraPosition, out var right, out var up);
+            instance = new WorldParticleInstance(
+                draw.Position,
+                right * (draw.Scale.X * 0.5f),
+                up * (draw.Scale.Y * 0.5f),
+                color);
+        }
+
+        private static void ComputeBillboardAxes(in ParticleDraw draw, Vector3 cameraPosition, out Vector3 right, out Vector3 up)
+        {
             var toCamera = cameraPosition - draw.Position;
             var forward = toCamera.LengthSquared() > 0.000001f ? Vector3.Normalize(toCamera) : Vector3.UnitZ;
-            var right = Vector3.Cross(s_renderUp, forward);
-            var up = Vector3.Cross(forward, right);
+            right = Vector3.Cross(s_renderUp, forward);
+            up = Vector3.Cross(forward, right);
             if ((draw.Flags & FollowVelocityFlag) != 0
                 && TryGetScreenDirection(SecondLifeCoordinates.ToRenderDirection(draw.Velocity), forward, out var velocityUp) == true)
             {
@@ -639,8 +725,6 @@ namespace LibFopSLop.Avalonia.World
                 right = Vector3.Normalize(right);
                 up = Vector3.Normalize(up);
             }
-
-            WriteQuad(vertices, draw.Position, right, up, draw.Scale.X * 0.5f, draw.Scale.Y * 0.5f, color, viewNormal);
         }
 
         private static void AddRibbon(Span<WorldParticleVertex> vertices, ParticleDraw draw, Vector4 color, Vector3 cameraPosition, Vector3 viewNormal)

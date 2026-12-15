@@ -24,6 +24,14 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// </summary>
         public AvatarXmlDump? DumpAvatarXml(Guid avatarId, bool writeFile)
         {
+            lock (_avatarStateLock)
+            {
+                return DumpAvatarXmlCore(avatarId, writeFile);
+            }
+        }
+
+        private AvatarXmlDump? DumpAvatarXmlCore(Guid avatarId, bool writeFile)
+        {
             if (avatarId == Guid.Empty)
             {
                 return null;

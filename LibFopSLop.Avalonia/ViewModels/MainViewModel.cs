@@ -105,7 +105,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private int? _balance;
         private bool _isWindowActive = true;
         private bool _isTranscriptFindVisible;
-        private bool _disposed;
+        private volatile bool _disposed;
         private LastLocation? _lastLocation;
         private DateTimeOffset _lastParcelRefresh = DateTimeOffset.MinValue;
         private bool _parcelRefreshInFlight;
@@ -216,24 +216,11 @@ namespace LibFopSLop.Avalonia.ViewModels
             };
 
             // Body posing runs independently; camera tracking is sampled on presentation frames.
-            // Animation runs below render and normal posts but above the Input-priority event
-            // flood, so body posing keeps advancing without stealing frames from the compositor.
+            // The UI timer is only a lightweight pump: it gates visibility/pause, captures the
+            // avatar forest and signals a dedicated worker thread. The heavy per-avatar posing
+            // runs off the UI thread so it no longer competes with frame scheduling or input.
             _avatarAnimationTimer = new DispatcherTimer(DispatcherPriority.Default) { Interval = TimeSpan.FromMilliseconds(33) };
-            _avatarAnimationTimer.Tick += (_, _) =>
-            {
-                var started = System.Diagnostics.Stopwatch.GetTimestamp();
-                var allocatedStart = GC.GetAllocatedBytesForCurrentThread();
-                try
-                {
-                    AdvanceAvatarAnimations();
-                }
-                finally
-                {
-                    Interlocked.Exchange(ref _lastAnimationTickAllocatedBytes, GC.GetAllocatedBytesForCurrentThread() - allocatedStart);
-                    Interlocked.Exchange(ref _lastAnimationTickMilliseconds, (long)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds);
-                    Interlocked.Increment(ref _animationTickCount);
-                }
-            };
+            _avatarAnimationTimer.Tick += (_, _) => PumpAvatarAnimationTick();
 
             // Region environment transitions run only while a blend is active; the official viewer
             // republishes the blended sky/water uniforms every frame for the transition span
@@ -252,6 +239,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             InitializeMovementCommands();
             InitializeLocalMap();
+            StartAvatarAnimationWorker();
             InitializeRenderFixtureIfRequested();
             ApplyTextureDecodeBudget();
         }
@@ -281,6 +269,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             worldWornRetryMs = Interlocked.Read(ref _worldWornRetryMilliseconds),
             animationTickMs = Interlocked.Read(ref _lastAnimationTickMilliseconds),
             animationTickAllocatedBytes = Interlocked.Read(ref _lastAnimationTickAllocatedBytes),
+            animationPumpMs = Interlocked.Read(ref _animationPumpMilliseconds),
+            animationPumpAllocatedBytes = Interlocked.Read(ref _animationPumpAllocatedBytes),
+            animationDroppedTicks = Interlocked.Read(ref _animationDroppedTicks),
             worldTickAllocatedBytes = Interlocked.Read(ref _lastWorldTickAllocatedBytes),
             lodScanAllocatedBytes = Interlocked.Read(ref _lastLodScanAllocatedBytes),
             radarTickAllocatedBytes = Interlocked.Read(ref _lastRadarTickAllocatedBytes),
@@ -452,19 +443,37 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// the World tab is hidden because nothing consumes the skin frame; the next tick after returning
         /// re-poses every avatar from the live animation clock.
         /// </summary>
-        public bool IsWorldViewVisible { get; set; } = true;
+        public bool IsWorldViewVisible
+        {
+            get => _isWorldViewVisible;
+            set => _isWorldViewVisible = value;
+        }
+
+        private volatile bool _isWorldViewVisible = true;
 
         /// <summary>
         /// Set by <c>MainWindow</c> on activation changes. While the window is inactive the viewport
         /// presents at 4 FPS, so the pose tick is capped at 5 Hz instead of running at 30 Hz.
         /// </summary>
-        public bool IsViewerWindowActive { get; set; } = true;
+        public bool IsViewerWindowActive
+        {
+            get => _isViewerWindowActive;
+            set => _isViewerWindowActive = value;
+        }
+
+        private volatile bool _isViewerWindowActive = true;
 
         /// <summary>
         /// Diagnostics switch for A/B testing frame pacing with and without avatar posing. The
         /// <c>avatarAnimation</c> input action sets this; normal sessions leave it false.
         /// </summary>
-        public bool PauseAvatarAnimation { get; set; }
+        public bool PauseAvatarAnimation
+        {
+            get => _pauseAvatarAnimation;
+            set => _pauseAvatarAnimation = value;
+        }
+
+        private volatile bool _pauseAvatarAnimation;
 
         /// <summary>
         /// Diagnostics switch for A/B testing the .anm joint-constraint solver. Disabling it leaves
@@ -472,7 +481,13 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// with and without the chains. The <c>constraintsEnabled</c> input action sets this;
         /// normal sessions leave it true.
         /// </summary>
-        public bool ConstraintSolvingEnabled { get; set; } = true;
+        public bool ConstraintSolvingEnabled
+        {
+            get => _constraintSolvingEnabled;
+            set => _constraintSolvingEnabled = value;
+        }
+
+        private volatile bool _constraintSolvingEnabled = true;
 
         /// <summary>True after an unexpected disconnect when the reader chose to keep the transcript open.</summary>
         public bool KeepChatOpenAfterDisconnect
@@ -1012,7 +1027,11 @@ namespace LibFopSLop.Avalonia.ViewModels
             _environmentTransitionTimer.Stop();
             _radarTimer.Stop();
             _environmentTransitionTimer.Stop();
-            RenderScene.Clear();
+            lock (_avatarStateLock)
+            {
+                _avatarSessionEpoch++;
+                RenderScene.Clear();
+            }
             ClearCategoryBeacons();
             RenderBanLines = null;
             _hoverFamilyCache.Clear();
@@ -1020,13 +1039,16 @@ namespace LibFopSLop.Avalonia.ViewModels
             _hoverResolvedNames.Clear();
             _hoverNameRequests.Clear();
             _lastHoverTip = null;
-            _avatarLookAt.Clear();
-            _avatarHeadMotions.Clear();
-            _avatarEyeMotions.Clear();
-            _avatarLookAtFadeOuts.Clear();
-            _avatarCloudState.Clear();
-            _avatarTexturesEverLoaded.Clear();
-            _avatarCloudFirstSeen.Clear();
+            lock (_avatarStateLock)
+            {
+                _avatarLookAt.Clear();
+                _avatarHeadMotions.Clear();
+                _avatarEyeMotions.Clear();
+                _avatarLookAtFadeOuts.Clear();
+                _avatarCloudState.Clear();
+                _avatarTexturesEverLoaded.Clear();
+                _avatarCloudFirstSeen.Clear();
+            }
             // RenderScene.Clear() dropped the synthetic cloud texture with the other assets.
             _cloudParticleTextureApplied = false;
             _renderRegionHandle = 0;
@@ -1058,21 +1080,24 @@ namespace LibFopSLop.Avalonia.ViewModels
             _textureDemandPositionsGeneration = -1;
             _missingTextureScanCursor = 0;
             _missingTextureScanGeneration = -1;
-            _avatarAppearanceMaterials.Clear();
-            _avatarAppearanceProportions.Clear();
-            _avatarAppearanceParameters.Clear();
-            _avatarAppearanceGeometry.Clear();
-            _avatarBodyPalettes.Clear();
-            _avatarPhysicsGeometryPending.Clear();
-            _avatarAppearanceOptions.Clear();
-            _avatarAnimationPlaybacks.Clear();
-            _avatarAnimationSignals.Clear();
-            _avatarAnimationRequestSequences.Clear();
-            _avatarAnimationPending.Clear();
-            _avatarAnimationNextAttempt.Clear();
-            _avatarAnimationInFlight.Clear();
-            _avatarLocomotion.Clear();
-            _avatarMotionSamples.Clear();
+            lock (_avatarStateLock)
+            {
+                _avatarAppearanceMaterials.Clear();
+                _avatarAppearanceProportions.Clear();
+                _avatarAppearanceParameters.Clear();
+                _avatarAppearanceGeometry.Clear();
+                _avatarBodyPalettes.Clear();
+                _avatarPhysicsGeometryPending.Clear();
+                _avatarAppearanceOptions.Clear();
+                _avatarAnimationPlaybacks.Clear();
+                _avatarAnimationSignals.Clear();
+                _avatarAnimationRequestSequences.Clear();
+                _avatarAnimationPending.Clear();
+                _avatarAnimationNextAttempt.Clear();
+                _avatarAnimationInFlight.Clear();
+                _avatarLocomotion.Clear();
+                _avatarMotionSamples.Clear();
+            }
             _heldMovementControls = MovementControls.None;
             StopResidentPursuitSilently();
             EndGroupRosterSync();
@@ -1636,7 +1661,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             _environmentTransitionTimer.Stop();
             _radarTimer.Stop();
             _groupRosterSyncTimer.Stop();
-            RenderScene.Clear();
+            StopAvatarAnimationWorker();
+            lock (_avatarStateLock)
+            {
+                _avatarSessionEpoch++;
+                RenderScene.Clear();
+            }
             ClearCategoryBeacons();
             _session.ClientEventReceived -= OnClientEvent;
             _session.SubscriptionFaulted -= OnSubscriptionFaulted;

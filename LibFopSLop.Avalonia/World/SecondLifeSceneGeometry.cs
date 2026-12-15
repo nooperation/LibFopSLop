@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using LibFopSLop.Avalonia.Services;
 
 namespace LibFopSLop.Avalonia.World
 {
@@ -942,6 +943,248 @@ namespace LibFopSLop.Avalonia.World
         // LLVOGrass::updateLOD blade reduction can be verified from /status.
         private static long s_lastGrassObjectCount;
         private static long s_lastGrassBladeCount;
+        private static long s_lastFlexibleEstimateMilliseconds;
+        private static long s_lastFlexibleObjectMilliseconds;
+        private static long s_lastFlexibleBatchMilliseconds;
+        private static int s_lastFlexiblePrimitiveCount;
+        private static int s_lastWornFlexiblePrimitiveCount;
+        private static int s_lastOtherDynamicObjectCount;
+
+        internal static long LastFlexibleEstimateMilliseconds => Interlocked.Read(ref s_lastFlexibleEstimateMilliseconds);
+        internal static long LastFlexibleObjectMilliseconds => Interlocked.Read(ref s_lastFlexibleObjectMilliseconds);
+        internal static long LastFlexibleBatchMilliseconds => Interlocked.Read(ref s_lastFlexibleBatchMilliseconds);
+        internal static int LastFlexiblePrimitiveCount => Volatile.Read(ref s_lastFlexiblePrimitiveCount);
+        internal static int LastWornFlexiblePrimitiveCount => Volatile.Read(ref s_lastWornFlexiblePrimitiveCount);
+        internal static int LastOtherDynamicObjectCount => Volatile.Read(ref s_lastOtherDynamicObjectCount);
+
+        [ThreadStatic]
+        private static List<WorldVertex>? t_cellObjectVertices;
+        [ThreadStatic]
+        private static List<uint>? t_cellObjectIndices;
+        [ThreadStatic]
+        private static List<WorldSurfaceMaterial>? t_cellObjectMaterials;
+
+        private sealed class StaticCellBuildOutcome
+        {
+            public required StaticCellEntry Entry;
+            public WorldStaticCellGeometry? CachedGeometry;
+            public required StaticCellAssembly Assembly;
+            public required Dictionary<Guid, StaticObjectGeometry> ObjectCache;
+            public long ObjectCacheBytes;
+            public long TessellationAllocBytes;
+            public long BatchAllocBytes;
+            public long ObjectLoopTicks;
+            public long BatchTicks;
+            public long PackTicks;
+            public long ObjectsReused;
+            public long ObjectsTessellated;
+            public int ContentReuseKind;
+        }
+
+        private sealed class StaticCellBuildContext
+        {
+            public required WorldSceneSnapshot Scene;
+            public required Vector3 CameraPosition;
+            public required Vector3 RenderCameraPosition;
+            public required float TimeSeconds;
+            public required float VolumeLodFactor;
+            public required Dictionary<uint, WorldSceneObject> ObjectsByLocalId;
+            public required Dictionary<DuplicatePrimKey, int> DuplicateCounts;
+            public required List<WorldSceneObject>?[] CellObjects;
+            public required bool[] CellUncacheable;
+            public required long[] CellSerials;
+            public required IReadOnlyDictionary<Guid, StaticObjectGeometry>?[] CellObjectCaches;
+            public required StaticCellAssembly?[] PreviousAssemblies;
+            public required IReadOnlyDictionary<(int X, int Y), WorldTerrainPatch>? GrassTerrain;
+            public required int[] Cells;
+            public required StaticCellBuildOutcome?[] Outcomes;
+            public required CancellationToken CancellationToken;
+            public Exception? Failure;
+        }
+
+        private static readonly object s_cellPoolGate = new();
+        private static readonly object s_cellBatchGate = new();
+        private static Thread[]? s_cellPoolHelpers;
+        private static StaticCellBuildContext? s_cellPoolContext;
+        private static int[]? s_cellPoolCells;
+        private static long s_cellPoolGeneration;
+        private static int s_cellPoolCount;
+        private static int s_cellPoolNextIndex;
+        private static int s_cellPoolClaimed;
+        private static int s_cellPoolCompleted;
+
+        private static void EnsureStaticCellHelpers()
+        {
+            if (s_cellPoolHelpers is not null)
+            {
+                return;
+            }
+
+            lock (s_cellPoolGate)
+            {
+                if (s_cellPoolHelpers is not null)
+                {
+                    return;
+                }
+
+                var helperCount = Math.Min(3, Math.Max(0, WorldWorkBudget.Capacity - 1));
+                var helpers = new Thread[helperCount];
+                for (var index = 0; index < helperCount; index++)
+                {
+                    var helper = new Thread(StaticCellHelperLoop)
+                    {
+                        Name = "Static cell worker",
+                        IsBackground = true,
+                    };
+                    helpers[index] = helper;
+                    helper.Start();
+                }
+
+                s_cellPoolHelpers = helpers;
+            }
+        }
+
+        private static void StaticCellHelperLoop()
+        {
+            var lastGeneration = 0L;
+            while (true)
+            {
+                StaticCellBuildContext context;
+                long generation;
+                lock (s_cellPoolGate)
+                {
+                    while (s_cellPoolGeneration == lastGeneration)
+                    {
+                        Monitor.Wait(s_cellPoolGate);
+                    }
+
+                    generation = s_cellPoolGeneration;
+                    lastGeneration = generation;
+                    context = s_cellPoolContext!;
+                }
+
+                try
+                {
+                    RunStaticCellItems(context, generation, isCaller: false);
+                }
+                catch (Exception exception)
+                {
+                    DiagnosticsHub.Record("renderer", "Static cell worker failed.", new
+                    {
+                        type = exception.GetType().Name,
+                        message = exception.Message,
+                    });
+                }
+            }
+        }
+
+        private static void RunStaticCellBatch(StaticCellBuildContext context)
+        {
+            lock (s_cellBatchGate)
+            {
+                EnsureStaticCellHelpers();
+                long generation;
+                lock (s_cellPoolGate)
+                {
+                    s_cellPoolContext = context;
+                    s_cellPoolCells = context.Cells;
+                    s_cellPoolCount = context.Cells.Length;
+                    s_cellPoolNextIndex = 0;
+                    s_cellPoolClaimed = 0;
+                    s_cellPoolCompleted = 0;
+                    generation = ++s_cellPoolGeneration;
+                    Monitor.PulseAll(s_cellPoolGate);
+                }
+
+                RunStaticCellItems(context, generation, isCaller: true);
+
+                lock (s_cellPoolGate)
+                {
+                    while (s_cellPoolCompleted < s_cellPoolClaimed)
+                    {
+                        Monitor.Wait(s_cellPoolGate);
+                    }
+
+                    s_cellPoolContext = null;
+                    s_cellPoolCells = null;
+                }
+            }
+        }
+
+        private static void RunStaticCellItems(StaticCellBuildContext context, long generation, bool isCaller)
+        {
+            while (true)
+            {
+                if (context.CancellationToken.IsCancellationRequested == true)
+                {
+                    return;
+                }
+
+                lock (s_cellPoolGate)
+                {
+                    if (s_cellPoolGeneration != generation
+                        || s_cellPoolNextIndex >= s_cellPoolCount
+                        || context.CancellationToken.IsCancellationRequested == true)
+                    {
+                        return;
+                    }
+                }
+
+                WorldWorkLease lease = default;
+                if (isCaller == false)
+                {
+                    try
+                    {
+                        // Static cells are on the world-visible critical path; run them ahead of
+                        // queued texture/geometry decodes while the parent build holds its lease.
+                        lease = WorldWorkBudget.Enter(WorldWorkPriority.High, context.CancellationToken);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return;
+                    }
+                }
+
+                int cell;
+                lock (s_cellPoolGate)
+                {
+                    if (s_cellPoolGeneration != generation
+                        || s_cellPoolNextIndex >= s_cellPoolCount
+                        || context.CancellationToken.IsCancellationRequested == true)
+                    {
+                        lease.Dispose();
+                        return;
+                    }
+
+                    cell = s_cellPoolCells![s_cellPoolNextIndex++];
+                    s_cellPoolClaimed++;
+                }
+
+                try
+                {
+                    context.Outcomes[cell] = BuildStaticCellOutcome(context, cell);
+                }
+                catch (OperationCanceledException)
+                {
+                }
+                catch (Exception exception)
+                {
+                    Interlocked.CompareExchange(ref context.Failure, exception, null);
+                }
+                finally
+                {
+                    lease.Dispose();
+                    lock (s_cellPoolGate)
+                    {
+                        s_cellPoolCompleted++;
+                        if (s_cellPoolCompleted >= s_cellPoolClaimed)
+                        {
+                            Monitor.PulseAll(s_cellPoolGate);
+                        }
+                    }
+                }
+            }
+        }
 
         /// <summary>Wall time spent building terrain and water in the most recent static build.</summary>
         public static long LastTerrainPhaseMilliseconds => Interlocked.Read(ref s_lastTerrainPhaseMilliseconds);
@@ -1041,7 +1284,8 @@ namespace LibFopSLop.Avalonia.World
             Guid excludeWornAvatarId = default,
             IReadOnlySet<Guid>? hiddenObjects = null,
             WorldVertex[]? reuseVertices = null,
-            uint[]? reuseIndices = null)
+            uint[]? reuseIndices = null,
+            CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(scene);
             if (geometryFilter != WorldGeometryFilter.Flexible)
@@ -1077,7 +1321,8 @@ namespace LibFopSLop.Avalonia.World
                     excludeWornAvatarId,
                     hiddenObjects,
                     reuseVertices,
-                    reuseIndices);
+                    reuseIndices,
+                    cancellationToken);
             }
             finally
             {
@@ -1108,9 +1353,15 @@ namespace LibFopSLop.Avalonia.World
             Guid excludeWornAvatarId = default,
             IReadOnlySet<Guid>? hiddenObjects = null,
             WorldVertex[]? reuseVertices = null,
-            uint[]? reuseIndices = null)
+            uint[]? reuseIndices = null,
+            CancellationToken cancellationToken = default)
         {
             var buildStarted = Stopwatch.GetTimestamp();
+            if (geometryFilter == WorldGeometryFilter.Flexible)
+            {
+                WorldVolumeMeshBuilder.ResetFlexibleTiming();
+            }
+
             var slots = new List<MaterialSlot>();
             var hasAnimatedObjects = false;
             var hasDynamicPrims = false;
@@ -1127,6 +1378,10 @@ namespace LibFopSLop.Avalonia.World
             // ~230 MB allocated by every region rebuild.
             long estimatedVertices = 0;
             var dynamicOnly = geometryFilter == WorldGeometryFilter.Flexible;
+            var estimateStarted = Stopwatch.GetTimestamp();
+            var flexiblePrimitiveCount = 0;
+            var wornFlexiblePrimitiveCount = 0;
+            var otherDynamicObjectCount = 0;
             foreach (var worldObject in scene.Objects)
             {
                 var worn = WorldAttachmentHierarchy.IsWorn(worldObject, objectsByLocalId);
@@ -1160,11 +1415,32 @@ namespace LibFopSLop.Avalonia.World
                     {
                         continue;
                     }
+
+                    if (WorldVolumeMeshBuilder.IsFlexible(worldObject) == true)
+                    {
+                        flexiblePrimitiveCount++;
+                        if (worn == true)
+                        {
+                            wornFlexiblePrimitiveCount++;
+                        }
+                    }
+                    else
+                    {
+                        otherDynamicObjectCount++;
+                    }
                 }
 
                 estimatedVertices += worldObject.Geometry is { Positions.Length: > 0 } geometry
                     ? geometry.Positions.Length
                     : 384;
+            }
+
+            if (dynamicOnly == true)
+            {
+                Interlocked.Exchange(ref s_lastFlexibleEstimateMilliseconds, (long)Stopwatch.GetElapsedTime(estimateStarted).TotalMilliseconds);
+                Volatile.Write(ref s_lastFlexiblePrimitiveCount, flexiblePrimitiveCount);
+                Volatile.Write(ref s_lastWornFlexiblePrimitiveCount, wornFlexiblePrimitiveCount);
+                Volatile.Write(ref s_lastOtherDynamicObjectCount, otherDynamicObjectCount);
             }
 
             var vertexCapacity = (int)Math.Clamp(estimatedVertices, 4096, 2_000_000);
@@ -1399,7 +1675,8 @@ namespace LibFopSLop.Avalonia.World
                     out hasDynamicPrims,
                     hiddenAvatars,
                     animeshPalettes,
-                    hiddenObjects);
+                    hiddenObjects,
+                    cancellationToken);
 
                 if (cachedBaseEntry is null)
                 {
@@ -1889,6 +2166,10 @@ namespace LibFopSLop.Avalonia.World
             {
                 Interlocked.Exchange(ref s_lastObjectPhaseMilliseconds, (long)Stopwatch.GetElapsedTime(objectPhaseStarted).TotalMilliseconds);
             }
+            else
+            {
+                Interlocked.Exchange(ref s_lastFlexibleObjectMilliseconds, (long)Stopwatch.GetElapsedTime(objectPhaseStarted).TotalMilliseconds);
+            }
 
             var batchPhaseStarted = Stopwatch.GetTimestamp();
             if (useStaticCells == false
@@ -1922,6 +2203,10 @@ namespace LibFopSLop.Avalonia.World
             if (geometryFilter != WorldGeometryFilter.Flexible)
             {
                 Interlocked.Exchange(ref s_lastBatchPhaseMilliseconds, (long)Stopwatch.GetElapsedTime(batchPhaseStarted).TotalMilliseconds);
+            }
+            else
+            {
+                Interlocked.Exchange(ref s_lastFlexibleBatchMilliseconds, (long)Stopwatch.GetElapsedTime(batchPhaseStarted).TotalMilliseconds);
             }
             return mesh with
             {
@@ -1978,7 +2263,8 @@ namespace LibFopSLop.Avalonia.World
             out bool hasDynamicPrims,
             IReadOnlySet<Guid>? hiddenAvatars = null,
             IReadOnlyDictionary<Guid, Matrix4x4[]>? animeshPalettes = null,
-            IReadOnlySet<Guid>? hiddenObjects = null)
+            IReadOnlySet<Guid>? hiddenObjects = null,
+            CancellationToken cancellationToken = default)
         {
             var cellBuildStarted = Stopwatch.GetTimestamp();
             hasAnimatedObjects = false;
@@ -2016,9 +2302,6 @@ namespace LibFopSLop.Avalonia.World
             // cell is rebuilt when an animation starts or stops.
             var cellPaletteSerials = new long[WorldScene.StaticCellCount];
             var partitionAllocStarted = GC.GetAllocatedBytesForCurrentThread();
-            // Grass blades sample the terrain height (LLVOGrass::plantBlades); build the patch table
-            // only when a grass object is actually tessellated.
-            IReadOnlyDictionary<(int X, int Y), WorldTerrainPatch>? grassTerrain = null;
 
             // First pass collects scene metadata (which cached cells still need) and partitions the
             // geometry-buildable objects by cell.
@@ -2202,6 +2485,7 @@ namespace LibFopSLop.Avalonia.World
                 }
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             cache.BeginBuild(scene.StaticCellEpoch, scene.Generation);
             Interlocked.Exchange(ref s_lastAssembleCopyTicks, 0);
             Interlocked.Exchange(ref s_lastAssembleMaterialTicks, 0);
@@ -2222,6 +2506,11 @@ namespace LibFopSLop.Avalonia.World
                 ref s_lastCellPartitionMilliseconds,
                 (long)Stopwatch.GetElapsedTime(cellBuildStarted).TotalMilliseconds);
             var cellLoopStarted = Stopwatch.GetTimestamp();
+            var cellCount = WorldScene.StaticCellCount;
+            var cellSerials = new long[cellCount];
+            var cellObjectCaches = new IReadOnlyDictionary<Guid, StaticObjectGeometry>?[cellCount];
+            var cellPreviousAssemblies = new StaticCellAssembly?[cellCount];
+            var cellBuildCells = new List<int>(cellCount);
             long reusedCells = 0;
             long rebuiltCells = 0;
             long contentReusedCells = 0;
@@ -2232,14 +2521,18 @@ namespace LibFopSLop.Avalonia.World
             long cellObjectLoopTicks = 0;
             long cellBatchTicks = 0;
             long cellPackTicks = 0;
-            // Per-object scratch: objects are tessellated one at a time and converted into compact
-            // cell-ready fragments, so the largest single object (not the whole cell) sizes these.
-            var objectVertices = new List<WorldVertex>();
-            var objectIndices = new List<uint>();
-            var objectMaterials = new List<WorldSurfaceMaterial>();
-            for (var cell = 0; cell < WorldScene.StaticCellCount; cell++)
+            long contentReuseNoPrevious = 0;
+            long contentReuseAlphaMismatch = 0;
+            long contentReuseCameraMismatch = 0;
+            long contentReuseFragmentMismatch = 0;
+
+            // Replay cache hits and snapshot per-cell cache inputs on the build thread. This keeps
+            // all cache reads/writes and LRU bookkeeping deterministic and serial; only pure cell
+            // tessellation/assembly runs on the bounded helper set below.
+            for (var cell = 0; cell < cellCount; cell++)
             {
                 var cellSerial = HashCode.Combine(scene.StaticCellSerials[cell], cellPaletteSerials[cell]);
+                cellSerials[cell] = cellSerial;
                 var cacheable = cellUncacheable[cell] == false;
                 if (cacheable == true
                     && reuseCells == true
@@ -2281,8 +2574,203 @@ namespace LibFopSLop.Avalonia.World
                     continue;
                 }
 
-                rebuiltCells++;
-                var objectCache = reuseCells == true ? cache.GetObjectCache(cell) : null;
+                cellBuildCells.Add(cell);
+                cellObjectCaches[cell] = reuseCells == true ? cache.GetObjectCache(cell) : null;
+                cellPreviousAssemblies[cell] = cache.GetAssembly(cell);
+            }
+
+            if (cellBuildCells.Count > 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (cellBuildCells.Count > 1)
+                {
+                    // Near cells claim first so the visible part of the region finishes early on the
+                    // bounded helper set. Cache publication still merges in cell-index order.
+                    cellBuildCells.Sort((left, right) =>
+                    {
+                        var distance = StaticCellDistanceSquared(left, cameraPosition)
+                            .CompareTo(StaticCellDistanceSquared(right, cameraPosition));
+                        return distance != 0 ? distance : left.CompareTo(right);
+                    });
+                }
+
+                var hasStaticGrass = false;
+                foreach (var buildCell in cellBuildCells)
+                {
+                    var cellObjectList = cellObjects[buildCell];
+                    if (cellObjectList is null)
+                    {
+                        continue;
+                    }
+
+                    foreach (var candidate in cellObjectList)
+                    {
+                        if (candidate.Shape == WorldPrimitiveShape.Grass)
+                        {
+                            hasStaticGrass = true;
+                            break;
+                        }
+                    }
+
+                    if (hasStaticGrass == true)
+                    {
+                        break;
+                    }
+                }
+
+                var context = new StaticCellBuildContext
+                {
+                    Scene = scene,
+                    CameraPosition = cameraPosition,
+                    RenderCameraPosition = renderCameraPosition,
+                    TimeSeconds = timeSeconds,
+                    VolumeLodFactor = volumeLodFactor,
+                    ObjectsByLocalId = objectsByLocalId,
+                    DuplicateCounts = duplicateCounts,
+                    CellObjects = cellObjects,
+                    CellUncacheable = cellUncacheable,
+                    CellSerials = cellSerials,
+                    CellObjectCaches = cellObjectCaches,
+                    PreviousAssemblies = cellPreviousAssemblies,
+                    GrassTerrain = hasStaticGrass == true ? WorldSnapshotIndex.TerrainByCoordinate(scene) : null,
+                    Cells = cellBuildCells.ToArray(),
+                    Outcomes = new StaticCellBuildOutcome?[cellCount],
+                    CancellationToken = cancellationToken,
+                };
+                RunStaticCellBatch(context);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (context.Failure is { } failure)
+                {
+                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+                }
+
+                // Deterministic merge in cell order: cache publication, LRU eviction order and
+                // diagnostics counters match the old serial loop.
+                for (var cell = 0; cell < cellCount; cell++)
+                {
+                    if (context.Outcomes[cell] is not { } outcome)
+                    {
+                        continue;
+                    }
+
+                    rebuiltCells++;
+                    cellEntries[cell] = outcome.Entry;
+                    if (outcome.CachedGeometry is { } cachedGeometry && cellUncacheable[cell] == false)
+                    {
+                        cache.Store(cell, cellSerials[cell], cachedGeometry);
+                    }
+
+                    cache.StoreAssembly(cell, outcome.Assembly);
+                    cache.StoreObjectCache(cell, outcome.ObjectCache, outcome.ObjectCacheBytes);
+                    cache.NoteObjectReuse(outcome.ObjectsReused);
+                    cache.NoteObjectTessellated(outcome.ObjectsTessellated);
+                    objectsReused += outcome.ObjectsReused;
+                    objectsTessellated += outcome.ObjectsTessellated;
+                    tessellationAllocBytes += outcome.TessellationAllocBytes;
+                    batchAllocBytes += outcome.BatchAllocBytes;
+                    cellObjectLoopTicks += outcome.ObjectLoopTicks;
+                    cellBatchTicks += outcome.BatchTicks;
+                    cellPackTicks += outcome.PackTicks;
+                    switch (outcome.ContentReuseKind)
+                    {
+                        case 0:
+                            contentReusedCells++;
+                            break;
+                        case 1:
+                            contentReuseNoPrevious++;
+                            break;
+                        case 2:
+                            contentReuseAlphaMismatch++;
+                            break;
+                        case 3:
+                            contentReuseCameraMismatch++;
+                            break;
+                        case 4:
+                            contentReuseFragmentMismatch++;
+                            break;
+                    }
+                }
+
+                Interlocked.Exchange(ref s_lastContentReuseNoPrevious, contentReuseNoPrevious);
+                Interlocked.Exchange(ref s_lastContentReuseAlphaMismatch, contentReuseAlphaMismatch);
+                Interlocked.Exchange(ref s_lastContentReuseCameraMismatch, contentReuseCameraMismatch);
+                Interlocked.Exchange(ref s_lastContentReuseFragmentMismatch, contentReuseFragmentMismatch);
+            }
+
+            if (cachedBase is null && vertices.Count == 0 && hasDynamicPrims == false)
+            {
+                // Preserve the old empty-scene fallback quad as the base batch.
+                AddCheckerboard(vertices, indices, cameraPosition);
+                if (slots.Count > 0)
+                {
+                    slots[0] = new MaterialSlot(new WorldSurfaceMaterial(), false, Array.Empty<Guid>(), Array.Empty<float>(), Array.Empty<float>());
+                }
+
+                baseVertices = vertices.ToArray();
+                baseBatches = BuildBatchSet(vertices, indices, slots, cameraPosition);
+                indices.Clear();
+            }
+
+            var baseCell = cachedBase;
+            if (baseCell is null)
+            {
+                var (baseCenter, baseRadius) = ComputeBounds(baseVertices, 0, baseVertices.Length);
+                baseCell = new StaticCellEntry(
+                    baseVertices,
+                    baseBatches,
+                    false,
+                    baseCenter,
+                    baseRadius,
+                    basePickTable,
+                    baseMaterials);
+            }
+
+            Interlocked.Exchange(ref s_lastCellTessellationAllocBytes, tessellationAllocBytes);
+            Interlocked.Exchange(ref s_lastCellBatchAllocBytes, batchAllocBytes);
+            Interlocked.Exchange(
+                ref s_lastCellLoopMilliseconds,
+                (long)Stopwatch.GetElapsedTime(cellLoopStarted).TotalMilliseconds);
+            Interlocked.Exchange(ref s_lastCellsReused, reusedCells);
+            Interlocked.Exchange(ref s_lastCellsRebuilt, rebuiltCells);
+            Interlocked.Exchange(ref s_lastCellsContentReused, contentReusedCells);
+            Interlocked.Exchange(ref s_lastObjectsReused, objectsReused);
+            Interlocked.Exchange(ref s_lastObjectsTessellated, objectsTessellated);
+            Interlocked.Exchange(
+                ref s_lastCellObjectLoopMilliseconds,
+                (long)(cellObjectLoopTicks * 1000.0 / Stopwatch.Frequency));
+            Interlocked.Exchange(
+                ref s_lastCellBatchMilliseconds,
+                (long)(cellBatchTicks * 1000.0 / Stopwatch.Frequency));
+            Interlocked.Exchange(
+                ref s_lastCellPackMilliseconds,
+                (long)(cellPackTicks * 1000.0 / Stopwatch.Frequency));
+            return new StaticCellBatchResult(baseCell, cellEntries);
+        }
+
+        private static StaticCellBuildOutcome BuildStaticCellOutcome(StaticCellBuildContext context, int cell)
+        {
+            var scene = context.Scene;
+            var cameraPosition = context.CameraPosition;
+            var renderCameraPosition = context.RenderCameraPosition;
+            var timeSeconds = context.TimeSeconds;
+            var volumeLodFactor = context.VolumeLodFactor;
+            var objectsByLocalId = context.ObjectsByLocalId;
+            var duplicateCounts = context.DuplicateCounts;
+            var cellObjects = context.CellObjects;
+            var cellUncacheable = context.CellUncacheable;
+            var grassTerrain = context.GrassTerrain;
+            var cacheable = cellUncacheable[cell] == false;
+            var objectVertices = t_cellObjectVertices ??= [];
+            var objectIndices = t_cellObjectIndices ??= [];
+            var objectMaterials = t_cellObjectMaterials ??= [];
+            long tessellationAllocBytes = 0;
+            long batchAllocBytes = 0;
+            long objectsReused = 0;
+            long objectsTessellated = 0;
+            long cellObjectLoopTicks = 0;
+            long cellBatchTicks = 0;
+            long cellPackTicks = 0;
+                var objectCache = context.CellObjectCaches[cell];
                 var rebuiltObjectCache = new Dictionary<Guid, StaticObjectGeometry>();
                 long rebuiltObjectCacheBytes = 0;
                 var fragments = new List<(Guid ObjectId, StaticObjectGeometry Geometry)>();
@@ -2373,7 +2861,6 @@ namespace LibFopSLop.Avalonia.World
                         {
                             geometry = cachedObject;
                             objectsReused++;
-                            cache.NoteObjectReuse();
                             if (worldObject.Shape == WorldPrimitiveShape.Tree)
                             {
                                 Interlocked.Increment(ref s_lastTreeLodCounts[treeLod]);
@@ -2388,7 +2875,6 @@ namespace LibFopSLop.Avalonia.World
                         else
                         {
                             objectsTessellated++;
-                            cache.NoteObjectTessellated();
                             objectVertices.Clear();
                             objectIndices.Clear();
                             objectMaterials.Clear();
@@ -2490,28 +2976,26 @@ namespace LibFopSLop.Avalonia.World
                 // (redundant updates, transforms that did not affect this cell, texture churn). If the
                 // fragment sequence is reference-identical and texture/camera inputs match, the
                 // assembled arrays and GPU cell are unchanged, so reuse them and mark the cell reused.
-                var previousAssembly = cache.GetAssembly(cell);
-                var canReuseContent = false;
+                var previousAssembly = context.PreviousAssemblies[cell];
+                var contentReuseKind = 0;
                 if (previousAssembly is null)
                 {
-                    Interlocked.Increment(ref s_lastContentReuseNoPrevious);
+                    contentReuseKind = 1;
                 }
                 else if (previousAssembly.TextureAlphaRevision != scene.TextureAlphaRevision)
                 {
-                    Interlocked.Increment(ref s_lastContentReuseAlphaMismatch);
+                    contentReuseKind = 2;
                 }
                 else if (previousAssembly.HasBlend == true && previousAssembly.CameraPosition != renderCameraPosition)
                 {
-                    Interlocked.Increment(ref s_lastContentReuseCameraMismatch);
+                    contentReuseKind = 3;
                 }
                 else if (previousAssembly.Matches(fragments) == false)
                 {
-                    Interlocked.Increment(ref s_lastContentReuseFragmentMismatch);
+                    contentReuseKind = 4;
                 }
-                else
-                {
-                    canReuseContent = true;
-                }
+
+                var canReuseContent = contentReuseKind == 0;
 
                 if (canReuseContent == true)
                 {
@@ -2552,20 +3036,16 @@ namespace LibFopSLop.Avalonia.World
                         PickTags = previousGeometry.PickTags,
                         PickVertexObjects = previousGeometry.PickVertexObjects,
                     };
-                    if (cacheable == true)
-                    {
-                        cache.Store(cell, cellSerial, reusedGeometry);
-                    }
-
-                    cache.StoreAssembly(cell, new StaticCellAssembly
+                    var reuseCachedGeometry = cacheable == true ? reusedGeometry : null;
+                    var reusedAssembly = new StaticCellAssembly
                     {
                         Fragments = assembly.Fragments,
                         Geometry = reusedGeometry,
                         CameraPosition = renderCameraPosition,
                         TextureAlphaRevision = scene.TextureAlphaRevision,
                         HasBlend = assembly.HasBlend,
-                    });
-                    cellEntries[cell] = new StaticCellEntry(
+                    };
+                    var reusedEntry = new StaticCellEntry(
                         Array.Empty<WorldVertex>(),
                         new BatchSet(reusedGeometry.LocalIndices, reusedBatches),
                         true,
@@ -2576,10 +3056,23 @@ namespace LibFopSLop.Avalonia.World
                         reusedGeometry.PackedVertices,
                         reusedGeometry.PickTags,
                         reusedGeometry.PickVertexObjects);
-                    contentReusedCells++;
-                    cache.StoreObjectCache(cell, rebuiltObjectCache, rebuiltObjectCacheBytes);
                     batchAllocBytes += GC.GetAllocatedBytesForCurrentThread() - batchAllocStarted;
-                    continue;
+                    return new StaticCellBuildOutcome
+                    {
+                        Entry = reusedEntry,
+                        CachedGeometry = reuseCachedGeometry,
+                        Assembly = reusedAssembly,
+                        ObjectCache = rebuiltObjectCache,
+                        ObjectCacheBytes = rebuiltObjectCacheBytes,
+                        TessellationAllocBytes = tessellationAllocBytes,
+                        BatchAllocBytes = batchAllocBytes,
+                        ObjectLoopTicks = cellObjectLoopTicks,
+                        BatchTicks = cellBatchTicks,
+                        PackTicks = cellPackTicks,
+                        ObjectsReused = objectsReused,
+                        ObjectsTessellated = objectsTessellated,
+                        ContentReuseKind = 0,
+                    };
                 }
 
                 var cellBatchStarted = Stopwatch.GetTimestamp();
@@ -2594,6 +3087,8 @@ namespace LibFopSLop.Avalonia.World
                 var cellPickTable = assembled.PickTable;
                 var cellCenter = assembled.Center;
                 var cellRadius = assembled.Radius;
+                WorldStaticCellGeometry? storedCachedGeometry = null;
+                StaticCellAssembly? storedAssemblyForOutcome = null;
                 {
                     var storedGeometry = new WorldStaticCellGeometry(
                         Array.Empty<WorldVertex>(),
@@ -2609,10 +3104,7 @@ namespace LibFopSLop.Avalonia.World
                         PickTags = pickTags,
                         PickVertexObjects = pickVertexObjects,
                     };
-                    if (cacheable == true)
-                    {
-                        cache.Store(cell, cellSerial, storedGeometry);
-                    }
+                    storedCachedGeometry = cacheable == true ? storedGeometry : null;
 
                     var hasBlend = false;
                     for (var batchIndex = 0; batchIndex < storedBatches.Length; batchIndex++)
@@ -2624,17 +3116,17 @@ namespace LibFopSLop.Avalonia.World
                         }
                     }
 
-                    cache.StoreAssembly(cell, new StaticCellAssembly
+                    storedAssemblyForOutcome = new StaticCellAssembly
                     {
                         Fragments = fragments.ToArray(),
                         Geometry = storedGeometry,
                         CameraPosition = renderCameraPosition,
                         TextureAlphaRevision = scene.TextureAlphaRevision,
                         HasBlend = hasBlend,
-                    });
+                    };
                 }
 
-                cellEntries[cell] = new StaticCellEntry(
+                var storedEntry = new StaticCellEntry(
                     Array.Empty<WorldVertex>(),
                     new BatchSet(storedIndices, storedBatches),
                     false,
@@ -2645,58 +3137,23 @@ namespace LibFopSLop.Avalonia.World
                     packedVertices,
                     pickTags,
                     pickVertexObjects);
-                cache.StoreObjectCache(cell, rebuiltObjectCache, rebuiltObjectCacheBytes);
                 batchAllocBytes += GC.GetAllocatedBytesForCurrentThread() - batchAllocStarted;
-            }
-
-            if (cachedBase is null && vertices.Count == 0 && hasDynamicPrims == false)
-            {
-                // Preserve the old empty-scene fallback quad as the base batch.
-                AddCheckerboard(vertices, indices, cameraPosition);
-                if (slots.Count > 0)
+                return new StaticCellBuildOutcome
                 {
-                    slots[0] = new MaterialSlot(new WorldSurfaceMaterial(), false, Array.Empty<Guid>(), Array.Empty<float>(), Array.Empty<float>());
-                }
-
-                baseVertices = vertices.ToArray();
-                baseBatches = BuildBatchSet(vertices, indices, slots, cameraPosition);
-                indices.Clear();
-            }
-
-            var baseCell = cachedBase;
-            if (baseCell is null)
-            {
-                var (baseCenter, baseRadius) = ComputeBounds(baseVertices, 0, baseVertices.Length);
-                baseCell = new StaticCellEntry(
-                    baseVertices,
-                    baseBatches,
-                    false,
-                    baseCenter,
-                    baseRadius,
-                    basePickTable,
-                    baseMaterials);
-            }
-
-            Interlocked.Exchange(ref s_lastCellTessellationAllocBytes, tessellationAllocBytes);
-            Interlocked.Exchange(ref s_lastCellBatchAllocBytes, batchAllocBytes);
-            Interlocked.Exchange(
-                ref s_lastCellLoopMilliseconds,
-                (long)Stopwatch.GetElapsedTime(cellLoopStarted).TotalMilliseconds);
-            Interlocked.Exchange(ref s_lastCellsReused, reusedCells);
-            Interlocked.Exchange(ref s_lastCellsRebuilt, rebuiltCells);
-            Interlocked.Exchange(ref s_lastCellsContentReused, contentReusedCells);
-            Interlocked.Exchange(ref s_lastObjectsReused, objectsReused);
-            Interlocked.Exchange(ref s_lastObjectsTessellated, objectsTessellated);
-            Interlocked.Exchange(
-                ref s_lastCellObjectLoopMilliseconds,
-                (long)(cellObjectLoopTicks * 1000.0 / Stopwatch.Frequency));
-            Interlocked.Exchange(
-                ref s_lastCellBatchMilliseconds,
-                (long)(cellBatchTicks * 1000.0 / Stopwatch.Frequency));
-            Interlocked.Exchange(
-                ref s_lastCellPackMilliseconds,
-                (long)(cellPackTicks * 1000.0 / Stopwatch.Frequency));
-            return new StaticCellBatchResult(baseCell, cellEntries);
+                    Entry = storedEntry,
+                    CachedGeometry = storedCachedGeometry,
+                    Assembly = storedAssemblyForOutcome!,
+                    ObjectCache = rebuiltObjectCache,
+                    ObjectCacheBytes = rebuiltObjectCacheBytes,
+                    TessellationAllocBytes = tessellationAllocBytes,
+                    BatchAllocBytes = batchAllocBytes,
+                    ObjectLoopTicks = cellObjectLoopTicks,
+                    BatchTicks = cellBatchTicks,
+                    PackTicks = cellPackTicks,
+                    ObjectsReused = objectsReused,
+                    ObjectsTessellated = objectsTessellated,
+                    ContentReuseKind = contentReuseKind,
+                };
         }
 
         private static (Vector3 Center, float Radius) ComputeBounds(
@@ -2754,6 +3211,17 @@ namespace LibFopSLop.Avalonia.World
             var x = Math.Clamp((int)MathF.Floor(regionPosition.X / WorldScene.StaticCellSize), 0, WorldScene.StaticCellGrid - 1);
             var y = Math.Clamp((int)MathF.Floor(regionPosition.Y / WorldScene.StaticCellSize), 0, WorldScene.StaticCellGrid - 1);
             return y * WorldScene.StaticCellGrid + x;
+        }
+
+        private static float StaticCellDistanceSquared(int cell, Vector3 regionPosition)
+        {
+            var x = cell % WorldScene.StaticCellGrid;
+            var y = cell / WorldScene.StaticCellGrid;
+            var centerX = (x + 0.5f) * WorldScene.StaticCellSize;
+            var centerY = (y + 0.5f) * WorldScene.StaticCellSize;
+            var dx = regionPosition.X - centerX;
+            var dy = regionPosition.Y - centerY;
+            return (dx * dx) + (dy * dy);
         }
 
         private static Vector3? TryResolveObjectPosition(

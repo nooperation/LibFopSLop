@@ -111,6 +111,14 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void RefreshNameTagDirectory()
         {
+            lock (_avatarStateLock)
+            {
+                RefreshNameTagDirectoryCore();
+            }
+        }
+
+        private void RefreshNameTagDirectoryCore()
+        {
             if (_fixtureNameTagDirectory is not null)
             {
                 // The fixture crowd has no roster; rebuild its synthetic tags so diagnostics
@@ -769,8 +777,11 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 if (changed.Change == SceneChange.Removed)
                 {
-                    _avatarAppearanceMaterials.Remove(changed.Entity.Id);
-                    _avatarAppearanceProportions.Remove(changed.Entity.Id);
+                    lock (_avatarStateLock)
+                    {
+                        _avatarAppearanceMaterials.Remove(changed.Entity.Id);
+                        _avatarAppearanceProportions.Remove(changed.Entity.Id);
+                    }
                     _selfNameValues = null;
                     ForgetAvatarAnimationState(changed.Entity.Id);
                     RenderScene.Remove(changed.Entity.Id);
@@ -791,9 +802,15 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             if (changed.Change == SceneChange.Removed)
             {
-                _avatarAppearanceMaterials.Remove(changed.Entity.Id);
-                _avatarAppearanceProportions.Remove(changed.Entity.Id);
-                _avatarTitles.Remove(changed.Entity.Id);
+                lock (_avatarStateLock)
+                {
+                    _avatarAppearanceMaterials.Remove(changed.Entity.Id);
+                    _avatarAppearanceProportions.Remove(changed.Entity.Id);
+                }
+                lock (_avatarStateLock)
+                {
+                    _avatarTitles.Remove(changed.Entity.Id);
+                }
                 ForgetAvatarAnimationState(changed.Entity.Id);
                 var wasTracked = _avatarPositions.Remove(changed.Entity.Id);
                 RenderScene.Remove(changed.Entity.Id);
@@ -881,26 +898,29 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return false;
             }
 
-            var title = entity.NameValues.TryGetValue("Title", out var value) ? value?.Trim() ?? string.Empty : string.Empty;
-            var hadTitle = _avatarTitles.TryGetValue(entity.Id, out var previous);
-            if (title.Length == 0)
+            lock (_avatarStateLock)
             {
-                if (hadTitle == false)
+                var title = entity.NameValues.TryGetValue("Title", out var value) ? value?.Trim() ?? string.Empty : string.Empty;
+                var hadTitle = _avatarTitles.TryGetValue(entity.Id, out var previous);
+                if (title.Length == 0)
+                {
+                    if (hadTitle == false)
+                    {
+                        return false;
+                    }
+
+                    _avatarTitles.Remove(entity.Id);
+                    return true;
+                }
+
+                if (hadTitle == true && string.Equals(previous, title, StringComparison.Ordinal) == true)
                 {
                     return false;
                 }
 
-                _avatarTitles.Remove(entity.Id);
+                _avatarTitles[entity.Id] = title;
                 return true;
             }
-
-            if (hadTitle == true && string.Equals(previous, title, StringComparison.Ordinal) == true)
-            {
-                return false;
-            }
-
-            _avatarTitles[entity.Id] = title;
-            return true;
         }
 
         /// <summary>

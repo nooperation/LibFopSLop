@@ -274,6 +274,22 @@ namespace LibFopSLop.Avalonia.World
 
         internal void NoteObjectTessellated() => Interlocked.Increment(ref _objectMisses);
 
+        internal void NoteObjectReuse(long count)
+        {
+            if (count != 0)
+            {
+                Interlocked.Add(ref _objectHits, count);
+            }
+        }
+
+        internal void NoteObjectTessellated(long count)
+        {
+            if (count != 0)
+            {
+                Interlocked.Add(ref _objectMisses, count);
+            }
+        }
+
         /// <summary>Diagnostics: bytes retained by cached cell geometry and its pick tables.</summary>
         public long CachedBytes
         {

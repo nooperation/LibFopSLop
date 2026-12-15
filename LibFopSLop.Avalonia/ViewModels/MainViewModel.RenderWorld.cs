@@ -488,13 +488,326 @@ namespace LibFopSLop.Avalonia.ViewModels
         private static readonly IReadOnlyDictionary<Guid, Matrix4x4[]> s_emptyAttachmentSkins = new Dictionary<Guid, Matrix4x4[]>();
         private static readonly IReadOnlyDictionary<Guid, SecondLifeSkeletonPose> s_emptyPoses = new Dictionary<Guid, SecondLifeSkeletonPose>();
         private static readonly IReadOnlyDictionary<int, float> s_emptyPhysicsWeights = new Dictionary<int, float>();
-        private bool _attachmentBonesEnabled = true;
-        private bool _physicsTestEnabled;
+        private volatile bool _attachmentBonesEnabled = true;
+        private volatile bool _physicsTestEnabled;
         private bool _selfAvatarGeometryBuildInFlight;
         private bool _remoteAvatarGeometryBuildInFlight;
         private long _selfAvatarGeometryUpdates;
         private long _remoteAvatarGeometryUpdates;
         private long _avatarSkinFrameVersion;
+
+        // Dedicated animation worker mailbox: the UI timer only captures the avatar forest and
+        // signals this worker; the heavy posing/skinning/publish work runs off the UI thread.
+        // All shared avatar animation state is guarded by _avatarStateLock (the worker holds it
+        // for the tick; UI events and diagnostics take it for their own mutations/reads).
+        private readonly object _avatarStateLock = new();
+        private readonly AutoResetEvent _avatarTickSignal = new(false);
+        private Thread? _avatarTickThread;
+        private int _avatarTickBusy;
+        private volatile bool _avatarTickShutdown;
+        private long _avatarSessionEpoch;
+        private long _avatarTickRequestEpoch;
+        private long _avatarTickRequestGeneration;
+        private Guid _avatarTickRequestSelfId;
+        private WorldCameraPose _avatarTickRequestCameraPose;
+        private long _animationPumpMilliseconds;
+        private long _animationPumpAllocatedBytes;
+        private long _animationDroppedTicks;
+
+        // Per-thread scratch for the parallel avatar prepass (animation sampling + base pose build).
+        // Shared state dictionaries stay owned by the serial tick phase under _avatarStateLock;
+        // parallel tasks only read immutable inputs and write their own pose/sample buffers.
+        private sealed class AvatarSampleScratch
+        {
+            public AvatarSampleScratch(int boneCount)
+            {
+                BoneCount = boneCount;
+                Blended = new SecondLifeAnimationSample(
+                    new Quaternion?[boneCount],
+                    new Vector3?[boneCount]);
+            }
+
+            public int BoneCount { get; }
+
+            public List<(SecondLifeAnimationSample Sample, int[] Priorities, float Weight)> Samples { get; } = new(4);
+
+            private readonly List<SecondLifeAnimationSample> _buffers = new(4);
+
+            private int _used;
+
+            public SecondLifeAnimationSample Blended { get; }
+
+            public void Reset()
+            {
+                Samples.Clear();
+                _used = 0;
+            }
+
+            public SecondLifeAnimationSample Rent(int boneCount)
+            {
+                if (_used >= _buffers.Count)
+                {
+                    _buffers.Add(new SecondLifeAnimationSample(
+                        new Quaternion?[boneCount],
+                        new Vector3?[boneCount]));
+                }
+
+                return _buffers[_used++];
+            }
+        }
+
+        [ThreadStatic]
+        private static AvatarSampleScratch? t_avatarSampleScratch;
+
+        private struct AvatarParallelWork
+        {
+            public Guid AvatarId;
+            public WorldSceneObject Avatar;
+            public byte[] Parameters;
+            public IReadOnlyDictionary<int, float>? PhysicsWeights;
+            public IReadOnlyDictionary<int, float>? WearableWeights;
+            public SecondLifeJointOverrides JointOverrides;
+            public AvatarPoseBuffers PoseBuffers;
+            public AvatarAnimationPlayback? Playback;
+            public SecondLifeAnimationSample? Blended;
+            public uint ActiveHandPose;
+            public int HandPosePriority;
+            public bool Completed;
+        }
+
+        private readonly Dictionary<Guid, int> _animationParallelLookup = [];
+        private AvatarParallelWork[] _animationParallelWork = [];
+
+        // Dedicated helper threads for the per-avatar parallel prepass. They park on Monitor and are
+        // woken only when a tick has eligible avatars, so the prepass never depends on thread-pool
+        // availability (which is saturated by texture/geometry decode during region entry).
+        private readonly object _avatarParallelGate = new();
+        private Thread[] _avatarParallelHelpers = [];
+        private int _avatarParallelDegree = 1;
+        private long _avatarParallelGeneration;
+        private int _avatarParallelNextIndex;
+        private int _avatarParallelCompleted;
+        private int _avatarParallelCount;
+        private SecondLifeSkeleton? _avatarParallelSkeleton;
+        private long _avatarParallelNow;
+        private bool _avatarParallelStop;
+        private volatile bool _avatarParallelPosingEnabled = true;
+
+        /// <summary>Diagnostics A/B switch for the per-avatar parallel pose prepass.</summary>
+        public bool AvatarParallelPosingEnabled
+        {
+            get => _avatarParallelPosingEnabled;
+            set => _avatarParallelPosingEnabled = value;
+        }
+
+        private void RunAvatarParallelItems(int count, SecondLifeSkeleton skeleton, long now)
+        {
+            long generation;
+            lock (_avatarParallelGate)
+            {
+                _avatarParallelCount = count;
+                _avatarParallelNextIndex = 0;
+                _avatarParallelCompleted = 0;
+                _avatarParallelSkeleton = skeleton;
+                _avatarParallelNow = now;
+                generation = ++_avatarParallelGeneration;
+                Monitor.PulseAll(_avatarParallelGate);
+            }
+
+            ProcessAvatarParallelItems(generation);
+
+            lock (_avatarParallelGate)
+            {
+                while (_avatarParallelCompleted < _avatarParallelCount)
+                {
+                    Monitor.Wait(_avatarParallelGate);
+                }
+
+                _avatarParallelSkeleton = null;
+            }
+        }
+
+        private void ProcessAvatarParallelItems(long generation)
+        {
+            while (true)
+            {
+                int index;
+                lock (_avatarParallelGate)
+                {
+                    if (_avatarParallelStop == true || _avatarParallelGeneration != generation)
+                    {
+                        return;
+                    }
+
+                    if (_avatarParallelNextIndex >= _avatarParallelCount)
+                    {
+                        return;
+                    }
+
+                    index = _avatarParallelNextIndex++;
+                }
+
+                try
+                {
+                    ProcessAvatarParallelWorkItem(index);
+                }
+                catch (Exception exception)
+                {
+                    DiagnosticsHub.Record("avatar-animation", "Avatar parallel pose prepass failed.", new
+                    {
+                        type = exception.GetType().Name,
+                        message = exception.Message,
+                    });
+                }
+
+                lock (_avatarParallelGate)
+                {
+                    _avatarParallelCompleted++;
+                    if (_avatarParallelCompleted >= _avatarParallelCount)
+                    {
+                        Monitor.PulseAll(_avatarParallelGate);
+                    }
+                }
+            }
+        }
+
+        private void ProcessAvatarParallelWorkItem(int index)
+        {
+            var work = _animationParallelWork[index];
+            if (work.Completed == true)
+            {
+                return;
+            }
+
+            try
+            {
+                var skeleton = _avatarParallelSkeleton!;
+                var now = _avatarParallelNow;
+                var boneCount = skeleton.Bones.Count;
+                var scratch = t_avatarSampleScratch;
+                if (scratch is null || scratch.BoneCount != boneCount)
+                {
+                    scratch = new AvatarSampleScratch(boneCount);
+                    t_avatarSampleScratch = scratch;
+                }
+
+                scratch.Reset();
+                SecondLifeAnimationSample? blended = null;
+                var activeHandPose = DefaultHandPose;
+                var handPosePriority = int.MinValue;
+                if (work.Playback is { } playback)
+                {
+                    foreach (var entry in playback.Animations)
+                    {
+                        var elapsed = (float)Stopwatch.GetElapsedTime(entry.StartedTimestamp, now).TotalSeconds;
+                        if (entry.Animation.Loop == false
+                            && elapsed > entry.Animation.Duration + entry.Animation.EaseOutDuration)
+                        {
+                            continue;
+                        }
+
+                        var weight = entry.Animation.GetBlendWeight(elapsed);
+                        if (weight <= 0)
+                        {
+                            continue;
+                        }
+
+                        var animationPriority = entry.Animation.GetMaxPriority(skeleton);
+                        if (animationPriority >= handPosePriority)
+                        {
+                            handPosePriority = animationPriority;
+                            activeHandPose = entry.Animation.HandPose;
+                        }
+
+                        var animationSample = scratch.Rent(boneCount);
+                        entry.Animation.SampleInto(skeleton, entry.Animation.ResolveTime(elapsed), animationSample);
+                        if (WorldAvatarOverlayBuilder.DebugIgnoreAnimationPositions == true)
+                        {
+                            Array.Clear(animationSample.Positions, 0, animationSample.Positions.Length);
+                        }
+
+                        scratch.Samples.Add((
+                            animationSample,
+                            entry.Animation.GetJointPrioritiesCached(skeleton),
+                            weight));
+                    }
+
+                    if (scratch.Samples.Count > 0)
+                    {
+                        SecondLifeAnimation.BlendInto(scratch.Samples, scratch.Blended);
+                        var output = GetAvatarBlendedSampleBuffer(work.AvatarId, boneCount);
+                        lock (_avatarSampleLock)
+                        {
+                            Array.Copy(scratch.Blended.Rotations, output.Rotations, boneCount);
+                            Array.Copy(scratch.Blended.Positions, output.Positions, boneCount);
+                        }
+
+                        blended = output;
+                    }
+                }
+
+                SecondLifeAvatarGeometryBuilder.BuildPoseDefaultInto(
+                    work.PoseBuffers.Primary,
+                    work.Parameters,
+                    blended,
+                    weightOverrides: work.PhysicsWeights,
+                    baseWeightOverrides: work.WearableWeights,
+                    jointOverrides: work.JointOverrides);
+                work.Blended = blended;
+                work.ActiveHandPose = activeHandPose;
+                work.HandPosePriority = handPosePriority;
+                work.Completed = true;
+            }
+            catch (Exception exception)
+            {
+                work.Completed = false;
+                DiagnosticsHub.Record("avatar-animation", "Avatar parallel pose prepass failed; falling back to serial pose.", new
+                {
+                    avatarId = work.AvatarId,
+                    type = exception.GetType().Name,
+                    message = exception.Message,
+                });
+            }
+
+            _animationParallelWork[index] = work;
+        }
+
+        private void AvatarParallelHelperLoop()
+        {
+            var lastGeneration = 0L;
+            while (true)
+            {
+                long generation;
+                lock (_avatarParallelGate)
+                {
+                    while (_avatarParallelStop == false && _avatarParallelGeneration == lastGeneration)
+                    {
+                        Monitor.Wait(_avatarParallelGate);
+                    }
+
+                    if (_avatarParallelStop == true)
+                    {
+                        return;
+                    }
+
+                    generation = _avatarParallelGeneration;
+                    lastGeneration = generation;
+                }
+
+                try
+                {
+                    ProcessAvatarParallelItems(generation);
+                }
+                catch (Exception exception)
+                {
+                    DiagnosticsHub.Record("avatar-animation", "Avatar parallel helper failed.", new
+                    {
+                        type = exception.GetType().Name,
+                        message = exception.Message,
+                    });
+                }
+            }
+        }
 
         private sealed record AvatarGeometryRequest(
             Guid AvatarId,
@@ -555,27 +868,44 @@ namespace LibFopSLop.Avalonia.ViewModels
         private sealed record AvatarAnimationPlayback(
             IReadOnlyList<AvatarAnimationEntry> Animations);
 
-        internal object AvatarPlaybackDiagnostics => new
+        internal object AvatarPlaybackDiagnostics
         {
-            selfLocomotion = _selfId == Guid.Empty ? "None" : _avatarLocomotion.GetValueOrDefault(_selfId).ToString(),
-            selfAnimations = _selfId != Guid.Empty && _avatarAnimationPlaybacks.TryGetValue(_selfId, out var playback) == true
-                ? playback.Animations.Select(entry => entry.Id).ToArray()
-                : Array.Empty<Guid>(),
-            // The raw simulator-signaled set, without the locally selected stand/walk/run base that
-            // selfAnimations adds. Comparing the two tells an agent why a pose is playing: the
-            // simulator's locomotion animation (e.g. a server-side fly asset) or our speed heuristic.
-            selfSignals = _selfId != Guid.Empty && _avatarAnimationSignals.TryGetValue(_selfId, out var signals) == true
-                ? signals.Select(signal => signal.Id).ToArray()
-                : Array.Empty<Guid>(),
-            playbacks = _avatarAnimationPlaybacks.Count,
-            inFlight = _avatarAnimationInFlight.Count,
-        };
+            get
+            {
+                lock (_avatarStateLock)
+                {
+                    return new
+                    {
+                        selfLocomotion = _selfId == Guid.Empty ? "None" : _avatarLocomotion.GetValueOrDefault(_selfId).ToString(),
+                        selfAnimations = _selfId != Guid.Empty && _avatarAnimationPlaybacks.TryGetValue(_selfId, out var playback) == true
+                            ? playback.Animations.Select(entry => entry.Id).ToArray()
+                            : Array.Empty<Guid>(),
+                        // The raw simulator-signaled set, without the locally selected stand/walk/run base that
+                        // selfAnimations adds. Comparing the two tells an agent why a pose is playing: the
+                        // simulator's locomotion animation (e.g. a server-side fly asset) or our speed heuristic.
+                        selfSignals = _selfId != Guid.Empty && _avatarAnimationSignals.TryGetValue(_selfId, out var signals) == true
+                            ? signals.Select(signal => signal.Id).ToArray()
+                            : Array.Empty<Guid>(),
+                        playbacks = _avatarAnimationPlaybacks.Count,
+                        inFlight = _avatarAnimationInFlight.Count,
+                    };
+                }
+            }
+        }
 
         /// <summary>
         /// Diagnostics: every avatar's raw signaled animation set and the playback entries chosen from it,
         /// marking which entry is the locally selected stand/walk/run base. Must run on the UI thread.
         /// </summary>
         public object CaptureAnimationDebug()
+        {
+            lock (_avatarStateLock)
+            {
+                return CaptureAnimationDebugCore();
+            }
+        }
+
+        private object CaptureAnimationDebugCore()
         {
             var selfId = _selfId;
             var avatars = new List<object>(_avatarAnimationSignals.Count);
@@ -665,30 +995,33 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary>Diagnostics: the LLKeyframeMotion constraint chains solved for one avatar.</summary>
         public object[] CaptureAvatarConstraintStates(Guid avatarId)
         {
-            var skeleton = SecondLifeAvatarGeometryBuilder.Skeleton;
-            return _avatarConstraintStates
-                .Where(pair => pair.Key.AvatarId == avatarId)
-                .OrderBy(pair => pair.Key.AnimationId)
-                .ThenBy(pair => pair.Key.Index)
-                .Select(pair => (object)new
-                {
-                    animationId = pair.Key.AnimationId,
-                    index = pair.Key.Index,
-                    initialized = pair.Value.Initialized,
-                    active = pair.Value.Active,
-                    chainLength = pair.Value.ChainLength,
-                    joints = pair.Value.JointIndexes
-                        .Where(index => index >= 0 && index < skeleton.Bones.Count)
-                        .Select(index => skeleton.Bones[index].Name)
-                        .ToArray(),
-                    totalLength = Math.Round(pair.Value.TotalLength, 3),
-                    weight = Math.Round(pair.Value.Weight, 3),
-                    fixupRms = Math.Round(pair.Value.FixupDistanceRms, 4),
-                    lastSolveSeconds = pair.Value.LastSolveTimestamp == 0
-                        ? (double?)null
-                        : Math.Round(Stopwatch.GetElapsedTime(pair.Value.LastSolveTimestamp).TotalSeconds, 2),
-                })
-                .ToArray();
+            lock (_avatarStateLock)
+            {
+                var skeleton = SecondLifeAvatarGeometryBuilder.Skeleton;
+                return _avatarConstraintStates
+                    .Where(pair => pair.Key.AvatarId == avatarId)
+                    .OrderBy(pair => pair.Key.AnimationId)
+                    .ThenBy(pair => pair.Key.Index)
+                    .Select(pair => (object)new
+                    {
+                        animationId = pair.Key.AnimationId,
+                        index = pair.Key.Index,
+                        initialized = pair.Value.Initialized,
+                        active = pair.Value.Active,
+                        chainLength = pair.Value.ChainLength,
+                        joints = pair.Value.JointIndexes
+                            .Where(index => index >= 0 && index < skeleton.Bones.Count)
+                            .Select(index => skeleton.Bones[index].Name)
+                            .ToArray(),
+                        totalLength = Math.Round(pair.Value.TotalLength, 3),
+                        weight = Math.Round(pair.Value.Weight, 3),
+                        fixupRms = Math.Round(pair.Value.FixupDistanceRms, 4),
+                        lastSolveSeconds = pair.Value.LastSolveTimestamp == 0
+                            ? (double?)null
+                            : Math.Round(Stopwatch.GetElapsedTime(pair.Value.LastSolveTimestamp).TotalSeconds, 2),
+                    })
+                    .ToArray();
+            }
         }
 
         internal object RenderLoadDiagnostics => new
@@ -2172,6 +2505,14 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void UpsertRenderAvatar(SceneEntity entity, bool isSelf)
         {
+            lock (_avatarStateLock)
+            {
+                UpsertRenderAvatarCore(entity, isSelf);
+            }
+        }
+
+        private void UpsertRenderAvatarCore(SceneEntity entity, bool isSelf)
+        {
             if (entity.Id == Guid.Empty || entity.LocalId == 0)
             {
                 return;
@@ -2319,6 +2660,18 @@ namespace LibFopSLop.Avalonia.ViewModels
             ReadOnlyMemory<byte> textureEntry,
             ReadOnlyMemory<byte> visualParameters,
             bool compositionInvalidated = false)
+        {
+            lock (_avatarStateLock)
+            {
+                ApplyAvatarAppearanceCore(avatarId, textureEntry, visualParameters, compositionInvalidated);
+            }
+        }
+
+        private void ApplyAvatarAppearanceCore(
+            Guid avatarId,
+            ReadOnlyMemory<byte> textureEntry,
+            ReadOnlyMemory<byte> visualParameters,
+            bool compositionInvalidated)
         {
             if (avatarId == Guid.Empty)
             {
@@ -2498,16 +2851,19 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void StartSelfWearableComposition(Guid avatarId, ReadOnlyMemory<byte> visualParameters)
         {
-            if (_session.Client is not { } client)
+            lock (_avatarStateLock)
             {
-                return;
-            }
+                if (_session.Client is not { } client)
+                {
+                    return;
+                }
 
-            var version = _avatarAppearanceCompositionVersions.TryGetValue(avatarId, out var current)
-                ? current + 1
-                : 1;
-            _avatarAppearanceCompositionVersions[avatarId] = version;
-            _ = ComposeSelfWearablesAsync(client, avatarId, visualParameters.ToArray(), version);
+                var version = _avatarAppearanceCompositionVersions.TryGetValue(avatarId, out var current)
+                    ? current + 1
+                    : 1;
+                _avatarAppearanceCompositionVersions[avatarId] = version;
+                _ = ComposeSelfWearablesAsync(client, avatarId, visualParameters.ToArray(), version);
+            }
         }
 
         private async Task ComposeSelfWearablesAsync(
@@ -2537,6 +2893,8 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
+                lock (_avatarStateLock)
+                {
                 if (_disposed == true
                     || _avatarAppearanceCompositionVersions.TryGetValue(avatarId, out var current) == false
                     || current != version)
@@ -2639,6 +2997,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                         ? bake.Count
                         : 0,
                 });
+                }
             });
         }
 
@@ -2650,9 +3009,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             Guid avatarId,
             IReadOnlyList<WorldSurfaceMaterial> materials)
         {
-            return _avatarCompositionMaterials.TryGetValue(avatarId, out var overrides) == true
-                ? SecondLifeAvatarComposition.Apply(materials, overrides)
-                : materials;
+            lock (_avatarStateLock)
+            {
+                return _avatarCompositionMaterials.TryGetValue(avatarId, out var overrides) == true
+                    ? SecondLifeAvatarComposition.Apply(materials, overrides)
+                    : materials;
+            }
         }
 
         private static Guid CompositionTextureId(Guid avatarId, string bodyRegion)
@@ -2890,6 +3252,14 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void HandleAvatarAnimationState(AvatarAnimationStateEvent animation)
         {
+            lock (_avatarStateLock)
+            {
+                HandleAvatarAnimationStateCore(animation);
+            }
+        }
+
+        private void HandleAvatarAnimationStateCore(AvatarAnimationStateEvent animation)
+        {
             if (animation.State.AvatarId == Guid.Empty)
             {
                 return;
@@ -2921,6 +3291,14 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// tracks other residents, so without this the local avatar kept its stand pose while walking.
         /// </summary>
         private void TrackSelfLocomotion(SecondLifeClient client)
+        {
+            lock (_avatarStateLock)
+            {
+                TrackSelfLocomotionCore(client);
+            }
+        }
+
+        private void TrackSelfLocomotionCore(SecondLifeClient client)
         {
             if (_selfId == Guid.Empty)
             {
@@ -2968,6 +3346,14 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// </summary>
         private void TrackAvatarLocomotion(Guid avatarId, Vector3 position)
         {
+            lock (_avatarStateLock)
+            {
+                TrackAvatarLocomotionCore(avatarId, position);
+            }
+        }
+
+        private void TrackAvatarLocomotionCore(Guid avatarId, Vector3 position)
+        {
             if (avatarId == Guid.Empty)
             {
                 return;
@@ -3012,6 +3398,14 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void SetAvatarLocomotion(Guid avatarId, AvatarLocomotion mode, double speed)
         {
+            lock (_avatarStateLock)
+            {
+                SetAvatarLocomotionCore(avatarId, mode, speed);
+            }
+        }
+
+        private void SetAvatarLocomotionCore(Guid avatarId, AvatarLocomotion mode, double speed)
+        {
             var current = _avatarLocomotion.GetValueOrDefault(avatarId);
             if (current == mode)
             {
@@ -3043,6 +3437,14 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// for every visitor a busy region ever showed grows without bound over a long session.
         /// </summary>
         private void PruneInactiveAvatarState(IReadOnlySet<Guid> activeAvatars)
+        {
+            lock (_avatarStateLock)
+            {
+                PruneInactiveAvatarStateCore(activeAvatars);
+            }
+        }
+
+        private void PruneInactiveAvatarStateCore(IReadOnlySet<Guid> activeAvatars)
         {
             Prune(_avatarAppearanceGeometry);
             Prune(_avatarAppearanceOptions);
@@ -3195,6 +3597,14 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// </summary>
         public object CaptureAvatarMemoryDiagnostics()
         {
+            lock (_avatarStateLock)
+            {
+                return CaptureAvatarMemoryDiagnosticsCore();
+            }
+        }
+
+        private object CaptureAvatarMemoryDiagnosticsCore()
+        {
             long geometryBytes = 0;
             long geometryVertices = 0;
             foreach (var geometry in _avatarAppearanceGeometry.Values)
@@ -3224,6 +3634,14 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         private void ForgetAvatarAnimationState(Guid avatarId)
+        {
+            lock (_avatarStateLock)
+            {
+                ForgetAvatarAnimationStateCore(avatarId);
+            }
+        }
+
+        private void ForgetAvatarAnimationStateCore(Guid avatarId)
         {
             _avatarAnimationSignals.Remove(avatarId);
             _avatarAnimationPlaybacks.Remove(avatarId);
@@ -3266,6 +3684,17 @@ namespace LibFopSLop.Avalonia.ViewModels
             IReadOnlyList<AvatarAnimationEntry> current,
             AvatarAnimationPlayback? previous)
         {
+            lock (_avatarStateLock)
+            {
+                PruneAvatarConstraintStatesCore(avatarId, current, previous);
+            }
+        }
+
+        private void PruneAvatarConstraintStatesCore(
+            Guid avatarId,
+            IReadOnlyList<AvatarAnimationEntry> current,
+            AvatarAnimationPlayback? previous)
+        {
             if (_avatarConstraintStates.Count == 0)
             {
                 return;
@@ -3300,6 +3729,14 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         private void RequestAvatarAnimations(Guid avatarId, IReadOnlyList<AvatarAnimationSignal> signals)
+        {
+            lock (_avatarStateLock)
+            {
+                RequestAvatarAnimationsCore(avatarId, signals);
+            }
+        }
+
+        private void RequestAvatarAnimationsCore(Guid avatarId, IReadOnlyList<AvatarAnimationSignal> signals)
         {
             if (_disposed == true || avatarId == Guid.Empty || _session.Client is not { } client)
             {
@@ -3364,12 +3801,20 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
             catch (OperationCanceledException)
             {
-                await Dispatcher.UIThread.InvokeAsync(() => _avatarAnimationInFlight.Remove(avatarId));
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    lock (_avatarStateLock)
+                    {
+                        _avatarAnimationInFlight.Remove(avatarId);
+                    }
+                });
                 return;
             }
 
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
+                lock (_avatarStateLock)
+                {
                 if (_avatarAnimationRequestSequences.TryGetValue(avatarId, out var current) == false || current != sequence)
                 {
                     return;
@@ -3422,10 +3867,78 @@ namespace LibFopSLop.Avalonia.ViewModels
                 {
                     RequestAvatarAnimations(avatarId, pending);
                 }
+                }
             });
         }
 
-        private void AdvanceAvatarAnimations()
+        private void StartAvatarAnimationWorker()
+        {
+            if (_avatarTickThread is not null)
+            {
+                return;
+            }
+
+            // Leave at least two cores for the render thread, UI and GC; max three helper threads.
+            var helperCount = Math.Clamp(Environment.ProcessorCount - 2, 1, 4) - 1;
+            _avatarParallelDegree = helperCount + 1;
+            if (helperCount > 0)
+            {
+                _avatarParallelHelpers = new Thread[helperCount];
+                for (var index = 0; index < helperCount; index++)
+                {
+                    var helper = new Thread(AvatarParallelHelperLoop)
+                    {
+                        Name = "Avatar pose helper",
+                        IsBackground = true,
+                    };
+                    _avatarParallelHelpers[index] = helper;
+                    helper.Start();
+                }
+            }
+
+            _avatarTickThread = new Thread(AvatarAnimationWorkerLoop)
+            {
+                Name = "Avatar animation",
+                IsBackground = true,
+            };
+            _avatarTickThread.Start();
+        }
+
+        private void StopAvatarAnimationWorker()
+        {
+            _avatarTickShutdown = true;
+            _avatarTickSignal.Set();
+            var thread = _avatarTickThread;
+            if (thread is not null && thread.IsAlive == true)
+            {
+                thread.Join();
+            }
+
+            _avatarTickThread = null;
+            lock (_avatarParallelGate)
+            {
+                _avatarParallelStop = true;
+                Monitor.PulseAll(_avatarParallelGate);
+            }
+
+            foreach (var helper in _avatarParallelHelpers)
+            {
+                if (helper.IsAlive == true)
+                {
+                    helper.Join();
+                }
+            }
+
+            _avatarParallelHelpers = [];
+        }
+
+        /// <summary>
+        /// UI-thread timer pump: gates pausing/visibility, applies the small UI-affine avatar
+        /// updates (self transform, locomotion, cloud state), captures the avatar forest and hands
+        /// the tick to the dedicated worker. Coalesces ticks while the worker is still busy so a
+        /// slow crowd frame never builds a backlog.
+        /// </summary>
+        private void PumpAvatarAnimationTick()
         {
             if (_disposed == true || (IsConnected == false && _renderFixtureActive == false))
             {
@@ -3459,13 +3972,106 @@ namespace LibFopSLop.Avalonia.ViewModels
                 _lastInactivePoseTimestamp = pausedNow;
             }
 
-            if (_session.Client is { } selfClient && selfClient.Avatar.Location is { } selfLocation)
+            var started = Stopwatch.GetTimestamp();
+            var allocatedStart = GC.GetAllocatedBytesForCurrentThread();
+            try
             {
-                SyncSelfAvatarRenderTransform(selfClient, selfLocation);
-                TrackSelfLocomotion(selfClient);
-            }
+                if (Volatile.Read(ref _avatarTickBusy) != 0)
+                {
+                    Interlocked.Increment(ref _animationDroppedTicks);
+                    return;
+                }
 
-            EnsureCloudParticleTexture();
+                lock (_avatarStateLock)
+                {
+                    if (_session.Client is { } selfClient && selfClient.Avatar.Location is { } selfLocation)
+                    {
+                        SyncSelfAvatarRenderTransform(selfClient, selfLocation);
+                        TrackSelfLocomotion(selfClient);
+                    }
+                }
+
+                EnsureCloudParticleTexture();
+                var objects = _animationObjectBuffer;
+                // Walking the scene's parent index avoids copying every region prim at 30 Hz; only
+                // avatar roots and their worn linksets need posing.
+                var generation = RenderScene.CaptureAvatarForest(objects);
+                var now = Stopwatch.GetTimestamp();
+                lock (_avatarStateLock)
+                {
+                    // Texture downloads finish outside the appearance event, so the cloud state is
+                    // re-evaluated periodically instead of waiting for another ObjectUpdate.
+                    RefreshCloudAppearanceStates(objects, now);
+                    UpdateRenderLoadTimeline(RenderScene.ObjectCount);
+                    _avatarTickRequestEpoch = _avatarSessionEpoch;
+                    _avatarTickRequestGeneration = generation;
+                    _avatarTickRequestSelfId = _selfId;
+                    _avatarTickRequestCameraPose = RenderCamera.CapturePose();
+                }
+
+                Volatile.Write(ref _avatarTickBusy, 1);
+                _avatarTickSignal.Set();
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _animationPumpAllocatedBytes, GC.GetAllocatedBytesForCurrentThread() - allocatedStart);
+                Interlocked.Exchange(ref _animationPumpMilliseconds, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+            }
+        }
+
+        private void AvatarAnimationWorkerLoop()
+        {
+            while (true)
+            {
+                _avatarTickSignal.WaitOne();
+                if (_avatarTickShutdown == true)
+                {
+                    return;
+                }
+
+                try
+                {
+                    lock (_avatarStateLock)
+                    {
+                        if (_avatarTickShutdown == true
+                            || _disposed == true
+                            || _avatarTickRequestEpoch != _avatarSessionEpoch
+                            || RenderScene.IsCurrentGeneration(_avatarTickRequestGeneration) == false)
+                        {
+                            continue;
+                        }
+
+                        var started = Stopwatch.GetTimestamp();
+                        var allocatedStart = GC.GetAllocatedBytesForCurrentThread();
+                        try
+                        {
+                            AdvanceAvatarAnimations();
+                        }
+                        catch (Exception exception)
+                        {
+                            DiagnosticsHub.Record("avatar-animation", "Avatar animation tick failed.", new
+                            {
+                                type = exception.GetType().Name,
+                                message = exception.Message,
+                            });
+                        }
+                        finally
+                        {
+                            Interlocked.Exchange(ref _lastAnimationTickAllocatedBytes, GC.GetAllocatedBytesForCurrentThread() - allocatedStart);
+                            Interlocked.Exchange(ref _lastAnimationTickMilliseconds, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+                            Interlocked.Increment(ref _animationTickCount);
+                        }
+                    }
+                }
+                finally
+                {
+                    Volatile.Write(ref _avatarTickBusy, 0);
+                }
+            }
+        }
+
+        private void AdvanceAvatarAnimations()
+        {
             var tickAllocatedStart = GC.GetAllocatedBytesForCurrentThread();
             long avatarSamplesAllocated = 0;
             long avatarPoseAllocated = 0;
@@ -3473,19 +4079,14 @@ namespace LibFopSLop.Avalonia.ViewModels
             long avatarPhysicsAllocated = 0;
             var stageStarted = Stopwatch.GetTimestamp();
             var objects = _animationObjectBuffer;
-            // Walking the scene's parent index avoids copying every region prim at 30 Hz; only avatar
-            // roots and their worn linksets need posing.
-            var generation = RenderScene.CaptureAvatarForest(objects);
-            // Texture downloads finish outside the appearance event, so the cloud state is
-            // re-evaluated periodically instead of waiting for another ObjectUpdate.
-            RefreshCloudAppearanceStates(objects, Stopwatch.GetTimestamp());
-            UpdateRenderLoadTimeline(RenderScene.ObjectCount);
+            var generation = _avatarTickRequestGeneration;
             // Even with no avatars the rest of the tick publishes empty attachment frames, clearing a
             // departing avatar's last pose instead of leaving ghosted attachments in the scene.
 
             var now = Stopwatch.GetTimestamp();
             var skeleton = SecondLifeAvatarGeometryBuilder.Skeleton;
-            var cameraPose = RenderCamera.CapturePose();
+            var selfId = _avatarTickRequestSelfId;
+            var cameraPose = _avatarTickRequestCameraPose;
             var cameraPosition = cameraPose.Eye;
             var cameraForward = cameraPose.Focus - cameraPose.Eye;
             var cameraForwardLength = cameraForward.Length();
@@ -3557,7 +4158,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _animationRemoteAvatars.Clear();
             foreach (var worldObject in objects)
             {
-                if (worldObject.Shape != WorldPrimitiveShape.Avatar || worldObject.Id == _selfId)
+                if (worldObject.Shape != WorldPrimitiveShape.Avatar || worldObject.Id == selfId)
                 {
                     continue;
                 }
@@ -3580,6 +4181,158 @@ namespace LibFopSLop.Avalonia.ViewModels
             _animationSampleBufferUsed = 0;
             var jellyAvatars = JellyAvatarColors;
             var jellySkipped = 0;
+
+            // Parallel prepass: sampling/blending and the base skeleton pose are pure functions of
+            // per-avatar inputs (playback, appearance parameters, physics/wearable weights, joint
+            // overrides), so eligible avatars run on a small bounded worker set. All shared
+            // dictionaries stay owned by this serial tick phase; each work item writes only its own
+            // pose buffer and per-avatar blended sample buffer, and the serial loop below keeps
+            // constraints, point-at/look-at, morph geometry, physics, attachments and publishing.
+            _animationParallelLookup.Clear();
+            var parallelCount = 0;
+            if (_avatarParallelPosingEnabled == true && _avatarParallelDegree > 1 && objects.Count > 1)
+            {
+                for (var objectIndex = 0; objectIndex < objects.Count; objectIndex++)
+                {
+                    var candidate = objects[objectIndex];
+                    if (candidate.Shape != WorldPrimitiveShape.Avatar)
+                    {
+                        continue;
+                    }
+
+                    var candidateIsSelf = candidate.Id == selfId;
+                    if (candidateIsSelf == false
+                        && jellyAvatars.ContainsKey(candidate.Id)
+                        && _avatarAttachmentFrames.ContainsKey(candidate.Id))
+                    {
+                        continue;
+                    }
+
+                    var candidateDistanceSquared = candidateIsSelf ? 0f : Vector3.DistanceSquared(candidate.Position, cameraPosition);
+                    if (candidateIsSelf == false)
+                    {
+                        if (hasRemoteAvatarLimit == true && fullRemoteAvatars.Contains(candidate.Id) == false)
+                        {
+                            continue;
+                        }
+
+                        var candidateStride = candidateDistanceSquared > 48f * 48f
+                            ? 8
+                            : candidateDistanceSquared > 24f * 24f
+                                ? 4
+                                : candidateDistanceSquared > 8f * 8f
+                                    ? 2
+                                    : 1;
+                        if (candidateStride > 1 && (animationTick + (candidate.Id.GetHashCode() & 0x7FFFFFFF)) % candidateStride != 0)
+                        {
+                            continue;
+                        }
+
+                        if (hasCameraForward == true && candidateDistanceSquared > 12f * 12f)
+                        {
+                            var toCandidate = candidate.Position - cameraPosition;
+                            if (Vector3.Dot(toCandidate, cameraForward) < 0.5f * MathF.Sqrt(toCandidate.LengthSquared() + 0.0001f))
+                            {
+                                continue;
+                            }
+                        }
+                    }
+
+                    // Locomotion timeout is a state mutation handled by the serial loop; leave those
+                    // avatars to the fallback path for this tick.
+                    if (_avatarLocomotion.ContainsKey(candidate.Id) == true
+                        && (_avatarMotionSamples.TryGetValue(candidate.Id, out var candidateMotionSample) == false
+                            || Stopwatch.GetElapsedTime(candidateMotionSample.Timestamp, now).TotalSeconds >= 0.7))
+                    {
+                        continue;
+                    }
+
+                    IReadOnlyList<WorldSceneObject> candidateWorn = wornObjectsByAvatar.TryGetValue(candidate.Id, out var candidateWornList)
+                        ? candidateWornList
+                        : Array.Empty<WorldSceneObject>();
+                    SecondLifeJointOverrides candidateJointOverrides;
+                    var candidateSignature = JointOverrideSignature(candidateWorn);
+                    if (_avatarJointOverrides.TryGetValue(candidate.Id, out var cachedCandidateOverrides) == true
+                        && _avatarJointOverrideSignatures.TryGetValue(candidate.Id, out var cachedCandidateSignature) == true
+                        && cachedCandidateSignature == candidateSignature)
+                    {
+                        candidateJointOverrides = cachedCandidateOverrides;
+                    }
+                    else
+                    {
+                        try
+                        {
+                            candidateJointOverrides = CollectAvatarJointOverrides(candidateWorn);
+                            _avatarJointOverrides[candidate.Id] = candidateJointOverrides;
+                            _avatarJointOverrideSignatures[candidate.Id] = candidateSignature;
+                        }
+                        catch (Exception)
+                        {
+                            // Let the serial loop report the failure with its existing diagnostics.
+                            continue;
+                        }
+                    }
+
+                    _avatarAnimationPlaybacks.TryGetValue(candidate.Id, out var candidatePlayback);
+                    var candidateParameters = _avatarAppearanceParameters.TryGetValue(candidate.Id, out var candidateAppearanceParameters) == true
+                        ? candidateAppearanceParameters
+                        : Array.Empty<byte>();
+                    var candidatePhysicsWeights = _avatarPhysics.TryGetValue(candidate.Id, out var candidatePhysics) == true
+                        && candidatePhysics.HasDrivenWeights
+                        ? candidatePhysics.DrivenWeights
+                        : null;
+                    var candidateWearableWeights = GetAvatarWearableWeights(candidate.Id);
+                    var candidatePoseBuffers = GetAvatarPoseBuffers(candidate.Id);
+
+                    if (parallelCount == _animationParallelWork.Length)
+                    {
+                        Array.Resize(ref _animationParallelWork, Math.Max(8, _animationParallelWork.Length * 2));
+                    }
+
+                    _animationParallelWork[parallelCount] = new AvatarParallelWork
+                    {
+                        AvatarId = candidate.Id,
+                        Avatar = candidate,
+                        Parameters = candidateParameters,
+                        PhysicsWeights = candidatePhysicsWeights,
+                        WearableWeights = candidateWearableWeights,
+                        JointOverrides = candidateJointOverrides,
+                        PoseBuffers = candidatePoseBuffers,
+                        Playback = candidatePlayback,
+                        Blended = null,
+                        ActiveHandPose = DefaultHandPose,
+                        HandPosePriority = int.MinValue,
+                        Completed = false,
+                    };
+                    _animationParallelLookup[candidate.Id] = parallelCount;
+                    parallelCount++;
+                }
+
+                if (parallelCount >= 2)
+                {
+                    // Warm the lazily built joint-priority/sample-index caches on the animation assets
+                    // before tasks read them concurrently; the caches are read-only afterwards.
+                    for (var index = 0; index < parallelCount; index++)
+                    {
+                        if (_animationParallelWork[index].Playback is not { } warmupPlayback)
+                        {
+                            continue;
+                        }
+
+                        foreach (var entry in warmupPlayback.Animations)
+                        {
+                            entry.Animation.GetMaxPriority(skeleton);
+                        }
+                    }
+
+                    RunAvatarParallelItems(parallelCount, skeleton, now);
+                }
+                else
+                {
+                    _animationParallelLookup.Clear();
+                }
+            }
+
             foreach (var avatar in objects)
             {
                 if (avatar.Shape != WorldPrimitiveShape.Avatar)
@@ -3600,7 +4353,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 // cost in a crowd. Like the viewer's distance-based animation update rate, distant peers pose on a
                 // staggered fraction of ticks; the self avatar and anyone nearby pose every tick. Skipped avatars keep
                 // their last palette and attachment frame, while their root still moves every rendered frame.
-                var isSelfForStride = avatar.Id == _selfId;
+                var isSelfForStride = avatar.Id == selfId;
                 if (isSelfForStride == false
                     && jellyAvatars.ContainsKey(avatar.Id)
                     && _avatarAttachmentFrames.ContainsKey(avatar.Id))
@@ -3666,11 +4419,32 @@ namespace LibFopSLop.Avalonia.ViewModels
                     SetAvatarLocomotion(avatar.Id, AvatarLocomotion.Idle, 0);
                 }
 
+                var usedPrepass = false;
+                var preparedWork = default(AvatarParallelWork);
+                if (_animationParallelLookup.TryGetValue(avatar.Id, out var parallelWorkIndex) == true)
+                {
+                    preparedWork = _animationParallelWork[parallelWorkIndex];
+                    usedPrepass = preparedWork.Completed && ReferenceEquals(preparedWork.Avatar, avatar);
+                }
+
                 var sampleAllocStart = GC.GetAllocatedBytesForCurrentThread();
                 SecondLifeAnimationSample? blended = null;
                 var activeHandPose = DefaultHandPose;
                 var handPosePriority = int.MinValue;
-                if (_avatarAnimationPlaybacks.TryGetValue(avatar.Id, out var playback) == false)
+                if (usedPrepass == true)
+                {
+                    blended = preparedWork.Blended;
+                    activeHandPose = preparedWork.ActiveHandPose;
+                    handPosePriority = preparedWork.HandPosePriority;
+                    if (_avatarAnimationPlaybacks.ContainsKey(avatar.Id) == false
+                        && _avatarAnimationInFlight.Contains(avatar.Id) == false
+                        && _avatarAnimationPending.ContainsKey(avatar.Id) == false
+                        && (_avatarAnimationNextAttempt.TryGetValue(avatar.Id, out var nextAttempt) == false || now >= nextAttempt))
+                    {
+                        RequestAvatarAnimations(avatar.Id, Array.Empty<AvatarAnimationSignal>());
+                    }
+                }
+                else if (_avatarAnimationPlaybacks.TryGetValue(avatar.Id, out var playback) == false)
                 {
                     if (_avatarAnimationInFlight.Contains(avatar.Id) == false
                         && _avatarAnimationPending.ContainsKey(avatar.Id) == false
@@ -3854,36 +4628,43 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 var wearableWeights = GetAvatarWearableWeights(avatar.Id);
                 SecondLifeJointOverrides jointOverrides;
-                var jointOverrideSignature = JointOverrideSignature(avatarWorn);
-                if (_avatarJointOverrides.TryGetValue(avatar.Id, out var cachedJointOverrides) == true
-                    && _avatarJointOverrideSignatures.TryGetValue(avatar.Id, out var cachedJointOverrideSignature) == true
-                    && cachedJointOverrideSignature == jointOverrideSignature)
+                if (usedPrepass == true)
                 {
-                    jointOverrides = cachedJointOverrides;
+                    jointOverrides = preparedWork.JointOverrides!;
                 }
                 else
                 {
-                    try
+                    var jointOverrideSignature = JointOverrideSignature(avatarWorn);
+                    if (_avatarJointOverrides.TryGetValue(avatar.Id, out var cachedJointOverrides) == true
+                        && _avatarJointOverrideSignatures.TryGetValue(avatar.Id, out var cachedJointOverrideSignature) == true
+                        && cachedJointOverrideSignature == jointOverrideSignature)
                     {
-                        jointOverrides = CollectAvatarJointOverrides(avatarWorn);
-                        _avatarJointOverrides[avatar.Id] = jointOverrides;
-                        _avatarJointOverrideSignatures[avatar.Id] = jointOverrideSignature;
+                        jointOverrides = cachedJointOverrides;
                     }
-                    catch (Exception exception)
+                    else
                     {
-                        DiagnosticsHub.Record("avatar-animation", "Avatar joint overrides could not be built.", new
+                        try
                         {
-                            avatarId = avatar.Id,
-                            type = exception.GetType().Name,
-                            message = exception.Message,
-                        });
-                        MergeAvatarAttachmentFrame(avatar.Id, attachmentTransforms, attachmentLocalTransforms, attachmentSkins);
-                        continue;
+                            jointOverrides = CollectAvatarJointOverrides(avatarWorn);
+                            _avatarJointOverrides[avatar.Id] = jointOverrides;
+                            _avatarJointOverrideSignatures[avatar.Id] = jointOverrideSignature;
+                        }
+                        catch (Exception exception)
+                        {
+                            DiagnosticsHub.Record("avatar-animation", "Avatar joint overrides could not be built.", new
+                            {
+                                avatarId = avatar.Id,
+                                type = exception.GetType().Name,
+                                message = exception.Message,
+                            });
+                            MergeAvatarAttachmentFrame(avatar.Id, attachmentTransforms, attachmentLocalTransforms, attachmentSkins);
+                            continue;
+                        }
                     }
                 }
                 var poseAllocStart = GC.GetAllocatedBytesForCurrentThread();
                 SecondLifeSkeletonPose? pose = null;
-                var poseBuffers = GetAvatarPoseBuffers(avatar.Id);
+                var poseBuffers = usedPrepass == true ? preparedWork.PoseBuffers! : GetAvatarPoseBuffers(avatar.Id);
                 try
                 {
                     // Physics morphs that move collision volumes reach rigged meshes through the pose, as in the viewer.
@@ -3891,15 +4672,19 @@ namespace LibFopSLop.Avalonia.ViewModels
                         ? posePhysics.DrivenWeights
                         : null;
                     // Build into a reusable full pose (local/world transforms included) and publish only
-                    // a fresh matrix-only copy to the renderer/overlay builders.
+                    // a fresh matrix-only copy to the renderer/overlay builders. The parallel prepass
+                    // already built this avatar's base pose into PoseBuffers.Primary.
                     var currentPose = poseBuffers.Primary;
-                    SecondLifeAvatarGeometryBuilder.BuildPoseDefaultInto(
-                        currentPose,
-                        parameters,
-                        blended,
-                        weightOverrides: physicsPoseWeights,
-                        baseWeightOverrides: wearableWeights,
-                        jointOverrides: jointOverrides);
+                    if (usedPrepass == false)
+                    {
+                        SecondLifeAvatarGeometryBuilder.BuildPoseDefaultInto(
+                            currentPose,
+                            parameters,
+                            blended,
+                            weightOverrides: physicsPoseWeights,
+                            baseWeightOverrides: wearableWeights,
+                            jointOverrides: jointOverrides);
+                    }
                     pose = currentPose;
 
                     // LLKeyframeMotion::applyConstraints runs the .anm joint constraints on the posed
@@ -4047,7 +4832,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 // Animation reaches the body through the palette; only physics morphs change the bind-pose vertices
                 // (LLPolyMorphTarget), so they are the one reason to rebuild a body after its appearance.
-                var isSelfAvatar = avatar.Id == _selfId;
+                var isSelfAvatar = avatar.Id == selfId;
                 if (physicsChanged == true)
                 {
                     _avatarPhysicsGeometryPending.Add(avatar.Id);
@@ -4231,6 +5016,14 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// </summary>
         private void HandleObjectAnimationSignal(ObjectAnimationState state)
         {
+            lock (_avatarStateLock)
+            {
+                HandleObjectAnimationSignalCore(state);
+            }
+        }
+
+        private void HandleObjectAnimationSignalCore(ObjectAnimationState state)
+        {
             if (state.ObjectId == Guid.Empty)
             {
                 return;
@@ -4301,9 +5094,12 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary>Debug view of one object's animesh playback, used by the /animesh diagnostics rows.</summary>
         public AnimeshPlaybackDebug? CaptureAnimeshPlayback(Guid objectId)
         {
-            return _animeshPlaybacks.TryGetValue(objectId, out var playback)
-                ? new AnimeshPlaybackDebug(playback.Sequences.Count, playback.Animations.Count, playback.Loading.Count)
-                : null;
+            lock (_avatarStateLock)
+            {
+                return _animeshPlaybacks.TryGetValue(objectId, out var playback)
+                    ? new AnimeshPlaybackDebug(playback.Sequences.Count, playback.Animations.Count, playback.Loading.Count)
+                    : null;
+            }
         }
 
         /// <summary>
@@ -4423,34 +5219,41 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             try
             {
-                var animation = await _worldAnimations.GetAsync(client, animationId, _sessionLifetime.Token).ConfigureAwait(true);
-                if (animation is not null)
+                var animation = await _worldAnimations.GetAsync(client, animationId, _sessionLifetime.Token).ConfigureAwait(false);
+                lock (_avatarStateLock)
                 {
-                    playback.Missing.Remove(animationId);
-                    // The clock starts now, as LLKeyframeMotion does when it is instantiated. A
-                    // sequence that changed during the download still restarts from here.
-                    AnimeshPlaybackState.MarkLoaded(
-                        playback.Sequences,
-                        playback.Started,
-                        playback.Animations,
-                        animationId,
-                        animation,
-                        Stopwatch.GetTimestamp());
-                }
-                else
-                {
-                    playback.Missing.Add(animationId);
-                    if (DiagnosticsHub.IsEnabled == true)
+                    if (animation is not null)
                     {
-                        DiagnosticsHub.Record("animesh", "Object animation asset was not available.", new { animationId });
+                        playback.Missing.Remove(animationId);
+                        // The clock starts now, as LLKeyframeMotion does when it is instantiated. A
+                        // sequence that changed during the download still restarts from here.
+                        AnimeshPlaybackState.MarkLoaded(
+                            playback.Sequences,
+                            playback.Started,
+                            playback.Animations,
+                            animationId,
+                            animation,
+                            Stopwatch.GetTimestamp());
                     }
+                    else
+                    {
+                        playback.Missing.Add(animationId);
+                    }
+                }
+
+                if (animation is null && DiagnosticsHub.IsEnabled == true)
+                {
+                    DiagnosticsHub.Record("animesh", "Object animation asset was not available.", new { animationId });
                 }
             }
             catch (Exception exception) when (exception is OperationCanceledException or InvalidOperationException)
             {
                 if (exception is not OperationCanceledException)
                 {
-                    playback.Missing.Add(animationId);
+                    lock (_avatarStateLock)
+                    {
+                        playback.Missing.Add(animationId);
+                    }
                     DiagnosticsHub.Record("animesh", "Object animation asset load failed.", new
                     {
                         animationId,
@@ -4461,7 +5264,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
             finally
             {
-                playback.Loading.Remove(animationId);
+                lock (_avatarStateLock)
+                {
+                    playback.Loading.Remove(animationId);
+                }
             }
         }
 
@@ -4488,55 +5294,61 @@ namespace LibFopSLop.Avalonia.ViewModels
                         }
                     }
                     return completed;
-                }).ConfigureAwait(true);
+                }).ConfigureAwait(false);
 
-                if (RenderScene.IsCurrentGeneration(generation) == false)
+                lock (_avatarStateLock)
                 {
-                    return;
-                }
-
-                foreach (var result in results)
-                {
-                    var request = result.Request;
-                    if (result.Error is { } error)
+                    if (_disposed == true || RenderScene.IsCurrentGeneration(generation) == false)
                     {
-                        DiagnosticsHub.Record("renderer", "Avatar animation geometry failed.", new { avatarId = request.AvatarId, message = error.Message });
-                        Trace.TraceError($"Could not animate avatar {request.AvatarId}: {error}");
-                        continue;
-                    }
-                    if (result.Geometry is not { VertexCount: > 0 } geometry
-                        || RenderScene.TryGetObject(request.AvatarId, out _) == false
-                        || _avatarAppearanceGeometry.TryGetValue(request.AvatarId, out var current) == false
-                        || ReferenceEquals(current, request.PreviousGeometry) == false
-                        || _avatarAppearanceParameters.TryGetValue(request.AvatarId, out var parameters) == false
-                        || ReferenceEquals(parameters, request.Parameters) == false
-                        || _avatarAppearanceOptions.TryGetValue(request.AvatarId, out var options) == false
-                        || options != request.Options)
-                    {
-                        continue;
+                        return;
                     }
 
-                    _avatarAppearanceGeometry[request.AvatarId] = geometry;
-                    RenderScene.SetAvatarGeometry(request.AvatarId, geometry);
-                    if (isSelf)
+                    foreach (var result in results)
                     {
-                        Interlocked.Increment(ref _selfAvatarGeometryUpdates);
-                    }
-                    else
-                    {
-                        Interlocked.Increment(ref _remoteAvatarGeometryUpdates);
+                        var request = result.Request;
+                        if (result.Error is { } error)
+                        {
+                            DiagnosticsHub.Record("renderer", "Avatar animation geometry failed.", new { avatarId = request.AvatarId, message = error.Message });
+                            Trace.TraceError($"Could not animate avatar {request.AvatarId}: {error}");
+                            continue;
+                        }
+                        if (result.Geometry is not { VertexCount: > 0 } geometry
+                            || RenderScene.TryGetObject(request.AvatarId, out _) == false
+                            || _avatarAppearanceGeometry.TryGetValue(request.AvatarId, out var current) == false
+                            || ReferenceEquals(current, request.PreviousGeometry) == false
+                            || _avatarAppearanceParameters.TryGetValue(request.AvatarId, out var parameters) == false
+                            || ReferenceEquals(parameters, request.Parameters) == false
+                            || _avatarAppearanceOptions.TryGetValue(request.AvatarId, out var options) == false
+                            || options != request.Options)
+                        {
+                            continue;
+                        }
+
+                        _avatarAppearanceGeometry[request.AvatarId] = geometry;
+                        RenderScene.SetAvatarGeometry(request.AvatarId, geometry);
+                        if (isSelf)
+                        {
+                            Interlocked.Increment(ref _selfAvatarGeometryUpdates);
+                        }
+                        else
+                        {
+                            Interlocked.Increment(ref _remoteAvatarGeometryUpdates);
+                        }
                     }
                 }
             }
             finally
             {
-                if (isSelf)
+                lock (_avatarStateLock)
                 {
-                    _selfAvatarGeometryBuildInFlight = false;
-                }
-                else
-                {
-                    _remoteAvatarGeometryBuildInFlight = false;
+                    if (isSelf)
+                    {
+                        _selfAvatarGeometryBuildInFlight = false;
+                    }
+                    else
+                    {
+                        _remoteAvatarGeometryBuildInFlight = false;
+                    }
                 }
             }
         }
@@ -4558,6 +5370,14 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         /// <summary>The hair mesh morph inputs for one avatar, for live diagnostics.</summary>
         public IReadOnlyList<AvatarMorphParameterDiagnostic> GetAvatarHairMorphDiagnostics(Guid avatarId)
+        {
+            lock (_avatarStateLock)
+            {
+                return GetAvatarHairMorphDiagnosticsCore(avatarId);
+            }
+        }
+
+        private IReadOnlyList<AvatarMorphParameterDiagnostic> GetAvatarHairMorphDiagnosticsCore(Guid avatarId)
         {
             if (_avatarAppearanceParameters.TryGetValue(avatarId, out var visualParameters) == false)
             {
@@ -4595,13 +5415,19 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private IReadOnlyDictionary<int, float>? GetAvatarWearableWeights(Guid avatarId)
         {
-            return _avatarWearableWeights.TryGetValue(avatarId, out var weights) ? weights : null;
+            lock (_avatarStateLock)
+            {
+                return _avatarWearableWeights.TryGetValue(avatarId, out var weights) ? weights : null;
+            }
         }
 
         /// <summary>The number of VisualParam rows last received for one avatar, for live diagnostics.</summary>
         public int GetAvatarVisualParameterCount(Guid avatarId)
         {
-            return _avatarAppearanceParameters.TryGetValue(avatarId, out var parameters) ? parameters.Length : 0;
+            lock (_avatarStateLock)
+            {
+                return _avatarAppearanceParameters.TryGetValue(avatarId, out var parameters) ? parameters.Length : 0;
+            }
         }
 
         /// <summary>
@@ -4641,6 +5467,14 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         private bool IsAvatarAppearanceClouded(Guid avatarId)
+        {
+            lock (_avatarStateLock)
+            {
+                return IsAvatarAppearanceCloudedCore(avatarId);
+            }
+        }
+
+        private bool IsAvatarAppearanceCloudedCore(Guid avatarId)
         {
             if (_avatarCloudOverrides.TryGetValue(avatarId, out var overridden) == true)
             {
@@ -4725,17 +5559,20 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            _avatarCloudOverrides[avatarId] = clouded;
-            if (RenderScene.TryGetObject(avatarId, out var avatar) == true
-                && avatar is not null
-                && avatar.Shape == WorldPrimitiveShape.Avatar
-                && avatar.AppearanceLoaded == clouded)
+            lock (_avatarStateLock)
             {
-                RenderScene.AddOrUpdate(avatar with { AppearanceLoaded = clouded == false });
-            }
+                _avatarCloudOverrides[avatarId] = clouded;
+                if (RenderScene.TryGetObject(avatarId, out var avatar) == true
+                    && avatar is not null
+                    && avatar.Shape == WorldPrimitiveShape.Avatar
+                    && avatar.AppearanceLoaded == clouded)
+                {
+                    RenderScene.AddOrUpdate(avatar with { AppearanceLoaded = clouded == false });
+                }
 
-            _avatarCloudState[avatarId] = clouded;
-            RefreshNameTagDirectory();
+                _avatarCloudState[avatarId] = clouded;
+                RefreshNameTagDirectory();
+            }
         }
 
         /// <summary>
@@ -4744,6 +5581,14 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// expires) without another appearance update; the name tag's "Loading" line follows.
         /// </summary>
         private void RefreshCloudAppearanceStates(List<WorldSceneObject> forest, long now)
+        {
+            lock (_avatarStateLock)
+            {
+                RefreshCloudAppearanceStatesCore(forest, now);
+            }
+        }
+
+        private void RefreshCloudAppearanceStatesCore(List<WorldSceneObject> forest, long now)
         {
             if (now - _lastCloudRefreshTimestamp < Stopwatch.Frequency / 4)
             {
@@ -4852,7 +5697,10 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary>The worn-mesh joint overrides last applied to one avatar, for live diagnostics.</summary>
         public SecondLifeJointOverrides? GetAvatarJointOverrides(Guid avatarId)
         {
-            return _avatarJointOverrides.GetValueOrDefault(avatarId);
+            lock (_avatarStateLock)
+            {
+                return _avatarJointOverrides.GetValueOrDefault(avatarId);
+            }
         }
 
         /// <summary>
@@ -5570,7 +6418,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             // Rebuild the body and its morphs from the still-cached appearance on the next animation tick.
-            _avatarPhysicsGeometryPending.Add(avatarId);
+            lock (_avatarStateLock)
+            {
+                _avatarPhysicsGeometryPending.Add(avatarId);
+            }
             DiagnosticsHub.Record("avatar-reload", "Avatar textures restarted.", new
             {
                 avatarId,
@@ -5602,6 +6453,14 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// can inspect joint positions/rotations and attachment anchors without a capture.
         /// </summary>
         public object CaptureAvatarSkeleton(Guid avatarId)
+        {
+            lock (_avatarStateLock)
+            {
+                return CaptureAvatarSkeletonCore(avatarId);
+            }
+        }
+
+        private object CaptureAvatarSkeletonCore(Guid avatarId)
         {
             if (avatarId == Guid.Empty)
             {
@@ -5670,9 +6529,12 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary>Driven physics morph weights for one avatar, for live diagnostics.</summary>
         public IReadOnlyDictionary<int, float> GetAvatarPhysicsDrivenWeights(Guid avatarId)
         {
-            return _avatarPhysics.TryGetValue(avatarId, out var physics) == true && physics.HasDrivenWeights
-                ? physics.DrivenWeights
-                : s_emptyPhysicsWeights;
+            lock (_avatarStateLock)
+            {
+                return _avatarPhysics.TryGetValue(avatarId, out var physics) == true && physics.HasDrivenWeights
+                    ? physics.DrivenWeights
+                    : s_emptyPhysicsWeights;
+            }
         }
 
         private static void CollectAttachmentTransforms(
@@ -5841,7 +6703,11 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             var renderObjects = objects.Values.ToArray();
-            RenderScene.ReplaceObjects(renderObjects);
+            lock (_avatarStateLock)
+            {
+                _avatarSessionEpoch++;
+                RenderScene.ReplaceObjects(renderObjects);
+            }
             foreach (var worldObject in renderObjects)
             {
                 QueueRenderAssets(client, worldObject);
@@ -6051,9 +6917,13 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void QueueAvatarBakedTextures(SecondLifeClient client, WorldSceneObject avatar)
         {
             var queued = new List<object>();
-            var composed = _avatarCompositionMaterials.TryGetValue(avatar.Id, out var compositionFaces) == true
-                ? compositionFaces
-                : null;
+            IReadOnlyDictionary<int, WorldSurfaceMaterial>? composed;
+            lock (_avatarStateLock)
+            {
+                composed = _avatarCompositionMaterials.TryGetValue(avatar.Id, out var compositionFaces) == true
+                    ? compositionFaces
+                    : null;
+            }
             foreach (var (face, name) in s_avatarBakedTextureNames)
             {
                 // Never ask the appearance service for a face the client compositor owns: the service
