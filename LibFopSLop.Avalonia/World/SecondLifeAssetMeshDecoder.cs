@@ -1,7 +1,6 @@
 using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Numerics;
-using CoreJ2K;
 using LibFopSLop.Protocol;
 using SkiaSharp;
 
@@ -237,9 +236,7 @@ namespace LibFopSLop.Avalonia.World
         /// </summary>
         public static WorldObjectMesh DecodeSculptMap(ReadOnlySpan<byte> texture, byte sculptType)
         {
-            using var input = new MemoryStream(texture.ToArray(), writable: false);
-            using var bitmap = J2kImage.DecodeToImage<SKBitmap>(input)
-                ?? throw new FormatException("SculptTextureDecodeFailed");
+            var bitmap = DecodeSculptImage(texture);
             if (bitmap.Width < 1 || bitmap.Height < 1)
             {
                 throw new FormatException("SculptTextureTooSmall");
@@ -274,11 +271,36 @@ namespace LibFopSLop.Avalonia.World
             };
         }
 
+        /// <summary>A decoded sculpt texture (top-down RGBA) with SKBitmap-style pixel access.</summary>
+        private sealed class SculptImage(int width, int height, byte[] rgba)
+        {
+            public int Width { get; } = width;
+
+            public int Height { get; } = height;
+
+            public SKColor GetPixel(int x, int y)
+            {
+                var offset = ((y * Width) + x) * 4;
+                return new SKColor(rgba[offset], rgba[offset + 1], rgba[offset + 2], rgba[offset + 3]);
+            }
+        }
+
+        private static SculptImage DecodeSculptImage(ReadOnlySpan<byte> texture)
+        {
+            try
+            {
+                var image = Jpeg2000.Jpeg2000Decoder.DecodeRgba(texture);
+                return new SculptImage(image.Width, image.Height, image.Rgba);
+            }
+            catch (Jpeg2000.Jpeg2000Exception exception)
+            {
+                throw new FormatException("SculptTextureDecodeFailed", exception);
+            }
+        }
+
         public static WorldObjectMesh DecodeSculpt(ReadOnlySpan<byte> texture, byte sculptType)
         {
-            using var input = new MemoryStream(texture.ToArray(), writable: false);
-            using var bitmap = J2kImage.DecodeToImage<SKBitmap>(input)
-                ?? throw new FormatException("SculptTextureDecodeFailed");
+            var bitmap = DecodeSculptImage(texture);
             if (bitmap.Width < 2 || bitmap.Height < 2)
             {
                 throw new FormatException("SculptTextureTooSmall");

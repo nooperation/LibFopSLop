@@ -1,10 +1,8 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
-using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.InteropServices;
-using CoreJ2K;
 using LibFopSLop.Avalonia.World;
 using LibFopSLop.Client;
 using LibFopSLop.Protocol;
@@ -82,6 +80,8 @@ namespace LibFopSLop.Avalonia.Services
         private long _decodeCompressAllocatedBytes;
         private long _lastMipDecodeTicks;
         private long _lastCompressDecodeTicks;
+        private long _jpeg2000DecodeTicksTotal;
+        private long _jpeg2000Decodes;
         private long _bcCompressTicksTotal;
         private long _bcCompressions;
         private long _bcCompressSkippedNoBcHost;
@@ -115,6 +115,13 @@ namespace LibFopSLop.Avalonia.Services
         /// <summary>Wall-clock milliseconds spent BC-compressing the latest decoded texture chain.</summary>
         public double DecodeCompressLastMilliseconds =>
             Interlocked.Read(ref _lastCompressDecodeTicks) * 1000.0 / Stopwatch.Frequency;
+
+        /// <summary>Cumulative wall-clock milliseconds spent in JPEG2000 decode (decoder A/B metric).</summary>
+        public double Jpeg2000DecodeTotalMilliseconds =>
+            Interlocked.Read(ref _jpeg2000DecodeTicksTotal) * 1000.0 / Stopwatch.Frequency;
+
+        /// <summary>JPEG2000 decodes counted in <see cref="Jpeg2000DecodeTotalMilliseconds"/>.</summary>
+        public long Jpeg2000Decodes => Interlocked.Read(ref _jpeg2000Decodes);
 
         /// <summary>Textures whose BC1/BC3 chain was built by the decode workers (fresh decodes and warm-cache rebuilds).</summary>
         public long BcCompressions => Interlocked.Read(ref _bcCompressions);
@@ -1009,7 +1016,10 @@ namespace LibFopSLop.Avalonia.Services
                 var allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
                 try
                 {
+                    var decodeStarted = Stopwatch.GetTimestamp();
                     var image = DecodeTextureRgba(bytes, maximumDimension, strictPrefix);
+                    Interlocked.Add(ref _jpeg2000DecodeTicksTotal, Stopwatch.GetTimestamp() - decodeStarted);
+                    Interlocked.Increment(ref _jpeg2000Decodes);
                     var imageAllocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
                     Interlocked.Add(ref _decodeImageAllocatedBytes, imageAllocated);
                     if (image is null)
@@ -1214,123 +1224,14 @@ namespace LibFopSLop.Avalonia.Services
 
         /// <summary>
         /// Decodes a JPEG2000 texture to RGBA with the official channel mapping (LLImageJ2COJ::decodeImpl keeps
-        /// the first min(n, 4) components; one channel uploads as luminance and two as luminance-alpha). Three
-        /// and four component streams take the Skia fast path; 1, 2 and 5+ component streams are expanded here
-        /// so a luminance-alpha texture keeps its alpha and a five-component stream does not throw (T6).
+        /// the first min(n, 4) components; one channel uploads as luminance and two as luminance-alpha).
+        /// <paramref name="strictPrefix"/> decodes a progressive prefix (null when the header is not yet complete).
         /// </summary>
         internal static TextureImageService.DecodedTexture? DecodeTextureRgba(byte[] bytes, int maximumDimension, bool strictPrefix)
         {
-            var components = ReadComponentCount(bytes);
-            if (components is 0 or 3 or 4)
-            {
-                return strictPrefix
-                    ? TextureImageService.DecodeTextureToRgbaPrefix(bytes, maximumDimension)
-                    : TextureImageService.DecodeTextureToRgba(bytes, maximumDimension);
-            }
-
-            try
-            {
-                return DecodeComponentsToRgba(bytes, maximumDimension);
-            }
-            catch (Exception exception) when (exception is not OutOfMemoryException)
-            {
-                Debug.WriteLine($"JPEG2000 {components}-component decode failed: {exception.Message}");
-                return null;
-            }
-        }
-
-        /// <summary>Csiz from the codestream's SIZ marker segment, or 0 when no SOC+SIZ header is found.</summary>
-        internal static int ReadComponentCount(ReadOnlySpan<byte> bytes)
-        {
-            var limit = Math.Min(bytes.Length, 64 * 1024) - 42;
-            for (var index = 0; index <= limit; index++)
-            {
-                // SOC (FF4F) directly followed by SIZ (FF51); Csiz follows Lsiz, Rsiz and eight 32-bit fields.
-                if (bytes[index] == 0xFF && bytes[index + 1] == 0x4F && bytes[index + 2] == 0xFF && bytes[index + 3] == 0x51)
-                {
-                    return BinaryPrimitives.ReadUInt16BigEndian(bytes[(index + 40)..]);
-                }
-            }
-
-            return 0;
-        }
-
-        private static TextureImageService.DecodedTexture? DecodeComponentsToRgba(byte[] bytes, int maximumDimension)
-        {
-            var parameters = J2kImage.GetDefaultDecoderParameterList();
-            var level = SelectResolutionLevel(bytes, maximumDimension);
-            if (level >= 0)
-            {
-                parameters["res"] = level.ToString(CultureInfo.InvariantCulture);
-            }
-
-            using var image = J2kImage.FromBytes(bytes, parameters);
-            if (image is null || image.Width <= 0 || image.Height <= 0 || image.NumberOfComponents <= 0)
-            {
-                return null;
-            }
-
-            var width = image.Width;
-            var height = image.Height;
-            var channels = Math.Min(image.NumberOfComponents, 4);
-            var planes = new byte[channels][];
-            for (var channel = 0; channel < channels; channel++)
-            {
-                planes[channel] = image.GetComponentBytes(channel);
-            }
-
-            var pixelCount = checked(width * height);
-            var rgba = GC.AllocateUninitializedArray<byte>(pixelCount * 4);
-            for (var pixel = 0; pixel < pixelCount; pixel++)
-            {
-                var offset = pixel * 4;
-                switch (channels)
-                {
-                    case 1:
-                        rgba[offset] = rgba[offset + 1] = rgba[offset + 2] = planes[0][pixel];
-                        rgba[offset + 3] = 255;
-                        break;
-                    case 2:
-                        rgba[offset] = rgba[offset + 1] = rgba[offset + 2] = planes[0][pixel];
-                        rgba[offset + 3] = planes[1][pixel];
-                        break;
-                    case 3:
-                        rgba[offset] = planes[0][pixel];
-                        rgba[offset + 1] = planes[1][pixel];
-                        rgba[offset + 2] = planes[2][pixel];
-                        rgba[offset + 3] = 255;
-                        break;
-                    default:
-                        rgba[offset] = planes[0][pixel];
-                        rgba[offset + 1] = planes[1][pixel];
-                        rgba[offset + 2] = planes[2][pixel];
-                        rgba[offset + 3] = planes[3][pixel];
-                        break;
-                }
-            }
-
-            var hasAlpha = channels is 2 or 4 && WorldPixelAlpha.HasAlphaBelow(rgba, 254);
-            return new TextureImageService.DecodedTexture(width, height, rgba, hasAlpha);
-        }
-
-        /// <summary>The decoder resolution level for a dimension cap (the Skia path's rule); -1 decodes at full size.</summary>
-        private static int SelectResolutionLevel(byte[] bytes, int maximumDimension)
-        {
-            if (maximumDimension <= 0
-                || Jpeg2000Image.TryReadCodestreamInfo(bytes, out var width, out var height, out var levels) == false)
-            {
-                return -1;
-            }
-
-            levels = Math.Max(0, levels);
-            var longest = Math.Max(width, height);
-            var reduction = 0;
-            while (reduction < levels && (longest >> (reduction + 1)) >= maximumDimension)
-            {
-                reduction++;
-            }
-
-            return reduction == 0 ? -1 : levels - reduction;
+            return strictPrefix
+                ? TextureImageService.DecodeTextureToRgbaPrefix(bytes, maximumDimension)
+                : TextureImageService.DecodeTextureToRgba(bytes, maximumDimension);
         }
 
         /// <summary>Box-filter downscale used to keep several avatars' baked textures inside the CPU/GPU budgets.</summary>

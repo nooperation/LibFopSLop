@@ -7328,10 +7328,14 @@ namespace LibFopSLop.Avalonia.Services
                         // Upload A/B: `enabled:false` re-uploads the whole remote overlay into one exact-size
                         // buffer pair; optional `repackFraction` (0-1) sets when a mostly-changed overlay is
                         // repacked instead of written per avatar (meshBuilds.remoteAvatarArena,
-                        // frameLoop.remoteAvatarUploadDetail).
+                        // frameLoop.remoteAvatarUploadDetail); optional `gpuCopy` (bool) turns the GPU-side
+                        // copy of resident avatars during a repack on or off.
                         RequireViewport().SetRemoteAvatarArena(
                             ReadFlag(root, "enabled"),
-                            TryReadNumber(root, "repackFraction", out var remoteRepackFraction) ? remoteRepackFraction : null);
+                            TryReadNumber(root, "repackFraction", out var remoteRepackFraction) ? remoteRepackFraction : null,
+                            root.TryGetProperty("gpuCopy", out var remoteGpuCopy) && remoteGpuCopy.ValueKind is JsonValueKind.True or JsonValueKind.False
+                                ? remoteGpuCopy.ValueKind == JsonValueKind.True
+                                : null);
                         break;
                     case "staticDrawSort":
                         // Submission A/B: `enabled:false` draws arena cells cell by cell instead of
@@ -7345,6 +7349,14 @@ namespace LibFopSLop.Avalonia.Services
                         RequireViewport().SetCasSharpness(ReadFlag(root, "enabled")
                             ? TryReadNumber(root, "sharpness", out var casSharpnessValue) ? (float)casSharpnessValue : WorldViewport.OfficialCasSharpness
                             : 0f);
+                        break;
+                    case "jpeg2000Decoder":
+                        // `threads` caps the threads one large texture decode may use (1 = decode worker only).
+                        // Already-decoded textures stay cached; flush or relog to re-decode.
+                        if (TryReadNumber(root, "threads", out var decodeThreads))
+                        {
+                            TextureImageService.DecodeThreads = Math.Clamp((int)decodeThreads, 1, 64);
+                        }
                         break;
                     case "avatarAnimation":
                         // A/B switch for frame-pacing work: stop or resume the 30 Hz pose tick while

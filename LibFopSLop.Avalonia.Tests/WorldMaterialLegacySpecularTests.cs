@@ -110,6 +110,28 @@ public sealed class WorldMaterialLegacySpecularTests
     }
 
     [Fact]
+    public void EmissiveAlphaModeIsOpaqueWithAnEmissiveMask()
+    {
+        // DIFFUSE_ALPHA_MODE_EMISSIVE (3): the face stays opaque and the diffuse alpha drives
+        // materialF.glsl getEmissive; a translucent TextureEntry tint still forces blending.
+        var opaque = MainViewModel.ApplyLegacyMaterial(
+            new WorldSurfaceMaterial { Color = Vector4.One },
+            LegacyMaterial.Default with { DiffuseAlphaMode = 3 });
+        var tinted = MainViewModel.ApplyLegacyMaterial(
+            new WorldSurfaceMaterial { Color = new Vector4(1, 1, 1, 0.5f) },
+            LegacyMaterial.Default with { DiffuseAlphaMode = 3 });
+        var masked = MainViewModel.ApplyLegacyMaterial(
+            new WorldSurfaceMaterial { Color = Vector4.One },
+            LegacyMaterial.Default with { DiffuseAlphaMode = 2 });
+
+        Assert.Equal(WorldAlphaMode.Opaque, opaque.AlphaMode);
+        Assert.True(opaque.EmissiveMask);
+        Assert.Equal(WorldAlphaMode.Blend, tinted.AlphaMode);
+        Assert.False(tinted.EmissiveMask);
+        Assert.False(masked.EmissiveMask);
+    }
+
+    [Fact]
     public void NonLegacyMaterialDefaultsToNoLegacySpecular()
     {
         var material = new WorldSurfaceMaterial();

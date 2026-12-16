@@ -38,6 +38,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\LibFopSLop.Client\LibFopSLop.Client.csproj" />
+    <ProjectReference Include="..\LibFopSLop.Jpeg2000\LibFopSLop.Jpeg2000.csproj" />
     <InternalsVisibleTo Include="LibFopSLop.Avalonia.Tests" />
   </ItemGroup>
 

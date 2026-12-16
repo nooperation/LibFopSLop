@@ -1,10 +1,8 @@
 using System.Diagnostics;
-using System.Globalization;
 using System.Runtime.InteropServices;
 using Avalonia.Media.Imaging;
-using CoreJ2K;
-using CoreJ2K.j2k.util;
 using LibFopSLop.Client;
+using LibFopSLop.Jpeg2000;
 using LibFopSLop.Protocol;
 using LibFopSLop.Protocol.Http;
 using SkiaSharp;
@@ -148,31 +146,16 @@ namespace LibFopSLop.Avalonia.Services
                 return null;
             }
 
-            using var source = DecodeJpeg2000(texture, SelectReductionLevel(texture, maximumDimension));
-            if (source is null || source.Width <= 0 || source.Height <= 0)
+            var decoded = DecodeWithOpenJpegPort(texture, maximumDimension);
+            var handle = GCHandle.Alloc(decoded.Rgba, GCHandleType.Pinned);
+            try
             {
-                return null;
+                return CreateBitmap(handle.AddrOfPinnedObject(), decoded.Width, decoded.Height, decoded.Width * 4);
             }
-
-            if (source.ColorType == SKColorType.Rgba8888
-                && source.AlphaType == SKAlphaType.Unpremul
-                && source.GetPixels() is var sourcePixels
-                && sourcePixels != IntPtr.Zero)
+            finally
             {
-                return CreateBitmap(sourcePixels, source.Width, source.Height, source.RowBytes);
+                handle.Free();
             }
-
-            var info = new SKImageInfo(source.Width, source.Height, SKColorType.Rgba8888, SKAlphaType.Unpremul);
-            using var converted = new SKBitmap(info);
-            if (source.CopyTo(converted, SKColorType.Rgba8888) == false)
-            {
-                return null;
-            }
-
-            var convertedPixels = converted.GetPixels();
-            return convertedPixels == IntPtr.Zero
-                ? null
-                : CreateBitmap(convertedPixels, converted.Width, converted.Height, converted.RowBytes);
         }
 
         private static Bitmap CreateBitmap(IntPtr pixels, int width, int height, int rowBytes)
@@ -186,6 +169,38 @@ namespace LibFopSLop.Avalonia.Services
                 rowBytes);
         }
 
+        /// <summary>
+        /// Threads one large texture's tier-1/DWT work may use. Many textures already decode concurrently under
+        /// the world work budget, so this only shortens the latency of big decodes and stays small for mobile.
+        /// </summary>
+        public static int DecodeThreads { get; set; } = Math.Clamp(Environment.ProcessorCount / 4, 1, 4);
+
+        // Decoded size from which a texture splits its work across DecodeThreads.
+        private const long ParallelDecodePixels = 512L * 512;
+
+        /// <summary>
+        /// Decodes with the OpenJPEG port at the reduction level for <paramref name="maximumDimension"/>, mapping
+        /// channels like LLImageJ2COJ (1 = luminance, 2 = luminance-alpha, 3 = RGB, 4+ = first four as RGBA).
+        /// </summary>
+        /// <exception cref="Jpeg2000Exception">The codestream (or prefix) is not decodable.</exception>
+        internal static DecodedTexture DecodeWithOpenJpegPort(ReadOnlySpan<byte> texture, int maximumDimension)
+        {
+            if (Jpeg2000Decoder.TryReadInfo(texture, out var info) == false)
+            {
+                throw new Jpeg2000Exception("Unreadable JPEG2000 main header.");
+            }
+
+            var reduce = Jpeg2000Decoder.SelectReduction(info, maximumDimension);
+            var decodedPixels = ((long)info.Width >> reduce) * (info.Height >> reduce);
+            var threads = decodedPixels >= ParallelDecodePixels ? DecodeThreads : 1;
+            var image = Jpeg2000Decoder.DecodeRgba(texture, reduce, 0, threads);
+
+            // Alpha >= 254 counts as opaque (the rule material routing was tuned with); the library's own flag
+            // (any alpha < 255) skips the scan for opaque images.
+            var hasAlpha = image.HasAlpha && World.WorldPixelAlpha.HasAlphaBelow(image.Rgba, 254);
+            return new DecodedTexture(image.Width, image.Height, image.Rgba, hasAlpha);
+        }
+
         /// <summary>Decodes Second Life's JPEG2000 texture format to PNG bytes. Public for decoder tests.</summary>
         public static byte[]? DecodeTextureToPng(byte[] texture)
         {
@@ -194,14 +209,11 @@ namespace LibFopSLop.Avalonia.Services
                 return null;
             }
 
-            using var input = new MemoryStream(texture, writable: false);
-            using var skBitmap = J2kImage.DecodeToImage<SKBitmap>(input);
-            if (skBitmap is null)
-            {
-                return null;
-            }
-
-            using var image = SKImage.FromBitmap(skBitmap);
+            var decoded = DecodeWithOpenJpegPort(texture, 0);
+            var info = new SKImageInfo(decoded.Width, decoded.Height, SKColorType.Rgba8888, SKAlphaType.Unpremul);
+            using var bitmap = new SKBitmap(info);
+            Marshal.Copy(decoded.Rgba, 0, bitmap.GetPixels(), decoded.Rgba.Length);
+            using var image = SKImage.FromBitmap(bitmap);
             using var data = image.Encode(SKEncodedImageFormat.Png, 95);
             return data?.ToArray();
         }
@@ -218,15 +230,13 @@ namespace LibFopSLop.Avalonia.Services
                 return null;
             }
 
-            using var source = DecodeJpeg2000(texture, SelectReductionLevel(texture, maximumDimension));
-            return source is null || source.Width <= 0 || source.Height <= 0 ? null : CopyToDecodedTexture(source);
+            return DecodeWithOpenJpegPort(texture, maximumDimension);
         }
 
         /// <summary>
         /// Decodes a JPEG2000 prefix the way progressive fetching needs: a truncated codestream is decoded at the
-        /// requested reduction level and a missing/garbled header returns null instead of retrying at full
-        /// resolution, so the caller knows to grow the prefix. CoreJ2K has no completeness flag and treats missing
-        /// packets as absent, which is what makes prefix display work at all.
+        /// requested reduction level exactly like OpenJPEG's non-strict mode (the official viewer's setting: missing
+        /// packets are absent), and a missing/garbled header returns null so the caller knows to grow the prefix.
         /// </summary>
         public static DecodedTexture? DecodeTextureToRgbaPrefix(byte[] prefix, int maximumDimension = 0)
         {
@@ -237,133 +247,13 @@ namespace LibFopSLop.Avalonia.Services
 
             try
             {
-                using var source = DecodeJpeg2000Prefix(prefix, SelectReductionLevel(prefix, maximumDimension));
-                return source is null || source.Width <= 0 || source.Height <= 0
-                    ? null
-                    : CopyToDecodedTexture(source);
+                return DecodeWithOpenJpegPort(prefix, maximumDimension);
             }
-            catch (Exception exception) when (exception is not OutOfMemoryException)
+            catch (Jpeg2000Exception exception)
             {
                 Debug.WriteLine($"JPEG2000 prefix decode failed for {prefix.Length} bytes: {exception.Message}");
                 return null;
             }
-        }
-
-        private static DecodedTexture CopyToDecodedTexture(SKBitmap source)
-        {
-            // CoreJ2K's fast decoder already produces tightly packed Rgba8888/Unpremul bitmaps. Copying
-            // straight out of its pixel memory into the managed RGBA array avoids allocating a second
-            // converted SKBitmap and a second full-size pixel copy per decode (4 MB each at 1024 px).
-            byte[] pixels;
-            if (source.ColorType == SKColorType.Rgba8888
-                && source.AlphaType == SKAlphaType.Unpremul
-                && source.GetPixels() is var sourcePixels
-                && sourcePixels != IntPtr.Zero)
-            {
-                var length = checked(source.Width * source.Height * 4);
-                pixels = GC.AllocateUninitializedArray<byte>(length);
-                var rowBytes = source.RowBytes;
-                if (rowBytes == source.Width * 4)
-                {
-                    Marshal.Copy(sourcePixels, pixels, 0, length);
-                }
-                else
-                {
-                    var rowLength = source.Width * 4;
-                    for (var y = 0; y < source.Height; y++)
-                    {
-                        Marshal.Copy(sourcePixels + (y * rowBytes), pixels, y * rowLength, rowLength);
-                    }
-                }
-            }
-            else
-            {
-                var info = new SKImageInfo(source.Width, source.Height, SKColorType.Rgba8888, SKAlphaType.Unpremul);
-                using var converted = new SKBitmap(info);
-                if (source.CopyTo(converted, SKColorType.Rgba8888) == false)
-                {
-                    throw new InvalidOperationException("The decoded JPEG2000 image could not be converted to RGBA.");
-                }
-
-                pixels = converted.Bytes;
-            }
-
-            // CoreJ2K's own encoder/decoder round-trips an opaque alpha 255 as 254, so treat 254
-            // as opaque. Real transparency has values far below 254; the old !=255 test marked
-            // every texture as alpha-bearing and routed all materials through the blend path.
-            var hasAlpha = World.WorldPixelAlpha.HasAlphaBelow(pixels, 254);
-
-            return new DecodedTexture(source.Width, source.Height, pixels, hasAlpha);
-        }
-
-        /// <summary>
-        /// Converts the dimension cap into CoreJ2K's decoder resolution level. That level counts the
-        /// codestream's decomposition levels, so the full-resolution level is the COD value; each step
-        /// down halves the decoded image. A 700 px source capped at 600 stays at full resolution and is
-        /// downsampled afterwards, while 2048 capped at 1024 decodes at half.
-        /// </summary>
-        private static int SelectReductionLevel(byte[] texture, int maximumDimension)
-        {
-            if (Jpeg2000Image.TryReadCodestreamInfo(texture, out var width, out var height, out var levels) == false)
-            {
-                // Unknown header: a high level lets the decoder clamp to full resolution.
-                return 31;
-            }
-
-            levels = Math.Max(0, levels);
-            if (maximumDimension <= 0)
-            {
-                return levels;
-            }
-
-            var longest = Math.Max(width, height);
-            var reduction = 0;
-            while (reduction < levels && (longest >> (reduction + 1)) >= maximumDimension)
-            {
-                reduction++;
-            }
-
-            return Math.Max(0, levels - reduction);
-        }
-
-        private static SKBitmap? DecodeJpeg2000(byte[] texture, int reductionLevel)
-        {
-            if (reductionLevel <= 0)
-            {
-                return J2kImage.DecodeToImage<SKBitmap>(texture);
-            }
-
-            try
-            {
-                // CoreJ2K's DecodeToImage fast path writes 8-bit samples straight into the SKBitmap,
-                // skipping the full-size int[] sample buffer the legacy FromBytes().As<SKBitmap>()
-                // path allocates (~4 extra bytes per sample). The legacy `res` parameter carries the
-                // same codestream resolution level as J2KDecoderConfiguration.ResolutionLevel.
-                var parameters = new ParameterList();
-                parameters["res"] = reductionLevel.ToString(CultureInfo.InvariantCulture);
-                return J2kImage.DecodeToImage<SKBitmap>(texture, parameters);
-            }
-            catch (Exception exception)
-            {
-                Debug.WriteLine($"Reduced-resolution JPEG2000 decode failed ({exception.Message}); decoding full size.");
-                return J2kImage.DecodeToImage<SKBitmap>(texture);
-            }
-        }
-
-        /// <summary>
-        /// Strict decoder for a codestream prefix: no full-resolution retry, so a missing/garbled header throws
-        /// and the progressive caller grows the prefix instead of paying for (and publishing) a failed decode.
-        /// </summary>
-        private static SKBitmap? DecodeJpeg2000Prefix(byte[] texture, int reductionLevel)
-        {
-            if (reductionLevel <= 0)
-            {
-                return J2kImage.DecodeToImage<SKBitmap>(texture);
-            }
-
-            var parameters = new ParameterList();
-            parameters["res"] = reductionLevel.ToString(CultureInfo.InvariantCulture);
-            return J2kImage.DecodeToImage<SKBitmap>(texture, parameters);
         }
 
         public sealed record DecodedTexture(int Width, int Height, byte[] Rgba, bool HasAlpha);

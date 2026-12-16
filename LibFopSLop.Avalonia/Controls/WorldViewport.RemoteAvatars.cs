@@ -46,6 +46,15 @@ namespace LibFopSLop.Avalonia.Controls
         /// </summary>
         private double _remoteArenaRepackFraction = 0.0;
 
+        /// <summary>
+        /// Repacks copy resident avatars GPU-side into a fresh buffer instead of re-sending every byte
+        /// (<see cref="TryRepackRemoteVerticesOnGpu"/>). Off by default: measured live on ANGLE/D3D11 (Ahern, Iris Xe,
+        /// 2026-12-16) a GPU-copy repack of 6–7 MB took 9–17 ms (max 77 ms) while a CPU repack of 7–9 MB took
+        /// 1.5–2 ms; ANGLE synchronises on a copy whose source buffer frames still read. Kept for native GLES drivers
+        /// (mobile) through the remoteAvatarArena diagnostics action (<c>gpuCopy:true</c>).
+        /// </summary>
+        private bool _remoteArenaGpuCopy;
+
         private sealed class RemoteAvatarArenaStats
         {
             public long IncrementalUploads;
@@ -75,6 +84,9 @@ namespace LibFopSLop.Avalonia.Controls
             public long LastLatePackedVertices;
             public long BlockCopiedVerticesTotal;
             public long LastBlockCopiedVertices;
+            public long GpuRepacks;
+            public long GpuCopiedBytesTotal;
+            public long LastGpuCopiedBytes;
         }
 
         /// <summary>
@@ -241,9 +253,14 @@ namespace LibFopSLop.Avalonia.Controls
         /// Diagnostics A/B: false uploads the remote overlay as one exact-size buffer pair again (the pre-arena
         /// path). <paramref name="repackFraction"/> (0–1) tunes when a mostly-changed overlay repacks instead.
         /// </summary>
-        public void SetRemoteAvatarArena(bool enabled, double? repackFraction = null)
+        public void SetRemoteAvatarArena(bool enabled, double? repackFraction = null, bool? gpuCopy = null)
         {
             _remoteArenaEnabled = enabled;
+            if (gpuCopy is { } copy)
+            {
+                _remoteArenaGpuCopy = copy;
+            }
+
             if (repackFraction is { } fraction && double.IsFinite(fraction) == true)
             {
                 _remoteArenaRepackFraction = Math.Clamp(fraction, 0.0, 1.0);
@@ -264,6 +281,9 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 enabled = _remoteArenaEnabled,
                 repackFraction = _remoteArenaRepackFraction,
+                gpuCopy = _remoteArenaGpuCopy,
+                gpuRepacks = stats.GpuRepacks,
+                gpuCopiedBytesTotal = stats.GpuCopiedBytesTotal,
                 hasStorage = _remoteArena.HasStorage,
                 vertexCapacity = _remoteArena.VertexCapacity,
                 verticesUsed = _remoteArena.VerticesUsed,
@@ -311,6 +331,7 @@ namespace LibFopSLop.Avalonia.Controls
                 packSkippedVertices = stats.LastPackSkippedVertices,
                 latePackedVertices = stats.LastLatePackedVertices,
                 blockCopiedVertices = stats.LastBlockCopiedVertices,
+                gpuCopiedBytes = stats.LastGpuCopiedBytes,
             };
         }
 
@@ -547,31 +568,15 @@ namespace LibFopSLop.Avalonia.Controls
             vertexBytes = prepared.VertexDataLength;
             indexBytes = (long)mesh.Indices.Length * sizeof(uint);
 
-            // A repack writes every vertex: pack whatever the worker skipped as resident.
-            EnsureRemoteVertexDataPacked(prepared);
             api.BindVertexArray(_remoteAvatarVertexArray);
-            api.BindBuffer(OpenGlApi.ArrayBuffer, _remoteAvatarVertexBuffer);
             var vertexCapacityBytes = vertexCapacity * SkinnedVertexStride;
-            var vertexHandle = GCHandle.Alloc(prepared.VertexData, GCHandleType.Pinned);
-            try
+            if (TryRepackRemoteVerticesOnGpu(api, prepared, plan, vertexCapacityBytes, out var cpuVertexBytes) == true)
             {
-                if (prepared.VertexData.LongLength >= vertexCapacityBytes)
-                {
-                    // A pooled upload array is usually larger than the packed size; its tail becomes free space.
-                    api.BufferData(OpenGlApi.ArrayBuffer, new IntPtr(vertexCapacityBytes), vertexHandle.AddrOfPinnedObject(), OpenGlApi.DynamicDraw);
-                }
-                else
-                {
-                    api.BufferData(OpenGlApi.ArrayBuffer, new IntPtr(vertexCapacityBytes), IntPtr.Zero, OpenGlApi.DynamicDraw);
-                    if (vertexBytes > 0)
-                    {
-                        api.BufferSubData(OpenGlApi.ArrayBuffer, IntPtr.Zero, new IntPtr(vertexBytes), vertexHandle.AddrOfPinnedObject());
-                    }
-                }
+                vertexBytes = cpuVertexBytes;
             }
-            finally
+            else
             {
-                vertexHandle.Free();
+                RepackRemoteVerticesFromCpu(api, prepared, vertexCapacityBytes, vertexBytes);
             }
 
             ConfigureSkinnedVertexAttributes(api, true);
@@ -593,6 +598,107 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             _remoteArena.CommitRepack(plan, vertexCapacity, indexCapacity);
+        }
+
+        /// <summary>
+        /// Repack without re-sending unchanged avatars: a fresh vertex buffer is allocated, avatars whose packed
+        /// bytes are resident in the old arena are copied GPU-side (glCopyBufferSubData), and only changed avatars
+        /// are written from the CPU. The destination is new storage, so no write targets a buffer an in-flight frame
+        /// reads (the ANGLE stall that made incremental writes slower than a repack). The old buffer is deleted;
+        /// the driver keeps it alive for frames still using it. False (nothing changed) when nothing is resident.
+        /// </summary>
+        private bool TryRepackRemoteVerticesOnGpu(OpenGlApi api, PreparedMesh prepared, WorldAvatarArenaPlan plan, long vertexCapacityBytes, out long cpuVertexBytes)
+        {
+            cpuVertexBytes = 0;
+            if (_remoteArenaGpuCopy == false
+                || api.CopyBufferSubData is not { } copy
+                || plan.ReusedSegments == 0
+                || _remoteArena.HasStorage == false
+                || _remoteAvatarVertexBuffer == 0)
+            {
+                return false;
+            }
+
+            api.GenBuffers(1, out uint fresh);
+            if (fresh == 0)
+            {
+                return false;
+            }
+
+            var old = _remoteAvatarVertexBuffer;
+            api.BindBuffer(OpenGlApi.CopyWriteBuffer, fresh);
+            api.BufferData(OpenGlApi.CopyWriteBuffer, new IntPtr(vertexCapacityBytes), IntPtr.Zero, OpenGlApi.DynamicDraw);
+            api.BindBuffer(OpenGlApi.CopyReadBuffer, old);
+            long copiedBytes = 0;
+            var vertexHandle = GCHandle.Alloc(prepared.VertexData, GCHandleType.Pinned);
+            try
+            {
+                var vertexBase = vertexHandle.AddrOfPinnedObject();
+                for (var index = 0; index < plan.Segments.Length; index++)
+                {
+                    var segment = plan.Segments[index];
+                    if (segment.VertexCount == 0)
+                    {
+                        continue;
+                    }
+
+                    var destination = (long)segment.VertexStart * SkinnedVertexStride;
+                    var length = (long)segment.VertexCount * SkinnedVertexStride;
+                    if (plan.Reuse[index] is { } resident && resident.VertexCount == segment.VertexCount)
+                    {
+                        copy(OpenGlApi.CopyReadBuffer, OpenGlApi.CopyWriteBuffer, new IntPtr(resident.VertexStart * SkinnedVertexStride), new IntPtr(destination), new IntPtr(length));
+                        copiedBytes += length;
+                        continue;
+                    }
+
+                    // Segments that draw nothing still occupy their mesh range; write them so every byte is defined.
+                    EnsureRemoteSegmentPacked(prepared, index);
+                    api.BufferSubData(OpenGlApi.CopyWriteBuffer, new IntPtr(destination), new IntPtr(length), vertexBase + (nint)destination);
+                    cpuVertexBytes += length;
+                }
+            }
+            finally
+            {
+                vertexHandle.Free();
+            }
+
+            api.BindBuffer(OpenGlApi.ArrayBuffer, fresh);
+            api.DeleteBuffers(1, ref old);
+            _remoteAvatarVertexBuffer = fresh;
+            _remoteArenaStats.GpuCopiedBytesTotal += copiedBytes;
+            _remoteArenaStats.LastGpuCopiedBytes = copiedBytes;
+            _remoteArenaStats.GpuRepacks++;
+            return true;
+        }
+
+        /// <summary>The original repack: every vertex byte is re-sent from the CPU into re-specified storage.</summary>
+        private void RepackRemoteVerticesFromCpu(OpenGlApi api, PreparedMesh prepared, long vertexCapacityBytes, long vertexBytes)
+        {
+            // A CPU repack writes every vertex: pack whatever the worker skipped as resident.
+            EnsureRemoteVertexDataPacked(prepared);
+            _remoteArenaStats.LastGpuCopiedBytes = 0;
+            api.BindBuffer(OpenGlApi.ArrayBuffer, _remoteAvatarVertexBuffer);
+            var vertexHandle = GCHandle.Alloc(prepared.VertexData, GCHandleType.Pinned);
+            try
+            {
+                if (prepared.VertexData.LongLength >= vertexCapacityBytes)
+                {
+                    // A pooled upload array is usually larger than the packed size; its tail becomes free space.
+                    api.BufferData(OpenGlApi.ArrayBuffer, new IntPtr(vertexCapacityBytes), vertexHandle.AddrOfPinnedObject(), OpenGlApi.DynamicDraw);
+                }
+                else
+                {
+                    api.BufferData(OpenGlApi.ArrayBuffer, new IntPtr(vertexCapacityBytes), IntPtr.Zero, OpenGlApi.DynamicDraw);
+                    if (vertexBytes > 0)
+                    {
+                        api.BufferSubData(OpenGlApi.ArrayBuffer, IntPtr.Zero, new IntPtr(vertexBytes), vertexHandle.AddrOfPinnedObject());
+                    }
+                }
+            }
+            finally
+            {
+                vertexHandle.Free();
+            }
         }
 
         private void RecordRemoteArenaUpload(string mode, int segments, int uploaded, int reused, long vertexBytes, long indexBytes, long started)

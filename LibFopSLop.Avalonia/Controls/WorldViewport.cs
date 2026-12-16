@@ -8872,7 +8872,7 @@ namespace LibFopSLop.Avalonia.Controls
                 vec3 spotLightCore(vec3 normal, vec3 position, vec3 viewDirection, vec3 diffuseColor,
                     vec3 specularColor, float roughness, vec4 legacySpecular, float pbrSurface,
                     vec3 lightPosition, vec3 lightDirection, vec3 lightColor,
-                    vec4 lightParams, vec3 extraParams, vec3 projectedColor, float shadowFactor)
+                    vec4 lightParams, vec3 extraParams, vec3 projectedColor, vec3 projectedAmbient, float shadowFactor)
                 {
                     vec3 toLight = lightPosition - position;
                     float distanceToLight = length(toLight);
@@ -8881,18 +8881,68 @@ namespace LibFopSLop.Avalonia.Controls
                         return vec3(0.0);
                     }
 
-                    vec3 fromLight = -toLight / distanceToLight;
-                    float cone = smoothstep(lightParams.w, min(lightParams.w + 0.15, 0.999), dot(fromLight, lightDirection));
-                    if (cone <= 0.0)
-                    {
-                        return vec3(0.0);
-                    }
-
-                    cone = pow(cone, 1.0 + max(extraParams.x, 0.0));
+                    // spotLightF.glsl: the projector frustum (tested by the caller) is the cone; the projected
+                    // colour carries the texture and its focus-dependent edge fade (getProjectedLightDiffuseColor).
                     vec3 contribution = localLight(normal, position, viewDirection, diffuseColor, specularColor, roughness,
-                        legacySpecular, pbrSurface, lightPosition, lightColor, lightParams);
-                    float ambiance = clamp(extraParams.y, 0.0, 1.0);
-                    return contribution * cone * projectedColor * shadowFactor + diffuseColor * lightColor * ambiance * 0.25 * cone;
+                        legacySpecular, pbrSurface, lightPosition, lightColor * projectedColor, lightParams);
+                    // getProjectedLightAmbiance: amb_da from the ambiance parameter, attenuated, capped by 1 - lit,
+                    // tinted by the most-blurred projector sample; legacy faces weight it by max(dot(-l, n), 0).
+                    float lightSize = lightParams.x;
+                    if (lightSize <= 0.0 || distanceToLight > lightSize)
+                    {
+                        return contribution * shadowFactor;
+                    }
+                    float attenuation = 1.0 - clamp((distanceToLight / lightSize + lightParams.z) / (1.0 + lightParams.z), 0.0, 1.0);
+                    attenuation *= attenuation * 2.0;
+                    vec3 l = toLight / distanceToLight;
+                    float nl = dot(normal, l);
+                    float projAmbiance = max(extraParams.y, 0.0);
+                    float ambientDa = nl > 0.0 ? (nl * 0.5 + 0.5) * projAmbiance : 0.0;
+                    float lit = nl > 0.0 ? nl * attenuation : 0.0;
+                    ambientDa += projAmbiance + (nl * nl * 0.5 + 0.5) * projAmbiance;
+                    ambientDa = min(ambientDa * attenuation, 1.0 - lit);
+                    vec3 ambient = ambientDa * lightColor * projectedAmbient;
+                    vec3 ambientTerm = pbrSurface > 0.5
+                        ? ambient * 3.25 * diffuseColor * max(nl, 0.0)
+                        : diffuseColor * ambient * max(dot(-l, normal), 0.0);
+                    return contribution * shadowFactor + ambientTerm;
+                }
+                // getTexture2DLodDiffuse / getTexture2DLodAmbient: projector samples with the official fades.
+                vec4 spotProjectorSample(sampler2D map, vec2 uv, float lod)
+                {
+                    #if __VERSION__ >= 130
+                    vec4 color = textureLod(map, uv, lod);
+                    #else
+                    vec4 color = TEX(map, uv);
+                    #endif
+                    return vec4(srgbToLinear(color.rgb), color.a);
+                }
+                void spotProjection(sampler2D map, vec3 position, mat4 projectorMatrix, vec3 lightPosition, vec3 lightDirection,
+                    vec4 lightParams, vec3 extraParams, out float inside, out vec3 diffuse, out vec3 ambient)
+                {
+                    vec4 projected = projectorMatrix * vec4(position, 1.0);
+                    vec2 uv = projected.xy / max(projected.w, 0.0001);
+                    inside = projected.w > 0.0 && uv.x > 0.0 && uv.x < 1.0 && uv.y > 0.0 && uv.y < 1.0 ? 1.0 : 0.0;
+                    diffuse = vec3(1.0);
+                    ambient = vec3(1.0);
+                    float projLod = extraParams.z;
+                    if (inside < 0.5 || projLod <= 0.0)
+                    {
+                        return;
+                    }
+                    // l_dist: distance along the projector axis; lod grows past the focus distance.
+                    float axisDistance = dot(position - lightPosition, lightDirection);
+                    float lod = clamp((axisDistance - extraParams.x) / max(lightParams.w, 0.0001), 0.0, 1.0) * projLod;
+                    vec4 sampled = spotProjectorSample(map, uv, lod);
+                    vec2 edgeDistance = vec2(0.5) - abs(uv - vec2(0.5));
+                    float edge = 0.25 * min(lod / (projLod * 0.5), 1.0);
+                    float d = min(edgeDistance.x, edgeDistance.y);
+                    sampled *= edge > 0.0 ? clamp(d / edge, 0.0, 1.0) : 1.0;
+                    diffuse = sampled.rgb * sampled.a;
+                    vec4 ambientSample = spotProjectorSample(map, uv, projLod);
+                    vec2 centered = uv - vec2(0.5);
+                    ambientSample *= clamp((0.25 - dot(centered, centered)) / 0.25, 0.0, 1.0);
+                    ambient = ambientSample.rgb * ambientSample.a;
                 }
                 float terrainHash(vec2 p)
                 {
@@ -9245,7 +9295,9 @@ namespace LibFopSLop.Avalonia.Controls
                         OUTPUT = vec4(0.0, 0.0, 0.0, max(glowSource * uGlow, 0.0));
                         return;
                     }
-                    float fullbright = uMaterialFlags.w;
+                    // materialF.glsl getEmissive: 1 = fullbright, 2 = DIFFUSE_ALPHA_MODE_EMISSIVE, whose
+                    // emissive mask is the diffuse texture alpha (the face itself stays opaque).
+                    float fullbright = uMaterialFlags.w > 1.5 ? clamp(sampled.a, 0.0, 1.0) : uMaterialFlags.w;
                     float ambientOcclusion = 1.0;
                     if (uOcclusionTextureEnabled > 0.5 && uRenderMode != 2)
                     {
@@ -9482,35 +9534,27 @@ namespace LibFopSLop.Avalonia.Controls
                     vec3 spotLighting = vec3(0.0);
                     if (uSpotCount > 0)
                     {
-                        float inside0 = 1.0;
-                        vec3 projectedColor0 = vec3(1.0);
-                        if (uSpotExtra0.z > 0.5)
+                        float inside0;
+                        vec3 projectedColor0;
+                        vec3 projectedAmbient0;
+                        spotProjection(uSpotTexture0, vPosition, uSpotMatrix0, uSpotPosition0, uSpotDirection0, uSpotParams0, uSpotExtra0,
+                            inside0, projectedColor0, projectedAmbient0);
+                        if (inside0 > 0.5)
                         {
-                            vec4 projected0 = uSpotMatrix0 * vec4(vPosition, 1.0);
-                            vec2 projectedUv0 = projected0.xy / max(projected0.w, 0.0001);
-                            inside0 = projected0.w > 0.0
-                                && projectedUv0.x >= 0.0 && projectedUv0.x <= 1.0
-                                && projectedUv0.y >= 0.0 && projectedUv0.y <= 1.0 ? 1.0 : 0.0;
-                            projectedColor0 = srgbToLinear(TEX(uSpotTexture0, projectedUv0).rgb);
+                            spotLighting += spotLightCore(normal, vPosition, viewDirection, surfaceDiffuse, surfaceSpecular, roughness, legacySpecular, pbrFlag, uSpotPosition0, uSpotDirection0, uSpotColor0, uSpotParams0, uSpotExtra0, projectedColor0, projectedAmbient0, spotShadowFactor0(vPosition, normal));
                         }
-
-                        spotLighting += inside0 * spotLightCore(normal, vPosition, viewDirection, surfaceDiffuse, surfaceSpecular, roughness, legacySpecular, pbrFlag, uSpotPosition0, uSpotDirection0, uSpotColor0, uSpotParams0, uSpotExtra0, projectedColor0, spotShadowFactor0(vPosition, normal));
                     }
                     if (uSpotCount > 1)
                     {
-                        float inside1 = 1.0;
-                        vec3 projectedColor1 = vec3(1.0);
-                        if (uSpotExtra1.z > 0.5)
+                        float inside1;
+                        vec3 projectedColor1;
+                        vec3 projectedAmbient1;
+                        spotProjection(uSpotTexture1, vPosition, uSpotMatrix1, uSpotPosition1, uSpotDirection1, uSpotParams1, uSpotExtra1,
+                            inside1, projectedColor1, projectedAmbient1);
+                        if (inside1 > 0.5)
                         {
-                            vec4 projected1 = uSpotMatrix1 * vec4(vPosition, 1.0);
-                            vec2 projectedUv1 = projected1.xy / max(projected1.w, 0.0001);
-                            inside1 = projected1.w > 0.0
-                                && projectedUv1.x >= 0.0 && projectedUv1.x <= 1.0
-                                && projectedUv1.y >= 0.0 && projectedUv1.y <= 1.0 ? 1.0 : 0.0;
-                            projectedColor1 = srgbToLinear(TEX(uSpotTexture1, projectedUv1).rgb);
+                            spotLighting += spotLightCore(normal, vPosition, viewDirection, surfaceDiffuse, surfaceSpecular, roughness, legacySpecular, pbrFlag, uSpotPosition1, uSpotDirection1, uSpotColor1, uSpotParams1, uSpotExtra1, projectedColor1, projectedAmbient1, spotShadowFactor1(vPosition, normal));
                         }
-
-                        spotLighting += inside1 * spotLightCore(normal, vPosition, viewDirection, surfaceDiffuse, surfaceSpecular, roughness, legacySpecular, pbrFlag, uSpotPosition1, uSpotDirection1, uSpotColor1, uSpotParams1, uSpotExtra1, projectedColor1, spotShadowFactor1(vPosition, normal));
                     }
                     // Local lights add on top of the sun/ambient result (multiPointLightF runs after
                     // softenLightF); fullbright faces ignore them.
@@ -10479,6 +10523,12 @@ namespace LibFopSLop.Avalonia.Controls
                 {
                     return dot(color, vec3(0.299, 0.587, 0.114));
                 }
+                // Edge luma: display-encoded scenes use luma as-is; compressed HDR taps (scale > 0)
+                // use sqrt of the exposed, compressed luma, which approximates the display gamma.
+                float fxaaLuma(vec3 color, float scale)
+                {
+                    return scale > 0.0 ? sqrt(clamp(scale * luma(color), 0.0, 1.0)) : luma(color);
+                }
                 """ + DisplayTransformShaderSource + """
                 void main()
                 {
@@ -10496,15 +10546,30 @@ namespace LibFopSLop.Avalonia.Controls
                     vec3 finalColor = rgbM;
                     if (uFxaaEnabled != 0)
                     {
+                        // The official viewer runs FXAA on the tone-mapped display image. Here it shares
+                        // the post pass with the tone map, so an HDR scene is first compressed with the
+                        // reversible c / (1 + e*luma) map: edges are found on sqrt of the compressed luma
+                        // (close to display gamma) and taps blend without bright samples dominating; the
+                        // result is expanded back before the real display transform.
+                        float fxaaScale = 0.0;
+                        if (uLinearInput > 0)
+                        {
+                            fxaaScale = uExposure * (uAutoExposure != 0 ? texture(uExposureTexture, vec2(0.5, 0.5)).r : 1.0);
+                            rgbM = rgbM / (1.0 + fxaaScale * luma(rgbM));
+                        }
                         vec3 rgbNW = texture(uSceneTexture, vUv + vec2(-1.0, -1.0) * uTexelSize).rgb;
                         vec3 rgbNE = texture(uSceneTexture, vUv + vec2(1.0, -1.0) * uTexelSize).rgb;
                         vec3 rgbSW = texture(uSceneTexture, vUv + vec2(-1.0, 1.0) * uTexelSize).rgb;
                         vec3 rgbSE = texture(uSceneTexture, vUv + vec2(1.0, 1.0) * uTexelSize).rgb;
-                        float lumaM = luma(rgbM);
-                        float lumaNW = luma(rgbNW);
-                        float lumaNE = luma(rgbNE);
-                        float lumaSW = luma(rgbSW);
-                        float lumaSE = luma(rgbSE);
+                        rgbNW = rgbNW / (1.0 + fxaaScale * luma(rgbNW));
+                        rgbNE = rgbNE / (1.0 + fxaaScale * luma(rgbNE));
+                        rgbSW = rgbSW / (1.0 + fxaaScale * luma(rgbSW));
+                        rgbSE = rgbSE / (1.0 + fxaaScale * luma(rgbSE));
+                        float lumaM = fxaaLuma(rgbM, fxaaScale);
+                        float lumaNW = fxaaLuma(rgbNW, fxaaScale);
+                        float lumaNE = fxaaLuma(rgbNE, fxaaScale);
+                        float lumaSW = fxaaLuma(rgbSW, fxaaScale);
+                        float lumaSE = fxaaLuma(rgbSE, fxaaScale);
                         float lumaMin = min(lumaM, min(min(lumaNW, lumaNE), min(lumaSW, lumaSE)));
                         float lumaMax = max(lumaM, max(max(lumaNW, lumaNE), max(lumaSW, lumaSE)));
                         float lumaRange = lumaMax - lumaMin;
@@ -10516,14 +10581,20 @@ namespace LibFopSLop.Avalonia.Controls
                             float directionReduce = max((lumaNW + lumaNE + lumaSW + lumaSE) * 0.25 * 0.25, 0.0078125);
                             float inverseDirection = 1.0 / (min(abs(direction.x), abs(direction.y)) + directionReduce);
                             direction = min(vec2(8.0), max(vec2(-8.0), direction * inverseDirection)) * uTexelSize;
+                            vec3 tapA0 = texture(uSceneTexture, vUv + direction * (1.0 / 3.0 - 0.5)).rgb;
+                            vec3 tapA1 = texture(uSceneTexture, vUv + direction * (2.0 / 3.0 - 0.5)).rgb;
+                            vec3 tapB0 = texture(uSceneTexture, vUv - direction * 0.5).rgb;
+                            vec3 tapB1 = texture(uSceneTexture, vUv + direction * 0.5).rgb;
                             vec3 rgbA = 0.5 * (
-                                texture(uSceneTexture, vUv + direction * (1.0 / 3.0 - 0.5)).rgb
-                                + texture(uSceneTexture, vUv + direction * (2.0 / 3.0 - 0.5)).rgb);
+                                tapA0 / (1.0 + fxaaScale * luma(tapA0))
+                                + tapA1 / (1.0 + fxaaScale * luma(tapA1)));
                             vec3 rgbB = rgbA * 0.5 + 0.25 * (
-                                texture(uSceneTexture, vUv - direction * 0.5).rgb
-                                + texture(uSceneTexture, vUv + direction * 0.5).rgb);
-                            float lumaB = luma(rgbB);
-                            finalColor = (lumaB < lumaMin || lumaB > lumaMax) ? rgbA : rgbB;
+                                tapB0 / (1.0 + fxaaScale * luma(tapB0))
+                                + tapB1 / (1.0 + fxaaScale * luma(tapB1)));
+                            float lumaB = fxaaLuma(rgbB, fxaaScale);
+                            vec3 resolved = (lumaB < lumaMin || lumaB > lumaMax) ? rgbA : rgbB;
+                            // Inverse of c / (1 + e*luma(c)): c' / (1 - e*luma(c')).
+                            finalColor = resolved / max(1.0 - fxaaScale * luma(resolved), 0.0001);
                         }
                     }
                     // SSAO and glow apply whatever the anti-aliasing mode (SMAA runs as separate
@@ -17104,7 +17175,7 @@ namespace LibFopSLop.Avalonia.Controls
                 material.PbrMaterialId != Guid.Empty || material.PbrMetallicRoughnessTextureId != Guid.Empty ? 1 : 0);
             SetMaterialUniform1f(api, MaterialUniformSlot.EmissiveTextureEnabled, _emissiveTextureEnabledLocation, emissiveTexture ? 1 : 0);
             SetMaterialUniform4f(api, MaterialUniformSlot.MaterialColor, _materialColorLocation, material.Color.X, material.Color.Y, material.Color.Z, material.Color.W);
-            SetMaterialUniform4f(api, MaterialUniformSlot.MaterialFlags, _materialFlagsLocation, baseTexture ? 1 : 0, normalTexture ? 1 : 0, specularTexture ? 1 : 0, material.Fullbright ? 1 : 0);
+            SetMaterialUniform4f(api, MaterialUniformSlot.MaterialFlags, _materialFlagsLocation, baseTexture ? 1 : 0, normalTexture ? 1 : 0, specularTexture ? 1 : 0, material.Fullbright ? 1 : material.EmissiveMask ? 2 : 0);
             // llvovolume.cpp: all HUD attachments are fullbright.
             SetMaterialUniform1i(api, MaterialUniformSlot.Unlit, _unlitLocation, material.IsUnlit || _hudPassActive ? 1 : 0);
             SetMaterialUniform1f(api, MaterialUniformSlot.DebugTintPbr, _debugTintPbrLocation, _debugTintPbr ? 1 : 0);
@@ -17295,9 +17366,14 @@ namespace LibFopSLop.Avalonia.Controls
                     api.Uniform3f(_spotPositionLocations[index], light.Position.X, light.Position.Y, light.Position.Z);
                     api.Uniform3f(_spotColorLocations[index], light.Color.X, light.Color.Y, light.Color.Z);
                     api.Uniform3f(_spotDirectionLocations[index], light.Direction.X, light.Direction.Y, light.Direction.Z);
-                    api.Uniform4f(_spotParamsLocations[index], light.Radius * 1.5f, light.Cutoff, light.Falloff * 0.5f, light.CosineOuter);
-                    var hasTexture = light.TextureId != Guid.Empty && _gpuTextures.ContainsKey(light.TextureId);
-                    api.Uniform3f(_spotExtraLocations[index], light.Focus, light.Ambiance, hasTexture ? 1 : 0);
+                    // w = proj_range (far - near of the official projector frustum).
+                    api.Uniform4f(_spotParamsLocations[index], light.Radius * 1.5f, light.Cutoff, light.Falloff * 0.5f, MathF.Max(light.ProjectorRange, 0.01f));
+                    // z = proj_lod (log2 of the projector texture width) once the texture is resident, else 0:
+                    // the frustum still clips the light, with an untextured white projection.
+                    var projectorLod = light.TextureId != Guid.Empty && _gpuTextures.TryGetValue(light.TextureId, out var projector)
+                        ? MathF.Max(MathF.Log2(Math.Max(projector.UploadedDimension, 1)), 0.001f)
+                        : 0f;
+                    api.Uniform3f(_spotExtraLocations[index], light.Focus, light.Ambiance, projectorLod);
                     api.UniformMatrix4fv(_spotMatrixLocations[index], 1, false, MatrixToOpenGlColumnMajor(light.ProjectorMatrix));
                     BindTexture(api, 6 + index, light.TextureId);
                     api.Uniform1i(_spotTextureLocations[index], 6 + index);

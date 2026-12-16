@@ -1081,6 +1081,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             textureCompressAllocatedBytes = _worldTextureAssets.DecodeCompressAllocatedBytes,
             textureMipLastMs = Math.Round(_worldTextureAssets.DecodeMipLastMilliseconds, 2),
             textureCompressLastMs = Math.Round(_worldTextureAssets.DecodeCompressLastMilliseconds, 2),
+            jpeg2000DecodeThreads = TextureImageService.DecodeThreads,
+            jpeg2000Decodes = _worldTextureAssets.Jpeg2000Decodes,
+            jpeg2000DecodeTotalMs = Math.Round(_worldTextureAssets.Jpeg2000DecodeTotalMilliseconds, 1),
             texturePreviewDecodeAllocatedBytes = _worldTextureAssets.PreviewDecodeAllocatedBytes,
             textureFullDecodeAllocatedBytes = _worldTextureAssets.FullDecodeAllocatedBytes,
             smallAssetPreviewSkips = _worldTextureAssets.SmallAssetPreviewSkips,
@@ -9823,6 +9826,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 EnvironmentIntensity = Math.Clamp(legacy.EnvironmentIntensity / 255f, 0f, 1f),
                 AlphaMode = alphaMode,
                 AlphaCutoff = legacy.AlphaMaskCutoff / 255f,
+                // DIFFUSE_ALPHA_MODE_EMISSIVE: opaque, diffuse alpha is the emissive mask.
+                EmissiveMask = legacy.DiffuseAlphaMode == 3 && alphaMode == WorldAlphaMode.Opaque,
             };
         }
 

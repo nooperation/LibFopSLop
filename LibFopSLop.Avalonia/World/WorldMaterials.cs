@@ -217,6 +217,13 @@ namespace LibFopSLop.Avalonia.World
 
         public bool Fullbright { get; init; }
 
+        /// <summary>
+        /// Legacy LLMaterial DIFFUSE_ALPHA_MODE_EMISSIVE (3): the face is opaque and the diffuse
+        /// texture alpha is an emissive mask, <c>emissive = max(diffuse.a, fullbright)</c>
+        /// (materialF.glsl getEmissive), mixing the lit colour toward the unlit diffuse.
+        /// </summary>
+        public bool EmissiveMask { get; init; }
+
         public float Glow { get; init; }
 
         public byte Shiny { get; init; }
@@ -512,7 +519,8 @@ namespace LibFopSLop.Avalonia.World
         float Falloff,
         float CosineOuter,
         float Focus,
-        float Ambiance);
+        float Ambiance,
+        float ProjectorRange = 0f);
 
     /// <summary>Scripted reflection-probe parameters; flags are box 0x1, dynamic 0x2 and mirror 0x4.</summary>
     public sealed record WorldReflectionProbeParameters(float Ambiance, float ClipDistance, byte Flags);

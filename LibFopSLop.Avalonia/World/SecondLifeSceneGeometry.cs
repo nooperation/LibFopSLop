@@ -2073,36 +2073,12 @@ namespace LibFopSLop.Avalonia.World
                 if (worldObject.Light is { } light)
                 {
                     var lightDistanceSquared = HorizontalDistanceSquared(cameraPosition, worldPosition);
-                    if (worldObject.LightImage is { } lightImage)
+                    if (worldObject.LightImage is { TextureId: var projectorTexture } lightImage && projectorTexture != Guid.Empty)
                     {
-                        var decomposed = Matrix4x4.Decompose(transform, out var scale, out var decomposedRotation, out _);
-                        var rotation = decomposed == true ? decomposedRotation : Quaternion.Identity;
-                        var renderPosition = SecondLifeCoordinates.ToRenderPosition(worldPosition);
-                        var direction = Vector3.Normalize(SecondLifeCoordinates.ToRenderDirection(Vector3.Transform(-Vector3.UnitZ, rotation)));
-                        var up = Vector3.Normalize(SecondLifeCoordinates.ToRenderDirection(Vector3.Transform(Vector3.UnitY, rotation)));
-                        var fov = Math.Clamp(lightImage.Parameters.X, 0.1f, MathF.PI - 0.1f);
-                        var aspect = MathF.Max(MathF.Abs(scale.X), 0.01f) / MathF.Max(MathF.Abs(scale.Y), 0.01f);
-                        var near = 0.1f;
-                        var far = MathF.Max(light.Radius * 1.5f, 1f);
-                        var origin = renderPosition - direction * MathF.Max(MathF.Abs(scale.Z), 0.1f) * 0.5f;
-                        var view = Matrix4x4.CreateLookAt(origin, origin + direction, up);
-                        var projection = Matrix4x4.CreatePerspectiveFieldOfView(fov, aspect, near, far);
-                        var bias = Matrix4x4.CreateScale(0.5f, -0.5f, 0.5f) * Matrix4x4.CreateTranslation(0.5f, 0.5f, 0.5f);
-                        var viewProjection = view * projection;
+                        // LLLightImageParams::isLightSpotlight: only a light with a projector texture is a
+                        // spotlight; without one it stays a point light.
                         spotLights.Add(new WorldSpotLightCandidate(
-                            new WorldSpotLight(
-                                renderPosition,
-                                light.Color,
-                                direction,
-                                lightImage.TextureId,
-                                viewProjection * bias,
-                                viewProjection,
-                                light.Radius,
-                                light.Cutoff,
-                                light.Falloff,
-                                Math.Clamp(MathF.Cos(fov * 0.5f), 0.01f, 0.9f),
-                                lightImage.Parameters.Y,
-                                lightImage.Parameters.Z),
+                            CreateSpotLight(worldPosition, transform, light, lightImage),
                             lightDistanceSquared));
                     }
                     else
@@ -2567,36 +2543,12 @@ namespace LibFopSLop.Avalonia.World
                         worldObject,
                         objectsByLocalId);
                     var lightDistanceSquared = HorizontalDistanceSquared(cameraPosition, worldPosition);
-                    if (worldObject.LightImage is { } lightImage)
+                    if (worldObject.LightImage is { TextureId: var projectorTexture } lightImage && projectorTexture != Guid.Empty)
                     {
-                        var decomposed = Matrix4x4.Decompose(transform, out var scale, out var decomposedRotation, out _);
-                        var rotation = decomposed == true ? decomposedRotation : Quaternion.Identity;
-                        var renderPosition = SecondLifeCoordinates.ToRenderPosition(worldPosition);
-                        var direction = Vector3.Normalize(SecondLifeCoordinates.ToRenderDirection(Vector3.Transform(-Vector3.UnitZ, rotation)));
-                        var up = Vector3.Normalize(SecondLifeCoordinates.ToRenderDirection(Vector3.Transform(Vector3.UnitY, rotation)));
-                        var fov = Math.Clamp(lightImage.Parameters.X, 0.1f, MathF.PI - 0.1f);
-                        var aspect = MathF.Max(MathF.Abs(scale.X), 0.01f) / MathF.Max(MathF.Abs(scale.Y), 0.01f);
-                        var near = 0.1f;
-                        var far = MathF.Max(light.Radius * 1.5f, 1f);
-                        var origin = renderPosition - direction * MathF.Max(MathF.Abs(scale.Z), 0.1f) * 0.5f;
-                        var view = Matrix4x4.CreateLookAt(origin, origin + direction, up);
-                        var projection = Matrix4x4.CreatePerspectiveFieldOfView(fov, aspect, near, far);
-                        var bias = Matrix4x4.CreateScale(0.5f, -0.5f, 0.5f) * Matrix4x4.CreateTranslation(0.5f, 0.5f, 0.5f);
-                        var viewProjection = view * projection;
+                        // LLLightImageParams::isLightSpotlight: only a light with a projector texture is a
+                        // spotlight; without one it stays a point light.
                         spotLights.Add(new WorldSpotLightCandidate(
-                            new WorldSpotLight(
-                                renderPosition,
-                                light.Color,
-                                direction,
-                                lightImage.TextureId,
-                                viewProjection * bias,
-                                viewProjection,
-                                light.Radius,
-                                light.Cutoff,
-                                light.Falloff,
-                                Math.Clamp(MathF.Cos(fov * 0.5f), 0.01f, 0.9f),
-                                lightImage.Parameters.Y,
-                                lightImage.Parameters.Z),
+                            CreateSpotLight(worldPosition, transform, light, lightImage),
                             lightDistanceSquared));
                     }
                     else
@@ -6011,6 +5963,48 @@ namespace LibFopSLop.Avalonia.World
                     return MathF.Sqrt(x * x + y * y + z * z);
                 }
             }
+        }
+
+        /// <summary>
+        /// The official projector frustum (LLPipeline::setupSpotLight): the near plane sits half the prim's depth
+        /// ahead of its centre, the origin is pulled back so the frustum spans the prim's height at the given
+        /// vertical fov, near = that pull-back, far = 1.5*radius + pull-back - depth, aspect = width/height.
+        /// <see cref="WorldSpotLight.ProjectorRange"/> is far - near (proj_range).
+        /// </summary>
+        internal static WorldSpotLight CreateSpotLight(Vector3 worldPosition, Matrix4x4 transform, WorldLocalLight light, WorldLightImageParameters lightImage)
+        {
+            var decomposed = Matrix4x4.Decompose(transform, out var scale, out var decomposedRotation, out _);
+            var rotation = decomposed == true ? decomposedRotation : Quaternion.Identity;
+            var renderPosition = SecondLifeCoordinates.ToRenderPosition(worldPosition);
+            var direction = Vector3.Normalize(SecondLifeCoordinates.ToRenderDirection(Vector3.Transform(-Vector3.UnitZ, rotation)));
+            var up = Vector3.Normalize(SecondLifeCoordinates.ToRenderDirection(Vector3.Transform(Vector3.UnitY, rotation)));
+            var fov = Math.Clamp(lightImage.Parameters.X, 0.1f, MathF.PI - 0.1f);
+            var width = MathF.Max(MathF.Abs(scale.X), 0.01f);
+            var height = MathF.Max(MathF.Abs(scale.Y), 0.01f);
+            var depth = MathF.Abs(scale.Z);
+            var pullBack = height * 0.5f / MathF.Tan(fov * 0.5f);
+            var nearPlane = renderPosition + direction * (depth * 0.5f);
+            var origin = nearPlane - direction * pullBack;
+            var near = MathF.Max(pullBack, 0.01f);
+            var far = MathF.Max(light.Radius * 1.5f + pullBack - depth, near + 0.01f);
+            var view = Matrix4x4.CreateLookAt(origin, origin + direction, up);
+            var projection = Matrix4x4.CreatePerspectiveFieldOfView(fov, width / height, near, far);
+            var bias = Matrix4x4.CreateScale(0.5f, -0.5f, 0.5f) * Matrix4x4.CreateTranslation(0.5f, 0.5f, 0.5f);
+            var viewProjection = view * projection;
+            return new WorldSpotLight(
+                renderPosition,
+                light.Color,
+                direction,
+                lightImage.TextureId,
+                viewProjection * bias,
+                viewProjection,
+                light.Radius,
+                light.Cutoff,
+                light.Falloff,
+                Math.Clamp(MathF.Cos(fov * 0.5f), 0.01f, 0.9f),
+                lightImage.Parameters.Y,
+                lightImage.Parameters.Z,
+                far - near);
         }
 
         private static float HorizontalDistanceSquared(Vector3 left, Vector3 right)

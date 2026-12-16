@@ -194,6 +194,10 @@ namespace LibFopSLop.Avalonia.World
                         Color = new Vector4(0.72f, 0.78f, 0.85f, 1),
                         Roughness = 0.08f,
                         Metallic = 0.2f,
+                        // A glTF (PBR) face: legacy faces without shiny take no probe reflection, as in the
+                        // official viewer, so the mirror-probe test surface must be PBR.
+                        PbrMaterialId = new Guid("aaaaaaaa-0000-4000-8000-00000000f1a7"),
+                        ColorFactorsAreLinear = true,
                     },
                 ],
                 ReflectionProbe = new WorldReflectionProbeParameters(1f, 24, 0x5),

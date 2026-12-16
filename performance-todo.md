@@ -5,6 +5,25 @@ payoff. Each one names the current behaviour (with code locations) and the viewe
 `D:\secondlife\viewer\indra`. Impact: **H** high, **M** medium, **L** low. "Load" = time until the scene appears;
 "Frame" = steady-state smoothness.
 
+## Progress 2026-12-16
+
+- [x] **Remote-avatar arena repack measured; GPU-copy repack tried and left off.** A repack can now fill
+  unchanged avatars with `glCopyBufferSubData` from the old arena into a fresh buffer and upload only changed
+  avatars (`TryRepackRemoteVerticesOnGpu`, `remoteAvatarArena gpuCopy:true`). Live Ahern A/B (Iris Xe,
+  ANGLE/D3D11, Debug, near/far camera alternation): GPU-copy repacks of 6–7 MB took **9–17 ms (max 77 ms)**;
+  CPU repacks of 7–9 MB took **1.2–2.8 ms** (outliers 5.8/15.9 ms). ANGLE synchronises on a copy whose source
+  a frame still reads, so the default stays the CPU repack; the GPU path is kept for native GLES drivers.
+  Camera moves that change no avatar upload nothing (`incremental`, 0 avatars, ~0.06 ms), and a static camera
+  produced no repacks in 60 s. A fragment rebuild after a LOD change allocates ~10 MB (new topology cannot
+  reuse arrays); 2.6 fragments per build on average while the camera moved.
+- [x] **FXAA no longer works on raw linear HDR.** The single-pass FXAA compresses taps with the reversible
+  `c / (1 + e*luma)` map (e = exposure), finds edges on sqrt of the compressed luma and expands the resolved
+  colour before the display transform, approximating the official tonemap-then-FXAA order without extra passes.
+- [ ] **Impostor bake cadence vs official.** Official avatars rebake only on view-angle/distance(10%)/extents
+  (5 cm) changes checked every 32–64 frames (`LLVOAvatar::computeUpdatePeriod`, `updateCharacter`); ours uses
+  a `0.15 + d/60` s timer plus 4°/0.3 m triggers with a 0.2 s floor. Live bake cost was 1.3 ms; tune only if a
+  crowd capture shows bakes in the frame budget.
+
 ## Progress 2026-12-13
 
 - [x] **Dynamic-only rebuilds skip static objects before parent-chain work.** `WorldMeshBuilder`'s
@@ -1525,10 +1544,10 @@ before and after each fix.
   - `DescribeDifference` builds a List plus `string.Join` on every static-changing update, for diagnostics
     only. Build it lazily.
 
-- [ ] **JPEG2000 decode allocation (needs approval).** Live Ahern login: `textureDecodeAllocatedBytes` 22.8 GB
-  over ~3 minutes for 2,182 decodes (20.3 GB in progressive previews), ~98% inside CoreJ2K's working buffers.
-  CoreJ2K is a NuGet package, so the remaining options (vendoring a pooled fork, or a native OpenJPEG decoder)
-  add a dependency and need the user's sign-off before starting.
+- [x] **JPEG2000 decode allocation.** Was 22.8 GB over ~3 minutes for 2,182 decodes, ~98% inside CoreJ2K.
+  Replaced by the managed OpenJPEG port (`LibFopSLop.Jpeg2000`, see `jpeg2000-port-todo.md`): pooled sample
+  buffers, so allocations are essentially the RGBA output. Live Ahern 2026-12-16: 2,746 decodes, 673 MB
+  `textureDecodeImageAllocatedBytes`; 500-texture benchmark 2.2 GB vs CoreJ2K 11.5 GB and 3x less CPU.
 
 ## 9. Client UI, caches and timers (audit 2026-12-15)
 

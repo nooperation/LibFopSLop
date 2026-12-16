@@ -267,10 +267,12 @@ reason; prefer changes that only replace arithmetic inside an existing pass.
   Data-map ids are collected per frame and upload RGBA while resident (BC only after release);
   unit-tested (`WorldViewportLightingTests`).
 - [x] **T4. Bakes and world textures share one cache key**; key by (id, isBake). *Done:* in memory and on disk. `WorldTextureRetryTests`.
-- [ ] **T5. sRGB is decoded in the shader after filtering and mips are box-filtered in gamma
+- [x] **T5. sRGB is decoded in the shader after filtering and mips are box-filtered in gamma
   space**; use sRGB internal formats where ANGLE allows.
-  Not started: colour textures are shared across shader paths that all decode in-shader (now exact
-  sRGB), so switching formats needs a per-path audit.
+  *Closed, matches official:* the official viewer uploads world textures as RGBA8 and calls
+  `srgb_to_linear` after the fetch (`pbropaqueF.glsl:73,104`, `materialF.glsl:314`); only cube maps use
+  `GL_SRGB8_ALPHA8` (`llcubemap.cpp:84`). Switching formats would change filtering relative to the
+  official viewer. sRGB formats stay an option only as a mobile ALU saving, behind a capability check.
 - [x] **T6. JPEG2000 streams with 1, 2 or 5 components** may lose alpha or throw (suspicion).
   *Done:* 1/2/5+ component streams decode with the official channel mapping (L, LA, first four).
   `Jpeg2000ComponentTests`.
@@ -326,15 +328,26 @@ not read `reflection_probe_ambiance` or the sky `gamma`.
   Still applied to the whole lit colour in post; the world pass has no spare sampler (16/16) to apply it to irradiance only.
 - [x] **L11. Fog lacks `sky_hdr_scale` and the night light factors differ.**
   Fog additive x sky_hdr_scale; night sky sunlight x0.7 without moon brightness; fog glow factor moon_brightness*0.25; unit tests.
-- [ ] **L12. Legacy "emissive mask" alpha mode is mapped to opaque.**
-  Not done: the emissive-mask mapping lives in MainViewModel (outside this area).
+- [x] **L12. Legacy "emissive mask" alpha mode is mapped to opaque.**
+  *Done:* `WorldSurfaceMaterial.EmissiveMask` (mode 3 while not blended) sets `uMaterialFlags.w = 2`, and
+  the shader takes `emissive = diffuse.a` (materialF.glsl getEmissive). That drives scol, the unlit mix and
+  the local-light suppression exactly like fullbright. No new uniform or sampler.
+  `EmissiveAlphaModeIsOpaqueWithAnEmissiveMask`.
 - [~] **L13. Water waves and sun glint are approximations** (three official wave samples, PBR glint).
   Glint is the official waterF punctual term (sun-derived specular colour, 0.08 roughness, bent normal); the three-sample wave model is not ported.
 - [~] **L14. Suspicions to check:** normal-map green channel with flipped V; FXAA running on linear
   HDR before the tone map; ambient double counting in the default probe capture; legacy materials
   without a specular map should use the shiny table; spot cone edge; four shadow cascades with
   `min(da, scol)`.
-  Legacy materials without a specular map now use the shiny table. FXAA still runs on the linear HDR scene before the tone map; the other suspicions are unchecked.
+  Legacy materials without a specular map now use the shiny table. FXAA (official order: after the tone map)
+  now detects edges and blends on reversibly tone-compressed taps (`c/(1+e*luma)`, edge luma sqrt), expanded
+  before the display transform; live Ahern verified (no render errors). Normal-map V flips: the tangent frame is
+  derivative-based (`cotangentFrame` on the sampled UV), so a flipped V flips the frame with it. Spot cone edge:
+  the invented smoothstep cone is replaced by the official projector frustum (`setupSpotLight` origin/near/far/
+  aspect, `WorldMeshBuilder.CreateSpotLight`), focus-based LOD sampling with the `getTexture2DLodDiffuse` edge
+  fade, `getProjectedLightAmbiance` with the radially faded ambient sample, and only textured projectors are
+  spotlights (`isLightSpotlight`); `SpotLightUsesTheOfficialProjectorFrustum`, `ProjectorWithoutATextureIsAPointLight`.
+  Still unchecked: ambient double counting in the default probe capture, four cascades with `min(da, scol)`.
 
 ## Notes for agents
 

@@ -3,6 +3,8 @@
   <Project Path="LibFopSLop.Avalonia/LibFopSLop.Avalonia.csproj" />
   <Project Path="LibFopSLop.Cli/LibFopSLop.Cli.csproj" />
   <Project Path="LibFopSLop.Client/LibFopSLop.Client.csproj" />
+  <Project Path="LibFopSLop.Jpeg2000.Tests/LibFopSLop.Jpeg2000.Tests.csproj" />
+  <Project Path="LibFopSLop.Jpeg2000/LibFopSLop.Jpeg2000.csproj" />
   <Project Path="LibFopSLop.LiveTests/LibFopSLop.LiveTests.csproj" />
   <Project Path="LibFopSLop.Protocol/LibFopSLop.Protocol.csproj" />
   <Project Path="LibFopSLop.Tests/LibFopSLop.Tests.csproj" />

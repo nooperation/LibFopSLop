@@ -3973,6 +3973,43 @@ public sealed class WorldSceneTests
     }
 
     [Fact]
+    public void ProjectorWithoutATextureIsAPointLight()
+    {
+        // LLLightImageParams::isLightSpotlight requires a projector texture.
+        var scene = new WorldScene();
+        scene.AddOrUpdate(CreateObject(Guid.NewGuid(), new Vector3(4, 0, 0)) with
+        {
+            Light = new WorldLocalLight(new Vector3(1, 1, 1), 12, 0, 0.5f),
+            LightImage = new WorldLightImageParameters(Guid.Empty, new Vector3(MathF.PI / 2, 0, 0.25f)),
+        });
+
+        var mesh = WorldMeshBuilder.Build(scene.Capture(), Vector3.Zero, 32);
+
+        Assert.Empty(mesh.SpotLights);
+        Assert.Single(mesh.Lights);
+    }
+
+    [Fact]
+    public void SpotLightUsesTheOfficialProjectorFrustum()
+    {
+        // setupSpotLight: unit prim, fov 90 degrees -> pull-back 0.5, near 0.5, far 1.5*r + 0.5 - 1.
+        var light = new WorldLocalLight(new Vector3(1, 1, 1), 10, 0, 0.5f);
+        var image = new WorldLightImageParameters(Guid.NewGuid(), new Vector3(MathF.PI / 2, 0, 0));
+        var spot = WorldMeshBuilder.CreateSpotLight(new Vector3(10, 10, 10), Matrix4x4.Identity, light, image);
+
+        Assert.Equal(14.5f - 0.5f, spot.ProjectorRange, 3);
+        // The centre of the near plane (half a metre along the beam) projects to the middle of the texture.
+        var nearCenter = SecondLifeCoordinates.ToRenderPosition(new Vector3(10, 10, 10)) + spot.Direction * 0.5f;
+        var projected = Vector4.Transform(new Vector4(nearCenter, 1f), spot.ProjectorMatrix);
+        Assert.Equal(0.5f, projected.X / projected.W, 3);
+        Assert.Equal(0.5f, projected.Y / projected.W, 3);
+        // A point outside the 90 degree frustum at the near plane falls outside [0, 1].
+        var right = SecondLifeCoordinates.ToRenderDirection(Vector3.UnitX);
+        var outside = Vector4.Transform(new Vector4(nearCenter + right * 0.75f, 1f), spot.ProjectorMatrix);
+        Assert.True(outside.X / outside.W > 1f || outside.X / outside.W < 0f);
+    }
+
+    [Fact]
     public void MeshBuilderKeepsTheFourNearestReflectionProbes()
     {
         var scene = new WorldScene();

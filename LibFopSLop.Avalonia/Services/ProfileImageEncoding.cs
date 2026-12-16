@@ -20,8 +20,7 @@ namespace LibFopSLop.Avalonia.Services
             {
                 try
                 {
-                    using var j2kStream = new MemoryStream(imageBytes, writable: false);
-                    source = J2kImage.DecodeToImage<SKBitmap>(j2kStream);
+                    source = DecodeJpeg2000(imageBytes);
                 }
                 catch (Exception)
                 {
@@ -49,8 +48,7 @@ namespace LibFopSLop.Avalonia.Services
                 {
                     try
                     {
-                        using var stream = new MemoryStream(imageBytes, writable: false);
-                        source = J2kImage.DecodeToImage<SKBitmap>(stream);
+                        source = DecodeJpeg2000(imageBytes);
                     }
                     catch (Exception)
                     {
@@ -93,6 +91,15 @@ namespace LibFopSLop.Avalonia.Services
             {
                 source?.Dispose();
             }
+        }
+
+        /// <summary>Decodes a JPEG2000 codestream (or JP2 file) to an RGBA bitmap with the OpenJPEG port.</summary>
+        private static SKBitmap? DecodeJpeg2000(byte[] bytes)
+        {
+            var image = LibFopSLop.Jpeg2000.Jpeg2000Decoder.DecodeRgba(bytes);
+            var bitmap = new SKBitmap(new SKImageInfo(image.Width, image.Height, SKColorType.Rgba8888, SKAlphaType.Unpremul));
+            System.Runtime.InteropServices.Marshal.Copy(image.Rgba, 0, bitmap.GetPixels(), image.Rgba.Length);
+            return bitmap;
         }
 
         private static bool IsJpeg2000Codestream(byte[] bytes)

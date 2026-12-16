@@ -49,9 +49,11 @@ public sealed class Jpeg2000ComponentTests
     [Fact]
     public void ReadsComponentCountFromTheSizMarker()
     {
-        Assert.Equal(2, WorldTextureAssetService.ReadComponentCount(Encode(2, [10, 20])));
-        Assert.Equal(5, WorldTextureAssetService.ReadComponentCount(Encode(5, [1, 2, 3, 4, 5])));
-        Assert.Equal(0, WorldTextureAssetService.ReadComponentCount([1, 2, 3]));
+        Assert.True(LibFopSLop.Jpeg2000.Jpeg2000Decoder.TryReadInfo(Encode(2, [10, 20]), out var two));
+        Assert.Equal(2, two.Components);
+        Assert.True(LibFopSLop.Jpeg2000.Jpeg2000Decoder.TryReadInfo(Encode(5, [1, 2, 3, 4, 5]), out var five));
+        Assert.Equal(5, five.Components);
+        Assert.False(LibFopSLop.Jpeg2000.Jpeg2000Decoder.TryReadInfo([1, 2, 3], out _));
     }
 
     private static byte[] Encode(int components, byte[] values)
