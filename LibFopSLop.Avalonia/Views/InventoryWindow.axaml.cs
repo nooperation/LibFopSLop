@@ -183,7 +183,7 @@ namespace LibFopSLop.Avalonia.Views
                     }
 
                     var bitmap = await _owner.Textures
-                        .GetTextureAsync(client, textureId, _owner.SessionToken)
+                        .GetTextureAsync(client, textureId, _owner.SessionToken, maximumDimension: 0)
                         .ConfigureAwait(true);
                     ImageViewerUploader? uploader = null;
                     var comment = await _owner.Textures

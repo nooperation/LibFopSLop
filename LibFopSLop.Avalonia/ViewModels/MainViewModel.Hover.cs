@@ -151,13 +151,13 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
             }
 
-            var observed = client.Objects.GetObserved();
-            var entity = observed.FirstOrDefault(candidate => candidate.Id == objectId);
+            // Keyed lookups (this runs on the 500 ms hover timer; copying the whole object table and scanning it
+            // per parent hop cost O(objects) on the UI thread). Parents share the child's region.
+            client.Objects.TryGetObservedById(objectId, out var entity);
             var root = entity;
-            while (root is not null && root.ParentLocalId != 0)
+            for (var depth = 0; root is not null && root.ParentLocalId != 0 && depth < 32; depth++)
             {
-                var parent = observed.FirstOrDefault(candidate => candidate.LocalId == root.ParentLocalId);
-                if (parent is null)
+                if (client.Objects.TryGetObservedByLocalId(root.RegionHandle, root.ParentLocalId, out var parent) == false)
                 {
                     break;
                 }

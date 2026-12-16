@@ -37,6 +37,23 @@ namespace LibFopSLop.Avalonia.ViewModels
         // renderable (and its depth test inspectable) without a login.
         private WorldAvatarNameTagDirectory? _fixtureNameTagDirectory;
         private DateTimeOffset _lastNameTagDisplayNameFetch = DateTimeOffset.MinValue;
+        // Raw tag inputs behind the published directory, keyed by avatar; a coalesced flush compares
+        // against these so unchanged residents cost no allocation. Guarded by _avatarStateLock.
+        private Dictionary<Guid, WorldAvatarNameTagEntry> _nameTagEntries = [];
+        private Dictionary<Guid, WorldAvatarNameTagEntry> _nameTagEntriesScratch = [];
+        private readonly HashSet<Guid> _nameTagDirtyAvatars = [];
+        private bool _nameTagDirectoryAllDirty;
+        private bool _nameTagDirectoryFlushPosted;
+        private bool _nameTagEntriesStale;
+        // Radar tick scratch: the nearest objects (bounded selection instead of a full sort) and the
+        // direct conversations keyed by resident, rebuilt once per tick instead of scanned per avatar.
+        private const int RadarObjectLimit = 300;
+        private readonly NearestSelector<(WorldObjectSnapshot Entity, double? Distance)> _radarObjectSelector = new(RadarObjectLimit);
+        private readonly List<(WorldObjectSnapshot Entity, double? Distance)> _radarNearestObjects = new(RadarObjectLimit);
+        private readonly Dictionary<Guid, ConversationViewModel> _radarDirectConversations = [];
+        private readonly HashSet<ulong> _radarNeighborRegions = [];
+        private readonly HashSet<Guid> _radarSeenAvatars = [];
+        private readonly HashSet<Guid> _radarSeenObjects = [];
 
         private void InitializeGroupRosterSync()
         {
@@ -109,10 +126,55 @@ namespace LibFopSLop.Avalonia.ViewModels
             return _avatarPositions.TryGetValue(avatarId, out var entity) ? entity.NameValues : null;
         }
 
+        /// <summary>
+        /// Marks every resident's name tag for re-evaluation. The work is coalesced: a burst of
+        /// events (animation states, cloud changes, the radar tick) produces one rebuild on the
+        /// next dispatcher pass, and the published directory is still an immutable snapshot that is
+        /// swapped only when a tag's text changed.
+        /// </summary>
         private void RefreshNameTagDirectory()
         {
             lock (_avatarStateLock)
             {
+                _nameTagDirectoryAllDirty = true;
+                ScheduleNameTagDirectoryFlush();
+            }
+        }
+
+        /// <summary>
+        /// Marks one resident's name tag (or the self tag) for re-evaluation; only that entry is
+        /// recomputed when the coalesced flush runs, and the directory is rebuilt only when it changed.
+        /// </summary>
+        private void RefreshNameTagDirectory(Guid avatarId)
+        {
+            lock (_avatarStateLock)
+            {
+                if (avatarId == Guid.Empty)
+                {
+                    return;
+                }
+
+                _nameTagDirtyAvatars.Add(avatarId);
+                ScheduleNameTagDirectoryFlush();
+            }
+        }
+
+        private void ScheduleNameTagDirectoryFlush()
+        {
+            if (_nameTagDirectoryFlushPosted == true)
+            {
+                return;
+            }
+
+            _nameTagDirectoryFlushPosted = true;
+            Dispatcher.UIThread.Post(FlushNameTagDirectory);
+        }
+
+        private void FlushNameTagDirectory()
+        {
+            lock (_avatarStateLock)
+            {
+                _nameTagDirectoryFlushPosted = false;
                 RefreshNameTagDirectoryCore();
             }
         }
@@ -121,6 +183,10 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             if (_fixtureNameTagDirectory is not null)
             {
+                _nameTagDirectoryAllDirty = false;
+                _nameTagDirtyAvatars.Clear();
+                // The published snapshot no longer reflects the roster entry cache.
+                _nameTagEntriesStale = true;
                 // The fixture crowd has no roster; rebuild its synthetic tags so diagnostics
                 // overrides (the loading cloud) reach the tag's status line.
                 var clouded = _avatarCloudOverrides
@@ -132,28 +198,127 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            var entries = new List<WorldAvatarNameTagEntry>(_avatarMap.Count);
-            foreach (var avatar in _avatarMap.Values)
+            var changed = _nameTagEntriesStale;
+            _nameTagEntriesStale = false;
+            if (_nameTagDirectoryAllDirty == true)
             {
-                // LLVOAvatar::idleUpdateNameTagText derives the status line from the signaled
-                // ANIM_AGENT_AWAY / ANIM_AGENT_DO_NOT_DISTURB animations, not from a message flag.
-                var signals = _avatarAnimationSignals.GetValueOrDefault(avatar.AgentId);
-                var away = signals is not null && signals.Any(signal => signal.Id == AnimationsClient.AwayAnimationId);
-                var busy = signals is not null && signals.Any(signal => signal.Id == AnimationsClient.DoNotDisturbAnimationId);
-                entries.Add(new WorldAvatarNameTagEntry(
-                    avatar.AgentId,
-                    avatar.RawDisplayName,
-                    avatar.Username,
-                    avatar.LegacyName,
-                    away,
-                    busy,
-                    _avatarTitles.GetValueOrDefault(avatar.AgentId),
-                    IsAvatarAppearanceClouded(avatar.AgentId)));
+                // Rebuild every entry into the scratch table and swap it in only when it differs, so
+                // an unchanged roster does not allocate a new directory.
+                var next = _nameTagEntriesScratch;
+                next.Clear();
+                foreach (var avatar in _avatarMap.Values)
+                {
+                    next[avatar.AgentId] = BuildRosterNameTagEntry(avatar);
+                }
+
+                if (TryBuildSelfNameTagEntry(out var selfEntry) == true)
+                {
+                    next[_selfId] = selfEntry;
+                }
+
+                if (changed == true || SameNameTagEntries(_nameTagEntries, next) == false)
+                {
+                    _nameTagEntriesScratch = _nameTagEntries;
+                    _nameTagEntries = next;
+                    changed = true;
+                }
+
+                _nameTagEntriesScratch.Clear();
+            }
+            else
+            {
+                foreach (var avatarId in _nameTagDirtyAvatars)
+                {
+                    if (TryBuildNameTagEntry(avatarId, out var entry) == true)
+                    {
+                        if (_nameTagEntries.TryGetValue(avatarId, out var previous) == false || previous != entry)
+                        {
+                            _nameTagEntries[avatarId] = entry;
+                            changed = true;
+                        }
+                    }
+                    else if (_nameTagEntries.Remove(avatarId) == true)
+                    {
+                        changed = true;
+                    }
+                }
             }
 
-            // The self avatar is not in the roster map, but the official viewer shows your own name
-            // tag in third person (RenderNameShowSelf + AvatarNameTagMode) and hides it in first
-            // person. FirstName/LastName/Title arrive in the self avatar's full ObjectUpdate.
+            _nameTagDirectoryAllDirty = false;
+            _nameTagDirtyAvatars.Clear();
+            if (changed == false)
+            {
+                return;
+            }
+
+            var directory = WorldAvatarNameTagDirectory.Create(_nameTagDirectory, _nameTagEntries.Values);
+            if (ReferenceEquals(directory, _nameTagDirectory))
+            {
+                return;
+            }
+
+            _nameTagDirectory = directory;
+            OnPropertyChanged(nameof(NameTagDirectory));
+        }
+
+        private bool TryBuildNameTagEntry(Guid avatarId, out WorldAvatarNameTagEntry entry)
+        {
+            // Same precedence as the full rebuild: the self entry wins over a roster row.
+            if (avatarId == _selfId && TryBuildSelfNameTagEntry(out entry) == true)
+            {
+                return true;
+            }
+
+            if (_avatarMap.TryGetValue(avatarId, out var avatar) == true)
+            {
+                entry = BuildRosterNameTagEntry(avatar);
+                return true;
+            }
+
+            entry = default;
+            return false;
+        }
+
+        private WorldAvatarNameTagEntry BuildRosterNameTagEntry(RadarAvatarViewModel avatar)
+        {
+            // LLVOAvatar::idleUpdateNameTagText derives the status line from the signaled
+            // ANIM_AGENT_AWAY / ANIM_AGENT_DO_NOT_DISTURB animations, not from a message flag.
+            var away = false;
+            var busy = false;
+            if (_avatarAnimationSignals.TryGetValue(avatar.AgentId, out var signals) == true && signals is not null)
+            {
+                for (var index = 0; index < signals.Count; index++)
+                {
+                    var id = signals[index].Id;
+                    if (id == AnimationsClient.AwayAnimationId)
+                    {
+                        away = true;
+                    }
+                    else if (id == AnimationsClient.DoNotDisturbAnimationId)
+                    {
+                        busy = true;
+                    }
+                }
+            }
+
+            return new WorldAvatarNameTagEntry(
+                avatar.AgentId,
+                avatar.RawDisplayName,
+                avatar.Username,
+                avatar.LegacyName,
+                away,
+                busy,
+                _avatarTitles.GetValueOrDefault(avatar.AgentId),
+                IsAvatarAppearanceClouded(avatar.AgentId));
+        }
+
+        /// <summary>
+        /// The self avatar is not in the roster map, but the official viewer shows your own name
+        /// tag in third person (RenderNameShowSelf + AvatarNameTagMode) and hides it in first
+        /// person. FirstName/LastName/Title arrive in the self avatar's full ObjectUpdate.
+        /// </summary>
+        private bool TryBuildSelfNameTagEntry(out WorldAvatarNameTagEntry entry)
+        {
             if (_selfNameValues is { } selfValues
                 && selfValues.TryGetValue("FirstName", out var selfFirst)
                 && selfValues.TryGetValue("LastName", out var selfLast))
@@ -161,25 +326,40 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var selfLegacyName = (selfFirst + " " + selfLast).Trim();
                 if (selfLegacyName.Length > 0)
                 {
-                    entries.Add(new WorldAvatarNameTagEntry(
+                    entry = new WorldAvatarNameTagEntry(
                         _selfId,
                         DisplayName: null,
                         Username: null,
                         LegacyName: selfLegacyName,
                         Away: IsAway,
                         Busy: false,
-                        Title: selfValues.TryGetValue("Title", out var selfTitle) ? selfTitle : null));
+                        Title: selfValues.TryGetValue("Title", out var selfTitle) ? selfTitle : null);
+                    return true;
                 }
             }
 
-            var next = WorldAvatarNameTagDirectory.Create(_nameTagDirectory, entries);
-            if (ReferenceEquals(next, _nameTagDirectory))
+            entry = default;
+            return false;
+        }
+
+        private static bool SameNameTagEntries(
+            Dictionary<Guid, WorldAvatarNameTagEntry> left,
+            Dictionary<Guid, WorldAvatarNameTagEntry> right)
+        {
+            if (left.Count != right.Count)
             {
-                return;
+                return false;
             }
 
-            _nameTagDirectory = next;
-            OnPropertyChanged(nameof(NameTagDirectory));
+            foreach (var pair in left)
+            {
+                if (right.TryGetValue(pair.Key, out var other) == false || pair.Value != other)
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
 
         /// <summary>
@@ -395,8 +575,6 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 await FetchDisplayNamesAsync(client, ids, token).ConfigureAwait(true);
                 SortFriends();
-
-                SortFriends();
             }
             catch (Exception)
             {
@@ -409,14 +587,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 .OrderByDescending(friend => friend.Online)
                 .ThenBy(friend => friend.Name, StringComparer.CurrentCultureIgnoreCase)
                 .ToArray();
-            for (var index = 0; index < ordered.Length; index++)
-            {
-                var current = Friends.IndexOf(ordered[index]);
-                if (current != index)
-                {
-                    Friends.Move(current, index);
-                }
-            }
+            RosterOrdering.ApplyOrder(Friends, ordered);
         }
 
         private async Task RefreshGroupsAsync(SecondLifeClient client, CancellationToken token)
@@ -480,14 +651,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 .OrderByDescending(group => group.IsActive)
                 .ThenBy(group => group.Name, StringComparer.CurrentCultureIgnoreCase)
                 .ToArray();
-            for (var index = 0; index < ordered.Length; index++)
-            {
-                var current = Groups.IndexOf(ordered[index]);
-                if (current != index)
-                {
-                    Groups.Move(current, index);
-                }
-            }
+            RosterOrdering.ApplyOrder(Groups, ordered);
         }
 
         /// <summary>Refreshes the Nearby radar from the observed scene snapshot. Called every two seconds.</summary>
@@ -504,9 +668,18 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var self = client.Avatar.Location;
                 var observed = client.Objects.GetObserved();
                 var currentRegion = client.Regions.Current?.Handle ?? self?.RegionHandle ?? 0;
-                var neighborRegions = client.Regions.Neighbors.ToHashSet();
-                var seenAvatars = new HashSet<Guid>();
-                var seenObjects = new HashSet<Guid>();
+                var neighborRegions = _radarNeighborRegions;
+                neighborRegions.Clear();
+                foreach (var neighbor in client.Regions.Neighbors)
+                {
+                    neighborRegions.Add(neighbor);
+                }
+
+                var seenAvatars = _radarSeenAvatars;
+                var seenObjects = _radarSeenObjects;
+                seenAvatars.Clear();
+                seenObjects.Clear();
+                IndexDirectConversations();
                 if (currentRegion != 0)
                 {
                     // Child-region coarse rows become the current region's fallback after a crossing.
@@ -616,7 +789,12 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 // The main list keeps only the nearest objects so a region with thousands of prims
                 // cannot flood the UI. The dedicated objects browser reads the full snapshot.
-                var objectCandidates = new List<(WorldObjectSnapshot Entity, double Distance)>();
+                // A bounded max-heap keeps the nearest 300 in observation order for ties, which is
+                // exactly the stable OrderBy(distance).Take(300) without sorting every candidate.
+                var selector = _radarObjectSelector;
+                var nearestObjects = _radarNearestObjects;
+                selector.Clear();
+                nearestObjects.Clear();
                 foreach (var entity in observed)
                 {
                     if (currentRegion != 0 && entity.RegionHandle != currentRegion)
@@ -635,17 +813,15 @@ namespace LibFopSLop.Avalonia.ViewModels
                         continue;
                     }
 
-                    objectCandidates.Add((entity, candidateDistance ?? double.MaxValue));
+                    selector.Offer((entity, candidateDistance), candidateDistance ?? double.MaxValue);
                 }
 
-                foreach (var (entity, _) in objectCandidates
-                    .OrderBy(candidate => candidate.Distance)
-                    .Take(300))
+                selector.DrainAscending(nearestObjects);
+                foreach (var (entity, objectDistance) in nearestObjects)
                 {
                     seenObjects.Add(entity.Id);
                     var objectName = entity.Properties?.Name ?? entity.Text ?? string.Empty;
                     var description = entity.Properties?.Description ?? string.Empty;
-                    var objectDistance = DistanceBetween(self, entity.Position);
                     var objectPosition = FormatPosition(entity.Position);
                     if (_objectMap.TryGetValue(entity.Id, out var radarObject))
                     {
@@ -682,6 +858,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                         entity.Flags.HasFlag(ObjectFlags.TakesMoney));
                 }
 
+                // The scratch rows hold snapshots and conversations; release them until the next tick.
+                nearestObjects.Clear();
+                _radarDirectConversations.Clear();
                 RemoveStale(NearbyAvatars, _avatarMap, seenAvatars);
                 RemoveStale(NearbyObjects, _objectMap, seenObjects);
                 SortNearbyAvatars();
@@ -703,11 +882,26 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        /// <summary>
+        /// Indexes the first direct conversation per resident once per radar tick, so the per-avatar
+        /// title fix-up is a lookup instead of a scan of every conversation.
+        /// </summary>
+        private void IndexDirectConversations()
+        {
+            _radarDirectConversations.Clear();
+            foreach (var conversation in Conversations)
+            {
+                if (conversation.Kind == ConversationKind.Direct)
+                {
+                    _radarDirectConversations.TryAdd(conversation.TargetId, conversation);
+                }
+            }
+        }
+
         private void UpdateDirectConversationTitle(Guid agentId, RadarAvatarViewModel avatar, string legacyName)
         {
-            var conversation = Conversations.FirstOrDefault(candidate =>
-                candidate.Kind == ConversationKind.Direct && candidate.TargetId == agentId);
-            if (conversation is null
+            if (_radarDirectConversations.TryGetValue(agentId, out var conversation) == false
+                || conversation is null
                 || (conversation.Title != "Unknown resident" && conversation.Title != "Resolving name…"))
             {
                 return;
@@ -785,7 +979,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     _selfNameValues = null;
                     ForgetAvatarAnimationState(changed.Entity.Id);
                     RenderScene.Remove(changed.Entity.Id);
-                    RefreshNameTagDirectory();
+                    RefreshNameTagDirectory(changed.Entity.Id);
                     return;
                 }
 
@@ -793,7 +987,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 {
                     _selfNameValues = selfNameValues;
                     // The third-person self name tag reads these values (RenderNameShowSelf).
-                    RefreshNameTagDirectory();
+                    RefreshNameTagDirectory(changed.Entity.Id);
                 }
 
                 UpsertRenderAvatar(changed.Entity, isSelf: true);
@@ -821,7 +1015,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     NotifyRosterSummaries();
                 }
 
-                RefreshNameTagDirectory();
+                RefreshNameTagDirectory(changed.Entity.Id);
 
                 if (wasTracked
                     && _presenceSeeding == false
@@ -836,7 +1030,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             if (TryUpdateAvatarTitle(changed.Entity) == true)
             {
-                RefreshNameTagDirectory();
+                RefreshNameTagDirectory(changed.Entity.Id);
             }
 
             if (changed.Entity.Position is not null)
@@ -845,7 +1039,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                 if (entity.ParentLocalId != 0)
                 {
                     var transform = _session.Client is { } client
-                        ? ScenePositionResolver.ResolveSeatedAvatarTransform(entity, client.Objects.GetObserved())
+                        ? ScenePositionResolver.ResolveSeatedAvatarTransform(
+                            entity,
+                            localId => client.Objects.TryGetObservedByLocalId(entity.RegionHandle, localId, out var seat) ? seat : null)
                         : null;
                     if (transform is { } seatedTransform)
                     {
@@ -1016,14 +1212,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 .OrderBy(avatar => avatar.Distance ?? double.MaxValue)
                 .ThenBy(avatar => avatar.FormattedName, StringComparer.CurrentCultureIgnoreCase)
                 .ToArray();
-            for (var index = 0; index < ordered.Length; index++)
-            {
-                var current = NearbyAvatars.IndexOf(ordered[index]);
-                if (current != index)
-                {
-                    NearbyAvatars.Move(current, index);
-                }
-            }
+            RosterOrdering.ApplyOrder(NearbyAvatars, ordered);
         }
 
         private void RebuildNearbyFilteredCollections()
@@ -1051,33 +1240,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private static void SyncCollection<T>(ObservableCollection<T> target, IReadOnlyList<T> desired)
             where T : class
         {
-            var desiredSet = new HashSet<T>(desired);
-            for (var index = target.Count - 1; index >= 0; index--)
-            {
-                if (!desiredSet.Contains(target[index]))
-                {
-                    target.RemoveAt(index);
-                }
-            }
-
-            for (var index = 0; index < desired.Count; index++)
-            {
-                var item = desired[index];
-                var existing = target.IndexOf(item);
-                if (existing < 0)
-                {
-                    target.Insert(Math.Min(index, target.Count), item);
-                }
-                else if (existing != index)
-                {
-                    target.Move(existing, index);
-                }
-            }
-
-            while (target.Count > desired.Count)
-            {
-                target.RemoveAt(target.Count - 1);
-            }
+            RosterOrdering.Sync(target, desired);
         }
 
         private void ResolveRadarNames(SecondLifeClient client)
@@ -1166,6 +1329,15 @@ namespace LibFopSLop.Avalonia.ViewModels
             _rosterLoaded = false;
             _lastRadarNameResolution = DateTimeOffset.MinValue;
             _lastNameTagDisplayNameFetch = DateTimeOffset.MinValue;
+            lock (_avatarStateLock)
+            {
+                _nameTagEntries.Clear();
+                _nameTagDirtyAvatars.Clear();
+                _nameTagDirectoryAllDirty = false;
+                _nameTagEntriesStale = false;
+            }
+
+            _radarDirectConversations.Clear();
             if (_nameTagDirectory.Count > 0)
             {
                 _nameTagDirectory = WorldAvatarNameTagDirectory.Empty;
@@ -2268,8 +2440,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             return objectId != Guid.Empty
                 && _session.Client is { } client
-                && client.Objects.GetObserved().Any(candidate =>
-                    candidate.Id == objectId && candidate.Position is not null);
+                && client.Objects.TryGetObservedById(objectId, out var candidate)
+                && candidate.Position is not null;
         }
 
         /// <summary>Opens the world map focused on an observed object's region position.</summary>
@@ -2277,7 +2449,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             var client = _session.Client;
             var region = client?.Regions.Current;
-            var entity = client?.Objects.GetObserved().FirstOrDefault(candidate => candidate.Id == objectId);
+            var entity = client?.Objects.FindObserved(objectId);
             if (client is null || region is null || entity?.Position is not { } position)
             {
                 Announcer.Announce($"{name} is not on the map.", AnnouncementPriority.Polite);
@@ -2306,7 +2478,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public async Task TeleportToObjectAsync(Guid objectId, string name)
         {
             var client = _session.Client;
-            var entity = client?.Objects.GetObserved().FirstOrDefault(candidate => candidate.Id == objectId);
+            var entity = client?.Objects.FindObserved(objectId);
             if (client is null || entity?.Position is not { } position)
             {
                 Announcer.Announce($"{name} is not available to teleport to.", AnnouncementPriority.Polite);
@@ -2620,7 +2792,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 // Only send the components the caller may change: move/rotate need move rights,
                 // size needs modify rights, and the library keeps the same per-field gate.
-                var observed = client.Objects.GetObserved().FirstOrDefault(snapshot => snapshot.Id == objectId);
+                var observed = client.Objects.FindObserved(objectId);
                 WorldObjectSnapshot snapshot;
                 if (observed is { ParentLocalId: not 0 })
                 {
@@ -2875,11 +3047,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return [];
             }
 
-            var observed = client.Objects.GetObserved().ToDictionary(snapshot => snapshot.Id);
             return objectIds
                 .Where(id => id != Guid.Empty)
                 .Distinct()
-                .Where(id => observed.TryGetValue(id, out var snapshot)
+                .Where(id => client.Objects.TryGetObservedById(id, out var snapshot)
                     && snapshot.Pcode != 47
                     && (includeParts || snapshot.ParentLocalId == 0))
                 .ToArray();
@@ -3378,7 +3549,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             if (_avatarMap.TryGetValue(name.AgentId, out var avatar))
             {
                 avatar.UpdateDisplayName(name.Username, name.DisplayName);
-                RefreshNameTagDirectory();
+                RefreshNameTagDirectory(name.AgentId);
             }
 
             if (name.AgentId == _selfId && !string.IsNullOrWhiteSpace(name.DisplayName))
@@ -3451,4 +3622,181 @@ namespace LibFopSLop.Avalonia.ViewModels
         bool IsMuted = false,
         bool CanScript = false,
         bool CanCopy = false);
+
+    /// <summary>
+    /// Keeps the <paramref name="capacity"/> smallest-distance items seen, in a bounded max-heap,
+    /// and drains them nearest first. Ties keep the order they were offered in, so the result
+    /// equals a stable <c>OrderBy(distance).Take(capacity)</c> over the same sequence without
+    /// sorting every candidate.
+    /// </summary>
+    internal sealed class NearestSelector<T>
+    {
+        private static readonly IComparer<(double Distance, int Sequence)> s_farthestFirst =
+            Comparer<(double Distance, int Sequence)>.Create((left, right) => CompareKeys(right, left));
+
+        private readonly PriorityQueue<T, (double Distance, int Sequence)> _heap;
+        private readonly int _capacity;
+        private int _sequence;
+
+        public NearestSelector(int capacity)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(capacity);
+            _capacity = capacity;
+            _heap = new PriorityQueue<T, (double Distance, int Sequence)>(capacity, s_farthestFirst);
+        }
+
+        public int Count => _heap.Count;
+
+        public void Clear()
+        {
+            _heap.Clear();
+            _sequence = 0;
+        }
+
+        public void Offer(T item, double distance)
+        {
+            var key = (distance, _sequence++);
+            if (_heap.Count < _capacity)
+            {
+                _heap.Enqueue(item, key);
+                return;
+            }
+
+            if (_capacity == 0 || _heap.TryPeek(out _, out var farthest) == false)
+            {
+                return;
+            }
+
+            if (CompareKeys(key, farthest) < 0)
+            {
+                _heap.DequeueEnqueue(item, key);
+            }
+        }
+
+        /// <summary>Appends the kept items to <paramref name="destination"/>, nearest first, and resets the selector.</summary>
+        public void DrainAscending(List<T> destination)
+        {
+            ArgumentNullException.ThrowIfNull(destination);
+            var start = destination.Count;
+            while (_heap.TryDequeue(out var item, out _) == true)
+            {
+                destination.Add(item);
+            }
+
+            // The heap yields the farthest first; keys are unique, so reversing gives the exact ascending order.
+            destination.Reverse(start, destination.Count - start);
+            _sequence = 0;
+        }
+
+        private static int CompareKeys((double Distance, int Sequence) left, (double Distance, int Sequence) right)
+        {
+            // double.CompareTo matches the default comparer OrderBy uses (NaN sorts first).
+            var byDistance = left.Distance.CompareTo(right.Distance);
+            return byDistance != 0 ? byDistance : left.Sequence.CompareTo(right.Sequence);
+        }
+    }
+
+    /// <summary>Reorders observable roster collections in place without quadratic IndexOf scans.</summary>
+    internal static class RosterOrdering
+    {
+        /// <summary>
+        /// Moves the items of <paramref name="collection"/> into the order of <paramref name="ordered"/>
+        /// (a permutation of the same items). Positions before the current index are already final,
+        /// so the item is searched for only from that index on, and an already ordered list costs one
+        /// pass with no change notifications.
+        /// </summary>
+        internal static void ApplyOrder<T>(ObservableCollection<T> collection, IReadOnlyList<T> ordered)
+            where T : class
+        {
+            var comparer = EqualityComparer<T>.Default;
+            for (var index = 0; index < ordered.Count && index < collection.Count; index++)
+            {
+                var item = ordered[index];
+                if (comparer.Equals(collection[index], item) == true)
+                {
+                    continue;
+                }
+
+                var current = FindFrom(collection, item, index + 1);
+                if (current < 0)
+                {
+                    current = collection.IndexOf(item);
+                }
+
+                if (current >= 0 && current != index)
+                {
+                    collection.Move(current, index);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Applies a desired list without clearing the collection: removes items that are no longer
+        /// wanted, inserts new ones and moves the rest, raising only the notifications a change needs.
+        /// </summary>
+        internal static void Sync<T>(ObservableCollection<T> target, IReadOnlyList<T> desired)
+            where T : class
+        {
+            var comparer = EqualityComparer<T>.Default;
+            if (target.Count > 0)
+            {
+                var desiredSet = new HashSet<T>(desired);
+                for (var index = target.Count - 1; index >= 0; index--)
+                {
+                    if (desiredSet.Contains(target[index]) == false)
+                    {
+                        target.RemoveAt(index);
+                    }
+                }
+            }
+
+            HashSet<T>? present = null;
+            for (var index = 0; index < desired.Count; index++)
+            {
+                var item = desired[index];
+                if (index < target.Count && comparer.Equals(target[index], item) == true)
+                {
+                    continue;
+                }
+
+                present ??= new HashSet<T>(target);
+                if (present.Add(item) == true)
+                {
+                    target.Insert(Math.Min(index, target.Count), item);
+                    continue;
+                }
+
+                var existing = FindFrom(target, item, index + 1);
+                if (existing < 0)
+                {
+                    existing = target.IndexOf(item);
+                }
+
+                if (existing >= 0 && existing != index)
+                {
+                    target.Move(existing, index);
+                }
+            }
+
+            while (target.Count > desired.Count)
+            {
+                target.RemoveAt(target.Count - 1);
+            }
+        }
+
+        private static int FindFrom<T>(ObservableCollection<T> collection, T item, int start)
+            where T : class
+        {
+            var comparer = EqualityComparer<T>.Default;
+            for (var index = start; index < collection.Count; index++)
+            {
+                if (comparer.Equals(collection[index], item) == true)
+                {
+                    return index;
+                }
+            }
+
+            return -1;
+        }
+    }
 }

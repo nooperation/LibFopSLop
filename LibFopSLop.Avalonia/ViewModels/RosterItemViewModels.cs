@@ -650,7 +650,11 @@ namespace LibFopSLop.Avalonia.ViewModels
             get => _distance;
             private set
             {
-                if (SetProperty(ref _distance, value))
+                var previous = _distance;
+                // The raw distance changes on every movement; the text only shows whole metres, so
+                // the derived strings are re-announced only when that rounded value changes.
+                if (SetProperty(ref _distance, value)
+                    && RosterDisplayText.SameWholeMetres(previous, value) == false)
                 {
                     OnPropertyChanged(nameof(DistanceText));
                     OnPropertyChanged(nameof(DistanceAndRegionText));
@@ -841,9 +845,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             get => _distance;
             private set
             {
-                if (SetProperty(ref _distance, value))
+                var previous = _distance;
+                if (SetProperty(ref _distance, value)
+                    && RosterDisplayText.SameWholeMetres(previous, value) == false)
                 {
                     OnPropertyChanged(nameof(DistanceText));
+                    OnPropertyChanged(nameof(DistanceDetail));
                     OnPropertyChanged(nameof(AccessibleName));
                 }
             }
@@ -862,6 +869,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     OnPropertyChanged(nameof(HasOwner));
                     OnPropertyChanged(nameof(OwnerText));
                     OnPropertyChanged(nameof(OwnerLinkText));
+                    OnPropertyChanged(nameof(AccessibleName));
                     OwnerProfileCommand.RaiseCanExecuteChanged();
                 }
             }
@@ -920,82 +928,21 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        public bool IsScripted
-        {
-            get => _isScripted;
-            private set
-            {
-                if (SetProperty(ref _isScripted, value))
-                {
-                    OnPropertyChanged(nameof(TagsText));
-                    OnPropertyChanged(nameof(AccessibleName));
-                }
-            }
-        }
+        // These flags change only through UpdateMetadata, which raises their notifications and the
+        // derived TagsText/AccessibleName once per batch, and only when a value actually changed.
+        public bool IsScripted => _isScripted;
 
-        public bool IsClickable
-        {
-            get => _isClickable;
-            private set
-            {
-                if (SetProperty(ref _isClickable, value))
-                {
-                    OnPropertyChanged(nameof(TagsText));
-                    OnPropertyChanged(nameof(AccessibleName));
-                }
-            }
-        }
+        public bool IsClickable => _isClickable;
 
-        public bool IsSittable
-        {
-            get => _isSittable;
-            private set
-            {
-                if (SetProperty(ref _isSittable, value))
-                {
-                    OnPropertyChanged(nameof(TagsText));
-                    OnPropertyChanged(nameof(AccessibleName));
-                }
-            }
-        }
+        public bool IsSittable => _isSittable;
 
-        public bool IsWornByMe
-        {
-            get => _isWornByMe;
-            private set
-            {
-                if (SetProperty(ref _isWornByMe, value))
-                {
-                    OnPropertyChanged(nameof(TagsText));
-                    OnPropertyChanged(nameof(AccessibleName));
-                }
-            }
-        }
+        public bool IsWornByMe => _isWornByMe;
 
-        public bool IsWornByOther
-        {
-            get => _isWornByOther;
-            private set
-            {
-                if (SetProperty(ref _isWornByOther, value))
-                {
-                    OnPropertyChanged(nameof(TagsText));
-                    OnPropertyChanged(nameof(AccessibleName));
-                }
-            }
-        }
+        public bool IsWornByOther => _isWornByOther;
 
-        public bool IsOwnedByMe
-        {
-            get => _isOwnedByMe;
-            private set => SetProperty(ref _isOwnedByMe, value);
-        }
+        public bool IsOwnedByMe => _isOwnedByMe;
 
-        public bool TakesMoney
-        {
-            get => _takesMoney;
-            private set => SetProperty(ref _takesMoney, value);
-        }
+        public bool TakesMoney => _takesMoney;
 
         public string TagsText
         {
@@ -1083,19 +1030,53 @@ namespace LibFopSLop.Avalonia.ViewModels
             bool isOwnedByMe,
             bool takesMoney)
         {
-            _isGroupOwned = isGroupOwned;
-            OwnerId = ownerId;
-            OwnerName = ownerName;
-            IsScripted = isScripted;
-            IsClickable = isClickable;
-            IsSittable = isSittable;
-            IsWornByMe = isWornByMe;
-            IsWornByOther = isWornByOther;
-            IsOwnedByMe = isOwnedByMe;
-            TakesMoney = takesMoney;
-            OnPropertyChanged(nameof(OwnerText));
-            OnPropertyChanged(nameof(TagsText));
-            OnPropertyChanged(nameof(AccessibleName));
+            // The radar calls this for up to 300 rows every two seconds. OwnerText, TagsText and
+            // AccessibleName build strings, so they are raised once and only when an input changed.
+            var ownerChanged = false;
+            var tagsChanged = false;
+            if (_isGroupOwned != isGroupOwned)
+            {
+                _isGroupOwned = isGroupOwned;
+                ownerChanged = true;
+                tagsChanged = true;
+            }
+
+            if (_ownerId != ownerId)
+            {
+                _ownerId = ownerId;
+                OnPropertyChanged(nameof(OwnerId));
+                OnPropertyChanged(nameof(HasOwner));
+                OwnerProfileCommand.RaiseCanExecuteChanged();
+                ownerChanged = true;
+            }
+
+            if (SetProperty(ref _ownerName, ownerName, nameof(OwnerName)) == true)
+            {
+                ownerChanged = true;
+            }
+
+            tagsChanged |= SetProperty(ref _isScripted, isScripted, nameof(IsScripted));
+            tagsChanged |= SetProperty(ref _isClickable, isClickable, nameof(IsClickable));
+            tagsChanged |= SetProperty(ref _isSittable, isSittable, nameof(IsSittable));
+            tagsChanged |= SetProperty(ref _isWornByMe, isWornByMe, nameof(IsWornByMe));
+            tagsChanged |= SetProperty(ref _isWornByOther, isWornByOther, nameof(IsWornByOther));
+            tagsChanged |= SetProperty(ref _isOwnedByMe, isOwnedByMe, nameof(IsOwnedByMe));
+            tagsChanged |= SetProperty(ref _takesMoney, takesMoney, nameof(TakesMoney));
+            if (ownerChanged == true)
+            {
+                OnPropertyChanged(nameof(OwnerText));
+                OnPropertyChanged(nameof(OwnerLinkText));
+            }
+
+            if (tagsChanged == true)
+            {
+                OnPropertyChanged(nameof(TagsText));
+            }
+
+            if (ownerChanged == true || tagsChanged == true)
+            {
+                OnPropertyChanged(nameof(AccessibleName));
+            }
         }
 
         public void UpdateOwnerName(string ownerName)
@@ -1119,6 +1100,41 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 OwnerId = ownerId;
             }
+        }
+    }
+
+    /// <summary>Shared display-precision helpers for the radar rows.</summary>
+    internal static class RosterDisplayText
+    {
+        /// <summary>
+        /// True when two distances render the same whole-metre text (the rows format them with
+        /// <c>{distance:0}</c>), so a resident or object moving a few centimetres does not rebuild and
+        /// re-announce the row's accessible name. Formats with the same culture and pattern as the rows.
+        /// </summary>
+        internal static bool SameWholeMetres(double? left, double? right)
+        {
+            if (left is null || right is null)
+            {
+                return left is null && right is null;
+            }
+
+            var leftValue = left.Value;
+            var rightValue = right.Value;
+            if (leftValue == rightValue)
+            {
+                return true;
+            }
+
+            Span<char> leftText = stackalloc char[32];
+            Span<char> rightText = stackalloc char[32];
+            if (leftValue.TryFormat(leftText, out var leftLength, "0") == false
+                || rightValue.TryFormat(rightText, out var rightLength, "0") == false)
+            {
+                // Too long to compare cheaply (an enormous value); treat it as a change.
+                return false;
+            }
+
+            return leftText[..leftLength].SequenceEqual(rightText[..rightLength]);
         }
     }
 }

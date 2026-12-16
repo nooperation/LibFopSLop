@@ -132,6 +132,50 @@ public sealed class WorldTerrainFoliageOptimizationTests
     }
 
     [Fact]
+    public void RenderSpaceTransformConjugationMatchesMatrixReference()
+    {
+        var random = new Random(77);
+        for (var sample = 0; sample < 200; sample++)
+        {
+            var transform = new Matrix4x4(
+                Next(), Next(), Next(), Next(),
+                Next(), Next(), Next(), Next(),
+                Next(), Next(), Next(), Next(),
+                Next(), Next(), Next(), Next());
+            var expected = SecondLifeCoordinates.ToSecondLifeMatrix * transform * SecondLifeCoordinates.ToRenderMatrix;
+            // The permutation moves elements without arithmetic, so it must be exact.
+            Assert.Equal(expected, SecondLifeCoordinates.ToRenderSpaceTransform(transform));
+        }
+
+        for (var sample = 0; sample < 200; sample++)
+        {
+            var from = new WorldRigidPose(new Vector3(Next(), Next(), Next()) * 50f, RandomRotation());
+            var to = new WorldRigidPose(new Vector3(Next(), Next(), Next()) * 50f, RandomRotation());
+            var fromRoot = Matrix4x4.CreateFromQuaternion(Quaternion.Normalize(from.Rotation)) * Matrix4x4.CreateTranslation(from.Position);
+            var toRoot = Matrix4x4.CreateFromQuaternion(Quaternion.Normalize(to.Rotation)) * Matrix4x4.CreateTranslation(to.Position);
+            Assert.True(Matrix4x4.Invert(fromRoot, out var inverseFrom));
+            var expected = SecondLifeCoordinates.ToSecondLifeMatrix * inverseFrom * toRoot * SecondLifeCoordinates.ToRenderMatrix;
+            var actual = SecondLifeCoordinates.CreateRenderSpaceRigidDelta(from, to);
+
+            // Same rigid map: compare where it sends a few points rather than raw elements.
+            foreach (var point in new[] { Vector3.Zero, Vector3.UnitX * 3, new Vector3(-2, 5, 1), new Vector3(10, -4, 7) })
+            {
+                var difference = Vector3.Distance(Vector3.Transform(point, expected), Vector3.Transform(point, actual));
+                Assert.True(difference < 0.001f, $"rigid delta differs by {difference} at {point}");
+            }
+
+            // The baked geometry at `from` must land exactly on `to` (render space).
+            var bakedOrigin = SecondLifeCoordinates.ToRenderPosition(from.Position);
+            var moved = Vector3.Transform(bakedOrigin, actual);
+            Assert.True(Vector3.Distance(SecondLifeCoordinates.ToRenderPosition(to.Position), moved) < 0.001f);
+        }
+
+        float Next() => (float)(random.NextDouble() * 2 - 1);
+
+        Quaternion RandomRotation() => Quaternion.Normalize(new Quaternion(Next(), Next(), Next(), Next() + 0.1f)) * (1f + (float)random.NextDouble());
+    }
+
+    [Fact]
     public void CoordinateConversionsMatchTheAxisSwapAndRoundTrip()
     {
         var secondLife = new Vector3(1.5f, -2.25f, 3.75f);

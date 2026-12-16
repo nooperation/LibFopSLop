@@ -221,7 +221,13 @@ namespace LibFopSLop.Avalonia.ViewModels
                     }
                 }
 
-                MapDots = dots;
+                // The radar tick rebuilds this every two seconds; publish only a real change so the
+                // map windows do not redraw and re-announce an identical dot set.
+                if (MapDots.SequenceEqual(dots) == false)
+                {
+                    MapDots = dots;
+                }
+
                 SelfMapRegionX = selfX;
                 SelfMapRegionY = selfY;
                 if (_localMapFollowsSelf == true)
@@ -232,7 +238,11 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 _ = RefreshRemoteMapDotsAsync(client, LocalMapRegionX, LocalMapRegionY);
 
-                MapLabels = [new MapLabel(regionGridX, regionGridY, region.Name)];
+                var regionLabel = new MapLabel(regionGridX, regionGridY, region.Name);
+                if (MapLabels.Count != 1 || MapLabels[0] != regionLabel)
+                {
+                    MapLabels = [regionLabel];
+                }
                 _ = MapOverlays.EnsureLoadedAsync(client, _sessionLifetime.Token);
             }
             catch (InvalidOperationException)

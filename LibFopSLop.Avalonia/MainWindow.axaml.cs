@@ -47,8 +47,17 @@ public partial class MainWindow : Window
     private ViewerPanelsWindow? _viewerPanelsWindow;
     private AboutLandWindow? _aboutLandWindow;
     private readonly SoundPreviewService _parcelMusic = new();
+    // Rendered transcript rows, in order. Positions are "virtual": the live text index is the stored
+    // value minus _transcriptTrimmedChars, which counts text dropped from the front since the last
+    // full render (trimming the oldest row must not rewrite every remaining span).
     private readonly List<ChatTranscriptSpan> _transcriptSpans = [];
+    private int _transcriptTrimmedChars;
+    private int _transcriptTextLength;
     private ConversationViewModel? _renderedConversation;
+    // Theme brushes for the transcript, resolved once per theme (cleared on theme change).
+    private TranscriptBrushes? _transcriptBrushes;
+    private bool _transcriptScrollPosted;
+    private bool _transcriptScrollTimerPending;
     private readonly Dictionary<Guid, GroupWindow> _groupWindows = [];
     private readonly Dictionary<Guid, ObjectPropertiesWindow> _objectPropertiesWindows = [];
     private ObjectEditWindow? _objectEditWindow;
@@ -82,12 +91,18 @@ public partial class MainWindow : Window
     private bool _cameraDragForwardHeld;
     private Key _doubleTapRunKey;
 
+    /// <summary>
+    /// One rendered transcript row. <see cref="RunCount"/> counts the inline runs it added, including
+    /// the leading line-break run when <see cref="HasSeparator"/> is set (every row but the first).
+    /// </summary>
     private sealed record ChatTranscriptSpan(
         int Start,
         int End,
         int SenderStart,
         int SenderEnd,
-        ChatMessage Message);
+        ChatMessage Message,
+        int RunCount = 0,
+        bool HasSeparator = false);
 
     public MainWindow()
     {
@@ -119,6 +134,15 @@ public partial class MainWindow : Window
             _hoverTipRefreshTimer.Stop();
             HoverTipOverlay.IsVisible = false;
         };
+        // Write any queued chat log lines when the main window goes away.
+        Closed += (_, _) =>
+        {
+            ChatLogService.Flush();
+            // Inventory cache saves are debounced (5 s quiet / 30 s max); write any pending changes on exit.
+            (DataContext as MainViewModel)?.InventoryCache.Dispose();
+        };
+        // Transcript brushes are resolved from theme resources; a variant change can alter them.
+        ActualThemeVariantChanged += (_, _) => _transcriptBrushes = null;
         WorldViewport.LostFocus += OnWorldViewportLostFocus;
         WorldViewport.FrameUpdating += (_, _) =>
         {
@@ -374,13 +398,26 @@ public partial class MainWindow : Window
 
     private void OnMessagesChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
-        var conversation = _viewModel?.Conversations.FirstOrDefault(candidate =>
-            ReferenceEquals(candidate.DisplayMessages, sender));
-        if (conversation is not null && ReferenceEquals(conversation, _viewModel?.SelectedConversation))
+        if (_viewModel?.SelectedConversation is not { } conversation
+            || ReferenceEquals(conversation.DisplayMessages, sender) == false)
+        {
+            return;
+        }
+
+        // New rows append their runs and a trimmed oldest row drops its runs; anything else (a reset
+        // from history, the find filter or a clear, or an unexpected edit) re-renders everything.
+        var updated = e.Action switch
+        {
+            NotifyCollectionChangedAction.Add => TryAppendTranscript(conversation, e),
+            NotifyCollectionChangedAction.Remove => TryTrimTranscriptFront(conversation, e),
+            _ => false,
+        };
+        if (updated == false)
         {
             RenderTranscript(conversation);
-            ScrollConversationToEnd(conversation);
         }
+
+        ScrollConversationToEnd(conversation);
     }
 
     private void OnScrollToLatest(object? sender, ConversationViewModel conversation)
@@ -398,13 +435,27 @@ public partial class MainWindow : Window
             return;
         }
 
-        void ScrollNow()
+        // Coalesced: a burst of rows in one dispatcher tick shares one queued scroll and one late
+        // follow-up scroll (after the new text has been laid out).
+        if (_transcriptScrollPosted == false)
         {
-            TranscriptScroller.ScrollToEnd();
+            _transcriptScrollPosted = true;
+            Dispatcher.UIThread.Post(() =>
+            {
+                _transcriptScrollPosted = false;
+                TranscriptScroller.ScrollToEnd();
+            }, DispatcherPriority.Background);
         }
 
-        Dispatcher.UIThread.Post(ScrollNow, DispatcherPriority.Background);
-        DispatcherTimer.RunOnce(ScrollNow, TimeSpan.FromMilliseconds(150));
+        if (_transcriptScrollTimerPending == false)
+        {
+            _transcriptScrollTimerPending = true;
+            DispatcherTimer.RunOnce(() =>
+            {
+                _transcriptScrollTimerPending = false;
+                TranscriptScroller.ScrollToEnd();
+            }, TimeSpan.FromMilliseconds(150));
+        }
     }
 
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -472,6 +523,7 @@ public partial class MainWindow : Window
 
     private void OnThemeChanged(object? sender, EventArgs e)
     {
+        _transcriptBrushes = null;
         Dispatcher.UIThread.Post(
             () => RenderTranscript(_viewModel?.SelectedConversation),
             DispatcherPriority.Background);
@@ -484,8 +536,222 @@ public partial class MainWindow : Window
         var previousEnd = preserveSelection ? ChatTranscript.SelectionEnd : 0;
         _renderedConversation = conversation;
         _transcriptSpans.Clear();
+        _transcriptTrimmedChars = 0;
+        _transcriptTextLength = 0;
 
-        var brushes = new TranscriptBrushes(
+        var brushes = GetTranscriptBrushes();
+        var inlines = ChatTranscript.Inlines;
+        var transcript = inlines is null ? new System.Text.StringBuilder() : null;
+        var runs = new List<Run>();
+        if (conversation is not null)
+        {
+            foreach (var message in conversation.DisplayMessages)
+            {
+                var span = BuildTranscriptRow(
+                    message,
+                    _transcriptSpans.Count > 0,
+                    _transcriptTextLength,
+                    brushes,
+                    runs,
+                    transcript);
+                _transcriptSpans.Add(span);
+                _transcriptTextLength = span.End;
+            }
+        }
+
+        ChatTranscript.Foreground = brushes.Text;
+        if (inlines is not null)
+        {
+            inlines.Clear();
+            foreach (var run in runs)
+            {
+                inlines.Add(run);
+            }
+        }
+        else
+        {
+            ChatTranscript.Text = transcript?.ToString() ?? string.Empty;
+        }
+
+        if (preserveSelection && previousStart != previousEnd)
+        {
+            var maximum = _transcriptTextLength;
+            ChatTranscript.SelectionStart = Math.Clamp(previousStart, 0, maximum);
+            ChatTranscript.SelectionEnd = Math.Clamp(previousEnd, 0, maximum);
+        }
+    }
+
+    /// <summary>Appends the runs of rows added at the end of the rendered transcript.</summary>
+    private bool TryAppendTranscript(ConversationViewModel conversation, NotifyCollectionChangedEventArgs e)
+    {
+        if (ReferenceEquals(_renderedConversation, conversation) == false
+            || ChatTranscript.Inlines is not { } inlines
+            || e.NewItems is not { Count: > 0 } newItems
+            || e.NewStartingIndex != _transcriptSpans.Count
+            || conversation.DisplayMessages.Count != _transcriptSpans.Count + newItems.Count)
+        {
+            return false;
+        }
+
+        var selectionStart = ChatTranscript.SelectionStart;
+        var selectionEnd = ChatTranscript.SelectionEnd;
+        var brushes = GetTranscriptBrushes();
+        var runs = new List<Run>();
+        foreach (ChatMessage message in newItems)
+        {
+            var span = BuildTranscriptRow(
+                message,
+                _transcriptSpans.Count > 0,
+                _transcriptTextLength,
+                brushes,
+                runs,
+                transcript: null);
+            _transcriptSpans.Add(span);
+            _transcriptTextLength = span.End;
+        }
+
+        ChatTranscript.Foreground = brushes.Text;
+        foreach (var run in runs)
+        {
+            inlines.Add(run);
+        }
+
+        if (selectionStart != selectionEnd)
+        {
+            var maximum = _transcriptTextLength - _transcriptTrimmedChars;
+            ChatTranscript.SelectionStart = Math.Clamp(selectionStart, 0, maximum);
+            ChatTranscript.SelectionEnd = Math.Clamp(selectionEnd, 0, maximum);
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Drops the runs of the oldest rendered row when the transcript cap trims it, together with the
+    /// line break that started the next row, without rebuilding the remaining rows.
+    /// </summary>
+    private bool TryTrimTranscriptFront(ConversationViewModel conversation, NotifyCollectionChangedEventArgs e)
+    {
+        if (ReferenceEquals(_renderedConversation, conversation) == false
+            || ChatTranscript.Inlines is not { } inlines
+            || e.OldStartingIndex != 0
+            || e.OldItems is not { Count: 1 } oldItems
+            || _transcriptSpans.Count < 2
+            || ReferenceEquals(_transcriptSpans[0].Message, oldItems[0]) == false
+            || conversation.DisplayMessages.Count != _transcriptSpans.Count - 1)
+        {
+            return false;
+        }
+
+        var first = _transcriptSpans[0];
+        var next = _transcriptSpans[1];
+        var removedRuns = first.RunCount + 1;
+        if (first.HasSeparator == true
+            || next.HasSeparator == false
+            || inlines.Count < removedRuns + next.RunCount - 1)
+        {
+            return false;
+        }
+
+        var selectionStart = ChatTranscript.SelectionStart;
+        var selectionEnd = ChatTranscript.SelectionEnd;
+        var removedChars = next.Start - _transcriptTrimmedChars;
+        inlines.RemoveRange(0, removedRuns);
+        _transcriptSpans.RemoveAt(0);
+        _transcriptSpans[0] = next with { RunCount = next.RunCount - 1, HasSeparator = false };
+        _transcriptTrimmedChars = next.Start;
+
+        if (selectionStart != selectionEnd)
+        {
+            var maximum = _transcriptTextLength - _transcriptTrimmedChars;
+            ChatTranscript.SelectionStart = Math.Clamp(selectionStart - removedChars, 0, maximum);
+            ChatTranscript.SelectionEnd = Math.Clamp(selectionEnd - removedChars, 0, maximum);
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Builds the runs for one transcript row starting at the virtual text position
+    /// <paramref name="position"/>, preceded by a line break when <paramref name="separator"/> is set.
+    /// </summary>
+    private static ChatTranscriptSpan BuildTranscriptRow(
+        ChatMessage message,
+        bool separator,
+        int position,
+        TranscriptBrushes brushes,
+        List<Run> runs,
+        System.Text.StringBuilder? transcript)
+    {
+        var firstRun = runs.Count;
+        void AddText(string text, IBrush brush, IBrush? background = null)
+        {
+            if (text.Length == 0)
+            {
+                return;
+            }
+
+            transcript?.Append(text);
+            position += text.Length;
+            var run = new Run(text) { Foreground = brush };
+            if (background is not null)
+            {
+                run.Background = background;
+            }
+
+            runs.Add(run);
+        }
+
+        if (separator == true)
+        {
+            AddText("\n", brushes.Text);
+        }
+
+        var messageStart = position;
+        var messageBackground = message.Kind switch
+        {
+            ChatMessageKind.Error => brushes.ErrorBackground,
+            ChatMessageKind.System or ChatMessageKind.Server or ChatMessageKind.Notice => brushes.SystemBackground,
+            _ => message.IsOwn == true ? brushes.OwnBackground : null,
+        };
+        var messageTextBrush = message.IsHistory ? brushes.History : brushes.Text;
+        AddText(message.TimestampText, brushes.Timestamp, messageBackground);
+        AddText(message.ContextPrefix, brushes.Context, messageBackground);
+        var senderStart = position;
+        AddText(
+            message.SenderLabel,
+            message.IsHistory ? brushes.History : ChatSenderBrush(message, brushes),
+            messageBackground);
+        var senderEnd = position;
+        const string objectMarker = " (object)";
+        if (message.SenderKind == ChatSenderKind.Object
+            && message.SenderSuffix.StartsWith(objectMarker, StringComparison.Ordinal))
+        {
+            // The object marker is part of the clickable sender target so a blank object
+            // name still has a visible way to open the owner's profile.
+            AddText(objectMarker, messageTextBrush, messageBackground);
+            senderEnd = position;
+            AddText($"{message.SenderSuffix[objectMarker.Length..]} ", messageTextBrush, messageBackground);
+        }
+        else
+        {
+            AddText($"{message.SenderSuffix} ", messageTextBrush, messageBackground);
+        }
+
+        AddText(message.MessageText, messageTextBrush, messageBackground);
+        return new ChatTranscriptSpan(
+            messageStart,
+            position,
+            senderStart,
+            senderEnd,
+            message,
+            runs.Count - firstRun,
+            separator);
+    }
+
+    private TranscriptBrushes GetTranscriptBrushes()
+    {
+        return _transcriptBrushes ??= new TranscriptBrushes(
             ChatBrush("ViewerChatText", Brushes.Black),
             ChatBrush("ViewerChatTimestamp", Brushes.Gray),
             ChatBrush("ViewerChatContext", Brushes.Gray),
@@ -506,93 +772,6 @@ public partial class MainWindow : Window
             ChatBrush("ViewerChatOwnBackground", Brushes.Transparent),
             ChatBrush("ViewerChatSystemBackground", Brushes.Transparent),
             ChatBrush("ViewerChatErrorBackground", Brushes.Transparent));
-
-        var transcript = new System.Text.StringBuilder();
-        var runs = new List<Run>();
-        void AddText(string text, IBrush brush, IBrush? background = null)
-        {
-            if (text.Length == 0)
-            {
-                return;
-            }
-
-            transcript.Append(text);
-            var run = new Run(text) { Foreground = brush };
-            if (background is not null)
-            {
-                run.Background = background;
-            }
-
-            runs.Add(run);
-        }
-
-        if (conversation is not null)
-        {
-            var first = true;
-            foreach (var message in conversation.DisplayMessages)
-            {
-                if (!first)
-                {
-                    AddText("\n", brushes.Text);
-                }
-
-                first = false;
-                var messageStart = transcript.Length;
-                var messageBackground = message.Kind switch
-                {
-                    ChatMessageKind.Error => brushes.ErrorBackground,
-                    ChatMessageKind.System or ChatMessageKind.Server or ChatMessageKind.Notice => brushes.SystemBackground,
-                    _ => message.IsOwn == true ? brushes.OwnBackground : null,
-                };
-                var messageTextBrush = message.IsHistory ? brushes.History : brushes.Text;
-                AddText(message.TimestampText, brushes.Timestamp, messageBackground);
-                AddText(message.ContextPrefix, brushes.Context, messageBackground);
-                var senderStart = transcript.Length;
-                AddText(
-                    message.SenderLabel,
-                    message.IsHistory ? brushes.History : ChatSenderBrush(message, brushes),
-                    messageBackground);
-                var senderEnd = transcript.Length;
-                const string objectMarker = " (object)";
-                if (message.SenderKind == ChatSenderKind.Object
-                    && message.SenderSuffix.StartsWith(objectMarker, StringComparison.Ordinal))
-                {
-                    // The object marker is part of the clickable sender target so a blank object
-                    // name still has a visible way to open the owner's profile.
-                    AddText(objectMarker, messageTextBrush, messageBackground);
-                    senderEnd = transcript.Length;
-                    AddText($"{message.SenderSuffix[objectMarker.Length..]} ", messageTextBrush, messageBackground);
-                }
-                else
-                {
-                    AddText($"{message.SenderSuffix} ", messageTextBrush, messageBackground);
-                }
-
-                AddText(message.MessageText, messageTextBrush, messageBackground);
-                _transcriptSpans.Add(new ChatTranscriptSpan(messageStart, transcript.Length, senderStart, senderEnd, message));
-            }
-        }
-
-        ChatTranscript.Foreground = brushes.Text;
-        if (ChatTranscript.Inlines is { } inlines)
-        {
-            inlines.Clear();
-            foreach (var run in runs)
-            {
-                inlines.Add(run);
-            }
-        }
-        else
-        {
-            ChatTranscript.Text = transcript.ToString();
-        }
-
-        if (preserveSelection && previousStart != previousEnd)
-        {
-            var maximum = _transcriptSpans.Count == 0 ? 0 : _transcriptSpans[^1].End;
-            ChatTranscript.SelectionStart = Math.Clamp(previousStart, 0, maximum);
-            ChatTranscript.SelectionEnd = Math.Clamp(previousEnd, 0, maximum);
-        }
     }
 
     private IBrush ChatBrush(string key, IBrush fallback)
@@ -939,17 +1118,44 @@ public partial class MainWindow : Window
                 "Mention URI copied to the clipboard.")));
     }
 
+    /// <summary>Finds the row at a live text index; the returned span is in live text positions.</summary>
     private ChatTranscriptSpan? FindTranscriptSpan(int index)
     {
-        foreach (var span in _transcriptSpans)
+        // Spans are ordered and disjoint; binary search for the last row starting at or before the index.
+        var target = index + _transcriptTrimmedChars;
+        var low = 0;
+        var high = _transcriptSpans.Count - 1;
+        var found = -1;
+        while (low <= high)
         {
-            if (index >= span.Start && index <= span.End)
+            var middle = low + ((high - low) / 2);
+            if (_transcriptSpans[middle].Start <= target)
             {
-                return span;
+                found = middle;
+                low = middle + 1;
+            }
+            else
+            {
+                high = middle - 1;
             }
         }
 
-        return null;
+        if (found < 0 || target > _transcriptSpans[found].End)
+        {
+            return null;
+        }
+
+        var span = _transcriptSpans[found];
+        var offset = _transcriptTrimmedChars;
+        return offset == 0
+            ? span
+            : span with
+            {
+                Start = span.Start - offset,
+                End = span.End - offset,
+                SenderStart = span.SenderStart - offset,
+                SenderEnd = span.SenderEnd - offset,
+            };
     }
 
     private bool TryGetTranscriptIndex(Point point, out int index)

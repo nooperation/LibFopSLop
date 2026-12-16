@@ -404,6 +404,7 @@ namespace LibFopSLop.Avalonia.Controls
             var cacheKey = CaptureHighlightCacheKey(layer, roots, familyHash, selectedObjectId);
             if (layer.Geometry is null || cacheKey != layer.GeometryKey)
             {
+                var rebuildStarted = Stopwatch.GetTimestamp();
                 RebuildHighlightGeometry(
                     api,
                     layer,
@@ -414,6 +415,8 @@ namespace LibFopSLop.Avalonia.Controls
                     vertexArray,
                     vertexBuffer,
                     indexBuffer);
+                // Silhouette extraction scans the static cells; attribute it in selection timing.
+                _selectionTimingHighlightBuildTicks += Stopwatch.GetTimestamp() - rebuildStarted;
             }
 
             if (layer.IndexCount == 0 || layer.Geometry is not { } geometry)

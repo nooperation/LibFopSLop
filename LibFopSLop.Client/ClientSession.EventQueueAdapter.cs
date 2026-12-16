@@ -29,7 +29,7 @@ namespace LibFopSLop.Client
         /// </summary>
         private void HandleLlsdEventCore(SimulatorQueueMessage message, ulong regionHandle, LoginData login)
         {
-            if (Environment.GetEnvironmentVariable("LIBFOPSLOP_TRACE_PACKETS") == "1")
+            if (ClientTraceSwitches.Packets)
             {
                 Console.Error.WriteLine($"[eq {regionHandle:x}] {message.Name}");
                 if (message.Name == "EstablishAgentCommunication")

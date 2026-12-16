@@ -1,5 +1,64 @@
 # World renderer TODO
 
+## Performance: draw-submission cost model, static arena and auto alpha masks (2026-12-15)
+
+Where the per-frame submit time actually goes, measured live in Ahern (Debug, ANGLE/D3D11, temporary
+per-draw instrumentation since removed). `glDrawElements` CPU time by what changed since the previous draw:
+
+| State change before the draw | CPU per draw |
+|---|---|
+| nothing / uniforms only | ~2–4 µs |
+| any texture binding (1 unit) | ~10–16 µs |
+| each extra texture unit in the same draw | +~0.7 µs |
+| a VAO change (always together with a texture change) | ~30–40 µs |
+
+The fixed cost of "any texture changed" dominates and barely depends on how many units changed; it matches
+ANGLE re-syncing every sampler of the 16-sampler scene program. Uniform changes are cheap because the
+material uniform cache already skips ~95% of them. Native WGL (desktop GL 4.0) was A/B tested: ~6–9 µs per
+draw, not a clear win, so ANGLE stays. Run-to-run noise is large (background decode/streaming
+inflated every stage 2–3× in one run), so A/B within one session.
+
+- [x] **Shared static-geometry arena.** All static cells now live in one VBO/IBO/VAO
+  (`WorldViewport.StaticArena.cs`, `WorldRangeAllocator`) instead of a VAO + two buffers per cell. Indices
+  are offset by the cell's vertex base at upload and the GPU-side batches carry absolute index starts, so
+  scene, shadow, water-mask, transparent-highlight and land-owner paths draw from the arena unchanged.
+  Growth copies on the GPU (`glCopyBufferSubData`, 1.5× geometric), a replaced cell frees its range before
+  its successor allocates (live: 611k of 1M vertices used, no growth after load), and cells fall back to
+  their own buffers when the context lacks `glCopyBufferSubData` or the arena hits its 16M-vertex cap.
+  Diagnostics: `meshBuilds.staticArena` (capacity, used, free ranges, growths, fallbacks). Removes the
+  ~10 VAO switches per frame (~30 µs each) and is the prerequisite for multi-draw/instanced static
+  submission.
+- [x] **Cross-cell texture-sorted opaque static submission.** Visible opaque arena batches are collected
+  across cells and drawn sorted by near/far band (48 m), base texture, normal map and material identity
+  (`DeferredStaticDraw`). A/B (`{"action":"staticDrawSort","enabled":false}`): binds 365 → 345 per frame,
+  submit time within noise. Most texture changes are inherent (distinct base textures per frame), so the
+  sort is kept for its grouping, not as a large win.
+- [x] **Official auto alpha-mask (`RenderAutoMaskAlphaDeferred`, default on) — parity + fewer blend
+  draws.** `WorldPixelAlpha.IsAlphaMask` ports `LLImageGL::analyzeAlphaData` (quantized histogram plus a
+  2×2 box-filtered copy; >1/48 mid-range or one-sided alpha is not a mask). The verdict is computed on the
+  decode worker, cached on `WorldTextureAsset.IsAlphaMask` (survives the RGBA release) and its changes
+  advance `TextureAlphaRevision`. `LLFace::canRenderAsMask` gates (`WorldSurfaceMaterial.CanAutoAlphaMask`):
+  auto-detected legacy face, face alpha 1, no glow, no PBR, no legacy material; callers exclude rigged
+  (animesh, skinned) and HUD faces. Qualifying faces render alpha-tested at the official 0.33 cutoff in the
+  opaque pass (static cells via precomputed `MaterialMaskHashes`, dynamic builds, in-place alpha refresh
+  for static cells). Live Ahern: 47 of 267 alpha textures are masks; 19 static batches moved from the
+  sorted blend pass to opaque. `/textures` rows report `isAlphaMask`.
+- [x] Auto-mask for non-rigged worn attachments in `WorldAvatarOverlayBuilder` (`ResolveWornFaceAlpha`:
+  worn faces go through the same LLFace::canRenderAsMask gate as in-world prims; rigged faces stay Blend,
+  HUDs never reach the overlay). Unit-tested; live verification pending.
+- [ ] Follow-up: the dynamic/avatar in-place alpha refresh (`RefreshActiveBatchAlphaModes`) still resolves
+  late-arriving textures to Blend for overlay batches (a batch does not record whether it is rigged); the
+  next fragment rebuild picks the mask.
+- [ ] **Next submission lever: fewer texture-change events.** Options, in order of expected payoff:
+  (1) texture arrays for the base-colour unit keyed by (format, size, mip count) — only pays when a few
+  large pages hold most visible textures, which costs memory on mobile; (2) split rarely used samplers
+  (terrain ×4, spot ×3, mirror, second environment map) out of the main program into variants so ANGLE
+  re-syncs fewer samplers per change (an aliasing experiment was inconclusive and is not evidence either
+  way); (3) `GL_ANGLE_multi_draw`/instancing for same-material static runs now that cells share a VAO.
+- Settled live frame (Debug, ~250 visible batches, 60 FPS vsync): render ~10.9 ms, of which scene
+  4.5–5.5 ms (submit ~3 ms, setup ~1 ms), particles 0.5–0.9, shadow 0.5, HUD 0.4, uploads ~0.7; the
+  pre-sky frame work (camera, motion, build scheduling, clear) is ~0.2 ms.
+
 ## Performance audit: parallelism and GPU-offload pass (2026-12-14)
 
 Audit only — no fixes in this pass. Existing parallelism is already meaningful: texture JPEG2000 decode, mip
@@ -206,6 +265,41 @@ crowd (`-Avatars 16`) before/after each item.
   `WorldTextureCompressionSupport`, and retain RGBA fallback when none are available (existing fallback
   works). Also make BC compression context-aware so hosts without S3TC stop paying encode cost and holding
   BC payloads after GL init; validate on a mobile GL host once one exists.
+  - Done (2026-12-15), skip-unused-BC part: audit of the decode → apply → upload path found BC chains are
+    consumed for every scene texture on an S3TC host (terrain PBR swatches keep RGBA for the atlas but still
+    upload BC; reduced-resolution uploads pick a lower BC level instead of the RGBA path; login-time textures
+    are compressed speculatively and `WorldScene.ReleaseCompressedTexturePixels` drops their RGBA once BC is
+    confirmed, so no deferred compress pass is needed). Sculpt maps (`WorldGeometryAssetService`) and UI
+    images never go through this service. Real waste was (a) every texture on hosts without S3TC after GL
+    init and (b) sub-block textures (1x1/2x1, BC3 2x2/4x1) whose 4x4 block is not smaller than their RGBA.
+    `WorldTextureCompressionSupport.Decide` now skips both (the host verdict survives World-view deinit/loss,
+    which only clear `BcAvailable`; before any context reports, compression stays speculative), warm
+    disk-cache reads on a no-S3TC host drop the cached BC chain, and `WorldTextureAssetService` exposes
+    `BcCompressions`, `BcCompressionSkipsNoBcHost`, `BcCompressionSkipsNotSmaller`,
+    `BcCompressionSkipsInvalid` and `BcCompressionMillisecondsTotal` (`DecodeCompressLastMilliseconds` now
+    only updates when an encode ran). Remaining small waste: own-wearable textures fetched for CPU
+    compositing (`SecondLifeSelfWearableService`) share the cache entry with world faces and are compressed
+    even when only the compositor reads them; a purpose flag would be needed to skip those.
+  - Done (2026-12-15), ETC2 plumbing: the renderer now calls `WorldTextureCompressionSupport.Configure(Detect(
+    extensions, renderer, isEs, major, compressedEntryPoint))`, which records `BcAvailable` (unchanged
+    substring check), `Etc2Available` (GLES 3.0 core, `GL_OES_compressed_ETC2_RGB8_texture` or
+    `GL_ARB_ES3_compatibility`) and `Etc2Preferred` (ETC2 expected hardware-native and no S3TC). Native means
+    a non-ANGLE GLES driver, or ANGLE advertising `GL_ANGLE_compressed_texture_etc` on a non-D3D backend:
+    ANGLE on D3D11 (the Windows default) and desktop GL drivers accept ETC2 only by decompressing it to RGBA
+    at upload, which costs upload time and saves no VRAM, so they must keep BC/RGBA. GL enums
+    `GlCompressedRgb8Etc2` (0x9274) and `GlCompressedRgba8Etc2Eac` (0x9278) are defined. Unit tests cover the
+    detection matrix and the skip decision (`WorldTextureCompressionSupportTests`).
+  - Remaining for ETC2: (1) a managed ETC2 RGB8 encoder (individual/differential modes are enough for a first
+    cut; T/H/planar modes improve gradients) plus EAC alpha for `RGBA8_ETC2_EAC` (the BC3 alpha search ports
+    almost directly: base + one of 16 eight-entry modifier tables × a 1–15 multiplier), with byte-exact decode tests against a
+    reference decoder written in the test project; (2) `WorldTextureCompression.Etc2Rgb`/`Etc2RgbaEac`,
+    format-aware `WorldTextureCompressor` dispatch keyed on `Etc2Preferred`, and a per-format
+    `ShouldCompress` so a no-S3TC ETC2 host compresses ETC2 instead of skipping; (3) upload: map the format to
+    the internal enums in `UploadCompressedTexture` and gate `NeedsTextureUpload`/apply-time RGBA release on
+    "payload format is uploadable" rather than `BcAvailable`; (4) decoded disk cache: add the format byte to
+    validation (or bump `LFTEX004`) so a BC entry is not served to an ETC2 host and vice versa; (5) ASTC
+    (`GL_KHR_texture_compression_astc_ldr`) is a much larger encoder and should follow only if ETC2 quality is
+    insufficient. Validate on a real mobile GLES host before enabling.
 
 - [x] **Parallelize/SIMD terrain and foliage generation; cache or template grass.** Done 2026-12-15.
   Impact **M/L**. `BuildTerrainPatch` (`SecondLifeSceneGeometry.cs:2987-3055`) samples five heights and normalizes per vertex
@@ -259,7 +353,18 @@ crowd (`-Avatars 16`) before/after each item.
     free budget slots (~7.9 ms when the budget is busy); Cypress LOD0 0.43 ms and 256 grass objects × 32
     blades 1.98 ms with cached templates/sampler.
 
-- [ ] **Evaluate GPU picking / offload CPU-skinned picking.** Impact **L/M** (after CPU skinning fusion).
+- [x] **Evaluate GPU picking / offload CPU-skinned picking.** Impact **L/M** (after CPU skinning fusion).
+  **Evaluated 2026-12-15 — GPU ID picking not adopted; CPU path made ray-local instead.** After the CPU
+  skinning item below, avatar overlay picks skin only the batches whose render culling sphere the ray
+  reaches (`WorldSkinPalette.ResolveAlongRay`), so a pick no longer scales with the crowd. Live Ahern
+  (17 avatars, 3 full + 3 impostor tiers, 157k remote overlay indices, Debug build): `/pick` sweeps report
+  `skinResolveLastMs` **~0.2 ms** for rays that miss avatar spheres and **4–7 ms** for rays straight through
+  the crowd centre, versus a whole-overlay skin + LOH clone on every pick before (Release microbenchmark:
+  ~18 ms + 21 MB per 200k vertices). A GPU ID pass would add a render pass plus a synchronous
+  `glReadPixels` stall per hover/click — the costly part on mobile GL drivers — for less than what the
+  CPU path now costs, and it would still need CPU work for surface ST/UV and transparency-mask results.
+  Revisit only if live hover profiles show ray-local skinning above ~2 ms in Release (then: per-avatar
+  bone-space AABBs before skinning, or skin only triangles whose bind-pose bounds survive the ray).
   Picking/selection currently switches to CPU paths: `WorldSkinPalette.Resolve` clones and skins the whole
   overlay for pick tests (`WorldAvatarSkinning.cs:312-347`, `WorldViewport.cs:19644`), and
   `WorldSelectionGeometry` extracts packed cell vertices with per-vertex transforms/inverse-transpose. Once
@@ -268,7 +373,44 @@ crowd (`-Avatars 16`) before/after each item.
   weighed against mobile GL readback stalls; otherwise use a BVH/spatial index CPU side. Measure pick latency
   and frame impact only on hover/pick-heavy paths.
 
-- [ ] **Offload non-GL render-thread preparation and buffer uploads where safe.** Impact **M/L**. GL calls
+- [x] **Offload non-GL render-thread preparation and buffer uploads where safe.** Impact **M/L**.
+  **Evaluated and partly done 2026-12-15** with live Ahern stage data (Debug, 17 avatars, `resetPerformance`
+  window).
+  Stage averages:
+
+  | Stage | ms |
+  |---|---|
+  | Scene | 16.7 (submit 10.6, setup 3.5, cull 0.56) |
+  | Particles | 2.7 |
+  | HUD | 2.2 |
+  | Shadow | 1.5 |
+  | Mesh upload | 1.3 |
+  | Texture upload | 0.55 |
+
+  What that showed:
+  - **Packing is already off the render thread.** Static/avatar/remote/dynamic `PrepareMesh`/
+    `PrepareStaticBuild` run inside the `WorldWorkBudget` build tasks; only the tiny HUD mesh (608 vertices,
+    at most 4 Hz) packs on the render thread.
+  - **Upload** is the driver's `BufferData` copy. A PBO/`MapBufferRange` path would need new GL bindings for
+    about 1.3 ms Debug spread across frames. Not done; tracked as a follow-up below.
+  - **Done:** the HUD stage's real cost was name tags. `DrawNameTags` walked the whole avatar forest (every
+    worn prim) under the scene lock every frame. It now captures only the avatar roots per frame (the new
+    `WorldScene.CaptureAvatarRoots`, so positions stay fresh). The forest used for head-attachment heights is
+    re-captured at most every 100 ms or when the skin layout changes, while head heights are still resolved
+    per frame from the live palette.
+    - Live: HUD stage **1.70–1.77 → 0.75–0.84 ms**; tags alone **1.42 → 0.70 ms**.
+    - Screenshot check: self and remote tags correctly placed.
+    - New test: root capture matches the forest's avatars and returns current records.
+  - Culling was handled under the frustum item (0.71 → 0.39 ms).
+  - Particle `Update` + capture could overlap the opaque pass on a worker (Release about 0.4 ms). Left as a
+    follow-up because `MoveEmitter`/`SyncEmitters` ordering would need a frame fence.
+- [ ] **Follow-up: worker-filled dynamic uploads (PBO / `MapBufferRange`) and overlapped particle capture.**
+  Impact **L/M** (mobile). Add feature-guarded `MapBufferRange`/`UnmapBuffer` bindings and double-buffered
+  VBOs for the flexible/overlay meshes. Run particle `Update`/`CaptureBatches` on a worker between frame
+  start and the particle stage, behind a fence for `MoveEmitter`/`SyncEmitters`. Measure `MeshUploadMilliseconds`
+  and `ParticleMilliseconds` on a mobile-class GPU first; desktop drivers already copy `BufferData`
+  asynchronously.
+  Original notes: GL calls
   must stay on the render thread (~596 `OpenGlApi` sites in `WorldViewport.cs` across partials), and live
   frame samples show scene CPU render ~6–10 ms with draw/submit the largest CPU stage. Parallelize
   GPU-independent preparation: per-frame batch draw centers/model transforms, sort keys, uniform/material
@@ -291,7 +433,14 @@ frame budget (16.67 ms) makes it worth batching with SIMD portably (`Vector<T>` 
 and x64 SSE, with guarded paths if needed). Rough priority: **H** = measurable steady-frame or rebuild cost,
 **M** = noticeable on heavy content/mobile, **L** = clean up after the H/M items.
 
-- [ ] **Coordinate conversions use full `Matrix4x4` transforms for fixed axis swaps.** Impact **H**.
+- [x] **Coordinate conversions use full `Matrix4x4` transforms for fixed axis swaps.** Impact **H**.
+  **Done 2026-12-15.** `ToRenderSpaceTransform` is now the exact signed element permutation of
+  `C⁻¹·T·C` (σ = (0,2,1,3), s = (+,+,−,+)), no multiplies, bit-identical to the matrix form (200 random
+  matrices). `CreateRenderSpaceRigidDelta` composes `inverse(from)·to` from quaternions
+  (`conj(qFrom)` then `qTo`, translation `to − rotate(from)`) and conjugates it the same way, with no
+  `Matrix4x4.Invert`; it has no production callers today but stays tested against the matrix reference. The
+  reference matrices are kept as `internal ToRenderMatrix`/`ToSecondLifeMatrix` for the tests. Full suite
+  **1,225 passed**; six-view fixture render regression **passed**.
   `SecondLifeCoordinates.ToRenderPosition`/`ToSecondLifePosition`/`ToRenderDirection`/`ToSecondLifeDirection`
   (`LibFopSLop.Avalonia/World/SecondLifeSceneGeometry.cs:333-378`) call `Vector3.Transform`/`TransformNormal`
   with a static matrix for what is just `(x, z, -y)` (and its inverse); there are ~74/44/40/9 call sites
@@ -306,8 +455,23 @@ and x64 SSE, with guarded paths if needed). Rough priority: **H** = measurable s
   miss (`WorldVolumeMeshBuilder.cs:318`, `WorldViewport.cs:5753`); conjugate rows/columns directly or keep
   transforms in render space. Verify with static/flexible/overlay build timing and render regression.
 
-- [ ] **Skeleton animation builds full 4x4 matrices for every joint on every tick.** Impact **H**.
-  `SecondLifeSkeleton.PopulatePose` (`LibFopSLop.Avalonia/Character/SecondLifeSkeleton.cs:227-278`) does, per
+- [x] **Skeleton animation builds full 4x4 matrices for every joint on every tick.** Impact **H**.
+  **Done 2026-12-15 (main costs); quaternion pose storage split into a follow-up below.**
+  `SecondLifeSkeletonBone.RestRotation` caches `CreateRotation(RotationDegrees)`, so un-animated joints no longer
+  build three axis-angle matrices with sin/cos per tick. `WorldMatrices` uses
+  `SecondLifeSkeleton.ComposeScaleRotationTranslation`, which scales the rotation rows and adds the translation row
+  instead of two general 4x4 multiplies; it is equal to the product form for any matrix (tested with rotations and
+  arbitrary matrices). Release microbenchmark, default 159-joint skeleton: **13.3 → 6.1 µs per pose**. The
+  `LocalRotations * WorldRotations[parent]` product was left alone: `Matrix4x4.Multiply` is already SIMD
+  (`Vector128`) in .NET, and a scalar 3x3 product would not beat it. `WorldSkinPalette.WriteSlots` caches the
+  last avatar's pose/body palette across consecutive slots (two dictionary lookups per rigged slot before; same
+  fallback order kept). `SecondLifeConstraintSolver.TrySolve` keeps its chain scratch (positions, velocities,
+  world rotations/positions) in `stackalloc` spans and refills a per-state `OverrideBuffer`, valid until the next
+  successful solve on that state, instead of five allocations per constraint per tick. New
+  `SecondLifeSkeletonPoseOptimizationTests`; full suite **1,229 passed** (repeated runs). One full-suite run hit an
+  intermittent failure in `BuildPoseDefaultIntoRepeatedCallsDoNotAllocate` (passes in isolation and in 9 other full
+  runs; nothing on that path allocates after this change); watch it.
+  Original notes: `SecondLifeSkeleton.PopulatePose` (`LibFopSLop.Avalonia/Character/SecondLifeSkeleton.cs:227-278`) does, per
   joint per animation tick (159 joints × active avatars at 30 Hz):
   - `CreateRotation(bone.RotationDegrees)` builds three axis-angle `Matrix4x4`s and multiplies them for every
     un-animated rest joint (`:255`, `:281-287`) — cache the rest rotation matrix per bone instead of rebuilding
@@ -327,8 +491,58 @@ and x64 SSE, with guarded paths if needed). Rough priority: **H** = measurable s
   (`SecondLifeConstraintSolver.cs:217-343`); keep quaternion rotations/pooled scratch. Measure
   `animationAvatarMs`/`animationTickMs` and CPU frame time before/after.
 
-- [ ] **Geometry build/baking loops do full transforms, per-vertex sqrt/normalize and 108-byte struct copies.**
-  Impact **H**. `WorldAvatarOverlayBuilder.AddBody` (`WorldAvatarOverlayBuilder.cs:648-704`) calls
+- [x] **Follow-up: store pose rotations as quaternions alongside (or instead of) `Matrix4x4`.** Impact **L/M**.
+  **Closed 2026-12-15: not worth it.** Counting the conversions, constraint solves only run for animations
+  carrying IK constraint blocks. Head/eye motion does about five `CreateFromRotationMatrix` per avatar per
+  tick: around 2,500/s for 17 avatars at 30 Hz, about 50 µs/s in total. A parallel quaternion array filled in
+  `PopulatePose` would add 159 quaternion compositions per pose to save those few conversions, a net loss.
+  `WorldAvatarRoot.CreateMatrix` now uses `ComposeScaleRotationTranslation` (one call per avatar per tick); a
+  new test shows it is bit-identical to the old scale·rotation·translation product. The `WorldScene` rigid
+  chains already go through the cached transform path from the earlier rigid-cache work.
+  Original notes: The constraint solver, eye/head motion and `MainViewModel.RenderWorld` still convert world/local rotation
+  matrices back with `Quaternion.CreateFromRotationMatrix` (several per joint per solve). A `Quaternion`
+  world/local array on `SecondLifeSkeletonPose`, filled in `PopulatePose`, would remove those conversions; measure
+  `animationAvatarMs` first. `WorldAvatarRoot.CreateMatrix` and the `WorldScene` rigid chains could use the same
+  direct rotation/translation composition as `ComposeScaleRotationTranslation`.
+
+- [x] **Geometry build/baking loops do full transforms, per-vertex sqrt/normalize and 108-byte struct copies.**
+  Impact **H**. **Done 2026-12-15** (measured first; the note's premise was partly stale).
+  `SecondLifeCoordinates.ToRenderPosition`/`ToRenderDirection` were already plain axis swaps, and the
+  remaining per-vertex `Vector3.Transform`s in `WorldVolumeMeshBuilder` place each template vertex by its
+  object transform. That work is inherent, and `Vector3.Transform` is already vectorised. A Release benchmark
+  (2,000 mixed prims, 719k vertices) showed where the time actually went:
+  - **Static cells:** per-object packing (`CreateStaticObjectGeometry`) took about 75 ms of summed worker
+    time, the run/bounds loop about 22 ms, and tessellation itself only about 23 ms.
+  - **Direct (dynamic) path:** 45 ms.
+  Changes:
+  - `AppendCachedTemplate` grows the list once (`CollectionsMarshal.SetCount`) and writes in place.
+    Template indices are rebased with a `Vector<uint>` add (`WorldVolumeMeshBuilder.OffsetIndices`/
+    `AppendOffsetIndices`, shared with `AssembleStaticCell`).
+  - `SetObjectId`/`SetMaterialSlot`/the new `SetModelObjectId`, `BakeLegacyTextureTransformVertices` and
+    `ApplyPlanarMapping` write through `CollectionsMarshal.AsSpan` refs instead of copying each vertex out of
+    and back into the list. `ApplyPlanarMapping` also lost its LINQ `Any` enumerator.
+  - The fragment run loop reads vertices by `ref readonly` instead of copying 108 bytes per triangle.
+  - Fragment packed buffers and the cell's packed/tags/indices arrays are allocated uninitialised, since
+    every element is written.
+  - Overlay `AddBody`/`AddAttachment` accumulate a squared radius with one `sqrt`, and update attachment,
+    proxy and HUD vertices in place.
+  - The packer changes are described under the `WorldVertexPacker` item below.
+  Results:
+  - Direct build: **45 → 33–36 ms**.
+  - Pack: **75 → 41–49 ms**; runs: **22 → 7–12 ms** (summed worker time).
+  - Whole parallel static-cell build: 42 → 31–37 ms in most runs. It is noisy: summed `cellPack` swings
+    57–188 ms between identical runs, which points at allocation/GC contention across workers. That is
+    tracked as a follow-up.
+  Full suite **1,237 passed**; six-view fixture regression passed twice.
+- [ ] **Follow-up: per-object static fragment arrays contend across build workers.** Impact **M**. Each fragment
+  allocates packed bytes (44 B/vertex), face slots, raw indices and a runs list. These are retained in the
+  object cache, so they cannot simply be pooled. With parallel cell builds, summed pack time varies about 3×
+  between identical runs. Options:
+  - pack straight into one per-cell arena, with fragments referencing slices;
+  - reuse a retired fragment's arrays when the vertex/index counts match (avatars already do this);
+  - batch small prims into a shared slab.
+  Measure with `LastCellPackMilliseconds` across repeated builds and with gen0/gen1 counts.
+  Original notes: `WorldAvatarOverlayBuilder.AddBody` (`WorldAvatarOverlayBuilder.cs:648-704`) calls
   `ToRenderPosition`/`ToRenderDirection` (matrix transforms), `Vector3.Normalize` on every normal, and
   `position.Length()` (sqrt) for the bounding radius on every vertex (`:676`); `AddAttachment` computes
   `avatarLocal.Length()` per vertex (`:902`) and copies the whole 108-byte `WorldVertex` with `with`
@@ -342,7 +556,14 @@ and x64 SSE, with guarded paths if needed). Rough priority: **H** = measurable s
   SoA/compact scratch layout for build loops is the enabler for 4–8-vertex SIMD batches. Verify with
   `meshBuilds.lastFlexibleMs`/`lastStaticMs`/overlay build timing and `last*AllocBytes`.
 
-- [ ] **Per-vertex matrix inversion for normals in foliage and selection.** Impact **M**.
+- [x] **Per-vertex matrix inversion for normals in foliage and selection.** Impact **M**.
+  **Done 2026-12-15.** Foliage was finished with the terrain/foliage item (inverse-transpose once per
+  cylinder/leaf cluster, cached slice tables). `WorldSelectionGeometry`'s builder now keeps a one-entry
+  cache of (model object id → model matrix, inverse-transpose, invertible flag), so the `modelTransform`
+  delegate and `Matrix4x4.Invert` run once per contiguous object run instead of once per vertex. A new test
+  checks positions/normals for rotated, non-uniformly scaled objects and that the delegate ran at most twice
+  for two objects across nine vertices. The `AddEllipsoid` sin/cos note stays as low priority (impostor
+  baking has not shown it). Full suite **1,226 passed**.
   `WorldFoliageMeshBuilder.TransformNormal` (`WorldFoliageMeshBuilder.cs:287-295`) calls
   `Matrix4x4.Invert(matrix)` + `Matrix4x4.Transpose` + normalize for every leaf/grass vertex, and builds
   several `Matrix4x4` chains per branch/leaf (`:52-55`, `:102-104`, `:124`); precompute inverse-transpose
@@ -353,8 +574,25 @@ and x64 SSE, with guarded paths if needed). Rough priority: **H** = measurable s
   longitude vertex; lower priority unless impostor baking shows up. Verify with foliage fixture/build and
   selection timing.
 
-- [ ] **CPU skinning for picking blends four full `Matrix4x4`s per vertex and clones the whole overlay.**
-  Impact **M**. `WorldSkinPalette.Resolve` (`WorldAvatarSkinning.cs:312-347`) clones the complete vertex array
+- [x] **CPU skinning for picking blends four full `Matrix4x4`s per vertex and clones the whole overlay.**
+  Impact **M**. **Done 2026-12-15.** `WorldSkinPalette.SkinVertexFast` blends each influence's three
+  palette columns as `Vector4`s (12 floats instead of a 16-float matrix + `Read` copy) and applies the
+  blended affine with dot products; parity with the `SkinVertex` reference is tested (random palettes,
+  out-of-range joints, zero weights). Picks go through `WorldSkinPalette.ResolveAlongRay`: only batches
+  whose culling sphere (presented root + `BoundingRadius`, the same sphere the renderer culls with) the
+  ray reaches are skinned and kept, with compacted indices/rebased batches, so stale vertices are never
+  referenced. Scratch arrays (vertex buffer, generation-stamped dedupe) live on the viewport's
+  `SkinPaletteBinding` and are reused, and the result is cached per (overlay, new
+  `WorldSkinPaletteState.Version`, ray), so the hover path's second ray and the diagnostics surface+hull
+  picks reuse it. The full `Resolve` also takes optional scratch and uses the fast kernel. Release
+  microbenchmark (200k vertices, whole overlay): **18 ms + 21 MB → ~11 ms + 0 B**; live numbers under
+  the GPU picking item above. In the picker, model-space batches now compute `IsIdentity` once per batch
+  and pass the matrix by `in` instead of comparing 16 floats three times per triangle. Ray-into-model-space
+  was **not** adopted: Möller–Trumbore's absolute determinant epsilon would change which triangles of scaled
+  models are accepted. `/pick.pickStats` gained `skinResolveHits`/`skinResolveMisses`/`skinResolveLastMs`.
+  Full suite **1,224 passed**; live Ahern pick sweep hit self and remote avatars, with surface and hull
+  picks agreeing.
+  Original notes: `WorldSkinPalette.Resolve` (`WorldAvatarSkinning.cs:312-347`) clones the complete vertex array
   and allocates a `new bool[vertices.Length]` on each pick resolve (`WorldViewport.cs:19644`); `SkinVertex`
   (`:350-381`) accumulates four full 16-float matrices (`Accumulate` `:383-391`), scales the matrix, does full
   4x4 position/normal transforms and coordinate matrix transforms, then normalizes. Blend each influence
@@ -365,8 +603,28 @@ and x64 SSE, with guarded paths if needed). Rough priority: **H** = measurable s
   transform the ray into model space instead. Lower priority than steady-frame items, but noticeable on
   hover/pick-heavy workloads.
 
-- [ ] **Particle simulation and billboard capture are scalar, class- and branch-heavy.** Impact **H/M**.
-  `WorldParticles.cs` holds `List<Particle>` of mutable `Particle` classes (`:1051`), does
+- [x] **Particle simulation and billboard capture are scalar, class- and branch-heavy.** Impact **H/M**.
+  **Done 2026-12-15 (measured; scoped down).** A Release benchmark (40 emitters, 4 textures, 3,200 live
+  particles, wind + colour/scale interpolation) put `Update` at only **0.08 ms**, so the SoA simulation
+  rewrite was not worth reworking the ribbon parent/child links. Capture was the cost: its per-batch sort
+  used a capturing lambda that read `draws[i].DistanceSquared` through the `List` indexer, copying the
+  144-byte `ParticleDraw` twice per comparison and allocating a closure and delegate every frame.
+  Changes:
+  - Capture sorts negated distances with the indices as items (primitive-key `Span.Sort`, reused key
+    scratch).
+  - Draws are read through `CollectionsMarshal.AsSpan` and passed by `in` to the
+    billboard/instance/beam/ribbon writers.
+  - Collection remembers the last batch key's group, since consecutive particles share an emitter.
+  - Expired particles go to a bounded pool and are fully reinitialised by `Particle.Reset`. A new test
+    proves a recycled follow-source particle carries no stale `PositionOffset`; it fails without the
+    reset.
+  Results:
+  - Capture **0.57 → 0.43 ms**; instanced capture **0.50 → 0.36 ms**.
+  - Allocation **6.7 KB → 0.66 KB per frame** (the rest is the batch records).
+  The remaining capture time is per-particle `ParticleDraw` construction plus billboard axes (about
+  130 ns per particle). SIMD/SoA is still an option if crowded particle scenes show it live. Full suite
+  **1,238 passed**.
+  Original notes: `WorldParticles.cs` holds `List<Particle>` of mutable `Particle` classes (`:1051`), does
   `_emitters.TryGetValue` per particle per update (`AdvanceParticle`, `:887+`), per-flag wind/target/physics
   branches, and `CaptureBatches` (`:441-600`) builds `ParticleDraw` records, sorts indices with a delegate
   per batch, calls `ToRenderPosition` (matrix transform) per particle (`:464`), and normalizes/crosses per
@@ -385,8 +643,20 @@ and x64 SSE, with guarded paths if needed). Rough priority: **H** = measurable s
   only if vertex-bound consider a fast path for one-influence rigid/body vertices, palette packing/UBO
   alternatives, or reducing duplicate root/influence fetches.
 
-- [ ] **`WorldVertexPacker` packs the 44-byte GPU vertex format scalar per component.** Impact **M**.
-  `WorldVertexPacker.Write` (`WorldVertexPacker.cs:24-45`) performs 12 `BinaryPrimitives`/half/round writes
+- [x] **`WorldVertexPacker` packs the 44-byte GPU vertex format scalar per component.** Impact **M**.
+  **Done 2026-12-15.** `Write` now builds an explicit-layout 44-byte `PackedVertex` and stores it with one
+  bounds check and one `Unsafe.WriteUnaligned`. It now also writes the 4-byte pad (bytes 40–43), so callers
+  can use the new `AllocatePacked` (an uninitialised array).
+  - Fast paths: +0 UVs skip the software float→half conversion (−0 still converts, keeping its sign), and
+    opaque-white colour packs to `0xFFFFFFFF`.
+  - Big-endian hosts keep the byte-wise writer (`WriteBytewise`, now internal).
+  - `PrepareMesh` reads vertices by `in` and stores the four skin floats as one `Vector4`.
+  - A test proves byte-for-byte parity with the byte-wise reference over random, NaN/Inf, ±0 and
+    out-of-half-range values, using garbage-prefilled buffers.
+  - Single-threaded Release: **21.5 → 10–11 ns per vertex**.
+  The SoA/SIMD multi-vertex pack is still gated on the layout item below. Float→half conversion is the
+  remaining per-vertex cost (UV1 is non-zero on baked faces).
+  Original notes: `WorldVertexPacker.Write` (`WorldVertexPacker.cs:24-45`) performs 12 `BinaryPrimitives`/half/round writes
   per vertex with slice bounds per call; called for every object fragment in `CreateStaticObjectGeometry`
   (`SecondLifeSceneGeometry.cs:3122`) and for fallback static/upload paths (`WorldViewport.cs:13757`,
   `:13807`). Use direct unaligned/span writes, hoist normalization/rounding, and pack 4–8 vertices at once
@@ -395,16 +665,45 @@ and x64 SSE, with guarded paths if needed). Rough priority: **H** = measurable s
   by selection/picking; consider a shared packed-vertex read helper if those paths grow. Verify with
   `LastCellPackMilliseconds`/`lastStaticMs` and static build allocation.
 
-- [ ] **Texture alpha scan is a strided scalar byte loop.** Impact **M/L**.
-  `TextureImageService.CopyToDecodedTexture` (`Services/TextureImageService.cs:207-217`) scans every fourth
+- [x] **Texture alpha scan is a strided scalar byte loop.** Impact **M/L**. **Done 2026-12-15.** The new
+  `World/WorldPixelAlpha` reads RGBA8 as little-endian `uint`s, where alpha is the top byte:
+  - `HasAlphaBelow` is an unsigned `pixel < t << 24` test with `Vector.LessThanAny`;
+  - the byte `FillAlpha` is a mask-and-or; the float `FillAlpha` writes each pixel's `Vector4.W`;
+  - big-endian hosts keep a scalar loop.
+  It replaced five loops:
+  - the decoded-texture scan (`TextureImageService`, < 254);
+  - the composed-avatar texture scan (`MainViewModel.RenderWorld`, < 255);
+  - the terrain PBR atlas base-colour scan (< 255);
+  - the two wearable-compositor alpha fills (clear alpha / IMG_INVISIBLE).
+  Tests show parity with the strided loops for every lone low-alpha position, odd tails and thresholds
+  0/1/254/255, and that fills touch only alpha bytes. Release: an opaque 2048² buffer scans in
+  **1.0 ms vs 2.0 ms**; it is memory-bound at that size, and cache-resident textures gain more. Full suite
+  **1,249 passed**.
+  Original notes: `TextureImageService.CopyToDecodedTexture` (`Services/TextureImageService.cs:207-217`) scans every fourth
   byte of up to multi-megapixel RGBA buffers checking `< 254`; `MainViewModel.RenderWorld.cs:2561` has the
   same alpha pattern for composed avatar textures. Use a portable SIMD scan over 4-byte pixels
   (`Vector128<uint>`/`Vector<T>` masking the alpha lane and comparing `>= 254`, with ARM NEON/x64 fallback) or
   an optimized mask/lookup; `Marshal.Copy`/Skia copies are already bulk paths. Verify with decode timing and
   texture settle timeline.
 
-- [ ] **Frustum/culling and per-frame transform lookups are scalar/small-object overhead.** Impact **L/M**.
-  `WorldFrustum.IntersectsSphere` (`World/WorldFrustum.cs:35-59`) loops six `WorldFrustumPlane` records with
+- [x] **Frustum/culling and per-frame transform lookups are scalar/small-object overhead.** Impact **L/M**.
+  **Done 2026-12-15.** The plane math was never the cost: about 1.6 µs per batch in Debug is pointer-chasing
+  through `WorldDrawBatch`/`WorldSurfaceMaterial` objects.
+  - The scene scan (`DrawOpaque`) now keeps a contiguous `BatchCullEntry[]` per batch list, held in a
+    `ConditionalWeakTable` so entries die with their mesh or cell. Each entry holds sort centre, radius,
+    skin root, model id and water/exclusion flags. Rejected batches are decided from it without
+    dereferencing the batch or material, and only the list's reference slot is read.
+  - A slot whose batch was replaced (e.g. the auto-alpha refresh swaps in a `with` copy) is rebuilt on
+    reference mismatch. Lists that are neither arrays nor `List<T>` keep the old path.
+  - `WorldFrustum` holds its six planes as inline `Vector4` fields: one `Vector4.Dot` per plane and no
+    per-frame plane array. The NaN semantics are kept by writing the test as "not below".
+  Live Ahern (Debug, same view, about 427 visible batches): `sceneCullMs` median **0.71 → 0.39 ms**, p90
+  about **1.0 → 0.6 ms**.
+  A new `WorldFrustumTests` checks parity with the per-plane reference over 16,000 random sphere/view
+  cases, plus degenerate and non-finite inputs. Full suite and six-view regression passed.
+  Not done (no profile evidence yet): caching world transforms in `WorldScene`
+  (`TryGetRenderTransform`/`ResolveObjectTransform` parent-chain walks).
+  Original notes: `WorldFrustum.IntersectsSphere` (`World/WorldFrustum.cs:35-59`) loops six `WorldFrustumPlane` records with
   scalar dot products per culled batch (live `sceneCullMilliseconds` ~0.25–0.56 ms over ~1,000 batches/frame);
   `FromViewProjection` allocates a plane array each call. Store planes as `Vector4` and test 4/8 lanes with
   `Vector128<float>`/`Vector<T>` (or batch sphere/box tests), and cache the frustum per view. Also cache
@@ -777,7 +1076,12 @@ and x64 SSE, with guarded paths if needed). Rough priority: **H** = measurable s
   object/avatar/terrain revisions, even though no texture arrived or left. `SnapshotTexturesLocked`
   caches the dictionary keyed by `_textureRevision` and snapshots share it; texture applies/forgets still
   force a fresh copy. Test `SnapshotsReuseTheTextureDictionaryUntilTexturesChange`.
-- [ ] Follow-up: animesh `UpdateAnimeshPalettes` still allocates a new palette dictionary and
+- [x] **Closed 2026-12-15 (deliberately not pooled).** `_animeshPalettes` is published as an immutable
+  snapshot. Background mesh builds keep the reference for their whole run, which can outlast the 66 ms
+  between 15 Hz updates. Double-buffering would mutate a dictionary or arrays a build may be enumerating
+  (corruption risk, torn poses) to save about 0.5 MB/s of gen0 garbage. Revisit only if gen0 frequency shows
+  up on mobile; a safe version needs reference-counted leases on the published palette set.
+  Original note: animesh `UpdateAnimeshPalettes` still allocates a new palette dictionary and
   `WorldMeshSkinPalette.Build` arrays each update (15 Hz, ~23–39 KB measured with a few animated meshes);
   double-buffer the dictionary/palette arrays the same way as avatar skin frames.
 
@@ -911,7 +1215,11 @@ and x64 SSE, with guarded paths if needed). Rough priority: **H** = measurable s
   tests the authored `Parameters.PathCurve` directly instead of materializing `EffectiveParameters` and
   comparing an 18-field record for every scene object on each flexible-filter/static scan (8+ Hz); the
   default-parameter substitutions (cylinder profile, sphere path 0x20) can never produce `PathFlexible`.
-- [ ] Follow-up: avatar skeleton pose arrays (`CreatePose` ~30 KB/avatar/tick) and animesh palette arrays
+- [x] **Done (verified 2026-12-15).** The tick path already uses the pooled
+  `SecondLifeAvatarGeometryBuilder.BuildPoseDefaultInto` (`MainViewModel.RenderWorld`). `CreatePose` now only
+  runs in geometry builds (`BuildCore`), and `BuildPoseDefaultIntoRepeatedCallsDoNotAllocate` guards it.
+  The animesh half is closed above.
+  Original note: avatar skeleton pose arrays (`CreatePose` ~30 KB/avatar/tick) and animesh palette arrays
   are the remaining animation-tick allocations; pose-array pooling needs the same immutable-publish rule as
   the rigged skin refactor. `animationPublishAllocatedBytes` excluding animesh (~5 KB) is now small.
 - [ ] Follow-up: remote overlay builds merge every included avatar into one mesh and allocate up to ~64 MB
@@ -974,7 +1282,8 @@ and x64 SSE, with guarded paths if needed). Rough priority: **H** = measurable s
   patching or pooled per-cell buffers would avoid the remaining ~35 MB LOH write per reassembly. Full initial
   builds are still dominated by object tessellation + fragment packing (`lastStaticPackMs`).
 - [ ] Follow-up: steady-state draw submission (~500+ static batches/frame) and mobile memory (LOH compaction,
-  decode pooling) remain untouched by this round.
+  decode pooling) remain untouched by this round. (2026-12-15: submission cost model measured, static
+  arena + sorted opaque submission + auto alpha-mask landed; see the top section. Mobile memory remains.)
 
 ## Performance: static scheduling, overlay cadence and selection caching (2026-12-13)
 

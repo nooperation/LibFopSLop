@@ -515,6 +515,48 @@ public sealed class WorldParticleTests
         return new WorldWindField(velocityX, velocityY);
     }
 
+    [Fact]
+    public void RecycledParticlesStartFromTheirNewSourceWithoutStaleFollowOffsets()
+    {
+        // Fast follow-source particles build large PositionOffsets, expire and return to the pool.
+        var simulator = new WorldParticleSimulator();
+        var fast = CreateSystem() with
+        {
+            Pattern = 0x02,
+            BurstSpeedMinimum = 20,
+            BurstSpeedMaximum = 20,
+            BurstPartCount = 30,
+            Particle = CreateSystem().Particle with { Flags = 0x10, MaxAge = 0.2f },
+        };
+        simulator.SyncEmitters([new WorldParticleEmitter(Guid.NewGuid(), new Vector3(10, 10, 10), Quaternion.Identity, fast, Vector3.Zero)], generation: 1);
+        for (var step = 0; step < 5; step++)
+        {
+            simulator.Update(0.05f, Vector3.Zero);
+        }
+
+        simulator.SyncEmitters([], generation: 1);
+        for (var step = 0; step < 10; step++)
+        {
+            simulator.Update(0.05f, Vector3.Zero);
+        }
+
+        Assert.Empty(simulator.CaptureBatches(Vector3.Zero, 1000, Vector3.UnitY, instancedBillboards: true));
+
+        // A still follow-source drop emitter elsewhere reuses those instances; every particle must sit on it.
+        var source = new Vector3(50, 60, 20);
+        var still = CreateSystem() with { Particle = CreateSystem().Particle with { Flags = 0x10, MaxAge = 10 } };
+        simulator.SyncEmitters([new WorldParticleEmitter(Guid.NewGuid(), source, Quaternion.Identity, still, Vector3.Zero)], generation: 1);
+        simulator.Update(0.05f, Vector3.Zero);
+        simulator.Update(0.05f, Vector3.Zero);
+
+        var instances = simulator.CaptureBatches(Vector3.Zero, 1000, Vector3.UnitY, instancedBillboards: true)
+            .SelectMany(batch => batch.Instances!.Take(batch.InstanceCount))
+            .ToArray();
+        Assert.NotEmpty(instances);
+        var expected = SecondLifeCoordinates.ToRenderPosition(source);
+        Assert.All(instances, instance => Assert.InRange(Vector3.Distance(instance.Position, expected), 0f, 0.0001f));
+    }
+
     private static WorldParticleSystem CreateSystem()
     {
         return new WorldParticleSystem

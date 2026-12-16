@@ -2917,15 +2917,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     }
 
                     var textureId = CompositionTextureId(avatarId, region.BodyRegion);
-                    var hasAlpha = false;
-                    for (var index = 3; index < region.Rgba.Length; index += 4)
-                    {
-                        if (region.Rgba[index] < 255)
-                        {
-                            hasAlpha = true;
-                            break;
-                        }
-                    }
+                    var hasAlpha = WorldPixelAlpha.HasAlphaBelow(region.Rgba, 255);
 
                     RenderScene.ApplyTexture(new WorldTextureAsset(
                         textureId,
@@ -3269,8 +3261,8 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             var signals = animation.State.Animations.ToArray();
             _avatarAnimationSignals[animation.State.AvatarId] = signals;
-            // Away/busy name-tag status follows the signaled animation set, so refresh it with the state.
-            RefreshNameTagDirectory();
+            // Away/busy name-tag status follows the signaled animation set, so refresh that avatar's entry.
+            RefreshNameTagDirectory(animation.State.AvatarId);
             if (DiagnosticsHub.IsEnabled == true)
             {
                 DiagnosticsHub.Record("avatar-animation-state", "Avatar animation state changed.", new

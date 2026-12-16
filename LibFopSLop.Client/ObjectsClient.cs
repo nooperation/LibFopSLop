@@ -531,6 +531,43 @@ namespace LibFopSLop.Client
             return _client.GetConnectedSession().Objects.GetObserved();
         }
 
+        /// <summary>The observed object with this id, or null; an O(1) lookup that does not copy the object table.</summary>
+        public WorldObjectSnapshot? FindObserved(Guid objectId)
+        {
+            return TryGetObservedById(objectId, out var snapshot) ? snapshot : null;
+        }
+
+        /// <summary>Looks up one observed object by id without copying the object table.</summary>
+        public bool TryGetObservedById(Guid objectId, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out WorldObjectSnapshot? snapshot)
+        {
+            snapshot = null;
+            if (_client.GetConnectedSessionOrNull() is not { } session
+                || session.Objects.TryGetObserved(objectId, out var found) == false)
+            {
+                return false;
+            }
+
+            snapshot = found;
+            return true;
+        }
+
+        /// <summary>
+        /// Looks up one observed object by its region-local id without copying the object table. Local ids are
+        /// only unique within one simulator, so the region handle is part of the key.
+        /// </summary>
+        public bool TryGetObservedByLocalId(ulong regionHandle, uint localId, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out WorldObjectSnapshot? snapshot)
+        {
+            snapshot = null;
+            if (localId == 0 || _client.GetConnectedSessionOrNull() is not { } session
+                || session.Objects.TryGetObjectByLocalId(regionHandle, localId, out var found) == false)
+            {
+                return false;
+            }
+
+            snapshot = found;
+            return true;
+        }
+
         /// <summary>Tries to resolve an observed object's position in region coordinates, including its linkset parents.</summary>
         public bool TryGetObservedPosition(Guid objectId, out Vector3 position)
         {

@@ -88,9 +88,9 @@ namespace LibFopSLop.Avalonia.World
                     continue;
                 }
 
-                for (var index = startVertex; index < vertices.Count; index++)
+                foreach (ref var vertex in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(vertices)[startVertex..])
                 {
-                    vertices[index] = vertices[index] with { ObjectId = worldObject.Id };
+                    vertex = vertex with { ObjectId = worldObject.Id };
                 }
 
                 var firstMaterialSlot = 0;

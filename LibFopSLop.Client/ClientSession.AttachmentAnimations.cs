@@ -70,9 +70,9 @@ namespace LibFopSLop.Client
             return null;
         }
 
-        private void ObserveAttachmentObjects(Packet packet, LoginData login)
+        private void ObserveAttachmentObjects(Packet packet, LoginData login, ObjectUpdateRows rows = default)
         {
-            if (SimMessages.TryReadSceneObjects(packet, login.RegionHandle, out var objects) == false)
+            if (rows.TryGetObjects(packet, login.RegionHandle, out var objects) == false)
             {
                 return;
             }

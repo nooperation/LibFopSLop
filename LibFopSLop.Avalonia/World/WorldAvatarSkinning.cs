@@ -15,6 +15,25 @@ namespace LibFopSLop.Avalonia.World
         }
     }
 
+    /// <summary>Reusable buffers for <see cref="WorldSkinPalette.ResolveAlongRay"/>; one per overlay, single-threaded.</summary>
+    internal sealed class WorldSkinResolveScratch
+    {
+        public WorldVertex[]? Vertices;
+
+        public int[]? Stamps;
+
+        public int Generation;
+
+        public readonly List<WorldDrawBatch> Batches = [];
+
+        /// <summary>Vertices queued for skinning in the current resolve, and their kept batch.</summary>
+        public int[] WorkVertices = [];
+
+        public int[] WorkBatches = [];
+
+        public Matrix4x4[] BatchRoots = [];
+    }
+
     public enum WorldSkinSlotKind
     {
         /// <summary>A constant matrix, used for geometry that is already placed relative to its avatar.</summary>
@@ -68,7 +87,12 @@ namespace LibFopSLop.Avalonia.World
 
         public static Matrix4x4 CreateMatrix(Vector3 position, Quaternion rotation, Vector3 scale)
         {
-            return Matrix4x4.CreateScale(scale) * Matrix4x4.CreateFromQuaternion(Quaternion.Normalize(rotation)) * Matrix4x4.CreateTranslation(position);
+            // Same product as CreateScale(scale) * rotation * CreateTranslation(position), without the two
+            // general 4x4 multiplies (the dropped terms are exact zeros).
+            return SecondLifeSkeleton.ComposeScaleRotationTranslation(
+                scale,
+                Matrix4x4.CreateFromQuaternion(Quaternion.Normalize(rotation)),
+                position);
         }
 
         public static WorldAvatarRoot FromObject(WorldSceneObject avatar, IReadOnlyDictionary<uint, WorldSceneObject> objectsByLocalId)
@@ -247,25 +271,69 @@ namespace LibFopSLop.Avalonia.World
             ArgumentNullException.ThrowIfNull(frame);
 
             var first = layout.FirstSlot;
+            // Slots are laid out avatar by avatar, so remember the last avatar's pose/body palette instead of
+            // two dictionary lookups per rigged slot (hundreds of slots per avatar at 30 Hz).
+            var poseAvatar = Guid.Empty;
+            SecondLifeSkeletonPose? cachedPose = null;
+            var hasCachedPose = false;
+            var bodyAvatar = Guid.Empty;
+            Matrix4x4[]? cachedBody = null;
+            var hasCachedBody = false;
             for (var index = 0; index < layout.Slots.Count; index++)
             {
                 var slot = layout.Slots[index];
-                var matrix = slot.Kind switch
+                Matrix4x4 matrix;
+                switch (slot.Kind)
                 {
-                    WorldSkinSlotKind.Body when frame.BodyPalettes.TryGetValue(slot.AvatarId, out var body) && slot.Index < body.Length => body[slot.Index],
-                    WorldSkinSlotKind.Rigid when frame.AttachmentTransforms.TryGetValue(slot.ObjectId, out var rigid) => rigid,
-                    WorldSkinSlotKind.Rigged when slot.BindBoneIndex >= 0
-                        && frame.Poses.TryGetValue(slot.AvatarId, out var pose) == true
-                        && slot.BindBoneIndex < pose.WorldMatrices.Length
-                        => slot.InverseBind * pose.WorldMatrices[slot.BindBoneIndex],
-                    WorldSkinSlotKind.Rigged when slot.BindBoneIndex >= 0
-                        && frame.Poses.ContainsKey(slot.AvatarId) == true
-                        => slot.InverseBind,
-                    WorldSkinSlotKind.Rigged when frame.AttachmentSkins.TryGetValue(slot.ObjectId, out var rigged) && rigged.Length > 0
-                        => rigged[Math.Min(slot.Index, rigged.Length - 1)],
-                    _ => slot.Fallback,
-                };
+                    case WorldSkinSlotKind.Body:
+                        if (hasCachedBody == false || bodyAvatar != slot.AvatarId)
+                        {
+                            bodyAvatar = slot.AvatarId;
+                            hasCachedBody = true;
+                            cachedBody = frame.BodyPalettes.TryGetValue(slot.AvatarId, out var body) ? body : null;
+                        }
+
+                        matrix = cachedBody is not null && slot.Index < cachedBody.Length ? cachedBody[slot.Index] : slot.Fallback;
+                        break;
+                    case WorldSkinSlotKind.Rigid:
+                        matrix = frame.AttachmentTransforms.TryGetValue(slot.ObjectId, out var rigid) ? rigid : slot.Fallback;
+                        break;
+                    case WorldSkinSlotKind.Rigged when slot.BindBoneIndex >= 0:
+                        if (hasCachedPose == false || poseAvatar != slot.AvatarId)
+                        {
+                            poseAvatar = slot.AvatarId;
+                            hasCachedPose = true;
+                            cachedPose = frame.Poses.TryGetValue(slot.AvatarId, out var pose) ? pose : null;
+                        }
+
+                        if (cachedPose is not null)
+                        {
+                            matrix = slot.BindBoneIndex < cachedPose.WorldMatrices.Length
+                                ? slot.InverseBind * cachedPose.WorldMatrices[slot.BindBoneIndex]
+                                : slot.InverseBind;
+                        }
+                        else
+                        {
+                            matrix = RiggedAttachmentOrFallback(frame, slot);
+                        }
+
+                        break;
+                    case WorldSkinSlotKind.Rigged:
+                        matrix = RiggedAttachmentOrFallback(frame, slot);
+                        break;
+                    default:
+                        matrix = slot.Fallback;
+                        break;
+                }
+
                 Write(data, first + index, matrix);
+            }
+
+            static Matrix4x4 RiggedAttachmentOrFallback(WorldAvatarSkinFrame frame, WorldSkinSlot slot)
+            {
+                return frame.AttachmentSkins.TryGetValue(slot.ObjectId, out var rigged) && rigged.Length > 0
+                    ? rigged[Math.Min(slot.Index, rigged.Length - 1)]
+                    : slot.Fallback;
             }
         }
 
@@ -312,6 +380,30 @@ namespace LibFopSLop.Avalonia.World
         public static WorldMesh Resolve(WorldMesh mesh, ReadOnlySpan<float> palette)
         {
             return Resolve(mesh, palette, null, null);
+        }
+
+        private static long s_pickResolveHits;
+        private static long s_pickResolveMisses;
+        private static double s_lastPickResolveMilliseconds;
+
+        /// <summary>Pick-path resolves served from the per-palette-version cache (diagnostics).</summary>
+        internal static long PickResolveHits => Interlocked.Read(ref s_pickResolveHits);
+
+        /// <summary>Pick-path resolves that skinned the overlay on the CPU (diagnostics).</summary>
+        internal static long PickResolveMisses => Interlocked.Read(ref s_pickResolveMisses);
+
+        internal static double LastPickResolveMilliseconds => Volatile.Read(ref s_lastPickResolveMilliseconds);
+
+        internal static void RecordPickResolve(bool cacheHit, double milliseconds)
+        {
+            if (cacheHit)
+            {
+                Interlocked.Increment(ref s_pickResolveHits);
+                return;
+            }
+
+            Interlocked.Increment(ref s_pickResolveMisses);
+            Volatile.Write(ref s_lastPickResolveMilliseconds, milliseconds);
         }
 
         /// <summary>
@@ -369,6 +461,194 @@ namespace LibFopSLop.Avalonia.World
             }
 
             return mesh with { Vertices = vertices, Skinning = null };
+        }
+
+        /// <summary>
+        /// The pick-path resolve: skins only the batches whose culling sphere the ray can reach and returns a mesh
+        /// whose indices/batches contain just those batches (rebased), so a crowd overlay pick skins the one or two
+        /// avatars under the cursor instead of every vertex. Skinned batches use the same sphere the renderer culls
+        /// with (<paramref name="rootPosition"/> of the batch's presented root when <c>SkinRoot &gt; 0</c>, otherwise
+        /// <see cref="WorldDrawBatch.SortCenter"/>, radius <see cref="WorldDrawBatch.BoundingRadius"/>), so anything
+        /// skipped is also not drawn. Vertices outside the kept batches are left stale and never referenced.
+        /// <paramref name="maxDistance"/> also drops batches whose sphere starts beyond an already confirmed
+        /// nearer hit (the static scene is picked first), so clicking a prim in front of a crowd skins nothing.
+        /// The returned vertex array may be longer than the mesh's (grow-only scratch); only indexed entries
+        /// are meaningful.
+        /// </summary>
+        internal static WorldMesh ResolveAlongRay(
+            WorldMesh mesh,
+            ReadOnlySpan<float> palette,
+            WorldRay ray,
+            Func<int, Vector3> rootPosition,
+            WorldSkinResolveScratch scratch,
+            float maxDistance = float.PositiveInfinity,
+            float[]? paletteArray = null)
+        {
+            ArgumentNullException.ThrowIfNull(mesh);
+            ArgumentNullException.ThrowIfNull(rootPosition);
+            ArgumentNullException.ThrowIfNull(scratch);
+            if (mesh.Skinning is not { } skins || skins.Length != mesh.Vertices.Length)
+            {
+                return mesh;
+            }
+
+            var source = mesh.Vertices;
+            var indices = mesh.Indices;
+            // Grow-only: the remote overlay's vertex count changes on every avatar rebuild, and an
+            // exact-length scratch reallocated ~56 MB on the LOH for the next pick each time. Shrinks
+            // only when the mesh became much smaller, so a departed crowd does not pin the memory.
+            var vertices = scratch.Vertices is { } existing
+                && existing.Length >= source.Length
+                && existing.Length <= Math.Max(source.Length * 2, 4096)
+                ? existing
+                : scratch.Vertices = new WorldVertex[source.Length];
+            if (scratch.Stamps is null || scratch.Stamps.Length < source.Length)
+            {
+                scratch.Stamps = new int[source.Length];
+                scratch.Generation = 0;
+            }
+
+            if (++scratch.Generation == int.MaxValue)
+            {
+                Array.Clear(scratch.Stamps);
+                scratch.Generation = 1;
+            }
+
+            var stamps = scratch.Stamps;
+            var generation = scratch.Generation;
+            var kept = scratch.Batches;
+            kept.Clear();
+            var keptIndexCount = 0;
+            foreach (var batch in mesh.Batches)
+            {
+                var start = Math.Max(0, batch.StartIndex);
+                var end = Math.Min(indices.Length, batch.StartIndex + batch.IndexCount);
+                if (end <= start)
+                {
+                    continue;
+                }
+
+                var center = batch.SkinRoot > 0 ? rootPosition(batch.SkinRoot) : batch.SortCenter;
+                if (WorldMeshPicker.RayIntersectsSphere(ray, center, batch.BoundingRadius) == false)
+                {
+                    continue;
+                }
+
+                // along - radius is a lower bound on where the ray can enter the sphere.
+                if (float.IsPositiveInfinity(maxDistance) == false
+                    && Vector3.Dot(center - ray.Origin, ray.Direction) - batch.BoundingRadius > maxDistance)
+                {
+                    continue;
+                }
+
+                kept.Add(batch);
+                keptIndexCount += end - start;
+            }
+
+            var compactIndices = keptIndexCount == 0 ? [] : new uint[keptIndexCount];
+            var compactBatches = new WorldDrawBatch[kept.Count];
+            if (scratch.BatchRoots.Length < kept.Count)
+            {
+                scratch.BatchRoots = new Matrix4x4[Math.Max(kept.Count, scratch.BatchRoots.Length * 2)];
+            }
+
+            // Phase 1 (serial, cheap): rebase indices, dedupe vertices and queue the skinned ones.
+            // Stamped only when skinned, so a vertex shared with an unskinned batch ends up skinned
+            // whatever the batch order, as in Resolve(): phase 2 overwrites any unskinned copy.
+            var roots = scratch.BatchRoots;
+            var workCount = 0;
+            var writeIndex = 0;
+            for (var batchIndex = 0; batchIndex < kept.Count; batchIndex++)
+            {
+                var batch = kept[batchIndex];
+                var start = Math.Max(0, batch.StartIndex);
+                var end = Math.Min(indices.Length, batch.StartIndex + batch.IndexCount);
+                var skinned = batch.SkinRoot >= 0;
+                roots[batchIndex] = skinned ? Read(palette, batch.SkinRoot) : Matrix4x4.Identity;
+                for (var position = start; position < end; position++)
+                {
+                    var vertexIndex = indices[position];
+                    compactIndices[writeIndex + position - start] = vertexIndex;
+                    if (vertexIndex >= (uint)source.Length || stamps[vertexIndex] == generation)
+                    {
+                        continue;
+                    }
+
+                    if (skinned)
+                    {
+                        stamps[vertexIndex] = generation;
+                        if (workCount == scratch.WorkVertices.Length)
+                        {
+                            var grown = Math.Max(1024, workCount * 2);
+                            Array.Resize(ref scratch.WorkVertices, grown);
+                            Array.Resize(ref scratch.WorkBatches, grown);
+                        }
+
+                        scratch.WorkVertices[workCount] = (int)vertexIndex;
+                        scratch.WorkBatches[workCount] = batchIndex;
+                        workCount++;
+                    }
+                    else
+                    {
+                        vertices[vertexIndex] = source[vertexIndex];
+                    }
+                }
+
+                compactBatches[batchIndex] = batch with { StartIndex = writeIndex, IndexCount = end - start };
+                writeIndex += end - start;
+            }
+
+            // Phase 2: skin the queued vertices. Each entry writes a distinct vertex, so chunks are
+            // independent; large picks (a high-poly self avatar the camera ray grazes) borrow free
+            // work-budget slots, otherwise this runs inline on the caller.
+            if (workCount >= ParallelSkinThreshold && paletteArray is not null && paletteArray.Length == palette.Length)
+            {
+                var chunkCount = Math.Min(8, (workCount + ParallelSkinChunk - 1) / ParallelSkinChunk);
+                var workVertices = scratch.WorkVertices;
+                var workBatches = scratch.WorkBatches;
+                var keptBatches = kept;
+                var total = workCount;
+                float[] paletteData = paletteArray;
+                WorldWorkBudget.RunIndexed(chunkCount, chunk =>
+                {
+                    var chunkStart = (int)((long)total * chunk / chunkCount);
+                    var chunkEnd = (int)((long)total * (chunk + 1) / chunkCount);
+                    SkinQueued(paletteData, keptBatches, roots, source, skins, vertices, workVertices, workBatches, chunkStart, chunkEnd);
+                }, maximumHelpers: chunkCount - 1);
+            }
+            else
+            {
+                SkinQueued(palette, kept, roots, source, skins, vertices, scratch.WorkVertices, scratch.WorkBatches, 0, workCount);
+            }
+
+            kept.Clear();
+            return mesh with { Vertices = vertices, Indices = compactIndices, Batches = compactBatches, Skinning = null };
+        }
+
+        private const int ParallelSkinThreshold = 16384;
+
+        private const int ParallelSkinChunk = 8192;
+
+        private static void SkinQueued(
+            ReadOnlySpan<float> palette,
+            List<WorldDrawBatch> kept,
+            Matrix4x4[] roots,
+            WorldVertex[] source,
+            WorldVertexSkin[] skins,
+            WorldVertex[] vertices,
+            int[] workVertices,
+            int[] workBatches,
+            int start,
+            int end)
+        {
+            for (var item = start; item < end; item++)
+            {
+                var vertexIndex = workVertices[item];
+                var batchIndex = workBatches[item];
+                ref readonly var vertex = ref source[vertexIndex];
+                var (skinnedPosition, skinnedNormal) = SkinVertexFast(palette, kept[batchIndex].SkinBase, roots[batchIndex], vertex.Position, vertex.Normal, skins[vertexIndex]);
+                vertices[vertexIndex] = vertex with { Position = skinnedPosition, Normal = skinnedNormal };
+            }
         }
 
         /// <summary>

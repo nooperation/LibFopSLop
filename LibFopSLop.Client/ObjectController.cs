@@ -63,6 +63,9 @@ namespace LibFopSLop.Client
         private readonly Dictionary<Guid, WorldObjectSnapshot> _objects = [];
         // Local ids are unique only within one simulator, exactly as the viewer's per-region object list treats them.
         private readonly Dictionary<(ulong Region, uint LocalId), Guid> _localIds = [];
+        // Children by (region, parent local id), kept in step with _objects by SetObject/Remove so removing
+        // a linkset touches only its prims instead of scanning every object in every region.
+        private readonly Dictionary<(ulong Region, uint ParentLocalId), HashSet<Guid>> _childIds = [];
         private readonly Dictionary<(ulong Region, uint LocalId), uint> _terseSequences = [];
         private readonly Dictionary<Guid, TaskCompletionSource<WorldObjectSnapshot>> _states = [];
         private readonly Dictionary<Guid, TaskCompletionSource<ObjectProperties>> _reads = [];
@@ -73,6 +76,14 @@ namespace LibFopSLop.Client
         private readonly Dictionary<Guid, byte[]> _textureEntries = [];
         private readonly Dictionary<Guid, string> _mediaUrls = [];
         private readonly Dictionary<(ulong Region, uint LocalId), byte> _cachedRequests = [];
+        // Writers that publish (Observe, ApplyNameValues) take _publishOrder first, change state and collect their
+        // events under _gate, then release _gate and deliver the events while still holding _publishOrder. Events
+        // therefore leave in exactly the order the state changes were applied, but subscribers are never notified
+        // while _gate (which the UI and render threads take to query objects) is held. Lock order: _publishOrder → _gate.
+        private readonly Lock _publishOrder = new();
+        // Notifications collected under _gate; only DeliverPending (holding _publishOrder) swaps and drains it.
+        private List<PendingNotification> _pending = [];
+        private List<PendingNotification>? _spareNotifications;
         private TaskCompletionSource<WorldObjectSnapshot>? _created;
         private Vector3 _creationRayStart;
         private Vector3 _creationRayEnd;
@@ -114,6 +125,7 @@ namespace LibFopSLop.Client
             lock (_gate)
             {
                 _objects.Clear();
+                _childIds.Clear();
                 // LLUDP packet sequences and local IDs restart per circuit; stale tables would reject or
                 // misapply the new region's first updates.
                 _localIds.Clear();
@@ -2765,6 +2777,21 @@ namespace LibFopSLop.Client
         /// </summary>
         internal void ApplyNameValues(Guid id, IReadOnlyList<string> pairs, bool remove)
         {
+            lock (_publishOrder)
+            {
+                try
+                {
+                    ApplyNameValuesLocked(id, pairs, remove);
+                }
+                finally
+                {
+                    DeliverPending();
+                }
+            }
+        }
+
+        private void ApplyNameValuesLocked(Guid id, IReadOnlyList<string> pairs, bool remove)
+        {
             lock (_gate)
             {
                 if (_objects.TryGetValue(id, out var observed) == false)
@@ -2823,8 +2850,8 @@ namespace LibFopSLop.Client
                     NameValues = values,
                     ReadOnlyNameValues = readOnly.Count > 0 ? readOnly : null,
                 };
-                _objects[id] = current;
-                publish(new ObjectChangedEvent(SceneChange.Updated, current));
+                SetObject(id, current);
+                Enqueue(new ObjectChangedEvent(SceneChange.Updated, current));
             }
         }
 
@@ -2945,13 +2972,13 @@ namespace LibFopSLop.Client
                     return false;
                 }
 
-                _objects[id] = current with
+                SetObject(id, current with
                 {
                     AttachedSoundId = soundId,
                     AttachedSoundOwnerId = ownerId,
                     AttachedSoundGain = gain,
                     AttachedSoundFlags = flags,
-                };
+                });
                 return true;
             }
         }
@@ -2965,7 +2992,7 @@ namespace LibFopSLop.Client
                     return false;
                 }
 
-                _objects[id] = current with { AttachedSoundGain = gain };
+                SetObject(id, current with { AttachedSoundGain = gain });
                 return true;
             }
         }
@@ -3008,15 +3035,39 @@ namespace LibFopSLop.Client
             }
         }
 
-        public void Observe(Packet packet, ulong region)
+        public void Observe(Packet packet, ulong region, ObjectUpdateRows rows = default)
         {
+            (uint LocalId, byte CacheMissType)[]? requested;
+            lock (_publishOrder)
+            {
+                try
+                {
+                    requested = ObserveLocked(packet, region, rows);
+                }
+                finally
+                {
+                    // State is already updated; subscribers are notified after _gate is released.
+                    DeliverPending();
+                }
+            }
+
+            if (requested is not null)
+            {
+                _ = RequestCachedObjectsAsync(region, requested);
+            }
+        }
+
+        /// <summary>Applies one object packet under <see cref="_gate"/> and returns the cache-miss rows to request.</summary>
+        private (uint LocalId, byte CacheMissType)[]? ObserveLocked(Packet packet, ulong region, ObjectUpdateRows rows)
+        {
+            (uint LocalId, byte CacheMissType)[]? requestedRows = null;
             lock (_gate)
             {
                 if (packet.Message is MessageId.ObjectUpdate or MessageId.ObjectUpdateCompressed)
                 {
-                    if (SimMessages.TryReadSceneObjects(packet, region, out var objects) == false)
+                    if (rows.TryGetObjects(packet, region, out var objects) == false)
                     {
-                        return;
+                        return null;
                     }
 
                     foreach (var row in objects)
@@ -3042,9 +3093,12 @@ namespace LibFopSLop.Client
 
                         _localIds[key] = row.Id;
                         _cachedRequests.Remove(key);
+                        var textureEntry = previous?.TextureEntry;
                         if (row.TextureEntry.IsEmpty == false)
                         {
-                            _textureEntries[row.Id] = row.TextureEntry.ToArray();
+                            textureEntry = ShareTextureEntry(row.TextureEntry.Span, previous?.TextureEntry,
+                                _textureEntries.TryGetValue(row.Id, out var storedEntry) == true ? storedEntry : null);
+                            _textureEntries[row.Id] = textureEntry;
                         }
                         if (row.HasMediaUrl == true)
                         {
@@ -3120,7 +3174,7 @@ namespace LibFopSLop.Client
                             AttachmentItemId = row.ItemId != Guid.Empty ? row.ItemId : previous?.AttachmentItemId ?? Guid.Empty,
                             NameValues = row.NameValues ?? previous?.NameValues,
                             ReadOnlyNameValues = row.ReadOnlyNameValues ?? previous?.ReadOnlyNameValues,
-                            TextureEntry = row.TextureEntry.IsEmpty == false ? row.TextureEntry.ToArray() : previous?.TextureEntry,
+                            TextureEntry = textureEntry,
                             // Full updates replace TextureAnim (an empty block clears it); compressed
                             // updates keep the previous animation.
                             TextureAnimation = row.HasTextureAnimation
@@ -3128,12 +3182,12 @@ namespace LibFopSLop.Client
                                 : previous?.TextureAnimation,
                             MediaUrl = _mediaUrls.TryGetValue(row.Id, out var mediaUrl) ? mediaUrl : null,
                         };
-                        _objects[row.Id] = current;
+                        SetObject(row.Id, current);
                         objectCache?.Store(region, row.LocalId, row.Crc, current);
-                        publish(new ObjectChangedEvent(added ? SceneChange.Added : SceneChange.Updated, current));
+                        Enqueue(new ObjectChangedEvent(added ? SceneChange.Added : SceneChange.Updated, current));
                         if (_states.TryGetValue(row.Id, out var stateRead) == true)
                         {
-                            stateRead.TrySetResult(current);
+                            EnqueueResult(stateRead, current);
                         }
                         if (added == true
                             && (_creationRequireSelected == false || (current.Flags & ObjectFlags.CreateSelected) != 0)
@@ -3143,11 +3197,14 @@ namespace LibFopSLop.Client
                         {
                             // With RezSelected=false the simulator does not mark the new root as create-selected, so
                             // identify it by the new root's position on the requested ray instead.
-                            _created?.TrySetResult(current);
+                            if (_created is not null)
+                            {
+                                EnqueueResult(_created, current);
+                            }
                         }
                     }
                 }
-                else if (packet.Message == MessageId.ImprovedTerseObjectUpdate && SimMessages.TryReadSceneDeltas(packet.Body, region, out var deltas) == true)
+                else if (packet.Message == MessageId.ImprovedTerseObjectUpdate && rows.TryGetDeltas(packet, region, out var deltas) == true)
                 {
                     foreach (var row in deltas)
                     {
@@ -3161,10 +3218,13 @@ namespace LibFopSLop.Client
 
                         _terseSequences[key] = packet.Sequence;
                         var previous = _objects[id];
+                        var textureEntry = previous.TextureEntry;
                         if (row.TextureEntry.IsEmpty == false)
                         {
                             // llSetColor/llSetTexture arrive as terse updates; the viewer applies unpackTEMessage.
-                            _textureEntries[id] = row.TextureEntry.ToArray();
+                            textureEntry = ShareTextureEntry(row.TextureEntry.Span, previous.TextureEntry,
+                                _textureEntries.TryGetValue(id, out var storedEntry) == true ? storedEntry : null);
+                            _textureEntries[id] = textureEntry;
                         }
 
                         var current = previous with
@@ -3174,18 +3234,18 @@ namespace LibFopSLop.Client
                             Velocity = row.Velocity ?? previous.Velocity,
                             Acceleration = row.Acceleration ?? previous.Acceleration,
                             AngularVelocity = row.AngularVelocity ?? previous.AngularVelocity,
-                            TextureEntry = row.TextureEntry.IsEmpty == false ? row.TextureEntry.ToArray() : previous.TextureEntry,
+                            TextureEntry = textureEntry,
                         };
-                        _objects[id] = current;
-                        publish(new ObjectChangedEvent(current.Position != previous.Position ? SceneChange.Moved : SceneChange.Updated, current));
+                        SetObject(id, current);
+                        Enqueue(new ObjectChangedEvent(current.Position != previous.Position ? SceneChange.Moved : SceneChange.Updated, current));
                     }
                 }
                 else if (packet.Message == MessageId.ObjectProperties)
                 {
                     if (SimMessages.TryReadObjectProperties(packet.Body, out var properties) == false)
                     {
-                        publish(new ObjectOperationUnconfirmedEvent("ReadProperties", null, "MalformedObjectProperties"));
-                        return;
+                        Enqueue(new ObjectOperationUnconfirmedEvent("ReadProperties", null, "MalformedObjectProperties"));
+                        return null;
                     }
 
                     foreach (var row in properties)
@@ -3228,11 +3288,11 @@ namespace LibFopSLop.Client
                             TextureIds = row.TextureIds,
                         };
                         var current = observed with { Properties = currentProperties };
-                        _objects[row.Id] = current;
-                        publish(new ObjectChangedEvent(SceneChange.Updated, current));
+                        SetObject(row.Id, current);
+                        Enqueue(new ObjectChangedEvent(SceneChange.Updated, current));
                         if (_reads.TryGetValue(row.Id, out var waiting) == true)
                         {
-                            waiting.TrySetResult(currentProperties);
+                            EnqueueResult(waiting, currentProperties);
                         }
                     }
                 }
@@ -3256,8 +3316,8 @@ namespace LibFopSLop.Client
                                 && observed.Flags != (ObjectFlags)row.UpdateFlags)
                             {
                                 var current = observed with { Flags = (ObjectFlags)row.UpdateFlags };
-                                _objects[id] = current;
-                                publish(new ObjectChangedEvent(SceneChange.Updated, current));
+                                SetObject(id, current);
+                                Enqueue(new ObjectChangedEvent(SceneChange.Updated, current));
                             }
                             continue;
                         }
@@ -3277,7 +3337,7 @@ namespace LibFopSLop.Client
                             _localIds[key] = restored.Id;
                             _crcs[key] = row.Crc;
                             _cachedRequests.Remove(key);
-                            _objects[restored.Id] = restored;
+                            SetObject(restored.Id, restored);
                             if (restored.TextureEntry is { Length: > 0 } textureEntry)
                             {
                                 _textureEntries[restored.Id] = textureEntry;
@@ -3292,7 +3352,7 @@ namespace LibFopSLop.Client
                             }
 
                             Interlocked.Increment(ref _objectCacheHits);
-                            publish(new ObjectChangedEvent(SceneChange.Added, restored));
+                            Enqueue(new ObjectChangedEvent(SceneChange.Added, restored));
                             continue;
                         }
 
@@ -3306,7 +3366,8 @@ namespace LibFopSLop.Client
 
                     if (requested.Count > 0)
                     {
-                        _ = RequestCachedObjectsAsync(region, requested.ToArray());
+                        // Sent by Observe once both locks are released.
+                        requestedRows = requested.ToArray();
                     }
                 }
                 else if (packet.Message == MessageId.ObjectImage && SimMessages.TryReadObjectImage(packet.Body, out var images) == true)
@@ -3338,7 +3399,105 @@ namespace LibFopSLop.Client
                     }
                 }
             }
+
+            return requestedRows;
         }
+
+        /// <summary>
+        /// Returns <paramref name="previous"/> (or <paramref name="stored"/>) when the incoming texture entry carries the
+        /// same bytes, so repeated updates of an unchanged object share one array instead of allocating a copy per update
+        /// (and consumers can skip re-decoding by reference). Snapshot texture entries are never mutated in place.
+        /// </summary>
+        internal static byte[] ShareTextureEntry(ReadOnlySpan<byte> incoming, byte[]? previous, byte[]? stored)
+        {
+            if (previous is not null && incoming.SequenceEqual(previous) == true)
+            {
+                return previous;
+            }
+
+            if (stored is not null && ReferenceEquals(stored, previous) == false && incoming.SequenceEqual(stored) == true)
+            {
+                return stored;
+            }
+
+            return incoming.ToArray();
+        }
+
+        private void Enqueue(ClientEvent update)
+        {
+            _pending.Add(new PendingNotification(update, null));
+        }
+
+        // The completion helpers build their lambdas here so the callers' loop scopes do not get a closure
+        // allocated per row; waiters are completed after the events collected before them are published.
+        private void EnqueueResult<T>(TaskCompletionSource<T> source, T result)
+        {
+            _pending.Add(new PendingNotification(null, () => source.TrySetResult(result)));
+        }
+
+        private void EnqueueResult(TaskCompletionSource source)
+        {
+            _pending.Add(new PendingNotification(null, () => source.TrySetResult()));
+        }
+
+        private void EnqueueException<T>(TaskCompletionSource<T> source, Exception error)
+        {
+            _pending.Add(new PendingNotification(null, () => source.TrySetException(error)));
+        }
+
+        private void EnqueueException(TaskCompletionSource source, Exception error)
+        {
+            _pending.Add(new PendingNotification(null, () => source.TrySetException(error)));
+        }
+
+        /// <summary>
+        /// Publishes the events and completes the waiters collected under <see cref="_gate"/>, in collection order.
+        /// Call holding <see cref="_publishOrder"/> and not <see cref="_gate"/>. The list is swapped out under
+        /// <see cref="_gate"/>, so a re-entrant writer started by a subscriber collects into a fresh list.
+        /// </summary>
+        private void DeliverPending()
+        {
+            while (true)
+            {
+                var replacement = _spareNotifications ?? [];
+                _spareNotifications = null;
+                List<PendingNotification> items;
+                lock (_gate)
+                {
+                    if (_pending.Count == 0)
+                    {
+                        _spareNotifications = replacement;
+                        return;
+                    }
+
+                    items = _pending;
+                    _pending = replacement;
+                }
+
+                try
+                {
+                    foreach (var item in items)
+                    {
+                        if (item.Event is not null)
+                        {
+                            publish(item.Event);
+                        }
+
+                        item.Completion?.Invoke();
+                    }
+                }
+                finally
+                {
+                    items.Clear();
+                    if (items.Capacity <= 4096)
+                    {
+                        _spareNotifications = items;
+                    }
+                }
+            }
+        }
+
+        private readonly record struct PendingNotification(ClientEvent? Event, Action? Completion);
 
         /// <summary>
         /// Applies one ObjectImage row the way LLViewerObject::processImmediateObjectImage does: the packed
@@ -3420,8 +3579,8 @@ namespace LibFopSLop.Client
                 TextureEntry = merged,
                 MediaUrl = _mediaUrls.TryGetValue(id, out var mediaUrl) == true ? mediaUrl : previous.MediaUrl,
             };
-            _objects[id] = current;
-            publish(new ObjectChangedEvent(SceneChange.Updated, current));
+            SetObject(id, current);
+            Enqueue(new ObjectChangedEvent(SceneChange.Updated, current));
         }
 
         /// <summary>
@@ -3446,8 +3605,8 @@ namespace LibFopSLop.Client
             }
 
             var current = previous with { ExtraParams = merged };
-            _objects[id] = current;
-            publish(new ObjectChangedEvent(SceneChange.Updated, current));
+            SetObject(id, current);
+            Enqueue(new ObjectChangedEvent(SceneChange.Updated, current));
         }
 
         private static SimExtraParams? MergeExtraParams(SimExtraParams? existing, SimObjectExtraParamUpdate update)
@@ -3537,12 +3696,56 @@ namespace LibFopSLop.Client
             return Vector3.DistanceSquared(position, closest) <= 25;
         }
 
+        /// <summary>Stores an object row and keeps the parent → children index in step. Call under <see cref="_gate"/>.</summary>
+        private void SetObject(Guid id, WorldObjectSnapshot value)
+        {
+            if (_objects.TryGetValue(id, out var previous) == true)
+            {
+                if (previous.RegionHandle == value.RegionHandle && previous.ParentLocalId == value.ParentLocalId)
+                {
+                    _objects[id] = value;
+                    return;
+                }
+
+                UnindexChild(id, previous);
+            }
+
+            _objects[id] = value;
+            if (value.ParentLocalId != 0)
+            {
+                var key = (value.RegionHandle, value.ParentLocalId);
+                if (_childIds.TryGetValue(key, out var children) == false)
+                {
+                    children = [];
+                    _childIds[key] = children;
+                }
+
+                children.Add(id);
+            }
+        }
+
+        private void UnindexChild(Guid id, WorldObjectSnapshot state)
+        {
+            if (state.ParentLocalId == 0)
+            {
+                return;
+            }
+
+            var key = (state.RegionHandle, state.ParentLocalId);
+            if (_childIds.TryGetValue(key, out var children) == true && children.Remove(id) == true && children.Count == 0)
+            {
+                _childIds.Remove(key);
+            }
+        }
+
         private void Remove(Guid id, bool confirmedRemoval = false)
         {
             if (_objects.Remove(id, out var removed) == false)
             {
                 return;
             }
+
+            UnindexChild(id, removed);
 
             _localIds.Remove((removed.RegionHandle, removed.LocalId));
             _terseSequences.Remove((removed.RegionHandle, removed.LocalId));
@@ -3555,38 +3758,37 @@ namespace LibFopSLop.Client
 
             // LLViewerObject::markDead recursively marks child prims dead; seated avatars are detached by the
             // scene tracker, which carries their parent relation.
-            var children = _objects.Values
-                .Where(child => child.RegionHandle == removed.RegionHandle && child.ParentLocalId == removed.LocalId)
-                .Select(child => child.Id)
-                .ToArray();
-            foreach (var child in children)
+            if (_childIds.TryGetValue((removed.RegionHandle, removed.LocalId), out var childSet) == true && childSet.Count > 0)
             {
-                Remove(child, confirmedRemoval: true);
+                foreach (var child in childSet.ToArray())
+                {
+                    Remove(child, confirmedRemoval: true);
+                }
             }
 
             var wasSelected = _selection.Remove(id);
-            publish(new ObjectChangedEvent(SceneChange.Removed, removed));
+            Enqueue(new ObjectChangedEvent(SceneChange.Removed, removed));
             if (wasSelected == true)
             {
-                publish(new ObjectSelectionChangedEvent(SelectedIds));
+                Enqueue(new ObjectSelectionChangedEvent(SelectedIds));
             }
             if (_reads.TryGetValue(id, out var read) == true)
             {
-                read.TrySetException(new ObjectException("ObjectRemoved", id));
+                EnqueueException(read, new ObjectException("ObjectRemoved", id));
             }
             if (_states.TryGetValue(id, out var stateRead) == true)
             {
-                stateRead.TrySetException(new ObjectException("ObjectRemoved", id));
+                EnqueueException(stateRead, new ObjectException("ObjectRemoved", id));
             }
             if (_deletes.TryGetValue(id, out var deleted) == true)
             {
                 if (confirmedRemoval == true)
                 {
-                    deleted.TrySetResult();
+                    EnqueueResult(deleted);
                 }
                 else
                 {
-                    deleted.TrySetException(new ObjectException("ObjectIdentityReplaced", id));
+                    EnqueueException(deleted, new ObjectException("ObjectIdentityReplaced", id));
                 }
             }
         }

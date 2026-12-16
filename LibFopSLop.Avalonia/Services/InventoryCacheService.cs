@@ -11,10 +11,13 @@ namespace LibFopSLop.Avalonia.Services
     /// considered current only when the cached category version matches the login skeleton version,
     /// mirroring the viewer's inventory cache merge (llinventorymodel.cpp:2939-2990).
     /// </summary>
-    public sealed class InventoryCacheService
+    public sealed class InventoryCacheService : IDisposable
     {
         private const int CacheSchemaVersion = 2;
         private const int SyncConcurrency = 4;
+        private const int SaveBufferSize = 64 * 1024;
+        private static readonly TimeSpan s_defaultQuietPeriod = TimeSpan.FromSeconds(5);
+        private static readonly TimeSpan s_defaultMaximumDelay = TimeSpan.FromSeconds(30);
         private static readonly JsonSerializerOptions s_jsonOptions = new()
         {
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -28,13 +31,46 @@ namespace LibFopSLop.Avalonia.Services
         private readonly Dictionary<Guid, InventoryCachedFolder> _libraryFolders = [];
         private readonly Dictionary<Guid, InventoryItem> _personalItemsById = [];
         private readonly Dictionary<Guid, InventoryItem> _libraryItemsById = [];
+        private readonly TimeSpan _quietPeriod;
+        private readonly TimeSpan _maximumDelay;
         private Guid _agentId;
         private Guid _loadedAgentId;
-        private int _storesSinceSave;
+
+        // Debounced persistence state, guarded by _gate. A burst of folder stores is written once
+        // after a quiet period, and at least every _maximumDelay while stores keep arriving.
+        private Timer? _saveTimer;
+        private bool _saveTimerArmed;
+        private bool _dirty;
+        private long _dirtySinceTimestamp;
+        private long _lastChangeTimestamp;
+        private bool _disposed;
+        private int _completedSaves;
 
         public InventoryCacheService(string directory)
+            : this(directory, s_defaultQuietPeriod, s_defaultMaximumDelay)
+        {
+        }
+
+        internal InventoryCacheService(string directory, TimeSpan quietPeriod, TimeSpan maximumDelay)
         {
             _directory = directory;
+            _quietPeriod = quietPeriod;
+            _maximumDelay = maximumDelay < quietPeriod ? quietPeriod : maximumDelay;
+        }
+
+        /// <summary>Number of cache files written so far; lets tests observe save coalescing.</summary>
+        internal int CompletedSaveCount => Volatile.Read(ref _completedSaves);
+
+        /// <summary>True while stores are waiting for a debounced save.</summary>
+        public bool HasUnsavedChanges
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _dirty;
+                }
+            }
         }
 
         public event EventHandler<Guid>? FolderUpdated;
@@ -55,10 +91,22 @@ namespace LibFopSLop.Avalonia.Services
                 {
                     return;
                 }
+            }
+
+            // Saves are debounced, so the previous account may still have unsaved folders; write them to the
+            // previous account's file before switching (every await inside uses ConfigureAwait(false)).
+            FlushAsync(CancellationToken.None).GetAwaiter().GetResult();
+            lock (_gate)
+            {
+                if (string.Equals(_directory, directory, StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
 
                 _directory = directory;
                 _agentId = Guid.Empty;
                 _loadedAgentId = Guid.Empty;
+                _dirty = false;
                 _personalFolders.Clear();
                 _libraryFolders.Clear();
                 _personalItemsById.Clear();
@@ -81,6 +129,8 @@ namespace LibFopSLop.Avalonia.Services
                 }
             }
 
+            // Write the previous agent's debounced changes before its folders are cleared below.
+            await FlushAsync(token).ConfigureAwait(false);
             await _saveGate.WaitAsync(token).ConfigureAwait(false);
             try
             {
@@ -92,6 +142,7 @@ namespace LibFopSLop.Avalonia.Services
                     }
 
                     _agentId = agentId;
+                    _dirty = false;
                     _personalFolders.Clear();
                     _libraryFolders.Clear();
                     _personalItemsById.Clear();
@@ -233,6 +284,7 @@ namespace LibFopSLop.Avalonia.Services
                 {
                     folder.Items.RemoveAll(existing => existing.Id == item.Id);
                     folder.Items.Add(ToCachedItem(item));
+                    MarkDirtyLocked();
                 }
             }
         }
@@ -263,14 +315,99 @@ namespace LibFopSLop.Avalonia.Services
                         itemsById[target.Id] = target;
                     }
                 }
+
+                MarkDirtyLocked();
             }
 
             FolderUpdated?.Invoke(this, contents.Folder.Id);
-            if (Interlocked.Increment(ref _storesSinceSave) >= 10)
+        }
+
+        /// <summary>Writes pending changes now, if any stores have not been saved yet.</summary>
+        public async Task FlushAsync(CancellationToken token)
+        {
+            lock (_gate)
             {
-                Interlocked.Exchange(ref _storesSinceSave, 0);
-                _ = SaveAsync(CancellationToken.None);
+                if (_dirty == false)
+                {
+                    return;
+                }
             }
+
+            await SaveAsync(token).ConfigureAwait(false);
+        }
+
+        /// <summary>Stops the debounce timer and writes any pending changes before shutdown.</summary>
+        public void Dispose()
+        {
+            Timer? timer;
+            lock (_gate)
+            {
+                if (_disposed == true)
+                {
+                    return;
+                }
+
+                _disposed = true;
+                _saveTimerArmed = false;
+                timer = _saveTimer;
+                _saveTimer = null;
+            }
+
+            timer?.Dispose();
+            try
+            {
+                // SaveAsync never captures a synchronization context, so blocking here cannot deadlock.
+                FlushAsync(CancellationToken.None).GetAwaiter().GetResult();
+            }
+            catch (Exception exception)
+            {
+                Debug.WriteLine($"Could not flush inventory cache: {exception}");
+            }
+        }
+
+        private void MarkDirtyLocked()
+        {
+            var now = Stopwatch.GetTimestamp();
+            if (_dirty == false)
+            {
+                _dirty = true;
+                _dirtySinceTimestamp = now;
+            }
+
+            _lastChangeTimestamp = now;
+            if (_saveTimerArmed == true || _disposed == true)
+            {
+                return;
+            }
+
+            _saveTimer ??= new Timer(OnSaveTimer, null, Timeout.Infinite, Timeout.Infinite);
+            _saveTimerArmed = true;
+            _saveTimer.Change(_quietPeriod, Timeout.InfiniteTimeSpan);
+        }
+
+        private void OnSaveTimer(object? state)
+        {
+            lock (_gate)
+            {
+                _saveTimerArmed = false;
+                if (_dirty == false || _disposed == true || _saveTimer is null)
+                {
+                    return;
+                }
+
+                var now = Stopwatch.GetTimestamp();
+                var quietRemaining = _quietPeriod - Stopwatch.GetElapsedTime(_lastChangeTimestamp, now);
+                var deadlineRemaining = _maximumDelay - Stopwatch.GetElapsedTime(_dirtySinceTimestamp, now);
+                var wait = quietRemaining < deadlineRemaining ? quietRemaining : deadlineRemaining;
+                if (wait > TimeSpan.Zero)
+                {
+                    _saveTimerArmed = true;
+                    _saveTimer.Change(wait, Timeout.InfiniteTimeSpan);
+                    return;
+                }
+            }
+
+            _ = SaveAsync(CancellationToken.None);
         }
 
         /// <summary>
@@ -391,51 +528,122 @@ namespace LibFopSLop.Avalonia.Services
         public async Task SaveAsync(CancellationToken token)
         {
             await _saveGate.WaitAsync(token).ConfigureAwait(false);
+            InventoryCacheDocument? document = null;
             try
             {
-                InventoryCacheDocument document;
+                string path;
                 lock (_gate)
                 {
-                    if (_agentId == Guid.Empty)
+                    document = CaptureSnapshotLocked();
+                    _dirty = false;
+                    if (document is null)
                     {
                         return;
                     }
 
-                    document = new InventoryCacheDocument
-                    {
-                        SchemaVersion = CacheSchemaVersion,
-                        AgentId = _agentId,
-                        Folders = _personalFolders.ToDictionary(entry => entry.Key, entry => entry.Value),
-                        LibraryFolders = _libraryFolders.ToDictionary(entry => entry.Key, entry => entry.Value),
-                        LastSyncUtc = LastSyncProgress is null ? null : DateTimeOffset.UtcNow,
-                        LastSyncCompleted = LastSyncProgress?.Completed,
-                        LastSyncTotal = LastSyncProgress?.Total,
-                        LastSyncFetched = LastSyncProgress?.Fetched,
-                        LastSyncErrors = LastSyncProgress?.Errors,
-                        LastSyncItems = LastSyncProgress?.Items,
-                    };
+                    path = CachePath(document.AgentId);
                 }
 
-                Directory.CreateDirectory(_directory);
-                var path = CachePath(document.AgentId);
+                // The snapshot owns copies of every folder list, so serialisation runs outside the
+                // lock while stores continue, and streams straight to disk instead of building one
+                // multi-megabyte string.
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
                 var temp = path + ".tmp";
-                var json = JsonSerializer.Serialize(document, s_jsonOptions);
-                await File.WriteAllTextAsync(temp, json, token).ConfigureAwait(false);
+                var stream = new FileStream(
+                    temp,
+                    FileMode.Create,
+                    FileAccess.Write,
+                    FileShare.None,
+                    SaveBufferSize,
+                    useAsync: true);
+                await using (stream.ConfigureAwait(false))
+                {
+                    await JsonSerializer.SerializeAsync(stream, document, s_jsonOptions, token).ConfigureAwait(false);
+                }
+
                 File.Move(temp, path, overwrite: true);
-                Interlocked.Exchange(ref _storesSinceSave, 0);
+                Interlocked.Increment(ref _completedSaves);
             }
             catch (OperationCanceledException)
             {
+                MarkUnsavedAfterFailure(document);
                 throw;
             }
             catch (Exception exception)
             {
+                MarkUnsavedAfterFailure(document);
                 Debug.WriteLine($"Could not save inventory cache: {exception}");
             }
             finally
             {
                 _saveGate.Release();
             }
+        }
+
+        private void MarkUnsavedAfterFailure(InventoryCacheDocument? document)
+        {
+            if (document is null)
+            {
+                return;
+            }
+
+            lock (_gate)
+            {
+                // Keep the data pending for the next store, flush or dispose without arming a retry loop.
+                if (_agentId == document.AgentId && _dirty == false)
+                {
+                    _dirty = true;
+                    _dirtySinceTimestamp = Stopwatch.GetTimestamp();
+                    _lastChangeTimestamp = _dirtySinceTimestamp;
+                }
+            }
+        }
+
+        /// <summary>Copies the persisted state under the lock; folder lists are copied so later stores cannot race serialisation.</summary>
+        internal InventoryCacheDocument? CaptureSnapshot()
+        {
+            lock (_gate)
+            {
+                return CaptureSnapshotLocked();
+            }
+        }
+
+        private InventoryCacheDocument? CaptureSnapshotLocked()
+        {
+            if (_agentId == Guid.Empty)
+            {
+                return null;
+            }
+
+            return new InventoryCacheDocument
+            {
+                SchemaVersion = CacheSchemaVersion,
+                AgentId = _agentId,
+                Folders = CopyFolders(_personalFolders),
+                LibraryFolders = CopyFolders(_libraryFolders),
+                LastSyncUtc = LastSyncProgress is null ? null : DateTimeOffset.UtcNow,
+                LastSyncCompleted = LastSyncProgress?.Completed,
+                LastSyncTotal = LastSyncProgress?.Total,
+                LastSyncFetched = LastSyncProgress?.Fetched,
+                LastSyncErrors = LastSyncProgress?.Errors,
+                LastSyncItems = LastSyncProgress?.Items,
+            };
+        }
+
+        private static Dictionary<Guid, InventoryCachedFolder> CopyFolders(Dictionary<Guid, InventoryCachedFolder> source)
+        {
+            var copy = new Dictionary<Guid, InventoryCachedFolder>(source.Count);
+            foreach (var (folderId, folder) in source)
+            {
+                copy[folderId] = new InventoryCachedFolder
+                {
+                    Version = folder.Version,
+                    Items = new List<InventoryCachedItem>(folder.Items),
+                    Links = new List<InventoryCachedLink>(folder.Links),
+                };
+            }
+
+            return copy;
         }
 
         private async Task LoadFileAsync(Guid agentId, CancellationToken token)
@@ -605,7 +813,7 @@ namespace LibFopSLop.Avalonia.Services
                 null);
         }
 
-        private sealed class InventoryCacheDocument
+        internal sealed class InventoryCacheDocument
         {
             public int SchemaVersion { get; set; }
             public Guid AgentId { get; set; }
@@ -619,14 +827,14 @@ namespace LibFopSLop.Avalonia.Services
             public int? LastSyncItems { get; set; }
         }
 
-        private sealed class InventoryCachedFolder
+        internal sealed class InventoryCachedFolder
         {
             public int? Version { get; set; }
             public List<InventoryCachedItem> Items { get; set; } = [];
             public List<InventoryCachedLink> Links { get; set; } = [];
         }
 
-        private sealed class InventoryCachedItem
+        internal sealed class InventoryCachedItem
         {
             public Guid Id { get; set; }
             public Guid ParentId { get; set; }
@@ -649,7 +857,7 @@ namespace LibFopSLop.Avalonia.Services
             public bool? IsGroupOwned { get; set; }
         }
 
-        private sealed class InventoryCachedLink
+        internal sealed class InventoryCachedLink
         {
             public Guid Id { get; set; }
             public Guid ParentId { get; set; }

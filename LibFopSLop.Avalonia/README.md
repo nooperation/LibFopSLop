@@ -555,7 +555,10 @@ selection: object id, region-space hit position, ray distance, face/ST/UV, the o
 local id/flags/name values, and each candidate mesh's own pick — static, avatar surface and hull,
 remote avatar, flexible — so an agent can see which mesh won and why a click missed; `pickStats`
 reports the static-cell pass's cells/batches/triangles tested and elapsed milliseconds, which exposes
-whether the per-object pick table and distance pruning are doing their job; `x`/`y` are
+whether the per-object pick table and distance pruning are doing their job, and
+`skinResolveHits`/`skinResolveMisses`/`skinResolveLastMs` report the avatar overlay CPU skin resolves
+(only batches whose culling sphere the ray reaches are skinned; a hit reuses the resolve for the same
+overlay, palette version and ray); `x`/`y` are
 viewport DIPs, whose size `/status.renderer.bounds` reports while `/screenshot` is in physical
 pixels), `/camera` (the live camera state: eye/focus/up pose, avatar position and heading, orbit
 angles, following or focused-object state with the tracked id, mouselook flags and the measured
@@ -1039,8 +1042,19 @@ the diagnostics URL.
   over-budget render means the next frame missed a vsync and is waiting for the following one, while a large gap
   with a short render points at non-render UI work. The `renderPump` action can break a lock but stays a manual
   probe; `frameCap` values of 57/58 make pacing worse because their target exceeds a 60 Hz vsync. Dynamic resolution
-  (`renderResolutionScale` in the same block) is driven by `dynamicRenderStageMilliseconds`, not the frame interval,
-  specifically so a cadence lock does not shrink the render scale; `dynamicRenderScaleAdjustments` counts the steps.
+  (`renderResolutionScale` in the same block; `dynamicRenderScaleAdjustments` counts the steps) is GPU-aware: while it
+  is active and EXT_disjoint_timer_query exists, a ring of four whole-frame GL_TIME_ELAPSED queries is read three
+  frames late without waiting (disjoint results are dropped; with the `gpuTiming` stage queries on, their per-frame sum
+  is used instead because timer queries cannot nest). `World/DynamicResolutionController` targets 85% of the frame
+  budget (frame cap, else 60 Hz) from an EMA of GPU ms with a scale-squared cost model, quantized to 0.05 levels in
+  [0.5, 1.0]: down at most one level per 250 ms, up one level only after the predicted cost has stayed under 90% of
+  the budget for a second, and never down while CPU-bound (CPU render over budget, GPU under 80% of it). Each level
+  change reallocates the scene target, which the quantization and rate limits keep rare. Without fresh GPU results
+  for a second it falls back to the original CPU stage heuristic (driven by `dynamicRenderStageMilliseconds`, not the
+  frame interval, so a cadence lock does not shrink the scale). `/status` `renderer.dynamicResolution` reports scale,
+  target, mode, reason, gpu source and smoothed GPU/CPU ms; `POST /input {"action":"dynamicResolution",
+  "enabled":true}` overrides the saved setting for the session (`"clear":true` reverts, `"source":"cpu"` pins the
+  fallback, `"targetFps":60` sets the budget).
 - **How do I test a persisted preference without touching my saved settings?** Launch the Debug viewer with
   `LIBFOPSLOP_VIEWER_TEST_SETTINGS=<path>`; the viewer loads and saves that file instead of
   `%LOCALAPPDATA%\LibFopSLop\viewer\settings.json` and deletes it on exit. The on-disk format is camelCase (for
@@ -1347,7 +1361,41 @@ the diagnostics URL.
   by kind, opacity and material feature; `meshBuilds` also reports build time, last-build allocation and cache reuse.
   `drawStats.materialUniformCalls`/`materialUniformSkips` and `textureBindCalls`/`textureBindSkips` count the GL
   submissions that survived the per-slot uniform and per-unit bind caches, which is the evidence for whether a
-  batching or UBO change would remove real work. Shadow work is separate: `meshBuilds.shadowDrawStats` reports
+  batching or UBO change would remove real work. Static cells share one vertex/index buffer and VAO;
+  `meshBuilds.staticArena` reports its capacity, used vertices/indices, free ranges (fragmentation), GPU growth
+  copies, cells that fell back to their own buffers, and `lastSortedOpaqueDraws` (visible opaque static batches
+  submitted in the cross-cell texture-sorted order). `{"action":"staticDrawSort","enabled":false}` switches that
+  order off for an A/B. On ANGLE/D3D11 any texture-binding change costs ~10–16 µs inside the next draw versus
+  ~2–4 µs for a uniform-only change, so `textureBindCalls` is the number to drive down. `/textures` rows carry
+  `isAlphaMask` (the official 1-bit alpha verdict that sends legacy faces to the alpha-tested opaque pass).
+  Upload stalls: `frameLoop.selfAvatarUpload`/`remoteAvatarUpload`/`flexibleUpload`/`staticCellUpload` report
+  count, last/max/average milliseconds and last bytes per dynamic or static upload, and
+  `staticArena.uploadSplit` splits arena writes into vertex `BufferSubData`, CPU index offset and index
+  `BufferSubData`. `{"action":"invalidateStaticCells"}` forces every static cell to rebuild and re-upload (a
+  repeatable upload workload) and `{"action":"staticArenaUploads","enabled":false}` gives new cells their own
+  buffers for an A/B.
+  Remote avatars live in a per-avatar GPU arena: unchanged avatars keep their ranges and only changed ones are
+  written (`frameLoop.remoteAvatarUploadDetail`: mode `incremental`/`repack`/`legacy`, avatars uploaded vs
+  reused, bytes; `meshBuilds.remoteAvatarArena`: occupancy, pending frees and cumulative counters, with
+  `remoteAvatarUpload.lastBytes` now the bytes actually written). A mostly-changed overlay repacks the whole
+  arena. `{"action":"remoteAvatarArena","enabled":false}` restores the whole-buffer upload for an A/B;
+  `repackFraction` (0–1, default 0: any change repacks, because an incremental `BufferSubData` stalls ANGLE
+  longer than an orphaning full upload) tunes the repack threshold. Cached avatars are block-copied from
+  pre-packed bytes (`blockCopiedVertices`, `latePackedVertices`).
+  Static assembly buffers are pooled: `meshBuilds.staticAssembly` reports full/patched/shared cells, pool
+  pending/pooled/rented bytes and the released build sequence (released one activation late);
+  `{"action":"staticAssemblyPool","enabled":false}` stops new retirements for an A/B.
+  Selection: `renderer.selectionTiming` attributes each click's cost (pick, commit, events, JIT, layout,
+  first/next frame, GC; `first`, `worst`, last 16 samples) and reports the overlay program warm-up
+  (`LIBFOPSLOP_OVERLAY_WARMUP=0` disables it); `renderer.pickStages` splits the last interaction pick into
+  static, self-avatar, remote-avatar and flexible milliseconds plus memo hits.
+  Memory: `GET /allocations?seconds=10&top=25` samples managed allocations for the window through the runtime's
+  GCAllocationTick events (no profiler needed) and returns the top types, threads (`render`, `ui`, `other`) and
+  thread/type pairs by sampled bytes, plus the real allocation rate; it shows what produces garbage, not what is
+  alive. `{"action":"collectGarbage"}` runs a blocking compacting collection including the LOH and returns heap
+  and working-set figures before and after, so `/memory` readings reflect live data. `scene.dynamicBasisReuses`
+  counts dynamic builds that reused a snapshot differing only by interpolated motion.
+  Shadow work is separate: `meshBuilds.shadowDrawStats` reports
   the most recent capture pass (`pass` = directional/spot/point), submitted batches/triangles, `blendCasters`
   (alpha-blended faces drawn with the official 0.598 cutoff), `mergedOpaqueRuns` (how many of the submitted
   draw calls were contiguous opaque static index runs merged into one submission; opaque casters are

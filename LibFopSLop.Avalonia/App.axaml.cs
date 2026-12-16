@@ -46,6 +46,7 @@ public partial class App : Application
 #endif
             var announcer = new AnnouncementService(settings);
             var viewModel = new MainViewModel(settings, announcer);
+            RegisterMemoryBudget(viewModel);
             var window = new MainWindow { DataContext = viewModel };
             s_diagnosticsServer = DiagnosticsServer.StartFromEnvironment(
                 viewModel,
@@ -60,6 +61,7 @@ public partial class App : Application
             desktop.Exit += (_, _) =>
             {
                 DiagnosticsTraceListener.Detach();
+                MemoryBudget.Shared.Dispose();
                 _ = s_diagnosticsServer?.DisposeAsync();
                 s_diagnosticsServer = null;
                 DiagnosticsHub.Shutdown();
@@ -98,6 +100,26 @@ public partial class App : Application
         }
 
         base.OnFrameworkInitializationCompleted();
+    }
+
+    /// <summary>
+    /// Registers the session-lifetime caches with the process memory budget (trimmed cheapest first under
+    /// pressure; see <see cref="MemoryBudget"/>) and starts its 2 s sampler. The viewport's static cell
+    /// cache registers itself.
+    /// </summary>
+    private static void RegisterMemoryBudget(MainViewModel viewModel)
+    {
+        var budget = MemoryBudget.Shared;
+        foreach (var cache in viewModel.Textures.TrimmableCaches)
+        {
+            budget.Register(cache);
+        }
+
+        budget.Register(viewModel.MapTiles.TrimmableCache);
+        budget.Register(viewModel.WorldTextureAssets);
+        budget.Register(viewModel.WorldGeometryAssets);
+        budget.Register(viewModel.RenderScene);
+        budget.Start();
     }
 
 #if DEBUG

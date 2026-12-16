@@ -8,23 +8,35 @@ namespace LibFopSLop.Avalonia.Services
     /// JPEG2000 bytes, so a warm start still pays the full decode for every texture; this cache skips both the
     /// network fetch and the decode. Entries are keyed by texture id and the decode dimension cap so the Low
     /// quality tier keeps its own smaller copies.
-    /// Version 3 stores the RGBA payload, the precomputed mip chain and the BC1/BC3 payload when the encoder
-    /// produced one; a warm start therefore skips mip generation and recompression too. It reuses the version-2
-    /// layout. Version-2 files are rejected: a decode conversion bug (Skia InstallPixels over a managed buffer)
+    /// Version 4 stores the base RGBA level and either the BC1/BC3 payload with its full mip chain or, when
+    /// the encoder produced no compressed payload, the precomputed RGBA mip chain. The RGBA mips of a
+    /// compressed entry are never written: the BC upload ignores them and the scene drops them at apply time,
+    /// so they only cost disk (~1.3 MB of a 1024 px entry). The base RGBA level stays because pick masks, the
+    /// alpha-mask verdict, sculpt maps and terrain PBR textures read it. A context without BC upload gets its
+    /// RGBA mips rebuilt by the texture service after the read.
+    /// Layout per file: magic, width, height, alpha flag, RGBA length, RGBA mip count, compression format,
+    /// compressed level count, then the RGBA block, the RGBA mip blocks and the compressed level blocks.
+    /// Version 3 (RGBA, RGBA mip chain and a compressed chain one level longer) is still read and, when it
+    /// carries a compressed payload, rewritten once as version 4 so warm entries shed their redundant mips.
+    /// Version-2 files are rejected: a decode conversion bug (Skia InstallPixels over a managed buffer)
     /// wrote all-zero RGBA into every entry, so reading them produced black/transparent textures. Version 1 files
-    /// (RGBA only) are still readable and are rebuilt through the old path. Layout per file: magic, width, height,
-    /// alpha flag, payload lengths, compression format, then the blocks.
+    /// (RGBA only) are still readable and are rebuilt through the old path.
     /// </summary>
     public sealed class DecodedTextureDiskCache
     {
-        private const long MaximumBytes = 512L * 1024 * 1024;
+        // Version-4 entries are ~4.7 MB (BC1) / ~5.4 MB (BC3) for 1024 px and ~1.2-1.4 MB for 512 px, down from
+        // 6.1-6.7 MB / 1.5-1.7 MB with the RGBA mips. 1 GB keeps roughly 190 full-size 1024 px or 750 512 px
+        // textures, enough for the working set of a busy region plus its neighbours on a warm start.
+        private const long MaximumBytes = 1024L * 1024 * 1024;
         private const int HeaderSizeV1 = 8 + 4 + 4 + 4 + 4;
-        private const int HeaderSizeV2 = 8 + 6 * 4;
+        private const int HeaderSizeV3 = 8 + 6 * 4;
+        private const int HeaderSizeV4 = 8 + 7 * 4;
         private const int MaximumDimension = 4096;
         private const int MaximumMipCount = 16;
 
         private static ReadOnlySpan<byte> MagicV1 => "LFTEX001"u8;
         private static ReadOnlySpan<byte> MagicV3 => "LFTEX003"u8;
+        private static ReadOnlySpan<byte> MagicV4 => "LFTEX004"u8;
 
         private readonly Lock _trimGate = new();
         private readonly string _directory;
@@ -41,28 +53,53 @@ namespace LibFopSLop.Avalonia.Services
             var path = PathFor(assetId, maximumDimension);
             try
             {
-                using var stream = new FileStream(
+                WorldTextureAsset? texture;
+                var legacyCompressed = false;
+                using (var stream = new FileStream(
                     path,
                     FileMode.Open,
                     FileAccess.Read,
                     FileShare.Read | FileShare.Delete,
                     65536,
-                    FileOptions.Asynchronous | FileOptions.SequentialScan);
-                if (stream.Length < HeaderSizeV1)
+                    FileOptions.Asynchronous | FileOptions.SequentialScan))
+                {
+                    if (stream.Length < HeaderSizeV1)
+                    {
+                        return null;
+                    }
+
+                    var magic = new byte[8];
+                    await stream.ReadExactlyAsync(magic, cancellationToken).ConfigureAwait(false);
+                    if (magic.AsSpan().SequenceEqual(MagicV4))
+                    {
+                        texture = await ReadLayeredAsync(stream, assetId, maximumDimension, legacyV3: false, cancellationToken).ConfigureAwait(false);
+                    }
+                    else if (magic.AsSpan().SequenceEqual(MagicV3))
+                    {
+                        texture = await ReadLayeredAsync(stream, assetId, maximumDimension, legacyV3: true, cancellationToken).ConfigureAwait(false);
+                        legacyCompressed = texture?.Compressed is not null;
+                    }
+                    else if (magic.AsSpan().SequenceEqual(MagicV1))
+                    {
+                        texture = await ReadV1Async(stream, assetId, maximumDimension, cancellationToken).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        texture = null;
+                    }
+                }
+
+                if (texture is null)
                 {
                     return null;
                 }
 
-                var magic = new byte[8];
-                await stream.ReadExactlyAsync(magic, cancellationToken).ConfigureAwait(false);
-                var texture = magic.AsSpan().SequenceEqual(MagicV3)
-                    ? await ReadV2Async(stream, assetId, maximumDimension, cancellationToken).ConfigureAwait(false)
-                    : magic.AsSpan().SequenceEqual(MagicV1)
-                        ? await ReadV1Async(stream, assetId, maximumDimension, cancellationToken).ConfigureAwait(false)
-                        : null;
-                if (texture is null)
+                if (legacyCompressed == true)
                 {
-                    return null;
+                    // One-time migration: rewrite the version-3 entry without its redundant RGBA mips. The
+                    // returned texture keeps the mips it was read with, so this read behaves exactly as before.
+                    await WriteAsync(texture, maximumDimension, CancellationToken.None).ConfigureAwait(false);
+                    return texture;
                 }
 
                 try
@@ -112,13 +149,19 @@ namespace LibFopSLop.Avalonia.Services
             return new WorldTextureAsset(assetId, width, height, rgba, hasAlpha);
         }
 
-        private static async Task<WorldTextureAsset?> ReadV2Async(
+        /// <summary>
+        /// Reads a version-3 or version-4 entry. Version 3 has no compressed level count: its compressed chain
+        /// always ran one level past the RGBA mip chain. Version 4 records the count, because a compressed
+        /// entry stores no RGBA mips at all.
+        /// </summary>
+        private static async Task<WorldTextureAsset?> ReadLayeredAsync(
             FileStream stream,
             Guid assetId,
             int maximumDimension,
+            bool legacyV3,
             CancellationToken cancellationToken)
         {
-            var header = new byte[HeaderSizeV2 - 8];
+            var header = new byte[(legacyV3 == true ? HeaderSizeV3 : HeaderSizeV4) - 8];
             await stream.ReadExactlyAsync(header, cancellationToken).ConfigureAwait(false);
             var width = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(0));
             var height = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(4));
@@ -126,6 +169,9 @@ namespace LibFopSLop.Avalonia.Services
             var rgbaLength = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(12));
             var mipCount = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(16));
             var compression = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(20));
+            var compressedLevelCount = legacyV3 == true
+                ? (compression == (int)WorldTextureCompression.None ? 0 : mipCount + 1)
+                :BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(24));
             if (width <= 0
                 || height <= 0
                 || width > maximumDimension
@@ -136,7 +182,10 @@ namespace LibFopSLop.Avalonia.Services
                 || (long)width * height * 4 != rgbaLength
                 || mipCount < 0
                 || mipCount > MaximumMipCount
-                || compression is < (int)WorldTextureCompression.None or > (int)WorldTextureCompression.Bc3)
+                || compression is < (int)WorldTextureCompression.None or > (int)WorldTextureCompression.Bc3
+                || (compression == (int)WorldTextureCompression.None
+                    ? compressedLevelCount != 0
+                    : compressedLevelCount is < 1 or > MaximumMipCount + 1))
             {
                 return null;
             }
@@ -163,8 +212,8 @@ namespace LibFopSLop.Avalonia.Services
             WorldCompressedTexture? compressed = null;
             if (compression != (int)WorldTextureCompression.None)
             {
-                var levels = new List<byte[]>(mipCount + 1);
-                for (var index = 0; index <= mipCount; index++)
+                var levels = new List<byte[]>(compressedLevelCount);
+                for (var index = 0; index < compressedLevelCount; index++)
                 {
                     var level = await ReadBlockAsync(stream, rgbaLength, cancellationToken).ConfigureAwait(false);
                     if (level is null)
@@ -222,15 +271,17 @@ namespace LibFopSLop.Avalonia.Services
                 return;
             }
 
-            var mips = ValidMipLevels(texture);
-            var compressed = ValidCompressed(texture, mips);
+            // A compressed payload makes the RGBA mips redundant: BC uploads never read them, and a context
+            // without BC rebuilds them from the base level after the read.
+            var compressed = ValidCompressed(texture);
+            var mips = compressed is null ? ValidMipLevels(texture) : null;
             var path = PathFor(texture.Id, maximumDimension);
             var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
                 Directory.CreateDirectory(_directory);
-                var header = new byte[HeaderSizeV2];
-                MagicV3.CopyTo(header);
+                var header = new byte[HeaderSizeV4];
+                MagicV4.CopyTo(header);
                 BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(8), texture.Width);
                 BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(12), texture.Height);
                 BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(16), texture.HasAlpha ? 1 : 0);
@@ -239,6 +290,7 @@ namespace LibFopSLop.Avalonia.Services
                 BinaryPrimitives.WriteInt32LittleEndian(
                     header.AsSpan(28),
                     compressed is null ? (int)WorldTextureCompression.None : (int)compressed.Format);
+                BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(32), compressed?.Levels.Count ?? 0);
                 using (var stream = new FileStream(
                     temporary,
                     FileMode.CreateNew,
@@ -308,13 +360,13 @@ namespace LibFopSLop.Avalonia.Services
             return [.. mips];
         }
 
-        private static WorldCompressedTexture? ValidCompressed(WorldTextureAsset texture, List<byte[]>? mips)
+        private static WorldCompressedTexture? ValidCompressed(WorldTextureAsset texture)
         {
             if (texture.Compressed is not { } compressed
                 || compressed.Width != texture.Width
                 || compressed.Height != texture.Height
                 || compressed.Format is not (WorldTextureCompression.Bc1 or WorldTextureCompression.Bc3)
-                || compressed.Levels.Count != (mips?.Count ?? 0) + 1)
+                || compressed.Levels.Count is < 1 or > MaximumMipCount + 1)
             {
                 return null;
             }

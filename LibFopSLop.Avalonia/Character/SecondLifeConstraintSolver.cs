@@ -42,6 +42,12 @@ namespace LibFopSLop.Avalonia.Character
         public bool Active { get; set; }
 
         public long LastSolveTimestamp { get; set; }
+
+        /// <summary>
+        /// The list <see cref="SecondLifeConstraintSolver.TrySolve"/> hands back; refilled by each successful solve on
+        /// this state (failed solves leave it untouched), so a per-tick solve does not allocate.
+        /// </summary>
+        internal List<(int Index, Quaternion Rotation)> OverrideBuffer { get; } = new(MaximumChainLength + 1);
     }
 
     /// <summary>A ground target in the avatar-root-relative pose frame, position and surface normal.</summary>
@@ -160,7 +166,8 @@ namespace LibFopSLop.Avalonia.Character
             ArgumentNullException.ThrowIfNull(pose);
             ArgumentNullException.ThrowIfNull(constraint);
             ArgumentNullException.ThrowIfNull(state);
-            overrides = [];
+            // Valid until the next successful solve on this state; callers consume it immediately.
+            overrides = state.OverrideBuffer;
             if (state.Initialized == false)
             {
                 return false;
@@ -251,8 +258,13 @@ namespace LibFopSLop.Avalonia.Character
             state.LastSolveTimestamp = now;
             deltaSeconds = Math.Clamp(deltaSeconds, 0.001f, 0.25f);
 
-            var positions = new Vector3[chainLength + 1];
-            var velocities = new Vector3[chainLength];
+            // Chains are at most MaximumChainLength (checked at initialization), so the solve scratch lives on
+            // the stack instead of four small arrays per constraint per tick.
+            Span<Vector3> positions = stackalloc Vector3[SecondLifeConstraintRuntime.MaximumChainLength + 1];
+            positions = positions[..(chainLength + 1)];
+            Span<Vector3> velocities = stackalloc Vector3[SecondLifeConstraintRuntime.MaximumChainLength];
+            velocities = velocities[..chainLength];
+            velocities.Clear();
             var sourceToTarget = targetPos - sourcePos;
             positions[0] = Vector3.Lerp(sourcePos, targetPos, weight);
             positions[chainLength] = rootPos;
@@ -297,8 +309,10 @@ namespace LibFopSLop.Avalonia.Character
 
             // Rotation fixup from the chain root down to the volume, using the parent world rotation
             // updated by the previous (higher) iteration.
-            var worldRotations = new Quaternion[chainLength + 1];
-            var worldPositions = new Vector3[chainLength + 1];
+            Span<Quaternion> worldRotations = stackalloc Quaternion[SecondLifeConstraintRuntime.MaximumChainLength + 1];
+            worldRotations = worldRotations[..(chainLength + 1)];
+            Span<Vector3> worldPositions = stackalloc Vector3[SecondLifeConstraintRuntime.MaximumChainLength + 1];
+            worldPositions = worldPositions[..(chainLength + 1)];
             for (var joint = 0; joint <= chainLength; joint++)
             {
                 worldRotations[joint] = Quaternion.Normalize(Quaternion.CreateFromRotationMatrix(pose.WorldRotations[indexes[joint]]));
@@ -311,7 +325,7 @@ namespace LibFopSLop.Avalonia.Character
                 : Quaternion.Identity;
             var oldVolumeParentWorld = worldRotations[0];
 
-            overrides = new List<(int Index, Quaternion Rotation)>(chainLength + 1);
+            overrides.Clear();
             for (var joint = chainLength; joint > 0; joint--)
             {
                 var currentIndex = indexes[joint];

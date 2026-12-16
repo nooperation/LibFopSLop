@@ -46,15 +46,20 @@ namespace LibFopSLop.Protocol.Udp
         public async ValueTask<byte[]> ReceiveAsync(CancellationToken ct)
         {
             var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(ReceiveBufferSize);
+            // Only the received prefix can hold datagram bytes, so clear just that instead of the whole 64 KiB rental per
+            // packet. A failed or cancelled receive still clears everything it might have used.
+            var written = ReceiveBufferSize;
             try
             {
                 var length = await _socket.ReceiveAsync(buffer.AsMemory(0, ReceiveBufferSize), SocketFlags.None, ct)
                     .ConfigureAwait(false);
+                written = length;
                 return buffer.AsSpan(0, length).ToArray();
             }
             finally
             {
-                System.Buffers.ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
+                buffer.AsSpan(0, written).Clear();
+                System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
             }
         }
 

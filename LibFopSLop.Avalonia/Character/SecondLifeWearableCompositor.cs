@@ -185,10 +185,7 @@ namespace LibFopSLop.Avalonia.Character
             else if (layerSet.ClearAlpha == true
                 || layerSet.Layers.Any(layer => layer.IsVisibilityMask == true))
             {
-                for (var index = 3; index < pixels.Length; index += 4)
-                {
-                    pixels[index] = 1;
-                }
+                World.WorldPixelAlpha.FillAlpha(pixels, 1);
             }
 
             foreach (var layer in layerSet.Layers)
@@ -225,10 +222,7 @@ namespace LibFopSLop.Avalonia.Character
                     if (invisible == true)
                     {
                         // lltexlayer.cpp: an IMG_INVISIBLE alpha mask hides the whole layer set.
-                        for (var index = 3; index < pixels.Length; index += 4)
-                        {
-                            pixels[index] = 0;
-                        }
+                        World.WorldPixelAlpha.FillAlpha(pixels, 0);
                     }
                 }
                 else if (string.IsNullOrEmpty(layer.StaticImageFileName) == false

@@ -1,0 +1,343 @@
+using LibFopSLop.Avalonia.Services;
+using LibFopSLop.Avalonia.World;
+
+namespace LibFopSLop.Avalonia.Tests;
+
+public sealed class MemoryBudgetTests
+{
+    private const long GiB = 1024L * 1024 * 1024;
+
+    private sealed class ManualTime : TimeProvider
+    {
+        public TimeSpan Now { get; set; }
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp() => Now.Ticks;
+    }
+
+    private sealed class FixedStatus : IMemoryStatusProvider
+    {
+        public MemoryStatus Status { get; set; }
+
+        public MemoryStatus Sample() => Status;
+    }
+
+    private sealed class RecordingCache(string name, int priority, long freed, List<string> calls) : ITrimmableCache
+    {
+        public string Name { get; } = name;
+
+        public int TrimPriority { get; } = priority;
+
+        public long EstimatedBytes => freed;
+
+        public List<MemoryPressure> Levels { get; } = [];
+
+        public long Trim(MemoryPressure level)
+        {
+            calls.Add(Name);
+            Levels.Add(level);
+            return freed;
+        }
+    }
+
+    private static MemoryStatus Process(long processBytes, int gen2 = 0)
+    {
+        // No machine-load signal: only the process ratio drives the level.
+        return new MemoryStatus(16 * GiB, 0, 0, processBytes, gen2);
+    }
+
+    private static MemoryBudget CreateBudget(
+        FixedStatus status,
+        ManualTime time,
+        long budgetBytes,
+        Action? compact = null,
+        bool trimming = true)
+    {
+        var options = new MemoryBudgetOptions
+        {
+            OverrideBytes = budgetBytes,
+            TrimmingEnabled = trimming,
+        };
+        return new MemoryBudget(options, status, time, compact ?? (() => { }));
+    }
+
+    [Fact]
+    public void BudgetIsFortyPercentOfPhysicalMemoryClampedToTwoAndEightGigabytes()
+    {
+        var options = new MemoryBudgetOptions();
+
+        Assert.Equal((long)(16 * GiB * 0.4), MemoryBudget.ComputeBudget(16 * GiB, options));
+        Assert.Equal(2 * GiB, MemoryBudget.ComputeBudget(4 * GiB, options));
+        Assert.Equal(8 * GiB, MemoryBudget.ComputeBudget(64 * GiB, options));
+        Assert.Equal(2 * GiB, MemoryBudget.ComputeBudget(0, options));
+        Assert.Equal(3 * GiB, MemoryBudget.ComputeBudget(64 * GiB, options with { OverrideBytes = 3 * GiB }));
+    }
+
+    [Fact]
+    public void ProcessRatioUsesHysteresisBetweenLevels()
+    {
+        var budget = 10 * GiB;
+        MemoryPressure Next(MemoryPressure previous, double gigabytes) =>
+            MemoryBudget.ComputePressure(previous, Process((long)(gigabytes * GiB)), budget);
+
+        // Elevated enters at 85% and holds until below 75%.
+        Assert.Equal(MemoryPressure.Normal, Next(MemoryPressure.Normal, 8.0));
+        Assert.Equal(MemoryPressure.Elevated, Next(MemoryPressure.Normal, 8.6));
+        Assert.Equal(MemoryPressure.Elevated, Next(MemoryPressure.Elevated, 8.0));
+        Assert.Equal(MemoryPressure.Normal, Next(MemoryPressure.Elevated, 7.4));
+
+        // Critical enters at 100% and holds until below 90%, then falls back to Elevated.
+        Assert.Equal(MemoryPressure.Elevated, Next(MemoryPressure.Elevated, 9.6));
+        Assert.Equal(MemoryPressure.Critical, Next(MemoryPressure.Elevated, 10.0));
+        Assert.Equal(MemoryPressure.Critical, Next(MemoryPressure.Critical, 9.2));
+        Assert.Equal(MemoryPressure.Elevated, Next(MemoryPressure.Critical, 8.9));
+        Assert.Equal(MemoryPressure.Normal, Next(MemoryPressure.Critical, 7.0));
+    }
+
+    [Fact]
+    public void MachineMemoryLoadRaisesPressureWithHysteresis()
+    {
+        var total = 100 * GiB;
+        var high = 90 * GiB;
+        MemoryPressure Next(MemoryPressure previous, long loadGigabytes) =>
+            MemoryBudget.ComputePressure(
+                previous,
+                new MemoryStatus(total, loadGigabytes * GiB, high, 1 * GiB, 0),
+                8 * GiB);
+
+        Assert.Equal(MemoryPressure.Critical, Next(MemoryPressure.Normal, 90));
+        Assert.Equal(MemoryPressure.Critical, Next(MemoryPressure.Critical, 88));
+        Assert.Equal(MemoryPressure.Elevated, Next(MemoryPressure.Critical, 86));
+        Assert.Equal(MemoryPressure.Normal, Next(MemoryPressure.Normal, 84));
+        Assert.Equal(MemoryPressure.Elevated, Next(MemoryPressure.Normal, 86));
+        Assert.Equal(MemoryPressure.Elevated, Next(MemoryPressure.Elevated, 81));
+        Assert.Equal(MemoryPressure.Normal, Next(MemoryPressure.Elevated, 79));
+
+        // Without a high-load threshold the machine signal is ignored.
+        Assert.Equal(
+            MemoryPressure.Normal,
+            MemoryBudget.ComputePressure(MemoryPressure.Normal, new MemoryStatus(total, 99 * GiB, 0, 1 * GiB, 0), 8 * GiB));
+    }
+
+    [Fact]
+    public void CriticalTrimsEveryCacheInPriorityOrderAndCompacts()
+    {
+        var status = new FixedStatus { Status = Process(1100) };
+        var time = new ManualTime();
+        var compactions = 0;
+        using var budget = CreateBudget(status, time, 1000, () => compactions++);
+        var calls = new List<string>();
+        var scene = new RecordingCache("scene", 40, 10, calls);
+        var ui = new RecordingCache("ui", 0, 10, calls);
+        var geometry = new RecordingCache("geometry", 20, 10, calls);
+        var textures = new RecordingCache("textures", 10, 10, calls);
+        budget.Register(scene);
+        budget.Register(ui);
+        budget.Register(geometry);
+        budget.Register(textures);
+        budget.Register(ui);
+
+        budget.Tick();
+
+        Assert.Equal(MemoryPressure.Critical, budget.Level);
+        Assert.Equal(new[] { "ui", "textures", "geometry", "scene" }, calls);
+        Assert.All(ui.Levels, level => Assert.Equal(MemoryPressure.Critical, level));
+        Assert.Equal(1, compactions);
+        GC.KeepAlive(scene);
+        GC.KeepAlive(geometry);
+        GC.KeepAlive(textures);
+    }
+
+    [Fact]
+    public void ElevatedStopsOnceTheExcessOverTheLowWatermarkIsReleased()
+    {
+        // 900 of 1000: Elevated; the low watermark is 750, so 150 bytes must go.
+        var status = new FixedStatus { Status = Process(900) };
+        var time = new ManualTime();
+        var compactions = 0;
+        using var budget = CreateBudget(status, time, 1000, () => compactions++);
+        var calls = new List<string>();
+        var cheap = new RecordingCache("cheap", 0, 200, calls);
+        var costly = new RecordingCache("costly", 40, 200, calls);
+        budget.Register(costly);
+        budget.Register(cheap);
+
+        budget.Tick();
+
+        Assert.Equal(MemoryPressure.Elevated, budget.Level);
+        Assert.Equal(new[] { "cheap" }, calls);
+        Assert.Equal(MemoryPressure.Elevated, cheap.Levels.Single());
+        Assert.Equal(0, compactions);
+        GC.KeepAlive(costly);
+    }
+
+    [Fact]
+    public void ElevatedDoesNotRetrimUntilAGen2CollectionReflectsTheLastTrim()
+    {
+        var status = new FixedStatus { Status = Process(900, gen2: 5) };
+        var time = new ManualTime();
+        using var budget = CreateBudget(status, time, 1000);
+        var calls = new List<string>();
+        var cache = new RecordingCache("cache", 0, 200, calls);
+        budget.Register(cache);
+
+        budget.Tick();
+        Assert.Single(calls);
+
+        // Within the Elevated trim interval: nothing.
+        time.Now = TimeSpan.FromSeconds(5);
+        budget.Tick();
+        Assert.Single(calls);
+
+        // Interval passed but no gen2 yet: the 200 bytes already released cover the 150 excess.
+        time.Now = TimeSpan.FromSeconds(12);
+        budget.Tick();
+        Assert.Single(calls);
+
+        // A gen2 ran and the process is still over the watermark: trim again.
+        status.Status = Process(900, gen2: 6);
+        time.Now = TimeSpan.FromSeconds(24);
+        budget.Tick();
+        Assert.Equal(2, calls.Count);
+    }
+
+    [Fact]
+    public void CompactionIsRateLimitedAndBacksOffWhenItRecoversLittle()
+    {
+        var status = new FixedStatus { Status = Process(1100) };
+        var time = new ManualTime();
+        var compactions = 0;
+        using var budget = CreateBudget(status, time, 1000, () => compactions++);
+
+        budget.Tick();
+        Assert.Equal(1, compactions);
+
+        time.Now = TimeSpan.FromSeconds(2);
+        budget.Tick();
+        time.Now = TimeSpan.FromSeconds(29);
+        budget.Tick();
+        Assert.Equal(1, compactions);
+
+        // Nothing was recovered, so the 30 s interval doubled to 60 s.
+        time.Now = TimeSpan.FromSeconds(31);
+        budget.Tick();
+        Assert.Equal(1, compactions);
+
+        time.Now = TimeSpan.FromSeconds(60);
+        budget.Tick();
+        Assert.Equal(2, compactions);
+
+        // Next interval is 120 s.
+        time.Now = TimeSpan.FromSeconds(150);
+        budget.Tick();
+        Assert.Equal(2, compactions);
+        time.Now = TimeSpan.FromSeconds(180);
+        budget.Tick();
+        Assert.Equal(3, compactions);
+    }
+
+    [Fact]
+    public void EffectiveCompactionKeepsTheBaseInterval()
+    {
+        var status = new FixedStatus { Status = Process(1100) };
+        var time = new ManualTime();
+        var compactions = 0;
+        using var budget = CreateBudget(status, time, 1000, () =>
+        {
+            compactions++;
+            status.Status = Process(600);
+        });
+
+        budget.Tick();
+        Assert.Equal(1, compactions);
+
+        status.Status = Process(1100);
+        time.Now = TimeSpan.FromSeconds(30);
+        budget.Tick();
+        Assert.Equal(2, compactions);
+    }
+
+    [Fact]
+    public void MonitorOnlyModeNeverTrimsOrCompacts()
+    {
+        var status = new FixedStatus { Status = Process(1100) };
+        var time = new ManualTime();
+        var compactions = 0;
+        using var budget = CreateBudget(status, time, 1000, () => compactions++, trimming: false);
+        var calls = new List<string>();
+        var cache = new RecordingCache("cache", 0, 200, calls);
+        budget.Register(cache);
+
+        budget.Tick();
+
+        Assert.Equal(MemoryPressure.Critical, budget.Level);
+        Assert.Empty(calls);
+        Assert.Equal(0, compactions);
+    }
+
+    [Fact]
+    public void NormalPressureLeavesCachesAlone()
+    {
+        var status = new FixedStatus { Status = Process(500) };
+        var time = new ManualTime();
+        using var budget = CreateBudget(status, time, 1000);
+        var calls = new List<string>();
+        var cache = new RecordingCache("cache", 0, 200, calls);
+        budget.Register(cache);
+
+        budget.Tick();
+
+        Assert.Equal(MemoryPressure.Normal, budget.Level);
+        Assert.Empty(calls);
+        Assert.NotNull(budget.Describe());
+    }
+
+    [Fact]
+    public async Task UiImageCacheTrimToEvictsLeastRecentlyUsedCompletedEntries()
+    {
+        var cache = new UiImageCache<string, byte[]>(16, 1024, value => value.LongLength);
+        await cache.GetOrAdd("old", _ => Task.FromResult<byte[]?>(new byte[100]));
+        await cache.GetOrAdd("middle", _ => Task.FromResult<byte[]?>(new byte[100]));
+        await cache.GetOrAdd("new", _ => Task.FromResult<byte[]?>(new byte[100]));
+        await cache.GetOrAdd("old", _ => Task.FromResult<byte[]?>(new byte[1]));
+
+        var released = cache.TrimTo(150);
+
+        Assert.Equal(200L, released);
+        Assert.Equal(100L, cache.RetainedBytes);
+        Assert.Equal(1, cache.Count);
+        Assert.Equal(100, (await cache.GetOrAdd("old", _ => Task.FromResult<byte[]?>(new byte[1])))!.Length);
+    }
+
+    [Fact]
+    public void SceneTrimKeepsActiveAndRetainedTextures()
+    {
+        var scene = new WorldScene();
+        var cold = Guid.NewGuid();
+        var active = Guid.NewGuid();
+        var retained = Guid.NewGuid();
+        var recent = Guid.NewGuid();
+        scene.ApplyTexture(new WorldTextureAsset(cold, 4, 4, new byte[64], false));
+        scene.ApplyTexture(new WorldTextureAsset(active, 4, 4, new byte[64], false));
+        scene.ApplyTexture(new WorldTextureAsset(retained, 4, 4, new byte[64], false) { Retain = true });
+        scene.ApplyTexture(new WorldTextureAsset(recent, 4, 4, new byte[64], false));
+
+        // Before the renderer reports its active set nothing is evicted.
+        Assert.Equal(0, scene.TrimInactiveTextures(0));
+        Assert.Equal(4, scene.TextureCount);
+
+        scene.SetActiveTextureIds(new HashSet<Guid> { active });
+        var perTexture = scene.TextureBytes / 4;
+
+        // Least recently used first: the cold texture goes before the recent one.
+        Assert.Equal(perTexture, scene.TrimInactiveTextures(scene.TextureBytes - 1));
+        Assert.False(scene.TryGetTexture(cold, out _));
+        Assert.True(scene.TryGetTexture(recent, out _));
+
+        scene.TrimInactiveTextures(0);
+        Assert.Equal(2, scene.TextureCount);
+        Assert.True(scene.TryGetTexture(active, out _));
+        Assert.True(scene.TryGetTexture(retained, out _));
+    }
+}

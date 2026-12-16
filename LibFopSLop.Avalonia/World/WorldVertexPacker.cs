@@ -1,5 +1,7 @@
 using System.Buffers.Binary;
 using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace LibFopSLop.Avalonia.World
 {
@@ -21,7 +23,88 @@ namespace LibFopSLop.Avalonia.World
         public const int TextureCoordinate3ByteOffset = 32;
         public const int ColorByteOffset = 36;
 
+        /// <summary>
+        /// Writes all <see cref="Stride"/> bytes of one vertex, including the zero pad after the colour, so
+        /// callers may pack into uninitialized buffers.
+        /// </summary>
         public static void Write(Span<byte> destination, int offset, in WorldVertex vertex)
+        {
+            // One bounds check and one unaligned 44-byte store instead of twenty sliced component writes. The
+            // layout is little-endian like the GL attribute formats; big-endian hosts keep the byte-wise path.
+            if (BitConverter.IsLittleEndian == false)
+            {
+                WriteBytewise(destination, offset, in vertex);
+                return;
+            }
+
+            var target = destination.Slice(offset, Stride);
+            var packed = new PackedVertex
+            {
+                Position = vertex.Position,
+                Normal = PackNormal(vertex.Normal),
+                TextureCoordinate = vertex.TextureCoordinate,
+                TextureCoordinate1 = PackHalfPair(vertex.TextureCoordinate1),
+                TextureCoordinate2 = PackHalfPair(vertex.TextureCoordinate2),
+                TextureCoordinate3 = PackHalfPair(vertex.TextureCoordinate3),
+                Color = PackColor(vertex.Color),
+                Pad = 0,
+            };
+            Unsafe.WriteUnaligned(ref MemoryMarshal.GetReference(target), packed);
+        }
+
+        /// <summary>Allocates a packed buffer for <paramref name="vertexCount"/> vertices without zeroing it.</summary>
+        public static byte[] AllocatePacked(int vertexCount)
+        {
+            return GC.AllocateUninitializedArray<byte>(checked(vertexCount * Stride));
+        }
+
+        [StructLayout(LayoutKind.Explicit, Size = Stride)]
+        private struct PackedVertex
+        {
+            [FieldOffset(0)] public Vector3 Position;
+            [FieldOffset(NormalByteOffset)] public uint Normal;
+            [FieldOffset(TextureCoordinateByteOffset)] public Vector2 TextureCoordinate;
+            [FieldOffset(TextureCoordinate1ByteOffset)] public uint TextureCoordinate1;
+            [FieldOffset(TextureCoordinate2ByteOffset)] public uint TextureCoordinate2;
+            [FieldOffset(TextureCoordinate3ByteOffset)] public uint TextureCoordinate3;
+            [FieldOffset(ColorByteOffset)] public uint Color;
+            [FieldOffset(ColorByteOffset + 4)] public uint Pad;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static uint PackNormal(Vector3 normal)
+        {
+            return PackNormalComponent(normal.X)
+                | ((uint)PackNormalComponent(normal.Y) << 8)
+                | ((uint)PackNormalComponent(normal.Z) << 16);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static uint PackColor(Vector4 color)
+        {
+            // Opaque white is the colour of almost every prim and avatar vertex.
+            if (color == Vector4.One)
+            {
+                return uint.MaxValue;
+            }
+
+            return PackColorComponent(color.X)
+                | ((uint)PackColorComponent(color.Y) << 8)
+                | ((uint)PackColorComponent(color.Z) << 16)
+                | ((uint)PackColorComponent(color.W) << 24);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static uint PackHalfPair(Vector2 value)
+        {
+            // UV2/UV3 are zero for nearly every vertex; +0 converts to the all-zero half, so skip the software
+            // float→half conversion for it (-0 still takes the conversion and keeps its sign bit).
+            var x = BitConverter.SingleToUInt32Bits(value.X) == 0 ? (ushort)0 : BitConverter.HalfToUInt16Bits((Half)value.X);
+            var y = BitConverter.SingleToUInt32Bits(value.Y) == 0 ? (ushort)0 : BitConverter.HalfToUInt16Bits((Half)value.Y);
+            return x | ((uint)y << 16);
+        }
+
+        internal static void WriteBytewise(Span<byte> destination, int offset, in WorldVertex vertex)
         {
             BinaryPrimitives.WriteSingleLittleEndian(destination.Slice(offset, sizeof(float)), vertex.Position.X);
             BinaryPrimitives.WriteSingleLittleEndian(destination.Slice(offset + 4, sizeof(float)), vertex.Position.Y);
@@ -42,6 +125,7 @@ namespace LibFopSLop.Avalonia.World
             destination[offset + ColorByteOffset + 1] = PackColorComponent(vertex.Color.Y);
             destination[offset + ColorByteOffset + 2] = PackColorComponent(vertex.Color.Z);
             destination[offset + ColorByteOffset + 3] = PackColorComponent(vertex.Color.W);
+            BinaryPrimitives.WriteUInt32LittleEndian(destination.Slice(offset + ColorByteOffset + 4, sizeof(uint)), 0);
         }
 
         /// <summary>Reads a vertex position back out of a packed cell (picking without the full vertex).</summary>

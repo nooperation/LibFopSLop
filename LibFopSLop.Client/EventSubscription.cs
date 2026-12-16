@@ -44,7 +44,11 @@ namespace LibFopSLop.Client
     internal sealed class ClientEventHub : ChannelWriter<ClientEvent>
     {
         private readonly Lock _gate = new();
-        private readonly Dictionary<long, (Func<ClientEvent, bool> Publish, Action<Exception?> Complete)> _subscriptions = [];
+        private readonly Dictionary<long, Subscriber> _subscriptions = [];
+        // Subscribers that accept each concrete event type, built on first publish and dropped whenever the
+        // subscriber set changes. The viewer holds ~125 typed subscriptions; without this every event invoked
+        // every subscription's delegate just for it to reject the type.
+        private readonly Dictionary<Type, Subscriber[]> _subscribersByType = [];
         private readonly Channel<ClientEvent> _legacy = Channel.CreateBounded<ClientEvent>(new BoundedChannelOptions(512)
         {
             FullMode = BoundedChannelFullMode.DropOldest,
@@ -63,7 +67,8 @@ namespace LibFopSLop.Client
                 ObjectDisposedException.ThrowIf(_closed, this);
                 var id = ++_nextId;
                 var subscription = new EventSubscription<T>(capacity, () => Unsubscribe(id));
-                _subscriptions.Add(id, (subscription.Publish, subscription.Complete));
+                _subscriptions.Add(id, new Subscriber(id, typeof(T), subscription.Publish, subscription.Complete));
+                _subscribersByType.Clear();
                 return subscription;
             }
         }
@@ -77,13 +82,26 @@ namespace LibFopSLop.Client
                     return false;
                 }
 
-                foreach (var (id, subscription) in _subscriptions)
+                var eventType = item.GetType();
+                if (_subscribersByType.TryGetValue(eventType, out var subscribers) == false)
                 {
-                    if (subscription.Publish(item) == false)
+                    subscribers = _subscriptions.Values.Where(candidate => candidate.EventType.IsAssignableFrom(eventType)).ToArray();
+                    _subscribersByType[eventType] = subscribers;
+                }
+
+                var removed = false;
+                foreach (var subscription in subscribers)
+                {
+                    if (subscription.Publish(item) == false && _subscriptions.Remove(subscription.Id) == true)
                     {
-                        _subscriptions.Remove(id);
+                        removed = true;
                         subscription.Complete(new InvalidOperationException("The event subscription fell behind. Subscribe again and rebuild any derived state."));
                     }
+                }
+
+                if (removed == true)
+                {
+                    _subscribersByType.Clear();
                 }
 
                 return true;
@@ -111,6 +129,7 @@ namespace LibFopSLop.Client
                 }
 
                 _subscriptions.Clear();
+                _subscribersByType.Clear();
                 return _legacy.Writer.TryComplete(error);
             }
         }
@@ -121,9 +140,12 @@ namespace LibFopSLop.Client
             {
                 if (_subscriptions.Remove(id, out var subscription))
                 {
+                    _subscribersByType.Clear();
                     subscription.Complete(null);
                 }
             }
         }
+
+        private sealed record Subscriber(long Id, Type EventType, Func<ClientEvent, bool> Publish, Action<Exception?> Complete);
     }
 }

@@ -92,6 +92,13 @@ namespace LibFopSLop.Avalonia.World
         public IReadOnlyDictionary<int, WorldAvatarLocalBounds>? AvatarBounds { get; init; }
 
         /// <summary>
+        /// Avatar overlays only: the contiguous vertex slice each avatar root (and the region-space attachments
+        /// on root 0) contributed, in vertex order. The remote overlay upload keeps unchanged slices resident in
+        /// its GPU arena and writes only the changed ones. Null for other meshes.
+        /// </summary>
+        public IReadOnlyList<WorldAvatarMeshSegment>? AvatarSegments { get; init; }
+
+        /// <summary>
         /// Static geometry partitioned by 32 m region cell (base terrain/water is cell -1). Each cell owns
         /// its vertices, batched local indices and local batch runs, so neither rebuilding nor GPU upload
         /// needs a merged array. Empty for non-static builds.
@@ -323,16 +330,17 @@ namespace LibFopSLop.Avalonia.World
 
     public static class SecondLifeCoordinates
     {
-        private static readonly Matrix4x4 s_toRender = new(
+        /// <summary>The fixed axis swap as a matrix; production code uses the swizzles below, tests use it as reference.</summary>
+        internal static readonly Matrix4x4 ToRenderMatrix = new(
             1, 0, 0, 0,
             0, 0, -1, 0,
             0, 1, 0, 0,
             0, 0, 0, 1);
 
-        // s_toRender is a rotation, so its inverse is its transpose.
-        private static readonly Matrix4x4 s_toSecondLife = Matrix4x4.Transpose(s_toRender);
+        // ToRenderMatrix is a rotation, so its inverse is its transpose.
+        internal static readonly Matrix4x4 ToSecondLifeMatrix = Matrix4x4.Transpose(ToRenderMatrix);
 
-        // s_toRender is the fixed axis swap (x, y, z) -> (x, z, -y); these avoid a full 4x4
+        // ToRenderMatrix is the fixed axis swap (x, y, z) -> (x, z, -y); these avoid a full 4x4
         // transform per vertex/particle in the hot build loops.
         public static Vector3 ToRenderPosition(Vector3 position)
         {
@@ -351,7 +359,15 @@ namespace LibFopSLop.Avalonia.World
         /// </summary>
         public static Matrix4x4 ToRenderSpaceTransform(Matrix4x4 secondLifeTransform)
         {
-            return s_toSecondLife * secondLifeTransform * s_toRender;
+            // C maps render axis 0 <- SL 0, 1 <- SL 2, 2 <- -SL 1 (row 3/column 3 unchanged), so
+            // C⁻¹ * T * C is the signed permutation R[i,j] = s_i * s_j * T[σ(i), σ(j)] with σ = (0, 2, 1, 3)
+            // and s = (+, +, -, +): element moves instead of two full 4x4 multiplies.
+            ref readonly var t = ref secondLifeTransform;
+            return new Matrix4x4(
+                t.M11, t.M13, -t.M12, t.M14,
+                t.M31, t.M33, -t.M32, t.M34,
+                -t.M21, -t.M23, t.M22, -t.M24,
+                t.M41, t.M43, -t.M42, t.M44);
         }
 
         /// <summary>
@@ -360,14 +376,14 @@ namespace LibFopSLop.Avalonia.World
         /// </summary>
         public static Matrix4x4 CreateRenderSpaceRigidDelta(WorldRigidPose from, WorldRigidPose to)
         {
-            var fromRoot = Matrix4x4.CreateFromQuaternion(Quaternion.Normalize(from.Rotation)) * Matrix4x4.CreateTranslation(from.Position);
-            var toRoot = Matrix4x4.CreateFromQuaternion(Quaternion.Normalize(to.Rotation)) * Matrix4x4.CreateTranslation(to.Position);
-            if (Matrix4x4.Invert(fromRoot, out var inverseFrom) == false || Matrix4x4.Invert(s_toRender, out var toSecondLife) == false)
-            {
-                return Matrix4x4.Identity;
-            }
-
-            return toSecondLife * inverseFrom * toRoot * s_toRender;
+            // inverse(from) * to for rigid poses, composed directly: rotation conj(qFrom) then qTo, and the
+            // translation that maps from.Position onto to.Position. No general 4x4 inversion is needed.
+            var fromRotation = Quaternion.Normalize(from.Rotation);
+            var toRotation = Quaternion.Normalize(to.Rotation);
+            var rotation = Quaternion.Concatenate(Quaternion.Conjugate(fromRotation), toRotation);
+            var delta = Matrix4x4.CreateFromQuaternion(rotation);
+            delta.Translation = to.Position - Vector3.Transform(from.Position, rotation);
+            return ToRenderSpaceTransform(delta);
         }
 
         public static Vector3 ToRenderDirection(Vector3 direction)
@@ -928,6 +944,15 @@ namespace LibFopSLop.Avalonia.World
         private static long s_lastContentReuseAlphaMismatch;
         private static long s_lastContentReuseCameraMismatch;
         private static long s_lastContentReuseFragmentMismatch;
+        // Cell assembly split of the last static build: from scratch, patched from the previous
+        // assembly's arrays (same fragment layout), or sharing its vertex-side arrays (identical
+        // fragments, texture-alpha change); plus bytes allocated by assembly and bytes served from the
+        // cache's retired-buffer pool instead.
+        private static long s_lastAssemblyFullCells;
+        private static long s_lastAssemblyPatchedCells;
+        private static long s_lastAssemblySharedCells;
+        private static long s_lastAssemblyAllocBytes;
+        private static long s_lastAssemblyPooledBytes;
         private static long s_lastObjectsReused;
         private static long s_lastObjectsTessellated;
         private static long s_lastCellObjectLoopMilliseconds;
@@ -986,6 +1011,12 @@ namespace LibFopSLop.Avalonia.World
             public long ObjectsReused;
             public long ObjectsTessellated;
             public int ContentReuseKind;
+            /// <summary>0 = nothing assembled (content reused or empty cell), else StaticAssemblyFull/Patched/Shared.</summary>
+            public int AssemblyMode;
+            /// <summary>Bytes allocated by AssembleStaticCell for this cell (thread allocation counter).</summary>
+            public long AssemblyAllocBytes;
+            /// <summary>Bytes of assembly arrays served from the cache's buffer pool instead of allocated.</summary>
+            public long AssemblyPooledBytes;
         }
 
         private sealed class StaticCellBuildContext
@@ -1002,6 +1033,8 @@ namespace LibFopSLop.Avalonia.World
             public required long[] CellSerials;
             public required IReadOnlyDictionary<Guid, StaticObjectGeometry>?[] CellObjectCaches;
             public required StaticCellAssembly?[] PreviousAssemblies;
+            /// <summary>Released assembly arrays to rent from (owned by the static cell cache).</summary>
+            public StaticCellBufferPool? BufferPool;
             public required IReadOnlyDictionary<(int X, int Y), WorldTerrainPatch>? GrassTerrain;
             public required int[] Cells;
             public required StaticCellBuildOutcome?[] Outcomes;
@@ -1230,6 +1263,21 @@ namespace LibFopSLop.Avalonia.World
         public static long LastContentReuseCameraMismatch => Interlocked.Read(ref s_lastContentReuseCameraMismatch);
 
         public static long LastContentReuseFragmentMismatch => Interlocked.Read(ref s_lastContentReuseFragmentMismatch);
+
+        /// <summary>Cells assembled from scratch in the last build (no previous assembly with a matching layout).</summary>
+        public static long LastAssemblyFullCells => Interlocked.Read(ref s_lastAssemblyFullCells);
+
+        /// <summary>Cells patched from the previous assembly in the last build (unchanged fragment ranges block-copied).</summary>
+        public static long LastAssemblyPatchedCells => Interlocked.Read(ref s_lastAssemblyPatchedCells);
+
+        /// <summary>Cells that shared the previous assembly's vertex/pick arrays in the last build (identical fragments).</summary>
+        public static long LastAssemblySharedCells => Interlocked.Read(ref s_lastAssemblySharedCells);
+
+        /// <summary>Bytes allocated by cell assembly (packed/tag/index arrays and temporaries) in the last build.</summary>
+        public static long LastAssemblyAllocBytes => Interlocked.Read(ref s_lastAssemblyAllocBytes);
+
+        /// <summary>Bytes of cell assembly arrays rented from retired buffers instead of allocated in the last build.</summary>
+        public static long LastAssemblyPooledBytes => Interlocked.Read(ref s_lastAssemblyPooledBytes);
 
         /// <summary>Objects whose tessellation was replayed from a cell's per-object cache.</summary>
         public static long LastObjectsReused => Interlocked.Read(ref s_lastObjectsReused);
@@ -1859,6 +1907,10 @@ namespace LibFopSLop.Avalonia.World
                     && worldObject.Shape is not (WorldPrimitiveShape.Avatar or WorldPrimitiveShape.Tree or WorldPrimitiveShape.Grass)
                     && faceMaterials.All(material => material.PlanarMapping == false);
                 var firstMaterialSlot = slots.Count;
+                // LLFace::canRenderAsMask never auto-masks rigged faces (animesh, skinned meshes).
+                var allowAutoMask = isAnimeshObject == false
+                    && worldObject.Geometry?.Skin is null
+                    && worldObject.Shape != WorldPrimitiveShape.Avatar;
                 // Dynamic builds materialize only the face materials their vertices actually use
                 // (prims carry up to 45 face-material entries but emit a handful of faces), after
                 // tessellation remaps the vertex MaterialSlot values onto the compacted range.
@@ -1867,7 +1919,7 @@ namespace LibFopSLop.Avalonia.World
                     for (var faceIndex = 0; faceIndex < faceMaterials.Count; faceIndex++)
                     {
                         var material = faceMaterials[faceIndex];
-                        slots.Add(new MaterialSlot(material.ResolveTextureAlpha(scene.Textures), false, Array.Empty<Guid>(), Array.Empty<float>(), Array.Empty<float>())
+                        slots.Add(new MaterialSlot(material.ResolveTextureAlpha(scene.Textures, allowAutoMask), false, Array.Empty<Guid>(), Array.Empty<float>(), Array.Empty<float>())
                         {
                             FaceIndex = faceIndex,
                         });
@@ -2050,7 +2102,7 @@ namespace LibFopSLop.Avalonia.World
                                 };
                             }
 
-                            MaterializeUsedSlots(vertices, firstVertex, slots, firstMaterialSlot, faceMaterials, scene.Textures);
+                            MaterializeUsedSlots(vertices, firstVertex, slots, firstMaterialSlot, faceMaterials, scene.Textures, allowAutoMask);
 
                             // Worn volume prims follow the same per-avatar draw path: baking the base
                             // texture transform lets faces of one attachment that differ only by
@@ -2147,15 +2199,12 @@ namespace LibFopSLop.Avalonia.World
                 SetObjectId(vertices, firstVertex, worldObject.Id);
                 if (geometryFilter == WorldGeometryFilter.Flexible)
                 {
-                    MaterializeUsedSlots(vertices, firstVertex, slots, firstMaterialSlot, faceMaterials, scene.Textures);
+                    MaterializeUsedSlots(vertices, firstVertex, slots, firstMaterialSlot, faceMaterials, scene.Textures, allowAutoMask);
                 }
 
                 if (modelSpace == true)
                 {
-                    for (var vertexIndex = firstVertex; vertexIndex < vertices.Count; vertexIndex++)
-                    {
-                        vertices[vertexIndex] = vertices[vertexIndex] with { ModelObjectId = worldObject.Id };
-                    }
+                    SetModelObjectId(vertices, firstVertex, worldObject.Id);
 
                     BakeLegacyTextureTransform(
                         vertices,
@@ -2528,6 +2577,11 @@ namespace LibFopSLop.Avalonia.World
             Interlocked.Exchange(ref s_lastContentReuseAlphaMismatch, 0);
             Interlocked.Exchange(ref s_lastContentReuseCameraMismatch, 0);
             Interlocked.Exchange(ref s_lastContentReuseFragmentMismatch, 0);
+            Interlocked.Exchange(ref s_lastAssemblyFullCells, 0);
+            Interlocked.Exchange(ref s_lastAssemblyPatchedCells, 0);
+            Interlocked.Exchange(ref s_lastAssemblySharedCells, 0);
+            Interlocked.Exchange(ref s_lastAssemblyAllocBytes, 0);
+            Interlocked.Exchange(ref s_lastAssemblyPooledBytes, 0);
             Interlocked.Exchange(
                 ref s_lastCellPartitionAllocBytes,
                 GC.GetAllocatedBytesForCurrentThread() - partitionAllocStarted);
@@ -2554,6 +2608,11 @@ namespace LibFopSLop.Avalonia.World
             long contentReuseAlphaMismatch = 0;
             long contentReuseCameraMismatch = 0;
             long contentReuseFragmentMismatch = 0;
+            long assemblyFullCells = 0;
+            long assemblyPatchedCells = 0;
+            long assemblySharedCells = 0;
+            long assemblyAllocBytes = 0;
+            long assemblyPooledBytes = 0;
 
             // Replay cache hits and snapshot per-cell cache inputs on the build thread. This keeps
             // all cache reads/writes and LRU bookkeeping deterministic and serial; only pure cell
@@ -2589,7 +2648,7 @@ namespace LibFopSLop.Avalonia.World
                         {
                             var batch = cached.LocalBatches[index];
                             resolved[index] = batch.Material.AutoDetectAlpha == true
-                                ? batch with { Material = batch.Material.ResolveTextureAlpha(scene.Textures) }
+                                ? batch with { Material = batch.Material.ResolveTextureAlpha(scene.Textures, allowAutoMask: true) }
                                 : batch;
                         }
 
@@ -2668,6 +2727,7 @@ namespace LibFopSLop.Avalonia.World
                     CellSerials = cellSerials,
                     CellObjectCaches = cellObjectCaches,
                     PreviousAssemblies = cellPreviousAssemblies,
+                    BufferPool = cache.BufferPool,
                     GrassTerrain = hasStaticGrass == true ? WorldSnapshotIndex.TerrainByCoordinate(scene) : null,
                     Cells = cellBuildCells.ToArray(),
                     Outcomes = new StaticCellBuildOutcome?[cellCount],
@@ -2696,8 +2756,25 @@ namespace LibFopSLop.Avalonia.World
                         cache.Store(cell, cellSerials[cell], cachedGeometry);
                     }
 
+                    // Store before StoreAssembly: the retire check skips arrays the cell entry still holds.
                     cache.StoreAssembly(cell, outcome.Assembly);
                     cache.StoreObjectCache(cell, outcome.ObjectCache, outcome.ObjectCacheBytes);
+                    cache.NoteAssembly(outcome.AssemblyMode);
+                    switch (outcome.AssemblyMode)
+                    {
+                        case StaticAssemblyFull:
+                            assemblyFullCells++;
+                            break;
+                        case StaticAssemblyPatched:
+                            assemblyPatchedCells++;
+                            break;
+                        case StaticAssemblyShared:
+                            assemblySharedCells++;
+                            break;
+                    }
+
+                    assemblyAllocBytes += outcome.AssemblyAllocBytes;
+                    assemblyPooledBytes += outcome.AssemblyPooledBytes;
                     cache.NoteObjectReuse(outcome.ObjectsReused);
                     cache.NoteObjectTessellated(outcome.ObjectsTessellated);
                     objectsReused += outcome.ObjectsReused;
@@ -2731,6 +2808,11 @@ namespace LibFopSLop.Avalonia.World
                 Interlocked.Exchange(ref s_lastContentReuseAlphaMismatch, contentReuseAlphaMismatch);
                 Interlocked.Exchange(ref s_lastContentReuseCameraMismatch, contentReuseCameraMismatch);
                 Interlocked.Exchange(ref s_lastContentReuseFragmentMismatch, contentReuseFragmentMismatch);
+                Interlocked.Exchange(ref s_lastAssemblyFullCells, assemblyFullCells);
+                Interlocked.Exchange(ref s_lastAssemblyPatchedCells, assemblyPatchedCells);
+                Interlocked.Exchange(ref s_lastAssemblySharedCells, assemblySharedCells);
+                Interlocked.Exchange(ref s_lastAssemblyAllocBytes, assemblyAllocBytes);
+                Interlocked.Exchange(ref s_lastAssemblyPooledBytes, assemblyPooledBytes);
             }
 
             if (cachedBase is null && vertices.Count == 0 && hasDynamicPrims == false)
@@ -3022,10 +3104,12 @@ namespace LibFopSLop.Avalonia.World
                 {
                     contentReuseKind = 2;
                 }
-                else if (previousAssembly.HasBlend == true && previousAssembly.CameraPosition != renderCameraPosition)
-                {
-                    contentReuseKind = 3;
-                }
+                // Kind 3 (blend cell assembled for a different camera) is no longer a reason to rebuild:
+                // the camera only orders batches inside the cell's index buffer, and transparent batches are
+                // re-sorted back-to-front against the live eye every frame (DrawSceneBatches), so the stored
+                // order never reaches the screen. Distance LOD is covered by the fragment identity check.
+                // The old exact-match test reassembled and re-uploaded every blend cell on any rebuild while
+                // the camera moved (zoom/orbit hitches of 40–90 ms on Ahern).
                 else if (previousAssembly.Matches(fragments) == false)
                 {
                     contentReuseKind = 4;
@@ -3044,7 +3128,7 @@ namespace LibFopSLop.Avalonia.World
                     {
                         var batch = previousBatches[batchIndex];
                         var material = batch.Material.AutoDetectAlpha == true
-                            ? batch.Material.ResolveTextureAlpha(scene.Textures)
+                            ? batch.Material.ResolveTextureAlpha(scene.Textures, allowAutoMask: true)
                             : batch.Material;
                         if (ReferenceEquals(material, batch.Material) == false)
                         {
@@ -3112,7 +3196,14 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 var cellBatchStarted = Stopwatch.GetTimestamp();
-                var assembled = AssembleStaticCell(fragments, scene.Textures, cameraPosition);
+                var assembleAllocStarted = GC.GetAllocatedBytesForCurrentThread();
+                var assembled = AssembleStaticCell(
+                    fragments,
+                    scene.Textures,
+                    cameraPosition,
+                    previousAssembly,
+                    context.BufferPool);
+                var assemblyAllocBytes = GC.GetAllocatedBytesForCurrentThread() - assembleAllocStarted;
                 cellBatchTicks += Stopwatch.GetTimestamp() - cellBatchStarted;
                 var storedIndices = assembled.StoredIndices;
                 var storedBatches = assembled.StoredBatches;
@@ -3189,6 +3280,9 @@ namespace LibFopSLop.Avalonia.World
                     ObjectsReused = objectsReused,
                     ObjectsTessellated = objectsTessellated,
                     ContentReuseKind = contentReuseKind,
+                    AssemblyMode = assembled.Mode,
+                    AssemblyAllocBytes = assemblyAllocBytes,
+                    AssemblyPooledBytes = assembled.PooledBytes,
                 };
         }
 
@@ -3839,7 +3933,9 @@ namespace LibFopSLop.Avalonia.World
             WorldPickTable? PickTable,
             WorldSurfaceMaterial[] Materials,
             Vector3 Center,
-            float Radius);
+            float Radius,
+            int Mode = StaticAssemblyFull,
+            long PooledBytes = 0);
 
         /// <summary>
         /// Converts one object's object-local tessellation into a cell-ready fragment: GPU-packed
@@ -3861,7 +3957,8 @@ namespace LibFopSLop.Avalonia.World
             var indexSpan = CollectionsMarshal.AsSpan(indices);
             var vertexCount = vertexSpan.Length;
             var indexCount = indexSpan.Length;
-            var packed = new byte[checked(vertexCount * WorldVertexPacker.Stride)];
+            // Write fills every packed byte, so skip zeroing the buffer.
+            var packed = WorldVertexPacker.AllocatePacked(vertexCount);
             var faceSlots = new byte[vertexCount];
             var minimum = new Vector3(float.PositiveInfinity);
             var maximum = new Vector3(float.NegativeInfinity);
@@ -3897,7 +3994,7 @@ namespace LibFopSLop.Avalonia.World
                 var runPositions = 0;
                 while (index + 2 < indexCount)
                 {
-                    var firstVertex = vertexSpan[(int)rawIndices[index]];
+                    ref readonly var firstVertex = ref vertexSpan[(int)rawIndices[index]];
                     var slot = maxSlot < 0 ? 0 : Math.Clamp(firstVertex.MaterialSlot, 0, maxSlot);
                     if (slot != localSlot)
                     {
@@ -3930,13 +4027,19 @@ namespace LibFopSLop.Avalonia.World
             var materialArray = materials.ToArray();
             var materialHashes = new int[materialArray.Length];
             var materialBlendHashes = new int[materialArray.Length];
+            var materialMaskHashes = new int[materialArray.Length];
             for (var materialIndex = 0; materialIndex < materialArray.Length; materialIndex++)
             {
                 var material = materialArray[materialIndex];
                 var hash = material.GetHashCode();
                 materialHashes[materialIndex] = hash;
                 materialBlendHashes[materialIndex] = material.AutoDetectAlpha && material.AlphaMode == WorldAlphaMode.Opaque
-                    ? (material with { AlphaMode = WorldAlphaMode.Blend }).GetHashCode()
+                    ? material.WithAutoAlphaBlend().GetHashCode()
+                    : hash;
+                // Static cells hold no rigged or HUD faces (animesh and worn meshes build elsewhere),
+                // so the face-side gates are the whole canRenderAsMask test here.
+                materialMaskHashes[materialIndex] = material.CanAutoAlphaMask
+                    ? material.WithAutoAlphaMask().GetHashCode()
                     : hash;
             }
 
@@ -3944,7 +4047,7 @@ namespace LibFopSLop.Avalonia.World
                 + faceSlots.LongLength
                 + (rawIndices.LongLength * sizeof(uint))
                 + (runs.Count * 64L)
-                + (materialArray.LongLength * sizeof(int) * 2);
+                + (materialArray.LongLength * sizeof(int) * 3);
             return new StaticObjectGeometry
             {
                 Key = key,
@@ -3955,6 +4058,7 @@ namespace LibFopSLop.Avalonia.World
                 Materials = materialArray,
                 MaterialHashes = materialHashes,
                 MaterialBlendHashes = materialBlendHashes,
+                MaterialMaskHashes = materialMaskHashes,
                 HasPick = hasPick,
                 PickCenter = pickCenter,
                 PickRadius = pickRadius,
@@ -3970,16 +4074,239 @@ namespace LibFopSLop.Avalonia.World
             };
         }
 
+        /// <summary>Cell assembled from scratch (no usable previous assembly).</summary>
+        internal const int StaticAssemblyFull = 1;
+
+        /// <summary>
+        /// Cell whose fragment layout (object order and per-fragment vertex/index/material counts) matches
+        /// the previous assembly: unchanged fragment ranges are block-copied from the previous arrays and
+        /// only changed fragments are rewritten. Output is byte-identical to a full assembly.
+        /// </summary>
+        internal const int StaticAssemblyPatched = 2;
+
+        /// <summary>
+        /// Cell whose fragment sequence is identical to the previous assembly (a texture-alpha change):
+        /// the immutable packed vertices, pick tags, pick table and raw materials are shared with the
+        /// previous geometry and only canonical materials, batches and batched indices are rebuilt.
+        /// </summary>
+        internal const int StaticAssemblyShared = 3;
+
+        /// <summary>Thread-static scratch collections above this many entries are dropped after use.</summary>
+        private const int AssemblyScratchTrimEntries = 16384;
+
+        [ThreadStatic]
+        private static AssemblyScratch? t_assemblyScratch;
+
+        /// <summary>
+        /// Per-thread temporaries for <see cref="AssembleStaticCell"/>: pick lists, canonical material
+        /// lookup and batch grouping. Taken off the thread slot while in use (so a reentrant call gets its
+        /// own) and dropped instead of returned when any collection grew past the trim bound.
+        /// </summary>
+        private sealed class AssemblyScratch
+        {
+            public readonly List<WorldPickVertexObject> PickVertexObjects = [];
+            public readonly List<WorldPickObject> PickObjects = [];
+            public readonly List<WorldSurfaceMaterial> CanonicalMaterials = new(64);
+            public readonly Dictionary<HashedMaterial, int> CanonicalLookup = new(64, HashedMaterialComparer.Instance);
+            public readonly List<BatchAccumulator> Groups = new(64);
+            public readonly Dictionary<(int Canonical, int BucketX, int BucketY, int BucketZ, Guid ModelObjectId), BatchAccumulator> GroupLookup = [];
+            public readonly List<BatchAccumulator> Ordered = new(64);
+
+            public static AssemblyScratch Take()
+            {
+                var scratch = t_assemblyScratch ?? new AssemblyScratch();
+                t_assemblyScratch = null;
+                return scratch;
+            }
+
+            public void Return()
+            {
+                var oversized = PickVertexObjects.Capacity > AssemblyScratchTrimEntries
+                    || PickObjects.Capacity > AssemblyScratchTrimEntries
+                    || CanonicalMaterials.Capacity > AssemblyScratchTrimEntries
+                    || CanonicalLookup.EnsureCapacity(0) > AssemblyScratchTrimEntries
+                    || Groups.Capacity > AssemblyScratchTrimEntries
+                    || GroupLookup.EnsureCapacity(0) > AssemblyScratchTrimEntries
+                    || Ordered.Capacity > AssemblyScratchTrimEntries;
+                PickVertexObjects.Clear();
+                PickObjects.Clear();
+                CanonicalMaterials.Clear();
+                CanonicalLookup.Clear();
+                Groups.Clear();
+                GroupLookup.Clear();
+                Ordered.Clear();
+                if (oversized == false)
+                {
+                    t_assemblyScratch = this;
+                }
+            }
+        }
+
+        /// <summary>
+        /// The previous assembly's retained vertex-side arrays, when their sizes match the new totals.
+        /// Raw indices live in the pick table (a cell with indices always has a pickable fragment).
+        /// </summary>
+        private static bool TryGetPreviousVertexArrays(
+            WorldStaticCellGeometry geometry,
+            int vertexTotal,
+            int indexTotal,
+            out byte[] packed,
+            out uint[] tags,
+            out uint[] rawIndices)
+        {
+            packed = geometry.PackedVertices ?? Array.Empty<byte>();
+            tags = geometry.PickTags ?? Array.Empty<uint>();
+            rawIndices = geometry.PickTable?.Indices ?? Array.Empty<uint>();
+            return packed.LongLength == (long)vertexTotal * WorldVertexPacker.Stride
+                && tags.Length == vertexTotal
+                && rawIndices.Length == indexTotal;
+        }
+
+        /// <summary>
+        /// True when both fragment sequences name the same objects in the same order with the same vertex,
+        /// index and material counts per fragment, and at least one fragment is reference-identical. Every
+        /// fragment then lands at the same vertex/index/material base and pick-object index as before, so
+        /// an unchanged fragment's packed bytes, pick tags and offset indices equal the previous ones.
+        /// </summary>
+        private static bool HasSameFragmentLayout(
+            (Guid ObjectId, StaticObjectGeometry Geometry)[] previous,
+            List<(Guid ObjectId, StaticObjectGeometry Geometry)> fragments)
+        {
+            if (previous.Length != fragments.Count)
+            {
+                return false;
+            }
+
+            var unchanged = 0;
+            for (var index = 0; index < previous.Length; index++)
+            {
+                var (previousId, previousGeometry) = previous[index];
+                var (objectId, geometry) = fragments[index];
+                if (previousId != objectId)
+                {
+                    return false;
+                }
+
+                if (ReferenceEquals(previousGeometry, geometry) == true)
+                {
+                    unchanged++;
+                    continue;
+                }
+
+                if (previousGeometry.FaceSlots.Length != geometry.FaceSlots.Length
+                    || previousGeometry.RawIndices.Length != geometry.RawIndices.Length
+                    || previousGeometry.Materials.Length != geometry.Materials.Length
+                    || previousGeometry.HasPick != geometry.HasPick)
+                {
+                    return false;
+                }
+            }
+
+            return unchanged > 0;
+        }
+
+        private static int SelectStaticAssemblyMode(
+            StaticCellAssembly? previous,
+            List<(Guid ObjectId, StaticObjectGeometry Geometry)> fragments,
+            int vertexTotal,
+            int indexTotal,
+            int materialTotal)
+        {
+            if (previous is null
+                || TryGetPreviousVertexArrays(previous.Geometry, vertexTotal, indexTotal, out _, out _, out _) == false)
+            {
+                return StaticAssemblyFull;
+            }
+
+            if (previous.Matches(fragments) == true
+                && previous.Geometry.Materials is WorldSurfaceMaterial[] previousMaterials
+                && previousMaterials.Length == materialTotal
+                && previous.Geometry.PickVertexObjects is WorldPickVertexObject[])
+            {
+                return StaticAssemblyShared;
+            }
+
+            return HasSameFragmentLayout(previous.Fragments, fragments) == true
+                ? StaticAssemblyPatched
+                : StaticAssemblyFull;
+        }
+
+        /// <summary>Copies an unchanged run of fragments (vertex/index ranges) from the previous assembly.</summary>
+        private static void CopyPreviousFragmentSpan(
+            byte[] previousPacked,
+            uint[] previousTags,
+            uint[] previousRaw,
+            byte[] packed,
+            uint[] tags,
+            uint[] rawIndices,
+            int vertexStart,
+            int vertexEnd,
+            int indexStart,
+            int indexEnd)
+        {
+            if (vertexStart < 0)
+            {
+                return;
+            }
+
+            var vertexCount = vertexEnd - vertexStart;
+            if (vertexCount > 0)
+            {
+                Buffer.BlockCopy(
+                    previousPacked,
+                    vertexStart * WorldVertexPacker.Stride,
+                    packed,
+                    vertexStart * WorldVertexPacker.Stride,
+                    vertexCount * WorldVertexPacker.Stride);
+                Array.Copy(previousTags, vertexStart, tags, vertexStart, vertexCount);
+            }
+
+            var indexCount = indexEnd - indexStart;
+            if (indexCount > 0)
+            {
+                Array.Copy(previousRaw, indexStart, rawIndices, indexStart, indexCount);
+            }
+        }
+
+        private static byte[] RentOrAllocatePacked(StaticCellBufferPool? pool, int vertexCount, ref long pooledBytes)
+        {
+            if (vertexCount > 0 && pool?.RentBytes(checked(vertexCount * WorldVertexPacker.Stride)) is { } rented)
+            {
+                pooledBytes += rented.LongLength;
+                return rented;
+            }
+
+            return WorldVertexPacker.AllocatePacked(vertexCount);
+        }
+
+        private static uint[] RentOrAllocateUInts(StaticCellBufferPool? pool, int length, ref long pooledBytes)
+        {
+            if (length > 0 && pool?.RentUInts(length) is { } rented)
+            {
+                pooledBytes += rented.LongLength * sizeof(uint);
+                return rented;
+            }
+
+            return GC.AllocateUninitializedArray<uint>(length);
+        }
+
         /// <summary>
         /// Concatenates per-object fragments into one static cell: packed vertices, pick tags, raw
         /// indices, pick objects, materials and batches. Fragment runs are merged into batches by
         /// canonical material and blend bucket (the same grouping BuildBatchSet uses), so a cell
         /// rebuild is array copies and run sorts instead of re-unpacking and re-walking every vertex.
+        /// With a <paramref name="previous"/> assembly of the same fragment layout, unchanged fragment
+        /// ranges are block-copied from it (<see cref="StaticAssemblyPatched"/>), and an identical
+        /// fragment sequence shares its vertex-side arrays outright (<see cref="StaticAssemblyShared"/>).
+        /// New large arrays are rented from <paramref name="pool"/> when an exact-length released array
+        /// exists; every element of a rented array is overwritten, so output never depends on the pool.
         /// </summary>
         private static AssembledStaticCell AssembleStaticCell(
             List<(Guid ObjectId, StaticObjectGeometry Geometry)> fragments,
             IReadOnlyDictionary<Guid, WorldTextureAsset> textures,
-            Vector3 cameraPosition)
+            Vector3 cameraPosition,
+            StaticCellAssembly? previous = null,
+            StaticCellBufferPool? pool = null)
         {
             if (fragments.Count == 0)
             {
@@ -3992,7 +4319,8 @@ namespace LibFopSLop.Avalonia.World
                     null,
                     Array.Empty<WorldSurfaceMaterial>(),
                     Vector3.Zero,
-                    0f);
+                    0f,
+                    Mode: 0);
             }
 
             var assembleCopyStarted = Stopwatch.GetTimestamp();
@@ -4006,250 +4334,388 @@ namespace LibFopSLop.Avalonia.World
                 materialTotal += geometry.Materials.Length;
             }
 
-            var packed = new byte[checked(vertexTotal * WorldVertexPacker.Stride)];
-            var tags = new uint[vertexTotal];
-            var rawIndices = new uint[indexTotal];
-            var materials = new WorldSurfaceMaterial[materialTotal];
-            var fragmentVertexBases = new int[fragments.Count];
-            var fragmentMaterialBases = new int[fragments.Count];
-            var fragmentIndexBases = new int[fragments.Count];
-            var pickVertexObjects = new List<WorldPickVertexObject>();
-            var pickObjects = new List<WorldPickObject>();
-            var vertexCursor = 0;
-            var indexCursor = 0;
-            var materialCursor = 0;
-            var cellMinimum = new Vector3(float.PositiveInfinity);
-            var cellMaximum = new Vector3(float.NegativeInfinity);
-            for (var fragmentIndex = 0; fragmentIndex < fragments.Count; fragmentIndex++)
+            var mode = SelectStaticAssemblyMode(previous, fragments, vertexTotal, indexTotal, materialTotal);
+            var shared = mode == StaticAssemblyShared;
+            var patched = mode == StaticAssemblyPatched;
+            var previousPacked = Array.Empty<byte>();
+            var previousTags = Array.Empty<uint>();
+            var previousRaw = Array.Empty<uint>();
+            if (mode != StaticAssemblyFull)
             {
-                var (objectId, geometry) = fragments[fragmentIndex];
-                fragmentVertexBases[fragmentIndex] = vertexCursor;
-                fragmentMaterialBases[fragmentIndex] = materialCursor;
-                fragmentIndexBases[fragmentIndex] = indexCursor;
-                var vertexCount = geometry.FaceSlots.Length;
-                var indexCount = geometry.RawIndices.Length;
-                if (geometry.Materials.Length > 0)
+                TryGetPreviousVertexArrays(previous!.Geometry, vertexTotal, indexTotal, out previousPacked, out previousTags, out previousRaw);
+            }
+
+            long pooledBytes = 0;
+            byte[] packed;
+            uint[] tags;
+            uint[] rawIndices;
+            WorldSurfaceMaterial[] materials;
+            if (shared == true)
+            {
+                // Identical fragments produce identical vertex-side arrays; they are immutable once
+                // published, so the new geometry references them like a content-reused cell does.
+                packed = previousPacked;
+                tags = previousTags;
+                rawIndices = previousRaw;
+                materials = (WorldSurfaceMaterial[])previous!.Geometry.Materials;
+            }
+            else
+            {
+                // Every element of these is written by the fragment copies below; skip zeroing them.
+                packed = RentOrAllocatePacked(pool, vertexTotal, ref pooledBytes);
+                tags = RentOrAllocateUInts(pool, vertexTotal, ref pooledBytes);
+                rawIndices = RentOrAllocateUInts(pool, indexTotal, ref pooledBytes);
+                materials = new WorldSurfaceMaterial[materialTotal];
+            }
+
+            var fragmentCount = fragments.Count;
+            // [vertex bases | material bases | index bases], one slot per fragment each.
+            var bases = ArrayPool<int>.Shared.Rent(fragmentCount * 3);
+            var canonicalSlots = ArrayPool<int>.Shared.Rent(Math.Max(1, materialTotal));
+            var scratch = AssemblyScratch.Take();
+            try
+            {
+                var materialBaseOffset = fragmentCount;
+                var indexBaseOffset = fragmentCount * 2;
+                var previousFragments = previous?.Fragments;
+                var pickVertexObjects = scratch.PickVertexObjects;
+                var pickObjects = scratch.PickObjects;
+                var pickVertexObjectCount = 0;
+                var vertexCursor = 0;
+                var indexCursor = 0;
+                var materialCursor = 0;
+                var spanVertexStart = -1;
+                var spanIndexStart = 0;
+                var cellMinimum = new Vector3(float.PositiveInfinity);
+                var cellMaximum = new Vector3(float.NegativeInfinity);
+                for (var fragmentIndex = 0; fragmentIndex < fragmentCount; fragmentIndex++)
                 {
-                    Array.Copy(geometry.Materials, 0, materials, materialCursor, geometry.Materials.Length);
+                    var (objectId, geometry) = fragments[fragmentIndex];
+                    bases[fragmentIndex] = vertexCursor;
+                    bases[materialBaseOffset + fragmentIndex] = materialCursor;
+                    bases[indexBaseOffset + fragmentIndex] = indexCursor;
+                    var vertexCount = geometry.FaceSlots.Length;
+                    var indexCount = geometry.RawIndices.Length;
+                    var writeVertexData = mode == StaticAssemblyFull;
+                    if (patched == true)
+                    {
+                        if (ReferenceEquals(previousFragments![fragmentIndex].Geometry, geometry) == true)
+                        {
+                            if (spanVertexStart < 0)
+                            {
+                                spanVertexStart = vertexCursor;
+                                spanIndexStart = indexCursor;
+                            }
+                        }
+                        else
+                        {
+                            CopyPreviousFragmentSpan(
+                                previousPacked,
+                                previousTags,
+                                previousRaw,
+                                packed,
+                                tags,
+                                rawIndices,
+                                spanVertexStart,
+                                vertexCursor,
+                                spanIndexStart,
+                                indexCursor);
+                            spanVertexStart = -1;
+                            writeVertexData = true;
+                        }
+                    }
+
+                    if (shared == false && geometry.Materials.Length > 0)
+                    {
+                        Array.Copy(geometry.Materials, 0, materials, materialCursor, geometry.Materials.Length);
+                    }
+
+                    if (vertexCount > 0)
+                    {
+                        if (writeVertexData == true)
+                        {
+                            Buffer.BlockCopy(
+                                geometry.PackedVertices,
+                                0,
+                                packed,
+                                vertexCursor * WorldVertexPacker.Stride,
+                                geometry.PackedVertices.Length);
+                            var tagBase = (uint)(pickVertexObjectCount + 1) << 8;
+                            var faceSlots = geometry.FaceSlots;
+                            for (var vertex = 0; vertex < vertexCount; vertex++)
+                            {
+                                tags[vertexCursor + vertex] = tagBase | faceSlots[vertex];
+                            }
+                        }
+
+                        if (shared == false)
+                        {
+                            pickVertexObjects.Add(new WorldPickVertexObject(objectId, materialCursor));
+                        }
+
+                        pickVertexObjectCount++;
+                        cellMinimum = Vector3.Min(cellMinimum, geometry.VertexMinimum);
+                        cellMaximum = Vector3.Max(cellMaximum, geometry.VertexMaximum);
+                    }
+
+                    if (indexCount > 0 && writeVertexData == true)
+                    {
+                        WorldVolumeMeshBuilder.OffsetIndices(geometry.RawIndices, rawIndices.AsSpan(indexCursor, indexCount), (uint)vertexCursor);
+                    }
+
+                    if (geometry.HasPick && shared == false)
+                    {
+                        pickObjects.Add(new WorldPickObject(
+                            objectId,
+                            geometry.PickCenter,
+                            geometry.PickRadius,
+                            indexCursor,
+                            geometry.PickIndexCount));
+                    }
+
+                    vertexCursor += vertexCount;
+                    indexCursor += indexCount;
+                    materialCursor += geometry.Materials.Length;
                 }
 
-                if (vertexCount > 0)
+                if (patched == true)
                 {
-                    Buffer.BlockCopy(
-                        geometry.PackedVertices,
-                        0,
+                    CopyPreviousFragmentSpan(
+                        previousPacked,
+                        previousTags,
+                        previousRaw,
                         packed,
-                        vertexCursor * WorldVertexPacker.Stride,
-                        geometry.PackedVertices.Length);
-                    var tagBase = (uint)(pickVertexObjects.Count + 1) << 8;
-                    var faceSlots = geometry.FaceSlots;
-                    for (var vertex = 0; vertex < vertexCount; vertex++)
+                        tags,
+                        rawIndices,
+                        spanVertexStart,
+                        vertexCursor,
+                        spanIndexStart,
+                        indexCursor);
+                }
+
+                Interlocked.Add(ref s_lastAssembleCopyTicks, Stopwatch.GetTimestamp() - assembleCopyStarted);
+                var assembleMaterialStarted = Stopwatch.GetTimestamp();
+                var materialAllocStart = GC.GetAllocatedBytesForCurrentThread();
+                var materialGcPauseStart = GC.GetTotalPauseDuration();
+                // Canonicalize directly against the per-fragment materials using precomputed record hashes.
+                // The old BatchKey path allocated a MaterialSlot and two terrain-key joins per face and
+                // rehashed the ~50-field material record on every lookup, which cost ~100 ms on a dense
+                // Ahern cell with 20k faces. Resolution to Blend is folded into the lookup key here.
+                var canonicalSlotSpan = canonicalSlots.AsSpan(0, materialTotal);
+                var canonicalMaterials = scratch.CanonicalMaterials;
+                var canonicalLookup = scratch.CanonicalLookup;
+                var globalMaterialIndex = 0;
+                for (var fragmentIndex = 0; fragmentIndex < fragmentCount; fragmentIndex++)
+                {
+                    var fragment = fragments[fragmentIndex].Geometry;
+                    var fragmentMaterials = fragment.Materials;
+                    var materialHashes = fragment.MaterialHashes;
+                    var materialBlendHashes = fragment.MaterialBlendHashes;
+                    var materialMaskHashes = fragment.MaterialMaskHashes;
+                    for (var localIndex = 0; localIndex < fragmentMaterials.Length; localIndex++, globalMaterialIndex++)
                     {
-                        tags[vertexCursor + vertex] = tagBase | faceSlots[vertex];
+                        var material = fragmentMaterials[localIndex];
+                        var hash = materialHashes[localIndex];
+                        if (material.AutoDetectAlpha == true
+                            && material.AlphaMode == WorldAlphaMode.Opaque
+                            && textures.TryGetValue(material.TextureId, out var texture) == true
+                            && texture.HasAlpha == true)
+                        {
+                            // 1-bit alpha renders alpha-tested in the opaque cell batches (canRenderAsMask);
+                            // everything else with alpha goes to the sorted blend pass.
+                            if (material.CanAutoAlphaMask && texture.IsAlphaMask)
+                            {
+                                material = material.WithAutoAlphaMask();
+                                hash = materialMaskHashes[localIndex];
+                            }
+                            else
+                            {
+                                material = material.WithAutoAlphaBlend();
+                                hash = materialBlendHashes[localIndex];
+                            }
+                        }
+
+                        var lookup = new HashedMaterial(hash, material);
+                        if (canonicalLookup.TryGetValue(lookup, out var canonical) == false)
+                        {
+                            canonical = canonicalMaterials.Count;
+                            canonicalLookup[lookup] = canonical;
+                            canonicalMaterials.Add(material);
+                        }
+
+                        canonicalSlotSpan[globalMaterialIndex] = canonical;
+                    }
+                }
+
+                Interlocked.Add(ref s_lastAssembleMaterialTicks, Stopwatch.GetTimestamp() - assembleMaterialStarted);
+                Interlocked.Add(ref s_lastAssembleMaterialAllocBytes, GC.GetAllocatedBytesForCurrentThread() - materialAllocStart);
+                Interlocked.Add(ref s_lastAssembleMaterialGcPauseTicks, (GC.GetTotalPauseDuration() - materialGcPauseStart).Ticks);
+                Interlocked.Add(ref s_lastAssembleMaterialCount, materialTotal);
+                var assembleGroupStarted = Stopwatch.GetTimestamp();
+                var groups = scratch.Groups;
+                var groupLookup = scratch.GroupLookup;
+                for (var fragmentIndex = 0; fragmentIndex < fragmentCount; fragmentIndex++)
+                {
+                    var geometry = fragments[fragmentIndex].Geometry;
+                    var materialBase = bases[materialBaseOffset + fragmentIndex];
+                    var runs = geometry.Runs;
+                    for (var runIndex = 0; runIndex < runs.Length; runIndex++)
+                    {
+                        var run = runs[runIndex];
+                        var cellSlot = materialBase + run.MaterialSlot;
+                        if ((uint)cellSlot >= (uint)materialTotal)
+                        {
+                            cellSlot = materialTotal == 0 ? 0 : Math.Clamp(cellSlot, 0, materialTotal - 1);
+                        }
+
+                        var canonical = canonicalSlotSpan[cellSlot];
+                        var canonicalMaterial = canonicalMaterials[canonical];
+                        var bucketX = 0;
+                        var bucketY = 0;
+                        var bucketZ = 0;
+                        if (canonicalMaterial.AlphaMode == WorldAlphaMode.Blend)
+                        {
+                            bucketX = geometry.BucketX;
+                            bucketY = geometry.BucketY;
+                            bucketZ = geometry.BucketZ;
+                        }
+
+                        var key = (canonical, bucketX, bucketY, bucketZ, Guid.Empty);
+                        if (groupLookup.TryGetValue(key, out var accumulator) == false)
+                        {
+                            accumulator = new BatchAccumulator(
+                                new MaterialSlot(canonicalMaterial, false, Array.Empty<Guid>(), Array.Empty<float>(), Array.Empty<float>()),
+                                Guid.Empty);
+                            groupLookup[key] = accumulator;
+                            groups.Add(accumulator);
+                        }
+
+                        accumulator.IncludeRun(run.PositionSum, run.PositionCount, run.Minimum, run.Maximum);
+                        accumulator.IndexCount += run.IndexCount;
+                        (accumulator.RunRefs ??= []).Add(new BatchRunRef(fragmentIndex, runIndex));
+                    }
+                }
+
+                Interlocked.Add(ref s_lastAssembleGroupTicks, Stopwatch.GetTimestamp() - assembleGroupStarted);
+                var assembleSortStarted = Stopwatch.GetTimestamp();
+                var cameraRenderPosition = SecondLifeCoordinates.ToRenderPosition(cameraPosition);
+                var ordered = scratch.Ordered;
+                foreach (var group in groups)
+                {
+                    if (group.PositionCount > 0)
+                    {
+                        ordered.Add(group);
+                    }
+                }
+
+                ordered.Sort((left, right) => CompareBatches(left, right, cameraRenderPosition));
+                uint[] storedIndices;
+                var storedIndicesRented = false;
+                if (pool?.RentUInts(indexTotal) is { } rentedIndices)
+                {
+                    storedIndices = rentedIndices;
+                    storedIndicesRented = true;
+                    pooledBytes += rentedIndices.LongLength * sizeof(uint);
+                }
+                else
+                {
+                    storedIndices = new uint[indexTotal];
+                }
+
+                var storedBatches = new WorldDrawBatch[ordered.Count];
+                var writePosition = 0;
+                for (var batchIndex = 0; batchIndex < ordered.Count; batchIndex++)
+                {
+                    var group = ordered[batchIndex];
+                    group.WriteStart = writePosition;
+                    storedBatches[batchIndex] = new WorldDrawBatch(
+                        writePosition,
+                        group.IndexCount,
+                        group.Slot.Material,
+                        group.Center,
+                        false,
+                        Array.Empty<Guid>(),
+                        Array.Empty<float>(),
+                        Array.Empty<float>())
+                    {
+                        BoundingRadius = group.BoundingRadius,
+                        ModelObjectId = Guid.Empty,
+                    };
+                    if (group.RunRefs is not null)
+                    {
+                        var cursor = writePosition;
+                        foreach (var runRef in group.RunRefs)
+                        {
+                            var run = fragments[runRef.FragmentIndex].Geometry.Runs[runRef.RunIndex];
+                            var source = bases[indexBaseOffset + runRef.FragmentIndex] + run.IndexStart;
+                            Array.Copy(rawIndices, source, storedIndices, cursor, run.IndexCount);
+                            cursor += run.IndexCount;
+                        }
                     }
 
-                    pickVertexObjects.Add(new WorldPickVertexObject(objectId, materialCursor));
-                    cellMinimum = Vector3.Min(cellMinimum, geometry.VertexMinimum);
-                    cellMaximum = Vector3.Max(cellMaximum, geometry.VertexMaximum);
+                    writePosition += group.IndexCount;
                 }
 
-                if (indexCount > 0)
+                if (storedIndicesRented == true && writePosition < indexTotal)
                 {
-                    var source = geometry.RawIndices;
-                    for (var index = 0; index < indexCount; index++)
+                    // Indices outside every batch (a trailing partial triangle) stay zero, as in a
+                    // freshly allocated array.
+                    Array.Clear(storedIndices, writePosition, indexTotal - writePosition);
+                }
+
+                Interlocked.Add(ref s_lastAssembleSortTicks, Stopwatch.GetTimestamp() - assembleSortStarted);
+                var assemblePickStarted = Stopwatch.GetTimestamp();
+                WorldPickTable? pickTable = null;
+                WorldPickVertexObject[] pickVertexObjectArray;
+                if (shared == true)
+                {
+                    pickTable = previous!.Geometry.PickTable;
+                    pickVertexObjectArray = (WorldPickVertexObject[])previous.Geometry.PickVertexObjects!;
+                }
+                else
+                {
+                    if (pickObjects.Count > 0)
                     {
-                        rawIndices[indexCursor + index] = source[index] + (uint)vertexCursor;
+                        var trackedIndices = 0;
+                        foreach (var pickObject in pickObjects)
+                        {
+                            trackedIndices += pickObject.IndexCount;
+                        }
+
+                        pickTable = new WorldPickTable(pickObjects.ToArray(), rawIndices, trackedIndices != rawIndices.Length);
                     }
+
+                    pickVertexObjectArray = pickVertexObjects.ToArray();
                 }
 
-                if (geometry.HasPick)
+                var center = Vector3.Zero;
+                var radius = 0f;
+                if (vertexTotal > 0)
                 {
-                    pickObjects.Add(new WorldPickObject(
-                        objectId,
-                        geometry.PickCenter,
-                        geometry.PickRadius,
-                        indexCursor,
-                        geometry.PickIndexCount));
+                    center = (cellMinimum + cellMaximum) * 0.5f;
+                    radius = (cellMaximum - cellMinimum).Length() * 0.5f;
                 }
 
-                vertexCursor += vertexCount;
-                indexCursor += indexCount;
-                materialCursor += geometry.Materials.Length;
+                Interlocked.Add(ref s_lastAssemblePickTicks, Stopwatch.GetTimestamp() - assemblePickStarted);
+                return new AssembledStaticCell(
+                    storedIndices,
+                    storedBatches,
+                    packed,
+                    tags,
+                    pickVertexObjectArray,
+                    pickTable,
+                    materials,
+                    center,
+                    radius,
+                    mode,
+                    pooledBytes);
             }
-
-            Interlocked.Add(ref s_lastAssembleCopyTicks, Stopwatch.GetTimestamp() - assembleCopyStarted);
-            var assembleMaterialStarted = Stopwatch.GetTimestamp();
-            var materialAllocStart = GC.GetAllocatedBytesForCurrentThread();
-            var materialGcPauseStart = GC.GetTotalPauseDuration();
-            // Canonicalize directly against the per-fragment materials using precomputed record hashes.
-            // The old BatchKey path allocated a MaterialSlot and two terrain-key joins per face and
-            // rehashed the ~50-field material record on every lookup, which cost ~100 ms on a dense
-            // Ahern cell with 20k faces. Resolution to Blend is folded into the lookup key here.
-            var canonicalSlots = new int[materials.Length];
-            var canonicalMaterials = new List<WorldSurfaceMaterial>(64);
-            var canonicalLookup = new Dictionary<HashedMaterial, int>(64, HashedMaterialComparer.Instance);
-            var globalMaterialIndex = 0;
-            for (var fragmentIndex = 0; fragmentIndex < fragments.Count; fragmentIndex++)
+            finally
             {
-                var fragment = fragments[fragmentIndex].Geometry;
-                var fragmentMaterials = fragment.Materials;
-                var materialHashes = fragment.MaterialHashes;
-                var materialBlendHashes = fragment.MaterialBlendHashes;
-                for (var localIndex = 0; localIndex < fragmentMaterials.Length; localIndex++, globalMaterialIndex++)
-                {
-                    var material = fragmentMaterials[localIndex];
-                    var hash = materialHashes[localIndex];
-                    if (material.AutoDetectAlpha == true
-                        && material.AlphaMode == WorldAlphaMode.Opaque
-                        && textures.TryGetValue(material.TextureId, out var texture) == true
-                        && texture.HasAlpha == true)
-                    {
-                        material = material with { AlphaMode = WorldAlphaMode.Blend };
-                        hash = materialBlendHashes[localIndex];
-                    }
-
-                    var lookup = new HashedMaterial(hash, material);
-                    if (canonicalLookup.TryGetValue(lookup, out var canonical) == false)
-                    {
-                        canonical = canonicalMaterials.Count;
-                        canonicalLookup[lookup] = canonical;
-                        canonicalMaterials.Add(material);
-                    }
-
-                    canonicalSlots[globalMaterialIndex] = canonical;
-                }
+                ArrayPool<int>.Shared.Return(bases);
+                ArrayPool<int>.Shared.Return(canonicalSlots);
+                scratch.Return();
             }
-
-            Interlocked.Add(ref s_lastAssembleMaterialTicks, Stopwatch.GetTimestamp() - assembleMaterialStarted);
-            Interlocked.Add(ref s_lastAssembleMaterialAllocBytes, GC.GetAllocatedBytesForCurrentThread() - materialAllocStart);
-            Interlocked.Add(ref s_lastAssembleMaterialGcPauseTicks, (GC.GetTotalPauseDuration() - materialGcPauseStart).Ticks);
-            Interlocked.Add(ref s_lastAssembleMaterialCount, materials.Length);
-            var assembleGroupStarted = Stopwatch.GetTimestamp();
-            var groups = new List<BatchAccumulator>(Math.Max(32, canonicalMaterials.Count));
-            var groupLookup = new Dictionary<(int Canonical, int BucketX, int BucketY, int BucketZ, Guid ModelObjectId), BatchAccumulator>();
-            for (var fragmentIndex = 0; fragmentIndex < fragments.Count; fragmentIndex++)
-            {
-                var geometry = fragments[fragmentIndex].Geometry;
-                var materialBase = fragmentMaterialBases[fragmentIndex];
-                var runs = geometry.Runs;
-                for (var runIndex = 0; runIndex < runs.Length; runIndex++)
-                {
-                    var run = runs[runIndex];
-                    var cellSlot = materialBase + run.MaterialSlot;
-                    if ((uint)cellSlot >= (uint)canonicalSlots.Length)
-                    {
-                        cellSlot = canonicalSlots.Length == 0 ? 0 : Math.Clamp(cellSlot, 0, canonicalSlots.Length - 1);
-                    }
-
-                    var canonical = canonicalSlots[cellSlot];
-                    var canonicalMaterial = canonicalMaterials[canonical];
-                    var bucketX = 0;
-                    var bucketY = 0;
-                    var bucketZ = 0;
-                    if (canonicalMaterial.AlphaMode == WorldAlphaMode.Blend)
-                    {
-                        bucketX = geometry.BucketX;
-                        bucketY = geometry.BucketY;
-                        bucketZ = geometry.BucketZ;
-                    }
-
-                    var key = (canonical, bucketX, bucketY, bucketZ, Guid.Empty);
-                    if (groupLookup.TryGetValue(key, out var accumulator) == false)
-                    {
-                        accumulator = new BatchAccumulator(
-                            new MaterialSlot(canonicalMaterial, false, Array.Empty<Guid>(), Array.Empty<float>(), Array.Empty<float>()),
-                            Guid.Empty);
-                        groupLookup[key] = accumulator;
-                        groups.Add(accumulator);
-                    }
-
-                    accumulator.IncludeRun(run.PositionSum, run.PositionCount, run.Minimum, run.Maximum);
-                    accumulator.IndexCount += run.IndexCount;
-                    (accumulator.RunRefs ??= []).Add(new BatchRunRef(fragmentIndex, runIndex));
-                }
-            }
-
-            Interlocked.Add(ref s_lastAssembleGroupTicks, Stopwatch.GetTimestamp() - assembleGroupStarted);
-            var assembleSortStarted = Stopwatch.GetTimestamp();
-            var cameraRenderPosition = SecondLifeCoordinates.ToRenderPosition(cameraPosition);
-            var ordered = new List<BatchAccumulator>(groups.Count);
-            foreach (var group in groups)
-            {
-                if (group.PositionCount > 0)
-                {
-                    ordered.Add(group);
-                }
-            }
-
-            ordered.Sort((left, right) => CompareBatches(left, right, cameraRenderPosition));
-            var storedIndices = new uint[rawIndices.Length];
-            var storedBatches = new WorldDrawBatch[ordered.Count];
-            var writePosition = 0;
-            for (var batchIndex = 0; batchIndex < ordered.Count; batchIndex++)
-            {
-                var group = ordered[batchIndex];
-                group.WriteStart = writePosition;
-                storedBatches[batchIndex] = new WorldDrawBatch(
-                    writePosition,
-                    group.IndexCount,
-                    group.Slot.Material,
-                    group.Center,
-                    false,
-                    Array.Empty<Guid>(),
-                    Array.Empty<float>(),
-                    Array.Empty<float>())
-                {
-                    BoundingRadius = group.BoundingRadius,
-                    ModelObjectId = Guid.Empty,
-                };
-                if (group.RunRefs is not null)
-                {
-                    var cursor = writePosition;
-                    foreach (var runRef in group.RunRefs)
-                    {
-                        var run = fragments[runRef.FragmentIndex].Geometry.Runs[runRef.RunIndex];
-                        var source = fragmentIndexBases[runRef.FragmentIndex] + run.IndexStart;
-                        Array.Copy(rawIndices, source, storedIndices, cursor, run.IndexCount);
-                        cursor += run.IndexCount;
-                    }
-                }
-
-                writePosition += group.IndexCount;
-            }
-
-            Interlocked.Add(ref s_lastAssembleSortTicks, Stopwatch.GetTimestamp() - assembleSortStarted);
-            var assemblePickStarted = Stopwatch.GetTimestamp();
-            WorldPickTable? pickTable = null;
-            if (pickObjects.Count > 0)
-            {
-                var trackedIndices = 0;
-                foreach (var pickObject in pickObjects)
-                {
-                    trackedIndices += pickObject.IndexCount;
-                }
-
-                pickTable = new WorldPickTable(pickObjects.ToArray(), rawIndices, trackedIndices != rawIndices.Length);
-            }
-
-            var center = Vector3.Zero;
-            var radius = 0f;
-            if (vertexTotal > 0)
-            {
-                center = (cellMinimum + cellMaximum) * 0.5f;
-                radius = (cellMaximum - cellMinimum).Length() * 0.5f;
-            }
-
-            Interlocked.Add(ref s_lastAssemblePickTicks, Stopwatch.GetTimestamp() - assemblePickStarted);
-            return new AssembledStaticCell(
-                storedIndices,
-                storedBatches,
-                packed,
-                tags,
-                pickVertexObjects.ToArray(),
-                pickTable,
-                materials,
-                center,
-                radius);
         }
 
         /// <summary>
@@ -4646,7 +5112,8 @@ namespace LibFopSLop.Avalonia.World
             List<MaterialSlot> slots,
             int baseSlot,
             IReadOnlyList<WorldSurfaceMaterial> faceMaterials,
-            IReadOnlyDictionary<Guid, WorldTextureAsset> textures)
+            IReadOnlyDictionary<Guid, WorldTextureAsset> textures,
+            bool allowAutoMask)
         {
             var faceCount = faceMaterials.Count;
             if (faceCount == 0 || vertices.Count <= firstVertex)
@@ -4676,7 +5143,7 @@ namespace LibFopSLop.Avalonia.World
                     continue;
                 }
 
-                var material = faceMaterials[face].ResolveTextureAlpha(textures);
+                var material = faceMaterials[face].ResolveTextureAlpha(textures, allowAutoMask);
                 slots.Add(new MaterialSlot(material, false, Array.Empty<Guid>(), Array.Empty<float>(), Array.Empty<float>())
                 {
                     FaceIndex = face,
@@ -4793,16 +5260,15 @@ namespace LibFopSLop.Avalonia.World
             int firstMaterialSlot,
             WorldTextureTransform?[] transforms)
         {
-            for (var vertexIndex = firstVertex; vertexIndex < vertices.Count; vertexIndex++)
+            foreach (ref var vertex in CollectionsMarshal.AsSpan(vertices)[firstVertex..])
             {
-                var vertex = vertices[vertexIndex];
                 var face = vertex.MaterialSlot - firstMaterialSlot;
                 if ((uint)face >= (uint)transforms.Length || transforms[face] is not { } transform)
                 {
                     continue;
                 }
 
-                vertices[vertexIndex] = vertex with
+                vertex = vertex with
                 {
                     TextureCoordinate = transform.Apply(vertex.TextureCoordinate),
                     TextureCoordinate1 = vertex.TextureCoordinate,
@@ -4812,15 +5278,20 @@ namespace LibFopSLop.Avalonia.World
 
         internal static void ApplyPlanarMapping(List<WorldVertex> vertices, int firstVertex, WorldSceneObject worldObject, Matrix4x4 transform, IReadOnlyList<WorldSurfaceMaterial> materials, int firstMaterialSlot)
         {
-            if (materials.Any(material => material.PlanarMapping) == false || Matrix4x4.Invert(transform, out var inverse) == false)
+            var anyPlanar = false;
+            for (var index = 0; index < materials.Count && anyPlanar == false; index++)
+            {
+                anyPlanar = materials[index].PlanarMapping;
+            }
+
+            if (anyPlanar == false || Matrix4x4.Invert(transform, out var inverse) == false)
             {
                 return;
             }
 
             var normalToLocal = Matrix4x4.Transpose(transform);
-            for (var index = firstVertex; index < vertices.Count; index++)
+            foreach (ref var vertex in CollectionsMarshal.AsSpan(vertices)[firstVertex..])
             {
-                var vertex = vertices[index];
                 var face = vertex.MaterialSlot - firstMaterialSlot;
                 if (face < 0 || face >= materials.Count || materials[face].PlanarMapping == false)
                 {
@@ -4833,23 +5304,33 @@ namespace LibFopSLop.Avalonia.World
                     ? new Vector3(0, normal.X < 0 ? -1 : 1, 0)
                     : new Vector3(normal.Y > 0 ? -1 : 1, 0, 0);
                 var tangent = Vector3.Cross(binormal, normal);
-                vertices[index] = vertex with { TextureCoordinate = new Vector2(0.5f + 2 * Vector3.Dot(binormal, position), 0.5f - 2 * Vector3.Dot(tangent, position)) };
+                vertex = vertex with { TextureCoordinate = new Vector2(0.5f + 2 * Vector3.Dot(binormal, position), 0.5f - 2 * Vector3.Dot(tangent, position)) };
             }
         }
 
+        // These per-prim passes write through the list's backing span: the List indexer copies the 108-byte
+        // vertex out and back in, and they run over every vertex of every prim in a build.
         private static void SetMaterialSlot(List<WorldVertex> vertices, int firstVertex, int materialSlot)
         {
-            for (var index = firstVertex; index < vertices.Count; index++)
+            foreach (ref var vertex in CollectionsMarshal.AsSpan(vertices)[firstVertex..])
             {
-                vertices[index] = vertices[index] with { MaterialSlot = materialSlot };
+                vertex = vertex with { MaterialSlot = materialSlot };
             }
         }
 
         private static void SetObjectId(List<WorldVertex> vertices, int firstVertex, Guid objectId)
         {
-            for (var index = firstVertex; index < vertices.Count; index++)
+            foreach (ref var vertex in CollectionsMarshal.AsSpan(vertices)[firstVertex..])
             {
-                vertices[index] = vertices[index] with { ObjectId = objectId };
+                vertex = vertex with { ObjectId = objectId };
+            }
+        }
+
+        private static void SetModelObjectId(List<WorldVertex> vertices, int firstVertex, Guid objectId)
+        {
+            foreach (ref var vertex in CollectionsMarshal.AsSpan(vertices)[firstVertex..])
+            {
+                vertex = vertex with { ModelObjectId = objectId };
             }
         }
 

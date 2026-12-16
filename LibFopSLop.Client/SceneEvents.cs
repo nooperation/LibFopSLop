@@ -40,6 +40,8 @@ namespace LibFopSLop.Client
         // Local ids are unique only within one simulator, so each tracked row is keyed with its region handle.
         private readonly Dictionary<(ulong Region, uint LocalId), TrackedEntity> _entities = [];
         private readonly Dictionary<(ulong Region, uint LocalId), uint> _killed = [];
+        // Child local ids by (region, parent local id), so KillEntity visits a linkset instead of every entity.
+        private readonly Dictionary<(ulong Region, uint ParentLocalId), HashSet<uint>> _children = [];
         private readonly Dictionary<Guid, (ulong Region, uint LocalId)> _avatars = [];
         private bool _reportedLimit;
 
@@ -47,17 +49,18 @@ namespace LibFopSLop.Client
         public void Reset(ulong region)
         {
             _entities.Clear();
+            _children.Clear();
             _killed.Clear();
             _avatars.Clear();
             _reportedLimit = false;
             publish(new SceneClearedEvent(region));
         }
-        public void Observe(Packet packet, ulong region)
+        public void Observe(Packet packet, ulong region, ObjectUpdateRows rows = default)
         {
             switch (packet.Message)
             {
                 case MessageId.ObjectUpdate or MessageId.ObjectUpdateCompressed:
-                    if (SimMessages.TryReadSceneObjects(packet, region, out var objects))
+                    if (rows.TryGetObjects(packet, region, out var objects))
                     {
                         foreach (var entry in objects)
                         {
@@ -67,7 +70,7 @@ namespace LibFopSLop.Client
 
                     break;
                 case MessageId.ImprovedTerseObjectUpdate:
-                    if (SimMessages.TryReadSceneDeltas(packet.Body, region, out var deltas))
+                    if (rows.TryGetDeltas(packet, region, out var deltas))
                     {
                         foreach (var delta in deltas)
                         {
@@ -128,7 +131,7 @@ namespace LibFopSLop.Client
             }
 
             var rotation = entry.Rotation ?? previous?.Entity.Rotation;
-            if (entry.IsAvatar == true && Environment.GetEnvironmentVariable("LIBFOPSLOP_TRACE_AVATAR_NV") == "1")
+            if (entry.IsAvatar == true && ClientTraceSwitches.AvatarNameValues)
             {
                 // Agent probe: show whether a full avatar update carried FirstName/LastName/Title.
                 Console.Error.WriteLine($"[avatar-nv] {entry.Id} {(entry.NameValues is null ? "null" : string.Join('|', entry.NameValues.Select(pair => $"{pair.Key}={pair.Value}")))}");
@@ -149,7 +152,28 @@ namespace LibFopSLop.Client
 
         private void Apply(TrackedEntity? previous, SceneEntity entity, bool avatar, uint sequence, bool full)
         {
-            _entities[(entity.RegionHandle, entity.LocalId)] = new TrackedEntity(entity, avatar, sequence);
+            var key = (entity.RegionHandle, entity.LocalId);
+            if (_entities.TryGetValue(key, out var existing) == false || existing.Entity.ParentLocalId != entity.ParentLocalId)
+            {
+                if (existing is not null)
+                {
+                    UnindexChild(existing.Entity);
+                }
+
+                if (entity.ParentLocalId != 0)
+                {
+                    var parentKey = (entity.RegionHandle, entity.ParentLocalId);
+                    if (_children.TryGetValue(parentKey, out var siblings) == false)
+                    {
+                        siblings = [];
+                        _children[parentKey] = siblings;
+                    }
+
+                    siblings.Add(entity.LocalId);
+                }
+            }
+
+            _entities[key] = new TrackedEntity(entity, avatar, sequence);
             if (avatar == true && entity.Id != Guid.Empty)
             {
                 _avatars[entity.Id] = (entity.RegionHandle, entity.LocalId);
@@ -212,9 +236,22 @@ namespace LibFopSLop.Client
         /// </summary>
         private void KillEntity(ulong region, uint localId, uint sequence)
         {
-            var children = _entities.Values
-                .Where(entity => entity.Entity.RegionHandle == region && entity.Entity.ParentLocalId == localId)
-                .ToArray();
+            var children = Array.Empty<TrackedEntity>();
+            if (_children.TryGetValue((region, localId), out var childIds) == true && childIds.Count > 0)
+            {
+                children = new TrackedEntity[childIds.Count];
+                var count = 0;
+                foreach (var childId in childIds)
+                {
+                    if (_entities.TryGetValue((region, childId), out var tracked) == true)
+                    {
+                        children[count++] = tracked;
+                    }
+                }
+
+                Array.Resize(ref children, count);
+            }
+
             foreach (var child in children)
             {
                 if (child.IsAvatar == true)
@@ -231,6 +268,7 @@ namespace LibFopSLop.Client
             _killed[key] = sequence;
             if (_entities.Remove(key, out var removed) == true)
             {
+                UnindexChild(removed.Entity);
                 _avatars.Remove(removed.Entity.Id);
                 Publish(SceneChange.Removed, removed.Entity, null, removed.IsAvatar);
             }
@@ -343,6 +381,20 @@ namespace LibFopSLop.Client
         private static bool IsNewer(uint current, uint previous)
         {
             return unchecked((int)(current - previous)) > 0;
+        }
+
+        private void UnindexChild(SceneEntity entity)
+        {
+            if (entity.ParentLocalId == 0)
+            {
+                return;
+            }
+
+            var parentKey = (entity.RegionHandle, entity.ParentLocalId);
+            if (_children.TryGetValue(parentKey, out var siblings) == true && siblings.Remove(entity.LocalId) == true && siblings.Count == 0)
+            {
+                _children.Remove(parentKey);
+            }
         }
 
         private sealed record TrackedEntity(SceneEntity Entity, bool IsAvatar, uint Sequence);

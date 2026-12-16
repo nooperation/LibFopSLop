@@ -382,19 +382,63 @@ namespace LibFopSLop.Avalonia.World
                 });
         }
 
-        public WorldSurfaceMaterial ResolveTextureAlpha(IReadOnlyDictionary<Guid, WorldTextureAsset> textures)
+        private static readonly ConditionalWeakTable<WorldSurfaceMaterial, WorldSurfaceMaterial> s_autoAlphaMasks = new();
+
+        /// <summary>The official alpha-mask pass cutoff for legacy faces without a material (llvovolume.cpp).</summary>
+        public const float AutoAlphaMaskCutoff = 0.33f;
+
+        /// <summary>
+        /// LLFace::canRenderAsMask's face-side gates (RenderAutoMaskAlphaDeferred/NonDeferred default on):
+        /// an auto-detected legacy face with full face alpha, no glow, no PBR override and no legacy
+        /// material may render alpha-tested when its texture is a 1-bit mask. Callers add the context
+        /// gates the material cannot see: never rigged faces and never HUD attachments.
+        /// </summary>
+        public bool CanAutoAlphaMask => AutoDetectAlpha
+            && AlphaMode == WorldAlphaMode.Opaque
+            && Color.W == 1f
+            && Glow == 0f
+            && PbrMaterialId == Guid.Empty
+            && LegacyMaterialId == Guid.Empty;
+
+        /// <summary>The shared Blend variant used when an auto-detected texture carries alpha.</summary>
+        public WorldSurfaceMaterial WithAutoAlphaBlend()
         {
-            return AutoDetectAlpha && AlphaMode == WorldAlphaMode.Opaque && textures.TryGetValue(TextureId, out var texture) && texture.HasAlpha
-                ? s_autoAlphaBlends.GetValue(this, static material => material with { AlphaMode = WorldAlphaMode.Blend })
-                : this;
+            return s_autoAlphaBlends.GetValue(this, static material => material with { AlphaMode = WorldAlphaMode.Blend });
         }
 
-        /// <summary>Resolves auto-detected alpha from one live texture, without copying the scene texture dictionary.</summary>
-        public WorldSurfaceMaterial ResolveTextureAlpha(WorldTextureAsset? texture)
+        /// <summary>The shared alpha-tested variant used when the texture alpha is a 1-bit mask.</summary>
+        public WorldSurfaceMaterial WithAutoAlphaMask()
         {
-            return AutoDetectAlpha && AlphaMode == WorldAlphaMode.Opaque && texture is { HasAlpha: true }
-                ? s_autoAlphaBlends.GetValue(this, static material => material with { AlphaMode = WorldAlphaMode.Blend })
-                : this;
+            return s_autoAlphaMasks.GetValue(
+                this,
+                static material => material with { AlphaMode = WorldAlphaMode.Mask, AlphaCutoff = AutoAlphaMaskCutoff });
+        }
+
+        public WorldSurfaceMaterial ResolveTextureAlpha(IReadOnlyDictionary<Guid, WorldTextureAsset> textures, bool allowAutoMask = false)
+        {
+            if (AutoDetectAlpha == false || AlphaMode != WorldAlphaMode.Opaque)
+            {
+                return this;
+            }
+
+            return ResolveTextureAlpha(textures.TryGetValue(TextureId, out var texture) ? texture : null, allowAutoMask);
+        }
+
+        /// <summary>
+        /// Resolves auto-detected alpha from one live texture, without copying the scene texture dictionary:
+        /// opaque textures keep the material, 1-bit masks become alpha-tested when
+        /// <paramref name="allowAutoMask"/> and <see cref="CanAutoAlphaMask"/> allow it, otherwise Blend.
+        /// </summary>
+        public WorldSurfaceMaterial ResolveTextureAlpha(WorldTextureAsset? texture, bool allowAutoMask = false)
+        {
+            if (AutoDetectAlpha == false || AlphaMode != WorldAlphaMode.Opaque || texture is not { HasAlpha: true })
+            {
+                return this;
+            }
+
+            return allowAutoMask && CanAutoAlphaMask && texture.IsAlphaMask
+                ? WithAutoAlphaMask()
+                : WithAutoAlphaBlend();
         }
     }
 
@@ -458,6 +502,32 @@ namespace LibFopSLop.Avalonia.World
         /// the state is exposed in texture diagnostics.
         /// </summary>
         public bool Preview { get; init; }
+
+        // 0 = not analyzed yet, 1 = not a mask, 2 = mask. `with` copies carry the field, so the verdict
+        // survives WorldScene releasing the RGBA once the BC payload is resident.
+        private int _alphaMaskState;
+
+        /// <summary>
+        /// True when the texture's alpha is effectively 1-bit (LLImageGL::getIsAlphaMask), which lets
+        /// legacy faces render alpha-tested in the opaque pass. Analyzed lazily from the RGBA on first
+        /// read; decode paths read it on their worker thread so the scene lock never pays for the scan.
+        /// Opaque textures and released pixels without a prior verdict report false.
+        /// </summary>
+        public bool IsAlphaMask
+        {
+            get
+            {
+                var state = Volatile.Read(ref _alphaMaskState);
+                if (state == 0)
+                {
+                    state = HasAlpha && Rgba.Length > 0 && WorldPixelAlpha.IsAlphaMask(Rgba, Width, Height) ? 2 : 1;
+                    Volatile.Write(ref _alphaMaskState, state);
+                }
+
+                return state == 2;
+            }
+            init => _alphaMaskState = value ? 2 : 1;
+        }
 
         public long ByteCount => Rgba.LongLength
             + (MipLevels?.Sum(level => (long)level.Length) ?? 0)
@@ -581,6 +651,16 @@ namespace LibFopSLop.Avalonia.World
         /// current render transform at draw time (moving prims), instead of a transform baked at build time.
         /// </summary>
         public Guid ModelObjectId { get; init; }
+
+        /// <summary>
+        /// Where the batch's indices start in the GPU index buffer when that differs from <see cref="StartIndex"/>,
+        /// which keeps indexing the CPU mesh (picking, bounds). Remote avatar overlays set it when batches live in
+        /// per-avatar arena ranges; -1 means the GPU buffer mirrors the CPU indices.
+        /// </summary>
+        public int GpuStartIndex { get; init; } = -1;
+
+        /// <summary>The index offset to draw with: <see cref="GpuStartIndex"/> when set, else <see cref="StartIndex"/>.</summary>
+        public int DrawStartIndex => GpuStartIndex >= 0 ? GpuStartIndex : StartIndex;
     }
 
     /// <summary>Per-swatch GLTF factors for PBR terrain, matching the uniforms LLDrawPoolTerrain::renderFullShaderPBR sets.</summary>

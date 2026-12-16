@@ -235,8 +235,76 @@ namespace LibFopSLop.Avalonia.World
             return found;
         }
 
+        /// <summary>
+        /// <see cref="FindBatchMaterial"/> for ascending triangle indices: caches the first-match batch together
+        /// with the index range over which that answer cannot change (its own end, cut at the start of any
+        /// earlier-listed batch that begins later), so overlapping or unsorted batches give identical results.
+        /// </summary>
+        internal struct BatchMaterialCursor
+        {
+            private readonly IReadOnlyList<WorldDrawBatch> _batches;
+            private int _validFrom;
+            private int _validUntil;
+            private WorldSurfaceMaterial? _material;
+
+            public BatchMaterialCursor(IReadOnlyList<WorldDrawBatch> batches)
+            {
+                _batches = batches;
+                _validFrom = 0;
+                _validUntil = -1;
+                _material = null;
+            }
+
+            public WorldSurfaceMaterial? Find(int triangleIndex)
+            {
+                if (triangleIndex >= _validFrom && triangleIndex < _validUntil)
+                {
+                    return _material;
+                }
+
+                // Earlier-listed batches that start after this index could take over later.
+                var until = int.MaxValue;
+                WorldSurfaceMaterial? found = null;
+                var matched = false;
+                for (var position = 0; position < _batches.Count; position++)
+                {
+                    var batch = _batches[position];
+                    if (triangleIndex >= batch.StartIndex && triangleIndex < batch.StartIndex + batch.IndexCount)
+                    {
+                        found = batch.Material;
+                        until = Math.Min(until, batch.StartIndex + batch.IndexCount);
+                        matched = true;
+                        break;
+                    }
+
+                    if (batch.StartIndex > triangleIndex && batch.IndexCount > 0)
+                    {
+                        until = Math.Min(until, batch.StartIndex);
+                    }
+                }
+
+                if (matched == false)
+                {
+                    // Uncovered: valid until the next batch (anywhere in the list) begins.
+                    until = int.MaxValue;
+                    foreach (var batch in _batches)
+                    {
+                        if (batch.StartIndex > triangleIndex && batch.IndexCount > 0)
+                        {
+                            until = Math.Min(until, batch.StartIndex);
+                        }
+                    }
+                }
+
+                _validFrom = triangleIndex;
+                _validUntil = until;
+                _material = found;
+                return found;
+            }
+        }
+
         /// <summary>The draw batch that owns a triangle in <see cref="WorldMesh.Indices"/>, when batches cover it.</summary>
-        private static WorldSurfaceMaterial? FindBatchMaterial(WorldMesh mesh, int triangleIndex)
+        internal static WorldSurfaceMaterial? FindBatchMaterial(WorldMesh mesh, int triangleIndex)
         {
             foreach (var batch in mesh.Batches)
             {
@@ -425,19 +493,21 @@ namespace LibFopSLop.Avalonia.World
                     }
 
                     var model = batch.ModelObjectId == Guid.Empty ? Matrix4x4.Identity : modelTransform(batch.ModelObjectId);
+                    var hasModel = model.IsIdentity == false;
                     var start = Math.Max(0, batch.StartIndex);
                     var end = Math.Min(mesh.Indices.Length, batch.StartIndex + batch.IndexCount);
                     for (var index = start; index + 2 < end; index += 3)
                     {
-                        ConsiderTriangle(index, batch.ModelObjectId == Guid.Empty ? Matrix4x4.Identity : model);
+                        ConsiderTriangle(index, in model, hasModel);
                     }
                 }
             }
             else
             {
+                var identity = Matrix4x4.Identity;
                 for (var index = 0; index + 2 < mesh.Indices.Length; index += 3)
                 {
-                    ConsiderTriangle(index, Matrix4x4.Identity);
+                    ConsiderTriangle(index, in identity, false);
                 }
             }
 
@@ -450,7 +520,7 @@ namespace LibFopSLop.Avalonia.World
             distance = nearestDistance;
             return true;
 
-            void ConsiderTriangle(int index, Matrix4x4 model)
+            void ConsiderTriangle(int index, in Matrix4x4 model, bool hasModel)
             {
                 var firstIndex = mesh.Indices[index];
                 var secondIndex = mesh.Indices[index + 1];
@@ -472,9 +542,9 @@ namespace LibFopSLop.Avalonia.World
                     return;
                 }
 
-                var firstPosition = model == Matrix4x4.Identity ? first.Position : Vector3.Transform(first.Position, model);
-                var secondPosition = model == Matrix4x4.Identity ? second.Position : Vector3.Transform(second.Position, model);
-                var thirdPosition = model == Matrix4x4.Identity ? third.Position : Vector3.Transform(third.Position, model);
+                var firstPosition = hasModel ? Vector3.Transform(first.Position, model) : first.Position;
+                var secondPosition = hasModel ? Vector3.Transform(second.Position, model) : second.Position;
+                var thirdPosition = hasModel ? Vector3.Transform(third.Position, model) : third.Position;
                 if (TryIntersectTriangle(ray, firstPosition, secondPosition, thirdPosition, out var hitDistance) == false
                     || hitDistance >= nearestDistance)
                 {
@@ -706,19 +776,25 @@ namespace LibFopSLop.Avalonia.World
                         }
 
                         var model = batch.ModelObjectId == Guid.Empty ? Matrix4x4.Identity : modelTransform(batch.ModelObjectId);
+                        var hasModel = model.IsIdentity == false;
                         var start = Math.Max(0, batch.StartIndex);
                         var end = Math.Min(mesh.Indices.Length, batch.StartIndex + batch.IndexCount);
                         for (var index = start; index + 2 < end; index += 3)
                         {
-                            ConsiderTriangle(mesh.Vertices, mesh.Indices, index, model, batch.Material, null);
+                            ConsiderTriangle(mesh.Vertices, mesh.Indices, index, in model, hasModel, batch.Material, null);
                         }
                     }
                 }
                 else
                 {
+                    // FindBatchMaterial per triangle was O(triangles × batches): a resolved self avatar
+                    // (~100 batches, ~100k triangles) cost 20–30 ms per pick. The cursor returns the
+                    // same first-match batch and only searches again when its validity range ends.
+                    var identity = Matrix4x4.Identity;
+                    var cursor = new BatchMaterialCursor(mesh.Batches);
                     for (var index = 0; index + 2 < mesh.Indices.Length; index += 3)
                     {
-                        ConsiderTriangle(mesh.Vertices, mesh.Indices, index, Matrix4x4.Identity, FindBatchMaterial(mesh, index), null);
+                        ConsiderTriangle(mesh.Vertices, mesh.Indices, index, in identity, false, cursor.Find(index), null);
                     }
                 }
             }
@@ -746,7 +822,8 @@ namespace LibFopSLop.Avalonia.World
                 WorldVertex[] vertices,
                 uint[] indices,
                 int index,
-                Matrix4x4 model,
+                in Matrix4x4 model,
+                bool hasModel,
                 WorldSurfaceMaterial? material,
                 IReadOnlyList<WorldSurfaceMaterial>? cellMaterials)
             {
@@ -774,7 +851,7 @@ namespace LibFopSLop.Avalonia.World
                 var firstPosition = first.Position;
                 var secondPosition = second.Position;
                 var thirdPosition = third.Position;
-                if (model != Matrix4x4.Identity)
+                if (hasModel)
                 {
                     firstPosition = Vector3.Transform(firstPosition, model);
                     secondPosition = Vector3.Transform(secondPosition, model);

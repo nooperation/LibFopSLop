@@ -246,6 +246,7 @@ namespace LibFopSLop.Avalonia.Services
                 {
                     ("GET", "/") or ("GET", "/status") or ("GET", "/health") => JsonResponse(200, await BuildStatusAsync().ConfigureAwait(false)),
                     ("GET", "/memory") => await MemoryResponse().ConfigureAwait(false),
+                    ("GET", "/allocations") => await AllocationsResponse(request).ConfigureAwait(false),
                     ("GET", "/world") => JsonResponse(200, BuildWorldSnapshot(request.Query)),
                     ("GET", "/environment") => await EnvironmentResponse(request.Query, token).ConfigureAwait(false),
                     ("GET", "/events") or ("GET", "/logs") => JsonResponse(200, BuildEventSnapshot(request.Query)),
@@ -363,6 +364,10 @@ namespace LibFopSLop.Avalonia.Services
                     selectionGeometryLineIndices = viewport?.SelectionLineIndexCount,
                     selectionGeometryLines = viewport?.SelectionUsesLines,
                     selectionClearReason = viewport?.LastSelectionClearReason,
+                    // Per-selection stall attribution (input/pick/commit/events, UI gap, first frames) and
+                    // the overlay program warm-up result.
+                    selectionTiming = viewport?.SelectionTimingDiagnostics,
+                    pickStages = viewport?.PickStageDiagnostics,
                     editLinkedParts = viewport?.EditLinkedParts,
                     faceSelection = viewport?.FaceSelectionEnabled,
                     selectedFaces = viewport?.SelectedFaces,
@@ -415,6 +420,9 @@ namespace LibFopSLop.Avalonia.Services
                     showPerformanceDetails = viewport?.ShowPerformanceDetails,
                     performanceText = viewport?.PerformanceText,
                     frameLoop = viewport?.FrameLoopDiagnostics,
+                    // GPU-aware dynamic resolution controller: scale/target, smoothed GPU and CPU ms, the
+                    // GPU source (frame-queries, stage-queries, unsupported, forced-cpu) and the last reason.
+                    dynamicResolution = viewport?.DynamicResolutionDiagnostics,
                     qualityResources = viewport?.QualityResourceDiagnostics,
                     environmentTime = _viewModel.WorldEnvironmentTime,
                     environmentPosition = _viewModel.RenderEnvironmentLighting?.Position,
@@ -557,6 +565,8 @@ namespace LibFopSLop.Avalonia.Services
                     textureBytes = _viewModel.RenderScene.TextureBytes,
                     textureCompressedBytes = _viewModel.RenderScene.TextureCompressedBytes,
                     texturesReleased = _viewModel.RenderScene.ReleasedTexturePixels,
+                    dynamicBasisReuses = _viewModel.RenderScene.DynamicBasisReuses,
+                    overlayBasisReuses = _viewModel.RenderScene.OverlayBasisReuses,
                     waterHeight = scene.WaterHeight,
                     waterBodies = scene.WaterBodies.Count,
                     // Terrain materials supplied for neighbour regions (the agent region is the default).
@@ -1064,6 +1074,7 @@ namespace LibFopSLop.Avalonia.Services
                     texture.Width,
                     texture.Height,
                     texture.HasAlpha,
+                    texture.IsAlphaMask,
                     bytes = texture.Rgba.Length,
                 })
                 .ToArray();
@@ -1689,6 +1700,8 @@ namespace LibFopSLop.Avalonia.Services
                     textureImageDownloads = _viewModel.Textures.CachedDownloadCount,
                     mapTiles = _viewModel.MapTiles.CachedTileCount,
                 },
+                // Process budget, pressure level and per-cache trims (Services/MemoryBudget.cs).
+                memoryBudget = MemoryBudget.Shared.Describe(),
             });
         }
 
@@ -1716,7 +1729,7 @@ namespace LibFopSLop.Avalonia.Services
             object? observed = null;
             if (result.Hit && _viewModel.Client is { } client)
             {
-                var snapshot = client.Objects.GetObserved().FirstOrDefault(item => item.Id == result.ObjectId);
+                var snapshot = client.Objects.FindObserved(result.ObjectId);
                 observed = snapshot is null
                     ? null
                     : new
@@ -1763,6 +1776,11 @@ namespace LibFopSLop.Avalonia.Services
                     batchesCulled = WorldMeshPicker.LastSurfacePickStats.BatchesCulled,
                     trianglesTested = WorldMeshPicker.LastSurfacePickStats.TrianglesTested,
                     elapsedMilliseconds = WorldMeshPicker.LastSurfacePickStats.ElapsedMilliseconds,
+                    // CPU skin resolves for avatar overlay picks: cache hits reuse the overlay skinned
+                    // for the current palette version; misses pay one full overlay skin.
+                    skinResolveHits = WorldSkinPalette.PickResolveHits,
+                    skinResolveMisses = WorldSkinPalette.PickResolveMisses,
+                    skinResolveLastMs = Math.Round(WorldSkinPalette.LastPickResolveMilliseconds, 3),
                 },
                 observed,
             });
@@ -2064,6 +2082,31 @@ namespace LibFopSLop.Avalonia.Services
                 "exclusion" or "invisible" => material.WaterExclusion,
                 _ => material.PbrMaterialId != Guid.Empty,
             };
+        }
+
+        /// <summary>
+        /// Samples allocations for `seconds` (default 10, max 120) and reports the top `top` (default 25) types,
+        /// threads and thread/type pairs by sampled bytes; see <see cref="AllocationSampler"/>.
+        /// </summary>
+        private async Task<HttpResponse> AllocationsResponse(HttpRequest request)
+        {
+            var seconds = 10.0;
+            if (request.Query.TryGetValue("seconds", out var secondsText) == true
+                && double.TryParse(secondsText, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedSeconds) == true)
+            {
+                seconds = Math.Clamp(parsedSeconds, 1, 120);
+            }
+
+            var top = 25;
+            if (request.Query.TryGetValue("top", out var topText) == true
+                && int.TryParse(topText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedTop) == true)
+            {
+                top = Math.Clamp(parsedTop, 1, 200);
+            }
+
+            await Dispatcher.UIThread.InvokeAsync(() => AllocationSampler.NameCurrentThread("ui"));
+            var result = await AllocationSampler.SampleAsync(TimeSpan.FromSeconds(seconds), top).ConfigureAwait(false);
+            return JsonResponse(200, result);
         }
 
         private async Task<HttpResponse> FramesResponse(HttpRequest request)
@@ -2677,7 +2720,7 @@ namespace LibFopSLop.Avalonia.Services
                 return JsonResponse(503, new { error = "The viewer is not connected." });
             }
 
-            var snapshot = client.Objects.GetObserved().FirstOrDefault(candidate => candidate.Id == objectId);
+            var snapshot = client.Objects.FindObserved(objectId);
             if (snapshot is null)
             {
                 return JsonResponse(404, new { error = "The object is not observed in this region.", objectId });
@@ -2820,6 +2863,7 @@ namespace LibFopSLop.Avalonia.Services
             int Width,
             int Height,
             bool HasAlpha,
+            bool IsAlphaMask,
             long Bytes,
             bool Preview,
             int? DemandBucket,
@@ -2889,6 +2933,7 @@ namespace LibFopSLop.Avalonia.Services
                         texture.Width,
                         texture.Height,
                         texture.HasAlpha,
+                        texture.IsAlphaMask,
                         bytes,
                         texture.Preview,
                         hasBucket ? bucket : null,
@@ -2933,6 +2978,7 @@ namespace LibFopSLop.Avalonia.Services
                     width = entry.Width,
                     height = entry.Height,
                     hasAlpha = entry.HasAlpha,
+                    isAlphaMask = entry.IsAlphaMask,
                     bytes = entry.Bytes,
                     preview = entry.Preview,
                     demandBucket = entry.DemandBucket,
@@ -5042,7 +5088,7 @@ namespace LibFopSLop.Avalonia.Services
                     throw new HttpRequestException(400, "shapeParams needs objectId.");
                 }
 
-                var observed = shapeClient.Objects.GetObserved().FirstOrDefault(snapshot => snapshot.Id == shapeObjectId)
+                var observed = shapeClient.Objects.FindObserved(shapeObjectId)
                     ?? throw new HttpRequestException(400, "The object is not observed.");
                 if (observed.Shape is not { } baseline)
                 {
@@ -6066,7 +6112,7 @@ namespace LibFopSLop.Avalonia.Services
             {
                 var objectId = Guid.Parse(ReadString(root, "objectId"));
                 var client = _viewModel.Client ?? throw new HttpRequestException(503, "The viewer is not connected.");
-                var snapshot = client.Objects.GetObserved().FirstOrDefault(item => item.Id == objectId);
+                var snapshot = client.Objects.FindObserved(objectId);
                 if (snapshot?.TextureEntry is not { Length: > 0 } textureEntry)
                 {
                     return JsonResponse(404, new { error = "No texture entry observed for that object.", objectId });
@@ -6133,7 +6179,7 @@ namespace LibFopSLop.Avalonia.Services
             {
                 var objectId = Guid.Parse(ReadString(root, "objectId"));
                 var client = _viewModel.Client ?? throw new HttpRequestException(503, "The viewer is not connected.");
-                var snapshot = client.Objects.GetObserved().FirstOrDefault(item => item.Id == objectId);
+                var snapshot = client.Objects.FindObserved(objectId);
                 return JsonResponse(200, new
                 {
                     ok = snapshot is not null,
@@ -7039,6 +7085,15 @@ namespace LibFopSLop.Avalonia.Services
                             && gpuTimingProperty.ValueKind == JsonValueKind.True;
                         RequireViewport().SetGpuTiming(gpuTimingEnabled);
                         break;
+                    case "dynamicResolution":
+                        // Session-only dynamic-resolution override (does not touch saved settings):
+                        // {enabled: bool} or {clear: true} to return to the setting; optional
+                        // source "cpu" pins the CPU heuristic, targetFps overrides the frame budget.
+                        RequireViewport().SetDynamicResolutionOverride(
+                            ReadFlag(root, "clear") == true ? null : ReadFlag(root, "enabled"),
+                            string.Equals(ReadString(root, "source"), "cpu", StringComparison.OrdinalIgnoreCase) == true,
+                            TryReadNumber(root, "targetFps", out var dynamicTargetFps) == true ? dynamicTargetFps : 0);
+                        break;
                     case "renderPump":
                         // A/B switch for display-rate invalidation vs callback-only re-arming. The
                         // optional milliseconds interval probes whether sub-16 ms invalidation catches
@@ -7165,6 +7220,11 @@ namespace LibFopSLop.Avalonia.Services
                         var shadowTapMode = TryReadNumber(root, "taps", out var shadowTapValue) ? (int)shadowTapValue : 0;
                         RequireViewport().SetShadowTapCountOverride(shadowTapMode);
                         break;
+                    case "staticAssemblyPool":
+                        // Static cell assembly buffer pool A/B: `enabled:false` leaves replaced cell
+                        // arrays to the GC. Stats under meshBuilds.staticAssembly (pendingBytes, rents...).
+                        RequireViewport().SetStaticAssemblyPoolEnabled(ReadFlag(root, "enabled"));
+                        break;
                     case "dof":
                         // Official RenderDepthOfField A/B and lens setup. `enabled` switches the effect;
                         // optional `focus` (metres), `fnumber`, `focalLength` (mm), `maxCof` (px) and
@@ -7253,6 +7313,29 @@ namespace LibFopSLop.Avalonia.Services
                             TryReadNumber(root, "mode", out var tonemapModeValue) ? (int)tonemapModeValue : 1,
                             TryReadNumber(root, "exposure", out var tonemapExposureValue) ? (float)tonemapExposureValue : 1f,
                             TryReadNumber(root, "mix", out var tonemapMixValue) ? (float)tonemapMixValue : 0.7f);
+                        break;
+                    case "invalidateStaticCells":
+                        // Repeatable upload workload: every static cell is rebuilt and re-uploaded.
+                        _viewModel.RenderScene.InvalidateAllStaticCells();
+                        break;
+                    case "staticArenaUploads":
+                        // Upload A/B: `enabled:false` gives newly uploaded static cells their own buffers
+                        // instead of writing into the shared arena (frameLoop.staticCellUpload times both).
+                        RequireViewport().SetStaticArenaUploads(ReadFlag(root, "enabled"));
+                        break;
+                    case "remoteAvatarArena":
+                        // Upload A/B: `enabled:false` re-uploads the whole remote overlay into one exact-size
+                        // buffer pair; optional `repackFraction` (0-1) sets when a mostly-changed overlay is
+                        // repacked instead of written per avatar (meshBuilds.remoteAvatarArena,
+                        // frameLoop.remoteAvatarUploadDetail).
+                        RequireViewport().SetRemoteAvatarArena(
+                            ReadFlag(root, "enabled"),
+                            TryReadNumber(root, "repackFraction", out var remoteRepackFraction) ? remoteRepackFraction : null);
+                        break;
+                    case "staticDrawSort":
+                        // Submission A/B: `enabled:false` draws arena cells cell by cell instead of
+                        // the cross-cell texture-sorted opaque pass (meshBuilds.staticArena).
+                        RequireViewport().SetStaticDrawSort(ReadFlag(root, "enabled"));
                         break;
                     case "cas":
                         // AMD FidelityFX contrast-adaptive sharpening A/B (RenderCASSharpness). Only

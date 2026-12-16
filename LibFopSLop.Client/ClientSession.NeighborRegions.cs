@@ -120,7 +120,7 @@ namespace LibFopSLop.Client
                 _knownNeighborEndpoints[simulator.RegionHandle] = simulator;
             }
 
-            if (Environment.GetEnvironmentVariable("LIBFOPSLOP_TRACE_PACKETS") == "1")
+            if (ClientTraceSwitches.Packets)
             {
                 Console.Error.WriteLine($"[neighbor announced] {simulator.RegionHandle:x} {simulator.EndPoint}");
             }
@@ -148,7 +148,7 @@ namespace LibFopSLop.Client
                     && _neighbors.ContainsKey(simulator.RegionHandle) == false)
                 .OrderBy(simulator => RegionGridDistance(current, simulator.RegionHandle))
                 .ToArray();
-            if (Environment.GetEnvironmentVariable("LIBFOPSLOP_TRACE_PACKETS") == "1")
+            if (ClientTraceSwitches.Packets)
             {
                 Console.Error.WriteLine($"[neighbor restore] current={current:x} cached={_knownNeighborEndpoints.Count} candidates={candidates.Length} open={_neighbors.Count}");
             }
@@ -213,7 +213,7 @@ namespace LibFopSLop.Client
                     }
 
                     _events.TryWrite(new NeighborCapabilitiesReceivedEvent(link.RegionHandle, grants.Names));
-                    if (Environment.GetEnvironmentVariable("LIBFOPSLOP_TRACE_PACKETS") == "1")
+                    if (ClientTraceSwitches.Packets)
                     {
                         Console.Error.WriteLine($"[neighbor caps {link.RegionHandle:x}] {grants.Names.Count} grants");
                     }
@@ -487,7 +487,7 @@ namespace LibFopSLop.Client
         /// </summary>
         private void HandleNeighborQueueMessage(ulong regionHandle, SimulatorQueueMessage message, LoginData login)
         {
-            if (Environment.GetEnvironmentVariable("LIBFOPSLOP_TRACE_PACKETS") == "1")
+            if (ClientTraceSwitches.Packets)
             {
                 Console.Error.WriteLine($"[neighbor eq {regionHandle:x}] {message.Name}");
             }
@@ -531,7 +531,7 @@ namespace LibFopSLop.Client
                 return;
             }
 
-            if (Environment.GetEnvironmentVariable("LIBFOPSLOP_TRACE_PACKETS") == "1")
+            if (ClientTraceSwitches.Packets)
             {
                 Console.Error.WriteLine($"[neighbor open] {simulator.RegionHandle:x} {simulator.EndPoint}");
             }
@@ -599,10 +599,13 @@ namespace LibFopSLop.Client
                     PublishTerrainPatches(packet.Body, regionHandle);
                     break;
                 case MessageId.ObjectUpdate or MessageId.ObjectUpdateCompressed or MessageId.ObjectUpdateCached or MessageId.ImprovedTerseObjectUpdate:
-                    Objects.Observe(packet, regionHandle);
+                {
+                    var rows = ObjectUpdateRows.Decode(packet, regionHandle);
+                    Objects.Observe(packet, regionHandle, rows);
                     ApplyPostponedAttachedSounds();
-                    _scene.Observe(packet, regionHandle);
+                    _scene.Observe(packet, regionHandle, rows);
                     break;
+                }
                 case MessageId.KillObject:
                     Objects.Observe(packet, regionHandle);
                     _scene.Observe(packet, regionHandle);
@@ -718,7 +721,7 @@ namespace LibFopSLop.Client
                 return;
             }
 
-            if (Environment.GetEnvironmentVariable("LIBFOPSLOP_TRACE_PACKETS") == "1")
+            if (ClientTraceSwitches.Packets)
             {
                 Console.Error.WriteLine($"[unrouted] {packet.Message} from {source}");
                 if (packet.Message == MessageId.RegionHandshake)
@@ -750,7 +753,7 @@ namespace LibFopSLop.Client
         {
             if (_neighbors.TryRemove(regionHandle, out var link) == true)
             {
-                if (Environment.GetEnvironmentVariable("LIBFOPSLOP_TRACE_PACKETS") == "1")
+                if (ClientTraceSwitches.Packets)
                 {
                     Console.Error.WriteLine($"[neighbor close] {regionHandle:x} {code}");
                 }

@@ -8,6 +8,39 @@ namespace LibFopSLop.Tests
     public sealed class ObjectDiskCacheTests
     {
         [Fact]
+        public void UnchangedCrcStoresDoNotDirtyTheRegion()
+        {
+            var root = NewDirectory();
+            try
+            {
+                var handle = 0x000003E80000012CUL;
+                var snapshot = CreateSnapshot(handle);
+                var path = Path.Combine(root, $"{handle:X16}.objects.gz");
+                using var cache = new ObjectDiskCache(new ObjectCacheOptions { Directory = root });
+                cache.Store(handle, snapshot.LocalId, crc: 4242, snapshot);
+                cache.Flush();
+                Assert.True(File.Exists(path));
+                File.Delete(path);
+
+                // The simulator re-sends a full update with the same CRC: the cached row already restores it,
+                // so nothing is dirty and an explicit flush writes no file.
+                cache.Store(handle, snapshot.LocalId, crc: 4242, snapshot with { Text = "re-sent" });
+                cache.Flush();
+                Assert.False(File.Exists(path));
+                Assert.True(cache.TryGet(handle, snapshot.LocalId, 4242, out _));
+
+                // A changed CRC replaces the row and is written by the next flush.
+                cache.Store(handle, snapshot.LocalId, crc: 4243, snapshot);
+                cache.Flush();
+                Assert.True(File.Exists(path));
+            }
+            finally
+            {
+                DeleteDirectory(root);
+            }
+        }
+
+        [Fact]
         public void RoundTripsRegionSnapshotsAcrossInstances()
         {
             var root = NewDirectory();

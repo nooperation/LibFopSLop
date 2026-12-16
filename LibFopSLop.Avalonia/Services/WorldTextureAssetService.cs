@@ -9,10 +9,13 @@ using LibFopSLop.Protocol.Http;
 
 namespace LibFopSLop.Avalonia.Services
 {
-    public sealed class WorldTextureAssetService
+    public sealed class WorldTextureAssetService : ITrimmableCache
     {
         private const int MaximumCacheEntries = 256;
-        private const long MaximumCacheBytes = 256L * 1024 * 1024;
+        // The scene keeps only the BC payload once a texture is uploaded, but this cache's entries still hold
+        // the decoded RGBA (~3 MB each), so a large cap duplicated ~275 MB live; re-requests are served by the
+        // decoded-texture disk cache. Note the cap also bounds the largest single decoded result kept.
+        private const long MaximumCacheBytes = 96L * 1024 * 1024;
         private const int MaximumSourceBytes = 32 * 1024 * 1024;
         private const int MaximumDimension = 4096;
         private const int MaximumAvatarBakedDimension = 512;
@@ -55,6 +58,11 @@ namespace LibFopSLop.Avalonia.Services
         private long _decodeCompressAllocatedBytes;
         private long _lastMipDecodeTicks;
         private long _lastCompressDecodeTicks;
+        private long _bcCompressTicksTotal;
+        private long _bcCompressions;
+        private long _bcCompressSkippedNoBcHost;
+        private long _bcCompressSkippedNotSmaller;
+        private long _bcCompressSkippedInvalid;
         private long _previewDecodeAllocatedBytes;
         private long _fullDecodeAllocatedBytes;
         private long _smallAssetPreviewSkips;
@@ -83,6 +91,22 @@ namespace LibFopSLop.Avalonia.Services
         /// <summary>Wall-clock milliseconds spent BC-compressing the latest decoded texture chain.</summary>
         public double DecodeCompressLastMilliseconds =>
             Interlocked.Read(ref _lastCompressDecodeTicks) * 1000.0 / Stopwatch.Frequency;
+
+        /// <summary>Textures whose BC1/BC3 chain was built by the decode workers (fresh decodes and warm-cache rebuilds).</summary>
+        public long BcCompressions => Interlocked.Read(ref _bcCompressions);
+
+        /// <summary>Compressions skipped because a GL context already reported no S3TC support.</summary>
+        public long BcCompressionSkipsNoBcHost => Interlocked.Read(ref _bcCompressSkippedNoBcHost);
+
+        /// <summary>Compressions skipped because the BC payload would not be smaller than the RGBA (sub-block textures).</summary>
+        public long BcCompressionSkipsNotSmaller => Interlocked.Read(ref _bcCompressSkippedNotSmaller);
+
+        /// <summary>Compressions skipped or failed for dimensions the compressor rejects.</summary>
+        public long BcCompressionSkipsInvalid => Interlocked.Read(ref _bcCompressSkippedInvalid);
+
+        /// <summary>Cumulative wall-clock milliseconds spent in BC compression on the decode workers.</summary>
+        public double BcCompressionMillisecondsTotal =>
+            Interlocked.Read(ref _bcCompressTicksTotal) * 1000.0 / Stopwatch.Frequency;
 
         /// <summary>Of <see cref="DecodedAllocatedBytes"/>: progressive prefix preview decodes.</summary>
         public long PreviewDecodeAllocatedBytes => Interlocked.Read(ref _previewDecodeAllocatedBytes);
@@ -695,7 +719,25 @@ namespace LibFopSLop.Avalonia.Services
 
             if (cached.Compressed is not null)
             {
-                return cached with { Retain = retain };
+                // Version-4 entries drop the RGBA mips of compressed textures. A BC-capable context never
+                // reads them (the scene releases RGBA at apply time), so only rebuild them when the GL
+                // context cannot upload BC (or has not confirmed it yet) and would upload RGBA instead.
+                if (cached.MipLevels is not null || WorldTextureCompressionSupport.BcAvailable == true)
+                {
+                    return cached with { Retain = retain };
+                }
+
+                using var mipLease = await WorldWorkBudget.AcquireAsync(WorldWorkPriority.Normal, cancellationToken).ConfigureAwait(false);
+                var rebuildStarted = Stopwatch.GetTimestamp();
+                var rebuiltMips = BuildMipLevels(cached.Width, cached.Height, cached.Rgba);
+                Interlocked.Exchange(ref _lastMipDecodeTicks, Stopwatch.GetTimestamp() - rebuildStarted);
+                return cached with
+                {
+                    Retain = retain,
+                    MipLevels = rebuiltMips,
+                    // A host that reported no S3TC never uploads the cached BC chain; do not carry it.
+                    Compressed = WorldTextureCompressionSupport.ShouldCompressBc == true ? cached.Compressed : null,
+                };
             }
 
             using var lease = await WorldWorkBudget.AcquireAsync(WorldWorkPriority.Normal, cancellationToken).ConfigureAwait(false);
@@ -711,9 +753,7 @@ namespace LibFopSLop.Avalonia.Services
                 Interlocked.Exchange(ref _lastMipDecodeTicks, Stopwatch.GetTimestamp() - mipStarted);
             }
 
-            var compressStarted = Stopwatch.GetTimestamp();
             var cachedCompressed = CompressForGpu(cached.Width, cached.Height, cached.Rgba, cached.HasAlpha, cachedMips);
-            Interlocked.Exchange(ref _lastCompressDecodeTicks, Stopwatch.GetTimestamp() - compressStarted);
 
             return cached with
             {
@@ -810,9 +850,7 @@ namespace LibFopSLop.Avalonia.Services
                     var mipAllocated = GC.GetAllocatedBytesForCurrentThread() - mipStarted;
                     Interlocked.Add(ref _decodeMipAllocatedBytes, mipAllocated);
                     var compressStarted = GC.GetAllocatedBytesForCurrentThread();
-                    var compressTimestamp = Stopwatch.GetTimestamp();
                     var compressed = CompressForGpu(image.Width, image.Height, image.Rgba, image.HasAlpha, mipLevels);
-                    Interlocked.Exchange(ref _lastCompressDecodeTicks, Stopwatch.GetTimestamp() - compressTimestamp);
                     var compressAllocated = GC.GetAllocatedBytesForCurrentThread() - compressStarted;
                     Interlocked.Add(ref _decodeCompressAllocatedBytes, compressAllocated);
                     return new DecodedTextureResult(image, mipLevels, compressed);
@@ -855,6 +893,9 @@ namespace LibFopSLop.Avalonia.Services
                 MipLevels = decodedResult.MipLevels,
                 Compressed = decodedResult.Compressed,
             };
+            // Analyze the 1-bit alpha verdict here, on the decode worker, rather than later on the
+            // apply path; the result is cached on the record and survives the RGBA release.
+            _ = asset.IsAlphaMask;
             // Demand-capped decodes are transient: writing a 128/256/512 px copy would replace a
             // higher-resolution cached variant, so only full-detail decodes (and avatar bakes)
             // populate the decoded disk cache.
@@ -1258,17 +1299,44 @@ namespace LibFopSLop.Avalonia.Services
             return value > 0 && (value & (value - 1)) == 0;
         }
 
-        private static WorldCompressedTexture? CompressForGpu(
+        private WorldCompressedTexture? CompressForGpu(
             int width,
             int height,
             byte[] rgba,
             bool hasAlpha,
             IReadOnlyList<byte[]>? mipLevels)
         {
-            // Compression is unconditional: textures can decode before the World tab initializes GL, and
-            // the renderer decides at upload time whether the context accepts S3TC. Doing it here keeps
-            // the payload on the texture so an already-cached texture can still upload compressed.
-            return WorldTextureCompressor.Compress(width, height, rgba, hasAlpha, mipLevels);
+            // Textures decode before the World tab initializes GL, so compression stays speculative until a
+            // context reports its formats (the scene then releases the RGBA of BC textures). Once a context
+            // reported no S3TC the payload would never upload, and sub-block textures gain nothing from BC.
+            switch (WorldTextureCompressionSupport.Decide(width, height, hasAlpha))
+            {
+                case WorldBcCompressionDecision.SkipNoBcHost:
+                    Interlocked.Increment(ref _bcCompressSkippedNoBcHost);
+                    return null;
+                case WorldBcCompressionDecision.SkipNotSmaller:
+                    Interlocked.Increment(ref _bcCompressSkippedNotSmaller);
+                    return null;
+                case WorldBcCompressionDecision.SkipInvalid:
+                    Interlocked.Increment(ref _bcCompressSkippedInvalid);
+                    return null;
+            }
+
+            var started = Stopwatch.GetTimestamp();
+            var compressed = WorldTextureCompressor.Compress(width, height, rgba, hasAlpha, mipLevels);
+            var elapsed = Stopwatch.GetTimestamp() - started;
+            Interlocked.Exchange(ref _lastCompressDecodeTicks, elapsed);
+            Interlocked.Add(ref _bcCompressTicksTotal, elapsed);
+            if (compressed is not null)
+            {
+                Interlocked.Increment(ref _bcCompressions);
+            }
+            else
+            {
+                Interlocked.Increment(ref _bcCompressSkippedInvalid);
+            }
+
+            return compressed;
         }
 
         private readonly record struct DecodedTextureResult(
@@ -1302,6 +1370,66 @@ namespace LibFopSLop.Avalonia.Services
                     }
                 }
                 TrimCompletedEntries();
+            }
+        }
+
+        string ITrimmableCache.Name => "textureService";
+
+        // Completed entries hold decoded RGBA the scene has usually already released to BC; a later
+        // request is served by the decoded disk cache, so this cache is cheap to lose.
+        int ITrimmableCache.TrimPriority => 10;
+
+        long ITrimmableCache.EstimatedBytes => CachedBytes;
+
+        /// <summary>Elevated: halve the completed bytes. Critical: drop every completed entry.</summary>
+        long ITrimmableCache.Trim(MemoryPressure level)
+        {
+            return level switch
+            {
+                MemoryPressure.Critical => TrimCompletedTo(0),
+                MemoryPressure.Elevated => TrimCompletedTo(CachedBytes / 2),
+                _ => 0,
+            };
+        }
+
+        /// <summary>
+        /// Evicts least-recently-used completed entries until the completed bytes are at or below
+        /// <paramref name="targetBytes"/>. In-flight downloads are kept (evicting them would duplicate
+        /// the work); an upgrade completing for an evicted entry is discarded by its identity check.
+        /// Returns the bytes released.
+        /// </summary>
+        internal long TrimCompletedTo(long targetBytes)
+        {
+            lock (_gate)
+            {
+                if (_completedBytes <= targetBytes)
+                {
+                    return 0;
+                }
+
+                var before = _completedBytes;
+                var completed = new List<KeyValuePair<Guid, CacheEntry>>(_cache.Count);
+                foreach (var pair in _cache)
+                {
+                    if (pair.Value.Task.IsCompleted == true)
+                    {
+                        completed.Add(pair);
+                    }
+                }
+
+                completed.Sort(static (left, right) => left.Value.LastAccess.CompareTo(right.Value.LastAccess));
+                foreach (var pair in completed)
+                {
+                    if (_completedBytes <= targetBytes)
+                    {
+                        break;
+                    }
+
+                    _cache.Remove(pair.Key);
+                    _completedBytes -= pair.Value.ByteCount;
+                }
+
+                return Math.Max(0, before - _completedBytes);
             }
         }
 

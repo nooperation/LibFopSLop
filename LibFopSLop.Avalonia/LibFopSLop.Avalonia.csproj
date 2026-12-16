@@ -24,6 +24,18 @@
     <PackageReference Include="System.Speech" Version="11.0.0" />
   </ItemGroup>
 
+  <!--
+    System.GC.ConserveMemory (0-9) was evaluated and is intentionally NOT enabled. It makes the GC
+    compact gen2 whenever fragmentation passes the configured ratio, which keeps the committed heap near
+    the live set (~2.5 GB live vs ~5.4 GB committed measured), but each compaction of a multi-GB heap is
+    a blocking pause of hundreds of milliseconds at an arbitrary frame. Services/MemoryBudget.cs instead
+    trims caches and compacts only under real pressure, rate-limited. To try it without rebuilding, set
+    DOTNET_GCConserveMemory=5 in the environment, or uncomment:
+    <ItemGroup>
+      <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="5" />
+    </ItemGroup>
+  -->
+
   <ItemGroup>
     <ProjectReference Include="..\LibFopSLop.Client\LibFopSLop.Client.csproj" />
     <InternalsVisibleTo Include="LibFopSLop.Avalonia.Tests" />

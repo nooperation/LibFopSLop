@@ -205,15 +205,7 @@ namespace LibFopSLop.Avalonia.World
             var hasAlpha = false;
             if (channel == Channel.BaseColor)
             {
-                var pixels = levels[0];
-                for (var offset = 3; offset < pixels.Length; offset += 4)
-                {
-                    if (pixels[offset] < 255)
-                    {
-                        hasAlpha = true;
-                        break;
-                    }
-                }
+                hasAlpha = WorldPixelAlpha.HasAlphaBelow(levels[0], 255);
             }
 
             return new WorldTextureAsset(id, cellSize * 2, cellSize * 2, levels[0], hasAlpha)

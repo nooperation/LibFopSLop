@@ -332,7 +332,7 @@ namespace LibFopSLop.Client
                 return;
             }
 
-            if (Environment.GetEnvironmentVariable("LIBFOPSLOP_TRACE_GENERIC") == "1")
+            if (ClientTraceSwitches.Generic)
             {
                 Console.Error.WriteLine($"[generic] {message.Method} {message.Invoice:D} params={message.Parameters.Count} first={message.Parameters.FirstOrDefault()?.Length}");
             }

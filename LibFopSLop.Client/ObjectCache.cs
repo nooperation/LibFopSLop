@@ -34,14 +34,18 @@ namespace LibFopSLop.Client
 
     /// <summary>
     /// Gzipped JSON object cache, one bounded file per region. Rows are written when full or compressed updates
-    /// arrive and flushed on a timer (and on dispose), so a disconnect during a crash loses at most a few seconds
-    /// of updates. Files whose rows no longer match the simulator's CRCs are simply requested again.
+    /// arrive. The timer writes a region once it has been quiet for <see cref="s_quietInterval"/>, or at most every
+    /// <see cref="s_maximumDirtyAge"/> while it keeps changing (a busy region used to be re-serialised in full every
+    /// five seconds); <see cref="Flush"/> and dispose write everything. A crash loses at most a minute of updates,
+    /// and files whose rows no longer match the simulator's CRCs are simply requested again.
     /// </summary>
     public sealed class ObjectDiskCache : IObjectCacheStore, IDisposable
     {
         private const int FormatVersion = 1;
         private const long MaximumFileBytes = 64L * 1024 * 1024;
         private static readonly TimeSpan s_flushInterval = TimeSpan.FromSeconds(5);
+        private static readonly TimeSpan s_quietInterval = TimeSpan.FromSeconds(5);
+        private static readonly TimeSpan s_maximumDirtyAge = TimeSpan.FromSeconds(60);
 
         private static readonly JsonSerializerOptions s_serializerOptions = new()
         {
@@ -53,7 +57,8 @@ namespace LibFopSLop.Client
         private readonly string _directory;
         private readonly long _maximumBytes;
         private readonly Dictionary<ulong, RegionCache> _regions = [];
-        private readonly HashSet<ulong> _dirty = [];
+        // Dirty regions with the timestamps of their first and latest unsaved change.
+        private readonly Dictionary<ulong, (long FirstChange, long LastChange)> _dirty = [];
         private readonly Timer _flushTimer;
         private bool _disposeStarted;
         private bool _disposed;
@@ -69,7 +74,7 @@ namespace LibFopSLop.Client
             _directory = options.Directory;
             _maximumBytes = Math.Max(16L * 1024 * 1024, options.MaximumBytes);
             _flushTimer = new Timer(
-                _ => Flush(),
+                _ => FlushCore(force: false),
                 state: null,
                 s_flushInterval,
                 s_flushInterval);
@@ -116,8 +121,15 @@ namespace LibFopSLop.Client
                 }
 
                 var region = EnsureLoadedLocked(regionHandle);
+                // A row with the same CRC already restores this object on the next probe; re-sent full updates
+                // with unchanged content must not dirty (and re-serialise) the whole region.
+                if (region.Rows.TryGetValue(localId, out var existing) == true && existing.Crc == crc)
+                {
+                    return;
+                }
+
                 region.Rows[localId] = new CacheRowState(crc, snapshot);
-                _dirty.Add(regionHandle);
+                MarkDirtyLocked(regionHandle);
             }
         }
 
@@ -132,12 +144,32 @@ namespace LibFopSLop.Client
 
                 if (region.Rows.Remove(localId) == true)
                 {
-                    _dirty.Add(regionHandle);
+                    MarkDirtyLocked(regionHandle);
                 }
             }
         }
 
+        /// <summary>Writes every dirty region now.</summary>
         public void Flush()
+        {
+            FlushCore(force: true);
+        }
+
+        private void MarkDirtyLocked(ulong regionHandle)
+        {
+            var now = System.Diagnostics.Stopwatch.GetTimestamp();
+            _dirty[regionHandle] = _dirty.TryGetValue(regionHandle, out var dirty)
+                ? (dirty.FirstChange, now)
+                : (now, now);
+        }
+
+        private static bool IsDue((long FirstChange, long LastChange) dirty, long now)
+        {
+            return System.Diagnostics.Stopwatch.GetElapsedTime(dirty.LastChange, now) >= s_quietInterval
+                || System.Diagnostics.Stopwatch.GetElapsedTime(dirty.FirstChange, now) >= s_maximumDirtyAge;
+        }
+
+        private void FlushCore(bool force)
         {
             List<(ulong Handle, CacheFile File)> writes = [];
             lock (_gate)
@@ -147,8 +179,24 @@ namespace LibFopSLop.Client
                     return;
                 }
 
-                foreach (var handle in _dirty)
+                var now = System.Diagnostics.Stopwatch.GetTimestamp();
+                List<ulong>? due = null;
+                foreach (var pair in _dirty)
                 {
+                    if (force == true || IsDue(pair.Value, now) == true)
+                    {
+                        (due ??= []).Add(pair.Key);
+                    }
+                }
+
+                if (due is null)
+                {
+                    return;
+                }
+
+                foreach (var handle in due)
+                {
+                    _dirty.Remove(handle);
                     if (_regions.TryGetValue(handle, out var region) == false)
                     {
                         continue;
@@ -172,8 +220,6 @@ namespace LibFopSLop.Client
                         Objects = rows,
                     }));
                 }
-
-                _dirty.Clear();
             }
 
             foreach (var (handle, file) in writes)
@@ -189,7 +235,7 @@ namespace LibFopSLop.Client
                         if (_disposed == false)
                         {
                             // Keep the region dirty so a later flush retries it.
-                            _dirty.Add(handle);
+                            MarkDirtyLocked(handle);
                         }
                     }
                 }

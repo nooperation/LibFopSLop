@@ -5,7 +5,7 @@ using LibFopSLop.Protocol.Http;
 
 namespace LibFopSLop.Avalonia.Services
 {
-    public sealed class WorldGeometryAssetService
+    public sealed class WorldGeometryAssetService : ITrimmableCache
     {
         private readonly MeshBlockDiskCache? _meshBlocks;
         private long _meshRangeFetches;
@@ -477,6 +477,68 @@ namespace LibFopSLop.Avalonia.Services
                 WorldWorkPriority.Normal,
                 CancellationToken.None,
                 decode).ConfigureAwait(false);
+        }
+
+        string ITrimmableCache.Name => "geometryService";
+
+        // Most cached meshes are also referenced by scene objects, so trimming only frees those no
+        // longer in the scene; keep a working set so revisiting objects does not re-download.
+        int ITrimmableCache.TrimPriority => 20;
+
+        long ITrimmableCache.EstimatedBytes => LiveResultBytes;
+
+        /// <summary>Elevated: keep the 128 most recent entries. Critical: keep 32.</summary>
+        long ITrimmableCache.Trim(MemoryPressure level)
+        {
+            return level switch
+            {
+                MemoryPressure.Critical => TrimCompletedTo(32),
+                MemoryPressure.Elevated => TrimCompletedTo(128),
+                _ => 0,
+            };
+        }
+
+        /// <summary>
+        /// Evicts least-recently-used completed entries until at most <paramref name="maximumEntries"/>
+        /// remain. Returns the estimated bytes of the evicted meshes; a mesh still used by the scene is
+        /// not actually freed until those objects go.
+        /// </summary>
+        internal long TrimCompletedTo(int maximumEntries)
+        {
+            lock (_gate)
+            {
+                if (_cache.Count <= maximumEntries)
+                {
+                    return 0;
+                }
+
+                var completed = new List<KeyValuePair<AssetKey, CacheEntry>>(_cache.Count);
+                foreach (var pair in _cache)
+                {
+                    if (pair.Value.Task.IsCompleted == true)
+                    {
+                        completed.Add(pair);
+                    }
+                }
+
+                completed.Sort(static (left, right) => left.Value.LastAccess.CompareTo(right.Value.LastAccess));
+                long released = 0;
+                foreach (var pair in completed)
+                {
+                    if (_cache.Count <= maximumEntries)
+                    {
+                        break;
+                    }
+
+                    _cache.Remove(pair.Key);
+                    if (pair.Value.Task.IsCompletedSuccessfully == true && pair.Value.Task.Result is { } mesh)
+                    {
+                        released += mesh.EstimateMemoryBytes();
+                    }
+                }
+
+                return released;
+            }
         }
 
         private void TrimCompletedEntries()

@@ -753,9 +753,19 @@ namespace LibFopSLop.Avalonia.World
                 var normal = vertex.Normal;
                 if (applyModelTransforms == true && vertex.ModelObjectId != Guid.Empty)
                 {
-                    var matrix = modelTransform?.Invoke(vertex.ModelObjectId) ?? Matrix4x4.Identity;
-                    position = Vector3.Transform(position, matrix);
-                    normal = TransformNormal(normal, matrix);
+                    // An object's vertices are contiguous, so a one-entry cache resolves the model matrix
+                    // and its inverse-transpose once per object instead of once per vertex.
+                    if (_cachedModelValid == false || _cachedModelId != vertex.ModelObjectId)
+                    {
+                        _cachedModelId = vertex.ModelObjectId;
+                        _cachedModel = modelTransform?.Invoke(vertex.ModelObjectId) ?? Matrix4x4.Identity;
+                        _cachedHasNormalMatrix = Matrix4x4.Invert(_cachedModel, out var inverse);
+                        _cachedNormalMatrix = _cachedHasNormalMatrix ? Matrix4x4.Transpose(inverse) : Matrix4x4.Identity;
+                        _cachedModelValid = true;
+                    }
+
+                    position = Vector3.Transform(position, _cachedModel);
+                    normal = TransformNormal(normal, in _cachedNormalMatrix, _cachedHasNormalMatrix);
                     if (modelTransform is not null)
                     {
                         _modelObjectIds.Add(vertex.ModelObjectId);
@@ -775,11 +785,17 @@ namespace LibFopSLop.Avalonia.World
                 return emitted;
             }
 
-            private static Vector3 TransformNormal(Vector3 normal, Matrix4x4 matrix)
+            private Guid _cachedModelId;
+            private Matrix4x4 _cachedModel;
+            private Matrix4x4 _cachedNormalMatrix;
+            private bool _cachedHasNormalMatrix;
+            private bool _cachedModelValid;
+
+            private static Vector3 TransformNormal(Vector3 normal, in Matrix4x4 normalMatrix, bool hasNormalMatrix)
             {
-                if (Matrix4x4.Invert(matrix, out var inverse) == true)
+                if (hasNormalMatrix)
                 {
-                    normal = Vector3.TransformNormal(normal, Matrix4x4.Transpose(inverse));
+                    normal = Vector3.TransformNormal(normal, normalMatrix);
                 }
 
                 var lengthSquared = normal.LengthSquared();

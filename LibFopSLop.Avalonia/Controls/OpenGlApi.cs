@@ -7,6 +7,9 @@ namespace LibFopSLop.Avalonia.Controls
     {
         public const uint ArrayBuffer = 0x8892;
         public const uint ElementArrayBuffer = 0x8893;
+        // GLES 3.0 copy targets for glCopyBufferSubData (static arena growth).
+        public const uint CopyReadBuffer = 0x8F36;
+        public const uint CopyWriteBuffer = 0x8F37;
         public const uint StaticDraw = 0x88E4;
         public const uint DynamicDraw = 0x88E8;
         public const uint Float = 0x1406;
@@ -81,6 +84,8 @@ namespace LibFopSLop.Avalonia.Controls
         public const uint TimeElapsed = 0x88BF;
         public const uint QueryResult = 0x8866;
         public const uint QueryResultAvailable = 0x8867;
+        // GL_GPU_DISJOINT_EXT: glGetIntegerv reports (and clears) whether timer results since the last check are invalid.
+        public const uint GpuDisjoint = 0x8FBB;
         // Occlusion query target: any fragment passes the depth test.
         public const uint AnySamplesPassed = 0x8C2F;
 
@@ -94,6 +99,7 @@ namespace LibFopSLop.Avalonia.Controls
             BufferData = Load<GlBufferData>(gl, "glBufferData");
             BufferSubData = Load<GlBufferSubData>(gl, "glBufferSubData");
             DeleteBuffers = Load<GlDeleteBuffers>(gl, "glDeleteBuffers");
+            CopyBufferSubData = TryLoad<GlCopyBufferSubData>(gl, "glCopyBufferSubData");
             EnableVertexAttribArray = Load<GlEnableVertexAttribArray>(gl, "glEnableVertexAttribArray");
             DisableVertexAttribArray = Load<GlEnableVertexAttribArray>(gl, "glDisableVertexAttribArray");
             VertexAttribPointer = Load<GlVertexAttribPointer>(gl, "glVertexAttribPointer");
@@ -171,6 +177,7 @@ namespace LibFopSLop.Avalonia.Controls
             EndQueryExt = TryLoad<GlEndQuery>(gl, "glEndQueryEXT");
             GetQueryObjectuivExt = TryLoad<GlGetQueryObjectuiv>(gl, "glGetQueryObjectuivEXT");
             GetError = TryLoad<GlGetError>(gl, "glGetError");
+            GetIntegerv = TryLoad<GlGetIntegerv>(gl, "glGetIntegerv");
         }
 
         public GlGenVertexArrays GenVertexArrays { get; }
@@ -181,6 +188,7 @@ namespace LibFopSLop.Avalonia.Controls
         public GlBufferData BufferData { get; }
         public GlBufferSubData BufferSubData { get; }
         public GlDeleteBuffers DeleteBuffers { get; }
+        public GlCopyBufferSubData? CopyBufferSubData { get; }
         public GlEnableVertexAttribArray EnableVertexAttribArray { get; }
         public GlEnableVertexAttribArray DisableVertexAttribArray { get; }
         public GlVertexAttribPointer VertexAttribPointer { get; }
@@ -252,6 +260,7 @@ namespace LibFopSLop.Avalonia.Controls
         public GlEndQuery? EndQueryExt { get; }
         public GlGetQueryObjectuiv? GetQueryObjectuivExt { get; }
         public GlGetError? GetError { get; }
+        public GlGetIntegerv? GetIntegerv { get; }
 
         /// <summary>Timer-query entry points, preferring the EXT variants used by GLES/ANGLE.</summary>
         public GlGenQueries? QueryGen => GenQueriesExt ?? GenQueries;
@@ -297,6 +306,7 @@ namespace LibFopSLop.Avalonia.Controls
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlBufferData(uint target, IntPtr size, IntPtr data, uint usage);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlBufferSubData(uint target, IntPtr offset, IntPtr size, IntPtr data);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlDeleteBuffers(int count, ref uint buffers);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlCopyBufferSubData(uint readTarget, uint writeTarget, IntPtr readOffset, IntPtr writeOffset, IntPtr size);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlEnableVertexAttribArray(uint index);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlVertexAttribPointer(uint index, int size, uint type, bool normalized, int stride, IntPtr pointer);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate uint GlCreateShader(uint shaderType);
@@ -360,5 +370,6 @@ namespace LibFopSLop.Avalonia.Controls
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlEndQuery(uint target);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlGetQueryObjectuiv(uint query, uint parameter, out uint value);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate uint GlGetError();
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlGetIntegerv(uint name, out int value);
     }
 }

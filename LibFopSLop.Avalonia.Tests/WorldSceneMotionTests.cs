@@ -194,6 +194,61 @@ public sealed class WorldSceneMotionTests
         Assert.Equal(10.05f, after.Objects.Single(item => item.Id == id).Position.X, 3);
     }
 
+    [Fact]
+    public void DynamicBuildsReuseTheBasisWhenOnlyMotionAdvancedButFullCapturesStayLive()
+    {
+        var scene = new WorldScene();
+        var now = Stopwatch.GetTimestamp();
+        var id = Guid.NewGuid();
+        AddMovingObject(scene, id, velocity: Vector3.UnitX, motionTimestamp: now);
+        var first = scene.CaptureDynamicBuild();
+
+        scene.AdvanceMovingObjectMotion(0.05f, nowTimestamp: now + Ticks(0.05));
+
+        // Motion alone: the dynamic build shares the previous object array (no whole-scene copy/index rebuild).
+        var reused = scene.CaptureDynamicBuild();
+        Assert.Same(first.Objects, reused.Objects);
+        Assert.Equal(1, scene.DynamicBasisReuses);
+
+        // Diagnostics/picking captures still see the interpolated pose.
+        var live = scene.Capture(includeAttachmentState: false);
+        Assert.Equal(10.05f, live.Objects.Single(item => item.Id == id).Position.X, 3);
+
+        // A real object change is never hidden by the motion tolerance.
+        var otherId = Guid.NewGuid();
+        AddMovingObject(scene, otherId, velocity: Vector3.Zero, motionTimestamp: now);
+        var afterAdd = scene.CaptureDynamicBuild();
+        Assert.Contains(afterAdd.Objects, item => item.Id == otherId);
+    }
+
+    [Fact]
+    public void AvatarOverlayCapturesReuseTheBasisOnlyWhenNoAttachmentMoved()
+    {
+        var scene = new WorldScene();
+        var now = Stopwatch.GetTimestamp();
+        AddMovingObject(scene, Guid.NewGuid(), velocity: Vector3.UnitX, motionTimestamp: now);
+        var first = scene.CaptureAvatarOverlay();
+
+        scene.AdvanceMovingObjectMotion(0.05f, nowTimestamp: now + Ticks(0.05));
+        Assert.Same(first.Objects, scene.CaptureAvatarOverlay().Objects);
+        Assert.Equal(1, scene.OverlayBasisReuses);
+
+        // A spinning worn attachment is baked by the overlay, so its motion must produce a fresh basis.
+        var attachmentId = Guid.NewGuid();
+        AddMovingObject(
+            scene,
+            attachmentId,
+            velocity: Vector3.Zero,
+            angularVelocity: Vector3.UnitZ,
+            motionTimestamp: now,
+            attachmentPoint: 2);
+        var withAttachment = scene.CaptureAvatarOverlay();
+        scene.AdvanceMovingObjectMotion(0.05f, nowTimestamp: now + Ticks(0.1));
+        var afterSpin = scene.CaptureAvatarOverlay();
+        Assert.NotSame(withAttachment.Objects, afterSpin.Objects);
+        Assert.Equal(1, scene.OverlayBasisReuses);
+    }
+
     private static long Ticks(double seconds)
     {
         return (long)(seconds * Stopwatch.Frequency);

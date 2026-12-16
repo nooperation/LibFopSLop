@@ -392,7 +392,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             // region-local position; resident reports keep the agent's position.
             var position = location?.Position ?? System.Numerics.Vector3.Zero;
             if (isObject
-                && client.Objects.GetObserved().FirstOrDefault(candidate => candidate.Id == targetId)?.Position is { } objectPosition)
+                && client.Objects.FindObserved(targetId)?.Position is { } objectPosition)
             {
                 position = objectPosition;
             }

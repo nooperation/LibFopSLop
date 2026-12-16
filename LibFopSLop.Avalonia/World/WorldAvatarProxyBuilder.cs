@@ -144,9 +144,9 @@ namespace LibFopSLop.Avalonia.World
                         continue;
                     }
 
-                    for (var vertexIndex = startVertex; vertexIndex < vertices.Count; vertexIndex++)
+                    foreach (ref var vertex in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(vertices)[startVertex..])
                     {
-                        vertices[vertexIndex] = vertices[vertexIndex] with { ObjectId = avatar.Id };
+                        vertex = vertex with { ObjectId = avatar.Id };
                     }
 
                     var renderPosition = SecondLifeCoordinates.ToRenderPosition(transform.Translation);

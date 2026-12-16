@@ -1410,3 +1410,254 @@ at full quality all the time.
   benchmark cannot silently report one cadence state as if it were the whole run.
   Tools: `GET /frames`, the `frame-hitch` events, `frameCap` and `renderPump` input actions.
 
+
+## 8. Network and object-update ingestion (audit 2026-12-15)
+
+Found by a read-only audit of the protocol layer; items 1–4 were re-checked against the code. Nothing here has
+been measured yet. Measure with a crowded-region load (object count, settle time) and per-packet allocation
+before and after each fix.
+
+- [x] **Each object-update packet is fully decoded three times.** Impact **H**. *Done 2026-12-15:*
+  `ObjectUpdateRows.Decode` runs once per ObjectUpdate/ObjectUpdateCompressed/ImprovedTerseObjectUpdate (main and
+  neighbour circuits), outside `ObjectController._gate`, and the same row arrays go to `ObjectController.Observe`,
+  `SceneTracker.Observe` and `ObserveAttachmentObjects` (optional parameter; callers without rows still decode).
+  `ObjectUpdateRowsShareOneDecodeAndFallBackForOtherPackets` pins the sharing and fallback. Not done: sharing one
+  TextureEntry `byte[]` between `_textureEntries` and the snapshot.
+  - `ClientSession` routes `ObjectUpdate`/`ObjectUpdateCompressed` to three readers, and each calls
+    `SimMessages.TryReadSceneObjects` itself: `ObjectController.cs:3017`, `SceneEvents.cs:60` and
+    `ClientSession.AttachmentAnimations.cs:75`. Terse updates are decoded twice
+    (`ObjectController.cs:3150`, `SceneEvents.cs:70`).
+  - Every decode copies the TextureEntry, animation and generic-data bytes, creates text/media strings, and
+    parses NameValue lists (Dictionary + HashSet + `Split`). The first decode runs inside
+    `ObjectController._gate`.
+  - Decode once in `HandlePayload`, pass the rows to every observer, decode outside the lock, and share one
+    TextureEntry `byte[]` between `_textureEntries` and the snapshot.
+- [x] **Material-override lookups copy the whole object table on every update.** Impact **H** (PBR regions).
+  *Done 2026-12-15:* `FindObjectIdForLocalId` uses `ObjectController.TryGetObjectByLocalId` (O(1)), and
+  `MaterialOverrideState` caches its merged event until `Apply` changes the faces or the object id resolves, so the
+  renderer's `ReferenceEquals` skip now hits (pinned with `Assert.Same` in the override session test).
+  - `GetMaterialOverride` → `FindObjectIdForLocalId` (`ClientSession.ObjectMaterials.cs:220`) calls
+    `Objects.GetObserved()`, a full `ToArray` under the controller lock, then scans it linearly. It is called
+    for every object change (`MainViewModel.RenderWorld.cs` ~6752), so a region load becomes O(n²).
+  - It also returns a new event instance each time, so the `ReferenceEquals` check in
+    `DecodeFaceMaterials` misses and overridden objects re-decode their faces on every terse update.
+  - Add `ObjectController.TryGetIdByLocalId` over `_localIds`, and cache the merged override event until
+    `Apply` changes it.
+- [x] **Removing an object scans every object to find its children.** Impact **H** for avatars leaving with
+  hundreds of attachment prims. *Done 2026-12-15:* `ObjectController` keeps `_childIds` by (region, parent local
+  id) through a single `SetObject` writer, and `SceneTracker` keeps `_children` the same way, so `Remove`/
+  `KillEntity` visit only the linkset. The kill session test now also re-links a prim out of the linkset before the
+  root dies. `ForgetAttachmentObject` was left alone (it only scans the agent's own capped attachment table).
+  - `ObjectController.Remove` (`:3558`) runs `_objects.Values.Where(parent == removed)` and recurses, so
+    one linkset of m prims costs O(m·n). `SceneTracker.KillEntity` (`SceneEvents.cs:215`) and
+    `ForgetAttachmentObject` do the same.
+  - Keep a `(region, parentLocalId)` child index, as `WorldScene._childIdsByParentLocalId` already does.
+- [x] **An environment-variable lookup runs on every packet.** Impact **M**, trivial fix. *Done 2026-12-15:*
+  `ClientTraceSwitches` reads the four trace variables once; all 17 call sites use the static fields.
+  - `Environment.GetEnvironmentVariable("LIBFOPSLOP_TRACE_PACKETS")` runs per payload
+    (`ClientSession.cs:820`) and per neighbour packet (`NeighborRegionLink.cs:323,349`); the avatar
+    NameValue trace check runs per full avatar update (`SceneEvents.cs:131`). Each is a P/Invoke plus a string
+    allocation on Windows.
+  - Read them once into `static readonly bool`s.
+- [x] **Event fan-out goes through about 125 subscribers inside the controller lock.** Impact **M/H**.
+  *Done 2026-12-15 (partly):* `ClientEventHub` caches the subscribers that accept each concrete event type
+  (rebuilt when the subscriber set changes), so an event only invokes matching subscriptions instead of all ~125.
+  Ordering and the hub lock are unchanged; the legacy channel stays (it backs the public `ReadAllAsync`).
+  `TypedSubscriptionsOnlyReceiveTheirTypesAndFollowSubscribeChanges` pins it. Not done: publishing outside
+  `ObjectController._gate` and skipping event construction when nobody subscribes.
+  - `ClientEventHub.TryWrite` (`EventSubscription.cs:71`) takes the hub lock, writes the 512-slot legacy
+    channel, and calls every subscription's `Publish` for each event.
+  - A full update row publishes about three events, all while `ObjectController._gate` is held.
+    `WorldObjectChangedEvent` has no viewer subscriber.
+  - Use a copy-on-write per-type subscriber table read without the lock, and skip building events that have
+    no subscriber. Check whether anything reads the legacy channel.
+- [x] **The receive loop waits for each packet to be processed before reading the next.** Impact **M**.
+  *Done 2026-12-15:* a 32-datagram `SemaphoreSlim` window replaces the per-datagram `TaskCompletionSource`
+  handshake (bounded backpressure, no hops while the window has room). Reading ahead exposed a real promotion
+  race that the handshake had hidden: the teleport departure spiral was queued through the inbox, and the send
+  loop sent every queued datagram to whatever transport was current, so a TeleportFinish right behind
+  TeleportStart sent the origin's spiral to the destination simulator (and old-circuit packets in general could
+  leak to the new one). Fixed: the departure spiral is written to the origin circuit synchronously, every outbox
+  entry carries the transport of the circuit that produced it, and a promoted-away transport is retired by a
+  marker in the same FIFO outbox, so its queued packets go out before it is disposed and a late failure there cannot
+  fail the session. `RemoteTeleportFinishesByPromotingTheDestinationSimulator` went from 20/20 failures (window
+  only) to 0/20; live Ahern → Dore → Ahern teleports verified.
+  - `ClientSession.ReceiveAsync` (`:1689`) allocates a `TaskCompletionSource` plus a record per datagram,
+    and makes two thread-pool hops before the next read.
+  - Drop the per-packet handshake, use a bounded channel for backpressure, and drain several datagrams per
+    wakeup.
+- [x] **Each seated-avatar change rebuilds a dictionary of the whole region.** Impact **M**. *Done 2026-12-15:*
+  `ScenePositionResolver.ResolveSeatedAvatarTransform` has a keyed-lookup overload; the roster passes
+  `ObjectsClient.TryGetObservedByLocalId(entity.RegionHandle, …)`, which also fixes the neighbour local-id
+  collision. The parent walk is depth-bounded (cycle test added).
+  - `MainViewModel.Roster.cs:848` passes `GetObserved()` to `ResolveSeatedAvatarTransform`, which runs
+    `GroupBy`/`ToDictionary` over every object on each 300 ms avatar flush.
+  - It also ignores the region handle, so neighbour-region local ids can collide (a correctness issue too).
+  - Use `ObjectController.TryGetWorldTransform`.
+- [ ] **Per-packet allocations in decode and receive.** Impact **L/M**. *Partly done 2026-12-15:* the zero-code
+  expansion uses a per-thread scratch buffer instead of a zero-filled 8 KB `stackalloc` (no unsafe/SkipLocalsInit
+  needed), ack-less packets use `Array.Empty<uint>()`, and `ObserveAcks` skips both `RemoveWhere` closures when the
+  sets are empty. Remaining: the `DatagramHub` per-datagram `ToArray` and `IPEndPoint` (needs pooled ownership
+  through the routing channel and the `SocketAddress` receive overload).
+  - `PacketCodec.cs:38`: a zero-filled 8 KB `stackalloc` per zerocoded packet. Add `[SkipLocalsInit]`.
+  - `PacketCodec.cs:54`: `new uint[0]` when a packet has no ACKs. Use `Array.Empty`.
+  - `DatagramHub.cs:66,72`: a `ToArray` per datagram, and (unverified) an `IPEndPoint` per receive. Pool
+    the buffers and use the `SocketAddress` overload.
+  - `ObserveAcks` (`ClientSession.cs:792,806`) allocates two capturing `RemoveWhere` lambdas per packet even
+    when the sets are empty. Guard on `Count > 0`.
+- [x] **The object disk cache rewrites the whole region file every 5 s while it is dirty.** Impact **M**.
+  *Done 2026-12-15:* the timer writes a region only after 5 s without changes, or at most every 60 s while it keeps
+  changing (explicit `Flush` and dispose still write everything), and a `Store` whose CRC matches the cached row
+  no longer dirties the region (`UnchangedCrcStoresDoNotDirtyTheRegion`).
+  - `objectCache.Store` runs per full update (`ObjectController.cs:3132`), so a busy region stays dirty, and
+    `ObjectDiskCache.Flush` re-serialises every row to gzip JSON.
+  - Flush on region leave, on a longer interval, or above a dirty-row threshold.
+- [x] **Two costs in `WorldScene.AddOrUpdate`.** Impact **L/M**. *Done 2026-12-15:* `MarkDescendantsMovingLocked`
+  walks `_childIdsByParentLocalId` recursively (depth 64) instead of every object; the linkset motion test now
+  covers a grandchild and an unrelated prim. `DescribeDifference` runs only when diagnostics read the scene
+  statistics (the last existing/updated pair is kept instead of the formatted string).
+  - `MarkDescendantsMovingLocked` (`WorldScene.cs` ~1695) scans every object with a parent-chain walk
+    whenever a prim starts moving. Walk `_childIdsByParentLocalId` instead.
+  - `DescribeDifference` builds a List plus `string.Join` on every static-changing update, for diagnostics
+    only. Build it lazily.
+
+- [ ] **JPEG2000 decode allocation (needs approval).** Live Ahern login: `textureDecodeAllocatedBytes` 22.8 GB
+  over ~3 minutes for 2,182 decodes (20.3 GB in progressive previews), ~98% inside CoreJ2K's working buffers.
+  CoreJ2K is a NuGet package, so the remaining options (vendoring a pooled fork, or a native OpenJPEG decoder)
+  add a dependency and need the user's sign-off before starting.
+
+## 9. Client UI, caches and timers (audit 2026-12-15)
+
+Found by a read-only audit of `LibFopSLop.Avalonia` outside the renderer. Items 1, 3 and 6 were re-checked
+against the code. The seated-avatar and material-override object copies are in section 8.
+
+- [ ] **The chat transcript is rebuilt in full for every message, and is never capped.** Impact **H** in busy
+  chat.
+  - `MainWindow.OnMessagesChanged` (`MainWindow.axaml.cs:375`) calls `RenderTranscript`, which rebuilds
+    every `Run` and re-resolves about 20 brushes per change. `ConversationViewModel.AddMessage` never trims.
+  - `PrependHistory` inserts history one row at a time (one full render per row) and does an O(N) duplicate
+    scan per row. Each message also schedules about four scrolls.
+  - Append only the new runs on `Add`, cache the brushes per theme, cap the transcript at about 1,000 rows,
+    batch history inserts, and scroll once.
+- [ ] **The inventory cache serialises the whole inventory every 10 folder stores.** Impact **H** for large
+  inventories.
+  - `InventoryCacheService.Store` (`:268`) calls `SaveAsync` every 10 folders. Each save is a full
+    `JsonSerializer.Serialize` to one multi-MB string, so a first sync of 2,000 folders does about 200 of
+    them.
+  - Item lists are also serialised outside `_gate` while they are being mutated, which is a race.
+  - Debounce saves (for example 30 s and once after sync), serialise to a `FileStream` under a snapshot, and
+    fix the race.
+- [ ] **The inventory window walks the whole tree for every folder event.** Impact **M**.
+  `InventoryViewModel` (`:788`, `FindFolder` `:910`, `ApplyFilter` `:2818`) does a DFS and may refilter the
+  whole tree per update. Keep a node dictionary and coalesce to one filter pass per dispatcher tick.
+- [ ] **UI pictures are decoded at full resolution with unbounded concurrency.** Impact **M/H** while browsing.
+  - `TextureImageService` (`:33`, `:106`, `:287`) does a full JPEG2000 decode, then a PNG encode, then a PNG
+    decode on the UI thread, with one `Task.Run` per image competing with the world decode budget.
+  - `MapTileService` (`:109`) decodes tiles on the UI thread.
+  - Decode with a reduction level to the display size, build the `Bitmap` from RGBA off the UI thread, cache
+    `Bitmap` instances, and limit concurrency (a semaphore or `WorldWorkBudget`).
+- [ ] **The decoded-texture disk cache stores RGBA mips that are never used.** Impact **M/H** for warm loads.
+  - When a BC payload exists, upload ignores the RGBA mips (`WorldViewport` ~15219), yet every cache entry
+    writes and reads them. A 1024² texture costs about 6–6.7 MB on disk, so the 512 MB cap
+    (`DecodedTextureDiskCache.cs:20`) holds only about 80 textures.
+  - Skip the RGBA mip chain when BC exists, rebuilding it lazily only if BC is unavailable. Then reconsider
+    the cap.
+- [x] **The hover tooltip copies every object twice a second.** *Done 2026-12-15:* keyed `TryGetObservedById`/
+  `TryGetObservedByLocalId` lookups with a depth-bounded parent walk replace the `GetObserved()` scans. Impact **M**. `MainViewModel.Hover.cs:154`
+  calls `GetObserved()` and does a linear `FirstOrDefault` per parent hop on the 500 ms timer. Use id and
+  local-id lookups, and cache per object until that object changes.
+- [ ] **The 2 s radar tick does avoidable work and change notifications.** Impact **M**.
+  - `MainViewModel.Roster.cs:494-696` copies every object and fully sorts every candidate within 128 m.
+  - `UpdateMetadata` raises `OwnerText`/`TagsText`/`AccessibleName` unconditionally for up to 300 rows, and
+    those getters build lists and strings.
+  - Raw-double distance changes rebuild `AccessibleName` on any movement.
+  - Notify only when a value changes, round the distance to display precision, select the top 300 instead of
+    sorting everything, and keep a direct-conversation dictionary.
+- [ ] **The name-tag directory is rebuilt for every animation-state event.** Impact **M** in crowds.
+  `RefreshNameTagDirectory` (`Roster.cs:120`) rebuilds every avatar's entry, with LINQ, under
+  `_avatarStateLock`, per event. Update only the changed avatar and coalesce to once per dispatcher tick.
+- [ ] **Chat logging starts a thread-pool task per line.** Impact **L/M**. `ChatLogService.cs:18` opens,
+  appends and closes the file per message under one global lock. Use one `Channel` consumer that keeps
+  `StreamWriter`s open and flushes periodically.
+- [ ] **Minor list and timer costs.** Impact **L**.
+  - The nearby/friends/groups sorts and `SyncCollection` use `IndexOf` inside loops (O(n²)).
+  - `SortFriends` runs twice in `ResolveFriendNamesAsync`.
+  - `MapDots` is reassigned on every tick even when nothing changed.
+  - An anonymous diagnostics object is allocated per hover change even when diagnostics are disabled.
+
+## 10. Interaction frame rate: camera rotation, selection and zoom (requested 2026-12-15)
+
+Goal: a steady 60 FPS during interaction, not only with an idle camera. Measure each case live in Ahern with
+`/frames` (per-frame CPU stages, allocations, gen0) and `/status.renderer.stagesAverage`, A/B within one session.
+
+- [ ] **Camera rotation (orbit, mouselook, arrow-key turn).** Check for per-frame work keyed on the view
+  direction: frustum-culling cost, transparent re-sorting, LOD/texture demand rescans, shadow cascade refits,
+  impostor/probe refreshes and static-cell visibility churn. Record the worst frame and p95 while turning
+  continuously for 10 s.
+- [ ] **Selecting an object in-world.** Click selection, Shift multi-select, the Edit window and the move
+  manipulator: check for hitches from silhouette/highlight builds, properties requests, selection-geometry
+  rebuilds and any static-cell invalidation triggered by selection.
+  *Progress 2026-12-15:* `/status renderer.selectionTiming` (per-click stage attribution: pick, commit,
+  events, JIT, layout, first/next frame, GC) and `renderer.pickStages` (per-mesh cost of the last pick) added;
+  overlay GL programs pre-warmed once per context (1.8 ms). Live Ahern (Debug build) showed the stall was
+  every click, not just the first: 7 world picks per left click at 20–35 ms each = 150–245 ms on the UI
+  thread. Fixed so far: identical picks within one pointer event are memoised (7 → 3); avatar skin resolve
+  skips batches whose sphere starts beyond the confirmed static hit (remote crowd 94–137 ms → 0.3–12 ms);
+  the resolve scratch is grow-only (it reallocated ~56 MB on the LOH per overlay rebuild); large resolves
+  skin in parallel on free work-budget slots; the overlay triangle loop no longer searches every batch per
+  triangle (O(T×B) → cursor). Clicks now 46–108 ms pick + 8–34 ms commit. Remaining: (1) the self avatar
+  is still resolved on most clicks because the camera ray grazes it — the official avatar pick tests
+  collision volumes, not the skinned mesh (LLVOAvatar::lineSegmentIntersect), which would remove this;
+  (2) the static pick (4–9 ms) and the 3 remaining distinct picks (transparent, visible, terrain) could
+  share one ray traversal; (3) `RebuildSelectionFamily` captures the whole scene per click; (4) highlight
+  extraction scans the whole static mesh (8–24 ms inside the render). Hover picks (20 Hz while the mouse
+  moves) pay the same costs: mouse-sweep frame interval p50 36 ms / p95 70 ms vs idle 20/51 ms.
+- [x] **Zooming the camera in and out.** *Done 2026-12-15 (main cause):* any static rebuild while the camera moved
+  reassembled and re-uploaded every cell containing blended faces, because content reuse demanded an exact match
+  of the build camera (`contentReuseCameraMismatch`). The camera only orders batches inside a cell; transparent
+  batches are re-sorted against the live eye every frame and LOD is covered by fragment identity, so the
+  condition was dropped. Live Ahern zoom: camera mismatches 0, static re-uploads 0–3 per 10 s run, render p95
+  16–21 ms (was 59–91 ms spikes). Diagnostics added: `frameLoop.staticCellUpload`, `staticArena.uploadSplit`,
+  `invalidateStaticCells` and `staticArenaUploads` actions. Tried and rejected: staging arena writes through a
+  copy buffer (BufferSubData 10–32 ms → 1.3 ms, but ANGLE moved the stall into the next draws, 48–53 ms).
+  Remaining: remote-avatar overlay uploads are 2.5 ms average / 13.7 ms worst (whole crowd re-uploaded).
+  *Update:* a per-avatar remote arena was added, but on ANGLE an incremental `BufferSubData` cost 15.2 ms vs
+  3.8 ms average for an orphaning full repack, so the default is now always-repack (`repackFraction` 0);
+  cached avatars are block-copied from pre-packed bytes instead of re-packed per vertex (live: 3.0 M
+  vertices block-copied, 0 late-packed).
+  Original note: Mouse-wheel and Alt-zoom: LOD switches, avatar morph/cloud LOD
+  gates, impostor transitions, texture demand changes and shadow cascade ranges as the distance changes.
+- [ ] Add a repeatable scripted run for each (diagnostics `key`/`input` actions) so regressions show up in
+  `/frames`, and fix whatever stage misses the 16.7 ms budget.
+
+## 11. Process memory (requested 2026-12-15: routinely 5–10 GB)
+
+Goal: use memory where it buys speed, but stay well clear of exhausting a 16 GB machine (and fit mobile later).
+Live Ahern after login (Debug, 2026-12-15): working set 3.6 GB (peak 5.0 GB), managed heap 2.3 GB of which the
+large-object heap is **1.6 GB**, GC pause 8.8%, ~750 MB/s allocation while loading. On an integrated GPU (Iris
+Xe) the GPU texture budget (1 GB) and ANGLE's staging copies also come out of system RAM.
+
+- [x] **Decoded RGBA kept for textures applied before the GL context existed.** The apply-time release (keep
+  only the BC payload + a packed pick mask) is gated on `BcAvailable`, which is set at GL init, so everything
+  streamed during login kept its RGBA all session: `scene.textureBytes` 0.9 GB with 0 releases. *Done:*
+  `WorldScene.ReleaseCompressedTexturePixels` sweeps the scene on a worker once BC is confirmed (alpha-mask
+  verdict and pick mask preserved). Live: 2,475 released, scene texture bytes 909 → 154–184 MB.
+- [x] **Texture service cache duplicated released RGBA.** Its entries keep the decoded RGBA (~3 MB each), so the
+  256 MB cap kept ~275 MB alive after the scene had dropped its copies. Cap lowered to 96 MB (live 90 MB);
+  re-requests hit the decoded disk cache.
+- [x] **Snapshot churn from moving prims.** New `/allocations?seconds=&top=` (in-box `EventListener` on
+  GCAllocationTick, by type and thread) showed interpolated motion bumping the object version every frame, so
+  each flexible rebuild (~8/s) copied the 15k-object snapshot array, rebuilt the shared local-id index (LOH) and
+  re-resolved every transform with a fresh `List`+`HashSet` per object (~7 MB/s). The dynamic build now reuses a
+  basis that differs only by motion for up to 0.5 s (`scene.dynamicBasisReuses`; full captures stay live), and
+  the transform chain walk uses thread-static scratch with a depth bound.
+- Measured 2026-12-15 after these: live heap after a forced compacting GC 2.48 GB (gen2 0.83, LOH 1.68), but the
+  heap swings 2.7→5.2 GB between gen2 collections and committed stays ~5.4 GB, so most of the Task Manager
+  figure is uncollected garbage plus committed-free space. Idle allocation was 13–98 MB/s depending on activity.
+- [ ] Attribute the ~1.1 GB of live LOH that `/memory` does not account for (needs a heap census; the in-process
+  GC heap-walk events fire but `EventListener` does not decode the node payload — dotnet-gcdump would answer it,
+  needs approval to install). Measure LOH contents after the texture fix: static cell parts, the merged remote-avatar overlay
+  (~16 MB vertices plus retired copies), flexible buffers, asset cache (≤256 MB), decoded disk-cache reads.
+- [ ] Bound the remaining caches by a single process-wide budget derived from physical memory (e.g. a quarter of
+  RAM), and trim on `GC.RegisterForFullGCNotification`/memory-load pressure (`GCMemoryInfo.MemoryLoadBytes`).
+- [ ] Consider `GCSettings.LatencyMode = SustainedLowLatency` and periodic LOH compaction after region changes.

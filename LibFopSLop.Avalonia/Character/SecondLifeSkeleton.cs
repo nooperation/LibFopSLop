@@ -30,7 +30,14 @@ namespace LibFopSLop.Avalonia.Character
             Scale = scale;
             Pivot = pivot;
             IsBaseSupport = isBaseSupport;
+            RestRotation = SecondLifeSkeleton.CreateRotation(rotationDegrees);
         }
+
+        /// <summary>
+        /// <see cref="SecondLifeSkeleton.CreateRotation"/> of <see cref="RotationDegrees"/>, built once: every
+        /// un-animated joint used to rebuild three axis-angle matrices (with sin/cos) on every animation tick.
+        /// </summary>
+        public Matrix4x4 RestRotation { get; }
 
         public int Index { get; }
 
@@ -252,7 +259,7 @@ namespace LibFopSLop.Avalonia.Character
                     ? rotationOverrides[index]
                     : animatedRotation is { } rotation
                         ? Matrix4x4.CreateFromQuaternion(rotation)
-                        : CreateRotation(bone.RotationDegrees);
+                        : bone.RestRotation;
 
                 if (bone.ParentIndex < 0)
                 {
@@ -272,10 +279,34 @@ namespace LibFopSLop.Avalonia.Character
                     pose.WorldRotations[index] = pose.LocalRotations[index] * pose.WorldRotations[parentIndex];
                 }
 
-                pose.WorldMatrices[index] = Matrix4x4.CreateScale(pose.LocalScales[index])
-                    * pose.WorldRotations[index]
-                    * Matrix4x4.CreateTranslation(pose.WorldPositions[index]);
+                pose.WorldMatrices[index] = ComposeScaleRotationTranslation(
+                    pose.LocalScales[index],
+                    pose.WorldRotations[index],
+                    pose.WorldPositions[index]);
             }
+        }
+
+        /// <summary>
+        /// <c>CreateScale(scale) * rotation * CreateTranslation(translation)</c> without the two general 4x4
+        /// multiplies: scale multiplies rotation rows 1-3, then each row r becomes (r.xyz + r.w * translation, r.w).
+        /// Equal to the product form for any <paramref name="rotation"/> (the dropped terms are exact zeros).
+        /// </summary>
+        internal static Matrix4x4 ComposeScaleRotationTranslation(Vector3 scale, in Matrix4x4 rotation, Vector3 translation)
+        {
+            var row1 = new Vector4(rotation.M11, rotation.M12, rotation.M13, rotation.M14) * scale.X;
+            var row2 = new Vector4(rotation.M21, rotation.M22, rotation.M23, rotation.M24) * scale.Y;
+            var row3 = new Vector4(rotation.M31, rotation.M32, rotation.M33, rotation.M34) * scale.Z;
+            var row4 = new Vector4(rotation.M41, rotation.M42, rotation.M43, rotation.M44);
+            var offset = new Vector4(translation, 0f);
+            row1 += offset * row1.W;
+            row2 += offset * row2.W;
+            row3 += offset * row3.W;
+            row4 += offset * row4.W;
+            return new Matrix4x4(
+                row1.X, row1.Y, row1.Z, row1.W,
+                row2.X, row2.Y, row2.Z, row2.W,
+                row3.X, row3.Y, row3.Z, row3.W,
+                row4.X, row4.Y, row4.Z, row4.W);
         }
 
         public static Matrix4x4 CreateRotation(Vector3 degrees)

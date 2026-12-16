@@ -37,6 +37,29 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public void TypedSubscriptionsOnlyReceiveTheirTypesAndFollowSubscribeChanges()
+        {
+            var events = new ClientEventHub();
+            var removed = new InventoryItemRemovedEvent(Guid.Parse("01234567-89ab-cdef-0123-456789abcdef"));
+            using var everything = events.Subscribe<ClientEvent>(8);
+            var typed = events.Subscribe<InventoryItemRemovedEvent>(8);
+            using var unrelated = events.Subscribe<AvatarChangedEvent>(8);
+
+            Assert.True(events.TryWrite(removed));
+            // The per-type cache is rebuilt when the subscriber set changes: a late subscriber and an
+            // unsubscribed one must both be honoured on the next publish of an already-seen type.
+            using var late = events.Subscribe<InventoryItemRemovedEvent>(8);
+            typed.Dispose();
+            Assert.True(events.TryWrite(removed));
+
+            Assert.True(everything.ReadAsync().IsCompletedSuccessfully);
+            Assert.True(everything.ReadAsync().IsCompletedSuccessfully);
+            Assert.True(late.ReadAsync().IsCompletedSuccessfully);
+            Assert.False(late.ReadAsync().IsCompleted);
+            Assert.False(unrelated.ReadAsync().IsCompleted);
+        }
+
+        [Fact]
         public async Task KillObjectIgnoresTheAgentsOwnAvatarRow()
         {
             using var deadline = Watchdog();
@@ -189,16 +212,23 @@ namespace LibFopSLop.Tests
             var rootId = Guid.Parse("aaaa0000-0000-0000-0000-000000000010");
             var childId = Guid.Parse("aaaa0000-0000-0000-0000-000000000011");
             var avatarId = Guid.Parse("aaaa0000-0000-0000-0000-000000000012");
+            var unlinkedId = Guid.Parse("aaaa0000-0000-0000-0000-000000000013");
             try
             {
                 await grid.ConnectAsync(client, token);
                 grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(50, rootId, new Vector3(10, 10, 10), ObjectFlags.None));
                 grid.Simulator.Send(MessageId.ObjectUpdate, 105, ObjectFull(51, childId, new Vector3(10, 10, 10), ObjectFlags.None, parentLocalId: 50));
                 grid.Simulator.Send(MessageId.ObjectUpdate, 106, SeatedAvatarBody(avatarId, 50, localId: 52));
+                // A prim that was linked to the root and then unlinked must survive the root's death:
+                // the parent → children index has to follow the re-parent.
+                grid.Simulator.Send(MessageId.ObjectUpdate, 108, ObjectFull(53, unlinkedId, new Vector3(12, 10, 10), ObjectFlags.None, parentLocalId: 50));
+                await WaitForAsync(() => client.Objects.GetObserved().Any(item => item.Id == unlinkedId && item.ParentLocalId == 50), token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 109, ObjectFull(53, unlinkedId, new Vector3(12, 10, 10), ObjectFlags.None));
+                await WaitForAsync(() => client.Objects.GetObserved().Any(item => item.Id == unlinkedId && item.ParentLocalId == 0), token);
                 await WaitForAsync(() => client.Objects.GetObserved().Any(item => item.Id == childId), token);
                 await ExpectEventAsync<AvatarChangedEvent>(avatarReader, item => item.Entity.Id == avatarId);
 
-                grid.Simulator.Send(MessageId.KillObject, 107, [1, 50, 0, 0, 0]);
+                grid.Simulator.Send(MessageId.KillObject, 110, [1, 50, 0, 0, 0]);
                 var removed = new HashSet<Guid>();
                 while (removed.Count < 2)
                 {
@@ -211,6 +241,7 @@ namespace LibFopSLop.Tests
                 var freed = await ExpectEventAsync<AvatarChangedEvent>(avatarReader, item => item.Entity.Id == avatarId && item.Entity.ParentLocalId == 0);
                 Assert.Equal(0u, freed.Entity.ParentLocalId);
                 Assert.DoesNotContain(client.Objects.GetObserved(), item => item.Id == childId || item.Id == rootId);
+                Assert.Contains(client.Objects.GetObserved(), item => item.Id == unlinkedId);
             }
             finally
             {

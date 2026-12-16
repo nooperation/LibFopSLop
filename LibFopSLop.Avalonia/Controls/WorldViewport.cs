@@ -915,6 +915,10 @@ namespace LibFopSLop.Avalonia.Controls
         private readonly Queue<int> _pendingStaticCellOrder = new();
         private readonly Dictionary<int, PreparedStaticCell> _pendingStaticCellParts = [];
         private PreparedStaticBuild? _pendingStaticBuild;
+        // Releases retired static-cell assembly arrays two activations late (render thread only).
+        private readonly StaticAssemblyReleaseSchedule _staticAssemblyReleases = new();
+        // Build sequence of the whole-mesh standby upload in flight (activated by CompleteUploadMesh).
+        private long _staticUploadBuildSequence = -1;
         private long _activeStaticGeneration = -1;
         private bool _staticMeshUsesCells;
         // Per-cell occlusion queries: proxy boxes are tested against the finished depth buffer once a
@@ -1178,6 +1182,7 @@ namespace LibFopSLop.Avalonia.Controls
         private long _preparedTextureRevision = -1;
         private long _preparedGeneration = -1;
         private Vector3 _preparedCameraPosition = new(float.NaN);
+        private bool _allocationSamplerThreadNamed;
         private CameraDragMode _cameraDragMode;
         private bool _cameraDragUsesModifiers;
         private bool _cameraDragForwardHeld;
@@ -1224,7 +1229,6 @@ namespace LibFopSLop.Avalonia.Controls
         private double _dynamicFrameMilliseconds;
         private double _dynamicStageMilliseconds;
         private long _dynamicScaleAdjustments;
-        private long _nextDynamicScaleAdjustmentTimestamp;
         private long _lastAnimationFrameRequestTimestamp;
         private long _lastProcessedAnimationTimestamp;
         private long _lastAnimationFrameCallbackTimestamp;
@@ -1255,6 +1259,32 @@ namespace LibFopSLop.Avalonia.Controls
         private long _staticUploadAllocatedBytes;
         private long _selfAvatarUploadAllocatedBytes;
         private long _remoteAvatarUploadAllocatedBytes;
+        // Whole-mesh dynamic uploads by kind: self avatar, remote avatars, flexible. Last and worst time, and the
+        // bytes of the last upload, to attribute meshUploadMs spikes (static cells are paced separately).
+        private readonly MeshUploadTiming[] _meshUploadTimings = new MeshUploadTiming[4];
+
+        private record struct MeshUploadTiming(long Count, double LastMilliseconds, double MaxMilliseconds, long LastBytes, double TotalMilliseconds)
+        {
+            public MeshUploadTiming Add(long startTimestamp, long bytes)
+            {
+                var milliseconds = Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
+                return new MeshUploadTiming(Count + 1, milliseconds, Math.Max(MaxMilliseconds, milliseconds), bytes, TotalMilliseconds + milliseconds);
+            }
+
+            public object Describe() => new
+            {
+                count = Count,
+                lastMs = Math.Round(LastMilliseconds, 2),
+                maxMs = Math.Round(MaxMilliseconds, 2),
+                averageMs = Count == 0 ? 0 : Math.Round(TotalMilliseconds / Count, 2),
+                lastBytes = LastBytes,
+            };
+        }
+
+        private static long PreparedMeshBytes(PreparedMesh prepared)
+        {
+            return (long)prepared.VertexDataLength + ((long)prepared.Mesh.Indices.Length * sizeof(uint));
+        }
         private long _flexibleUploadAllocatedBytes;
         private long _hudMeshUploadAllocatedBytes;
         private long _streamingUploadAllocatedBytes;
@@ -1430,6 +1460,9 @@ namespace LibFopSLop.Avalonia.Controls
         {
             private bool _released;
 
+            /// <summary>Remote overlay only: avatar segments left unpacked as resident (WorldViewport.RemoteAvatars.cs).</summary>
+            public RemoteAvatarDeferredPacking? DeferredPacking { get; init; }
+
             public void ReleaseVertexData()
             {
                 if (Pooled == false || _released == true)
@@ -1472,7 +1505,14 @@ namespace LibFopSLop.Avalonia.Controls
         private sealed record PreparedStaticBuild(
             WorldMesh Mesh,
             List<PreparedStaticCell> Cells,
-            PreparedMesh? WholeMesh);
+            PreparedMesh? WholeMesh)
+        {
+            /// <summary>
+            /// <see cref="WorldStaticCellCache.BuildSequence"/> read on the build thread right after the
+            /// build returned; drives <see cref="StaticAssemblyReleaseSchedule"/>. -1 when unknown.
+            /// </summary>
+            public long BuildSequence { get; init; } = -1;
+        }
 
         private sealed class GpuStaticCell(
             WorldStaticCellLayout layout,
@@ -1480,7 +1520,10 @@ namespace LibFopSLop.Avalonia.Controls
             uint vertexArray,
             uint vertexBuffer,
             uint indexBuffer,
-            int indexCount)
+            int indexCount,
+            long arenaVertexStart = -1,
+            long arenaVertexCount = 0,
+            long arenaIndexStart = -1)
         {
             public WorldStaticCellLayout Layout { get; } = layout;
 
@@ -1493,6 +1536,18 @@ namespace LibFopSLop.Avalonia.Controls
             public uint IndexBuffer { get; } = indexBuffer;
 
             public int IndexCount { get; } = indexCount;
+
+            /// <summary>True when the cell lives in the shared static arena (VertexArray is the arena VAO).</summary>
+            public bool InArena => ArenaVertexStart >= 0;
+
+            public long ArenaVertexStart { get; } = arenaVertexStart;
+
+            public long ArenaVertexCount { get; } = arenaVertexCount;
+
+            public long ArenaIndexStart { get; } = arenaIndexStart;
+
+            /// <summary>Set once the arena ranges were returned, so a release never frees them twice.</summary>
+            public bool ArenaReleased { get; set; }
         }
 
         /// <summary>One cell's occlusion query and the previous frame's result.</summary>
@@ -2525,12 +2580,35 @@ namespace LibFopSLop.Avalonia.Controls
             lastStaticPartitionMs = WorldMeshBuilder.LastCellPartitionMilliseconds,
             lastStaticCellLoopMs = WorldMeshBuilder.LastCellLoopMilliseconds,
             staticCellsReusedLastBuild = WorldMeshBuilder.LastCellsReused,
+            staticArena = DescribeStaticArena(),
             staticCellsRebuiltLastBuild = WorldMeshBuilder.LastCellsRebuilt,
             staticCellsContentReusedLastBuild = WorldMeshBuilder.LastCellsContentReused,
             contentReuseNoPrevious = WorldMeshBuilder.LastContentReuseNoPrevious,
             contentReuseAlphaMismatch = WorldMeshBuilder.LastContentReuseAlphaMismatch,
             contentReuseCameraMismatch = WorldMeshBuilder.LastContentReuseCameraMismatch,
             contentReuseFragmentMismatch = WorldMeshBuilder.LastContentReuseFragmentMismatch,
+            staticAssembly = new
+            {
+                lastFullCells = WorldMeshBuilder.LastAssemblyFullCells,
+                lastPatchedCells = WorldMeshBuilder.LastAssemblyPatchedCells,
+                lastSharedCells = WorldMeshBuilder.LastAssemblySharedCells,
+                lastAllocBytes = WorldMeshBuilder.LastAssemblyAllocBytes,
+                lastPooledBytes = WorldMeshBuilder.LastAssemblyPooledBytes,
+                fullCells = _staticCellCache.AssembledFullCells,
+                patchedCells = _staticCellCache.AssembledPatchedCells,
+                sharedCells = _staticCellCache.AssembledSharedCells,
+                poolEnabled = _staticCellCache.RetireAssemblyBuffers,
+                pendingBytes = _staticCellCache.AssemblyBufferPendingBytes,
+                pooledBytes = _staticCellCache.AssemblyBufferPooledBytes,
+                rents = _staticCellCache.AssemblyBufferRents,
+                rentedBytes = _staticCellCache.AssemblyBufferRentedBytes,
+                retiredBytes = _staticCellCache.BufferPool.RetiredBytes,
+                droppedBytes = _staticCellCache.BufferPool.DroppedBytes,
+                buildSequence = _staticCellCache.BuildSequence,
+                activeSequence = _staticAssemblyReleases.ActiveSequence,
+                releasedSequence = _staticAssemblyReleases.ReleasedSequence,
+                releases = _staticAssemblyReleases.Releases,
+            },
             objectsReusedLastBuild = WorldMeshBuilder.LastObjectsReused,
             objectsTessellatedLastBuild = WorldMeshBuilder.LastObjectsTessellated,
             lastStaticObjectLoopMs = WorldMeshBuilder.LastCellObjectLoopMilliseconds,
@@ -2605,6 +2683,7 @@ namespace LibFopSLop.Avalonia.Controls
             remoteAvatarFragmentsBuilt = _remoteAvatarFragments.FragmentsBuilt,
             remoteAvatarFragmentsReused = _remoteAvatarFragments.FragmentsReused,
             remoteAvatarFragmentsCached = _remoteAvatarFragments.CachedFragments,
+            remoteAvatarArena = DescribeRemoteAvatarArena(),
             animatedObjects = _activeMesh?.HasAnimatedObjects ?? false,
             staticBatches = _activeMesh?.Batches.Count ?? 0,
             activeStaticCells = _gpuStaticCells.Count,
@@ -3062,8 +3141,8 @@ namespace LibFopSLop.Avalonia.Controls
             gpuTimingEnabled = _gpuTimingSupported,
             renderPumpEnabled = _renderPumpEnabled,
             renderPumpIntervalMs = _renderPumpTimer.Interval.TotalMilliseconds,
-            renderResolutionScale = DynamicRenderResolution == true ? _dynamicRenderScale : RenderResolutionScale,
-            dynamicRenderResolution = DynamicRenderResolution,
+            renderResolutionScale = IsDynamicResolutionActive == true ? _dynamicRenderScale : RenderResolutionScale,
+            dynamicRenderResolution = IsDynamicResolutionActive,
             dynamicRenderStageMilliseconds = Math.Round(_dynamicStageMilliseconds, 2),
             dynamicRenderScaleAdjustments = Interlocked.Read(ref _dynamicScaleAdjustments),
             // Last main scene pass split: DrawBatch submission, transparent depth sort, the batch
@@ -3119,6 +3198,11 @@ namespace LibFopSLop.Avalonia.Controls
             staticUploadAllocatedBytesLastFrame = _staticUploadAllocatedBytes,
             selfAvatarUploadAllocatedBytesLastFrame = _selfAvatarUploadAllocatedBytes,
             remoteAvatarUploadAllocatedBytesLastFrame = _remoteAvatarUploadAllocatedBytes,
+            selfAvatarUpload = _meshUploadTimings[0].Describe(),
+            remoteAvatarUpload = _meshUploadTimings[1].Describe(),
+            remoteAvatarUploadDetail = DescribeRemoteAvatarUploadDetail(),
+            flexibleUpload = _meshUploadTimings[2].Describe(),
+            staticCellUpload = _meshUploadTimings[3].Describe(),
             flexibleUploadAllocatedBytesLastFrame = _flexibleUploadAllocatedBytes,
             hudMeshUploadAllocatedBytesLastFrame = _hudMeshUploadAllocatedBytes,
             streamingUploadAllocatedBytesLastFrame = _streamingUploadAllocatedBytes,
@@ -3809,12 +3893,12 @@ namespace LibFopSLop.Avalonia.Controls
                 return false;
             }
 
-            if (_activeAvatarMesh is not null && WorldMeshPicker.TryPick(ResolveSkinned(_activeAvatarMesh, _selfSkin), ray, out avatarId) == true)
+            if (_activeAvatarMesh is not null && WorldMeshPicker.TryPick(ResolveSkinned(_activeAvatarMesh, _selfSkin, ray), ray, out avatarId) == true)
             {
                 return true;
             }
 
-            return _activeRemoteAvatarMesh is not null && WorldMeshPicker.TryPick(ResolveSkinned(_activeRemoteAvatarMesh, _remoteSkin), ray, out avatarId);
+            return _activeRemoteAvatarMesh is not null && WorldMeshPicker.TryPick(ResolveSkinned(_activeRemoteAvatarMesh, _remoteSkin, ray), ray, out avatarId);
         }
 
         /// <summary>Reads the current OpenGL framebuffer. Must be called on the UI thread.</summary>
@@ -4093,7 +4177,7 @@ namespace LibFopSLop.Avalonia.Controls
                 _dynamicRenderScale = 1.0;
                 _dynamicFrameMilliseconds = 0;
                 _dynamicStageMilliseconds = 0;
-                _nextDynamicScaleAdjustmentTimestamp = 0;
+                _dynamicResolutionResetRequested = true;
                 RequestNextFrameRendering();
             }
             if (change.Property == SceneProperty
@@ -4174,8 +4258,34 @@ namespace LibFopSLop.Avalonia.Controls
         {
             base.OnPointerPressed(e);
             var point = e.GetCurrentPoint(this);
+            // Selection stall attribution: the window closes in the finally below and only produces a
+            // sample when the selection changed inside it.
+            var timingOpened = BeginSelectionTimingInput();
+            try
+            {
+                OnPointerPressedCore(e, point);
+            }
+            finally
+            {
+                if (timingOpened)
+                {
+                    EndSelectionTimingInput(point.Properties.PointerUpdateKind switch
+                    {
+                        PointerUpdateKind.LeftButtonPressed => "press-left",
+                        PointerUpdateKind.RightButtonPressed => "press-right",
+                        PointerUpdateKind.MiddleButtonPressed => "press-middle",
+                        _ => "press-other",
+                    });
+                }
+            }
+        }
+
+        private void OnPointerPressedCore(PointerPressedEventArgs e, PointerPoint point)
+        {
             DiagnosticPointer("Pointer press.", point.Position, e);
+            var focusStarted = Stopwatch.GetTimestamp();
             Focus();
+            _selectionTimingFocusTicks += Stopwatch.GetTimestamp() - focusStarted;
             var button = point.Properties.PointerUpdateKind switch
             {
                 PointerUpdateKind.LeftButtonPressed => "left",
@@ -4432,10 +4542,27 @@ namespace LibFopSLop.Avalonia.Controls
         {
             base.OnPointerReleased(e);
             DiagnosticPointer("Pointer release.", e.GetPosition(this), e);
-            if (HandlePointerRelease(e.InitialPressMouseButton, e.GetPosition(this), e.KeyModifiers))
+            // Build-mode clicks and rectangle drags commit their selection on release.
+            var timingOpened = BeginSelectionTimingInput();
+            try
             {
-                e.Pointer.Capture(null);
-                e.Handled = true;
+                if (HandlePointerRelease(e.InitialPressMouseButton, e.GetPosition(this), e.KeyModifiers))
+                {
+                    e.Pointer.Capture(null);
+                    e.Handled = true;
+                }
+            }
+            finally
+            {
+                if (timingOpened)
+                {
+                    EndSelectionTimingInput(e.InitialPressMouseButton switch
+                    {
+                        MouseButton.Left => "release-left",
+                        MouseButton.Right => "release-right",
+                        _ => "release-other",
+                    });
+                }
             }
         }
 
@@ -4637,10 +4764,18 @@ namespace LibFopSLop.Avalonia.Controls
                 {
                     QualityLevel = SelectAutoQuality(_rendererName, _graphicsMemory?.BudgetBytes);
                 }
-                WorldTextureCompressionSupport.BcAvailable = _api.CompressedTexImage2D is not null
-                    && (extensions.Contains("GL_EXT_texture_compression_s3tc", StringComparison.Ordinal)
-                        || extensions.Contains("GL_NV_texture_compression_s3tc", StringComparison.Ordinal)
-                        || extensions.Contains("GL_ANGLE_texture_compression_dxt5", StringComparison.Ordinal));
+                WorldTextureCompressionSupport.Configure(WorldTextureCompressionSupport.Detect(
+                    extensions,
+                    _rendererName,
+                    GlVersion.Type == GlProfileType.OpenGLES,
+                    GlVersion.Major,
+                    _api.CompressedTexImage2D is not null));
+                if (WorldTextureCompressionSupport.BcAvailable == true && Scene is { } releaseScene)
+                {
+                    // Textures that streamed in before this context existed still hold their RGBA.
+                    _ = Task.Run(() => releaseScene.ReleaseCompressedTexturePixels());
+                }
+
                 InitializeGpuTiming(_api, extensions);
                 InitializeResources(_api, gl);
                 PostRendererReady($"OpenGL {GlVersion}");
@@ -4660,6 +4795,12 @@ namespace LibFopSLop.Avalonia.Controls
 
         protected override void OnOpenGlRender(GlInterface gl, int framebuffer)
         {
+            if (_allocationSamplerThreadNamed == false)
+            {
+                _allocationSamplerThreadNamed = true;
+                AllocationSampler.NameCurrentThread("render");
+            }
+
             try
             {
                 OnOpenGlRenderCore(gl, framebuffer);
@@ -4677,6 +4818,11 @@ namespace LibFopSLop.Avalonia.Controls
                 Trace.TraceError($"OpenGL render failed: {exception}");
                 throw;
             }
+            finally
+            {
+                // Closes the whole-frame timer query on every exit path of the render callback.
+                EndDynamicResolutionGpuFrame();
+            }
         }
 
         private void OnOpenGlRenderCore(GlInterface gl, int framebuffer)
@@ -4690,6 +4836,7 @@ namespace LibFopSLop.Avalonia.Controls
             ApplyGpuTimingRequest(api);
             ApplyPendingQualityTargetSizes(api);
             _gpuTimingFrame ^= 1;
+            BeginDynamicResolutionGpuFrame(api);
             var renderAllocationStart = GC.GetAllocatedBytesForCurrentThread();
             var frameTimestamp = Stopwatch.GetTimestamp();
             if (_lastRenderEndTimestamp != 0)
@@ -4702,6 +4849,7 @@ namespace LibFopSLop.Avalonia.Controls
             }
             var frameDelta = _lastFrameTimestamp == 0 ? 0 : (float)Stopwatch.GetElapsedTime(_lastFrameTimestamp, frameTimestamp).TotalSeconds;
             _lastFrameTimestamp = frameTimestamp;
+            BeginSelectionTimingFrame(frameTimestamp);
             _lastFrameMilliseconds = frameDelta * 1000f;
             AdaptDynamicRenderScale(frameDelta, frameTimestamp);
             TrackFocusedObject();
@@ -4737,7 +4885,7 @@ namespace LibFopSLop.Avalonia.Controls
             var renderScaling = global::Avalonia.Controls.TopLevel.GetTopLevel(this)?.RenderScaling ?? 1;
             var outputWidth = Math.Max(1, checked((int)Math.Round(Bounds.Width * renderScaling)));
             var outputHeight = Math.Max(1, checked((int)Math.Round(Bounds.Height * renderScaling)));
-            var resolutionScale = DynamicRenderResolution == true
+            var resolutionScale = IsDynamicResolutionActive == true
                 ? _dynamicRenderScale
                 : Math.Clamp(RenderResolutionScale, 0.5, 1.0);
             var pixelWidth = Math.Max(1, checked((int)Math.Round(outputWidth * resolutionScale)));
@@ -4800,6 +4948,7 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 if (staticBuild.WholeMesh is { } wholeMesh)
                 {
+                    _staticUploadBuildSequence = staticBuild.BuildSequence;
                     BeginUploadMesh(api, wholeMesh);
                 }
                 else
@@ -4811,19 +4960,27 @@ namespace LibFopSLop.Avalonia.Controls
             var streamingUploadAllocStart = GC.GetAllocatedBytesForCurrentThread();
             ProcessUploadMesh(api);
             ProcessStaticCellUploads(api);
+            ReleaseDrainedStaticAssemblyBuffers();
             _streamingUploadAllocatedBytes = GC.GetAllocatedBytesForCurrentThread() - streamingUploadAllocStart;
             var avatarMesh = Interlocked.Exchange(ref _pendingAvatarMesh, null);
             var selfAvatarUploadAllocStart = GC.GetAllocatedBytesForCurrentThread();
             if (avatarMesh is not null)
             {
+                var uploadStart = Stopwatch.GetTimestamp();
+                var uploadBytes = PreparedMeshBytes(avatarMesh);
                 UploadAvatarMesh(api, avatarMesh);
+                _meshUploadTimings[0] = _meshUploadTimings[0].Add(uploadStart, uploadBytes);
             }
             _selfAvatarUploadAllocatedBytes = GC.GetAllocatedBytesForCurrentThread() - selfAvatarUploadAllocStart;
+            AdvanceRemoteAvatarArenaFrame();
             var remoteAvatarMesh = Interlocked.Exchange(ref _pendingRemoteAvatarMesh, null);
             var remoteAvatarUploadAllocStart = GC.GetAllocatedBytesForCurrentThread();
             if (remoteAvatarMesh is not null)
             {
-                UploadRemoteAvatarMesh(api, remoteAvatarMesh);
+                var uploadStart = Stopwatch.GetTimestamp();
+                // Bytes actually written: avatars whose arena ranges were reused cost nothing here.
+                var uploadBytes = UploadRemoteAvatarMesh(api, remoteAvatarMesh);
+                _meshUploadTimings[1] = _meshUploadTimings[1].Add(uploadStart, uploadBytes);
             }
             _remoteAvatarUploadAllocatedBytes = GC.GetAllocatedBytesForCurrentThread() - remoteAvatarUploadAllocStart;
             var flexibleMesh = Interlocked.Exchange(ref _pendingFlexibleMesh, null);
@@ -4833,7 +4990,10 @@ namespace LibFopSLop.Avalonia.Controls
                     || _frameHasMovingObjects
                     || _frameHasAnimatedWornObjects))
             {
+                var uploadStart = Stopwatch.GetTimestamp();
+                var uploadBytes = PreparedMeshBytes(flexibleMesh.Prepared);
                 UploadFlexibleMesh(api, flexibleMesh);
+                _meshUploadTimings[2] = _meshUploadTimings[2].Add(uploadStart, uploadBytes);
             }
             _flexibleUploadAllocatedBytes = GC.GetAllocatedBytesForCurrentThread() - flexibleUploadAllocStart;
             var skinPaletteAllocStart = GC.GetAllocatedBytesForCurrentThread();
@@ -5055,6 +5215,10 @@ namespace LibFopSLop.Avalonia.Controls
             // Parcel boundary ribbons (ShowPropertyLines) follow the terrain and are depth-tested by
             // the finished scene, like LLViewerParcelOverlay::renderPropertyLines.
             DrawParcelPropertyLines(api, viewProjection, renderCameraPosition, renderCameraFocus);
+            // Overlay block timing feeds /status.renderer.selectionTiming. The first full frame of a GL
+            // context also warms the overlay programs here, on the scene target they draw to.
+            var overlayBlockStart = Stopwatch.GetTimestamp();
+            WarmOverlayPrograms(api);
             // Selection silhouettes draw on the finished depth buffer, after the scene and particles.
             DrawSelectionHighlight(api, viewProjection, renderCameraPosition);
             // Selected prims with a local light show its radius while the build tool is active.
@@ -5080,6 +5244,7 @@ namespace LibFopSLop.Avalonia.Controls
             DrawReflectionProbeVolumes(api, viewProjection, renderCameraPosition, pixelHeight);
             // The walk_to destination dot is a HUD overlay: pixel-sized, depth test off (LLHUDObject).
             DrawNavigateMarker(api, viewProjection, renderCameraPosition, renderCameraFocus, pixelHeight);
+            _overlayBlockMilliseconds = ElapsedStageMilliseconds(overlayBlockStart);
             Interlocked.Increment(ref _renderedFrames);
             stageStart = Stopwatch.GetTimestamp();
             BeginGpuStage(api, GpuStagePost);
@@ -5093,6 +5258,8 @@ namespace LibFopSLop.Avalonia.Controls
             DrawNameTags(api, framebuffer, outputWidth, outputHeight, antiAliased);
             // The selection rectangle is a UI overlay drawn last, like LLToolSelectRect::draw.
             DrawRectangleSelectionOverlay(api, framebuffer, outputWidth, outputHeight);
+            // Once per GL context: the rectangle overlay program on the output target.
+            WarmHudOverlayPrograms(api, framebuffer, outputWidth, outputHeight);
             EndGpuStage(api, GpuStageHud);
             _stageTimings = _stageTimings with { HudMilliseconds = ElapsedStageMilliseconds(stageStart) };
             _hudAllocatedBytes = GC.GetAllocatedBytesForCurrentThread() - hudAllocStart;
@@ -5256,6 +5423,9 @@ namespace LibFopSLop.Avalonia.Controls
                 _gpuStageMilliseconds[stage] = milliseconds;
                 _gpuStageTotals[stage] += milliseconds;
                 _gpuStageSamples[stage]++;
+                // Dynamic resolution uses the per-frame stage sum while stage queries own GL_TIME_ELAPSED.
+                _dynamicGpuStageAccumulator += milliseconds;
+                _dynamicGpuStageAccumulatorCount++;
                 _gpuTimingPending[index] = false;
                 Interlocked.Increment(ref _gpuTimingResults);
             }
@@ -5281,7 +5451,9 @@ namespace LibFopSLop.Avalonia.Controls
         {
             var renderMilliseconds = Stopwatch.GetElapsedTime(frameTimestamp).TotalMilliseconds;
             var frameMilliseconds = frameDelta * 1000.0;
+            _dynamicLastRenderMilliseconds = renderMilliseconds;
             _frameTimer.Record(frameMilliseconds, renderMilliseconds);
+            CompleteSelectionTimingFrame(frameMilliseconds, renderMilliseconds);
             RecordFrameTimeline(frameMilliseconds, renderMilliseconds, allocatedBytes);
             _stageTotals = AddStages(_stageTotals, _stageTimings);
             _stageTotalSamples = Math.Min(_stageTotalSamples + 1, 1_000_000);
@@ -5454,107 +5626,6 @@ namespace LibFopSLop.Avalonia.Controls
                 sum.ParticleMilliseconds / divisor,
                 sum.PostMilliseconds / divisor,
                 sum.HudMilliseconds / divisor);
-        }
-
-        /// <summary>
-        /// Adjusts the render scale toward the target frame time when dynamic resolution is selected. The scale
-        /// steps once per second with hysteresis, bounded to 0.5–1.0, and is skipped while settling or unfocused.
-        /// </summary>
-        private void AdaptDynamicRenderScale(float frameDelta, long frameTimestamp)
-        {
-            if (DynamicRenderResolution == false)
-            {
-                _dynamicRenderScale = 1.0;
-                _dynamicFrameMilliseconds = 0;
-                _dynamicStageMilliseconds = 0;
-                return;
-            }
-
-            if (frameDelta <= 0 || IsSettling == true)
-            {
-                return;
-            }
-
-            var topLevel = global::Avalonia.Controls.TopLevel.GetTopLevel(this);
-            if (topLevel is global::Avalonia.Controls.Window window && window.IsActive == false)
-            {
-                return;
-            }
-
-            var milliseconds = frameDelta * 1000.0;
-            _dynamicFrameMilliseconds = _dynamicFrameMilliseconds <= 0
-                ? milliseconds
-                : (_dynamicFrameMilliseconds * 0.9) + (milliseconds * 0.1);
-            if (frameTimestamp < _nextDynamicScaleAdjustmentTimestamp)
-            {
-                return;
-            }
-
-            _nextDynamicScaleAdjustmentTimestamp = frameTimestamp + Stopwatch.Frequency;
-            var targetMilliseconds = MaximumFrameRate > 0 ? 1000.0 / MaximumFrameRate : 1000.0 / 60.0;
-            var stageMilliseconds =
-                _stageTimings.SkyMilliseconds
-                + _stageTimings.MeshUploadMilliseconds
-                + _stageTimings.TextureUploadMilliseconds
-                + _stageTimings.ProbeCaptureMilliseconds
-                + _stageTimings.ShadowMilliseconds
-                + _stageTimings.SpotShadowMilliseconds
-                + _stageTimings.MirrorMilliseconds
-                + _stageTimings.SceneMilliseconds
-                + _stageTimings.ParticleMilliseconds
-                + _stageTimings.PostMilliseconds
-                + _stageTimings.HudMilliseconds;
-            _dynamicStageMilliseconds = _dynamicStageMilliseconds <= 0
-                ? stageMilliseconds
-                : (_dynamicStageMilliseconds * 0.9) + (stageMilliseconds * 0.1);
-            // The compositor can lock at 2x the display period while the render callback is only
-            // 2-3 ms, so the frame interval alone must not lower the render scale. The measured
-            // render-stage cost decides; a long interval only adds pressure when the stage cost is
-            // already a substantial fraction of the target.
-            if (ShouldLowerDynamicRenderScale(
-                _dynamicRenderScale,
-                _dynamicStageMilliseconds,
-                _dynamicFrameMilliseconds,
-                targetMilliseconds))
-            {
-                _dynamicRenderScale = Math.Max(0.5, _dynamicRenderScale - 0.1);
-                Interlocked.Increment(ref _dynamicScaleAdjustments);
-                RequestNextFrameRendering();
-            }
-            else if (ShouldRaiseDynamicRenderScale(_dynamicRenderScale, _dynamicStageMilliseconds, targetMilliseconds))
-            {
-                _dynamicRenderScale = Math.Min(1.0, _dynamicRenderScale + 0.05);
-                Interlocked.Increment(ref _dynamicScaleAdjustments);
-                RequestNextFrameRendering();
-            }
-        }
-
-        /// <summary>
-        /// Dynamic-resolution lowering decision. The frame interval is not sufficient evidence on
-        /// its own: Avalonia's compositor cadence can lock at 2x the display period (33.3 ms) while
-        /// the render callback takes 2-3 ms. Lower only when the render-stage cost is near/above the
-        /// target, or when a long interval is paired with a substantial stage cost.
-        /// </summary>
-        internal static bool ShouldLowerDynamicRenderScale(
-            double scale,
-            double stageMilliseconds,
-            double frameMilliseconds,
-            double targetMilliseconds)
-        {
-            if (scale <= 0.5)
-            {
-                return false;
-            }
-
-            return stageMilliseconds > targetMilliseconds
-                || (frameMilliseconds > targetMilliseconds * 1.5
-                    && stageMilliseconds > targetMilliseconds * 0.75);
-        }
-
-        /// <summary>Raise the scale back toward full only when the measured render cost is comfortably low.</summary>
-        internal static bool ShouldRaiseDynamicRenderScale(double scale, double stageMilliseconds, double targetMilliseconds)
-        {
-            return scale < 1.0 && stageMilliseconds < targetMilliseconds * 0.6;
         }
 
         /// <summary>
@@ -5737,6 +5808,69 @@ namespace LibFopSLop.Avalonia.Controls
         /// Batch centre in the space it is drawn in. Skinned batches are culled around their avatar's presented root, so held
         /// items and clothing are not culled while the avatar walks away from where the overlay was built.
         /// </summary>
+        /// <summary>
+        /// Per-batch culling inputs copied out of the batch and its material, stored contiguously per batch
+        /// list so the scene scan rejects batches without touching their objects. <see cref="Batch"/> is the
+        /// batch the entry was built from; a slot whose batch was replaced is rebuilt on the next scan.
+        /// </summary>
+        private struct BatchCullEntry
+        {
+            public const byte WaterFlag = 1;
+            public const byte WaterExclusionFlag = 2;
+
+            public WorldDrawBatch? Batch;
+            public Guid ModelObjectId;
+            public Vector3 SortCenter;
+            public float BoundingRadius;
+            public int SkinRoot;
+            public byte Flags;
+
+            public static BatchCullEntry Create(WorldDrawBatch batch)
+            {
+                return new BatchCullEntry
+                {
+                    Batch = batch,
+                    ModelObjectId = batch.ModelObjectId,
+                    SortCenter = batch.SortCenter,
+                    BoundingRadius = batch.BoundingRadius,
+                    SkinRoot = batch.SkinRoot,
+                    Flags = FlagsOf(batch),
+                };
+            }
+
+            public static byte FlagsOf(WorldDrawBatch batch)
+            {
+                var material = batch.Material;
+                return (byte)((material.IsWater ? WaterFlag : 0) | (material.WaterExclusion ? WaterExclusionFlag : 0));
+            }
+        }
+
+        // Keyed by the batch list instance (meshes and static cells keep theirs for their lifetime), so the
+        // entries die with the mesh/cell.
+        private readonly ConditionalWeakTable<IReadOnlyList<WorldDrawBatch>, BatchCullEntry[]> _batchCullEntries = new();
+
+        private static ReadOnlySpan<WorldDrawBatch> AsBatchSpan(IReadOnlyList<WorldDrawBatch> batches)
+        {
+            return batches switch
+            {
+                WorldDrawBatch[] array => array,
+                List<WorldDrawBatch> list => CollectionsMarshal.AsSpan(list),
+                _ => default,
+            };
+        }
+
+        private BatchCullEntry[] GetBatchCullEntries(IReadOnlyList<WorldDrawBatch> batches)
+        {
+            if (_batchCullEntries.TryGetValue(batches, out var entries) == false || entries.Length != batches.Count)
+            {
+                // Fresh entries have Batch == null, so every slot is filled on first use by reference mismatch.
+                entries = new BatchCullEntry[batches.Count];
+                _batchCullEntries.AddOrUpdate(batches, entries);
+            }
+
+            return entries;
+        }
+
         private static Vector3 BatchCenter(WorldDrawBatch batch, SkinPaletteBinding? skin)
         {
             return skin is not null && batch.SkinRoot > 0
@@ -5886,6 +6020,7 @@ namespace LibFopSLop.Avalonia.Controls
             _queuedTextureUploads.Clear();
             _gpuTextureBytes = 0;
             DeleteAllGpuStaticCells(api);
+            DeleteStaticArena(api);
             if (_checkerTexture != 0)
             {
                 api.DeleteTextures(1, ref _checkerTexture);
@@ -6042,6 +6177,7 @@ namespace LibFopSLop.Avalonia.Controls
                 api.DeleteVertexArrays(1, ref _standbyVertexArray);
             }
             DeleteGpuTimingQueries(api);
+            ReleaseDynamicResolutionGpuQueries(api);
             _particles.Clear();
 
             _api = null;
@@ -6323,7 +6459,7 @@ namespace LibFopSLop.Avalonia.Controls
                     {
                         var started = Stopwatch.GetTimestamp();
                         var allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
-                        var prepared = PrepareStaticBuild(WorldMeshBuilder.Build(
+                        var builtMesh = WorldMeshBuilder.Build(
                             snapshot,
                             cameraPosition,
                             drawDistance,
@@ -6342,7 +6478,11 @@ namespace LibFopSLop.Avalonia.Controls
                             volumeLodFactor: volumeLodFactor,
                             animeshPalettes: animeshPalettes,
                             hiddenObjects: hiddenObjects,
-                            cancellationToken: token));
+                            cancellationToken: token);
+                        // Read on the build thread before anything else can begin another build: the
+                        // arrays this build retired carry this sequence (see StaticAssemblyReleaseSchedule).
+                        var buildSequence = _staticCellCache.BuildSequence;
+                        var prepared = PrepareStaticBuild(builtMesh) with { BuildSequence = buildSequence };
                         Interlocked.Exchange(ref _lastMeshBuildMilliseconds, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
                         var staticBuildAllocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
                         Interlocked.Exchange(ref _lastMeshBuildAllocationBytes, staticBuildAllocated);
@@ -6605,6 +6745,7 @@ namespace LibFopSLop.Avalonia.Controls
             _lastRemoteAvatarFlexibleRebuildTimestamp = now;
             var reuseBuffers = _retiredRemoteAvatarBuffers;
             _retiredRemoteAvatarBuffers = null;
+            var packingHint = CaptureRemoteAvatarPackingHint();
             var build = WorldWorkBudget.RunAsync(
                 WorldWorkPriority.Low,
                 token,
@@ -6612,7 +6753,7 @@ namespace LibFopSLop.Avalonia.Controls
                 {
                     var started = Stopwatch.GetTimestamp();
                     var allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
-                    var prepared = PrepareMesh(WorldAvatarOverlayBuilder.Build(
+                    var prepared = PrepareRemoteAvatarMesh(WorldAvatarOverlayBuilder.Build(
                         snapshot,
                         geometries,
                         cameraPosition,
@@ -6630,7 +6771,8 @@ namespace LibFopSLop.Avalonia.Controls
                         animeshPalettes: animeshPalettes,
                         animeshRevision: animeshRevision,
                         reuseBuffers: reuseBuffers,
-                        cancellationToken: token));
+                        cancellationToken: token),
+                        packingHint);
                     _remoteAvatarFragments.PruneNotIncluded();
                     Interlocked.Exchange(ref _lastRemoteAvatarBuildMilliseconds, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
                     var remoteBuildAllocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
@@ -7173,6 +7315,7 @@ namespace LibFopSLop.Avalonia.Controls
 
         private void ResetOpenGlHandles()
         {
+            ResetStaticArenaHandles();
             _glResourcesInitialized = false;
             _qualityTargetsPending = false;
             _vertexArray = 0;
@@ -7213,6 +7356,7 @@ namespace LibFopSLop.Avalonia.Controls
             _remoteAvatarVertexArray = 0;
             _remoteAvatarVertexBuffer = 0;
             _remoteAvatarIndexBuffer = 0;
+            _remoteArena.Clear();
             _activeRemoteAvatarMesh = null;
             _retiredRemoteAvatarBuffers = null;
             _pendingRemoteAvatarMesh = null;
@@ -7359,6 +7503,8 @@ namespace LibFopSLop.Avalonia.Controls
             _pendingStaticCellOrder.Clear();
             _pendingStaticCellParts.Clear();
             _pendingStaticBuild = null;
+            _staticAssemblyReleases.Reset();
+            _staticUploadBuildSequence = -1;
             _staticMeshUsesCells = false;
             _activeStaticGeneration = -1;
             _occlusionProgram = 0;
@@ -7635,6 +7781,8 @@ namespace LibFopSLop.Avalonia.Controls
             api.DepthFunc(OpenGlApi.LessOrEqual);
             SetCullFace(api, true);
             api.SetCullFace(OpenGlApi.Back);
+            // The new context's overlay programs have not been drawn yet; warm them on its first full frame.
+            ResetOverlayProgramWarmup();
             _glResourcesInitialized = true;
         }
 
@@ -12509,7 +12657,7 @@ namespace LibFopSLop.Avalonia.Controls
         private void DrawShadowBatch(OpenGlApi api, WorldDrawBatch batch, SkinPaletteBinding? skin)
         {
             SetShadowBatchState(api, batch, skin);
-            DrawShadowElements(api, batch.IndexCount, batch.StartIndex);
+            DrawShadowElements(api, batch.IndexCount, batch.DrawStartIndex);
         }
 
         private void DrawShadowElements(OpenGlApi api, int indexCount, int startIndex)
@@ -13856,18 +14004,26 @@ namespace LibFopSLop.Avalonia.Controls
                 ? ArrayPool<byte>.Shared.Rent(byteCount)
                 : GC.AllocateUninitializedArray<byte>(byteCount);
             var destination = vertexData.AsSpan();
-            for (var index = 0; index < mesh.Vertices.Length; index++)
+            var vertices = mesh.Vertices;
+            for (var index = 0; index < vertices.Length; index++)
             {
-                var vertex = mesh.Vertices[index];
                 var offset = index * stride;
-                WorldVertexPacker.Write(destination, offset, in vertex);
+                WorldVertexPacker.Write(destination, offset, in vertices[index]);
                 if (skins is not null)
                 {
                     var packedSkin = WorldSkinPalette.Pack(skins[index]);
-                    BinaryPrimitives.WriteSingleLittleEndian(destination.Slice(offset + SkinWeightByteOffset, sizeof(float)), packedSkin.X);
-                    BinaryPrimitives.WriteSingleLittleEndian(destination.Slice(offset + SkinWeightByteOffset + 4, sizeof(float)), packedSkin.Y);
-                    BinaryPrimitives.WriteSingleLittleEndian(destination.Slice(offset + SkinWeightByteOffset + 8, sizeof(float)), packedSkin.Z);
-                    BinaryPrimitives.WriteSingleLittleEndian(destination.Slice(offset + SkinWeightByteOffset + 12, sizeof(float)), packedSkin.W);
+                    var skinTarget = destination.Slice(offset + SkinWeightByteOffset, 4 * sizeof(float));
+                    if (BitConverter.IsLittleEndian)
+                    {
+                        Unsafe.WriteUnaligned(ref MemoryMarshal.GetReference(skinTarget), packedSkin);
+                    }
+                    else
+                    {
+                        BinaryPrimitives.WriteSingleLittleEndian(skinTarget, packedSkin.X);
+                        BinaryPrimitives.WriteSingleLittleEndian(skinTarget.Slice(4), packedSkin.Y);
+                        BinaryPrimitives.WriteSingleLittleEndian(skinTarget.Slice(8), packedSkin.Z);
+                        BinaryPrimitives.WriteSingleLittleEndian(skinTarget.Slice(12), packedSkin.W);
+                    }
                 }
             }
 
@@ -14059,6 +14215,8 @@ namespace LibFopSLop.Avalonia.Controls
             var mesh = prepared.Mesh;
             _activeStaticGeneration = mesh.Generation;
             _activeMesh = mesh;
+            _staticAssemblyReleases.Activate(_staticUploadBuildSequence);
+            _staticUploadBuildSequence = -1;
             _lastFlexibleRebuildTimestamp = mesh.HasAnimatedObjects ? Stopwatch.GetTimestamp() : 0;
             SyncParticleEmitters(mesh.Generation);
             PruneMissingSelection("scene-missing");
@@ -14147,6 +14305,7 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             _activeMesh = mesh;
+            _staticAssemblyReleases.Activate(build.BuildSequence);
             _staticMeshUsesCells = true;
             _lastFlexibleRebuildTimestamp = mesh.HasAnimatedObjects ? Stopwatch.GetTimestamp() : 0;
             SyncParticleEmitters(mesh.Generation);
@@ -14237,6 +14396,36 @@ namespace LibFopSLop.Avalonia.Controls
             }
         }
 
+        /// <summary>
+        /// Diagnostics A/B for the static assembly buffer pool. Disabling stops new retirements only;
+        /// arrays already pending are still released on schedule. Reported as
+        /// <c>meshBuilds.staticAssembly.poolEnabled</c>.
+        /// </summary>
+        internal void SetStaticAssemblyPoolEnabled(bool enabled)
+        {
+            _staticCellCache.RetireAssemblyBuffers = enabled;
+        }
+
+        /// <summary>
+        /// Once no static upload is outstanding (no queued cell part, no standby whole-mesh upload), lets
+        /// the static cell cache reuse assembly arrays retired up to the previously active build. Prepared
+        /// parts hold the layout's PackedVertices/LocalIndices directly, so nothing is released while any
+        /// part is still queued.
+        /// </summary>
+        private void ReleaseDrainedStaticAssemblyBuffers()
+        {
+            if (_staticUpload is not null || _pendingStaticCellParts.Count > 0)
+            {
+                return;
+            }
+
+            var release = _staticAssemblyReleases.UploadsDrained();
+            if (release >= 0)
+            {
+                _staticCellCache.ReleaseRetiredAssemblyBuffers(release);
+            }
+        }
+
         private void ProcessStaticCellUploads(OpenGlApi api)
         {
             if (_pendingStaticCellOrder.Count == 0)
@@ -14258,14 +14447,29 @@ namespace LibFopSLop.Avalonia.Controls
                 }
 
                 var bytes = (long)part.VertexDataLength + (long)part.Indices.Length * sizeof(uint);
+                if (_gpuStaticCellsByIndex.TryGetValue(cellIndex, out var replaced) == true && replaced.InArena == true)
+                {
+                    // Give the replaced cell's arena space back before allocating its successor, so a
+                    // rebuilt cell reuses its own range instead of growing the arena by a second copy.
+                    // It is not drawn again: ReplaceGpuStaticCell swaps it out below.
+                    FreeStaticArenaCell(replaced);
+                }
+
+                var uploadStart = Stopwatch.GetTimestamp();
                 var cell = UploadStaticCell(api, part);
                 ReplaceGpuStaticCell(api, cell);
+                _meshUploadTimings[3] = _meshUploadTimings[3].Add(uploadStart, bytes);
                 budget -= Math.Max(1, bytes);
             }
         }
 
-        private static GpuStaticCell UploadStaticCell(OpenGlApi api, PreparedStaticCell part)
+        private GpuStaticCell UploadStaticCell(OpenGlApi api, PreparedStaticCell part)
         {
+            if (TryUploadStaticCellToArena(api, part, out var arenaCell) == true)
+            {
+                return arenaCell;
+            }
+
             api.GenVertexArrays(1, out var vertexArray);
             api.BindVertexArray(vertexArray);
             api.GenBuffers(1, out var vertexBuffer);
@@ -14482,8 +14686,14 @@ namespace LibFopSLop.Avalonia.Controls
                 && state.Visible == false;
         }
 
-        private static void ReleaseGpuStaticCell(OpenGlApi api, GpuStaticCell cell)
+        private void ReleaseGpuStaticCell(OpenGlApi api, GpuStaticCell cell)
         {
+            if (cell.InArena == true)
+            {
+                FreeStaticArenaCell(cell);
+                return;
+            }
+
             var vertexArray = cell.VertexArray;
             var vertexBuffer = cell.VertexBuffer;
             var indexBuffer = cell.IndexBuffer;
@@ -14696,6 +14906,7 @@ namespace LibFopSLop.Avalonia.Controls
             ConfigureSkinnedVertexAttributes(api, mesh.Skinning is not null);
 
             _selfSkin.State.Attach(mesh.SkinLayout);
+            _selfSkin.ReleaseResolvedMesh();
             _retiredAvatarBuffers = CaptureRetiredOverlayBuffers(_activeAvatarMesh);
             _activeAvatarMesh = mesh;
             // The directional shadow cascades draw the dynamic meshes; a swapped overlay (frozen pose,
@@ -14710,19 +14921,17 @@ namespace LibFopSLop.Avalonia.Controls
             EnqueueMissingActiveTextures();
         }
 
-        private void UploadRemoteAvatarMesh(OpenGlApi api, PreparedMesh prepared)
+        /// <summary>
+        /// Uploads a rebuilt remote overlay and returns the bytes actually written: unchanged avatars keep their
+        /// arena ranges (WorldViewport.RemoteAvatars.cs), so this is usually far below the mesh size.
+        /// </summary>
+        private long UploadRemoteAvatarMesh(OpenGlApi api, PreparedMesh prepared)
         {
             var mesh = prepared.Mesh;
-            api.BindVertexArray(_remoteAvatarVertexArray);
-            api.BindBuffer(OpenGlApi.ArrayBuffer, _remoteAvatarVertexBuffer);
-            UploadArray(api, OpenGlApi.ArrayBuffer, prepared.VertexData, prepared.VertexDataLength, OpenGlApi.DynamicDraw);
-            prepared.ReleaseVertexData();
-            api.BindBuffer(OpenGlApi.ElementArrayBuffer, _remoteAvatarIndexBuffer);
-            UploadArray(api, OpenGlApi.ElementArrayBuffer, mesh.Indices, OpenGlApi.DynamicDraw);
-
-            ConfigureSkinnedVertexAttributes(api, mesh.Skinning is not null);
+            var uploadedBytes = UploadRemoteAvatarGeometry(api, prepared);
 
             _remoteSkin.State.Attach(mesh.SkinLayout);
+            _remoteSkin.ReleaseResolvedMesh();
             _retiredRemoteAvatarBuffers = CaptureRetiredOverlayBuffers(_activeRemoteAvatarMesh);
             _activeRemoteAvatarMesh = mesh;
             _shadowNeedsCapture = true;
@@ -14732,6 +14941,7 @@ namespace LibFopSLop.Avalonia.Controls
             _remoteAvatarTriangleCount = mesh.Indices.Length / 3;
             SyncParticleEmitters(mesh.Generation);
             EnqueueMissingActiveTextures();
+            return uploadedBytes;
         }
 
         /// <summary>Uploads the flexible-prim mesh rebuilt on the flexible simulation cadence.</summary>
@@ -14828,18 +15038,20 @@ namespace LibFopSLop.Avalonia.Controls
             Refresh(_activeFlexibleMesh);
             foreach (var cell in _gpuStaticCells)
             {
-                RefreshBatches(cell.Batches);
+                // Static cells hold no rigged or HUD faces, so 1-bit alpha may go alpha-tested here;
+                // the dynamic/avatar meshes stay conservative (Blend) until their next rebuild.
+                RefreshBatches(cell.Batches, allowAutoMask: true);
             }
 
             void Refresh(WorldMesh? mesh)
             {
                 if (mesh?.Batches is List<WorldDrawBatch> batches)
                 {
-                    RefreshBatches(batches);
+                    RefreshBatches(batches, allowAutoMask: false);
                 }
             }
 
-            void RefreshBatches(IList<WorldDrawBatch> batches)
+            void RefreshBatches(IList<WorldDrawBatch> batches, bool allowAutoMask)
             {
                 for (var index = 0; index < batches.Count; index++)
                 {
@@ -14851,7 +15063,7 @@ namespace LibFopSLop.Avalonia.Controls
 
                     if (scene.TryGetTexture(material.TextureId, out var texture) == true && texture is { HasAlpha: true })
                     {
-                        batches[index] = batches[index] with { Material = material with { AlphaMode = WorldAlphaMode.Blend } };
+                        batches[index] = batches[index] with { Material = material.ResolveTextureAlpha(texture, allowAutoMask) };
                     }
                 }
             }
@@ -15589,6 +15801,9 @@ namespace LibFopSLop.Avalonia.Controls
             // the face is then drawn into the water-exclusion alpha mask before the refraction copy.
             var exclusionSeen = false;
             var count = 0;
+            var deferStaticOpaque = false;
+            var deferredStaticOpaque = _deferredStaticOpaque;
+            deferredStaticOpaque.Clear();
             if (_staticMeshUsesCells == true)
             {
                 foreach (var cell in _gpuStaticCells)
@@ -15605,8 +15820,14 @@ namespace LibFopSLop.Avalonia.Controls
                         continue;
                     }
 
+                    // Arena cells share one VAO, so their visible opaque batches are collected across
+                    // cells and submitted grouped by texture below instead of cell by cell.
+                    deferStaticOpaque = cell.InArena && _staticDrawSortEnabled;
                     DrawOpaquePass(cell.Batches, cell.VertexArray, null, 0);
+                    deferStaticOpaque = false;
                 }
+
+                DrawDeferredStaticOpaque();
             }
             else
             {
@@ -15813,6 +16034,42 @@ namespace LibFopSLop.Avalonia.Controls
                 }
             }
 
+            void DrawDeferredStaticOpaque()
+            {
+                if (deferredStaticOpaque.Count == 0)
+                {
+                    return;
+                }
+
+                var sortStarted = mainView == true ? Stopwatch.GetTimestamp() : 0L;
+                deferredStaticOpaque.Sort(DeferredStaticDraw.Compare);
+                if (mainView == true)
+                {
+                    _sceneScanTicks += Stopwatch.GetTimestamp() - sortStarted;
+                    _sceneTimingActive = true;
+                }
+
+                api.BindVertexArray(_staticArenaVertexArray);
+                foreach (var draw in deferredStaticOpaque)
+                {
+                    if (mainView == true)
+                    {
+                        RecordDrawStat(0, draw.Batch, transparent: false);
+                        var drawStart = Stopwatch.GetTimestamp();
+                        DrawBatch(api, draw.Batch, null);
+                        _sceneDrawTicks += Stopwatch.GetTimestamp() - drawStart;
+                    }
+                    else
+                    {
+                        DrawBatch(api, draw.Batch, null);
+                    }
+                }
+
+                _sceneTimingActive = false;
+                _deferredStaticOpaqueDraws = deferredStaticOpaque.Count;
+                deferredStaticOpaque.Clear();
+            }
+
             void DrawOpaquePass(IReadOnlyList<WorldDrawBatch>? batches, uint vertexArray, SkinPaletteBinding? skin, int kind)
             {
                 if (mainView == false)
@@ -15842,16 +16099,52 @@ namespace LibFopSLop.Avalonia.Controls
                 }
 
                 api.BindVertexArray(vertexArray);
-                foreach (var batch in batches)
+                // Culling reads a contiguous per-list entry array (centre, radius, skin root, model id,
+                // water flags) so rejected batches never dereference their batch/material objects; only
+                // the list's reference slot is read, to refresh an entry whose batch was replaced.
+                var batchSpan = AsBatchSpan(batches);
+                var cullEntries = batchSpan.Length == batches.Count ? GetBatchCullEntries(batches) : null;
+                for (var batchIndex = 0; batchIndex < batches.Count; batchIndex++)
                 {
-                    if (mainView == true && batch.Material.WaterExclusion)
+                    WorldDrawBatch batch;
+                    Vector3 sortCenter;
+                    float boundingRadius;
+                    byte cullFlags;
+                    if (cullEntries is not null)
+                    {
+                        batch = batchSpan[batchIndex];
+                        ref var entry = ref cullEntries[batchIndex];
+                        if (ReferenceEquals(entry.Batch, batch) == false)
+                        {
+                            entry = BatchCullEntry.Create(batch);
+                        }
+
+                        cullFlags = entry.Flags;
+                        boundingRadius = entry.BoundingRadius;
+                        sortCenter = skin is not null && entry.SkinRoot > 0
+                            ? skin.State.GetRootRenderPosition(entry.SkinRoot)
+                            : entry.SortCenter;
+                        if (entry.ModelObjectId != Guid.Empty)
+                        {
+                            sortCenter = Vector3.Transform(sortCenter, GetModelTransform(entry.ModelObjectId));
+                        }
+                    }
+                    else
+                    {
+                        batch = batches[batchIndex];
+                        cullFlags = BatchCullEntry.FlagsOf(batch);
+                        boundingRadius = batch.BoundingRadius;
+                        sortCenter = BatchDrawCenter(batch, skin);
+                    }
+
+                    var isExclusion = (cullFlags & BatchCullEntry.WaterExclusionFlag) != 0;
+                    if (mainView == true && isExclusion)
                     {
                         _waterExclusionBatchesSeen++;
                     }
 
-                    var sortCenter = BatchDrawCenter(batch, skin);
-                    if ((frustum is not null && frustum.IntersectsSphere(sortCenter, batch.BoundingRadius) == false)
-                        || (batch.Material.IsWater && (_waterEnabled == false || _capturingWaterReflection == true))
+                    if ((frustum is not null && frustum.IntersectsSphere(sortCenter, boundingRadius) == false)
+                        || ((cullFlags & BatchCullEntry.WaterFlag) != 0 && (_waterEnabled == false || _capturingWaterReflection == true))
                         || (excludedMirror is { } mirror && IsInsideMirrorVolume(sortCenter, mirror)))
                     {
                         continue;
@@ -15861,17 +16154,17 @@ namespace LibFopSLop.Avalonia.Controls
                     // setup while contributing almost nothing; dense regions otherwise submit
                     // thousands of them every frame.
                     var distance = Vector3.Distance(sortCenter, eye);
-                    if (distance - batch.BoundingRadius > drawDistance)
+                    if (distance - boundingRadius > drawDistance)
                     {
                         continue;
                     }
 
-                    if (batch.BoundingRadius * focalPixels / MathF.Max(distance, 0.001f) < minimumPixelRadius)
+                    if (boundingRadius * focalPixels / MathF.Max(distance, 0.001f) < minimumPixelRadius)
                     {
                         continue;
                     }
 
-                    if (batch.Material.WaterExclusion)
+                    if (isExclusion)
                     {
                         // Invisiprim faces never contribute colour; the main view records them for
                         // the alpha mask pass, mirror and probe passes drop them silently.
@@ -15907,6 +16200,10 @@ namespace LibFopSLop.Avalonia.Controls
                     {
                         transparent.Add((batch, vertexArray, skin, Vector3.Dot(sortCenter - eye, forward), kind));
                         transparentHasWater |= batch.Material.IsWater;
+                    }
+                    else if (deferStaticOpaque == true)
+                    {
+                        deferredStaticOpaque.Add(DeferredStaticDraw.Create(batch, distance));
                     }
                     else
                     {
@@ -16494,7 +16791,7 @@ namespace LibFopSLop.Avalonia.Controls
                     OpenGlApi.Triangles,
                     batch.IndexCount,
                     OpenGlApi.UnsignedInt,
-                    new IntPtr(batch.StartIndex * sizeof(uint)));
+                    new IntPtr(batch.DrawStartIndex * sizeof(uint)));
                 _sceneSubmitTicks += Stopwatch.GetTimestamp() - submitStart;
             }
             else
@@ -16503,7 +16800,7 @@ namespace LibFopSLop.Avalonia.Controls
                     OpenGlApi.Triangles,
                     batch.IndexCount,
                     OpenGlApi.UnsignedInt,
-                    new IntPtr(batch.StartIndex * sizeof(uint)));
+                    new IntPtr(batch.DrawStartIndex * sizeof(uint)));
             }
         }
 
@@ -18794,7 +19091,7 @@ namespace LibFopSLop.Avalonia.Controls
 
                 if (_activeAvatarMesh is not null)
                 {
-                    var skinned = ResolveSkinned(_activeAvatarMesh, _selfSkin);
+                    var skinned = ResolveSkinned(_activeAvatarMesh, _selfSkin, ray);
                     if (WorldMeshPicker.TryPickSurface(skinned, ray, out var surfacePick))
                     {
                         avatarPickSurface = surfacePick;
@@ -18808,7 +19105,7 @@ namespace LibFopSLop.Avalonia.Controls
                 }
 
                 if (_activeRemoteAvatarMesh is not null
-                    && WorldMeshPicker.TryPickSurface(ResolveSkinned(_activeRemoteAvatarMesh, _remoteSkin), ray, out var remotePick))
+                    && WorldMeshPicker.TryPickSurface(ResolveSkinned(_activeRemoteAvatarMesh, _remoteSkin, ray), ray, out var remotePick))
                 {
                     remotePickSurface = remotePick;
                     remoteAvatar = new WorldPickMeshHit(remotePick.ObjectId, remotePick.Distance);
@@ -19019,6 +19316,117 @@ namespace LibFopSLop.Avalonia.Controls
             out WorldObjectContextSurface? surface,
             bool pickTransparent = false)
         {
+            if (_selectionTimingInputStart == 0)
+            {
+                return TryPickAtCore(pointerPosition, includeTerrain, out objectId, out hit, out isHud, out surface, pickTransparent);
+            }
+
+            // Inside a pointer handler: one left click asks the same question up to seven times (click
+            // action, grab, interaction start, selection), each 20–30 ms with CPU skin resolves, so
+            // identical picks within one input event reuse the first answer. Nothing a pick reads can
+            // change inside one handler unless a mesh is swapped, which the key also catches.
+            var key = new PickMemoKey(
+                _selectionTimingInputStart,
+                pointerPosition,
+                includeTerrain,
+                pickTransparent,
+                ManipulatorEnabled,
+                _renderedViewProjection,
+                _activeMesh,
+                _activeAvatarMesh,
+                _activeRemoteAvatarMesh,
+                _activeFlexibleMesh);
+            for (var index = 0; index < _pickMemo.Length; index++)
+            {
+                if (_pickMemo[index] is { } memo && memo.Key.Matches(key) == true)
+                {
+                    objectId = memo.ObjectId;
+                    hit = memo.Hit;
+                    isHud = memo.IsHud;
+                    surface = memo.Surface;
+                    _pickMemoHits++;
+                    return memo.Picked;
+                }
+            }
+
+            var started = Stopwatch.GetTimestamp();
+            var picked = TryPickAtCore(pointerPosition, includeTerrain, out objectId, out hit, out isHud, out surface, pickTransparent);
+            _selectionTimingPickTicks += Stopwatch.GetTimestamp() - started;
+            _selectionTimingPickCount++;
+            _pickMemo[_pickMemoNext] = new PickMemoEntry(key, picked, objectId, hit, isHud, surface);
+            _pickMemoNext = (_pickMemoNext + 1) % _pickMemo.Length;
+            return picked;
+        }
+
+        private readonly record struct PickMemoKey(
+            long InputStart,
+            Point Pointer,
+            bool IncludeTerrain,
+            bool PickTransparent,
+            bool ManipulatorEnabled,
+            Matrix4x4? ViewProjection,
+            WorldMesh? StaticMesh,
+            WorldMesh? AvatarMesh,
+            WorldMesh? RemoteAvatarMesh,
+            WorldMesh? FlexibleMesh)
+        {
+            // WorldMesh is a record: compare mesh identity, never its members.
+            public bool Matches(in PickMemoKey other)
+            {
+                return InputStart == other.InputStart
+                    && Pointer == other.Pointer
+                    && IncludeTerrain == other.IncludeTerrain
+                    && PickTransparent == other.PickTransparent
+                    && ManipulatorEnabled == other.ManipulatorEnabled
+                    && Nullable.Equals(ViewProjection, other.ViewProjection) == true
+                    && ReferenceEquals(StaticMesh, other.StaticMesh) == true
+                    && ReferenceEquals(AvatarMesh, other.AvatarMesh) == true
+                    && ReferenceEquals(RemoteAvatarMesh, other.RemoteAvatarMesh) == true
+                    && ReferenceEquals(FlexibleMesh, other.FlexibleMesh) == true;
+            }
+        }
+
+        private sealed record PickMemoEntry(
+            PickMemoKey Key,
+            bool Picked,
+            Guid ObjectId,
+            Vector3 Hit,
+            bool IsHud,
+            WorldObjectContextSurface? Surface);
+
+        private readonly PickMemoEntry?[] _pickMemo = new PickMemoEntry?[4];
+
+        /// <summary>Last interaction pick's per-mesh cost: static, self avatar, remote avatars, flexible.</summary>
+        private readonly double[] _lastPickStageMs = new double[4];
+
+        private WorldMeshPicker.PickCallStats _lastSelfPickStats;
+
+        private double _lastSelfResolveMs;
+
+        internal object PickStageDiagnostics => new
+        {
+            staticMs = Math.Round(_lastPickStageMs[0], 2),
+            selfAvatarMs = Math.Round(_lastPickStageMs[1], 2),
+            remoteAvatarsMs = Math.Round(_lastPickStageMs[2], 2),
+            flexibleMs = Math.Round(_lastPickStageMs[3], 2),
+            memoHits = _pickMemoHits,
+            selfResolveLastMissMs = Math.Round(_lastSelfResolveMs, 2),
+            selfTriangles = _lastSelfPickStats.TrianglesTested,
+            selfBatchesTested = _lastSelfPickStats.BatchesTested,
+            selfTriangleMs = Math.Round(_lastSelfPickStats.ElapsedMilliseconds, 2),
+        };
+        private int _pickMemoNext;
+        private long _pickMemoHits;
+
+        private bool TryPickAtCore(
+            Point pointerPosition,
+            bool includeTerrain,
+            out Guid objectId,
+            out Vector3 hit,
+            out bool isHud,
+            out WorldObjectContextSurface? surface,
+            bool pickTransparent)
+        {
             objectId = Guid.Empty;
             hit = default;
             isHud = false;
@@ -19050,6 +19458,7 @@ namespace LibFopSLop.Avalonia.Controls
 
             var nearestDistance = float.PositiveInfinity;
             var picked = false;
+            var stageStarted = Stopwatch.GetTimestamp();
             if (_activeMesh is not null
                 && WorldMeshPicker.TryPickSurface(_activeMesh, ray, out var staticPick, includeTerrain, GetModelTransform, IsPickingIgnored, pickTransparent) == true
                 && staticPick.Distance < nearestDistance)
@@ -19060,8 +19469,10 @@ namespace LibFopSLop.Avalonia.Controls
                 picked = true;
             }
 
+            _lastPickStageMs[0] = Stopwatch.GetElapsedTime(stageStarted).TotalMilliseconds;
+            stageStarted = Stopwatch.GetTimestamp();
             if (_activeAvatarMesh is not null
-                && WorldMeshPicker.TryPickSurface(ResolveSkinned(_activeAvatarMesh, _selfSkin), ray, out var avatarPick, ignoreObject: IsPickingIgnored, pickTransparent: pickTransparent) == true
+                && WorldMeshPicker.TryPickSurface(ResolveSkinned(_activeAvatarMesh, _selfSkin, ray, nearestDistance), ray, out var avatarPick, ignoreObject: IsPickingIgnored, pickTransparent: pickTransparent) == true
                 && avatarPick.Distance < nearestDistance)
             {
                 nearestDistance = avatarPick.Distance;
@@ -19070,8 +19481,12 @@ namespace LibFopSLop.Avalonia.Controls
                 picked = true;
             }
 
+            _lastPickStageMs[1] = Stopwatch.GetElapsedTime(stageStarted).TotalMilliseconds;
+            _lastSelfPickStats = WorldMeshPicker.LastSurfacePickStats;
+            _lastSelfResolveMs = WorldSkinPalette.LastPickResolveMilliseconds;
+            stageStarted = Stopwatch.GetTimestamp();
             if (_activeRemoteAvatarMesh is not null
-                && WorldMeshPicker.TryPickSurface(ResolveSkinned(_activeRemoteAvatarMesh, _remoteSkin), ray, out var remotePick, ignoreObject: IsPickingIgnored, pickTransparent: pickTransparent) == true
+                && WorldMeshPicker.TryPickSurface(ResolveSkinned(_activeRemoteAvatarMesh, _remoteSkin, ray, nearestDistance), ray, out var remotePick, ignoreObject: IsPickingIgnored, pickTransparent: pickTransparent) == true
                 && remotePick.Distance < nearestDistance)
             {
                 nearestDistance = remotePick.Distance;
@@ -19080,6 +19495,8 @@ namespace LibFopSLop.Avalonia.Controls
                 picked = true;
             }
 
+            _lastPickStageMs[2] = Stopwatch.GetElapsedTime(stageStarted).TotalMilliseconds;
+            stageStarted = Stopwatch.GetTimestamp();
             if (_activeFlexibleMesh is not null
                 && WorldMeshPicker.TryPickSurface(_activeFlexibleMesh, ray, out var flexiblePick, includeTerrain, GetModelTransform, IsPickingIgnored, pickTransparent) == true
                 && flexiblePick.Distance < nearestDistance)
@@ -19090,6 +19507,7 @@ namespace LibFopSLop.Avalonia.Controls
                 picked = true;
             }
 
+            _lastPickStageMs[3] = Stopwatch.GetElapsedTime(stageStarted).TotalMilliseconds;
             if (picked)
             {
                 hit = ray.Origin + ray.Direction * nearestDistance;
@@ -19790,6 +20208,9 @@ namespace LibFopSLop.Avalonia.Controls
 
         private void CommitSelection(WorldSceneObject focus, bool contextSelection, Vector3? pointAtOffset)
         {
+            // Programmatic selections (diagnostics, menus) open their own timing window.
+            var timingOpened = BeginSelectionTimingInput();
+            var commitStarted = Stopwatch.GetTimestamp();
             var previousHasSelection = HasSelectedObject;
             _selectedObjectId = focus.Id;
             _selectedObject = focus;
@@ -19798,17 +20219,24 @@ namespace LibFopSLop.Avalonia.Controls
             InvalidateSelectionGeometry();
             UpdateSelectedObjectText();
             RaisePropertyChanged(HasSelectedObjectProperty, previousHasSelection, HasSelectedObject);
+            var eventsStarted = Stopwatch.GetTimestamp();
             // LLSelectMgr::updatePointAt broadcasts the selection hint whenever the target changes; avatars
             // and attachments are refused by LLAgentCamera::setPointAt, which PublishPointAt mirrors.
             PublishPointAt(focus, pointAtOffset);
             // The selection also drives the look-at target (LLAgentCamera::setLookAt LOOKAT_TARGET_SELECT),
             // where avatars are valid; this event is independent of the point-at refusal rules.
             LookAtChanged?.Invoke(this, new WorldLookAtRequest(focus.Id, pointAtOffset ?? Vector3.Zero));
+            RecordSelectionTimingCommit(eventsStarted - commitStarted, Stopwatch.GetTimestamp() - eventsStarted);
             RequestNextFrameRendering();
+            if (timingOpened)
+            {
+                EndSelectionTimingInput("programmatic");
+            }
         }
 
         private void RefreshSelectionAfterSetChange()
         {
+            MarkSelectionTimingChanged();
             RebuildSelectionFamily();
             InvalidateSelectionGeometry();
             UpdateSelectedObjectText();
@@ -19820,6 +20248,11 @@ namespace LibFopSLop.Avalonia.Controls
             CancelManipulatorDrag(clearReason ?? "selection-cleared");
             ClearSelectedFaces();
             var previousHasSelection = HasSelectedObject;
+            if (previousHasSelection)
+            {
+                MarkSelectionTimingChanged();
+            }
+
             _lastSelectionClearReason = clearReason ?? "unspecified";
             _selectionIsContext = false;
             _selectedObjectId = Guid.Empty;
@@ -19996,39 +20429,45 @@ namespace LibFopSLop.Avalonia.Controls
             return view * projection;
         }
 
-        /// <summary>Skins an overlay on the CPU with the palette currently on screen, for picking.</summary>
-        private static WorldMesh ResolveSkinned(WorldMesh mesh, SkinPaletteBinding skin)
+        /// <summary>
+        /// Skins an overlay on the CPU with the palette currently on screen, for picking along
+        /// <paramref name="ray"/>: only batches whose render culling sphere the ray reaches are skinned
+        /// and kept (<see cref="WorldSkinPalette.ResolveAlongRay"/>).
+        /// </summary>
+        private static WorldMesh ResolveSkinned(WorldMesh mesh, SkinPaletteBinding skin, in WorldRay ray, float maxDistance = float.PositiveInfinity)
         {
             if (mesh.Skinning is null || ReferenceEquals(skin.State.Layout, mesh.SkinLayout) == false)
             {
                 return mesh;
             }
 
-            // Hover (20 Hz, up to two rays), click and diagnostics picks all run on the UI thread and
-            // only read the result synchronously, so one cached resolve per (mesh, palette version)
-            // and reused scratch arrays replace a full-overlay clone + skin on every pick.
+            // Hover (20 Hz, up to two identical rays), click and diagnostics picks all run on the UI
+            // thread and only read the result synchronously, so the last resolve is reused for the same
+            // (mesh, palette version, ray) and its scratch is overwritten by the next one.
             var version = skin.State.Version;
             if (skin.ResolvedMesh is { } cached
                 && ReferenceEquals(skin.ResolvedSource, mesh)
-                && skin.ResolvedVersion == version)
+                && skin.ResolvedVersion == version
+                && skin.ResolvedRay == ray
+                && skin.ResolvedMaxDistance >= maxDistance)
             {
-                skin.ResolveHits++;
+                WorldSkinPalette.RecordPickResolve(cacheHit: true, 0);
                 return cached;
             }
 
             var started = Stopwatch.GetTimestamp();
-            var resolved = WorldSkinPalette.Resolve(mesh, skin.State.Data, skin.ResolvedVertices, skin.ResolvedFlags);
-            skin.ResolvedVertices = resolved.Vertices;
-            if (skin.ResolvedFlags is null || skin.ResolvedFlags.Length < resolved.Vertices.Length)
+            var resolved = WorldSkinPalette.ResolveAlongRay(mesh, skin.State.Data, ray, skin.RootPosition, skin.ResolveScratch, maxDistance, skin.State.Data);
+            if (ReferenceEquals(resolved, mesh))
             {
-                skin.ResolvedFlags = new bool[resolved.Vertices.Length];
+                return mesh;
             }
 
             skin.ResolvedSource = mesh;
             skin.ResolvedVersion = version;
+            skin.ResolvedRay = ray;
+            skin.ResolvedMaxDistance = maxDistance;
             skin.ResolvedMesh = resolved;
-            skin.ResolveMisses++;
-            skin.LastResolveMilliseconds = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+            WorldSkinPalette.RecordPickResolve(cacheHit: false, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
             return resolved;
         }
 
@@ -20083,33 +20522,46 @@ namespace LibFopSLop.Avalonia.Controls
 
             public int Rows { get; set; }
 
-            /// <summary>Pick-path CPU skin cache: the overlay last resolved and the palette version it used.</summary>
+            public SkinPaletteBinding()
+            {
+                RootPosition = State.GetRootRenderPosition;
+            }
+
+            /// <summary>Cached delegate over the presented root positions (no per-pick allocation).</summary>
+            public Func<int, Vector3> RootPosition { get; }
+
+            /// <summary>Pick-path CPU skin cache: the overlay, palette version and ray last resolved.</summary>
             public WorldMesh? ResolvedSource { get; set; }
 
             public long ResolvedVersion { get; set; } = -1;
 
+            public WorldRay ResolvedRay { get; set; }
+
+            /// <summary>The distance limit of the cached resolve; a larger limit holds a superset of batches.</summary>
+            public float ResolvedMaxDistance { get; set; }
+
             public WorldMesh? ResolvedMesh { get; set; }
 
-            public WorldVertex[]? ResolvedVertices { get; set; }
+            public WorldSkinResolveScratch ResolveScratch { get; private set; } = new();
 
-            public bool[]? ResolvedFlags { get; set; }
-
-            public long ResolveHits { get; set; }
-
-            public long ResolveMisses { get; set; }
-
-            public double LastResolveMilliseconds { get; set; }
+            /// <summary>Drops the reference to a swapped-out overlay; the scratch arrays are kept for reuse.</summary>
+            public void ReleaseResolvedMesh()
+            {
+                ResolvedSource = null;
+                ResolvedMesh = null;
+                ResolvedVersion = -1;
+                if (State.Layout is null)
+                {
+                    ResolveScratch = new();
+                }
+            }
 
             public void Reset()
             {
                 Texture = 0;
                 Rows = 0;
                 State.Attach(null);
-                ResolvedSource = null;
-                ResolvedMesh = null;
-                ResolvedVertices = null;
-                ResolvedFlags = null;
-                ResolvedVersion = -1;
+                ReleaseResolvedMesh();
             }
         }
 

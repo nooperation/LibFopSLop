@@ -392,13 +392,29 @@ namespace LibFopSLop.Client
             QueuePointSpiralEffect(regionPosition, regionHandle, requireReady: true);
         }
 
-        /// <summary>The departure spiral at the origin region, sent before the promotion swaps circuits.</summary>
+        /// <summary>
+        /// The departure spiral at the origin region. Runs on the session loop while TeleportStart is handled, so
+        /// it is written to the origin circuit immediately: queuing it through the inbox let a TeleportFinish that
+        /// was already waiting promote first and send the spiral to the destination simulator instead.
+        /// </summary>
         private void QueueTeleportDepartureEffect(ulong regionHandle)
         {
-            if (_avatarPosition is { } position)
+            if (_avatarPosition is not { } position || _login is not { } login || _ready == false || _closing == true)
             {
-                QueuePointSpiralEffect(position, regionHandle, requireReady: true);
+                return;
             }
+
+            var originX = (double)(regionHandle >> 32);
+            var originY = (double)(regionHandle & 0xFFFF_FFFF);
+            var typeData = SimMessages.SpiralEffectData(
+                Guid.Empty,
+                Guid.Empty,
+                originX + position.X,
+                originY + position.Y,
+                position.Z);
+            var body = SimMessages.ViewerEffect(login.Agent, login.Session, Guid.NewGuid(), SimMessages.ViewerEffectPoint, 0.5f, TeleportEffectColor, typeData);
+            _circuit.Send(MessageId.ViewerEffect, body, reliable: true, zeroCode: true, Now);
+            DrainOutput();
         }
 
         private void QueuePointSpiralEffect(Vector3 regionPosition, ulong regionHandle, bool requireReady)

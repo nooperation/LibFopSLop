@@ -58,18 +58,26 @@ namespace LibFopSLop.Protocol.Udp
         private async Task ReceiveLoopAsync()
         {
             var buffer = new byte[ReceiveBufferSize];
-            var remote = new IPEndPoint(IPAddress.Any, 0);
+            // The SocketAddress overload fills this one address in place; the EndPoint overload allocates a new
+            // IPEndPoint (and its IPAddress) for every datagram. Known senders resolve to one cached endpoint each.
+            var addressSize = SocketAddress.GetMaximumAddressSize(AddressFamily.InterNetwork);
+            var address = new SocketAddress(AddressFamily.InterNetwork, addressSize);
+            var endpoints = new SocketAddressEndPointCache();
             while (_stop.IsCancellationRequested == false)
             {
                 try
                 {
-                    var result = await _socket.ReceiveFromAsync(buffer.AsMemory(), SocketFlags.None, remote, _stop.Token).ConfigureAwait(false);
-                    if (result.ReceivedBytes == 0 || result.RemoteEndPoint is not IPEndPoint source)
+                    address.Size = addressSize;
+                    var received = await _socket.ReceiveFromAsync(buffer.AsMemory(), SocketFlags.None, address, _stop.Token).ConfigureAwait(false);
+                    if (received == 0 || address.Family != AddressFamily.InterNetwork)
                     {
                         continue;
                     }
 
-                    var datagram = buffer.AsSpan(0, result.ReceivedBytes).ToArray();
+                    var source = endpoints.Resolve(address);
+                    // Exact-length copy: consumers own the returned byte[] with no release path (it is queued in the
+                    // session inbox and decoded by array length), so the receive buffer cannot be handed out or pooled.
+                    var datagram = buffer.AsSpan(0, received).ToArray();
                     if (_routes.TryGetValue(source, out var channel) == true)
                     {
                         channel.Writer.TryWrite(datagram);

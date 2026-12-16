@@ -200,10 +200,18 @@ namespace LibFopSLop.Client
             }
 
             var state = _materialOverrides.GetOrAdd((regionHandle, localId), static _ => new MaterialOverrideState());
-            var merged = state.Apply(faces);
-            _events.TryWrite(new ObjectMaterialOverrideEvent(regionHandle, localId, FindObjectIdForLocalId(localId, regionHandle), merged));
+            state.Apply(faces);
+            var objectId = FindObjectIdForLocalId(localId, regionHandle);
+            _events.TryWrite(state.GetEvent(regionHandle, localId, objectId)
+                ?? new ObjectMaterialOverrideEvent(regionHandle, localId, objectId, Array.Empty<ObjectMaterialFaceOverride>()));
         }
 
+        /// <summary>
+        /// The merged override for one object, or null. Called for every object change while a region
+        /// streams, so it is an O(1) local-id lookup and returns the same event instance until an override
+        /// message changes the faces (or the object id resolves); callers compare it by reference to skip
+        /// re-decoding unchanged face materials.
+        /// </summary>
         public ObjectMaterialOverrideEvent? GetMaterialOverride(ulong regionHandle, uint localId)
         {
             if (_materialOverrides.TryGetValue((regionHandle, localId), out var state) == false)
@@ -211,34 +219,48 @@ namespace LibFopSLop.Client
                 return null;
             }
 
-            var faces = state.Snapshot();
-            return faces.Count == 0
-                ? null
-                : new ObjectMaterialOverrideEvent(regionHandle, localId, FindObjectIdForLocalId(localId, regionHandle), faces);
+            return state.GetEvent(regionHandle, localId, FindObjectIdForLocalId(localId, regionHandle));
         }
 
         private Guid? FindObjectIdForLocalId(uint localId, ulong regionHandle)
         {
-            foreach (var observed in Objects.GetObserved())
-            {
-                if (observed.LocalId == localId && observed.RegionHandle == regionHandle)
-                {
-                    return observed.Id;
-                }
-            }
-
-            return null;
+            return Objects.TryGetObjectByLocalId(regionHandle, localId, out var found) ? found.Id : null;
         }
 
         private sealed class MaterialOverrideState
         {
             private readonly object _gate = new();
             private readonly Dictionary<int, ObjectMaterialFaceOverride> _faces = [];
+            private ObjectMaterialOverrideEvent? _event;
+
+            /// <summary>The cached merged event; rebuilt only after <see cref="Apply"/> or when the object id resolves.</summary>
+            public ObjectMaterialOverrideEvent? GetEvent(ulong regionHandle, uint localId, Guid? objectId)
+            {
+                lock (_gate)
+                {
+                    if (_faces.Count == 0)
+                    {
+                        return null;
+                    }
+
+                    if (_event is null || _event.ObjectId != objectId)
+                    {
+                        _event = new ObjectMaterialOverrideEvent(
+                            regionHandle,
+                            localId,
+                            objectId,
+                            Array.AsReadOnly(_faces.Values.OrderBy(face => face.Face).ToArray()));
+                    }
+
+                    return _event;
+                }
+            }
 
             public IReadOnlyList<ObjectMaterialFaceOverride> Apply(IReadOnlyList<ObjectMaterialFaceOverride> faces)
             {
                 lock (_gate)
                 {
+                    _event = null;
                     var present = faces.Select(face => face.Face).ToHashSet();
                     foreach (var removed in _faces.Keys.Where(face => present.Contains(face) == false).ToArray())
                     {
@@ -250,14 +272,6 @@ namespace LibFopSLop.Client
                         _faces[face.Face] = face;
                     }
 
-                    return Array.AsReadOnly(_faces.Values.OrderBy(face => face.Face).ToArray());
-                }
-            }
-
-            public IReadOnlyList<ObjectMaterialFaceOverride> Snapshot()
-            {
-                lock (_gate)
-                {
                     return Array.AsReadOnly(_faces.Values.OrderBy(face => face.Face).ToArray());
                 }
             }

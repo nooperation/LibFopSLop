@@ -710,10 +710,14 @@ namespace LibFopSLop.Avalonia.World
             foreach (var entry in entries)
             {
                 var context = build.BeginAvatar(entry.Avatar, entry.Root);
+                // Each avatar's vertices are appended contiguously; the slice ends where the next begins.
+                entry.SegmentVertexStart = build.Vertices.Count;
+                entry.SegmentRootIndex = context.RootIndex;
                 if (entry.CachedFragment is { } cached)
                 {
                     AppendFragment(build, context, cached);
                     fragmentCache?.MarkReused();
+                    entry.SegmentKey = cached;
                     continue;
                 }
 
@@ -768,7 +772,7 @@ namespace LibFopSLop.Avalonia.World
                         }
                     }
 
-                    fragmentCache.Store(entry.Avatar.Id, entry.FragmentRevision, fragment);
+                    entry.SegmentKey = fragmentCache.Store(entry.Avatar.Id, entry.FragmentRevision, fragment);
                 }
                 else if (entry.Units.Count == 1)
                 {
@@ -807,6 +811,20 @@ namespace LibFopSLop.Avalonia.World
                 }
             }
 
+            var segments = new WorldAvatarMeshSegment[entries.Count + 1];
+            var regionSpaceStart = build.Vertices.Count;
+            for (var index = 0; index < entries.Count; index++)
+            {
+                var entry = entries[index];
+                var end = index + 1 < entries.Count ? entries[index + 1].SegmentVertexStart : regionSpaceStart;
+                segments[index] = new WorldAvatarMeshSegment(
+                    entry.Avatar.Id,
+                    entry.SegmentRootIndex,
+                    entry.SegmentVertexStart,
+                    end - entry.SegmentVertexStart,
+                    entry.SegmentKey);
+            }
+
             if (ownerless.Count > 0 && filter != AvatarOverlayFilter.SelfOnly)
             {
                 var context = build.BeginRegionSpace();
@@ -816,7 +834,14 @@ namespace LibFopSLop.Avalonia.World
                 }
             }
 
-            return build.ToMesh(cameraPosition, reuseBuffers);
+            // Region-space attachments draw on root 0 and are rebuilt every time (no content key).
+            segments[entries.Count] = new WorldAvatarMeshSegment(
+                Guid.Empty,
+                0,
+                regionSpaceStart,
+                build.Vertices.Count - regionSpaceStart,
+                null);
+            return build.ToMesh(cameraPosition, reuseBuffers) with { AvatarSegments = segments };
             }
             finally
             {
@@ -844,6 +869,13 @@ namespace LibFopSLop.Avalonia.World
             public WorldAvatarGeometry? BodyGeometry;
             public List<WorldSceneObject>? Worn;
             public List<AvatarWorkUnit> Units { get; } = new(1);
+
+            /// <summary>First output vertex and palette root of this avatar's slice (see <see cref="WorldAvatarMeshSegment"/>).</summary>
+            public int SegmentVertexStart;
+            public int SegmentRootIndex;
+
+            /// <summary>The cached fragment the slice was copied from; null when it is rebuilt every build.</summary>
+            public AvatarFragment? SegmentKey;
         }
 
         private sealed class AvatarWorkUnit
@@ -1286,7 +1318,7 @@ namespace LibFopSLop.Avalonia.World
 
             var jointOffset = bodySlotStart - context.SlotBase;
             var firstVertex = checked((uint)build.Vertices.Count);
-            var radius = 0f;
+            var radiusSquared = 0f;
             for (var index = 0; index < geometry.VertexCount; index++)
             {
                 var position = geometry.Positions[index];
@@ -1296,7 +1328,8 @@ namespace LibFopSLop.Avalonia.World
                     normal = Vector3.UnitZ;
                 }
 
-                radius = MathF.Max(radius, position.Length());
+                // Track the squared radius; one sqrt after the loop instead of one per vertex.
+                radiusSquared = MathF.Max(radiusSquared, position.LengthSquared());
                 var face = Math.Clamp(geometry.MaterialSlots[index], 0, Math.Max(0, faceMaterials.Count - 1));
                 build.Vertices.Add(new WorldVertex(
                     SecondLifeCoordinates.ToRenderPosition(position),
@@ -1339,7 +1372,7 @@ namespace LibFopSLop.Avalonia.World
             }
 
             var scale = MathF.Max(MathF.Abs(context.Root.Scale.X), MathF.Max(MathF.Abs(context.Root.Scale.Y), MathF.Abs(context.Root.Scale.Z)));
-            var boundingRadius = MathF.Max(1.5f, radius * scale + AnimationMargin);
+            var boundingRadius = MathF.Max(1.5f, MathF.Sqrt(radiusSquared) * scale + AnimationMargin);
             var faceKeys = build.RentFaceKeys();
             foreach (var face in faceIndexes.Keys)
             {
@@ -1474,12 +1507,11 @@ namespace LibFopSLop.Avalonia.World
                 // Flexible and animated GLTF prims are simulated in region space when the overlay is built; carry them
                 // into avatar space so the presented root keeps them on the avatar until the next rebuild.
                 AddPrimitive(build, attachment, Matrix4x4.CreateScale(attachment.Scale) * rigidWorld, faceMaterials, startVertex, context.Root.Position);
-                for (var index = startVertex; index < build.Vertices.Count; index++)
+                foreach (ref var vertex in CollectionsMarshal.AsSpan(build.Vertices)[startVertex..])
                 {
-                    var vertex = build.Vertices[index];
                     var local = Vector3.Transform(WorldSkinPalette.ToSecondLife(vertex.Position), inverseRoot);
                     var localNormal = Vector3.TransformNormal(WorldSkinPalette.ToSecondLife(vertex.Normal), inverseRoot);
-                    build.Vertices[index] = vertex with
+                    vertex = vertex with
                     {
                         Position = SecondLifeCoordinates.ToRenderPosition(local),
                         Normal = localNormal.LengthSquared() > 0.000001f ? Vector3.Normalize(SecondLifeCoordinates.ToRenderDirection(localNormal)) : vertex.Normal,
@@ -1515,16 +1547,18 @@ namespace LibFopSLop.Avalonia.World
                 return;
             }
 
-            var radius = 0f;
-            for (var index = startVertex; index < build.Vertices.Count; index++)
+            // Squared radius with one sqrt after the loop; vertices are updated in place in the list's span.
+            var radiusSquared = 0f;
+            foreach (ref var vertex in CollectionsMarshal.AsSpan(build.Vertices)[startVertex..])
             {
-                var vertex = build.Vertices[index];
                 var avatarLocal = isRigged || isAnimated
                     ? WorldSkinPalette.ToSecondLife(vertex.Position)
                     : Vector3.Transform(WorldSkinPalette.ToSecondLife(vertex.Position), rigidLocal);
-                radius = MathF.Max(radius, avatarLocal.Length());
-                build.Vertices[index] = vertex with { ObjectId = attachment.Id };
+                radiusSquared = MathF.Max(radiusSquared, avatarLocal.LengthSquared());
+                vertex = vertex with { ObjectId = attachment.Id };
             }
+
+            var radius = MathF.Sqrt(radiusSquared);
 
             var faceIndexes = build.RentFaceMap();
             for (var index = startIndex; index + 2 < build.Indices.Count; index += 3)
@@ -1562,11 +1596,26 @@ namespace LibFopSLop.Avalonia.World
             faceKeys.Sort();
             foreach (var face in faceKeys)
             {
-                build.AddGroup(context, faceMaterials[face].ResolveTextureAlpha(build.Scene.Textures), faceIndexes[face], boundingRadius, attachment.Id);
+                build.AddGroup(context, ResolveWornFaceAlpha(faceMaterials[face], build.Scene.Textures, isRiggedMesh), faceIndexes[face], boundingRadius, attachment.Id);
             }
 
             build.ReturnFaceKeys(faceKeys);
             build.ReturnFaceMap(faceIndexes);
+        }
+
+        /// <summary>
+        /// Resolves a worn attachment face's auto-detected alpha. Worn attachments go through the same
+        /// LLVolumeGeometryManager face registration as in-world prims, so LLFace::canRenderAsMask applies:
+        /// a non-rigged face whose texture alpha is 1-bit renders alpha-tested at the official 0.33 cutoff
+        /// in the opaque pass instead of the sorted blend pass. Rigged faces never auto-mask ("never auto
+        /// alpha-mask rigged faces"), and HUD attachments never reach the overlay.
+        /// </summary>
+        internal static WorldSurfaceMaterial ResolveWornFaceAlpha(
+            WorldSurfaceMaterial material,
+            IReadOnlyDictionary<Guid, WorldTextureAsset> textures,
+            bool riggedMesh)
+        {
+            return material.ResolveTextureAlpha(textures, allowAutoMask: riggedMesh == false);
         }
 
         /// <summary>
@@ -1848,7 +1897,8 @@ namespace LibFopSLop.Avalonia.World
                     {
                         bytes += fragment.Vertices.LongLength * Unsafe.SizeOf<WorldVertex>()
                             + fragment.Skins.LongLength * Unsafe.SizeOf<WorldVertexSkin>()
-                            + fragment.Slots.LongLength * Unsafe.SizeOf<WorldSkinSlot>();
+                            + fragment.Slots.LongLength * Unsafe.SizeOf<WorldSkinSlot>()
+                            + fragment.PackedBytes;
                         for (var groupIndex = 0; groupIndex < fragment.GroupCount; groupIndex++)
                         {
                             bytes += fragment.Groups[groupIndex].Indexes.LongLength * sizeof(uint);
@@ -1896,16 +1946,19 @@ namespace LibFopSLop.Avalonia.World
                 return _fragments.Remove(avatarId, out var fragment) ? fragment : null;
             }
 
-            internal void Store(Guid avatarId, long revision, AvatarFragment? fragment)
+            /// <summary>Caches the fragment and returns the cached instance (the identity later builds reuse).</summary>
+            internal AvatarFragment? Store(Guid avatarId, long revision, AvatarFragment? fragment)
             {
                 _included.Add(avatarId);
                 if (fragment is null)
                 {
-                    return;
+                    return null;
                 }
 
-                _fragments[avatarId] = fragment with { Revision = revision };
+                var stored = fragment with { Revision = revision };
+                _fragments[avatarId] = stored;
                 Interlocked.Increment(ref _fragmentsBuilt);
+                return stored;
             }
 
             internal void MarkReused()
@@ -1984,10 +2037,14 @@ namespace LibFopSLop.Avalonia.World
                 var group = fragment.Groups[groupIndex];
                 var indexCount = group.IndexCount;
                 var indexes = build.RentIndexList(indexCount);
-                for (var index = 0; index < indexCount; index++)
-                {
-                    indexes.Add(vertexBase + group.Indexes[index]);
-                }
+                // One SIMD rebase pass instead of a List.Add per index: cached fragments are replayed into
+                // every rebuild, so this runs over every unchanged avatar's indices each time.
+                var indexStart = indexes.Count;
+                CollectionsMarshal.SetCount(indexes, indexStart + indexCount);
+                OffsetIndices(
+                    group.Indexes.AsSpan(0, indexCount),
+                    CollectionsMarshal.AsSpan(indexes).Slice(indexStart, indexCount),
+                    vertexBase);
 
                 build.AddGroup(context, group.Material, indexes, group.BoundingRadius, group.ObjectId);
             }
@@ -2021,6 +2078,31 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
+        /// <summary>Writes <c>source[i] + offset</c> into <paramref name="destination"/> (same length or longer).</summary>
+        internal static void OffsetIndices(ReadOnlySpan<uint> source, Span<uint> destination, uint offset)
+        {
+            if (destination.Length < source.Length)
+            {
+                throw new ArgumentException("The destination is shorter than the source.", nameof(destination));
+            }
+
+            var index = 0;
+            if (Vector.IsHardwareAccelerated == true && source.Length >= Vector<uint>.Count)
+            {
+                var add = new Vector<uint>(offset);
+                var last = source.Length - Vector<uint>.Count;
+                for (; index <= last; index += Vector<uint>.Count)
+                {
+                    (new Vector<uint>(source.Slice(index)) + add).CopyTo(destination.Slice(index));
+                }
+            }
+
+            for (; index < source.Length; index++)
+            {
+                destination[index] = source[index] + offset;
+            }
+        }
+
         private static void AppendRange<T>(List<T> destination, T[] source, int count)
         {
             if (count <= 0)
@@ -2051,6 +2133,47 @@ namespace LibFopSLop.Avalonia.World
 
             /// <summary>Particle emitters owned by this avatar, in root-relative space.</summary>
             public AvatarFragmentEmitter[] Emitters { get; init; } = Array.Empty<AvatarFragmentEmitter>();
+
+            private PackedSkinnedVertices? _packed;
+
+            /// <summary>Packed bytes plus the arrays and count they were packed from (a `with` copy may swap them).</summary>
+            private sealed record PackedSkinnedVertices(WorldVertex[] Vertices, WorldVertexSkin[] Skins, int Count, byte[] Bytes);
+
+            /// <summary>
+            /// This fragment's vertices in the skinned GPU layout (<see cref="WorldSkinnedVertexPacking"/>), packed
+            /// once on first use and kept while the fragment is cached, so every later overlay that replays the
+            /// fragment block-copies them instead of packing each vertex again. Null when the fragment has no
+            /// vertices or not one skin per vertex. A cached fragment is never mutated in place (a rebuilt one is a
+            /// new instance), and the stored source arrays and count guard against stale bytes on a `with` copy.
+            /// Safe to call from several threads: racing packers produce identical bytes.
+            /// </summary>
+            internal byte[]? GetPackedSkinnedVertices()
+            {
+                var packed = Volatile.Read(ref _packed);
+                if (packed is not null
+                    && ReferenceEquals(packed.Vertices, Vertices) == true
+                    && ReferenceEquals(packed.Skins, Skins) == true
+                    && packed.Count == VertexCount)
+                {
+                    return packed.Bytes;
+                }
+
+                if (VertexCount <= 0
+                    || SkinCount != VertexCount
+                    || Vertices.Length < VertexCount
+                    || Skins.Length < VertexCount)
+                {
+                    return null;
+                }
+
+                var bytes = GC.AllocateUninitializedArray<byte>(checked(VertexCount * WorldSkinnedVertexPacking.Stride));
+                WorldSkinnedVertexPacking.Pack(Vertices.AsSpan(0, VertexCount), Skins.AsSpan(0, VertexCount), bytes);
+                Volatile.Write(ref _packed, new PackedSkinnedVertices(Vertices, Skins, VertexCount, bytes));
+                return bytes;
+            }
+
+            /// <summary>Diagnostics: bytes held by the packed copy, if one was made.</summary>
+            internal long PackedBytes => Volatile.Read(ref _packed)?.Bytes.LongLength ?? 0;
         }
 
         public sealed record AvatarFragmentEmitter(

@@ -33,6 +33,13 @@ namespace LibFopSLop.Avalonia.Controls
         private float[] _nameTagVertexData = [];
         private readonly Dictionary<Guid, NameTagTexture> _nameTagTextures = [];
         private readonly List<WorldSceneObject> _nameTagAvatars = [];
+        // Avatars plus their worn linksets, used only to find head attachments. Walking every worn prim under
+        // the scene lock each frame cost about 1.4 ms (Debug) with 17 avatars, so the forest is re-captured
+        // at most every NameTagForestRefreshSeconds or when the skin layout changes; head heights are
+        // still resolved per frame from the current palette.
+        private readonly List<WorldSceneObject> _nameTagForest = [];
+        private long _nameTagForestCapturedAt;
+        private const double NameTagForestRefreshSeconds = 0.1;
         private readonly List<NameTagDrawItem> _nameTagDrawItems = [];
         private readonly Dictionary<Guid, int> _nameTagRigidSlots = [];
         private readonly Dictionary<Guid, float> _nameTagHeadHeights = [];
@@ -309,9 +316,21 @@ namespace LibFopSLop.Avalonia.Controls
 
             var cameraRender = SecondLifeCoordinates.ToRenderPosition(camera.CapturePose().Eye);
             var selfId = scene.CaptureSelfAvatarPresentation().AvatarId;
+            // Fresh avatar records every frame (the self tag uses the raw position); the attachment forest
+            // is refreshed on a short cadence or when the skin layout changes.
             var avatars = _nameTagAvatars;
-            scene.CaptureAvatarForest(avatars);
-            if (ReferenceEquals(_remoteSkin.State.Layout, _nameTagRigidSlotLayout) == false)
+            scene.CaptureAvatarRoots(avatars);
+            var forestNow = Stopwatch.GetTimestamp();
+            var layoutChanged = ReferenceEquals(_remoteSkin.State.Layout, _nameTagRigidSlotLayout) == false;
+            if (layoutChanged
+                || _nameTagForestCapturedAt == 0
+                || Stopwatch.GetElapsedTime(_nameTagForestCapturedAt, forestNow).TotalSeconds >= NameTagForestRefreshSeconds)
+            {
+                scene.CaptureAvatarForest(_nameTagForest);
+                _nameTagForestCapturedAt = forestNow;
+            }
+
+            if (layoutChanged)
             {
                 if (_remoteSkin.State.Layout is { } rigidLayout)
                 {
@@ -326,7 +345,7 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             WorldAvatarNameTagAnchorResolver.ResolveHeadHeights(
-                avatars,
+                _nameTagForest,
                 _remoteSkin.State,
                 _nameTagRigidSlots,
                 _nameTagHeadHeights);
@@ -1026,6 +1045,8 @@ namespace LibFopSLop.Avalonia.Controls
             _nameTagRasterRetryAfter = 0;
             _nameTagTextures.Clear();
             _nameTagAvatars.Clear();
+            _nameTagForest.Clear();
+            _nameTagForestCapturedAt = 0;
             _nameTagDrawItems.Clear();
             _nameTagRigidSlots.Clear();
             _nameTagHeadHeights.Clear();

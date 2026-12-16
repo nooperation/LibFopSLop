@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.InteropServices;
 
 namespace LibFopSLop.Avalonia.World
 {
@@ -338,21 +339,52 @@ namespace LibFopSLop.Avalonia.World
                 ? Matrix4x4.Transpose(inverseRender)
                 : Matrix4x4.Identity;
             var maximumSlot = Math.Max(0, materialCount - 1);
-            var firstVertex = checked((uint)vertices.Count);
-            foreach (var vertex in template.Vertices)
+            var firstVertex = vertices.Count;
+            // Grow once and write in place: List.Add per 108-byte vertex costs a capacity check and an extra
+            // struct copy per element, and this loop runs for every static prim in every cell build.
+            var source = template.Vertices;
+            CollectionsMarshal.SetCount(vertices, firstVertex + source.Length);
+            var destination = CollectionsMarshal.AsSpan(vertices).Slice(firstVertex, source.Length);
+            for (var index = 0; index < source.Length; index++)
             {
+                ref readonly var vertex = ref source[index];
                 var normal = Vector3.TransformNormal(vertex.Normal, normalTransform);
-                vertices.Add(vertex with
+                destination[index] = vertex with
                 {
                     Position = Vector3.Transform(vertex.Position, renderTransform),
                     Normal = normal.LengthSquared() > 0.000001f ? Vector3.Normalize(normal) : vertex.Normal,
                     MaterialSlot = firstMaterialSlot + Math.Clamp(vertex.MaterialSlot, 0, maximumSlot),
-                });
+                };
             }
 
-            foreach (var index in template.Indices)
+            AppendOffsetIndices(indices, template.Indices, checked((uint)firstVertex));
+        }
+
+        /// <summary>Appends <paramref name="source"/> + <paramref name="offset"/> to <paramref name="indices"/>.</summary>
+        internal static void AppendOffsetIndices(List<uint> indices, ReadOnlySpan<uint> source, uint offset)
+        {
+            var start = indices.Count;
+            CollectionsMarshal.SetCount(indices, start + source.Length);
+            OffsetIndices(source, CollectionsMarshal.AsSpan(indices).Slice(start, source.Length), offset);
+        }
+
+        /// <summary>Writes <paramref name="source"/>[i] + <paramref name="offset"/> into <paramref name="destination"/>[i].</summary>
+        internal static void OffsetIndices(ReadOnlySpan<uint> source, Span<uint> destination, uint offset)
+        {
+            destination = destination.Slice(0, source.Length);
+            var index = 0;
+            if (Vector.IsHardwareAccelerated && source.Length >= Vector<uint>.Count)
             {
-                indices.Add(firstVertex + index);
+                var add = new Vector<uint>(offset);
+                for (; index <= source.Length - Vector<uint>.Count; index += Vector<uint>.Count)
+                {
+                    (new Vector<uint>(source.Slice(index)) + add).CopyTo(destination.Slice(index));
+                }
+            }
+
+            for (; index < source.Length; index++)
+            {
+                destination[index] = source[index] + offset;
             }
         }
 

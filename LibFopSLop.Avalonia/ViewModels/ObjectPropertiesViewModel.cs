@@ -286,7 +286,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             Status = "Loading object properties…";
             try
             {
-                _snapshot = client.Objects.GetObserved().FirstOrDefault(candidate => candidate.Id == _objectId);
+                _snapshot = client.Objects.FindObserved(_objectId);
                 try
                 {
                     _properties = await client.Objects.GetPropertiesAsync(_objectId, _owner.SessionToken).ConfigureAwait(true);

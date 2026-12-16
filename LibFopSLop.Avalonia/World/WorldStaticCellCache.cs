@@ -159,6 +159,11 @@ namespace LibFopSLop.Avalonia.World
         public required int[] MaterialHashes { get; init; }
         /// <summary>Hash of the material with alpha auto-resolution applied to Blend (same as <see cref="MaterialHashes"/> when not applicable).</summary>
         public required int[] MaterialBlendHashes { get; init; }
+        /// <summary>
+        /// Hash of the alpha-tested auto-mask variant (<see cref="WorldSurfaceMaterial.WithAutoAlphaMask"/>)
+        /// for materials that may auto-mask (same as <see cref="MaterialHashes"/> when not applicable).
+        /// </summary>
+        public required int[] MaterialMaskHashes { get; init; }
         public bool HasPick { get; init; }
         public Vector3 PickCenter { get; init; }
         public float PickRadius { get; init; }
@@ -222,7 +227,7 @@ namespace LibFopSLop.Avalonia.World
     /// Per-object tessellations are kept separately so a cell invalidated by one new or changed object
     /// only re-tessellates that object; the LRU budget bounds their extra memory.
     /// </summary>
-    public sealed class WorldStaticCellCache
+    public sealed class WorldStaticCellCache : LibFopSLop.Avalonia.Services.ITrimmableCache
     {
         /// <summary>Total bytes of per-object tessellations retained across cells.</summary>
         public const long MaximumObjectCacheBytes = 96L * 1024 * 1024;
@@ -239,6 +244,11 @@ namespace LibFopSLop.Avalonia.World
 
         private readonly CellObjectCache?[] _objectCaches = new CellObjectCache?[WorldScene.StaticCellCount];
         private readonly StaticCellAssembly?[] _assemblies = new StaticCellAssembly?[WorldScene.StaticCellCount];
+        private readonly StaticCellBufferPool _bufferPool = new();
+        private long _buildSequence;
+        private long _assembledFullCells;
+        private long _assembledPatchedCells;
+        private long _assembledSharedCells;
         private long _objectCacheBytes;
         private long _objectCacheUseSequence;
         private long _objectCacheGeneration = -1;
@@ -262,6 +272,68 @@ namespace LibFopSLop.Avalonia.World
         private bool _hasBase;
 
         public long Hits => Interlocked.Read(ref _hits);
+
+        /// <summary>
+        /// Sequence number of the most recent static build (incremented by every build). Capture it after a
+        /// build returns and pass it to <see cref="ReleaseRetiredAssemblyBuffers"/> once that build's mesh
+        /// is the only static mesh in use.
+        /// </summary>
+        public long BuildSequence => Interlocked.Read(ref _buildSequence);
+
+        /// <summary>Exact-length pool for retired cell assembly arrays (see <see cref="StaticCellBufferPool"/>).</summary>
+        internal StaticCellBufferPool BufferPool => _bufferPool;
+
+        /// <summary>
+        /// Lets cell assemblies reuse the arrays retired at or before <paramref name="buildSequence"/>.
+        /// Call only when the mesh produced by that build (or a newer one) is active, every static-cell GPU
+        /// upload from older builds has completed or been abandoned, and nothing else (picking snapshots,
+        /// selection extraction, a pending prepared build) still holds an older mesh's cell layouts.
+        /// Never calling it is safe: retired arrays are then left to the GC and assembly allocates.
+        /// </summary>
+        public void ReleaseRetiredAssemblyBuffers(long buildSequence) => _bufferPool.Release(buildSequence);
+
+        /// <summary>Diagnostics: retired assembly bytes waiting for <see cref="ReleaseRetiredAssemblyBuffers"/>.</summary>
+        public long AssemblyBufferPendingBytes => _bufferPool.PendingBytes;
+
+        /// <summary>Diagnostics: released assembly bytes available for reuse.</summary>
+        public long AssemblyBufferPooledBytes => _bufferPool.PooledBytes;
+
+        /// <summary>Diagnostics: assembly arrays served from the pool since the last reset.</summary>
+        public long AssemblyBufferRents => _bufferPool.Rents;
+
+        /// <summary>Diagnostics: bytes served from the pool since the last reset (allocations avoided).</summary>
+        public long AssemblyBufferRentedBytes => _bufferPool.RentedBytes;
+
+        /// <summary>Cells assembled from scratch (no usable previous assembly) since the last reset.</summary>
+        public long AssembledFullCells => Interlocked.Read(ref _assembledFullCells);
+
+        /// <summary>
+        /// Cells whose fragment layout (object order and per-fragment sizes) matched the previous assembly,
+        /// so unchanged fragment ranges were block-copied from it and only changed fragments rewritten.
+        /// </summary>
+        public long AssembledPatchedCells => Interlocked.Read(ref _assembledPatchedCells);
+
+        /// <summary>
+        /// Cells reassembled with an identical fragment sequence (texture-alpha change only), which share the
+        /// previous assembly's immutable vertex, pick-tag and pick-index arrays and only rebuild batches.
+        /// </summary>
+        public long AssembledSharedCells => Interlocked.Read(ref _assembledSharedCells);
+
+        internal void NoteAssembly(int mode)
+        {
+            switch (mode)
+            {
+                case 1:
+                    Interlocked.Increment(ref _assembledFullCells);
+                    break;
+                case 2:
+                    Interlocked.Increment(ref _assembledPatchedCells);
+                    break;
+                case 3:
+                    Interlocked.Increment(ref _assembledSharedCells);
+                    break;
+            }
+        }
 
         /// <summary>Diagnostics: bytes retained by the per-object tessellation caches.</summary>
         public long ObjectCacheBytes => Interlocked.Read(ref _objectCacheBytes);
@@ -344,6 +416,104 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
+        public WorldStaticCellCache()
+        {
+            // The cache is owned by the viewport, which does not wire services; registration is weak,
+            // so a disposed viewport's cache is still collected.
+            LibFopSLop.Avalonia.Services.MemoryBudget.Shared.Register(this);
+        }
+
+        // Memory-budget trim request, applied by the build thread at the next BeginBuild: the caches
+        // are only touched by the static build, so the budget's timer thread must not mutate them.
+        // 0 none, 1 Elevated, 2 Critical.
+        private int _pendingTrimLevel;
+        private long _deferredTrimBytes;
+
+        /// <summary>Bytes released by memory-budget trims applied at build start.</summary>
+        public long DeferredTrimBytes => Interlocked.Read(ref _deferredTrimBytes);
+
+        string LibFopSLop.Avalonia.Services.ITrimmableCache.Name => "staticObjectCache";
+
+        // Losing per-object tessellations only costs CPU on the next rebuild of that cell.
+        int LibFopSLop.Avalonia.Services.ITrimmableCache.TrimPriority => 30;
+
+        long LibFopSLop.Avalonia.Services.ITrimmableCache.EstimatedBytes => CachedBytes;
+
+        /// <summary>
+        /// Records the request and returns 0; the trim (Elevated: object caches down to half their
+        /// budget; Critical: every object cache plus the pooled assembly buffers) runs at the next
+        /// build start, on the build thread.
+        /// </summary>
+        long LibFopSLop.Avalonia.Services.ITrimmableCache.Trim(LibFopSLop.Avalonia.Services.MemoryPressure level)
+        {
+            var requested = level switch
+            {
+                LibFopSLop.Avalonia.Services.MemoryPressure.Critical => 2,
+                LibFopSLop.Avalonia.Services.MemoryPressure.Elevated => 1,
+                _ => 0,
+            };
+            int current;
+            do
+            {
+                current = Volatile.Read(ref _pendingTrimLevel);
+                if (requested <= current)
+                {
+                    return 0;
+                }
+            }
+            while (Interlocked.CompareExchange(ref _pendingTrimLevel, requested, current) != current);
+
+            return 0;
+        }
+
+        /// <summary>Applies a pending memory-budget trim. Build thread only (start of a build).</summary>
+        private void ApplyPendingTrim()
+        {
+            var level = Interlocked.Exchange(ref _pendingTrimLevel, 0);
+            if (level == 0)
+            {
+                return;
+            }
+
+            var before = Interlocked.Read(ref _objectCacheBytes);
+            var target = level >= 2 ? 0 : MaximumObjectCacheBytes / 2;
+            while (Interlocked.Read(ref _objectCacheBytes) > target)
+            {
+                var victim = -1;
+                var oldest = long.MaxValue;
+                for (var index = 0; index < _objectCaches.Length; index++)
+                {
+                    if (_objectCaches[index] is { } candidate && candidate.LastUse < oldest)
+                    {
+                        oldest = candidate.LastUse;
+                        victim = index;
+                    }
+                }
+
+                if (victim < 0)
+                {
+                    break;
+                }
+
+                var evicted = _objectCaches[victim]!;
+                _objectCaches[victim] = null;
+                _assemblies[victim] = null;
+                Interlocked.Add(ref _objectCacheBytes, -evicted.Bytes);
+            }
+
+            if (level >= 2)
+            {
+                // Pooled retired assembly arrays are only an allocation saving; the GC takes them.
+                _bufferPool.Clear();
+            }
+
+            var released = before - Interlocked.Read(ref _objectCacheBytes);
+            if (released > 0)
+            {
+                Interlocked.Add(ref _deferredTrimBytes, released);
+            }
+        }
+
         public void Reset()
         {
             Array.Clear(_cells);
@@ -360,6 +530,10 @@ namespace LibFopSLop.Avalonia.World
             Interlocked.Exchange(ref _misses, 0);
             Interlocked.Exchange(ref _objectHits, 0);
             Interlocked.Exchange(ref _objectMisses, 0);
+            Interlocked.Exchange(ref _assembledFullCells, 0);
+            Interlocked.Exchange(ref _assembledPatchedCells, 0);
+            Interlocked.Exchange(ref _assembledSharedCells, 0);
+            _bufferPool.Clear();
         }
 
         /// <summary>
@@ -367,6 +541,8 @@ namespace LibFopSLop.Avalonia.World
         /// </summary>
         internal void BeginBuild(long epoch, long generation)
         {
+            Interlocked.Increment(ref _buildSequence);
+            ApplyPendingTrim();
             if (_epoch == epoch && _generation == generation)
             {
                 return;
@@ -385,6 +561,8 @@ namespace LibFopSLop.Avalonia.World
                 Interlocked.Exchange(ref _objectMisses, 0);
                 _objectCacheUseSequence = 0;
                 _objectCacheGeneration = generation;
+                // A new region/generation shares no cell sizes with the old one; let the GC take them.
+                _bufferPool.Clear();
             }
 
             _baseGeometry = null;
@@ -419,12 +597,73 @@ namespace LibFopSLop.Avalonia.World
             return (uint)cell < (uint)_assemblies.Length ? _assemblies[cell] : null;
         }
 
+        /// <summary>
+        /// Whether replaced assemblies' large arrays are retired to the buffer pool. On by default: the
+        /// viewport releases them through <see cref="StaticAssemblyReleaseSchedule"/> once the build that
+        /// follows the retiring one is active and fully uploaded. Turn it off (diagnostics action
+        /// <c>staticAssemblyPool</c>) to leave replaced arrays to the GC; anything already pending is
+        /// still released on schedule.
+        /// </summary>
+        internal bool RetireAssemblyBuffers { get; set; } = true;
+
+        /// <summary>
+        /// Publishes a cell's new assembly. Call after <see cref="Store"/> for the same cell so the retire
+        /// check sees the cell entry this build left behind. The replaced assembly's large arrays that
+        /// neither the new assembly nor the cached cell entry still reference are retired to the buffer
+        /// pool under the current <see cref="BuildSequence"/>; they become rentable only after
+        /// <see cref="ReleaseRetiredAssemblyBuffers"/>.
+        /// </summary>
         internal void StoreAssembly(int cell, StaticCellAssembly assembly)
         {
-            if ((uint)cell < (uint)_assemblies.Length)
+            if ((uint)cell >= (uint)_assemblies.Length)
             {
-                _assemblies[cell] = assembly;
+                return;
             }
+
+            var previous = _assemblies[cell];
+            _assemblies[cell] = assembly;
+            if (RetireAssemblyBuffers == false
+                || previous is null
+                || ReferenceEquals(previous.Geometry, assembly.Geometry) == true)
+            {
+                return;
+            }
+
+            var sequence = Interlocked.Read(ref _buildSequence);
+            var keep = assembly.Geometry;
+            var entry = _cells[cell]?.Geometry;
+            var old = previous.Geometry;
+            RetireIfUnreferenced(sequence, old.PackedVertices, keep, entry);
+            RetireIfUnreferenced(sequence, old.PickTags, keep, entry);
+            RetireIfUnreferenced(sequence, old.LocalIndices, keep, entry);
+            RetireIfUnreferenced(sequence, old.PickTable?.Indices, keep, entry);
+        }
+
+        private void RetireIfUnreferenced(
+            long sequence,
+            Array? buffer,
+            WorldStaticCellGeometry keep,
+            WorldStaticCellGeometry? entry)
+        {
+            if (buffer is null
+                || buffer.Length == 0
+                || References(keep, buffer) == true
+                || (entry is not null && References(entry, buffer) == true))
+            {
+                return;
+            }
+
+            _bufferPool.Retire(sequence, buffer);
+        }
+
+        /// <summary>True when any large array of <paramref name="geometry"/> is <paramref name="buffer"/>.</summary>
+        internal static bool References(WorldStaticCellGeometry geometry, Array buffer)
+        {
+            return ReferenceEquals(geometry.PackedVertices, buffer)
+                || ReferenceEquals(geometry.PickTags, buffer)
+                || ReferenceEquals(geometry.LocalIndices, buffer)
+                || ReferenceEquals(geometry.PickTable?.Indices, buffer)
+                || ReferenceEquals(geometry.Vertices, buffer);
         }
 
         internal IReadOnlyDictionary<Guid, StaticObjectGeometry>? GetObjectCache(int cell)

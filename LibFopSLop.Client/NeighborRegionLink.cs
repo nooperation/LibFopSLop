@@ -320,7 +320,7 @@ namespace LibFopSLop.Client
                     RegionHandshake = handshake;
                     Enqueue(MessageId.RegionHandshakeReply, SimMessages.HandshakeReply(_agent, _session, _hasObjectCache?.Invoke(RegionHandle) == true), true, true);
                     _publish(new NeighborRegionReadyEvent(RegionHandle, RegionName, RegionFlags) { WaterHeight = handshake.WaterHeight });
-                    if (Environment.GetEnvironmentVariable("LIBFOPSLOP_TRACE_PACKETS") == "1")
+                    if (ClientTraceSwitches.Packets)
                     {
                         Console.Error.WriteLine($"[neighbor ready] {RegionHandle:x} {RegionName} {EndPoint}");
                     }
@@ -346,7 +346,7 @@ namespace LibFopSLop.Client
                     _closed(RegionHandle, "NeighborClosedBySimulator");
                     break;
                 default:
-                    if (Environment.GetEnvironmentVariable("LIBFOPSLOP_TRACE_PACKETS") == "1")
+                    if (ClientTraceSwitches.Packets)
                     {
                         Console.Error.WriteLine($"[neighbor {RegionHandle:x}] {packet.Message}");
                     }

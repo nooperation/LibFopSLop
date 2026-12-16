@@ -599,7 +599,7 @@ namespace LibFopSLop.Client
                     }
                     finally
                     {
-                        incoming.Consumed.TrySetResult();
+                        incoming.Window.Release();
                     }
                     break;
                 case ClockTick:
@@ -789,7 +789,12 @@ namespace LibFopSLop.Client
 
         private void ObserveAcks()
         {
-            _objectPackets.RemoveWhere(sequence => _circuit.IsPending(sequence) == false);
+            // Guarded: RemoveWhere with a capturing lambda allocates a closure and delegate per packet.
+            if (_objectPackets.Count > 0)
+            {
+                _objectPackets.RemoveWhere(sequence => _circuit.IsPending(sequence) == false);
+            }
+
             if (!_circuitConfirmed && _useCircuit is uint use && !_circuit.IsPending(use))
             {
                 _circuitConfirmed = true;
@@ -803,7 +808,7 @@ namespace LibFopSLop.Client
                 Publish(ConnectionStage.RegionHandshakeAcknowledged);
             }
 
-            var acknowledgedChat = _chatInFlight.RemoveWhere(sequence => !_circuit.IsPending(sequence));
+            var acknowledgedChat = _chatInFlight.Count == 0 ? 0 : _chatInFlight.RemoveWhere(sequence => !_circuit.IsPending(sequence));
             if (acknowledgedChat > 0)
             {
                 _events.TryWrite(new ChatAcknowledgedEvent(acknowledgedChat));
@@ -817,7 +822,7 @@ namespace LibFopSLop.Client
 
         private void HandlePayload(Packet packet, LoginData login)
         {
-            if (Environment.GetEnvironmentVariable("LIBFOPSLOP_TRACE_PACKETS") == "1")
+            if (ClientTraceSwitches.Packets)
             {
                 Console.Error.WriteLine($"[packet] {packet.Message} {packet.Body.Length}");
             }
@@ -890,24 +895,34 @@ namespace LibFopSLop.Client
                     PublishTerrainPatches(packet.Body, login.RegionHandle);
                     break;
                 case MessageId.ObjectUpdate when _circuitConfirmed:
-                    Objects.Observe(packet, login.RegionHandle);
+                {
+                    // Decode once, outside the object controller's lock, and share the rows with every observer.
+                    var rows = ObjectUpdateRows.Decode(packet, login.RegionHandle);
+                    Objects.Observe(packet, login.RegionHandle, rows);
                     ApplyPostponedAttachedSounds();
-                    _scene.Observe(packet, login.RegionHandle);
+                    _scene.Observe(packet, login.RegionHandle, rows);
                     ObserveAvatar(packet, login);
-                    ObserveAttachmentObjects(packet, login);
+                    ObserveAttachmentObjects(packet, login, rows);
                     break;
+                }
                 case MessageId.ImprovedTerseObjectUpdate when _circuitConfirmed:
-                    Objects.Observe(packet, login.RegionHandle);
+                {
+                    var rows = ObjectUpdateRows.Decode(packet, login.RegionHandle);
+                    Objects.Observe(packet, login.RegionHandle, rows);
                     ApplyPostponedAttachedSounds();
-                    _scene.Observe(packet, login.RegionHandle);
+                    _scene.Observe(packet, login.RegionHandle, rows);
                     ObserveAvatar(packet, login);
                     break;
+                }
                 case MessageId.ObjectUpdateCompressed when _circuitConfirmed:
-                    Objects.Observe(packet, login.RegionHandle);
+                {
+                    var rows = ObjectUpdateRows.Decode(packet, login.RegionHandle);
+                    Objects.Observe(packet, login.RegionHandle, rows);
                     ApplyPostponedAttachedSounds();
-                    _scene.Observe(packet, login.RegionHandle);
-                    ObserveAttachmentObjects(packet, login);
+                    _scene.Observe(packet, login.RegionHandle, rows);
+                    ObserveAttachmentObjects(packet, login, rows);
                     break;
+                }
                 case MessageId.ObjectUpdateCached when _circuitConfirmed == true:
                     Objects.Observe(packet, login.RegionHandle);
                     ApplyPostponedAttachedSounds();
@@ -1601,7 +1616,9 @@ namespace LibFopSLop.Client
         {
             while (_outcome is null && _circuit.TryDequeue(out var datagram))
             {
-                if (!_outbox.Writer.TryWrite(new Output(datagram)))
+                // Bind each datagram to the transport of the circuit that produced it: after a promotion swaps
+                // circuits, packets the old circuit already queued must still reach the old simulator.
+                if (!_outbox.Writer.TryWrite(new Output(datagram, _transport)))
                 {
                     Fail("CircuitSendQueueFull", false);
                 }
@@ -1686,20 +1703,28 @@ namespace LibFopSLop.Client
             }
         }
 
+        /// <summary>
+        /// Datagrams one receive loop may have queued for the session loop. The loop used to wait for each
+        /// datagram to be handled before reading the next (a TaskCompletionSource and two thread-pool hops per
+        /// packet); a small window keeps the same bounded backpressure while bursts are read back to back.
+        /// </summary>
+        private const int ReceiveWindow = 32;
+
         private async Task ReceiveAsync(IDatagramTransport transport, CancellationToken token)
         {
+            // Not disposed: queued datagrams may still release it after this loop ends, and SemaphoreSlim holds no
+            // unmanaged state unless AvailableWaitHandle is used.
+            var window = new SemaphoreSlim(ReceiveWindow, ReceiveWindow);
             try
             {
                 while (!token.IsCancellationRequested)
                 {
+                    await window.WaitAsync(token).ConfigureAwait(false);
                     var datagram = await transport.ReceiveAsync(token).ConfigureAwait(false);
-                    var consumed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                    if (!WriteInbox(new Incoming(datagram, transport, consumed)))
+                    if (!WriteInbox(new Incoming(datagram, transport, window)))
                     {
                         return;
                     }
-
-                    await consumed.Task.WaitAsync(token).ConfigureAwait(false);
                 }
             }
             catch (Exception error) when (IsTransportError(error))
@@ -1718,16 +1743,38 @@ namespace LibFopSLop.Client
             {
                 await foreach (var output in _outbox.Reader.ReadAllAsync(token).ConfigureAwait(false))
                 {
+                    if (output.Retire is { } retired)
+                    {
+                        // Everything queued for a promoted-away transport has been sent; it can close now.
+                        retired.Dispose();
+                        continue;
+                    }
+
                     if (output.Datagram is null)
                     {
                         WriteInbox(new OutputFlushed());
                         return;
                     }
 
-                    // Read the active transport per datagram so a promoted region takes over the shared queue.
-                    var transport = Volatile.Read(ref _transport);
+                    var current = Volatile.Read(ref _transport);
+                    var transport = output.Transport ?? current;
                     if (transport is null)
                     {
+                        continue;
+                    }
+
+                    if (ReferenceEquals(transport, current) == false)
+                    {
+                        // A late packet for the previous simulator is best effort: its failure must not fail
+                        // the session that already moved to the new circuit.
+                        try
+                        {
+                            await transport.SendAsync(output.Datagram, token).ConfigureAwait(false);
+                        }
+                        catch (Exception error) when (IsTransportError(error) && token.IsCancellationRequested == false)
+                        {
+                        }
+
                         continue;
                     }
 
@@ -1754,7 +1801,7 @@ namespace LibFopSLop.Client
         private sealed record NetworkFailed(string Code, bool CanLogout, int? HttpStatus = null, HttpRequestError? RequestError = null, SocketError? SocketError = null) : Input;
         private sealed record CancelConnect : Input;
         private sealed record Disconnect : Input;
-        private sealed record Incoming(byte[] Datagram, IDatagramTransport Transport, TaskCompletionSource Consumed) : Input;
+        private sealed record Incoming(byte[] Datagram, IDatagramTransport Transport, SemaphoreSlim Window) : Input;
         private sealed record UnroutedDatagram(byte[] Datagram, System.Net.IPEndPoint Source) : Input;
         private sealed record SendRaw(MessageId Kind, byte[] Body, bool Reliable, bool ZeroCode, TaskCompletionSource Completion) : Input;
         private sealed record SendRawToNeighbor(ulong RegionHandle, MessageId Kind, byte[] Body, bool Reliable, bool ZeroCode, TaskCompletionSource Completion) : Input;
@@ -1783,6 +1830,19 @@ namespace LibFopSLop.Client
             public bool MouseButtonDown { get; init; }
         }
         private sealed record OutputFlushed : Input;
-        private sealed record Output(byte[]? Datagram);
+        /// <summary>
+        /// One outbox entry: a datagram bound to the transport whose circuit produced it, the flush marker
+        /// (null datagram), or a transport to dispose once everything queued before it has been sent.
+        /// </summary>
+        private sealed record Output(byte[]? Datagram, IDatagramTransport? Transport = null, IDatagramTransport? Retire = null);
+
+        /// <summary>Disposes a replaced transport after the packets already queued for it have gone out.</summary>
+        private void RetireTransport(IDatagramTransport? transport)
+        {
+            if (transport is not null && _outbox.Writer.TryWrite(new Output(null, null, transport)) == false)
+            {
+                transport.Dispose();
+            }
+        }
     }
 }

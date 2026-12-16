@@ -48,17 +48,162 @@ namespace LibFopSLop.Avalonia.World
     }
 
     /// <summary>
-    /// Process-wide availability of S3TC/BC compression, set by the renderer after the GL context is initialized.
+    /// Compressed-format capabilities read from one GL context's extension, renderer and version strings.
+    /// <see cref="Etc2Available"/> means the context accepts ETC2/EAC uploads; <see cref="Etc2Native"/>
+    /// additionally means the hardware is expected to sample ETC2 directly instead of the driver decompressing
+    /// it to RGBA on upload (ANGLE on Direct3D and most desktop GL drivers emulate ETC2 that way).
+    /// </summary>
+    public readonly record struct WorldTextureCompressionCapabilities(
+        bool Bc,
+        bool Etc2Available,
+        bool Etc2Native,
+        bool Angle);
+
+    /// <summary>Why the decode worker did or did not BC-compress one texture.</summary>
+    public enum WorldBcCompressionDecision
+    {
+        Compress,
+        /// <summary>A GL context already reported no S3TC support, so the BC payload would never upload.</summary>
+        SkipNoBcHost,
+        /// <summary>The level-0 BC payload would not be smaller than the RGBA it replaces (sub-block textures).</summary>
+        SkipNotSmaller,
+        /// <summary>Dimensions the compressor rejects.</summary>
+        SkipInvalid,
+    }
+
+    /// <summary>
+    /// Process-wide availability of GPU compressed formats, set by the renderer after the GL context is initialized.
     /// Decode workers consult it so they only pay the compression cost when the GPU will consume the result.
     /// </summary>
     public static class WorldTextureCompressionSupport
     {
-        private static int s_bcAvailable;
+        // GL internal formats for the future ETC2 upload path (GLES 3.0 core; GL 4.3 / ARB_ES3_compatibility).
+        public const int GlCompressedRgb8Etc2 = 0x9274;
+        public const int GlCompressedRgba8Etc2Eac = 0x9278;
 
+        private const int HostUnknown = -1;
+        private const int HostWithoutBc = 0;
+        private const int HostWithBc = 1;
+
+        private static int s_bcAvailable;
+        private static int s_etc2Available;
+        private static int s_etc2Preferred;
+        // Last verdict a live GL context gave for S3TC. Unlike BcAvailable it survives context deinit/loss
+        // (which clear BcAvailable), so a World tab toggle on a BC host keeps compressing while a host that
+        // reported no S3TC stops paying the encode cost.
+        private static int s_hostBc = HostUnknown;
+
+        /// <summary>True while a live GL context accepts BC1/BC3 uploads.</summary>
         public static bool BcAvailable
         {
             get => Volatile.Read(ref s_bcAvailable) != 0;
             set => Volatile.Write(ref s_bcAvailable, value ? 1 : 0);
+        }
+
+        /// <summary>The last configured context accepts ETC2/EAC uploads (possibly emulated). Plumbing only.</summary>
+        public static bool Etc2Available => Volatile.Read(ref s_etc2Available) != 0;
+
+        /// <summary>
+        /// ETC2 is accepted, expected to be hardware-native, and BC is unavailable: the case where a future ETC2
+        /// encoder would pay off. No encoder exists yet, so nothing consumes this beyond diagnostics.
+        /// </summary>
+        public static bool Etc2Preferred => Volatile.Read(ref s_etc2Preferred) != 0;
+
+        /// <summary>A GL context has reported its S3TC support at least once this process.</summary>
+        public static bool HostCapabilitiesKnown => Volatile.Read(ref s_hostBc) != HostUnknown;
+
+        /// <summary>
+        /// True when decode workers should BC-compress: before any context reports (textures stream in during
+        /// login before the World view initializes GL, and the scene releases their RGBA once BC is confirmed)
+        /// and on hosts whose context reported S3TC. False once a context reported no S3TC.
+        /// </summary>
+        public static bool ShouldCompressBc =>
+            BcAvailable == true || Volatile.Read(ref s_hostBc) != HostWithoutBc;
+
+        /// <summary>
+        /// Reads compressed-format support from one context. <paramref name="extensions"/> is the
+        /// space-separated GL_EXTENSIONS string, <paramref name="renderer"/> GL_RENDERER.
+        /// </summary>
+        public static WorldTextureCompressionCapabilities Detect(
+            string? extensions,
+            string? renderer,
+            bool isOpenGlEs,
+            int majorVersion,
+            bool compressedUploadAvailable)
+        {
+            extensions ??= string.Empty;
+            renderer ??= string.Empty;
+            var bc = compressedUploadAvailable == true
+                && (HasExtension(extensions, "GL_EXT_texture_compression_s3tc")
+                    || HasExtension(extensions, "GL_NV_texture_compression_s3tc")
+                    || HasExtension(extensions, "GL_ANGLE_texture_compression_dxt5"));
+            var angle = renderer.Contains("ANGLE", StringComparison.OrdinalIgnoreCase);
+            var angleD3D = angle == true
+                && (renderer.Contains("Direct3D", StringComparison.OrdinalIgnoreCase)
+                    || renderer.Contains("D3D", StringComparison.OrdinalIgnoreCase));
+            // ETC2/EAC is mandatory in GLES 3.0 and desktop GL 4.3 (ARB_ES3_compatibility); ES 2 contexts can
+            // expose it through OES_compressed_ETC2_RGB8_texture.
+            var etc2 = compressedUploadAvailable == true
+                && ((isOpenGlEs == true && majorVersion >= 3)
+                    || HasExtension(extensions, "GL_OES_compressed_ETC2_RGB8_texture")
+                    || HasExtension(extensions, "GL_ARB_ES3_compatibility"));
+            // Native only on a real (non-ANGLE) GLES driver, or ANGLE advertising its native-ETC extension
+            // on a non-D3D backend. ANGLE on D3D11 and desktop GL drivers decompress ETC2 to RGBA on upload,
+            // which costs upload time and saves no VRAM.
+            var etc2Native = etc2 == true
+                && angleD3D == false
+                && ((isOpenGlEs == true && angle == false)
+                    || (angle == true && HasExtension(extensions, "GL_ANGLE_compressed_texture_etc")));
+            return new WorldTextureCompressionCapabilities(bc, etc2, etc2Native, angle);
+        }
+
+        /// <summary>Publishes a freshly initialized context's capabilities to the decode workers.</summary>
+        public static void Configure(WorldTextureCompressionCapabilities capabilities)
+        {
+            BcAvailable = capabilities.Bc;
+            Volatile.Write(ref s_etc2Available, capabilities.Etc2Available ? 1 : 0);
+            Volatile.Write(ref s_etc2Preferred, capabilities.Etc2Native == true && capabilities.Bc == false ? 1 : 0);
+            Volatile.Write(ref s_hostBc, capabilities.Bc ? HostWithBc : HostWithoutBc);
+        }
+
+        /// <summary>Uses the process-wide host state; see <see cref="Decide(int, int, bool, bool)"/>.</summary>
+        public static WorldBcCompressionDecision Decide(int width, int height, bool hasAlpha)
+        {
+            return Decide(width, height, hasAlpha, ShouldCompressBc);
+        }
+
+        /// <summary>
+        /// Whether one decoded texture is worth BC-compressing. Sub-block textures (1x1, 2x1, BC3 2x2/4x1)
+        /// are skipped because a 4x4 block is at least as large as their RGBA; the renderer uploads them as
+        /// RGBA and the scene keeps their few bytes.
+        /// </summary>
+        public static WorldBcCompressionDecision Decide(int width, int height, bool hasAlpha, bool hostWantsBc)
+        {
+            if (width <= 0 || height <= 0 || width > 16384 || height > 16384)
+            {
+                return WorldBcCompressionDecision.SkipInvalid;
+            }
+
+            if (hostWantsBc == false)
+            {
+                return WorldBcCompressionDecision.SkipNoBcHost;
+            }
+
+            var blockBytes = hasAlpha == true ? 16L : 8L;
+            var bcBytes = (long)((width + 3) / 4) * ((height + 3) / 4) * blockBytes;
+            var rgbaBytes = (long)width * height * 4;
+            if (bcBytes >= rgbaBytes)
+            {
+                return WorldBcCompressionDecision.SkipNotSmaller;
+            }
+
+            return WorldBcCompressionDecision.Compress;
+        }
+
+        // Substring match, exactly as the renderer's original S3TC check did, so BC detection is unchanged.
+        private static bool HasExtension(string extensions, string name)
+        {
+            return extensions.Contains(name, StringComparison.Ordinal);
         }
     }
 

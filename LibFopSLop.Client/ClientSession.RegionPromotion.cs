@@ -57,7 +57,7 @@ namespace LibFopSLop.Client
                 // it when the agent next enters the region (which would cause a phantom second crossing).
                 AcknowledgeRegionEventQueue();
 
-                if (Environment.GetEnvironmentVariable("LIBFOPSLOP_TRACE_PACKETS") == "1")
+                if (ClientTraceSwitches.Packets)
                 {
                     Console.Error.WriteLine($"[promote] {kind} to={simulator.RegionHandle:x} endpoint={simulator.EndPoint}");
                 }
@@ -141,7 +141,7 @@ namespace LibFopSLop.Client
                 Volatile.Write(ref _avatarMotion, null);
 
                 _ = ReceiveAsync(transport, _stopToken);
-                stale?.Dispose();
+                RetireTransport(stale);
 
                 _useCircuit = _circuit.Send(MessageId.UseCircuitCode, SimMessages.UseCircuit(next.CircuitCode, next.Agent, next.Session), true, false, Now);
                 DrainOutput();
@@ -233,7 +233,7 @@ namespace LibFopSLop.Client
             }
 
             _teleportMoving = false;
-            if (Environment.GetEnvironmentVariable("LIBFOPSLOP_TRACE_PACKETS") == "1")
+            if (ClientTraceSwitches.Packets)
             {
                 Console.Error.WriteLine($"[teleport finish] from={login.RegionHandle:x} to={finish.Simulator.RegionHandle:x} promoting={Volatile.Read(ref _promoting)}");
             }
@@ -252,7 +252,7 @@ namespace LibFopSLop.Client
                 return;
             }
 
-            if (Environment.GetEnvironmentVariable("LIBFOPSLOP_TRACE_PACKETS") == "1")
+            if (ClientTraceSwitches.Packets)
             {
                 var position = FormattableString.Invariant($"{crossed.Position.X:0},{crossed.Position.Y:0},{crossed.Position.Z:0}");
                 Console.Error.WriteLine($"[crossed] from={login.RegionHandle:x} to={crossed.Simulator.RegionHandle:x} position={position} promoting={Volatile.Read(ref _promoting)}");

@@ -150,6 +150,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             bool IsFolder);
 
         private readonly MainViewModel _owner;
+        private readonly InventoryFolderIndex _folderIndex = new();
+        private readonly object _pendingFolderUpdateGate = new();
+        private readonly HashSet<Guid> _pendingFolderUpdates = [];
+        private bool _folderUpdateDrainPosted;
         private readonly HashSet<Guid> _wornItemIds = [];
         private readonly Dictionary<Guid, string> _wornDetails = [];
         private InventoryTreeNodeViewModel? _selectedNode;
@@ -233,6 +237,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             DeactivateOutfitGestureCommand = new AsyncRelayCommand(DeactivateOutfitGestureAsync, () => SelectedOutfitEntry?.IsGesture == true && !IsOutfitBusy, ReportError);
             _owner.InventoryCache.FolderUpdated += OnCacheFolderUpdated;
             _owner.InventoryCache.SyncCompleted += OnCacheSyncCompleted;
+            // Any change to the root set invalidates the folder lookup; it is rebuilt on the next miss.
+            Roots.CollectionChanged += (_, _) => _folderIndex.Clear();
         }
 
         public ObservableCollection<InventoryTreeNodeViewModel> Roots { get; } = [];
@@ -787,21 +793,53 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void OnCacheFolderUpdated(object? sender, Guid folderId)
         {
-            Dispatcher.UIThread.Post(() =>
+            // A full sync stores thousands of folders from worker threads. Queue the ids and drain
+            // them in one dispatcher callback so the tree is filtered once per tick, not per folder.
+            bool post;
+            lock (_pendingFolderUpdateGate)
+            {
+                _pendingFolderUpdates.Add(folderId);
+                post = _folderUpdateDrainPosted == false;
+                _folderUpdateDrainPosted = true;
+            }
+
+            if (post == true)
+            {
+                Dispatcher.UIThread.Post(DrainCacheFolderUpdates);
+            }
+        }
+
+        private void DrainCacheFolderUpdates()
+        {
+            Guid[] folderIds;
+            lock (_pendingFolderUpdateGate)
+            {
+                folderIds = [.. _pendingFolderUpdates];
+                _pendingFolderUpdates.Clear();
+                _folderUpdateDrainPosted = false;
+            }
+
+            var applied = false;
+            foreach (var folderId in folderIds)
             {
                 var node = FindFolder(folderId);
                 if (node is null)
                 {
-                    return;
+                    continue;
                 }
 
                 if (node.IsExpanded == true || node.IsLoaded == true || ReferenceEquals(node, SelectedNode))
                 {
                     ApplyCachedFolder(node);
-                    ApplyFilter();
-                    OnPropertyChanged(nameof(SelectedSummary));
+                    applied = true;
                 }
-            });
+            }
+
+            if (applied == true)
+            {
+                ApplyFilter();
+                OnPropertyChanged(nameof(SelectedSummary));
+            }
         }
 
         private void OnCacheSyncCompleted(object? sender, EventArgs e)
@@ -895,7 +933,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     continue;
                 }
 
-                parent.AddSubfolder(InventoryTreeNodeViewModel.Folder(
+                AddSubfolderIndexed(parent, InventoryTreeNodeViewModel.Folder(
                     this,
                     child.Id,
                     child.ParentId,
@@ -907,37 +945,19 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        private InventoryTreeNodeViewModel? FindFolder(Guid folderId)
+        /// <summary>Adds a folder below an attached parent and records it in the folder lookup.</summary>
+        private void AddSubfolderIndexed(InventoryTreeNodeViewModel parent, InventoryTreeNodeViewModel folder)
         {
-            foreach (var root in Roots)
+            parent.AddSubfolder(folder);
+            if (parent.Subfolders.Contains(folder) == true)
             {
-                var found = FindFolder(root, folderId);
-                if (found is not null)
-                {
-                    return found;
-                }
+                _folderIndex.AddTree(folder);
             }
-
-            return null;
         }
 
-        private static InventoryTreeNodeViewModel? FindFolder(InventoryTreeNodeViewModel node, Guid folderId)
+        private InventoryTreeNodeViewModel? FindFolder(Guid folderId)
         {
-            if (node.IsFolder == true && node.Id == folderId)
-            {
-                return node;
-            }
-
-            foreach (var child in node.Subfolders)
-            {
-                var found = FindFolder(child, folderId);
-                if (found is not null)
-                {
-                    return found;
-                }
-            }
-
-            return null;
+            return _folderIndex.Find(folderId, Roots);
         }
 
         private InventoryTreeNodeViewModel? FindTrashFolder()
@@ -1797,7 +1817,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     created.PreferredType,
                     folder,
                     created.Version);
-                folder.AddSubfolder(node);
+                AddSubfolderIndexed(folder, node);
                 folder.IsExpanded = true;
                 node.IsExpanded = true;
                 SelectedNode = node;
@@ -2428,6 +2448,13 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private InventoryTreeNodeViewModel? FindFolderNode(Guid folderId, InventorySource source)
         {
+            // The index holds the first folder with this id in tree order, so a source match there
+            // is also the first id and source match a full walk would find.
+            if (FindFolder(folderId) is { } indexed && indexed.Source == source)
+            {
+                return indexed;
+            }
+
             foreach (var root in Roots)
             {
                 var found = FindFolderNode(root, folderId, source);
@@ -3127,6 +3154,114 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             _owner.InventoryCache.FolderUpdated -= OnCacheFolderUpdated;
             _owner.InventoryCache.SyncCompleted -= OnCacheSyncCompleted;
+        }
+    }
+
+    /// <summary>
+    /// Folder id to tree node lookup for the inventory window. Entries keep the first folder in tree
+    /// order with each id, matching a depth-first walk. Hits are checked against the current roots, a
+    /// detached hit rebuilds the index, and a miss rebuilds only when the index is not known complete.
+    /// </summary>
+    internal sealed class InventoryFolderIndex
+    {
+        private const int MaximumDepth = 512;
+        private readonly Dictionary<Guid, InventoryTreeNodeViewModel> _folders = [];
+        private bool _complete;
+
+        public int Count => _folders.Count;
+
+        /// <summary>Forgets every entry; the next lookup rebuilds from the roots.</summary>
+        public void Clear()
+        {
+            _folders.Clear();
+            _complete = false;
+        }
+
+        /// <summary>Records a folder subtree that was just attached to an indexed tree.</summary>
+        public void AddTree(InventoryTreeNodeViewModel folder)
+        {
+            AddTree(folder, 0);
+        }
+
+        public void Rebuild(IReadOnlyList<InventoryTreeNodeViewModel> roots)
+        {
+            _folders.Clear();
+            foreach (var root in roots)
+            {
+                AddTree(root, 0);
+            }
+
+            _complete = true;
+        }
+
+        public InventoryTreeNodeViewModel? Find(Guid folderId, IReadOnlyList<InventoryTreeNodeViewModel> roots)
+        {
+            if (_folders.TryGetValue(folderId, out var node) == true)
+            {
+                if (IsAttached(node, roots) == true)
+                {
+                    return node;
+                }
+            }
+            else if (_complete == true)
+            {
+                return null;
+            }
+
+            Rebuild(roots);
+            return _folders.TryGetValue(folderId, out node) == true ? node : null;
+        }
+
+        private void AddTree(InventoryTreeNodeViewModel node, int depth)
+        {
+            if (depth > MaximumDepth)
+            {
+                return;
+            }
+
+            if (node.IsFolder == true)
+            {
+                _folders.TryAdd(node.Id, node);
+            }
+
+            foreach (var child in node.Subfolders)
+            {
+                AddTree(child, depth + 1);
+            }
+        }
+
+        private static bool IsAttached(InventoryTreeNodeViewModel node, IReadOnlyList<InventoryTreeNodeViewModel> roots)
+        {
+            var current = node;
+            for (var depth = 0; depth <= MaximumDepth; depth++)
+            {
+                if (current.ParentFolder is not { } parent)
+                {
+                    return ContainsReference(roots, current);
+                }
+
+                if (ContainsReference(parent.Subfolders, current) == false)
+                {
+                    return false;
+                }
+
+                current = parent;
+            }
+
+            return false;
+        }
+
+        private static bool ContainsReference(IReadOnlyList<InventoryTreeNodeViewModel> nodes, InventoryTreeNodeViewModel node)
+        {
+            for (var index = 0; index < nodes.Count; index++)
+            {
+                if (ReferenceEquals(nodes[index], node) == true)
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
     }
 }

@@ -7,6 +7,11 @@ namespace LibFopSLop.Protocol.Wire
         private const int HeaderSize = 6;
         private const int MaxPacketSize = 8192;
 
+        // Zero-code expansion scratch. TryExpand writes every output byte (zero runs are cleared
+        // explicitly), so reusing a per-thread buffer avoids zero-filling 8 KB of stack per packet.
+        [ThreadStatic]
+        private static byte[]? t_expandScratch;
+
         public static bool TryDecode(ReadOnlySpan<byte> datagram, out Packet packet)
         {
             packet = null!;
@@ -35,15 +40,15 @@ namespace LibFopSLop.Protocol.Wire
             }
 
             scoped ReadOnlySpan<byte> payload = datagram[HeaderSize..payloadEnd];
-            Span<byte> expanded = stackalloc byte[(flags & PacketFlags.ZeroCoded) != 0 ? MaxPacketSize - HeaderSize : 0];
             if ((flags & PacketFlags.ZeroCoded) != 0)
             {
+                var expanded = t_expandScratch ??= new byte[MaxPacketSize - HeaderSize];
                 if (!TryExpand(payload, expanded, out var length))
                 {
                     return false;
                 }
 
-                payload = expanded[..length];
+                payload = expanded.AsSpan(0, length);
             }
 
             if (!TryReadMessageId(payload, out var message, out var idLength) || payload.Length < idLength + offset)
@@ -51,7 +56,7 @@ namespace LibFopSLop.Protocol.Wire
                 return false;
             }
 
-            var acks = new uint[ackBytes.Length / sizeof(uint)];
+            var acks = ackBytes.IsEmpty ? Array.Empty<uint>() : new uint[ackBytes.Length / sizeof(uint)];
             for (var i = 0; i < acks.Length; i++)
             {
                 acks[i] = BinaryPrimitives.ReadUInt32BigEndian(ackBytes[(i * sizeof(uint))..]);

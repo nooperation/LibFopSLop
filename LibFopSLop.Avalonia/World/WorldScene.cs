@@ -395,8 +395,31 @@ namespace LibFopSLop.Avalonia.World
         long StaticCellMarks,
         string LastStaticUpdateDetail);
 
-    public sealed class WorldScene
+    public sealed class WorldScene : LibFopSLop.Avalonia.Services.ITrimmableCache
     {
+        string LibFopSLop.Avalonia.Services.ITrimmableCache.Name => "sceneTextures";
+
+        // Scene textures are the costliest to lose (a re-request, disk-cache read and GPU re-upload when
+        // the surface comes back into view), so the budget trims them last.
+        int LibFopSLop.Avalonia.Services.ITrimmableCache.TrimPriority => 40;
+
+        long LibFopSLop.Avalonia.Services.ITrimmableCache.EstimatedBytes => TextureBytes;
+
+        /// <summary>
+        /// Elevated: drop the coldest quarter of the resident bytes (inactive textures only). Critical:
+        /// drop every texture the last frame did not draw.
+        /// </summary>
+        long LibFopSLop.Avalonia.Services.ITrimmableCache.Trim(LibFopSLop.Avalonia.Services.MemoryPressure level)
+        {
+            var current = TextureBytes;
+            return level switch
+            {
+                LibFopSLop.Avalonia.Services.MemoryPressure.Critical => TrimInactiveTextures(0),
+                LibFopSLop.Avalonia.Services.MemoryPressure.Elevated => TrimInactiveTextures(current - (current / 4)),
+                _ => 0,
+            };
+        }
+
         private const int MaximumTextureCount = 4096;
         // Mesh bodies, bakes and terrain atlases easily exceed the old 128 MB budget; evicting
         // textures that active materials still reference leaves permanent holes and forces the
@@ -487,6 +510,15 @@ namespace LibFopSLop.Avalonia.World
         // mesh rebuild scheduler does not rebuild static geometry on every dead-reckoned frame, but
         // included in the snapshot cache key so diagnostics/picking captures see live positions.
         private long _motionRevision;
+        // The share of _objectTransformVersion that came from motion interpolation alone, so the dynamic
+        // build can tell "only dead-reckoned poses moved" apart from real transform updates.
+        private long _motionTransformBumps;
+        // Motion frames that moved something an avatar overlay reads: a worn attachment (or a prim of one), or
+        // a root carrying a seated avatar. Overlay captures only tolerate motion that leaves these untouched.
+        private long _avatarMotionBumps;
+        private long _cachedStaticTimestamp;
+        private long _cachedStaticAvatarMotionBumps;
+        private long _dynamicBasisReuses;
         private long _snapshotContentVersion;
         private WorldSceneSnapshot? _cachedStaticSnapshot;
         private WorldSceneSnapshot? _cachedFullSnapshot;
@@ -504,6 +536,7 @@ namespace LibFopSLop.Avalonia.World
             long ObjectTransformVersion,
             long ContentVersion,
             long MotionRevision,
+            long MotionTransformBumps,
             float? WaterHeight,
             WorldWindField Wind,
             WorldTerrainMaterial TerrainMaterial);
@@ -530,7 +563,7 @@ namespace LibFopSLop.Avalonia.World
         private long _revisionFromClear;
         private long _textureRevisionChanges;
         private long _avatarVersionChanges;
-        private string _lastStaticUpdateDetail = string.Empty;
+        private (WorldSceneObject Existing, WorldSceneObject Updated)? _lastStaticUpdate;
         private long _staticCellEpochBumps;
         private long _staticCellUnresolvedChildMarks;
         private long _staticCellMarks;
@@ -713,6 +746,67 @@ namespace LibFopSLop.Avalonia.World
         /// Terrain PBR swatches are excluded because the atlas builder resamples their RGBA during
         /// later static mesh builds.
         /// </summary>
+        /// <summary>
+        /// Drops the decoded RGBA/mips of every texture that already carries a BC payload, once the GL context has
+        /// confirmed BC uploads. Textures applied before the context existed (everything streamed during login,
+        /// before the world view first rendered) skipped the apply-time release and used to keep their full RGBA
+        /// for the whole session (~0.7–0.9 GB in Ahern). Pick masks are built outside the lock; a texture replaced
+        /// meanwhile is left to its own apply-time release. Returns the number of textures released.
+        /// </summary>
+        public int ReleaseCompressedTexturePixels()
+        {
+            if (WorldTextureCompressionSupport.BcAvailable == false)
+            {
+                return 0;
+            }
+
+            List<WorldTextureAsset> candidates = [];
+            lock (_gate)
+            {
+                foreach (var texture in _textures.Values)
+                {
+                    if (texture.Compressed is not null
+                        && texture.Rgba.Length > 0
+                        && IsTerrainPbrTextureLocked(texture.Id) == false)
+                    {
+                        candidates.Add(texture);
+                    }
+                }
+            }
+
+            var released = 0;
+            foreach (var texture in candidates)
+            {
+                // The alpha-mask verdict is cached on the asset and survives the copy below; force it before the
+                // pixels go so the auto alpha-mask decision never sees an empty buffer.
+                _ = texture.IsAlphaMask;
+                var pickAlphaMask = texture.HasAlpha && texture.PickAlphaMask is null
+                    ? WorldTextureAsset.BuildPickAlphaMask(texture.Width, texture.Height, texture.Rgba)
+                    : texture.PickAlphaMask;
+                lock (_gate)
+                {
+                    if (_textures.TryGetValue(texture.Id, out var current) == false || ReferenceEquals(current, texture) == false)
+                    {
+                        continue;
+                    }
+
+                    var slim = texture with
+                    {
+                        Rgba = [],
+                        MipLevels = null,
+                        PickAlphaMask = pickAlphaMask,
+                    };
+                    _textureBytes += slim.RetainedByteCount - texture.RetainedByteCount;
+                    _textures[texture.Id] = slim;
+                    _snapshotContentVersion++;
+                    Interlocked.Increment(ref _releasedTexturePixels);
+                    released++;
+                }
+            }
+
+            return released;
+        }
+
         public bool ReleaseTexturePixels(Guid textureId)
         {
             lock (_gate)
@@ -916,6 +1010,7 @@ namespace LibFopSLop.Avalonia.World
 
             var now = nowTimestamp ?? Stopwatch.GetTimestamp();
             var advanced = 0;
+            var avatarMotion = false;
             lock (_gate)
             {
                 if (_movingObjectCount == 0)
@@ -1006,14 +1101,25 @@ namespace LibFopSLop.Avalonia.World
                     };
                     _objectsVersion++;
                     advanced++;
+                    if (avatarMotion == false
+                        && (IsAvatarOrAttachmentLocked(worldObject) == true
+                            || (linearStep > 0f && CarriesSeatedAvatarLocked(worldObject.LocalId, 0) == true)))
+                    {
+                        avatarMotion = true;
+                    }
                 }
-            }
 
-            if (advanced > 0)
-            {
-                _motionRevision++;
-                // Child transforms follow a moving parent even when the child instance is unchanged.
-                _objectTransformVersion++;
+                if (advanced > 0)
+                {
+                    _motionRevision++;
+                    // Child transforms follow a moving parent even when the child instance is unchanged.
+                    _objectTransformVersion++;
+                    _motionTransformBumps++;
+                    if (avatarMotion == true)
+                    {
+                        _avatarMotionBumps++;
+                    }
+                }
             }
 
             return advanced;
@@ -1295,7 +1401,8 @@ namespace LibFopSLop.Avalonia.World
 
                     if (existing is not null)
                     {
-                        _lastStaticUpdateDetail = DescribeDifference(existing, worldObject);
+                        // Diagnostics only: keep the pair and format the difference when /status asks.
+                        _lastStaticUpdate = (existing, worldObject);
                     }
                     else if (IsAvatarOrAttachmentLocked(worldObject) == true)
                     {
@@ -1372,7 +1479,9 @@ namespace LibFopSLop.Avalonia.World
                     _staticCellEpochBumps,
                     _staticCellUnresolvedChildMarks,
                     _staticCellMarks,
-                    _lastStaticUpdateDetail);
+                    _lastStaticUpdate is { } lastStaticUpdate
+                        ? DescribeDifference(lastStaticUpdate.Existing, lastStaticUpdate.Updated)
+                        : string.Empty);
             }
         }
 
@@ -1694,34 +1803,10 @@ namespace LibFopSLop.Avalonia.World
         /// </summary>
         private void MarkDescendantsMovingLocked(WorldSceneObject movingRoot, long movingSinceRevision)
         {
+            // Walk the parent → children index (a linkset is a handful of prims) instead of scanning every
+            // object in the scene with a parent-chain walk each time a prim starts moving.
             List<Guid>? descendants = null;
-            foreach (var pair in _objects)
-            {
-                var candidate = pair.Value;
-                if (candidate.IsMoving == true || candidate.Id == movingRoot.Id)
-                {
-                    continue;
-                }
-
-                var parentLocalId = candidate.ParentLocalId;
-                for (var depth = 0; parentLocalId != 0 && depth < 64; depth++)
-                {
-                    if (parentLocalId == movingRoot.LocalId)
-                    {
-                        (descendants ??= []).Add(pair.Key);
-                        break;
-                    }
-
-                    if (_objectIdsByLocalId.TryGetValue(parentLocalId, out var parentId) == false
-                        || _objects.TryGetValue(parentId, out var parent) == false)
-                    {
-                        break;
-                    }
-
-                    parentLocalId = parent.ParentLocalId;
-                }
-            }
-
+            CollectMovingDescendantsLocked(movingRoot.LocalId, movingRoot.Id, ref descendants, 0);
             if (descendants is null)
             {
                 return;
@@ -1740,6 +1825,59 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
+        /// <summary>True when an avatar sits on this prim or on any prim linked below it. Caller holds the lock.</summary>
+        private bool CarriesSeatedAvatarLocked(uint parentLocalId, int depth)
+        {
+            if (parentLocalId == 0
+                || depth >= 8
+                || _childIdsByParentLocalId.TryGetValue(parentLocalId, out var childIds) == false)
+            {
+                return false;
+            }
+
+            foreach (var childId in childIds)
+            {
+                if (_objects.TryGetValue(childId, out var child) == false)
+                {
+                    continue;
+                }
+
+                if (child.Shape == WorldPrimitiveShape.Avatar
+                    || (child.LocalId != parentLocalId && CarriesSeatedAvatarLocked(child.LocalId, depth + 1) == true))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private void CollectMovingDescendantsLocked(uint parentLocalId, Guid rootId, ref List<Guid>? descendants, int depth)
+        {
+            if (depth >= 64 || _childIdsByParentLocalId.TryGetValue(parentLocalId, out var childIds) == false)
+            {
+                return;
+            }
+
+            foreach (var childId in childIds)
+            {
+                if (childId == rootId || _objects.TryGetValue(childId, out var child) == false)
+                {
+                    continue;
+                }
+
+                if (child.IsMoving == false && (descendants is null || descendants.Contains(childId) == false))
+                {
+                    (descendants ??= []).Add(childId);
+                }
+
+                if (child.LocalId != 0 && child.LocalId != parentLocalId)
+                {
+                    CollectMovingDescendantsLocked(child.LocalId, rootId, ref descendants, depth + 1);
+                }
+            }
+        }
+
         /// <summary>
         /// Marks the cell containing a region-space position as changed. Caller holds the lock.
         /// </summary>
@@ -1755,6 +1893,20 @@ namespace LibFopSLop.Avalonia.World
             var y = Math.Clamp((int)MathF.Floor(position.Y / StaticCellSize), 0, StaticCellGrid - 1);
             _staticCellSerials[y * StaticCellGrid + x] = ++_staticCellSerial;
             _staticCellMarks++;
+        }
+
+        /// <summary>
+        /// Diagnostics: invalidates every static cell so the next build re-tessellates and re-uploads them all,
+        /// giving upload/stall measurements a repeatable workload.
+        /// </summary>
+        public void InvalidateAllStaticCells()
+        {
+            lock (_gate)
+            {
+                MarkAllStaticCellsLocked();
+                _staticRevision++;
+                _revision++;
+            }
         }
 
         /// <summary>Invalidates every cached static cell. Caller holds the lock.</summary>
@@ -3156,6 +3308,10 @@ namespace LibFopSLop.Avalonia.World
         {
             ArgumentNullException.ThrowIfNull(texture);
 
+            // Settle the 1-bit alpha verdict outside the lock (a no-op when the decode worker already
+            // read it); the release below drops the RGBA it is computed from.
+            var isAlphaMask = texture.IsAlphaMask;
+
             lock (_gate)
             {
                 if (generation.HasValue == true && _generation != generation.Value)
@@ -3164,6 +3320,7 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 var previousHadAlpha = false;
+                var previousWasAlphaMask = false;
                 if (_textures.TryGetValue(texture.Id, out var previous) == true)
                 {
                     if (ReferenceEquals(previous, texture) || IsSameTextureVersion(previous, texture) == true)
@@ -3186,10 +3343,13 @@ namespace LibFopSLop.Avalonia.World
                         texture = texture with { Retain = true };
                     }
                     previousHadAlpha = previous.HasAlpha;
+                    previousWasAlphaMask = previous.IsAlphaMask;
                     _textureBytes -= previous.RetainedByteCount;
                 }
 
-                if (previousHadAlpha != texture.HasAlpha)
+                // A mask verdict change moves faces between the blend and alpha-tested passes, so it
+                // invalidates assembled cells exactly like a HasAlpha change.
+                if (previousHadAlpha != texture.HasAlpha || previousWasAlphaMask != isAlphaMask)
                 {
                     _textureAlphaRevision++;
                 }
@@ -3298,6 +3458,64 @@ namespace LibFopSLop.Avalonia.World
             return ReferenceEquals(previous.Rgba, incoming.Rgba)
                 && ReferenceEquals(previous.MipLevels, incoming.MipLevels)
                 && ReferenceEquals(previous.PickAlphaMask, incoming.PickAlphaMask);
+        }
+
+        /// <summary>
+        /// Memory-budget trim: evicts least-recently-used textures that are neither retained (avatar
+        /// bakes, prioritized loads) nor drawn by the renderer's last main pass until
+        /// <see cref="TextureBytes"/> is at or below <paramref name="targetBytes"/>. Drawn textures are
+        /// never evicted (the missing-texture sweep would re-request them at once, the old evict/reload
+        /// loop). Nothing is evicted before the renderer has reported its active set. Returns the bytes
+        /// released.
+        /// </summary>
+        public long TrimInactiveTextures(long targetBytes)
+        {
+            lock (_gate)
+            {
+                if (_activeTextureIds is null || _textureBytes <= targetBytes)
+                {
+                    return 0;
+                }
+
+                long released = 0;
+                var evicted = 0;
+                var alphaChanged = false;
+                var node = _textureLru.First;
+                while (node is not null && _textureBytes > targetBytes)
+                {
+                    var next = node.Next;
+                    var textureId = node.Value;
+                    if (_textures.TryGetValue(textureId, out var resident) == false)
+                    {
+                        _textureLru.Remove(node);
+                        _textureLruNodes.Remove(textureId);
+                    }
+                    else if (resident.Retain == false && _activeTextureIds.Contains(textureId) == false)
+                    {
+                        _textureLru.Remove(node);
+                        _textureLruNodes.Remove(textureId);
+                        _textures.Remove(textureId);
+                        _textureBytes -= resident.RetainedByteCount;
+                        released += resident.RetainedByteCount;
+                        evicted++;
+                        alphaChanged |= resident.HasAlpha;
+                    }
+
+                    node = next;
+                }
+
+                if (evicted > 0)
+                {
+                    _textureRevision++;
+                    _textureRevisionChanges++;
+                    if (alphaChanged == true)
+                    {
+                        _textureAlphaRevision++;
+                    }
+                }
+
+                return released;
+            }
         }
 
         /// <summary>Marks a texture as most recently used. Caller holds <see cref="_gate"/>.</summary>
@@ -3825,6 +4043,8 @@ namespace LibFopSLop.Avalonia.World
                     {
                         _cachedStaticSnapshot = CreateSnapshotLocked(includeAttachmentState: false);
                         _cachedStaticKey = key;
+                        _cachedStaticTimestamp = Stopwatch.GetTimestamp();
+                        _cachedStaticAvatarMotionBumps = _avatarMotionBumps;
                         _hasCachedStatic = true;
                     }
 
@@ -3846,6 +4066,8 @@ namespace LibFopSLop.Avalonia.World
                 var snapshot = CreateSnapshotLocked(includeAttachmentState: false);
                 _cachedStaticSnapshot = snapshot;
                 _cachedStaticKey = key;
+                _cachedStaticTimestamp = Stopwatch.GetTimestamp();
+                _cachedStaticAvatarMotionBumps = _avatarMotionBumps;
                 _hasCachedStatic = true;
                 return snapshot;
             }
@@ -3868,11 +4090,22 @@ namespace LibFopSLop.Avalonia.World
                 {
                     basis = _cachedStaticSnapshot!;
                 }
+                else if (CanReuseBasisForMotionLocked(key, requireStillAvatars: false) == true)
+                {
+                    // Only dead-reckoned poses moved since the cached basis. Moving geometry is model-space and
+                    // its transform is resolved from the live scene per draw, so the dynamic build can keep the
+                    // basis briefly instead of copying the whole object array (and rebuilding every shared
+                    // snapshot index) on each flexible rebuild while any prim is moving.
+                    basis = _cachedStaticSnapshot!;
+                    _dynamicBasisReuses++;
+                }
                 else
                 {
                     basis = CreateSnapshotLocked(includeAttachmentState: false);
                     _cachedStaticSnapshot = basis;
                     _cachedStaticKey = key;
+                    _cachedStaticTimestamp = Stopwatch.GetTimestamp();
+                    _cachedStaticAvatarMotionBumps = _avatarMotionBumps;
                     _hasCachedStatic = true;
                 }
 
@@ -3935,11 +4168,20 @@ namespace LibFopSLop.Avalonia.World
                 {
                     basis = _cachedStaticSnapshot!;
                 }
+                else if (CanReuseBasisForMotionLocked(key, requireStillAvatars: true) == true)
+                {
+                    // In-world movers advanced, but nothing worn or carrying a seated avatar did, so the overlay
+                    // builders would read identical records from a fresh copy.
+                    basis = _cachedStaticSnapshot!;
+                    _overlayBasisReuses++;
+                }
                 else
                 {
                     basis = CreateSnapshotLocked(includeAttachmentState: false);
                     _cachedStaticSnapshot = basis;
                     _cachedStaticKey = key;
+                    _cachedStaticTimestamp = Stopwatch.GetTimestamp();
+                    _cachedStaticAvatarMotionBumps = _avatarMotionBumps;
                     _hasCachedStatic = true;
                 }
 
@@ -4097,6 +4339,35 @@ namespace LibFopSLop.Avalonia.World
         private static readonly IReadOnlyDictionary<Guid, WorldTextureAsset> EmptyTextures =
             new Dictionary<Guid, WorldTextureAsset>();
 
+        // How long a dynamic build may reuse a basis whose only difference is interpolated motion; bounds
+        // how stale moving objects' build-time positions (LOD distance, batch bounds) can get.
+        private const double DynamicBasisMotionToleranceSeconds = 0.5;
+
+        public long DynamicBasisReuses => Interlocked.Read(ref _dynamicBasisReuses);
+
+        public long OverlayBasisReuses => Interlocked.Read(ref _overlayBasisReuses);
+
+        private long _overlayBasisReuses;
+
+        /// <summary>
+        /// The cached basis differs from the live scene only by interpolated motion, is recent enough, and
+        /// (when asked) no motion since then touched attachments or seated-avatar carriers.
+        /// </summary>
+        private bool CanReuseBasisForMotionLocked(SnapshotBaseKey key, bool requireStillAvatars)
+        {
+            return _hasCachedStatic == true
+                && (requireStillAvatars == false || _cachedStaticAvatarMotionBumps == _avatarMotionBumps)
+                && WithoutMotion(_cachedStaticKey).Equals(WithoutMotion(key)) == true
+                && Stopwatch.GetElapsedTime(_cachedStaticTimestamp).TotalSeconds < DynamicBasisMotionToleranceSeconds;
+        }
+
+        private static SnapshotBaseKey WithoutMotion(SnapshotBaseKey key) => key with
+        {
+            MotionRevision = 0,
+            MotionTransformBumps = 0,
+            ObjectTransformVersion = key.ObjectTransformVersion - key.MotionTransformBumps,
+        };
+
         private SnapshotBaseKey CaptureKeyLocked()
         {
             return new SnapshotBaseKey(
@@ -4109,6 +4380,7 @@ namespace LibFopSLop.Avalonia.World
                 _objectTransformVersion,
                 _snapshotContentVersion,
                 _motionRevision,
+                _motionTransformBumps,
                 _waterHeight,
                 _wind,
                 _terrainMaterial);
@@ -4319,6 +4591,27 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 return _generation;
+            }
+        }
+
+        /// <summary>
+        /// Shallow snapshot of the avatar root objects only, in the same order <see cref="CaptureAvatarForest"/>
+        /// visits them. Per-frame consumers that need current avatar records but not their attachments use
+        /// this instead of walking every worn linkset under the scene lock.
+        /// </summary>
+        public void CaptureAvatarRoots(List<WorldSceneObject> destination)
+        {
+            ArgumentNullException.ThrowIfNull(destination);
+            lock (_gate)
+            {
+                destination.Clear();
+                foreach (var avatarId in _avatarIds)
+                {
+                    if (_objects.TryGetValue(avatarId, out var worldObject) == true)
+                    {
+                        destination.Add(worldObject);
+                    }
+                }
             }
         }
 

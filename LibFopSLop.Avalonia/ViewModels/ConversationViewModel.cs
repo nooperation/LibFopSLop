@@ -38,7 +38,17 @@ namespace LibFopSLop.Avalonia.ViewModels
             new ImmutableSolidColorBrush(Color.Parse("#5E6B7A")),
         ];
 
-        private readonly DispatcherTimer _typingTimer;
+        /// <summary>Most rows a transcript keeps; the oldest rows are dropped beyond this.</summary>
+        public const int MaxTranscriptMessages = 1000;
+
+        /// <summary>Most rows one history page may insert.</summary>
+        public const int MaxHistoryPageMessages = 100;
+
+        private static readonly TimeSpan HistoryDuplicateWindow = TimeSpan.FromMinutes(5);
+
+        private readonly ChatMessageCollection _messages = new();
+        private readonly ChatMessageCollection _displayMessages = new();
+        private DispatcherTimer? _typingTimer;
         private string _title;
         private int _unreadCount;
         private string _draft = string.Empty;
@@ -59,15 +69,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             Kind = kind;
             TargetId = targetId;
             _title = title;
-            Messages = new ObservableCollection<ChatMessage>();
-            DisplayMessages = new ObservableCollection<ChatMessage>();
             Participants = new ObservableCollection<ChatParticipantViewModel>();
-            _typingTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
-            _typingTimer.Tick += (_, _) =>
-            {
-                _typingTimer.Stop();
-                TypingText = string.Empty;
-            };
         }
 
         public ConversationKind Kind { get; }
@@ -136,10 +138,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        public ObservableCollection<ChatMessage> Messages { get; }
+        public ObservableCollection<ChatMessage> Messages => _messages;
 
         /// <summary>The messages currently shown, after the transcript find filter.</summary>
-        public ObservableCollection<ChatMessage> DisplayMessages { get; }
+        public ObservableCollection<ChatMessage> DisplayMessages => _displayMessages;
 
         public ObservableCollection<ChatParticipantViewModel> Participants { get; }
 
@@ -190,10 +192,19 @@ namespace LibFopSLop.Avalonia.ViewModels
         public bool ContainsRecentMessage(Guid senderId, string text, TimeSpan window)
         {
             var now = DateTimeOffset.Now;
-            return Messages.Any(message =>
-                message.SenderId == senderId
-                && string.Equals(message.Text, text, StringComparison.Ordinal)
-                && now - message.Timestamp < window);
+            // Newest rows first: a recent match is almost always near the end.
+            for (var index = _messages.Count - 1; index >= 0; index--)
+            {
+                var message = _messages[index];
+                if (message.SenderId == senderId
+                    && string.Equals(message.Text, text, StringComparison.Ordinal)
+                    && now - message.Timestamp < window)
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         public void SetParticipants(IEnumerable<ChatParticipantViewModel> participants)
@@ -212,27 +223,48 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         /// <summary>
         /// Inserts older history before the live transcript, keeping the newest 100 rows and
-        /// avoiding a history page that repeats a message already shown.
+        /// avoiding a history page that repeats a message already shown. The page lands as one
+        /// collection reset so the transcript renders once.
         /// </summary>
         public void PrependHistory(IEnumerable<ChatMessage> history)
         {
-            var incoming = history.TakeLast(100).ToArray();
-            for (var index = incoming.Length - 1; index >= 0; index--)
+            var incoming = history.TakeLast(MaxHistoryPageMessages).ToArray();
+            if (incoming.Length > 0)
             {
-                var message = incoming[index];
-                var duplicate = Messages.Any(existing =>
-                    existing.SenderId == message.SenderId
-                    && string.Equals(existing.Text, message.Text, StringComparison.Ordinal)
-                    && Math.Abs((existing.Timestamp - message.Timestamp).TotalMinutes) < 5);
-                if (duplicate)
+                // Sender and text index of every row already shown (and every accepted history row),
+                // with their timestamps, so each duplicate check is one lookup.
+                var seen = new Dictionary<(Guid SenderId, string Text), List<DateTimeOffset>>();
+                foreach (var existing in _messages)
                 {
-                    continue;
+                    RememberHistoryKey(seen, existing);
                 }
 
-                Messages.Insert(0, message);
-                if (MatchesFilter(message))
+                var accepted = new List<ChatMessage>(incoming.Length);
+                for (var index = incoming.Length - 1; index >= 0; index--)
                 {
-                    DisplayMessages.Insert(0, message);
+                    var message = incoming[index];
+                    if (IsHistoryDuplicate(seen, message) == true)
+                    {
+                        continue;
+                    }
+
+                    accepted.Add(message);
+                    RememberHistoryKey(seen, message);
+                }
+
+                if (accepted.Count > 0)
+                {
+                    accepted.Reverse();
+                    var combined = new List<ChatMessage>(accepted.Count + _messages.Count);
+                    combined.AddRange(accepted);
+                    combined.AddRange(_messages);
+                    if (combined.Count > MaxTranscriptMessages)
+                    {
+                        combined.RemoveRange(0, combined.Count - MaxTranscriptMessages);
+                    }
+
+                    _messages.ReplaceAll(combined);
+                    _displayMessages.ReplaceAll(combined.Where(MatchesFilter).ToList());
                 }
             }
 
@@ -377,12 +409,13 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public void AddMessage(ChatMessage message, bool markUnread, bool isActive, bool updateTitleFromSender = false)
         {
-            Messages.Add(message);
+            _messages.Add(message);
             if (MatchesFilter(message))
             {
-                DisplayMessages.Add(message);
+                _displayMessages.Add(message);
             }
 
+            TrimToCapacity();
             OnPropertyChanged(nameof(IsEmpty));
             if (updateTitleFromSender && !string.IsNullOrWhiteSpace(message.SenderName) && !message.IsOwn)
             {
@@ -413,20 +446,39 @@ namespace LibFopSLop.Avalonia.ViewModels
             if (typing && !string.IsNullOrWhiteSpace(senderName))
             {
                 TypingText = $"{senderName} is typing…";
-                _typingTimer.Stop();
-                _typingTimer.Start();
+                var timer = EnsureTypingTimer();
+                timer.Stop();
+                timer.Start();
             }
             else
             {
-                _typingTimer.Stop();
+                _typingTimer?.Stop();
                 TypingText = string.Empty;
             }
         }
 
         public void ClearTyping()
         {
-            _typingTimer.Stop();
+            _typingTimer?.Stop();
             TypingText = string.Empty;
+        }
+
+        /// <summary>Created on first use so a conversation can be built without a UI dispatcher.</summary>
+        private DispatcherTimer EnsureTypingTimer()
+        {
+            if (_typingTimer is { } existing)
+            {
+                return existing;
+            }
+
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+            timer.Tick += (_, _) =>
+            {
+                timer.Stop();
+                TypingText = string.Empty;
+            };
+            _typingTimer = timer;
+            return timer;
         }
 
         public string LastMessagePreview => Messages.Count == 0
@@ -452,13 +504,76 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void RebuildDisplayMessages()
         {
-            DisplayMessages.Clear();
-            foreach (var message in Messages)
+            // One reset instead of a clear plus one notification (and transcript update) per row.
+            _displayMessages.ReplaceAll(_messages.Where(MatchesFilter).ToList());
+        }
+
+        /// <summary>Drops the oldest rows beyond <see cref="MaxTranscriptMessages"/>.</summary>
+        private void TrimToCapacity()
+        {
+            while (_messages.Count > MaxTranscriptMessages)
             {
-                if (MatchesFilter(message))
+                var oldest = _messages[0];
+                _messages.RemoveAt(0);
+                // The displayed rows are an ordered subset of all rows, so a dropped row that is
+                // displayed is always the first displayed row.
+                if (_displayMessages.Count > 0 && ReferenceEquals(_displayMessages[0], oldest) == true)
                 {
-                    DisplayMessages.Add(message);
+                    _displayMessages.RemoveAt(0);
                 }
+            }
+        }
+
+        private static void RememberHistoryKey(
+            Dictionary<(Guid SenderId, string Text), List<DateTimeOffset>> seen,
+            ChatMessage message)
+        {
+            var key = (message.SenderId, message.Text);
+            if (seen.TryGetValue(key, out var timestamps) == false)
+            {
+                timestamps = new List<DateTimeOffset>(1);
+                seen[key] = timestamps;
+            }
+
+            timestamps.Add(message.Timestamp);
+        }
+
+        private static bool IsHistoryDuplicate(
+            Dictionary<(Guid SenderId, string Text), List<DateTimeOffset>> seen,
+            ChatMessage message)
+        {
+            if (seen.TryGetValue((message.SenderId, message.Text), out var timestamps) == false)
+            {
+                return false;
+            }
+
+            foreach (var timestamp in timestamps)
+            {
+                if (Math.Abs((timestamp - message.Timestamp).TotalMinutes) < HistoryDuplicateWindow.TotalMinutes)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>An observable list that can replace its whole contents with one reset notification.</summary>
+        private sealed class ChatMessageCollection : ObservableCollection<ChatMessage>
+        {
+            public void ReplaceAll(IReadOnlyList<ChatMessage> items)
+            {
+                CheckReentrancy();
+                Items.Clear();
+                foreach (var item in items)
+                {
+                    Items.Add(item);
+                }
+
+                OnPropertyChanged(new System.ComponentModel.PropertyChangedEventArgs(nameof(Count)));
+                OnPropertyChanged(new System.ComponentModel.PropertyChangedEventArgs("Item[]"));
+                OnCollectionChanged(new System.Collections.Specialized.NotifyCollectionChangedEventArgs(
+                    System.Collections.Specialized.NotifyCollectionChangedAction.Reset));
             }
         }
     }

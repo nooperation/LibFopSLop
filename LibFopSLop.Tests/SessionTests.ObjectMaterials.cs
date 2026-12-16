@@ -139,6 +139,8 @@ namespace LibFopSLop.Tests
                 var cached = client.Objects.GetMaterialOverride(s_objectId);
                 Assert.NotNull(cached);
                 Assert.Equal(2, cached.Faces.Count);
+                // Unchanged overrides return the same instance so the renderer can skip re-decoding faces.
+                Assert.Same(cached, client.Objects.GetMaterialOverride(GridFixture.RegionHandle, 9));
 
                 // The viewer replaces the whole override list: faces absent from "te" are reset.
                 var replacement = $$"""{id:i9,te:[i3],od:[{ec:[r0,r0.5,r1,r1]}]}""";

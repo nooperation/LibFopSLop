@@ -1700,6 +1700,33 @@ public sealed class WorldSceneTests
     }
 
     [Fact]
+    public void AvatarRootCaptureMatchesTheForestAvatarsWithoutAttachments()
+    {
+        var scene = new WorldScene();
+        var first = Guid.NewGuid();
+        var second = Guid.NewGuid();
+        scene.AddOrUpdate(CreateObject(first, Vector3.Zero) with { Shape = WorldPrimitiveShape.Avatar, LocalId = 10 });
+        scene.AddOrUpdate(CreateObject(Guid.NewGuid(), Vector3.One) with { LocalId = 11, ParentLocalId = 10, AttachmentPoint = 1 });
+        scene.AddOrUpdate(CreateObject(second, new Vector3(3, 0, 0)) with { Shape = WorldPrimitiveShape.Avatar, LocalId = 20 });
+        scene.AddOrUpdate(CreateObject(Guid.NewGuid(), new Vector3(9, 0, 0)) with { LocalId = 30 });
+
+        var forest = new List<WorldSceneObject>();
+        var roots = new List<WorldSceneObject> { CreateObject(Guid.NewGuid(), Vector3.Zero) };
+        scene.CaptureAvatarForest(forest);
+        scene.CaptureAvatarRoots(roots);
+
+        Assert.Equal(
+            forest.Where(item => item.Shape == WorldPrimitiveShape.Avatar).Select(item => item.Id),
+            roots.Select(item => item.Id));
+        Assert.Equal(2, roots.Count);
+
+        // The captured record is the current one, so per-frame consumers see fresh positions.
+        scene.AddOrUpdate(CreateObject(second, new Vector3(4, 0, 0)) with { Shape = WorldPrimitiveShape.Avatar, LocalId = 20 });
+        scene.CaptureAvatarRoots(roots);
+        Assert.Equal(new Vector3(4, 0, 0), roots.Single(item => item.Id == second).Position);
+    }
+
+    [Fact]
     public void ReplaceObjectsRebuildsTheAvatarForestIndex()
     {
         var scene = new WorldScene();
@@ -1755,14 +1782,23 @@ public sealed class WorldSceneTests
             LocalId = 61,
             ParentLocalId = 60,
         };
+        // A nested descendant (e.g. a seated avatar's attachment chain or nested link) and an unrelated prim.
+        var grandchildId = Guid.NewGuid();
+        var grandchild = CreateObject(grandchildId, new Vector3(0, 0.5f, 0)) with { LocalId = 62, ParentLocalId = 61 };
+        var otherId = Guid.NewGuid();
+        var other = CreateObject(otherId, new Vector3(30, 30, 10)) with { LocalId = 70 };
         scene.AddOrUpdate(root);
         scene.AddOrUpdate(child);
+        scene.AddOrUpdate(grandchild);
+        scene.AddOrUpdate(other);
 
         scene.AddOrUpdate(root with { Position = new Vector3(12, 10, 10) });
 
         var snapshot = scene.Capture();
         Assert.True(Assert.Single(snapshot.Objects, worldObject => worldObject.Id == rootId).IsMoving);
         Assert.True(Assert.Single(snapshot.Objects, worldObject => worldObject.Id == childId).IsMoving);
+        Assert.True(Assert.Single(snapshot.Objects, worldObject => worldObject.Id == grandchildId).IsMoving);
+        Assert.False(Assert.Single(snapshot.Objects, worldObject => worldObject.Id == otherId).IsMoving);
         Assert.True(scene.HasMovingObjects);
 
         var revision = snapshot.Revision;
@@ -2343,7 +2379,10 @@ public sealed class WorldSceneTests
             staticCellCache: cache,
             reuseStaticCells: true);
         var alphaCell = Assert.Single(alpha.StaticCells, layout => layout.CellIndex == 0);
-        Assert.NotSame(coldCell.PackedVertices, alphaCell.PackedVertices);
+        // Identical fragments: the immutable vertex-side arrays are shared, only batches are rebuilt.
+        Assert.Same(coldCell.PackedVertices, alphaCell.PackedVertices);
+        Assert.NotSame(coldCell.LocalIndices, alphaCell.LocalIndices);
+        Assert.False(alphaCell.Reused);
         Assert.Contains(alphaCell.LocalBatches, batch => batch.Material.AlphaMode == WorldAlphaMode.Blend);
 
         var fresh = WorldMeshBuilder.Build(
@@ -3609,6 +3648,106 @@ public sealed class WorldSceneTests
         Assert.True(mesh.Batches[1].SortCenter.X > mesh.Batches[2].SortCenter.X);
     }
 
+    private static WorldTextureAsset CreateAlphaTexture(Guid id, Func<int, int, byte> alpha)
+    {
+        const int Size = 8;
+        var rgba = new byte[Size * Size * 4];
+        for (var y = 0; y < Size; y++)
+        {
+            for (var x = 0; x < Size; x++)
+            {
+                var offset = ((y * Size) + x) * 4;
+                rgba[offset] = rgba[offset + 1] = rgba[offset + 2] = 200;
+                rgba[offset + 3] = alpha(x, y);
+            }
+        }
+
+        var hasAlpha = Enumerable.Range(0, Size * Size).Any(pixel => rgba[(pixel * 4) + 3] < 254);
+        return new WorldTextureAsset(id, Size, Size, rgba, hasAlpha);
+    }
+
+    [Fact]
+    public void BinaryAlphaTextureRendersAlphaTestedAndSoftAlphaBlends()
+    {
+        var maskId = Guid.NewGuid();
+        var softId = Guid.NewGuid();
+        var glowingId = Guid.NewGuid();
+        var scene = new WorldScene();
+        scene.AddOrUpdate(CreateObject(Guid.NewGuid(), Vector3.Zero) with
+        {
+            LocalId = 1,
+            FaceMaterials = [new WorldSurfaceMaterial { TextureId = maskId }],
+        });
+        scene.AddOrUpdate(CreateObject(Guid.NewGuid(), new Vector3(3, 0, 0)) with
+        {
+            LocalId = 2,
+            FaceMaterials = [new WorldSurfaceMaterial { TextureId = softId }],
+        });
+        scene.AddOrUpdate(CreateObject(Guid.NewGuid(), new Vector3(6, 0, 0)) with
+        {
+            LocalId = 3,
+            // Glowing faces never auto-mask (LLFace::canRenderAsMask).
+            FaceMaterials = [new WorldSurfaceMaterial { TextureId = glowingId, Glow = 0.2f }],
+        });
+        var generation = scene.Capture().Generation;
+        // 2x2-coherent cut-out alpha: a 1-bit mask. A smooth ramp is mid-range alpha.
+        Assert.True(scene.ApplyTexture(generation, CreateAlphaTexture(maskId, (x, _) => x < 4 ? (byte)0 : (byte)255)));
+        Assert.True(scene.ApplyTexture(generation, CreateAlphaTexture(softId, (x, _) => (byte)(x * 32))));
+        Assert.True(scene.ApplyTexture(generation, CreateAlphaTexture(glowingId, (x, _) => x < 4 ? (byte)0 : (byte)255)));
+
+        foreach (var filter in new[] { WorldGeometryFilter.Static, WorldGeometryFilter.All })
+        {
+            var mesh = WorldMeshBuilder.Build(
+                scene.Capture(),
+                Vector3.Zero,
+                64,
+                includeAvatars: false,
+                geometryFilter: filter,
+                staticCellCache: filter == WorldGeometryFilter.Static ? new WorldStaticCellCache() : null);
+            var batches = filter == WorldGeometryFilter.Static
+                ? mesh.StaticCells.SelectMany(cell => cell.LocalBatches).ToList()
+                : mesh.Batches.ToList();
+
+            var masked = Assert.Single(batches, batch => batch.Material.TextureId == maskId);
+            Assert.Equal(WorldAlphaMode.Mask, masked.Material.AlphaMode);
+            Assert.Equal(WorldSurfaceMaterial.AutoAlphaMaskCutoff, masked.Material.AlphaCutoff);
+            Assert.Equal(WorldAlphaMode.Blend, Assert.Single(batches, batch => batch.Material.TextureId == softId).Material.AlphaMode);
+            Assert.Equal(WorldAlphaMode.Blend, Assert.Single(batches, batch => batch.Material.TextureId == glowingId).Material.AlphaMode);
+        }
+    }
+
+    [Fact]
+    public void AlphaMaskVerdictChangeAdvancesTheTextureAlphaRevision()
+    {
+        var textureId = Guid.NewGuid();
+        var scene = new WorldScene();
+        var generation = scene.Capture().Generation;
+        Assert.True(scene.ApplyTexture(generation, CreateAlphaTexture(textureId, (x, _) => x < 4 ? (byte)0 : (byte)255)));
+        var maskRevision = scene.Capture().TextureAlphaRevision;
+
+        // Still HasAlpha, but no longer 1-bit: the face moves from the alpha-tested to the blend pass.
+        Assert.True(scene.ApplyTexture(generation, CreateAlphaTexture(textureId, (x, _) => (byte)(x * 32))));
+
+        Assert.True(scene.Capture().TextureAlphaRevision > maskRevision);
+    }
+
+    [Fact]
+    public void AutoAlphaMaskHonoursTheFaceAndCallerGates()
+    {
+        var texture = CreateAlphaTexture(Guid.NewGuid(), (x, _) => x < 4 ? (byte)0 : (byte)255);
+        var material = new WorldSurfaceMaterial { TextureId = texture.Id };
+
+        Assert.True(texture.IsAlphaMask);
+        Assert.Same(material.WithAutoAlphaMask(), material.ResolveTextureAlpha(texture, allowAutoMask: true));
+        // Rigged/HUD callers do not opt in; neither do faces with face alpha, PBR or a legacy material.
+        Assert.Equal(WorldAlphaMode.Blend, material.ResolveTextureAlpha(texture).AlphaMode);
+        Assert.Equal(WorldAlphaMode.Blend, (material with { Color = new Vector4(1, 1, 1, 0.99f) }).ResolveTextureAlpha(texture, true).AlphaMode);
+        Assert.Equal(WorldAlphaMode.Blend, (material with { PbrMaterialId = Guid.NewGuid() }).ResolveTextureAlpha(texture, true).AlphaMode);
+        Assert.Equal(WorldAlphaMode.Blend, (material with { LegacyMaterialId = Guid.NewGuid() }).ResolveTextureAlpha(texture, true).AlphaMode);
+        // The verdict survives the RGBA release WorldScene performs once the BC payload is resident.
+        Assert.True((texture with { Rgba = [] }).IsAlphaMask);
+    }
+
     [Fact]
     public void DecodedTextureAlphaPromotesOpaqueMaterialToBlend()
     {
@@ -3650,6 +3789,42 @@ public sealed class WorldSceneTests
         Assert.Equal(compressed.ByteCount, scene.TextureCompressedBytes);
         Assert.Equal(1, scene.ReleasedTexturePixels);
         Assert.False(scene.ReleaseTexturePixels(textureId));
+    }
+
+    [Fact]
+    public void TexturesAppliedBeforeTheContextReleaseTheirPixelsOnceBcIsConfirmed()
+    {
+        var previous = WorldTextureCompressionSupport.BcAvailable;
+        try
+        {
+            // Login streams textures before the world view creates its GL context, so BC is not yet known.
+            WorldTextureCompressionSupport.BcAvailable = false;
+            var scene = new WorldScene();
+            var opaqueId = Guid.NewGuid();
+            var maskId = Guid.NewGuid();
+            var compressed = new WorldCompressedTexture(WorldTextureCompression.Bc3, 8, 8, [new byte[64]]);
+            scene.ApplyTexture(new WorldTextureAsset(opaqueId, 8, 8, new byte[8 * 8 * 4], false) { Compressed = compressed });
+            scene.ApplyTexture(CreateAlphaTexture(maskId, (x, _) => x < 4 ? (byte)0 : (byte)255) with { Compressed = compressed });
+            Assert.Equal(0, scene.ReleasedTexturePixels);
+            Assert.Equal(0, scene.ReleaseCompressedTexturePixels());
+
+            WorldTextureCompressionSupport.BcAvailable = true;
+            Assert.Equal(2, scene.ReleaseCompressedTexturePixels());
+
+            // Only the BC payloads plus the 8-byte packed pick mask remain (the RGBA was 2 x 256 bytes).
+            Assert.Equal((2 * compressed.ByteCount) + 8, scene.TextureBytes);
+            Assert.True(scene.TryGetTexture(maskId, out var mask));
+            Assert.NotNull(mask);
+            Assert.Empty(mask.Rgba);
+            // The official 1-bit verdict and the pick mask survive the pixel release.
+            Assert.True(mask.IsAlphaMask);
+            Assert.NotNull(mask.PickAlphaMask);
+            Assert.Equal(0, scene.ReleaseCompressedTexturePixels());
+        }
+        finally
+        {
+            WorldTextureCompressionSupport.BcAvailable = previous;
+        }
     }
 
     [Fact]

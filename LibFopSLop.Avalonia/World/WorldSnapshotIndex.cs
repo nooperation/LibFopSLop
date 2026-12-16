@@ -33,6 +33,14 @@ namespace LibFopSLop.Avalonia.World
         /// </summary>
         private sealed class TransformCache(Dictionary<uint, WorldSceneObject> objectsByLocalId)
         {
+            // Linksets nest one level and attachments a few more; anything deeper is a parent cycle.
+            private const int MaximumChainDepth = 64;
+
+            // Per-thread chain scratch: a fresh List/HashSet per resolve was ~2.5 MB/s of garbage, because
+            // every new snapshot starts an empty cache and re-resolves the whole scene.
+            [ThreadStatic]
+            private static List<(WorldSceneObject Object, Matrix4x4 Local)>? t_chain;
+
             private readonly ConcurrentDictionary<uint, (WorldSceneObject Object, Matrix4x4 Rigid)> _rigid = new();
 
             public bool TryResolve(WorldSceneObject worldObject, out Matrix4x4 transform)
@@ -57,8 +65,8 @@ namespace LibFopSLop.Avalonia.World
             {
                 // Walk up to a memoized ancestor (or a root/missing parent), then compose back down in
                 // the same association as SecondLifeCoordinates.ResolveRigidTransform's recursion.
-                var chain = new List<(WorldSceneObject Object, Matrix4x4 Local)>();
-                var visiting = new HashSet<uint>();
+                var chain = t_chain ??= new List<(WorldSceneObject Object, Matrix4x4 Local)>(8);
+                chain.Clear();
                 var current = worldObject;
                 var hasParentRigid = false;
                 var parentRigid = Matrix4x4.Identity;
@@ -77,8 +85,9 @@ namespace LibFopSLop.Avalonia.World
                         break;
                     }
 
-                    if (visiting.Add(current.LocalId) == false)
+                    if (chain.Count >= MaximumChainDepth)
                     {
+                        chain.Clear();
                         resolved = default;
                         return false;
                     }
@@ -108,6 +117,8 @@ namespace LibFopSLop.Avalonia.World
 
                     _rigid[entryObject.LocalId] = (entryObject, rigid);
                 }
+
+                chain.Clear();
 
                 resolved = (worldObject, rigid);
                 return true;

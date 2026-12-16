@@ -578,7 +578,7 @@ namespace LibFopSLop.Client
 
             foreach (var message in input.Batch.Messages)
             {
-                if (Environment.GetEnvironmentVariable("LIBFOPSLOP_TRACE_EQ") == "1")
+                if (ClientTraceSwitches.EventQueue)
                 {
                     Console.Error.WriteLine($"[eq] {message.Name}");
                 }

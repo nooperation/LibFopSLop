@@ -59,6 +59,27 @@ public sealed class ScenePositionResolverTests
         Assert.Null(ScenePositionResolver.ResolveSeatedAvatarPosition(avatar, []));
     }
 
+    [Fact]
+    public void KeyedLookupMatchesTheListOverloadAndStopsParentCycles()
+    {
+        var rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 2);
+        var root = Snapshot(localId: 100, parentLocalId: 0, new Vector3(10, 10, 0), rotation);
+        var seat = Snapshot(localId: 101, parentLocalId: 100, new Vector3(2, 0, 0), Quaternion.Identity);
+        var avatar = new SceneEntity(Guid.NewGuid(), 0, 600, 101, new Vector3(0, 0, 1));
+        var table = new Dictionary<uint, WorldObjectSnapshot> { [100] = root, [101] = seat };
+
+        var keyed = ScenePositionResolver.ResolveSeatedAvatarTransform(avatar, localId => table.GetValueOrDefault(localId));
+        var listed = ScenePositionResolver.ResolveSeatedAvatarTransform(avatar, [root, seat]);
+        Assert.Equal(listed, keyed);
+
+        // A malformed two-prim parent cycle must terminate instead of recursing forever.
+        var a = Snapshot(localId: 200, parentLocalId: 201, new Vector3(1, 0, 0), Quaternion.Identity);
+        var b = Snapshot(localId: 201, parentLocalId: 200, new Vector3(1, 0, 0), Quaternion.Identity);
+        var cyclic = new Dictionary<uint, WorldObjectSnapshot> { [200] = a, [201] = b };
+        var seated = new SceneEntity(Guid.NewGuid(), 0, 601, 200, Vector3.Zero);
+        Assert.NotNull(ScenePositionResolver.ResolveSeatedAvatarTransform(seated, localId => cyclic.GetValueOrDefault(localId)));
+    }
+
     private static WorldObjectSnapshot Snapshot(
         uint localId,
         uint parentLocalId,

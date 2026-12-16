@@ -1,9 +1,7 @@
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using Avalonia.Media.Imaging;
-using Avalonia.Threading;
 
 namespace LibFopSLop.Avalonia.Services
 {
@@ -14,12 +12,18 @@ namespace LibFopSLop.Avalonia.Services
     public sealed class MapTileService
     {
         // The world map keeps panning as the user explores; without a bound every tile ever fetched
-        // stays decoded for the session (a 256 px RGBA tile is 256 KB, so a long panning session is GBs).
+        // stays cached for the session. The service keeps only the compressed JPEG bytes (tens of KB per
+        // tile, versus 256 KB decoded); each request decodes a fresh bitmap off the UI thread that the
+        // caller owns and may dispose (MapTileView disposes evicted tiles), so a shared cached bitmap can
+        // never be handed out after another view disposed it.
         private const int MaximumCachedTiles = 512;
+        private const long MaximumCachedTileBytes = 32L * 1024 * 1024;
         private static readonly HttpClient HttpClient = CreateHttpClient();
-        private readonly ConcurrentDictionary<(int Zoom, int X, int Y), Task<Bitmap?>> _tiles = new();
-        private readonly ConcurrentDictionary<(int Zoom, int X, int Y), long> _tileAccess = new();
-        private long _accessSequence;
+        private readonly UiImageCache<(int Zoom, int X, int Y), byte[]> _tiles =
+            new(MaximumCachedTiles, MaximumCachedTileBytes, bytes => bytes.LongLength, "mapTiles");
+
+        /// <summary>The bounded tile cache, for <see cref="MemoryBudget"/> registration.</summary>
+        public ITrimmableCache TrimmableCache => _tiles;
 
         public MapTileService(string baseUrl = "https://map.secondlife.com/")
         {
@@ -36,9 +40,13 @@ namespace LibFopSLop.Avalonia.Services
             return GetTileAsync(level, tileX, tileY, cancellationToken);
         }
 
-        /// <summary>Decoded tiles currently retained by the service cache.</summary>
+        /// <summary>Compressed tiles currently retained by the service cache.</summary>
         public int CachedTileCount => _tiles.Count;
 
+        /// <summary>
+        /// Returns a newly decoded bitmap for the tile, owned by the caller. The download is shared and
+        /// cached; the JPEG decode runs on a pool thread under <see cref="UiImageDecodeGate.Shared"/>.
+        /// </summary>
         public async Task<Bitmap?> GetTileAsync(int zoom, int tileX, int tileY, CancellationToken cancellationToken)
         {
             var level = MapTileMath.ClampZoom(zoom);
@@ -47,44 +55,28 @@ namespace LibFopSLop.Avalonia.Services
             var key = (level, alignedX, alignedY);
             var task = _tiles.GetOrAdd(
                 key,
-                tileKey => LoadTileAsync(tileKey.Zoom, tileKey.X, tileKey.Y));
-            _tileAccess[key] = Interlocked.Increment(ref _accessSequence);
-            TrimCompletedTiles();
+                tileKey => DownloadTileAsync(tileKey.Zoom, tileKey.X, tileKey.Y));
 
             try
             {
-                return await task.WaitAsync(cancellationToken).ConfigureAwait(true);
+                var bytes = await task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                if (bytes is not { Length: > 0 })
+                {
+                    return null;
+                }
+
+                return await UiImageDecodeGate.Shared
+                    .RunAsync(() => DecodeTile(bytes), cancellationToken)
+                    .ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
                 return null;
             }
-        }
-
-        /// <summary>
-        /// Evicts the oldest completed tiles once the cache exceeds its cap. In-flight tasks are kept
-        /// (removing them would duplicate downloads); the callers hold their own Task reference, so
-        /// eviction never cancels a fetch that is already being awaited.
-        /// </summary>
-        private void TrimCompletedTiles()
-        {
-            if (_tiles.Count <= MaximumCachedTiles)
+            catch (Exception exception) when (exception is not OutOfMemoryException)
             {
-                return;
-            }
-
-            foreach (var pair in _tileAccess.OrderBy(pair => pair.Value))
-            {
-                if (_tiles.Count <= MaximumCachedTiles)
-                {
-                    break;
-                }
-
-                if (_tiles.TryGetValue(pair.Key, out var task) == true && task.IsCompleted == true)
-                {
-                    _tiles.TryRemove(pair.Key, out _);
-                    _tileAccess.TryRemove(pair.Key, out _);
-                }
+                Debug.WriteLine($"Map tile {level}/{alignedX}/{alignedY} could not be decoded: {exception.Message}");
+                return null;
             }
         }
 
@@ -93,7 +85,13 @@ namespace LibFopSLop.Avalonia.Services
             return $"{BaseUrl}map-{zoom}-{tileX}-{tileY}-objects.jpg";
         }
 
-        private async Task<Bitmap?> LoadTileAsync(int zoom, int tileX, int tileY)
+        private static Bitmap DecodeTile(byte[] bytes)
+        {
+            using var stream = new MemoryStream(bytes, writable: false);
+            return new Bitmap(stream);
+        }
+
+        private async Task<byte[]?> DownloadTileAsync(int zoom, int tileX, int tileY)
         {
             try
             {
@@ -101,16 +99,7 @@ namespace LibFopSLop.Avalonia.Services
                 var bytes = await HttpClient
                     .GetByteArrayAsync(GetTileUrl(zoom, tileX, tileY), timeout.Token)
                     .ConfigureAwait(false);
-                if (bytes.Length == 0)
-                {
-                    return null;
-                }
-
-                return await Dispatcher.UIThread.InvokeAsync(() =>
-                {
-                    using var stream = new MemoryStream(bytes, writable: false);
-                    return new Bitmap(stream);
-                });
+                return bytes.Length == 0 ? null : bytes;
             }
             catch (Exception exception)
             {

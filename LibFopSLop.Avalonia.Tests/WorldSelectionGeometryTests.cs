@@ -327,6 +327,62 @@ public sealed class WorldSelectionGeometryTests
     }
 
     [Fact]
+    public void ModelTransformsResolveOncePerObjectRunWithInverseTransposeNormals()
+    {
+        var firstId = Guid.NewGuid();
+        var secondId = Guid.NewGuid();
+        var transforms = new Dictionary<Guid, Matrix4x4>
+        {
+            [firstId] = Matrix4x4.CreateScale(2, 1, 4) * Matrix4x4.CreateRotationY(0.7f) * Matrix4x4.CreateTranslation(1, 2, 3),
+            [secondId] = Matrix4x4.CreateRotationX(-1.1f) * Matrix4x4.CreateTranslation(-5, 0, 2),
+        };
+        var calls = 0;
+        var vertices = new List<WorldVertex>();
+        foreach (var id in new[] { firstId, firstId, secondId })
+        {
+            vertices.Add(CreateVertex(new Vector3(0, 0, 0), id, id));
+            vertices.Add(CreateVertex(new Vector3(1, 0, 0), id, id));
+            vertices.Add(CreateVertex(new Vector3(0, 1, 0), id, id));
+        }
+
+        var mesh = new WorldMesh(
+            [.. vertices],
+            [.. Enumerable.Range(0, vertices.Count).Select(index => (uint)index)],
+            [
+                new WorldDrawBatch(0, vertices.Count, new WorldSurfaceMaterial(), Vector3.Zero, false, Array.Empty<Guid>(), Array.Empty<float>(), Array.Empty<float>())
+                {
+                    ModelObjectId = firstId,
+                },
+            ],
+            NoTextures,
+            12);
+
+        var geometry = WorldSelectionGeometry.Extract(
+            null,
+            mesh,
+            new HashSet<Guid> { firstId, secondId },
+            id =>
+            {
+                calls++;
+                return transforms[id];
+            });
+
+        Assert.Equal(vertices.Count, geometry.VertexCount);
+        Assert.True(calls <= 2, $"model transform resolved {calls} times for two contiguous objects");
+        for (var index = 0; index < vertices.Count; index++)
+        {
+            var model = transforms[vertices[index].ModelObjectId];
+            Assert.True(Matrix4x4.Invert(model, out var inverse));
+            var expectedNormal = Vector3.Normalize(Vector3.TransformNormal(Vector3.UnitZ, Matrix4x4.Transpose(inverse)));
+            var expectedPosition = Vector3.Transform(vertices[index].Position, model);
+            var position = new Vector3(geometry.Positions[index * 3], geometry.Positions[index * 3 + 1], geometry.Positions[index * 3 + 2]);
+            var normal = new Vector3(geometry.Normals[index * 3], geometry.Normals[index * 3 + 1], geometry.Normals[index * 3 + 2]);
+            Assert.True(Vector3.Distance(expectedPosition, position) < 0.0001f);
+            Assert.True(Vector3.Distance(expectedNormal, normal) < 0.0001f);
+        }
+    }
+
+    [Fact]
     public void TerrainVerticesWithAnEmptyObjectIdAreExcluded()
     {
         var selectedId = Guid.NewGuid();

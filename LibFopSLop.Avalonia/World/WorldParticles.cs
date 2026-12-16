@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.InteropServices;
 
 namespace LibFopSLop.Avalonia.World
 {
@@ -199,6 +200,9 @@ namespace LibFopSLop.Avalonia.World
 
         private readonly Dictionary<Guid, EmitterState> _emitters = [];
         private readonly List<Particle> _particles = [];
+        // Expired particles, reused by CreateParticle (every field is reassigned) so a steady particle
+        // scene does not allocate a ~250-byte object per spawned particle. Bounded by MaximumParticles.
+        private readonly Stack<Particle> _particlePool = new();
         // Emitter snapshot for Update: emitters can expire mid-frame, so the loop iterates a copy
         // instead of the live dictionary. Reused so a busy particle scene does not allocate one
         // array of emitters every frame.
@@ -210,6 +214,9 @@ namespace LibFopSLop.Avalonia.World
         private readonly Dictionary<ParticleBatchKey, WorldParticleVertex[]> _batchVertexPools = [];
         private readonly Dictionary<ParticleBatchKey, WorldParticleInstance[]> _batchInstancePools = [];
         private readonly Dictionary<ParticleBatchKey, int[]> _batchIndexPools = [];
+        // Negated distances sorted alongside the draw indices (primitive-key sort: no comparison delegate,
+        // no per-frame closure, and no 144-byte ParticleDraw copies per comparison).
+        private float[] _sortKeys = [];
         private readonly List<KeyValuePair<ParticleBatchKey, List<ParticleDraw>>> _orderedGroups = [];
         private readonly List<WorldParticleBatch> _batches = [];
         private readonly Comparison<KeyValuePair<ParticleBatchKey, List<ParticleDraw>>> _compareGroupDistance;
@@ -432,6 +439,10 @@ namespace LibFopSLop.Avalonia.World
                     UnlinkRibbonParticle(particle);
                     _particles[index] = _particles[^1];
                     _particles.RemoveAt(_particles.Count - 1);
+                    if (_particlePool.Count < MaximumParticles)
+                    {
+                        _particlePool.Push(particle);
+                    }
                 }
             }
         }
@@ -484,6 +495,11 @@ namespace LibFopSLop.Avalonia.World
                 group.Clear();
             }
             _batchMaxDistances.Clear();
+            // Consecutive particles usually come from the same emitter and share a batch key, so remember the
+            // last key's group instead of hashing a Guid-keyed struct for every particle.
+            var hasLastKey = false;
+            var lastKey = default(ParticleBatchKey);
+            List<ParticleDraw>? lastGroup = null;
             foreach (var particle in _particles)
             {
                 var position = SecondLifeCoordinates.ToRenderPosition(particle.Position);
@@ -494,10 +510,22 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 var key = new ParticleBatchKey(particle.TextureId, particle.BlendSource, particle.BlendDest, (particle.Flags & 0x100) != 0);
-                if (_batchGroups.TryGetValue(key, out var group) == false)
+                List<ParticleDraw>? group;
+                if (hasLastKey == true && key == lastKey)
                 {
-                    group = [];
-                    _batchGroups[key] = group;
+                    group = lastGroup!;
+                }
+                else
+                {
+                    if (_batchGroups.TryGetValue(key, out group) == false)
+                    {
+                        group = [];
+                        _batchGroups[key] = group;
+                    }
+
+                    hasLastKey = true;
+                    lastKey = key;
+                    lastGroup = group;
                 }
 
                 // Ribbon fields are only read by AddRibbon; plain billboards and beams skip the
@@ -558,7 +586,7 @@ namespace LibFopSLop.Avalonia.World
                 {
                     _orderedGroups.Add(pair);
                     var maximum = 0f;
-                    foreach (var draw in pair.Value)
+                    foreach (ref readonly var draw in CollectionsMarshal.AsSpan(pair.Value))
                     {
                         maximum = MathF.Max(maximum, draw.DistanceSquared);
                     }
@@ -580,29 +608,35 @@ namespace LibFopSLop.Avalonia.World
             _orderedGroups.Sort(_compareGroupDistance);
             var sortEnd = System.Diagnostics.Stopwatch.GetTimestamp();
             _batches.Clear();
-            foreach (var (key, draws) in _orderedGroups)
+            foreach (var (key, drawList) in _orderedGroups)
             {
-                // Sort small indices instead of the 144-byte ParticleDraw values: the comparison
-                // dereferences the contiguous draws list, while the sort itself only moves ints.
-                if (_batchIndexPools.TryGetValue(key, out var indices) == false || indices.Length < draws.Count)
+                // Sort small indices instead of the 144-byte ParticleDraw values, keyed by the negated
+                // distance (farthest first) so the sort compares primitive floats only.
+                var draws = CollectionsMarshal.AsSpan(drawList);
+                if (_batchIndexPools.TryGetValue(key, out var indices) == false || indices.Length < draws.Length)
                 {
-                    indices = new int[Math.Max(draws.Count, (indices?.Length ?? 0) * 2)];
+                    indices = new int[Math.Max(draws.Length, (indices?.Length ?? 0) * 2)];
                     _batchIndexPools[key] = indices;
                 }
 
-                for (var index = 0; index < draws.Count; index++)
+                if (_sortKeys.Length < draws.Length)
                 {
-                    indices[index] = index;
+                    _sortKeys = new float[Math.Max(draws.Length, _sortKeys.Length * 2)];
                 }
 
-                indices.AsSpan(0, draws.Count).Sort(
-                    (left, right) => draws[right].DistanceSquared.CompareTo(draws[left].DistanceSquared));
+                for (var index = 0; index < draws.Length; index++)
+                {
+                    indices[index] = index;
+                    _sortKeys[index] = -draws[index].DistanceSquared;
+                }
+
+                _sortKeys.AsSpan(0, draws.Length).Sort(indices.AsSpan(0, draws.Length));
                 var useInstances = instancedBillboards;
                 if (useInstances == true)
                 {
                     // Beams and ribbons keep their dedicated CPU expansion; a batch mixing them
                     // with plain billboards falls back to the legacy vertex path to preserve order.
-                    foreach (var draw in draws)
+                    foreach (ref readonly var draw in draws)
                     {
                         if ((draw.Flags & (BeamFlag | RibbonFlag)) != 0)
                         {
@@ -614,7 +648,7 @@ namespace LibFopSLop.Avalonia.World
 
                 if (useInstances == true)
                 {
-                    var requiredInstances = draws.Count;
+                    var requiredInstances = draws.Length;
                     if (_batchInstancePools.TryGetValue(key, out var instances) == false
                         || instances.Length < requiredInstances)
                     {
@@ -623,9 +657,9 @@ namespace LibFopSLop.Avalonia.World
                     }
 
                     var instanceSpan = instances.AsSpan(0, requiredInstances);
-                    for (var index = 0; index < draws.Count; index++)
+                    for (var index = 0; index < draws.Length; index++)
                     {
-                        AddBillboardInstance(ref instanceSpan[index], draws[indices[index]], cameraPositionRender);
+                        AddBillboardInstance(ref instanceSpan[index], in draws[indices[index]], cameraPositionRender);
                     }
 
                     _batches.Add(new WorldParticleBatch(key.TextureId, key.BlendSource, key.BlendDest, Array.Empty<WorldParticleVertex>())
@@ -638,7 +672,7 @@ namespace LibFopSLop.Avalonia.World
                     continue;
                 }
 
-                var requiredVertices = draws.Count * 6;
+                var requiredVertices = draws.Length * 6;
                 if (_batchVertexPools.TryGetValue(key, out var vertices) == false
                     || vertices.Length < requiredVertices)
                 {
@@ -647,9 +681,9 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 var vertexSpan = vertices.AsSpan(0, requiredVertices);
-                for (var index = 0; index < draws.Count; index++)
+                for (var index = 0; index < draws.Length; index++)
                 {
-                    AddBillboard(vertexSpan.Slice(index * 6, 6), draws[indices[index]], cameraPositionRender, vertexNormal);
+                    AddBillboard(vertexSpan.Slice(index * 6, 6), in draws[indices[index]], cameraPositionRender, vertexNormal);
                 }
 
                 _batches.Add(new WorldParticleBatch(key.TextureId, key.BlendSource, key.BlendDest, vertices)
@@ -667,7 +701,7 @@ namespace LibFopSLop.Avalonia.World
             return _batches;
         }
 
-        private static void AddBillboard(Span<WorldParticleVertex> vertices, ParticleDraw draw, Vector3 cameraPosition, Vector3 viewNormal)
+        private static void AddBillboard(Span<WorldParticleVertex> vertices, in ParticleDraw draw, Vector3 cameraPosition, Vector3 viewNormal)
         {
             var color = draw.Color;
             var glow = Math.Clamp(draw.Glow, 0, 1);
@@ -684,17 +718,17 @@ namespace LibFopSLop.Avalonia.World
                 return;
             }
 
-            ComputeBillboardAxes(draw, cameraPosition, out var right, out var up);
+            ComputeBillboardAxes(in draw, cameraPosition, out var right, out var up);
             WriteQuad(vertices, draw.Position, right, up, draw.Scale.X * 0.5f, draw.Scale.Y * 0.5f, color, viewNormal);
         }
 
-        private static void AddBillboardInstance(ref WorldParticleInstance instance, ParticleDraw draw, Vector3 cameraPosition)
+        private static void AddBillboardInstance(ref WorldParticleInstance instance, in ParticleDraw draw, Vector3 cameraPosition)
         {
             var color = draw.Color;
             var glow = Math.Clamp(draw.Glow, 0, 1);
             var rgb = color with { W = 1 } * (1 + glow * 2);
             color = new Vector4(rgb.X, rgb.Y, rgb.Z, color.W);
-            ComputeBillboardAxes(draw, cameraPosition, out var right, out var up);
+            ComputeBillboardAxes(in draw, cameraPosition, out var right, out var up);
             instance = new WorldParticleInstance(
                 draw.Position,
                 right * (draw.Scale.X * 0.5f),
@@ -727,7 +761,7 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
-        private static void AddRibbon(Span<WorldParticleVertex> vertices, ParticleDraw draw, Vector4 color, Vector3 cameraPosition, Vector3 viewNormal)
+        private static void AddRibbon(Span<WorldParticleVertex> vertices, in ParticleDraw draw, Vector4 color, Vector3 cameraPosition, Vector3 viewNormal)
         {
             var parentPosition = draw.RibbonParentPosition;
             var particleAxis = draw.RibbonAxis;
@@ -755,7 +789,7 @@ namespace LibFopSLop.Avalonia.World
             vertices[5] = new WorldParticleVertex(currentMinus, viewNormal, new Vector2(1, 1), color);
         }
 
-        private static void AddBillboardFallback(Span<WorldParticleVertex> vertices, ParticleDraw draw, Vector4 color, Vector3 cameraPosition, Vector3 viewNormal)
+        private static void AddBillboardFallback(Span<WorldParticleVertex> vertices, in ParticleDraw draw, Vector4 color, Vector3 cameraPosition, Vector3 viewNormal)
         {
             var toCamera = cameraPosition - draw.Position;
             var forward = toCamera.LengthSquared() > 0.000001f ? Vector3.Normalize(toCamera) : Vector3.UnitZ;
@@ -774,7 +808,7 @@ namespace LibFopSLop.Avalonia.World
             WriteQuad(vertices, draw.Position, right, up, draw.Scale.X * 0.5f, draw.Scale.Y * 0.5f, color, viewNormal);
         }
 
-        private static bool TryAddBeam(Span<WorldParticleVertex> vertices, ParticleDraw draw, Vector3 cameraPosition, Vector4 color, Vector3 viewNormal)
+        private static bool TryAddBeam(Span<WorldParticleVertex> vertices, in ParticleDraw draw, Vector3 cameraPosition, Vector4 color, Vector3 viewNormal)
         {
             var start = SecondLifeCoordinates.ToRenderPosition(draw.SourcePosition);
             var end = SecondLifeCoordinates.ToRenderPosition(draw.TargetPosition);
@@ -940,32 +974,16 @@ namespace LibFopSLop.Avalonia.World
             }
 
             state.Random = random;
-            return new Particle
-            {
-                TextureId = system.TextureId,
-                EmitterId = state.ObjectId,
-                RegionHandle = state.RegionHandle,
-                SourcePosition = sourcePosition,
-                TargetPosition = state.TargetPosition,
-                Position = position,
-                Velocity = velocity,
-                Acceleration = acceleration,
-                Flags = data.Flags,
-                Age = 0,
-                MaxAge = MathF.Max(data.MaxAge, 0.01f),
-                StartColor = data.StartColor,
-                EndColor = data.EndColor,
-                StartScale = data.StartScale,
-                EndScale = data.EndScale,
-                StartGlow = data.StartGlow,
-                EndGlow = data.EndGlow,
-                BlendSource = data.BlendSource,
-                BlendDest = data.BlendDest,
-                Color = data.StartColor,
-                Scale = data.StartScale,
-                Glow = data.StartGlow,
-                RibbonAxis = Vector3.Transform(Vector3.UnitZ, state.ObjectRotation),
-            };
+            var particle = _particlePool.TryPop(out var pooled) ? pooled : new Particle();
+            particle.Reset(
+                system,
+                data,
+                state,
+                sourcePosition,
+                position,
+                velocity,
+                acceleration);
+            return particle;
         }
 
         private bool AdvanceParticle(
@@ -1134,12 +1152,12 @@ namespace LibFopSLop.Avalonia.World
 
         private sealed class Particle
         {
-            public Guid TextureId { get; init; }
+            public Guid TextureId { get; set; }
 
-            public Guid EmitterId { get; init; }
+            public Guid EmitterId { get; set; }
 
             /// <summary>The emitter's simulator, selecting the wind lattice used during the wind flag.</summary>
-            public ulong RegionHandle { get; init; }
+            public ulong RegionHandle { get; set; }
 
             public Vector3 SourcePosition { get; set; }
 
@@ -1151,29 +1169,29 @@ namespace LibFopSLop.Avalonia.World
 
             public Vector3 Velocity { get; set; }
 
-            public Vector3 Acceleration { get; init; }
+            public Vector3 Acceleration { get; set; }
 
-            public uint Flags { get; init; }
+            public uint Flags { get; set; }
 
             public float Age { get; set; }
 
-            public float MaxAge { get; init; }
+            public float MaxAge { get; set; }
 
-            public Vector4 StartColor { get; init; }
+            public Vector4 StartColor { get; set; }
 
-            public Vector4 EndColor { get; init; }
+            public Vector4 EndColor { get; set; }
 
-            public Vector2 StartScale { get; init; }
+            public Vector2 StartScale { get; set; }
 
-            public Vector2 EndScale { get; init; }
+            public Vector2 EndScale { get; set; }
 
-            public float StartGlow { get; init; }
+            public float StartGlow { get; set; }
 
-            public float EndGlow { get; init; }
+            public float EndGlow { get; set; }
 
-            public byte BlendSource { get; init; }
+            public byte BlendSource { get; set; }
 
-            public byte BlendDest { get; init; }
+            public byte BlendDest { get; set; }
 
             public Vector4 Color { get; set; }
 
@@ -1181,11 +1199,49 @@ namespace LibFopSLop.Avalonia.World
 
             public float Glow { get; set; }
 
-            public Vector3 RibbonAxis { get; init; }
+            public Vector3 RibbonAxis { get; set; }
 
             public Particle? RibbonParent { get; set; }
 
             public Particle? RibbonChild { get; set; }
+
+            /// <summary>(Re)initializes every field for a newly emitted particle, so pooled instances carry no state over.</summary>
+            public void Reset(
+                WorldParticleSystem system,
+                WorldParticleData data,
+                EmitterState state,
+                Vector3 sourcePosition,
+                Vector3 position,
+                Vector3 velocity,
+                Vector3 acceleration)
+            {
+                TextureId = system.TextureId;
+                EmitterId = state.ObjectId;
+                RegionHandle = state.RegionHandle;
+                SourcePosition = sourcePosition;
+                TargetPosition = state.TargetPosition;
+                Position = position;
+                PositionOffset = Vector3.Zero;
+                Velocity = velocity;
+                Acceleration = acceleration;
+                Flags = data.Flags;
+                Age = 0;
+                MaxAge = MathF.Max(data.MaxAge, 0.01f);
+                StartColor = data.StartColor;
+                EndColor = data.EndColor;
+                StartScale = data.StartScale;
+                EndScale = data.EndScale;
+                StartGlow = data.StartGlow;
+                EndGlow = data.EndGlow;
+                BlendSource = data.BlendSource;
+                BlendDest = data.BlendDest;
+                Color = data.StartColor;
+                Scale = data.StartScale;
+                Glow = data.StartGlow;
+                RibbonAxis = Vector3.Transform(Vector3.UnitZ, state.ObjectRotation);
+                RibbonParent = null;
+                RibbonChild = null;
+            }
         }
 
         private readonly record struct ParticleDraw(
