@@ -172,13 +172,28 @@ namespace LibFopSLop.Protocol.Wire
 
                 // The viewer creates an object for every pcode, including trees and grass; only the OBJECTDATA
                 // motion blob is decoded by length and may be absent for those legacy shapes.
-                var motionOffset = transform.Length is 76 or 140 ? 16 : 0;
+                var motionOffset = transform.Length is 76 or 140 or 48 ? 16 : 0;
                 var hasFullMotion = transform.Length is 60 or 76 or 124 or 140 && transform.Length >= motionOffset + 60;
-                var position = hasFullMotion ? FinitePosition(transform[motionOffset..]) : null;
-                var velocity = hasFullMotion ? FiniteVector(transform[(motionOffset + 12)..]) : null;
-                var acceleration = hasFullMotion ? FiniteVector(transform[(motionOffset + 24)..]) : null;
-                var rotation = hasFullMotion ? ReadObjectRotation(transform[(motionOffset + 36)..]) : null;
-                var angularVelocity = hasFullMotion ? FiniteVector(transform[(motionOffset + 48)..]) : null;
+                Vector3? position;
+                Vector3? velocity;
+                Vector3? acceleration;
+                Quaternion? rotation;
+                Vector3? angularVelocity;
+                if (transform.Length is 48 or 32 or 16)
+                {
+                    // 16-bit (32, or 48 with the avatar foot plane) and 8-bit (16) quantized full updates. The
+                    // current viewer only warns about them; Second Life never sends them, but other grids may.
+                    ReadQuantizedMotion(transform[motionOffset..], wide: transform.Length != 16,
+                        out position, out velocity, out acceleration, out rotation, out angularVelocity);
+                }
+                else
+                {
+                    position = hasFullMotion ? FinitePosition(transform[motionOffset..]) : null;
+                    velocity = hasFullMotion ? FiniteVector(transform[(motionOffset + 12)..]) : null;
+                    acceleration = hasFullMotion ? FiniteVector(transform[(motionOffset + 24)..]) : null;
+                    rotation = hasFullMotion ? ReadObjectRotation(transform[(motionOffset + 36)..]) : null;
+                    angularVelocity = hasFullMotion ? FiniteVector(transform[(motionOffset + 48)..]) : null;
+                }
                 entries.Add(new SimSceneObject(localId, parent, objectId, AttachmentItemId(nameValues), pcode == 47, position)
                 {
                     Scale = IsFinitePosition(scale) == true ? scale : null,
@@ -266,32 +281,20 @@ namespace LibFopSLop.Protocol.Wire
             }
 
             var omega = (flags & 0x80) != 0 ? FiniteVector(body[84..]) : null;
-            if (pcode != 9)
-            {
-                // Only primitives carry the volume/texture/extra-parameter tail. The common prefix still identifies
-                // avatars and other pcodes so the scene tracker can follow them, as the viewer's object list does.
-                entries.Add(new SimSceneObject(localId, parent, objectId, Guid.Empty, pcode == 47, FinitePosition(body[40..]))
-                {
-                    Scale = FinitePosition(body[28..]),
-                    Rotation = ReadObjectRotation(body[52..]),
-                    UpdateFlags = updateFlags,
-                    OwnerId = ReadGuid(body[68..]),
-                    Material = material,
-                    ClickAction = clickAction,
-                    AttachmentState = state,
-                    Acceleration = Vector3.Zero,
-                    AngularVelocity = omega,
-                    Crc = crc,
-                });
-                return true;
-            }
 
-            var item = ReadCompressedObjectDetails(body[parentOffset..], flags, out var shape, out var text, out var textColor,
+            // LLViewerObject::processUpdateMessage reads the generic tail (scratchpad or tree species, text, media,
+            // legacy particles, extra parameters, sound and name values) for every pcode; only LLVOVolume goes on to
+            // the volume parameters, texture entry, texture animation and new-format particles.
+            var volume = pcode == 9;
+            var item = ReadCompressedObjectDetails(body[parentOffset..], flags, volume, out var shape, out var text, out var textColor,
                 out var nameValues, out var readOnlyNameValues, out var extraParams, out var textureEntry, out var mediaUrl,
                 out var particleSystem, out var hasParticleSystem, out var genericData, out var soundId, out var soundGain,
-                out var soundFlags, out var soundRadius);
-            entries.Add(new SimSceneObject(localId, parent, objectId, item, false, FinitePosition(body[40..]))
+                out var soundFlags, out var soundRadius, out var textureAnimation);
+            entries.Add(new SimSceneObject(localId, parent, objectId, item, pcode == 47, FinitePosition(body[40..]))
             {
+                // A missing 0x40 flag clears a volume's texture animation (llvovolume.cpp processUpdateMessage).
+                TextureAnimation = textureAnimation,
+                HasTextureAnimation = volume,
                 Scale = FinitePosition(body[28..]),
                 Rotation = ReadObjectRotation(body[52..]),
                 UpdateFlags = updateFlags,
@@ -342,8 +345,14 @@ namespace LibFopSLop.Protocol.Wire
         /// <summary>One ImprovedTerseObjectUpdate row. Velocity, acceleration and angular velocity are in region units per second.</summary>
         internal readonly record struct SimSceneDelta(uint Id, bool IsAvatar, Vector3 Position, Quaternion? Rotation, Vector3? Velocity, Vector3? Acceleration, Vector3? AngularVelocity)
         {
-            /// <summary>TextureEntry bytes when the terse row carries them; empty when the field is absent.</summary>
+            /// <summary>
+            /// TextureEntry bytes when the terse row carries them, without the field's S32 length prefix; empty when
+            /// the field is absent, empty or malformed.
+            /// </summary>
             public ReadOnlyMemory<byte> TextureEntry { get; init; }
+
+            /// <summary>The row's State byte; the viewer stores it as the attachment state on every terse update.</summary>
+            public byte AttachmentState { get; init; }
         }
 
         internal static bool TryReadSceneDeltas(ReadOnlySpan<byte> body, ulong region, out SimSceneDelta[] deltas)
@@ -395,9 +404,11 @@ namespace LibFopSLop.Protocol.Wire
 
                 if (IsFinitePosition(position) == true)
                 {
+                    var entry = TerseTextureEntry(textureEntry);
                     rows.Add(new SimSceneDelta(localId, avatar, position, rotation, velocity, acceleration, angularVelocity)
                     {
-                        TextureEntry = textureEntry.IsEmpty ? default : textureEntry.ToArray(),
+                        TextureEntry = entry.IsEmpty ? default : entry.ToArray(),
+                        AttachmentState = state,
                     });
                 }
             }
@@ -406,10 +417,76 @@ namespace LibFopSLop.Protocol.Wire
             return body.IsEmpty;
         }
 
-        /// <summary>LLQuantize::U16_to_F32: value / 65535 * (upper - lower) + lower.</summary>
-        private static float U16ToFloat(ushort value, float lower, float upper)
+        /// <summary>
+        /// The terse TextureEntry field holds an LLDataPacker binary block: an S32 length, then the packed entry
+        /// (LLVOVolume::processUpdateMessage hands the field to unpackTEMessage(LLDataPacker&amp;)). A length outside
+        /// the field is rejected there, and a zero length changes nothing.
+        /// </summary>
+        internal static ReadOnlySpan<byte> TerseTextureEntry(ReadOnlySpan<byte> field)
         {
-            return value * (1f / ushort.MaxValue) * (upper - lower) + lower;
+            if (field.Length < sizeof(int))
+            {
+                return default;
+            }
+
+            var length = BinaryPrimitives.ReadInt32LittleEndian(field);
+            return length >= 0 && length <= field.Length - sizeof(int) ? field.Slice(sizeof(int), length) : default;
+        }
+
+        /// <summary>
+        /// LLQuantize::U16_to_F32: value / 65535 * (upper - lower) + lower, snapped to zero when within one
+        /// quantum of it so an encoded zero comes through as exactly zero.
+        /// </summary>
+        internal static float U16ToFloat(ushort value, float lower, float upper)
+        {
+            var delta = upper - lower;
+            var result = value * (1f / ushort.MaxValue) * delta + lower;
+            return MathF.Abs(result) < delta * (1f / ushort.MaxValue) ? 0f : result;
+        }
+
+        /// <summary>LLQuantize::U8_to_F32 with the same zero snap as <see cref="U16ToFloat"/>.</summary>
+        internal static float U8ToFloat(byte value, float lower, float upper)
+        {
+            var delta = upper - lower;
+            var result = value * (1f / byte.MaxValue) * delta + lower;
+            return MathF.Abs(result) < delta * (1f / byte.MaxValue) ? 0f : result;
+        }
+
+        // Ranges of the legacy quantized full-update ObjectData (old LLViewerObject::processUpdateMessage): a 256 m
+        // region, heights from -width to MAX_OBJECT_Z, and motion within +/- the region width.
+        private const float QuantizedRegionWidth = 256f;
+        private const float QuantizedMaximumHeight = 4096f;
+
+        /// <summary>
+        /// Decodes a 16-bit (32 bytes) or 8-bit (16 bytes) quantized ObjectData block: position, velocity,
+        /// acceleration, rotation (X, Y, Z, W) and angular velocity.
+        /// </summary>
+        private static void ReadQuantizedMotion(ReadOnlySpan<byte> data, bool wide, out Vector3? position, out Vector3? velocity,
+            out Vector3? acceleration, out Quaternion? rotation, out Vector3? angularVelocity)
+        {
+            const float Width = QuantizedRegionWidth;
+            Span<float> values = stackalloc float[16];
+            for (var index = 0; index < values.Length; index++)
+            {
+                var (lower, upper) = index switch
+                {
+                    0 or 1 => (-0.5f * Width, 1.5f * Width),
+                    2 => (-Width, QuantizedMaximumHeight),
+                    >= 9 and <= 12 => (-1f, 1f),
+                    _ => (-Width, Width),
+                };
+                values[index] = wide
+                    ? U16ToFloat(BinaryPrimitives.ReadUInt16LittleEndian(data[(index * sizeof(ushort))..]), lower, upper)
+                    : U8ToFloat(data[index], lower, upper);
+            }
+
+            position = new Vector3(values[0], values[1], values[2]);
+            velocity = new Vector3(values[3], values[4], values[5]);
+            acceleration = new Vector3(values[6], values[7], values[8]);
+            var packed = new Quaternion(values[9], values[10], values[11], values[12]);
+            // processUpdateMessage normalizes the rotation (normQuat) before applying it.
+            rotation = packed.LengthSquared() > 1e-6f ? Quaternion.Normalize(packed) : Quaternion.Identity;
+            angularVelocity = new Vector3(values[13], values[14], values[15]);
         }
 
         private static bool TryReadPackedVector(ref FieldReader fields, float limit, out Vector3 value)
@@ -423,13 +500,15 @@ namespace LibFopSLop.Protocol.Wire
             value = new Vector3(U16ToFloat(x, -limit, limit), U16ToFloat(y, -limit, limit), U16ToFloat(z, -limit, limit));
             return true;
         }
-        private static Guid ReadCompressedObjectDetails(ReadOnlySpan<byte> tail, uint flags, out SimPrimitiveShape? shape,
+        private static Guid ReadCompressedObjectDetails(ReadOnlySpan<byte> tail, uint flags, bool volume, out SimPrimitiveShape? shape,
             out string? text, out byte[]? textColor, out IReadOnlyDictionary<string, string>? nameValues,
             out IReadOnlyCollection<string>? readOnlyNameValues, out SimExtraParams extraParams,
             out ReadOnlyMemory<byte> textureEntry, out string? mediaUrl, out SimParticleSystem? particleSystem,
             out bool hasParticleSystem, out ReadOnlyMemory<byte> genericData,
-            out Guid soundId, out float soundGain, out byte soundFlags, out float soundRadius)
+            out Guid soundId, out float soundGain, out byte soundFlags, out float soundRadius,
+            out ReadOnlyMemory<byte> textureAnimation)
         {
+            textureAnimation = ReadOnlyMemory<byte>.Empty;
             shape = null;
             text = null;
             textColor = null;
@@ -458,12 +537,14 @@ namespace LibFopSLop.Protocol.Wire
             }
             else if ((flags & 1) != 0)
             {
-                // Generic data: length-prefixed blob; the first byte is the linkset prim count on roots.
-                if (tail.Length < sizeof(int))
+                // Generic data: U32 ScratchPadSize, then an LLDataPacker binary block (S32 length + bytes)
+                // (llviewerobject.cpp unpackU32 + unpackBinaryData); the first byte is the linkset prim count on roots.
+                if (tail.Length < 2 * sizeof(int))
                 {
                     return Guid.Empty;
                 }
 
+                tail = tail[sizeof(uint)..];
                 var dataLength = BinaryPrimitives.ReadInt32LittleEndian(tail);
                 if (dataLength < 0 || dataLength > tail.Length - sizeof(int))
                 {
@@ -498,9 +579,8 @@ namespace LibFopSLop.Protocol.Wire
                 mediaUrl = Encoding.UTF8.GetString(mediaField).TrimEnd('\0');
             }
 
-            // A compressed update only carries the legacy 86-byte particle block. Without it the source is cleared
-            // unless special code 0x400 marks a non-legacy source that this message cannot represent
-            // (llviewerobject.cpp:1883-1894).
+            // The legacy 86-byte particle block (0x8) comes here. Without it the source is cleared unless 0x400 marks
+            // a new-format source, which a volume reads after its texture animation (llviewerobject.cpp:1883-1894).
             hasParticleSystem = (flags & 0x400) == 0;
             if ((flags & 8) != 0)
             {
@@ -578,21 +658,73 @@ namespace LibFopSLop.Protocol.Wire
             // map supplies the positions, so dropping them leaves every sculpt sampled with default
             // line/square curves and misplaces its texture-entry crops.
             const int PrimitiveShapeSize = 23;
-            if (tail.Length >= PrimitiveShapeSize)
+            if (volume == false || tail.Length < PrimitiveShapeSize)
             {
-                TryReadPrimitiveShape(tail[..PrimitiveShapeSize], packed: true, out shape);
-                tail = tail[PrimitiveShapeSize..];
-                if (tail.Length >= sizeof(uint)
-                    && BinaryPrimitives.ReadInt32LittleEndian(tail) is var textureLength
-                    && textureLength >= 0
-                    && textureLength <= tail.Length - sizeof(uint))
+                return itemId;
+            }
+
+            TryReadPrimitiveShape(tail[..PrimitiveShapeSize], packed: true, out shape);
+            tail = tail[PrimitiveShapeSize..];
+            if (TryReadPackedBinary(ref tail, out var textureField) == false)
+            {
+                return itemId;
+            }
+
+            if (textureField.IsEmpty == false)
+            {
+                textureEntry = textureField.ToArray();
+            }
+
+            if ((flags & 0x40) != 0)
+            {
+                // LLTextureAnim::unpackTAMessage(LLDataPacker&): an S32 length and the 16-byte block; any other
+                // length leaves the animation with mode 0 (stopped).
+                if (TryReadPackedBinary(ref tail, out var animationField) == false)
                 {
-                    tail = tail[sizeof(uint)..];
-                    textureEntry = tail[..textureLength].ToArray();
+                    return itemId;
+                }
+
+                if (animationField.Length == TextureAnimationBlockSize)
+                {
+                    textureAnimation = animationField.ToArray();
+                }
+            }
+
+            if ((flags & 0x400) != 0)
+            {
+                // New-format particle source: [S32 system size][system][S32 particle size][particle], the same
+                // bytes a full update's PSBlock carries. A source that fails to unpack is removed.
+                hasParticleSystem = true;
+                var start = tail;
+                if (SkipPackedBinary(ref tail) == true && SkipPackedBinary(ref tail) == true)
+                {
+                    SimParticles.TryDecode(start[..(start.Length - tail.Length)], out particleSystem);
                 }
             }
 
             return itemId;
+        }
+
+        private const int TextureAnimationBlockSize = 16;
+
+        /// <summary>Reads an LLDataPacker binary block: an S32 length followed by that many bytes.</summary>
+        private static bool TryReadPackedBinary(ref ReadOnlySpan<byte> tail, out ReadOnlySpan<byte> value)
+        {
+            value = default;
+            if (tail.Length < sizeof(int))
+            {
+                return false;
+            }
+
+            var length = BinaryPrimitives.ReadInt32LittleEndian(tail);
+            if (length < 0 || length > tail.Length - sizeof(int))
+            {
+                return false;
+            }
+
+            value = tail.Slice(sizeof(int), length);
+            tail = tail[(sizeof(int) + length)..];
+            return true;
         }
 
         private static bool TryReadPackedString(ref ReadOnlySpan<byte> tail, out ReadOnlySpan<byte> text)

@@ -286,7 +286,9 @@ namespace LibFopSLop.Protocol.Wire
                     case SimExtraParamType.RenderMaterial:
                         if (length < 1 || length != 1 + payload[0] * 17)
                         {
-                            return false;
+                            // A malformed entry list only drops this parameter; the row's other parameters and the
+                            // rest of the update still apply (the viewer unpacks each parameter on its own buffer).
+                            break;
                         }
                         var entries = new SimRenderMaterialEntry[payload[0]];
                         for (var entry = 0; entry < entries.Length; entry++)

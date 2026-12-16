@@ -561,7 +561,7 @@ namespace LibFopSLop.Client
             var link = NeighborRegionLink.Start(transport, simulator.EndPoint, regionHandle, login.CircuitCode,
                 login.Agent, login.Session, _services.Time, _started, _stopToken, publish,
                 packet => WriteInbox(new NeighborPacket(regionHandle, packet)), CloseNeighbor,
-                region => _services.ObjectCache?.HasEntries(region) == true);
+                (region, cacheId) => _services.ObjectCache?.HasEntries(region, cacheId) == true);
             if (_neighbors.TryAdd(simulator.RegionHandle, link) == false)
             {
                 await link.DisposeAsync().ConfigureAwait(false);

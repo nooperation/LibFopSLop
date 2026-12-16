@@ -48,7 +48,7 @@ public sealed class WorldViewportShaderTests
         Assert.Contains("uLightParams3", shaders[0].FragmentShader, StringComparison.Ordinal);
         Assert.Contains("localLight(", shaders[0].FragmentShader, StringComparison.Ordinal);
         Assert.Contains("environmentColor(", shaders[0].FragmentShader, StringComparison.Ordinal);
-        Assert.Contains("environmentSpecular", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("pbrPunctual(", shaders[0].FragmentShader, StringComparison.Ordinal);
         Assert.Contains("uProbeCount", shaders[0].FragmentShader, StringComparison.Ordinal);
         Assert.Contains("uProbePosition3", shaders[0].FragmentShader, StringComparison.Ordinal);
         Assert.Contains("uProbeBox0", shaders[0].FragmentShader, StringComparison.Ordinal);
@@ -221,7 +221,8 @@ public sealed class WorldViewportShaderTests
         Assert.Contains("uniform float uAtmosDistanceMultiplier;", shader, StringComparison.Ordinal);
         Assert.Contains("vec3 atmosphereFog(vec3 color, vec3 position)", shader, StringComparison.Ordinal);
         Assert.Contains("vec3 transmittance = exp(-combinedHaze * (relPosLen * uAtmosDensityMultiplier * uAtmosDistanceMultiplier));", shader, StringComparison.Ordinal);
-        Assert.Contains("color += srgbToLinear(additive * 2.0);", shader, StringComparison.Ordinal);
+        // atmosFragLighting scales the additive haze by sky_hdr_scale (uLightModel.z).
+        Assert.Contains("color += srgbToLinear(additive * 2.0) * uLightModel.z;", shader, StringComparison.Ordinal);
         Assert.Contains("if (uAtmosFogEnabled > 0.5)", shader, StringComparison.Ordinal);
         Assert.Contains("rgb = atmosphereFog(rgb, vPosition);", shader, StringComparison.Ordinal);
     }
@@ -287,9 +288,11 @@ public sealed class WorldViewportShaderTests
         Assert.Contains("uniform float uSsaoDebug;", shader, StringComparison.Ordinal);
         Assert.Contains("float ao = mix(1.0, texture(uSsaoTexture, vUv).r, uSsaoStrength);", shader, StringComparison.Ordinal);
         Assert.Contains("outputColor = vec4(vec3(texture(uSsaoTexture, vUv).r), 1.0);", shader, StringComparison.Ordinal);
-        Assert.Contains("finalColor = rgbM * ao + bloom;", shader, StringComparison.Ordinal);
-        // HDR scenes tone map the AO/bloom result before writing it; LDR keeps the FXAA output.
-        Assert.Contains("finalColor *= uExposure * autoExposure;", shader, StringComparison.Ordinal);
+        // AO and glow apply in every anti-aliasing mode (previously dropped with AA off or SMAA);
+        // glow combines after the display transform, like the official generateGlow/combineGlow.
+        Assert.Contains("finalColor *= ao;", shader, StringComparison.Ordinal);
+        Assert.Contains("finalColor = clamp(displayEncode(finalColor) + bloom, 0.0, 1.0);", shader, StringComparison.Ordinal);
+        Assert.Contains("color *= uExposure * autoExposure;", shader, StringComparison.Ordinal);
         Assert.Contains("outputColor = vec4(finalColor, 1.0);", shader, StringComparison.Ordinal);
         // srgbF.glsl linear_to_srgb: exact piecewise transfer, not pow(1/2.2).
         Assert.Contains("1.055 * pow(color, vec3(0.41666)) - 0.055", shader, StringComparison.Ordinal);
@@ -327,19 +330,24 @@ public sealed class WorldViewportShaderTests
     [Fact]
     public void BloomShadersProvideBrightPassAndSeparableBlurVariants()
     {
+        // The extract is the official glow extract: display colour times the glow alpha the glow
+        // mask pass wrote, with no brightness threshold (updated from the old threshold/knee pass).
         var brightPass = GetBloomShaderSources(GlProfileType.OpenGL);
         Assert.Equal(4, brightPass.Count);
         Assert.Contains("uSceneTexture", brightPass[0].FragmentShader, StringComparison.Ordinal);
-        Assert.Contains("uThreshold", brightPass[0].FragmentShader, StringComparison.Ordinal);
-        Assert.Contains("uKnee", brightPass[0].FragmentShader, StringComparison.Ordinal);
+        Assert.DoesNotContain("uThreshold", brightPass[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("outputColor = vec4(display * clamp(scene.a, 0.0, 1.0), 1.0);", brightPass[0].FragmentShader, StringComparison.Ordinal);
         Assert.Contains("texture2D", brightPass[3].FragmentShader, StringComparison.Ordinal);
         Assert.Contains("gl_FragColor", brightPass[3].FragmentShader, StringComparison.Ordinal);
 
         var blur = GetBlurShaderSources(GlProfileType.OpenGL);
         Assert.Equal(4, blur.Count);
         Assert.Contains("uSourceTexture", blur[0].FragmentShader, StringComparison.Ordinal);
-        Assert.Contains("uTexelSize", blur[0].FragmentShader, StringComparison.Ordinal);
         Assert.Contains("uDirection", blur[0].FragmentShader, StringComparison.Ordinal);
+        // glowF.glsl: 8 taps weighted 0.25/0.5/0.8/1 at +-0.5..3.5 deltas, times RenderGlowStrength.
+        Assert.Contains("uniform float uStrength;", blur[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("texture(uSourceTexture, vUv + uDirection * -3.5).rgb * 0.25;", blur[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("outputColor = vec4(max(color * uStrength, vec3(0.0)), 1.0);", blur[0].FragmentShader, StringComparison.Ordinal);
         Assert.Contains("texture2D", blur[3].FragmentShader, StringComparison.Ordinal);
         Assert.Contains("gl_FragColor", blur[3].FragmentShader, StringComparison.Ordinal);
     }
@@ -432,7 +440,7 @@ public sealed class WorldViewportShaderTests
         var post = GetPostShaderSources(GlProfileType.OpenGL)[0].FragmentShader;
         Assert.Contains("uniform sampler2D uExposureTexture;", post, StringComparison.Ordinal);
         Assert.Contains("uniform int uAutoExposure;", post, StringComparison.Ordinal);
-        Assert.Contains("finalColor *= uExposure * autoExposure;", post, StringComparison.Ordinal);
+        Assert.Contains("color *= uExposure * autoExposure;", post, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -455,7 +463,7 @@ public sealed class WorldViewportShaderTests
 
         var post = GetPostShaderSources(GlProfileType.OpenGL)[0].FragmentShader;
         Assert.Contains("uniform int uLinearOutput;", post, StringComparison.Ordinal);
-        Assert.Contains("? clamp(finalColor, 0.0, 1.0)", post, StringComparison.Ordinal);
+        Assert.Contains("finalColor = displayLinear(finalColor);", post, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -499,7 +507,75 @@ public sealed class WorldViewportShaderTests
         // The post shader keeps FXAA behind a uniform so SMAA/none can skip it.
         var post = GetPostShaderSources(GlProfileType.OpenGL)[0].FragmentShader;
         Assert.Contains("uniform int uFxaaEnabled;", post, StringComparison.Ordinal);
-        Assert.Contains("if (uFxaaEnabled == 0)", post, StringComparison.Ordinal);
+        Assert.Contains("if (uFxaaEnabled != 0)", post, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WorldShaderPortsTheOfficialDeferredLightComposition()
+    {
+        var shader = GetShaderSources(GlProfileType.OpenGL)[0].FragmentShader;
+
+        // softenLightF: classic skies scale sunlit by 1.35 and compose in sRGB space; probe-ambiance
+        // skies use the luminance of linear amblit and add min(da, scol) * sunlit.
+        Assert.Contains("uniform vec3 uAmblit;", shader, StringComparison.Ordinal);
+        Assert.Contains("uniform vec4 uLightModel;", shader, StringComparison.Ordinal);
+        Assert.Contains("vec3 sunlit = uSunColor * (classicSky ? 1.5 * 1.35 : 1.5);", shader, StringComparison.Ordinal);
+        Assert.Contains("amblit *= 1.5;", shader, StringComparison.Ordinal);
+        Assert.Contains("amblit = vec3(dot(srgbToLinear(amblit), vec3(0.2126, 0.7152, 0.0722)));", shader, StringComparison.Ordinal);
+        Assert.Contains("shadedColor = srgbToLinear(irradiance * 0.9 + linearToSrgb(vec3(min(da, scol))) * sunlit * 0.7);", shader, StringComparison.Ordinal);
+        Assert.Contains("shadedColor = irradiance + min(da, scol) * sunlit;", shader, StringComparison.Ordinal);
+        Assert.Contains("shadedColor *= 1.1;", shader, StringComparison.Ordinal);
+        // Exact sRGB transfer instead of pow 2.2.
+        Assert.Contains("vec3 high = pow((color + 0.055) / 1.055, vec3(2.4));", shader, StringComparison.Ordinal);
+        Assert.DoesNotContain("vec3(2.2)", shader, StringComparison.Ordinal);
+        // The base-colour glow term is gone; glow only feeds the glow mask.
+        Assert.DoesNotContain("baseColor.rgb * uGlow", shader, StringComparison.Ordinal);
+        Assert.Contains("OUTPUT = vec4(0.0, 0.0, 0.0, max(glowSource * uGlow, 0.0));".Replace("OUTPUT", "outputColor", StringComparison.Ordinal), shader, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WorldShaderPortsThePbrAndLegacySpecularModels()
+    {
+        var shader = GetShaderSources(GlProfileType.OpenGL)[0].FragmentShader;
+
+        // calcDiffuseSpecular + pbrIbl: F0 0.04 for dielectrics, base colour for metals; ao on both IBL terms.
+        Assert.Contains("surfaceDiffuse = baseColor.rgb * (1.0 - 0.04) * (1.0 - metallic);", shader, StringComparison.Ordinal);
+        Assert.Contains("surfaceSpecular = mix(vec3(0.04), baseColor.rgb, metallic);", shader, StringComparison.Ordinal);
+        Assert.Contains("vec3 iblSpecular = radiance * (surfaceSpecular * brdf.x + brdf.y) * ambientOcclusion;", shader, StringComparison.Ordinal);
+        Assert.Contains("* sunlit * 3.0 * scol;", shader, StringComparison.Ordinal);
+        // lightFunc LUT exponent is glossiness^2 * 368 (not cubed).
+        Assert.Contains("float exponent = glossiness * glossiness * 368.0;", shader, StringComparison.Ordinal);
+        Assert.DoesNotContain("glossiness * glossiness * glossiness", shader, StringComparison.Ordinal);
+        // applyGlossEnv / applyLegacyEnv.
+        Assert.Contains("glossEnvironment *= legacySpecular.rgb * glossFresnel * (vec3(1.0) - shadedColor);", shader, StringComparison.Ordinal);
+        Assert.Contains("shadedColor = mix(shadedColor, legacyEnvironment * (environmentIntensity * environmentFresnel) * 0.5, environmentIntensity);", shader, StringComparison.Ordinal);
+        // multiPointLightF: legacy colour * nl * attenuation * albedo, PBR punctual * 3.25, no cutoff.
+        Assert.Contains("vec3 color = lightColor * (nl * attenuation) * diffuseColor;", shader, StringComparison.Ordinal);
+        Assert.Contains("return attenuation * lightColor * 3.25", shader, StringComparison.Ordinal);
+        Assert.DoesNotContain("distanceToLight > lightParams.y", shader, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SkyShaderPortsSkyFWithoutItsOwnToneMap()
+    {
+        var shader = GetSkyShaderSources(GlProfileType.OpenGL)[0].FragmentShader;
+
+        // 1 - T^0.25 below-cloud blend, the +50 dome offset and sky_hdr_scale on the HDR output;
+        // the in-shader exposure/Neutral tone map is gone.
+        Assert.Contains("vec3 belowWeight = vec3(1.0) - sqrt(sqrt(max(transmittance, vec3(0.0))));", shader, StringComparison.Ordinal);
+        Assert.Contains("vec3 relPosKm = rayDirection * t + vec3(0.0, 0.05, 0.0);", shader, StringComparison.Ordinal);
+        Assert.Contains("srgbToLinear(color) * uSkyHdrScale", shader, StringComparison.Ordinal);
+        Assert.DoesNotContain("uAtmosphereExposure, vec3(0.0)", shader, StringComparison.Ordinal);
+        Assert.DoesNotContain("peak < 0.76", shader, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PostShaderAppliesTheLegacyGammaForClassicSkies()
+    {
+        var post = GetPostShaderSources(GlProfileType.OpenGL)[0].FragmentShader;
+        Assert.Contains("uniform float uLegacyGamma;", post, StringComparison.Ordinal);
+        Assert.Contains("color = vec3(1.0) - pow(vec3(1.0) - clamp(color, 0.0, 1.0), vec3(uLegacyGamma));", post, StringComparison.Ordinal);
+        Assert.Contains("color = mix(color, mapped, uTonemapMix);", post, StringComparison.Ordinal);
     }
 
     [Fact]

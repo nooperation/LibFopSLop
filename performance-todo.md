@@ -1494,11 +1494,15 @@ before and after each fix.
     `GroupBy`/`ToDictionary` over every object on each 300 ms avatar flush.
   - It also ignores the region handle, so neighbour-region local ids can collide (a correctness issue too).
   - Use `ObjectController.TryGetWorldTransform`.
-- [ ] **Per-packet allocations in decode and receive.** Impact **L/M**. *Partly done 2026-12-15:* the zero-code
+- [~] **Per-packet allocations in decode and receive.** Impact **L/M**. *Partly done 2026-12-15:* the zero-code
   expansion uses a per-thread scratch buffer instead of a zero-filled 8 KB `stackalloc` (no unsafe/SkipLocalsInit
   needed), ack-less packets use `Array.Empty<uint>()`, and `ObserveAcks` skips both `RemoveWhere` closures when the
   sets are empty. Remaining: the `DatagramHub` per-datagram `ToArray` and `IPEndPoint` (needs pooled ownership
   through the routing channel and the `SocketAddress` receive overload).
+  *Checked 2026-12-15:* the receive loop already uses the `SocketAddress` overload with a cached endpoint per
+  sender, so no `IPEndPoint` is allocated per datagram. The exact-length `ToArray` stays: `IDatagramTransport`
+  hands consumers an owned `byte[]` (queued in the session inbox, decoded by array length, kept by packet bodies)
+  with no release path, so pooling needs a transport/packet ownership change across the client, not a local fix.
   - `PacketCodec.cs:38`: a zero-filled 8 KB `stackalloc` per zerocoded packet. Add `[SkipLocalsInit]`.
   - `PacketCodec.cs:54`: `new uint[0]` when a packet has no ACKs. Use `Array.Empty`.
   - `DatagramHub.cs:66,72`: a `ToArray` per datagram, and (unverified) an `IPEndPoint` per receive. Pool
@@ -1531,15 +1535,19 @@ before and after each fix.
 Found by a read-only audit of `LibFopSLop.Avalonia` outside the renderer. Items 1, 3 and 6 were re-checked
 against the code. The seated-avatar and material-override object copies are in section 8.
 
-- [ ] **The chat transcript is rebuilt in full for every message, and is never capped.** Impact **H** in busy
-  chat.
+- [x] **The chat transcript is rebuilt in full for every message, and is never capped.** Impact **H** in busy
+  chat. *Done (c6c8265, re-checked 2026-12-15):* `TryAppendTranscript`/`TryTrimTranscriptFront` append or drop only the
+  changed runs, brushes cached per theme, 1,000-row cap, history lands as one reset with an indexed duplicate check,
+  scrolls coalesced per tick; `ConversationTranscriptTests` pass.
   - `MainWindow.OnMessagesChanged` (`MainWindow.axaml.cs:375`) calls `RenderTranscript`, which rebuilds
     every `Run` and re-resolves about 20 brushes per change. `ConversationViewModel.AddMessage` never trims.
   - `PrependHistory` inserts history one row at a time (one full render per row) and does an O(N) duplicate
     scan per row. Each message also schedules about four scrolls.
   - Append only the new runs on `Add`, cache the brushes per theme, cap the transcript at about 1,000 rows,
     batch history inserts, and scroll once.
-- [ ] **The inventory cache serialises the whole inventory every 10 folder stores.** Impact **H** for large
+- [x] **The inventory cache serialises the whole inventory every 10 folder stores.** *Done (c6c8265, re-checked):*
+  quiet-period/30 s-deadline debounce plus a save after sync and on dispose/account switch, folder lists copied under
+  `_gate` and streamed with `SerializeAsync` to a temp file; `InventoryCachePersistenceTests` pass. Impact **H** for large
   inventories.
   - `InventoryCacheService.Store` (`:268`) calls `SaveAsync` every 10 folders. Each save is a full
     `JsonSerializer.Serialize` to one multi-MB string, so a first sync of 2,000 folders does about 200 of
@@ -1547,16 +1555,23 @@ against the code. The seated-avatar and material-override object copies are in s
   - Item lists are also serialised outside `_gate` while they are being mutated, which is a race.
   - Debounce saves (for example 30 s and once after sync), serialise to a `FileStream` under a snapshot, and
     fix the race.
-- [ ] **The inventory window walks the whole tree for every folder event.** Impact **M**.
+- [x] **The inventory window walks the whole tree for every folder event.** *Done (c6c8265, re-checked):*
+  `InventoryFolderIndex` lookup, cache folder events queued and drained once per dispatcher tick with one filter
+  pass; `InventoryFolderIndexTests` pass. Impact **M**.
   `InventoryViewModel` (`:788`, `FindFolder` `:910`, `ApplyFilter` `:2818`) does a DFS and may refilter the
   whole tree per update. Keep a node dictionary and coalesce to one filter pass per dispatcher tick.
-- [ ] **UI pictures are decoded at full resolution with unbounded concurrency.** Impact **M/H** while browsing.
+- [x] **UI pictures are decoded at full resolution with unbounded concurrency.** *Done (c6c8265, re-checked):*
+  JPEG2000 reduction level to <= the display size straight into a `Bitmap` under `UiImageDecodeGate`, LRU
+  `UiImageCache` of shared bitmaps (budget-trimmable); map tiles decode off the UI thread through the same gate;
+  `UiImageCacheTests` pass. Impact **M/H** while browsing.
   - `TextureImageService` (`:33`, `:106`, `:287`) does a full JPEG2000 decode, then a PNG encode, then a PNG
     decode on the UI thread, with one `Task.Run` per image competing with the world decode budget.
   - `MapTileService` (`:109`) decodes tiles on the UI thread.
   - Decode with a reduction level to the display size, build the `Bitmap` from RGBA off the UI thread, cache
     `Bitmap` instances, and limit concurrency (a semaphore or `WorldWorkBudget`).
-- [ ] **The decoded-texture disk cache stores RGBA mips that are never used.** Impact **M/H** for warm loads.
+- [x] **The decoded-texture disk cache stores RGBA mips that are never used.** *Done (verified 2026-12-15):* the
+  version-4 format (`LFTEX004`) stores the base RGBA level plus the BC chain only, the cap is 1 GB, and
+  `DecodedTextureDiskCacheTests` assert no RGBA mips are read back; bakes now use their own file name. Impact **M/H** for warm loads.
   - When a BC payload exists, upload ignores the RGBA mips (`WorldViewport` ~15219), yet every cache entry
     writes and reads them. A 1024² texture costs about 6–6.7 MB on disk, so the 512 MB cap
     (`DecodedTextureDiskCache.cs:20`) holds only about 80 textures.
@@ -1566,20 +1581,28 @@ against the code. The seated-avatar and material-override object copies are in s
   `TryGetObservedByLocalId` lookups with a depth-bounded parent walk replace the `GetObserved()` scans. Impact **M**. `MainViewModel.Hover.cs:154`
   calls `GetObserved()` and does a linear `FirstOrDefault` per parent hop on the 500 ms timer. Use id and
   local-id lookups, and cache per object until that object changes.
-- [ ] **The 2 s radar tick does avoidable work and change notifications.** Impact **M**.
+- [x] **The 2 s radar tick does avoidable work and change notifications.** *Done (c6c8265, re-checked):* bounded
+  max-heap top 300, change-only metadata notifications, display-rounded distance, direct-conversation dictionary;
+  `RosterRadarTests` pass. The one `GetObserved()` array copy per tick (~120 KB at 15k objects) remains; a
+  copy-into-caller-list API belongs to the object controller (section 8). Impact **M**.
   - `MainViewModel.Roster.cs:494-696` copies every object and fully sorts every candidate within 128 m.
   - `UpdateMetadata` raises `OwnerText`/`TagsText`/`AccessibleName` unconditionally for up to 300 rows, and
     those getters build lists and strings.
   - Raw-double distance changes rebuild `AccessibleName` on any movement.
   - Notify only when a value changes, round the distance to display precision, select the top 300 instead of
     sorting everything, and keep a direct-conversation dictionary.
-- [ ] **The name-tag directory is rebuilt for every animation-state event.** Impact **M** in crowds.
+- [x] **The name-tag directory is rebuilt for every animation-state event.** *Done (c6c8265, re-checked):*
+  dirty-avatar set flushed once per dispatcher tick, full rebuild only on roster changes. Impact **M** in crowds.
   `RefreshNameTagDirectory` (`Roster.cs:120`) rebuilds every avatar's entry, with LINQ, under
   `_avatarStateLock`, per event. Update only the changed avatar and coalesce to once per dispatcher tick.
-- [ ] **Chat logging starts a thread-pool task per line.** Impact **L/M**. `ChatLogService.cs:18` opens,
+- [x] **Chat logging starts a thread-pool task per line.** *Done (c6c8265, re-checked):* `ChatLogWriter`, one
+  channel consumer, LRU of 8 open writers, 1.5 s flush; `ChatLogWriterTests` pass. Impact **L/M**. `ChatLogService.cs:18` opens,
   appends and closes the file per message under one global lock. Use one `Channel` consumer that keeps
   `StreamWriter`s open and flushes periodically.
-- [ ] **Minor list and timer costs.** Impact **L**.
+- [x] **Minor list and timer costs.** *Done:* `RosterOrdering.ApplyOrder/Sync` (no quadratic `IndexOf`), one
+  `SortFriends` per name resolve, `MapDots` published only on change (c6c8265); 2026-12-15 the shell hover
+  tooltip skips its diagnostics payload when diagnostics are off. The same pattern remains in
+  `WorldViewport.Grab.cs` ("Hover target changed.", renderer-owned). Impact **L**.
   - The nearby/friends/groups sorts and `SyncCollection` use `IndexOf` inside loops (O(n²)).
   - `SortFriends` runs twice in `ResolveFriendNamesAsync`.
   - `MapDots` is reassigned on every tick even when nothing changed.
@@ -1658,6 +1681,18 @@ Xe) the GPU texture budget (1 GB) and ANGLE's staging copies also come out of sy
   GC heap-walk events fire but `EventListener` does not decode the node payload — dotnet-gcdump would answer it,
   needs approval to install). Measure LOH contents after the texture fix: static cell parts, the merged remote-avatar overlay
   (~16 MB vertices plus retired copies), flexible buffers, asset cache (≤256 MB), decoded disk-cache reads.
-- [ ] Bound the remaining caches by a single process-wide budget derived from physical memory (e.g. a quarter of
+- [x] Bound the remaining caches by a single process-wide budget derived from physical memory (e.g. a quarter of
   RAM), and trim on `GC.RegisterForFullGCNotification`/memory-load pressure (`GCMemoryInfo.MemoryLoadBytes`).
-- [ ] Consider `GCSettings.LatencyMode = SustainedLowLatency` and periodic LOH compaction after region changes.
+  *Done (c6c8265, re-checked 2026-12-15):* `MemoryBudget` (40% of RAM clamped 2–8 GB, `MemoryLoadBytes` vs the
+  high-load threshold, 2 s sampler) trims the UI image, map tile, texture/geometry service, scene and static-cell
+  caches; the remaining animation/material caches are small fixed-entry LRUs. `RegisterForFullGCNotification` is
+  not usable: it throws while concurrent GC is enabled. `MemoryBudgetTests` pass.
+- [~] Consider `GCSettings.LatencyMode = SustainedLowLatency` and periodic LOH compaction after region changes.
+  *Measured 2026-12-15* with a synthetic heap shaped like live Ahern (2.4 GB live, 1.6 GB LOH, ~750 MB/s,
+  workstation concurrent GC): Interactive vs Sustained gave GC pause 8.2–8.4% vs 7.9–8.0% (live 8.8%), the same
+  ~8.8 GB peak commit, and at most one blocking gen2 per 40 s in either mode; ~90% of pause is gen0/gen1. Not
+  enabled; the lever is allocation rate. The commit is mostly GC-retained free space (frag 95 MB): a Forced
+  compaction took 801 ms and kept 8.2 GB, an Aggressive one ~600 ms and dropped to 2.7 GB. Added
+  `MemoryBudget.RequestCompaction(reason)` (next sample, only when ≥50% of budget and ≥2 min since any
+  compaction, no effect on the pressure back-off) and a `gc` block in `/memory`. Left: call it from the
+  teleport/region-change completion in `MainViewModel` and verify the pause/commit drop live.

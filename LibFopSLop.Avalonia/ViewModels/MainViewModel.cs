@@ -114,6 +114,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public MainViewModel(ViewerSettings settings, AnnouncementService announcer)
         {
             _settings = settings;
+            WorldMeshBuilder.RenderVolumeLodFactor = (float)settings.WorldVolumeLodBias;
             Announcer = announcer;
             Login = new LoginViewModel(settings)
             {

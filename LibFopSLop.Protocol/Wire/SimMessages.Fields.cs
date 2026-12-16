@@ -250,7 +250,8 @@ namespace LibFopSLop.Protocol.Wire
                     return false;
                 }
 
-                var packed = new Quaternion(x * (2f / ushort.MaxValue) - 1, y * (2f / ushort.MaxValue) - 1, z * (2f / ushort.MaxValue) - 1, w * (2f / ushort.MaxValue) - 1);
+                // U16_to_F32(-1, 1) per component, including its zero snap, as the terse branch decodes it.
+                var packed = new Quaternion(U16ToFloat(x, -1f, 1f), U16ToFloat(y, -1f, 1f), U16ToFloat(z, -1f, 1f), U16ToFloat(w, -1f, 1f));
                 var lengthSquared = packed.LengthSquared();
                 if (lengthSquared < 0.5f || lengthSquared > 1.5f)
                 {

@@ -72,7 +72,7 @@ namespace LibFopSLop.Avalonia.Tests
 
         [Theory]
         [InlineData(2f, 0)]     // inside the crown: faintest LOD, 10-slice cylinders
-        [InlineData(55f, 1)]    // ~21 degrees apparent radius: 5-slice cylinders
+        [InlineData(55f, 3)]    // ~21 degrees, halved by RenderTreeLODFactor 0.5: 3-slice cylinders
         [InlineData(200f, 3)]   // ~5 degrees: 3-slice cylinders
         public void TreeLodFollowsTheOfficialApparentAngle(float distance, int expected)
         {

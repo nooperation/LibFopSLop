@@ -475,17 +475,163 @@ namespace LibFopSLop.Avalonia.World
         /// <summary>Of those, how many were transform-quiet and baked into world-space batches.</summary>
         public static long LastDormantMovingPrimCount => Interlocked.Read(ref s_lastDormantMovingPrimCount);
 
+        /// <summary>
+        /// The viewer's RenderVolumeLODFactor (LLVOVolume::sLODFactor; official default 1.0 in
+        /// app_settings/settings.xml, graphics presets use 1.125-2.0). Volume builds receive the
+        /// factor with their build context and publish it here, so callers that select a mesh LOD
+        /// outside a build (asset requests) use the same value. A plain float read: no allocation.
+        /// </summary>
+        public static float RenderVolumeLodFactor
+        {
+            get => Volatile.Read(ref s_renderVolumeLodFactor);
+            set => Volatile.Write(ref s_renderVolumeLodFactor, SanitizeVolumeLodFactor(value));
+        }
+
+        private static float s_renderVolumeLodFactor = 1f;
+
+        private static float SanitizeVolumeLodFactor(float factor)
+        {
+            return float.IsFinite(factor) ? Math.Clamp(factor, 0.25f, 4f) : 1f;
+        }
+
+        /// <summary>
+        /// <c>LLVolume::mLODScaleBias</c> (LLVolume::generate): cylinders (line path, circle profile)
+        /// ignore Z, circle paths use 0.6 on every axis, everything else (including meshes) 0.5.
+        /// </summary>
+        public static Vector3 VolumeLodScaleBias(WorldSceneObject worldObject)
+        {
+            const byte SculptTypeMask = 0x07;
+            const byte SculptTypeMesh = 0x05;
+            if (worldObject.GeometryAssetId != Guid.Empty
+                && (worldObject.SculptType & SculptTypeMask) == SculptTypeMesh)
+            {
+                return new Vector3(0.5f);
+            }
+
+            // Byte compares match the official ones: the profile byte keeps its hole-type bits.
+            // Default parameters stand for the fixture shape, as in the volume builder.
+            var pathCurve = worldObject.Parameters.PathCurve;
+            var profileCurve = worldObject.Parameters.ProfileCurve;
+            if (worldObject.Parameters == s_defaultPrimitiveParameters)
+            {
+                if (worldObject.Shape == WorldPrimitiveShape.Cylinder)
+                {
+                    profileCurve = 0x00;
+                }
+                else if (worldObject.Shape == WorldPrimitiveShape.Sphere)
+                {
+                    pathCurve = 0x20;
+                    profileCurve = 0x05;
+                }
+            }
+
+            // LL_PCODE_PATH_LINE + LL_PCODE_PROFILE_CIRCLE: cylinders don't care about the Z axis.
+            if (pathCurve == 0x10 && profileCurve == 0x00)
+            {
+                return new Vector3(0.6f, 0.6f, 0f);
+            }
+
+            return pathCurve == 0x20 ? new Vector3(0.6f) : new Vector3(0.5f);
+        }
+
+        private static readonly WorldPrimitiveParameters s_defaultPrimitiveParameters = new();
+
+        /// <summary>The calcLOD radius: <c>|mLODScaleBias * scale|</c>.</summary>
+        public static float VolumeLodRadius(WorldSceneObject worldObject)
+        {
+            return (VolumeLodScaleBias(worldObject) * worldObject.Scale).Length();
+        }
+
+        /// <summary>
+        /// The adjusted tangent of <c>LLVOVolume::calcLOD</c> + <c>computeLODDetail</c> (dynamic LOD),
+        /// shared by prims, sculpts and meshes: the camera distance is scaled by
+        /// <c>sDistanceFactor = 1 - 0.1 * factor</c>, ramped as <c>d * d / (2 * factor)</c> inside
+        /// <c>2 * factor</c>, multiplied by PI/3, and <c>tan = round(factor * round(radius, 0.01) /
+        /// round(distance, 0.01), 0.01)</c>. Infinite when the camera sits on the object.
+        /// </summary>
+        public static float VolumeLodTangent(float distance, float radius, float volumeLodFactor)
+        {
+            if (float.IsFinite(distance) == false || float.IsFinite(radius) == false || radius <= 0f)
+            {
+                return float.PositiveInfinity;
+            }
+
+            var factor = SanitizeVolumeLodFactor(volumeLodFactor);
+            distance = MathF.Max(distance, 0f) * (1f - (factor * 0.1f));
+            var rampDistance = factor * 2f;
+            if (distance < rampDistance)
+            {
+                // Boost LOD when you're REALLY close.
+                distance = distance * distance / rampDistance;
+            }
+
+            distance *= MathF.PI / 3f;
+            var roundedDistance = RoundToHundredths(distance);
+            if (roundedDistance <= 0f)
+            {
+                return float.PositiveInfinity;
+            }
+
+            return RoundToHundredths(factor * RoundToHundredths(radius) / roundedDistance);
+        }
+
+        /// <summary><c>LLVolumeLODGroup::getDetailFromTan</c>: thresholds {0.03, 0.06, 0.24}.</summary>
+        public static int VolumeLodFromTangent(float tangent)
+        {
+            return tangent <= 0.03f ? 0 : tangent <= 0.06f ? 1 : tangent <= 0.24f ? 2 : 3;
+        }
+
+        /// <summary>The official calcLOD detail (0-3) for a camera distance and a calcLOD radius.</summary>
+        public static int ComputeVolumeLod(float distance, float radius, float volumeLodFactor)
+        {
+            return VolumeLodFromTangent(VolumeLodTangent(distance, radius, volumeLodFactor));
+        }
+
+        // ll_round(value, 0.01f): floor(value / 0.01 + 0.5) * 0.01.
+        private static float RoundToHundredths(float value)
+        {
+            return MathF.Floor((value * 100f) + 0.5f) * 0.01f;
+        }
+
+        private static float VolumeLodThreshold(int lod)
+        {
+            return lod switch
+            {
+                0 => 0.03f,
+                1 => 0.06f,
+                _ => 0.24f,
+            };
+        }
+
+        /// <summary>
+        /// Mesh asset LOD from the official calcLOD maths. <paramref name="worldObject"/>'s
+        /// <see cref="WorldSceneObject.Position"/> must be its world (region) position; callers pass a
+        /// copy with the resolved position. Uses <see cref="RenderVolumeLodFactor"/>.
+        /// </summary>
         public static int SelectMeshLod(WorldSceneObject worldObject, Vector3 cameraPosition)
         {
             ArgumentNullException.ThrowIfNull(worldObject);
+            return SelectMeshLod(worldObject, cameraPosition, worldObject.Position, RenderVolumeLodFactor);
+        }
 
-            var radius = Math.Max(worldObject.Scale.Length() * 0.5f, 0.1f);
-            var distance = Math.Max(Vector3.Distance(cameraPosition, worldObject.Position), radius);
-            var projectedSize = radius / (distance * MathF.Tan(MathF.PI / 6f));
-            var standard = SelectLod(projectedSize);
+        /// <summary>
+        /// Mesh asset LOD for an object whose world position is <paramref name="lodPosition"/>. A mesh
+        /// keeps its current LOD until the adjusted tangent clears the next boundary by 10%, so a camera
+        /// hovering at a threshold does not re-request and re-decode meshes every frame (the official
+        /// viewer swaps immediately, but its LODs are already resident).
+        /// </summary>
+        public static int SelectMeshLod(WorldSceneObject worldObject, Vector3 cameraPosition, Vector3 lodPosition, float volumeLodFactor)
+        {
+            ArgumentNullException.ThrowIfNull(worldObject);
+            var tangent = VolumeLodTangent(
+                Vector3.Distance(cameraPosition, lodPosition),
+                VolumeLodRadius(worldObject),
+                volumeLodFactor);
+            var standard = VolumeLodFromTangent(tangent);
             if (worldObject.GeometryAssetId == Guid.Empty
                 || worldObject.GeometryLod is < 0 or > 3
-                || worldObject.GeometryLod == standard)
+                || worldObject.GeometryLod == standard
+                || float.IsFinite(tangent) == false)
             {
                 return standard;
             }
@@ -493,62 +639,44 @@ namespace LibFopSLop.Avalonia.World
             var current = worldObject.GeometryLod;
             if (standard > current)
             {
-                return projectedSize >= MeshLodThreshold(standard) * (1f + MeshLodHysteresis)
+                // Rising: the tangent must exceed the threshold just below the new LOD by 10%.
+                return tangent > VolumeLodThreshold(standard - 1) * (1f + MeshLodHysteresis)
                     ? standard
                     : current;
             }
 
-            return projectedSize < MeshLodThreshold(current) * (1f - MeshLodHysteresis)
+            // Falling: the tangent must drop 10% below the current LOD's lower threshold.
+            return tangent <= VolumeLodThreshold(current - 1) * (1f - MeshLodHysteresis)
                 ? standard
                 : current;
         }
 
-        private static int SelectLod(float projectedSize)
-        {
-            if (projectedSize >= 0.35f)
-            {
-                return 3;
-            }
-
-            if (projectedSize >= 0.12f)
-            {
-                return 2;
-            }
-
-            if (projectedSize >= 0.04f)
-            {
-                return 1;
-            }
-
-            return 0;
-        }
-
-        private static float MeshLodThreshold(int lod)
-        {
-            return lod switch
-            {
-                3 => 0.35f,
-                2 => 0.12f,
-                _ => 0.04f,
-            };
-        }
-
         /// <summary>
-        /// Picks the sculpt map grid density the same way the viewer keys sculpt LOD off the
-        /// projected size of the instance. Regions can contain thousands of small sculpted
-        /// prims; regenerating a full 32x32 grid for every one of them dominates the static
+        /// Picks the sculpt map grid density from the official volume LOD. Regions can contain thousands of
+        /// small sculpted prims; regenerating a full grid for every one of them dominates the static
         /// scene build, while the distant ones cover only a few pixels.
         /// </summary>
         public static float SelectSculptDetail(WorldSceneObject worldObject, Vector3 cameraPosition)
         {
-            return SelectSculptDetail(worldObject, cameraPosition, 1f);
+            return SelectSculptDetail(worldObject, cameraPosition, RenderVolumeLodFactor);
         }
 
-        /// <summary>Selects sculpt detail with the user's volume-LOD bias applied to the projected size.</summary>
+        /// <summary>Sculpt detail for a root object (its <see cref="WorldSceneObject.Position"/> is its world position).</summary>
         public static float SelectSculptDetail(WorldSceneObject worldObject, Vector3 cameraPosition, float volumeLodFactor)
         {
             ArgumentNullException.ThrowIfNull(worldObject);
-            return SelectVolumeLod(worldObject, cameraPosition, volumeLodFactor) switch
+            return SelectSculptDetail(worldObject, cameraPosition, worldObject.Position, volumeLodFactor);
+        }
+
+        /// <summary>Sculpt detail measured from <paramref name="lodPosition"/>, the object's world (or wearer's) position.</summary>
+        public static float SelectSculptDetail(WorldSceneObject worldObject, Vector3 cameraPosition, Vector3 lodPosition, float volumeLodFactor)
+        {
+            return SculptDetailForLod(SelectVolumeLod(worldObject, cameraPosition, lodPosition, volumeLodFactor));
+        }
+
+        internal static float SculptDetailForLod(int lod)
+        {
+            return lod switch
             {
                 3 => 4f,
                 2 => 3f,
@@ -558,21 +686,32 @@ namespace LibFopSLop.Avalonia.World
         }
 
         /// <summary>
-        /// Volume tessellation detail by projected size, using the viewer's scales 1, 1.5, 2.5 and 4
+        /// Volume tessellation detail, using the viewer's scales 1, 1.5, 2.5 and 4
         /// (LLVolumeLODGroup::mDetailScales). Detail 4 keeps the authored ring; distant prims use the
         /// viewer's 6-sided profile. The static cell cache's camera tolerance (4 m or 15%) keeps a prim
         /// from flipping detail back and forth while the camera moves within one build distance.
         /// </summary>
         public static float SelectPrimDetail(WorldSceneObject worldObject, Vector3 cameraPosition)
         {
-            return SelectPrimDetail(worldObject, cameraPosition, 1f);
+            return SelectPrimDetail(worldObject, cameraPosition, RenderVolumeLodFactor);
         }
 
-        /// <summary>Selects prim detail with the user's volume-LOD bias applied to the projected size.</summary>
+        /// <summary>Prim detail for a root object (its <see cref="WorldSceneObject.Position"/> is its world position).</summary>
         public static float SelectPrimDetail(WorldSceneObject worldObject, Vector3 cameraPosition, float volumeLodFactor)
         {
             ArgumentNullException.ThrowIfNull(worldObject);
-            return SelectVolumeLod(worldObject, cameraPosition, volumeLodFactor) switch
+            return SelectPrimDetail(worldObject, cameraPosition, worldObject.Position, volumeLodFactor);
+        }
+
+        /// <summary>Prim detail measured from <paramref name="lodPosition"/>, the object's world (or wearer's) position.</summary>
+        public static float SelectPrimDetail(WorldSceneObject worldObject, Vector3 cameraPosition, Vector3 lodPosition, float volumeLodFactor)
+        {
+            return PrimDetailForLod(SelectVolumeLod(worldObject, cameraPosition, lodPosition, volumeLodFactor));
+        }
+
+        internal static float PrimDetailForLod(int lod)
+        {
+            return lod switch
             {
                 3 => 4f,
                 2 => 2.5f,
@@ -581,35 +720,26 @@ namespace LibFopSLop.Avalonia.World
             };
         }
 
-        /// <summary>
-        /// The viewer's RenderVolumeLODFactor: scales the projected size before picking a volume detail
-        /// tier, so a user can trade tessellation for frame rate without changing the draw distance.
-        /// </summary>
+        /// <summary>Volume LOD of a root object (its <see cref="WorldSceneObject.Position"/> is its world position).</summary>
         public static int SelectVolumeLod(WorldSceneObject worldObject, Vector3 cameraPosition, float volumeLodFactor)
         {
             ArgumentNullException.ThrowIfNull(worldObject);
-            var factor = float.IsFinite(volumeLodFactor) ? Math.Clamp(volumeLodFactor, 0.25f, 4f) : 1f;
-            // LLVOVolume::calcLOD (dynamic LOD): distance is ramped inside sLODFactor*2, multiplied by
-            // PI/3, then radius/distance is compared against LLVolumeLODGroup::mDetailThresholds
-            // {0.03, 0.06, 0.24, 3.0}. The viewer uses the scale vector's length as the radius (the
-            // source notes it is not a true radius, so prims get more detail than a half-extent would
-            // give), and the user's RenderVolumeLODFactor scales the tangent.
-            var radius = worldObject.Scale.Length();
-            var distance = Vector3.Distance(cameraPosition, worldObject.Position);
-            if (float.IsFinite(distance) == false || float.IsFinite(radius) == false || distance <= 0.0001f || radius <= 0.0001f)
-            {
-                return 3;
-            }
+            return SelectVolumeLod(worldObject, cameraPosition, worldObject.Position, volumeLodFactor);
+        }
 
-            const float RampDistance = 2f; // LLVOVolume::sLODFactor (1) * 2.
-            if (distance < RampDistance)
-            {
-                distance = distance * distance / RampDistance;
-            }
-
-            distance *= MathF.PI / 3f;
-            var tangent = factor * radius / distance;
-            return tangent <= 0.03f ? 0 : tangent <= 0.06f ? 1 : tangent <= 0.24f ? 2 : 3;
+        /// <summary>
+        /// <c>LLVOVolume::calcLOD</c> for a prim or sculpt: the distance is measured from the camera to
+        /// <paramref name="lodPosition"/> — the drawable's world position, or the wearer's position for
+        /// worn volumes (LLDrawable::updateDistance) — never the parent-relative
+        /// <see cref="WorldSceneObject.Position"/> of a linked child.
+        /// </summary>
+        public static int SelectVolumeLod(WorldSceneObject worldObject, Vector3 cameraPosition, Vector3 lodPosition, float volumeLodFactor)
+        {
+            ArgumentNullException.ThrowIfNull(worldObject);
+            return ComputeVolumeLod(
+                Vector3.Distance(cameraPosition, lodPosition),
+                VolumeLodRadius(worldObject),
+                volumeLodFactor);
         }
 
         /// <summary>
@@ -623,43 +753,13 @@ namespace LibFopSLop.Avalonia.World
         public static int SelectTreeLod(WorldSceneObject worldObject, Vector3 cameraPosition)
         {
             ArgumentNullException.ThrowIfNull(worldObject);
-            var maxScale = MathF.Max(
-                MathF.Abs(worldObject.Scale.X),
-                MathF.Max(MathF.Abs(worldObject.Scale.Y), MathF.Abs(worldObject.Scale.Z)));
-            var diameter = worldObject.Scale.Length();
-            var distance = Vector3.Distance(cameraPosition, worldObject.Position);
-            if (float.IsFinite(distance) == false || distance <= 1e-4f || maxScale <= 1e-4f)
-            {
-                return 0;
-            }
-
-            var range = distance - (diameter * 0.5f);
-            var appAngle = range < 1e-6f
-                ? 180f
-                : MathF.Atan2(maxScale, range) * (180f / MathF.PI);
-            var lod = 3;
-            if (appAngle > 30f)
-            {
-                lod = 0;
-            }
-            else if (appAngle > 20f)
-            {
-                lod = 1;
-            }
-            else if (appAngle > 15f)
-            {
-                lod = 2;
-            }
-
-            var species = WorldFoliageSpecies.GetTree(worldObject.Variant);
-            var projectedSize = species.BillboardScale * species.BillboardRatio * diameter;
-            var distanceFactor = distance * (MathF.PI / 3f);
-            var tangent = distanceFactor > 1e-6f
-                ? (64f * projectedSize) / distanceFactor
-                : float.MaxValue;
-            tangent = MathF.Round(tangent / 0.01f) * 0.01f;
-            var detail = tangent <= 0.03f ? 0 : tangent <= 0.06f ? 1 : tangent <= 0.24f ? 2 : 3;
-            return Math.Clamp(Math.Max(lod, 3 - detail), 0, 3);
+            // LLVOTree::updateLOD with RenderTreeLODFactor and RenderVolumeLODFactor.
+            return WorldFoliageMeshBuilder.SelectTreeLod(
+                worldObject.Scale,
+                worldObject.Variant,
+                Vector3.Distance(cameraPosition, worldObject.Position),
+                WorldFoliageMeshBuilder.DefaultTreeLodFactor,
+                RenderVolumeLodFactor);
         }
 
         /// <summary>
@@ -1440,6 +1540,13 @@ namespace LibFopSLop.Avalonia.World
             foreach (var worldObject in scene.Objects)
             {
                 var worn = WorldAttachmentHierarchy.IsWorn(worldObject, objectsByLocalId);
+                if (WorldSnapshotIndex.IsOrphan(worldObject, objectsByLocalId) == true)
+                {
+                    // A child/attachment whose parent has not streamed has only a parent-relative
+                    // transform; hide it until the parent arrives (LLViewerObjectList::orphanize).
+                    continue;
+                }
+
                 if (hiddenObjects is { Count: > 0 } && hiddenObjects.Contains(worldObject.Id))
                 {
                     // Client-side derender: excluded from the geometry estimate, meshes, picks and
@@ -1781,6 +1888,13 @@ namespace LibFopSLop.Avalonia.World
                     continue;
                 }
 
+                if (WorldSnapshotIndex.IsOrphan(worldObject, objectsByLocalId) == true)
+                {
+                    // A child/attachment whose parent has not streamed has only a parent-relative
+                    // transform; hide it until the parent arrives (LLViewerObjectList::orphanize).
+                    continue;
+                }
+
                 if (hiddenObjects is { Count: > 0 } && hiddenObjects.Contains(worldObject.Id))
                 {
                     // Client-side derender: absent from particles, lights and the mesh.
@@ -1839,7 +1953,7 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 var worldPosition = ResolveWorldPosition(worldObject, objectsByLocalId);
-                if (HorizontalDistanceSquared(cameraPosition, worldPosition) > maximumDistanceSquared)
+                if (IsBeyondDrawDistance(cameraPosition, worldPosition, worldObject.Scale, maximumDistanceSquared) == true)
                 {
                     continue;
                 }
@@ -2058,7 +2172,7 @@ namespace LibFopSLop.Avalonia.World
                                     attachmentTransform,
                                     firstMaterialSlot,
                                     faceMaterials.Count,
-                                    SelectSculptDetail(worldObject, cameraPosition, volumeLodFactor));
+                                    SelectSculptDetail(worldObject, cameraPosition, avatarRoot.Position, volumeLodFactor));
                             }
                             else if (worldObject.Geometry is not null)
                             {
@@ -2082,7 +2196,7 @@ namespace LibFopSLop.Avalonia.World
                                     firstMaterialSlot,
                                     faceMaterials.Count,
                                     flexibleFrame,
-                                    SelectPrimDetail(worldObject, cameraPosition, volumeLodFactor));
+                                    SelectPrimDetail(worldObject, cameraPosition, avatarRoot.Position, volumeLodFactor));
                             }
 
                             ApplyPlanarMapping(vertices, firstVertex, worldObject, attachmentTransform, faceMaterials, firstMaterialSlot);
@@ -2139,7 +2253,7 @@ namespace LibFopSLop.Avalonia.World
                         transform,
                         firstMaterialSlot,
                         faceMaterials.Count,
-                        SelectSculptDetail(worldObject, cameraPosition, volumeLodFactor));
+                        SelectSculptDetail(worldObject, cameraPosition, worldPosition, volumeLodFactor));
                     bakeLegacyTransform = true;
                 }
                 else if (worldObject.Geometry is not null)
@@ -2188,7 +2302,7 @@ namespace LibFopSLop.Avalonia.World
                         firstMaterialSlot,
                         faceMaterials.Count,
                         flexibleFrame,
-                        SelectPrimDetail(worldObject, cameraPosition, volumeLodFactor));
+                        SelectPrimDetail(worldObject, cameraPosition, worldPosition, volumeLodFactor));
                     bakeLegacyTransform = true;
                 }
 
@@ -2386,6 +2500,13 @@ namespace LibFopSLop.Avalonia.World
                     continue;
                 }
 
+                if (WorldSnapshotIndex.IsOrphan(worldObject, objectsByLocalId) == true)
+                {
+                    // A child/attachment whose parent has not streamed has only a parent-relative
+                    // transform; hide it until the parent arrives (LLViewerObjectList::orphanize).
+                    continue;
+                }
+
                 if (hiddenObjects is { Count: > 0 } && hiddenObjects.Contains(worldObject.Id))
                 {
                     // Client-side derender: the cell partition and cached cells must not contain it.
@@ -2402,7 +2523,7 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 var worldPosition = ResolveWorldPosition(worldObject, objectsByLocalId);
-                if (HorizontalDistanceSquared(cameraPosition, worldPosition) > maximumDistanceSquared)
+                if (IsBeyondDrawDistance(cameraPosition, worldPosition, worldObject.Scale, maximumDistanceSquared) == true)
                 {
                     continue;
                 }
@@ -2930,7 +3051,7 @@ namespace LibFopSLop.Avalonia.World
                         var grassBlades = 0;
                         if (worldObject.Geometry is { SculptMap: not null })
                         {
-                            detail = SelectSculptDetail(worldObject, cameraPosition, volumeLodFactor);
+                            detail = SelectSculptDetail(worldObject, cameraPosition, bucketOrigin, volumeLodFactor);
                         }
                         else if (worldObject.Geometry is null)
                         {
@@ -2944,7 +3065,7 @@ namespace LibFopSLop.Avalonia.World
                             }
                             else if (worldObject.Shape != WorldPrimitiveShape.Avatar)
                             {
-                                detail = SelectPrimDetail(worldObject, cameraPosition, volumeLodFactor);
+                                detail = SelectPrimDetail(worldObject, cameraPosition, bucketOrigin, volumeLodFactor);
                             }
                         }
 
@@ -3413,30 +3534,24 @@ namespace LibFopSLop.Avalonia.World
                 && skinWeights is not null
                 && skinWeights.JointIndices.Length == mesh.Positions.Length * 4
                 && skinWeights.Weights.Length == mesh.Positions.Length;
+            // llface.cpp: rigged normal matrices use the inverse-transpose of the bind shape (once per mesh).
+            var normalBindMatrix = skinned == true
+                ? Matrix4x4.Invert(skin!.BindShapeMatrix, out var inverseBindShape) == true
+                    ? Matrix4x4.Transpose(inverseBindShape)
+                    : skin.BindShapeMatrix
+                : Matrix4x4.Identity;
             for (var index = 0; index < mesh.Positions.Length; index++)
             {
                 var localPosition = mesh.Positions[index];
                 var localNormal = mesh.Normals[index];
-                if (mirror == true)
-                {
-                    localPosition.X = -localPosition.X;
-                    localNormal.X = -localNormal.X;
-                }
-
-                if (invert == true)
-                {
-                    localNormal = -localNormal;
-                }
+                // LLVolume::unpackVolumeFacesInternal: mirror negates the whole position and normal.
+                SecondLifeAssetMeshDecoder.ApplyMeshSculptFlags(worldObject.SculptType, ref localPosition, ref localNormal);
 
                 Vector3 position;
                 Vector3 normal;
                 if (skinned == true)
                 {
                     var bindPosition = Vector3.Transform(localPosition, skin!.BindShapeMatrix);
-                    // llface.cpp: rigged normal matrices use the inverse-transpose of the bind shape.
-                    var normalBindMatrix = Matrix4x4.Invert(skin.BindShapeMatrix, out var inverseBindShape) == true
-                        ? Matrix4x4.Transpose(inverseBindShape)
-                        : skin.BindShapeMatrix;
                     var bindNormal = Vector3.TransformNormal(localNormal, normalBindMatrix);
                     var weightedPosition = Vector3.Zero;
                     var weightedNormal = Vector3.Zero;
@@ -5903,6 +6018,25 @@ namespace LibFopSLop.Avalonia.World
             var x = left.X - right.X;
             var y = left.Y - right.Y;
             return x * x + y * y;
+        }
+
+        /// <summary>
+        /// Draw-distance cull by the object's bounding sphere rather than its origin: an object is culled
+        /// only when its horizontal distance minus half its scale diagonal exceeds the draw distance, so a
+        /// large building whose origin lies just past the far clip still draws (the official viewer
+        /// culls spatial-group bounds, not origins). The square root runs only for objects already past
+        /// the origin test.
+        /// </summary>
+        internal static bool IsBeyondDrawDistance(Vector3 cameraPosition, Vector3 worldPosition, Vector3 scale, float maximumDistanceSquared)
+        {
+            var distanceSquared = HorizontalDistanceSquared(cameraPosition, worldPosition);
+            if (distanceSquared <= maximumDistanceSquared)
+            {
+                return false;
+            }
+
+            var reach = MathF.Sqrt(maximumDistanceSquared) + (0.5f * scale.Length());
+            return distanceSquared > reach * reach;
         }
     }
 }

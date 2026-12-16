@@ -1,10 +1,13 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.InteropServices;
+using CoreJ2K;
 using LibFopSLop.Avalonia.World;
 using LibFopSLop.Client;
+using LibFopSLop.Protocol;
 using LibFopSLop.Protocol.Http;
 
 namespace LibFopSLop.Avalonia.Services
@@ -28,12 +31,33 @@ namespace LibFopSLop.Avalonia.Services
         // refresh (within a second) downgrades queued copies that are only visible far away.
         private const int DefaultDownloadPriority = 0;
 
+        // BOOST_AVATAR_BAKED (llviewertexture.cpp): server bakes decide whether an avatar leaves the
+        // loading cloud, so they download ahead of every world texture bucket.
+        internal const int BakedDownloadPriority = -1;
+
+        // The official fetcher retries a failed texture instead of caching the failure; these are the
+        // waits before the 1st, 2nd and later retries of one id. Bakes stop retrying on their own after
+        // MaximumBakeRetries; world textures retry whenever they are requested or demanded again.
+        private static readonly TimeSpan[] s_retryDelays =
+        [
+            TimeSpan.FromSeconds(5),
+            TimeSpan.FromSeconds(15),
+            TimeSpan.FromSeconds(60),
+        ];
+        private const int MaximumBakeRetries = 5;
+        private const int MaximumFailureEntries = 4096;
+
+        // Only the network fetch is bounded; the wait for a work-budget slot and the decode itself are not,
+        // so a decode starved during the login burst is no longer cancelled (T2).
+        private static readonly TimeSpan s_fetchTimeout = TimeSpan.FromSeconds(45);
+
         private const int InitialDownloadConcurrency = 12;
         private const int MinimumDownloadConcurrency = 4;
         private const int MaximumDownloadConcurrency = 16;
 
         private readonly Lock _gate = new();
-        private readonly Dictionary<Guid, CacheEntry> _cache = [];
+        private readonly Dictionary<TextureKey, CacheEntry> _cache = [];
+        private readonly Dictionary<TextureKey, FailedTexture> _failures = [];
         private readonly PriorityQueue<CacheEntry, (int Priority, long Sequence)> _downloads = new();
         // Decode/mip/compression work shares the process-wide CPU work budget with mesh builds and
         // static-cell workers; the budget leaves two cores for the render thread, UI and GC.
@@ -116,6 +140,40 @@ namespace LibFopSLop.Avalonia.Services
 
         /// <summary>Previews skipped because the whole asset is small enough to fetch directly.</summary>
         public long SmallAssetPreviewSkips => Interlocked.Read(ref _smallAssetPreviewSkips);
+
+        private long _failedDownloads;
+        private long _retriedDownloads;
+        private long _suppressedRetries;
+
+        /// <summary>Downloads or decodes that produced no texture; each schedules a retry instead of caching null.</summary>
+        public long FailedDownloads => Interlocked.Read(ref _failedDownloads);
+
+        /// <summary>Failed textures that were downloaded again after their backoff.</summary>
+        public long RetriedDownloads => Interlocked.Read(ref _retriedDownloads);
+
+        /// <summary>Requests answered with no texture because the id was still inside its retry backoff.</summary>
+        public long SuppressedRetries => Interlocked.Read(ref _suppressedRetries);
+
+        /// <summary>Ids waiting for a retry after a failed download or decode.</summary>
+        public int FailedEntryCount
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _failures.Count;
+                }
+            }
+        }
+
+        /// <summary>Clock for the retry backoff in Stopwatch ticks; tests replace it.</summary>
+        internal Func<long> Clock { get; set; } = Stopwatch.GetTimestamp;
+
+        /// <summary>The wait before retrying a texture that has failed <paramref name="failures"/> times.</summary>
+        internal static TimeSpan RetryDelay(int failures)
+        {
+            return s_retryDelays[Math.Clamp(failures, 1, s_retryDelays.Length) - 1];
+        }
 
         /// <summary>What a progressive Range response should do next.</summary>
         public enum ProgressiveRangeDecision
@@ -276,6 +334,7 @@ namespace LibFopSLop.Avalonia.Services
             {
                 var count = _cache.Count;
                 _cache.Clear();
+                _failures.Clear();
                 _downloads.Clear();
                 _completedBytes = 0;
                 return count;
@@ -393,13 +452,14 @@ namespace LibFopSLop.Avalonia.Services
                 retain: false,
                 writeDiskCache: dimension >= MaximumDecodedDimension);
             return GetOrCreateAsync(
-                assetId,
+                new TextureKey(assetId, Bake: false),
                 dimension => progressive && (progressiveForceAll || dimension < MaximumDecodedDimension)
                     ? DownloadProgressivePreviewAsync(client, assetId, dimension)
                     : FullDownload(dimension),
                 fixedDimension: null,
                 cancellationToken,
-                prioritize,
+                prioritize ? 0 : DefaultDownloadPriority,
+                retainResult: prioritize,
                 fullDownload: progressive ? FullDownload : null);
         }
 
@@ -421,59 +481,164 @@ namespace LibFopSLop.Avalonia.Services
             }
 
             return GetOrCreateAsync(
-                assetId,
+                new TextureKey(assetId, Bake: true),
                 _ => DownloadAndDecodeAsync(
                     assetId,
                     token => client.Inventory.GetAvatarBakedTextureAsync(avatarId, textureName, assetId, token),
                     maximumDimension: MaximumAvatarBakedDimension,
                     retain: true,
-                    writeDiskCache: true),
+                    writeDiskCache: true,
+                    bake: true),
                 fixedDimension: MaximumAvatarBakedDimension,
                 cancellationToken,
-                prioritize: true);
+                BakedDownloadPriority,
+                retainResult: true);
+        }
+
+        /// <summary>
+        /// Test seam: requests one texture through the cache with an arbitrary download, as a world texture or
+        /// as a bake, so key separation, priorities and the failure backoff can be checked without a grid.
+        /// </summary>
+        internal Task<WorldTextureAsset?> GetForTestAsync(Guid assetId, bool bake, Func<int, Task<WorldTextureAsset?>> download)
+        {
+            return GetOrCreateAsync(
+                new TextureKey(assetId, bake),
+                download,
+                fixedDimension: bake ? MaximumAvatarBakedDimension : null,
+                CancellationToken.None,
+                bake ? BakedDownloadPriority : DefaultDownloadPriority,
+                retainResult: bake);
         }
 
         private async Task<WorldTextureAsset?> GetOrCreateAsync(
-            Guid assetId,
+            TextureKey key,
             Func<int, Task<WorldTextureAsset?>> create,
             int? fixedDimension,
             CancellationToken cancellationToken,
-            bool prioritize,
+            int priority,
+            bool retainResult,
             Func<int, Task<WorldTextureAsset?>>? fullDownload = null)
         {
             Task<WorldTextureAsset?> task;
             lock (_gate)
             {
-                if (_cache.TryGetValue(assetId, out var existing) == true)
+                if (_cache.TryGetValue(key, out var existing) == true)
                 {
                     existing.LastAccess = ++_accessSequence;
                     task = existing.Task;
-                    if (prioritize && existing.Priority > 0 && !existing.Started)
+                    if (priority < existing.Priority && !existing.Started)
                     {
-                        existing.Priority = 0;
-                        _downloads.Enqueue(existing, (0, existing.LastAccess));
+                        existing.Priority = priority;
+                        _downloads.Enqueue(existing, (priority, existing.LastAccess));
                     }
+                }
+                else if (_failures.TryGetValue(key, out var failed) == true && Clock() < failed.RetryAt)
+                {
+                    // Still inside this id's backoff: answer without another download. The retry runs when
+                    // the id is requested or demanded after the wait (bakes also on the demand sweep).
+                    Interlocked.Increment(ref _suppressedRetries);
+                    return null;
                 }
                 else
                 {
-                    var entry = new CacheEntry(create, fullDownload, fixedDimension, ++_accessSequence, prioritize ? 0 : DefaultDownloadPriority);
-                    task = entry.Task;
-                    _cache[assetId] = entry;
-                    _downloads.Enqueue(entry, (entry.Priority, entry.LastAccess));
-                    _ = task.ContinueWith(
-                        completed => RecordCompletion(assetId, entry, completed),
-                        CancellationToken.None,
-                        TaskContinuationOptions.ExecuteSynchronously,
-                        TaskScheduler.Default);
-                    TrimCompletedEntries();
+                    var attempts = 0;
+                    if (_failures.Remove(key, out var retried) == true)
+                    {
+                        attempts = retried.Attempts;
+                        Interlocked.Increment(ref _retriedDownloads);
+                    }
+
+                    task = StartEntryLocked(key, create, fullDownload, fixedDimension, priority, attempts, publishOnComplete: false);
                 }
                 StartQueuedDownloads();
             }
 
             var texture = await task.WaitAsync(cancellationToken).ConfigureAwait(false);
-            return prioritize && texture is not null && !texture.Retain
+            return retainResult && texture is not null && !texture.Retain
                 ? texture with { Retain = true }
                 : texture;
+        }
+
+        private Task<WorldTextureAsset?> StartEntryLocked(
+            TextureKey key,
+            Func<int, Task<WorldTextureAsset?>> create,
+            Func<int, Task<WorldTextureAsset?>>? fullDownload,
+            int? fixedDimension,
+            int priority,
+            int attempts,
+            bool publishOnComplete)
+        {
+            var entry = new CacheEntry(create, fullDownload, fixedDimension, ++_accessSequence, priority)
+            {
+                Attempts = attempts,
+                PublishOnComplete = publishOnComplete,
+            };
+            var task = entry.Task;
+            _cache[key] = entry;
+            _downloads.Enqueue(entry, (entry.Priority, entry.LastAccess));
+            _ = task.ContinueWith(
+                completed => RecordCompletion(key, entry, completed),
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+            TrimCompletedEntries();
+            return task;
+        }
+
+        /// <summary>
+        /// Restarts failed downloads whose backoff has passed: world textures the current demand still asks
+        /// for, and avatar bakes (which demand never lists) up to <see cref="MaximumBakeRetries"/> times. The
+        /// replacement is published through <see cref="TextureUpgraded"/> because its original callers
+        /// already received null.
+        /// </summary>
+        private void RetryDueFailuresLocked(IReadOnlyDictionary<Guid, int> demand)
+        {
+            if (_failures.Count == 0)
+            {
+                return;
+            }
+
+            var now = Clock();
+            List<KeyValuePair<TextureKey, FailedTexture>>? due = null;
+            foreach (var pair in _failures)
+            {
+                if (now < pair.Value.RetryAt || _cache.ContainsKey(pair.Key) == true)
+                {
+                    continue;
+                }
+
+                var wanted = pair.Key.Bake
+                    ? pair.Value.Attempts <= MaximumBakeRetries
+                    : demand.TryGetValue(pair.Key.Id, out var demandPriority) && demandPriority >= 0;
+                if (wanted == true)
+                {
+                    (due ??= []).Add(pair);
+                }
+            }
+
+            if (due is null)
+            {
+                return;
+            }
+
+            foreach (var pair in due)
+            {
+                _failures.Remove(pair.Key);
+                Interlocked.Increment(ref _retriedDownloads);
+                var priority = pair.Key.Bake
+                    ? BakedDownloadPriority
+                    : demand.GetValueOrDefault(pair.Key.Id, pair.Value.Priority);
+                _ = StartEntryLocked(
+                    pair.Key,
+                    pair.Value.Create,
+                    pair.Value.FullDownload,
+                    pair.Value.FixedDimension,
+                    priority,
+                    pair.Value.Attempts,
+                    publishOnComplete: true);
+            }
+
+            StartQueuedDownloads();
         }
 
         /// <summary>
@@ -491,13 +656,20 @@ namespace LibFopSLop.Avalonia.Services
         {
             lock (_gate)
             {
-                if (_cache.Remove(assetId, out var entry) == false)
+                var forgotten = false;
+                for (var index = 0; index < 2; index++)
                 {
-                    return false;
+                    var key = new TextureKey(assetId, Bake: index == 1);
+                    // A reload is an explicit retry: drop any backoff too.
+                    forgotten |= _failures.Remove(key);
+                    if (_cache.Remove(key, out var entry) == true)
+                    {
+                        _completedBytes -= entry.ByteCount;
+                        forgotten = true;
+                    }
                 }
 
-                _completedBytes -= entry.ByteCount;
-                return true;
+                return forgotten;
             }
         }
 
@@ -510,7 +682,7 @@ namespace LibFopSLop.Avalonia.Services
                 var changed = false;
                 foreach (var pair in demand)
                 {
-                    if (pair.Value < 0 || _cache.TryGetValue(pair.Key, out var entry) == false)
+                    if (pair.Value < 0 || _cache.TryGetValue(new TextureKey(pair.Key, Bake: false), out var entry) == false)
                     {
                         continue;
                     }
@@ -563,6 +735,8 @@ namespace LibFopSLop.Avalonia.Services
                 {
                     StartQueuedDownloads();
                 }
+
+                RetryDueFailuresLocked(demand);
             }
 
             if (upgrades is not null)
@@ -622,7 +796,7 @@ namespace LibFopSLop.Avalonia.Services
 
                     lock (_gate)
                     {
-                        if (_cache.TryGetValue(assetId, out var current) == false || ReferenceEquals(current, entry) == false)
+                        if (_cache.TryGetValue(new TextureKey(assetId, Bake: false), out var current) == false || ReferenceEquals(current, entry) == false)
                         {
                             return;
                         }
@@ -703,7 +877,8 @@ namespace LibFopSLop.Avalonia.Services
             Guid assetId,
             int maximumDimension,
             bool retain,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            bool bake = false)
         {
             if (_diskCache is null)
             {
@@ -711,7 +886,7 @@ namespace LibFopSLop.Avalonia.Services
             }
 
             var cacheDimension = Math.Clamp(maximumDimension, 128, MaximumDimension);
-            var cached = await _diskCache.TryReadAsync(assetId, cacheDimension, cancellationToken).ConfigureAwait(false);
+            var cached = await _diskCache.TryReadAsync(assetId, cacheDimension, cancellationToken, bake).ConfigureAwait(false);
             if (cached is null)
             {
                 return null;
@@ -768,19 +943,26 @@ namespace LibFopSLop.Avalonia.Services
             Func<CancellationToken, Task<byte[]>> download,
             int maximumDimension,
             bool retain,
-            bool writeDiskCache)
+            bool writeDiskCache,
+            bool bake = false)
         {
             try
             {
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
-                var cached = await TryReadCachedAssetAsync(assetId, maximumDimension, retain, timeout.Token).ConfigureAwait(false);
+                // Only the network fetch is bounded by the timeout; the disk read, the wait for a decode
+                // slot and the decode itself run to completion (T2).
+                var cached = await TryReadCachedAssetAsync(assetId, maximumDimension, retain, CancellationToken.None, bake).ConfigureAwait(false);
                 if (cached is not null)
                 {
                     return cached;
                 }
 
-                var bytes = await download(timeout.Token).ConfigureAwait(false);
-                return await DecodeAssetBytesAsync(assetId, bytes, maximumDimension, retain, writeDiskCache, timeout.Token).ConfigureAwait(false);
+                byte[] bytes;
+                using (var timeout = new CancellationTokenSource(s_fetchTimeout))
+                {
+                    bytes = await download(timeout.Token).ConfigureAwait(false);
+                }
+
+                return await DecodeAssetBytesAsync(assetId, bytes, maximumDimension, retain, writeDiskCache, CancellationToken.None, bake: bake).ConfigureAwait(false);
             }
             catch (Exception exception)
             {
@@ -808,7 +990,8 @@ namespace LibFopSLop.Avalonia.Services
             bool retain,
             bool writeDiskCache,
             CancellationToken token,
-            bool strictPrefix = false)
+            bool strictPrefix = false,
+            bool bake = false)
         {
             if (bytes.Length == 0 || bytes.Length > MaximumSourceBytes)
             {
@@ -826,9 +1009,7 @@ namespace LibFopSLop.Avalonia.Services
                 var allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
                 try
                 {
-                    var image = strictPrefix
-                        ? TextureImageService.DecodeTextureToRgbaPrefix(bytes, maximumDimension)
-                        : TextureImageService.DecodeTextureToRgba(bytes, maximumDimension);
+                    var image = DecodeTextureRgba(bytes, maximumDimension, strictPrefix);
                     var imageAllocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
                     Interlocked.Add(ref _decodeImageAllocatedBytes, imageAllocated);
                     if (image is null)
@@ -902,7 +1083,7 @@ namespace LibFopSLop.Avalonia.Services
             if (_diskCache is not null && writeDiskCache == true)
             {
                 var cacheDimension = Math.Clamp(maximumDimension, 128, MaximumDimension);
-                await _diskCache.WriteAsync(asset, cacheDimension, CancellationToken.None).ConfigureAwait(false);
+                await _diskCache.WriteAsync(asset, cacheDimension, CancellationToken.None, bake).ConfigureAwait(false);
             }
 
             return asset;
@@ -925,14 +1106,13 @@ namespace LibFopSLop.Avalonia.Services
         {
             try
             {
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
                 // Warm cache first: the full decoded asset at the tier cap is always at least as good as
                 // a prefix and avoids both the range request and the prefix decode.
                 var cached = await TryReadCachedAssetAsync(
                     assetId,
                     MaximumDecodedDimension,
                     retain: false,
-                    timeout.Token).ConfigureAwait(false);
+                    CancellationToken.None).ConfigureAwait(false);
                 if (cached is not null)
                 {
                     return cached;
@@ -943,6 +1123,8 @@ namespace LibFopSLop.Avalonia.Services
                 ViewerAssetRange range;
                 try
                 {
+                    // Only the range fetch is bounded; the decodes below are not (T2).
+                    using var timeout = new CancellationTokenSource(s_fetchTimeout);
                     range = await client.Inventory.GetAssetRangeAsync(
                         assetId,
                         ViewerAssetType.Texture,
@@ -950,7 +1132,7 @@ namespace LibFopSLop.Avalonia.Services
                         prefixBytes,
                         timeout.Token).ConfigureAwait(false);
                 }
-                catch (Exception exception) when (exception is not OperationCanceledException)
+                catch (Exception exception) when (exception is not OutOfMemoryException)
                 {
                     Interlocked.Increment(ref _progressiveFallbacks);
                     return await FullDownloadAsync().ConfigureAwait(false);
@@ -966,7 +1148,7 @@ namespace LibFopSLop.Avalonia.Services
                         maximumDimension,
                         retain: false,
                         writeDiskCache: false,
-                        timeout.Token).ConfigureAwait(false);
+                        CancellationToken.None).ConfigureAwait(false);
                 }
 
                 switch (DecideProgressiveRange(
@@ -982,7 +1164,7 @@ namespace LibFopSLop.Avalonia.Services
                             maximumDimension,
                             retain: false,
                             writeDiskCache: false,
-                            timeout.Token).ConfigureAwait(false);
+                            CancellationToken.None).ConfigureAwait(false);
                     case ProgressiveRangeDecision.DownloadWholeAsset:
                         // A second CoreJ2K decode costs more than waiting for the small remainder.
                         Interlocked.Increment(ref _smallAssetPreviewSkips);
@@ -995,7 +1177,7 @@ namespace LibFopSLop.Avalonia.Services
                     maximumDimension,
                     retain: false,
                     writeDiskCache: false,
-                    timeout.Token,
+                    CancellationToken.None,
                     strictPrefix: true).ConfigureAwait(false);
                 if (preview is not null)
                 {
@@ -1006,7 +1188,7 @@ namespace LibFopSLop.Avalonia.Services
                 Interlocked.Increment(ref _progressiveFallbacks);
                 return await FullDownloadAsync().ConfigureAwait(false);
             }
-            catch (Exception exception) when (exception is not OperationCanceledException)
+            catch (Exception exception) when (exception is not OutOfMemoryException)
             {
                 DiagnosticsHub.Record("texture", "Progressive texture preview failed.", new
                 {
@@ -1028,6 +1210,127 @@ namespace LibFopSLop.Avalonia.Services
                     retain: false,
                     writeDiskCache: false).ConfigureAwait(false);
             }
+        }
+
+        /// <summary>
+        /// Decodes a JPEG2000 texture to RGBA with the official channel mapping (LLImageJ2COJ::decodeImpl keeps
+        /// the first min(n, 4) components; one channel uploads as luminance and two as luminance-alpha). Three
+        /// and four component streams take the Skia fast path; 1, 2 and 5+ component streams are expanded here
+        /// so a luminance-alpha texture keeps its alpha and a five-component stream does not throw (T6).
+        /// </summary>
+        internal static TextureImageService.DecodedTexture? DecodeTextureRgba(byte[] bytes, int maximumDimension, bool strictPrefix)
+        {
+            var components = ReadComponentCount(bytes);
+            if (components is 0 or 3 or 4)
+            {
+                return strictPrefix
+                    ? TextureImageService.DecodeTextureToRgbaPrefix(bytes, maximumDimension)
+                    : TextureImageService.DecodeTextureToRgba(bytes, maximumDimension);
+            }
+
+            try
+            {
+                return DecodeComponentsToRgba(bytes, maximumDimension);
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                Debug.WriteLine($"JPEG2000 {components}-component decode failed: {exception.Message}");
+                return null;
+            }
+        }
+
+        /// <summary>Csiz from the codestream's SIZ marker segment, or 0 when no SOC+SIZ header is found.</summary>
+        internal static int ReadComponentCount(ReadOnlySpan<byte> bytes)
+        {
+            var limit = Math.Min(bytes.Length, 64 * 1024) - 42;
+            for (var index = 0; index <= limit; index++)
+            {
+                // SOC (FF4F) directly followed by SIZ (FF51); Csiz follows Lsiz, Rsiz and eight 32-bit fields.
+                if (bytes[index] == 0xFF && bytes[index + 1] == 0x4F && bytes[index + 2] == 0xFF && bytes[index + 3] == 0x51)
+                {
+                    return BinaryPrimitives.ReadUInt16BigEndian(bytes[(index + 40)..]);
+                }
+            }
+
+            return 0;
+        }
+
+        private static TextureImageService.DecodedTexture? DecodeComponentsToRgba(byte[] bytes, int maximumDimension)
+        {
+            var parameters = J2kImage.GetDefaultDecoderParameterList();
+            var level = SelectResolutionLevel(bytes, maximumDimension);
+            if (level >= 0)
+            {
+                parameters["res"] = level.ToString(CultureInfo.InvariantCulture);
+            }
+
+            using var image = J2kImage.FromBytes(bytes, parameters);
+            if (image is null || image.Width <= 0 || image.Height <= 0 || image.NumberOfComponents <= 0)
+            {
+                return null;
+            }
+
+            var width = image.Width;
+            var height = image.Height;
+            var channels = Math.Min(image.NumberOfComponents, 4);
+            var planes = new byte[channels][];
+            for (var channel = 0; channel < channels; channel++)
+            {
+                planes[channel] = image.GetComponentBytes(channel);
+            }
+
+            var pixelCount = checked(width * height);
+            var rgba = GC.AllocateUninitializedArray<byte>(pixelCount * 4);
+            for (var pixel = 0; pixel < pixelCount; pixel++)
+            {
+                var offset = pixel * 4;
+                switch (channels)
+                {
+                    case 1:
+                        rgba[offset] = rgba[offset + 1] = rgba[offset + 2] = planes[0][pixel];
+                        rgba[offset + 3] = 255;
+                        break;
+                    case 2:
+                        rgba[offset] = rgba[offset + 1] = rgba[offset + 2] = planes[0][pixel];
+                        rgba[offset + 3] = planes[1][pixel];
+                        break;
+                    case 3:
+                        rgba[offset] = planes[0][pixel];
+                        rgba[offset + 1] = planes[1][pixel];
+                        rgba[offset + 2] = planes[2][pixel];
+                        rgba[offset + 3] = 255;
+                        break;
+                    default:
+                        rgba[offset] = planes[0][pixel];
+                        rgba[offset + 1] = planes[1][pixel];
+                        rgba[offset + 2] = planes[2][pixel];
+                        rgba[offset + 3] = planes[3][pixel];
+                        break;
+                }
+            }
+
+            var hasAlpha = channels is 2 or 4 && WorldPixelAlpha.HasAlphaBelow(rgba, 254);
+            return new TextureImageService.DecodedTexture(width, height, rgba, hasAlpha);
+        }
+
+        /// <summary>The decoder resolution level for a dimension cap (the Skia path's rule); -1 decodes at full size.</summary>
+        private static int SelectResolutionLevel(byte[] bytes, int maximumDimension)
+        {
+            if (maximumDimension <= 0
+                || Jpeg2000Image.TryReadCodestreamInfo(bytes, out var width, out var height, out var levels) == false)
+            {
+                return -1;
+            }
+
+            levels = Math.Max(0, levels);
+            var longest = Math.Max(width, height);
+            var reduction = 0;
+            while (reduction < levels && (longest >> (reduction + 1)) >= maximumDimension)
+            {
+                reduction++;
+            }
+
+            return reduction == 0 ? -1 : levels - reduction;
         }
 
         /// <summary>Box-filter downscale used to keep several avatars' baked textures inside the CPU/GPU budgets.</summary>
@@ -1344,13 +1647,41 @@ namespace LibFopSLop.Avalonia.Services
             IReadOnlyList<byte[]>? MipLevels,
             WorldCompressedTexture? Compressed);
 
-        private void RecordCompletion(Guid assetId, CacheEntry entry, Task<WorldTextureAsset?> completed)
+        private void RecordCompletion(TextureKey key, CacheEntry entry, Task<WorldTextureAsset?> completed)
         {
+            WorldTextureAsset? publish = null;
             lock (_gate)
             {
-                if (_cache.TryGetValue(assetId, out var current) == false || ReferenceEquals(current, entry) == false)
+                if (_cache.TryGetValue(key, out var current) == false || ReferenceEquals(current, entry) == false)
                 {
                     return;
+                }
+
+                if (completed.Status != TaskStatus.RanToCompletion || completed.Result is null)
+                {
+                    // T1: a failed download or decode is not cached for the session. Drop the entry and retry
+                    // after a backoff (5 s, 15 s, then 60 s) when the id is requested or demanded again.
+                    _cache.Remove(key);
+                    Interlocked.Increment(ref _failedDownloads);
+                    if (_failures.Count >= MaximumFailureEntries)
+                    {
+                        _failures.Clear();
+                    }
+
+                    var attempts = entry.Attempts + 1;
+                    _failures[key] = new FailedTexture(
+                        entry.Download,
+                        entry.FullDownload,
+                        entry.FixedDimension,
+                        entry.Priority,
+                        attempts,
+                        Clock() + (long)(RetryDelay(attempts).TotalSeconds * Stopwatch.Frequency));
+                    return;
+                }
+
+                if (entry.PublishOnComplete == true)
+                {
+                    publish = completed.Result;
                 }
 
                 entry.ByteCount = completed.Status == TaskStatus.RanToCompletion ? completed.Result?.RetainedByteCount ?? 0 : 0;
@@ -1370,6 +1701,11 @@ namespace LibFopSLop.Avalonia.Services
                     }
                 }
                 TrimCompletedEntries();
+            }
+
+            if (publish is not null)
+            {
+                TextureUpgraded?.Invoke(publish);
             }
         }
 
@@ -1408,7 +1744,7 @@ namespace LibFopSLop.Avalonia.Services
                 }
 
                 var before = _completedBytes;
-                var completed = new List<KeyValuePair<Guid, CacheEntry>>(_cache.Count);
+                var completed = new List<KeyValuePair<TextureKey, CacheEntry>>(_cache.Count);
                 foreach (var pair in _cache)
                 {
                     if (pair.Value.Task.IsCompleted == true)
@@ -1441,7 +1777,7 @@ namespace LibFopSLop.Avalonia.Services
                     .Where(pair => pair.Value.Task.IsCompleted == true)
                     .OrderBy(pair => pair.Value.LastAccess)
                     .FirstOrDefault();
-                if (oldest.Equals(default(KeyValuePair<Guid, CacheEntry>)))
+                if (oldest.Equals(default(KeyValuePair<TextureKey, CacheEntry>)))
                 {
                     return;
                 }
@@ -1450,6 +1786,21 @@ namespace LibFopSLop.Avalonia.Services
                 _completedBytes -= oldest.Value.ByteCount;
             }
         }
+
+        /// <summary>
+        /// Cache key. A server bake and a world texture come from different services, so they are cached
+        /// separately even when their ids match (T4).
+        /// </summary>
+        private readonly record struct TextureKey(Guid Id, bool Bake);
+
+        /// <summary>A failed id waiting for its retry; keeps the download recipe so a retry needs no caller.</summary>
+        private sealed record FailedTexture(
+            Func<int, Task<WorldTextureAsset?>> Create,
+            Func<int, Task<WorldTextureAsset?>>? FullDownload,
+            int? FixedDimension,
+            int Priority,
+            int Attempts,
+            long RetryAt);
 
         private sealed class CacheEntry(
             Func<int, Task<WorldTextureAsset?>> download,
@@ -1483,6 +1834,12 @@ namespace LibFopSLop.Avalonia.Services
             public Task<WorldTextureAsset?> Task => _upgradedTask ?? Completion.Task;
 
             public bool Started { get; set; }
+
+            /// <summary>Failed attempts before this one; drives the retry backoff.</summary>
+            public int Attempts { get; init; }
+
+            /// <summary>A background retry: its original callers already got null, so publish the result.</summary>
+            public bool PublishOnComplete { get; init; }
 
             /// <summary>Download bucket; lower runs sooner and only improves.</summary>
             public int Priority { get; set; } = priority;

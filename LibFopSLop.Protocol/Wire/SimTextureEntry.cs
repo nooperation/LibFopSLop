@@ -29,7 +29,8 @@ namespace LibFopSLop.Protocol.Wire
     internal static class SimTextureEntries
     {
         private const int MaximumFaces = 45;
-        private const int MaximumIndexFlagGroups = 9;
+        // LLTEContents::MAX_TE_BUFFER: longer blobs are truncated to one byte less before the terminator is added.
+        private const int MaximumTextureEntryBuffer = 4096;
         private const int GuidSize = 16;
         // Face index byte plus UUID, color, scale S/T, offset S/T, rotation, bump, media, glow and material UUID.
         private const int SingleFaceEntrySize = 1 + GuidSize + 4 + (2 * 4) + (3 * 2) + 3 + GuidSize;
@@ -67,6 +68,13 @@ namespace LibFopSLop.Protocol.Wire
             return true;
         }
 
+        /// <summary>
+        /// Decodes a packed texture entry exactly as LLPrimitive::parseTEMessage/unpackTEMessage do: the blob is
+        /// truncated to 4095 bytes and given a terminating zero; each field needs its value plus one following byte;
+        /// a field list that runs out of bytes without its terminator simply ends; an absent or short material-id
+        /// section leaves every material id zero; trailing bytes are ignored. Only a field that cannot be read at
+        /// all throws, matching the viewer dropping the whole message.
+        /// </summary>
         internal static SimTextureFace[] Decode(ReadOnlySpan<byte> source, int faceCount)
         {
             if (faceCount <= 0 || faceCount > MaximumFaces)
@@ -74,43 +82,63 @@ namespace LibFopSLop.Protocol.Wire
                 throw new SimTextureEntryException("TextureEntryFaceCountUnsupported");
             }
 
-            var ids = new Guid[faceCount];
-            var colors = new uint[faceCount];
-            var scaleS = new float[faceCount];
-            var scaleT = new float[faceCount];
-            var offsetS = new short[faceCount];
-            var offsetT = new short[faceCount];
-            var rotation = new short[faceCount];
-            var bump = new byte[faceCount];
-            var media = new byte[faceCount];
-            var glow = new byte[faceCount];
-            var materials = new Guid[faceCount];
-            ReadField(ref source, ids, GuidSize, ReadGuid, terminated: true);
-            ReadField(ref source, colors, sizeof(uint), ReadColor, terminated: true);
-            ReadField(ref source, scaleS, sizeof(float), ReadSingle, terminated: true);
-            ReadField(ref source, scaleT, sizeof(float), ReadSingle, terminated: true);
-            ReadField(ref source, offsetS, sizeof(short), ReadInt16, terminated: true);
-            ReadField(ref source, offsetT, sizeof(short), ReadInt16, terminated: true);
-            ReadField(ref source, rotation, sizeof(short), ReadInt16, terminated: true);
-            ReadField(ref source, bump, sizeof(byte), ReadByte, terminated: true);
-            ReadField(ref source, media, sizeof(byte), ReadByte, terminated: true);
-            ReadField(ref source, glow, sizeof(byte), ReadByte, terminated: true);
-            ReadField(ref source, materials, GuidSize, ReadGuid, terminated: false);
-            if (source.IsEmpty == false)
+            if (source.IsEmpty)
             {
-                throw new SimTextureEntryException("TextureEntryTrailingData");
+                throw Malformed();
             }
 
-            var faces = new SimTextureFace[faceCount];
-            for (var index = 0; index < faceCount; index++)
+            var length = Math.Min(source.Length, MaximumTextureEntryBuffer - 1);
+            var buffer = ArrayPool<byte>.Shared.Rent(length + 1);
+            try
             {
-                faces[index] = new SimTextureFace(ids[index],
-                    (byte)(colors[index] >> 24), (byte)(colors[index] >> 16), (byte)(colors[index] >> 8), (byte)colors[index],
-                    scaleS[index], scaleT[index], offsetS[index], offsetT[index], rotation[index],
-                    bump[index], media[index], glow[index], materials[index]);
-            }
+                source[..length].CopyTo(buffer);
+                buffer[length] = 0;
+                ReadOnlySpan<byte> cursor = buffer.AsSpan(0, length + 1);
+                var ids = new Guid[faceCount];
+                var colors = new uint[faceCount];
+                var scaleS = new float[faceCount];
+                var scaleT = new float[faceCount];
+                var offsetS = new short[faceCount];
+                var offsetT = new short[faceCount];
+                var rotation = new short[faceCount];
+                var bump = new byte[faceCount];
+                var media = new byte[faceCount];
+                var glow = new byte[faceCount];
+                var materials = new Guid[faceCount];
+                if (ReadField(ref cursor, ids, GuidSize, ReadGuid) == false
+                    || ReadField(ref cursor, colors, sizeof(uint), ReadColor) == false
+                    || ReadField(ref cursor, scaleS, sizeof(float), ReadSingle) == false
+                    || ReadField(ref cursor, scaleT, sizeof(float), ReadSingle) == false
+                    || ReadField(ref cursor, offsetS, sizeof(short), ReadInt16) == false
+                    || ReadField(ref cursor, offsetT, sizeof(short), ReadInt16) == false
+                    || ReadField(ref cursor, rotation, sizeof(short), ReadInt16) == false
+                    || ReadField(ref cursor, bump, sizeof(byte), ReadByte) == false
+                    || ReadField(ref cursor, media, sizeof(byte), ReadByte) == false
+                    || ReadField(ref cursor, glow, sizeof(byte), ReadByte) == false)
+                {
+                    throw Malformed();
+                }
 
-            return faces;
+                if (cursor.IsEmpty || ReadField(ref cursor, materials, GuidSize, ReadGuid) == false)
+                {
+                    Array.Clear(materials);
+                }
+
+                var faces = new SimTextureFace[faceCount];
+                for (var index = 0; index < faceCount; index++)
+                {
+                    faces[index] = new SimTextureFace(ids[index],
+                        (byte)(colors[index] >> 24), (byte)(colors[index] >> 16), (byte)(colors[index] >> 8), (byte)colors[index],
+                        scaleS[index], scaleT[index], offsetS[index], offsetT[index], rotation[index],
+                        bump[index], media[index], glow[index], materials[index]);
+                }
+
+                return faces;
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
         }
 
         internal static byte[] Encode(IReadOnlyList<SimTextureFace> faces)
@@ -174,37 +202,45 @@ namespace LibFopSLop.Protocol.Wire
             return writer.WrittenSpan.ToArray();
         }
 
-        private static void ReadField<T>(ref ReadOnlySpan<byte> source, T[] target, int fieldSize, Func<ReadOnlySpan<byte>, T> read, bool terminated)
+        /// <summary>unpack_TEField: a default value, then (index bits, value) groups until a zero bit field.</summary>
+        private static bool ReadField<T>(ref ReadOnlySpan<byte> source, T[] target, int fieldSize, Func<ReadOnlySpan<byte>, T> read)
         {
-            if (source.Length < fieldSize)
+            // Every value must be followed by at least one byte (the next group's bits or the terminator).
+            if (source.Length < fieldSize + 1)
             {
-                throw Malformed();
+                source = default;
+                return false;
             }
 
             var value = read(source);
             source = source[fieldSize..];
             Array.Fill(target, value);
-            while (true)
+            while (source.IsEmpty == false)
             {
-                if (source.IsEmpty)
+                var indexFlags = 0UL;
+                byte bits;
+                do
                 {
-                    if (terminated == true)
+                    if (source.IsEmpty)
                     {
-                        throw Malformed();
+                        return false;
                     }
 
-                    return;
+                    bits = source[0];
+                    source = source[1..];
+                    indexFlags = (indexFlags << 7) | (uint)(bits & 0x7F);
                 }
+                while ((bits & 0x80) != 0);
 
-                var indexFlags = ReadIndexFlags(ref source);
                 if (indexFlags == 0)
                 {
-                    return;
+                    break;
                 }
 
-                if (source.Length < fieldSize)
+                if (source.Length < fieldSize + 1)
                 {
-                    throw Malformed();
+                    source = default;
+                    return false;
                 }
 
                 value = read(source);
@@ -217,28 +253,8 @@ namespace LibFopSLop.Protocol.Wire
                     }
                 }
             }
-        }
 
-        private static ulong ReadIndexFlags(ref ReadOnlySpan<byte> source)
-        {
-            var flags = 0UL;
-            for (var group = 0; group < MaximumIndexFlagGroups; group++)
-            {
-                if (source.IsEmpty)
-                {
-                    throw Malformed();
-                }
-
-                var bits = source[0];
-                source = source[1..];
-                flags = (flags << 7) | (uint)(bits & 0x7F);
-                if ((bits & 0x80) == 0)
-                {
-                    return flags;
-                }
-            }
-
-            throw Malformed();
+            return true;
         }
 
         private static void WriteField<T>(ArrayBufferWriter<byte> writer, T[] values, int lastFace, Action<ArrayBufferWriter<byte>, T> write)

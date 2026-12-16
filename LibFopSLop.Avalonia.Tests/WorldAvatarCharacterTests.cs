@@ -242,8 +242,10 @@ namespace LibFopSLop.Avalonia.Tests
 
             var world = WorldAttachmentTransforms.Compose(attachment, attachmentPoint, pose, Matrix4x4.Identity);
             var headIndex = skeleton.IndexOf("mHead");
+            // LLXformMatrix::update scales the attachment point's offset by the parent joint's scale.
+            Assert.NotEqual(Vector3.One, pose.LocalScales[headIndex]);
             var expected = pose.WorldPositions[headIndex]
-                + Vector3.Transform(attachmentPoint.Position, pose.WorldRotations[headIndex]);
+                + Vector3.Transform(attachmentPoint.Position * pose.LocalScales[headIndex], pose.WorldRotations[headIndex]);
             var actual = Vector3.Transform(Vector3.Zero, world);
 
             Assert.Equal(expected.X, actual.X, 3);

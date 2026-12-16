@@ -75,7 +75,11 @@ namespace LibFopSLop.Client
         private readonly Dictionary<(ulong Region, uint LocalId), uint> _crcs = [];
         private readonly Dictionary<Guid, byte[]> _textureEntries = [];
         private readonly Dictionary<Guid, string> _mediaUrls = [];
-        private readonly Dictionary<(ulong Region, uint LocalId), byte> _cachedRequests = [];
+        // Outstanding ObjectUpdateCached misses with their miss type and the TimeProvider timestamp of the last request.
+        // A row still unanswered after s_cachedRequestRetry is requested again; when the table is full the oldest
+        // entries are evicted instead of abandoning the rest of the probe packet.
+        private readonly Dictionary<(ulong Region, uint LocalId), (byte MissType, long Requested)> _cachedRequests = [];
+        private static readonly TimeSpan s_cachedRequestRetry = TimeSpan.FromSeconds(5);
         // Writers that publish (Observe, ApplyNameValues) take _publishOrder first, change state and collect their
         // events under _gate, then release _gate and deliver the events while still holding _publishOrder. Events
         // therefore leave in exactly the order the state changes were applied, but subscribers are never notified
@@ -3117,9 +3121,13 @@ namespace LibFopSLop.Client
                         {
                             _mediaUrls.Remove(row.Id);
                         }
-                        var transformIsOlder = _terseSequences.TryGetValue(key, out var lastTerse) == true && unchecked((int)(packet.Sequence - lastTerse)) <= 0;
-                        var position = transformIsOlder ? previous?.Position : row.Position ?? previous?.Position;
-                        var rotation = transformIsOlder ? previous?.Rotation : row.Rotation ?? previous?.Rotation;
+                        // A newer terse update keeps its transform over an older full row, but only while the parent is
+                        // unchanged: after a re-parent the previous position and rotation are in another frame.
+                        var reparented = previous is not null && previous.ParentLocalId != row.ParentId;
+                        var transformIsOlder = reparented == false
+                            && _terseSequences.TryGetValue(key, out var lastTerse) == true && unchecked((int)(packet.Sequence - lastTerse)) <= 0;
+                        var position = transformIsOlder ? previous?.Position : row.Position ?? (reparented ? null : previous?.Position);
+                        var rotation = transformIsOlder ? previous?.Rotation : row.Rotation ?? (reparented ? null : previous?.Rotation);
                         var pcode = row.Pcode ?? previous?.Pcode;
                         var genericData = row.GenericData.IsEmpty == false ? row.GenericData : previous?.GenericData ?? default;
                         int? linksetPrimCount = null;
@@ -3175,8 +3183,8 @@ namespace LibFopSLop.Client
                             NameValues = row.NameValues ?? previous?.NameValues,
                             ReadOnlyNameValues = row.ReadOnlyNameValues ?? previous?.ReadOnlyNameValues,
                             TextureEntry = textureEntry,
-                            // Full updates replace TextureAnim (an empty block clears it); compressed
-                            // updates keep the previous animation.
+                            // Full updates replace TextureAnim (an empty block clears it); a compressed volume
+                            // update replaces it too (no 0x40 flag clears it); other rows keep the previous one.
                             TextureAnimation = row.HasTextureAnimation
                                 ? (row.TextureAnimation.IsEmpty ? null : row.TextureAnimation.ToArray())
                                 : previous?.TextureAnimation,
@@ -3234,6 +3242,8 @@ namespace LibFopSLop.Client
                             Velocity = row.Velocity ?? previous.Velocity,
                             Acceleration = row.Acceleration ?? previous.Acceleration,
                             AngularVelocity = row.AngularVelocity ?? previous.AngularVelocity,
+                            // The terse branch sets mAttachmentState from the State byte on every row.
+                            AttachmentState = row.AttachmentState,
                             TextureEntry = textureEntry,
                         };
                         SetObject(id, current);
@@ -3299,13 +3309,10 @@ namespace LibFopSLop.Client
                 else if (packet.Message == MessageId.ObjectUpdateCached && SimMessages.TryReadCachedObjects(packet.Body, region, out var cached) == true)
                 {
                     var requested = new List<(uint LocalId, byte CacheMissType)>();
+                    var now = time.GetTimestamp();
                     foreach (var row in cached)
                     {
                         Interlocked.Increment(ref _cachedRowsReceived);
-                        if (_cachedRequests.Count >= MaximumCachedRequests)
-                        {
-                            break;
-                        }
                         var key = (region, row.LocalId);
                         if (_localIds.TryGetValue(key, out var id) == true
                             && _crcs.TryGetValue(key, out var crc) == true
@@ -3324,7 +3331,8 @@ namespace LibFopSLop.Client
 
                         if (objectCache is not null
                             && objectCache.TryGet(region, row.LocalId, row.Crc, out var cachedSnapshot) == true
-                            && _objects.ContainsKey(cachedSnapshot.Id) == false)
+                            && _objects.ContainsKey(cachedSnapshot.Id) == false
+                            && CachedParentResolves(region, cachedSnapshot.ParentLocalId) == true)
                         {
                             // A persistent cache hit restores the full object without a request. The probe's
                             // update flags replace the stored ones, exactly as the viewer applies them.
@@ -3358,10 +3366,21 @@ namespace LibFopSLop.Client
 
                         Interlocked.Increment(ref _objectCacheMisses);
                         var missType = _crcs.ContainsKey(key) == true ? (byte)1 : (byte)0;
-                        if (_cachedRequests.TryAdd(key, missType) == true)
+                        if (_cachedRequests.TryGetValue(key, out var pending) == true)
                         {
-                            requested.Add((row.LocalId, missType));
+                            if (time.GetElapsedTime(pending.Requested, now) < s_cachedRequestRetry)
+                            {
+                                // Already requested recently; the full update is still on its way.
+                                continue;
+                            }
                         }
+                        else if (_cachedRequests.Count >= MaximumCachedRequests)
+                        {
+                            EvictCachedRequestsLocked(now);
+                        }
+
+                        _cachedRequests[key] = (missType, now);
+                        requested.Add((row.LocalId, missType));
                     }
 
                     if (requested.Count > 0)
@@ -3652,6 +3671,7 @@ namespace LibFopSLop.Client
 
         private async Task RequestCachedObjectsAsync(ulong region, (uint LocalId, byte CacheMissType)[] rows)
         {
+            var sent = 0;
             try
             {
                 var agent = login();
@@ -3659,15 +3679,77 @@ namespace LibFopSLop.Client
                 {
                     await sendToRegion(region, MessageId.RequestMultipleObjects, SimMessages.RequestObjects(agent.Agent, agent.Session, batch), true, sessionToken)
                         .ConfigureAwait(false);
+                    sent += batch.Length;
                 }
             }
-            catch (ObjectException error)
+            catch (Exception error)
             {
-                publish(new ObjectOperationUnconfirmedEvent("RequestCached", null, error.Code));
+                // Rows whose request never went out are forgotten, so the next probe for them asks again instead
+                // of waiting on a request that does not exist.
+                lock (_gate)
+                {
+                    for (var index = sent; index < rows.Length; index++)
+                    {
+                        _cachedRequests.Remove((region, rows[index].LocalId));
+                    }
+                }
+
+                if (error is ObjectException objectError)
+                {
+                    publish(new ObjectOperationUnconfirmedEvent("RequestCached", null, objectError.Code));
+                }
+                else if (error is not OperationCanceledException || sessionToken.IsCancellationRequested == false)
+                {
+                    publish(new ObjectOperationUnconfirmedEvent("RequestCached", null, error.GetType().Name));
+                }
             }
-            catch (OperationCanceledException) when (sessionToken.IsCancellationRequested)
+        }
+
+        /// <summary>
+        /// Makes room in the full cache-miss table: drops every entry old enough to be re-requested, or the single
+        /// oldest entry when none is. Call under <see cref="_gate"/>.
+        /// </summary>
+        private void EvictCachedRequestsLocked(long now)
+        {
+            List<(ulong Region, uint LocalId)>? expired = null;
+            var oldestKey = default((ulong Region, uint LocalId));
+            var oldest = long.MaxValue;
+            foreach (var pair in _cachedRequests)
             {
+                if (time.GetElapsedTime(pair.Value.Requested, now) >= s_cachedRequestRetry)
+                {
+                    (expired ??= []).Add(pair.Key);
+                }
+                else if (pair.Value.Requested < oldest)
+                {
+                    oldest = pair.Value.Requested;
+                    oldestKey = pair.Key;
+                }
             }
+
+            if (expired is not null)
+            {
+                foreach (var key in expired)
+                {
+                    _cachedRequests.Remove(key);
+                }
+
+                return;
+            }
+
+            _cachedRequests.Remove(oldestKey);
+        }
+
+        /// <summary>
+        /// A restored cache row may only name a parent that is live or also restorable from the same region cache;
+        /// otherwise the row is requested so a stale parent id cannot attach it to the wrong frame. Call under
+        /// <see cref="_gate"/>.
+        /// </summary>
+        private bool CachedParentResolves(ulong region, uint parentLocalId)
+        {
+            return parentLocalId == 0
+                || _localIds.ContainsKey((region, parentLocalId)) == true
+                || objectCache?.Contains(region, parentLocalId) == true;
         }
 
         private WorldObjectSnapshot RootOf(WorldObjectSnapshot state)

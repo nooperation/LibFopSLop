@@ -43,6 +43,13 @@ namespace LibFopSLop.Avalonia.World
 
             private readonly ConcurrentDictionary<uint, (WorldSceneObject Object, Matrix4x4 Rigid)> _rigid = new();
 
+            /// <summary>
+            /// Local ids of children, attachments and seated avatars whose parent chain does not reach a
+            /// root in this snapshot (a parent has not streamed yet, or the chain cycles). Computed once
+            /// when the index is published; null when the snapshot has none.
+            /// </summary>
+            public HashSet<uint>? OrphanLocalIds { get; init; }
+
             public bool TryResolve(WorldSceneObject worldObject, out Matrix4x4 transform)
             {
                 if (_rigid.TryGetValue(worldObject.LocalId, out var cached) == false
@@ -140,6 +147,66 @@ namespace LibFopSLop.Avalonia.World
             return false;
         }
 
+        /// <summary>
+        /// True when a child, attachment or seated avatar's parent chain does not reach a root in this
+        /// snapshot: a parent has not streamed yet (or was removed) or the chain cycles. Such objects
+        /// must not be drawn, picked or lit, because their stored transform is parent-relative and
+        /// would land near the region origin. Mirrors <c>LLViewerObjectList::orphanize</c>, which hides
+        /// orphans with FORCE_INVISIBLE until <c>findOrphans</c> re-parents them. O(1) for the shared
+        /// snapshot dictionary; other dictionaries walk the chain.
+        /// </summary>
+        public static bool IsOrphan(WorldSceneObject worldObject, IReadOnlyDictionary<uint, WorldSceneObject> byLocalId)
+        {
+            if (worldObject.ParentLocalId == 0)
+            {
+                return false;
+            }
+
+            if (byLocalId is Dictionary<uint, WorldSceneObject> shared
+                && s_transformCaches.TryGetValue(shared, out var cache) == true)
+            {
+                return cache.OrphanLocalIds is { } orphans && orphans.Contains(worldObject.LocalId);
+            }
+
+            return HasCompleteParentChain(worldObject, byLocalId) == false;
+        }
+
+        /// <summary>Walks the parent chain; false when an ancestor is missing or the chain cycles.</summary>
+        internal static bool HasCompleteParentChain(WorldSceneObject worldObject, IReadOnlyDictionary<uint, WorldSceneObject> byLocalId)
+        {
+            var current = worldObject;
+            for (var depth = 0; depth < 64; depth++)
+            {
+                if (current.ParentLocalId == 0)
+                {
+                    return true;
+                }
+
+                if (byLocalId.TryGetValue(current.ParentLocalId, out var parent) == false)
+                {
+                    return false;
+                }
+
+                current = parent;
+            }
+
+            return false;
+        }
+
+        private static HashSet<uint>? FindOrphans(IReadOnlyList<WorldSceneObject> source, Dictionary<uint, WorldSceneObject> index)
+        {
+            HashSet<uint>? orphans = null;
+            foreach (var worldObject in source)
+            {
+                if (worldObject.ParentLocalId != 0 && HasCompleteParentChain(worldObject, index) == false)
+                {
+                    (orphans ??= []).Add(worldObject.LocalId);
+                }
+            }
+
+            return orphans;
+        }
+
         public static Dictionary<uint, WorldSceneObject> ObjectsByLocalId(WorldSceneSnapshot scene)
         {
             ArgumentNullException.ThrowIfNull(scene);
@@ -164,7 +231,7 @@ namespace LibFopSLop.Avalonia.World
                     index[worldObject.LocalId] = worldObject;
                 }
 
-                s_transformCaches.Add(index, new TransformCache(index));
+                s_transformCaches.Add(index, new TransformCache(index) { OrphanLocalIds = FindOrphans(source, index) });
                 Volatile.Write(ref s_localIdIndex, new LocalIdIndex(source, index));
                 return index;
             }

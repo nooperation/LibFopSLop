@@ -205,6 +205,37 @@ namespace LibFopSLop.Avalonia.ViewModels
         private const float CloudTextureWaitSeconds = 60f;
         private bool _cloudParticleTextureApplied;
 
+        // The last AvatarAppearance bytes per avatar. The simulator does not resend an appearance, so an
+        // avatar whose decoded state was dropped (it left the scene and came back, crossed a border, or
+        // its appearance arrived before its scene entry) is rebuilt from these instead of staying a cloud.
+        private readonly Dictionary<Guid, AvatarRawAppearance> _avatarRawAppearance = new();
+        private long _avatarRawAppearanceEpoch;
+
+        // Per-avatar appearance state is kept until the avatar has been out of the scene this long
+        // (official avatars keep their appearance while their object lives; the scene entry of a
+        // neighbour-region avatar can lag the AvatarAppearance message by seconds).
+        private const double AvatarStateRetentionSeconds = 60;
+        private readonly Dictionary<Guid, long> _avatarAbsentSince = new();
+        private long _lastAvatarPruneTimestamp;
+
+        // LLVOAvatar::mRuthTimer: a peer that stays a cloud re-requests its appearance with the
+        // avatartexturesrequest GenericMessage, after 60 s without visual parameters
+        // (processAvatarAppearance) or 120 s still loading (updateRuthTimer).
+        private const double RuthNoParametersSeconds = 60;
+        private const double RuthLoadingSeconds = 120;
+        private readonly Dictionary<Guid, long> _avatarRuthTimers = new();
+        private long _avatarRuthRequests;
+        private long _avatarEarlyAppearanceRequests;
+        private long _avatarAppearanceRestores;
+        private long _avatarFirstPoseBypasses;
+
+        private sealed record AvatarRawAppearance(byte[] TextureEntry, byte[] VisualParameters, bool ArrivedBeforeAvatar);
+
+        // Seated peers and the simulator seat they sit on, followed by FollowSeatedAvatarsCore.
+        private readonly Dictionary<Guid, AvatarSeat> _avatarSeats = new();
+
+        private readonly record struct AvatarSeat(ulong RegionHandle, uint SimulatorParentLocalId);
+
         // The object controller replaces these byte arrays only when an update carries new values and
         // otherwise reuses the previous instance, so reference equality is a safe "unchanged" test.
         // Terse movement updates dominate a region flood; re-decoding their unchanged TextureEntry was
@@ -1376,6 +1407,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
 
                 _settings.WorldVolumeLodBias = bias;
+                WorldMeshBuilder.RenderVolumeLodFactor = (float)bias;
                 _settings.Save();
                 OnPropertyChanged();
             }
@@ -2583,7 +2615,14 @@ namespace LibFopSLop.Avalonia.ViewModels
             var scale = geometry is null
                 ? new Vector3(proportions.ThicknessScale, proportions.ThicknessScale, 1.5f * proportions.HeightScale)
                 : Vector3.One;
-            var avatarRegionHandle = isSelf == true ? location.RegionHandle : entity.RegionHandle;
+            // The entity's local id belongs to the simulator that sent it, and its attachments map their
+            // parent through that same region (ToRenderObject). Mapping the self avatar with the agent's
+            // current region instead split the two during a crossing and orphaned the attachments (A11).
+            var avatarRegionHandle = entity.RegionHandle != 0 ? entity.RegionHandle : location.RegionHandle;
+            // The cloud state is owned by the appearance path; a movement update must not flash a
+            // clouded avatar's default body by resetting it to loaded (A4).
+            var appearanceLoaded = existing?.AppearanceLoaded
+                ?? (isSelf == true || IsAvatarAppearanceCloudedCore(entity.Id) == false);
             var avatar = new WorldSceneObject(
                 entity.Id,
                 _sceneLocalIds.Map(avatarRegionHandle, entity.LocalId, location.RegionHandle),
@@ -2599,6 +2638,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 FaceMaterials = faceMaterials,
                 Avatar = proportions,
                 AvatarGeometry = geometry,
+                AppearanceLoaded = appearanceLoaded,
                 Velocity = isSelf == true ? Vector3.Zero : entity.Velocity ?? Vector3.Zero,
                 Acceleration = isSelf == true ? Vector3.Zero : entity.Acceleration ?? Vector3.Zero,
             };
@@ -2612,11 +2652,123 @@ namespace LibFopSLop.Avalonia.ViewModels
             };
             RenderScene.AddOrUpdate(avatar);
 
+            // Seated avatars are stored with their composed seat transform (avatar roots are region
+            // frame); remember the seat so the animation pump keeps them on a moving seat between
+            // avatar updates, which the simulator does not send while only the seat moves (A4).
+            if (isSelf == false && entity.ParentLocalId != 0)
+            {
+                _avatarSeats[entity.Id] = new AvatarSeat(entity.RegionHandle, entity.ParentLocalId);
+            }
+            else
+            {
+                _avatarSeats.Remove(entity.Id);
+            }
+
             if (faceMaterials.Count > 0
                 && (existing is null || existing.FaceMaterials.SequenceEqual(faceMaterials) == false))
             {
                 QueueRenderAssets(client, avatar);
             }
+
+            if (isSelf == false)
+            {
+                RestoreAvatarAppearanceCore(client, entity.Id, isNewSceneEntry: existing is null);
+            }
+        }
+
+        /// <summary>
+        /// Rebuilds a peer's decoded appearance from its last AvatarAppearance bytes when the decoded state is
+        /// missing (dropped when the avatar left the scene, crossed a border or arrived after its appearance).
+        /// An appearance that arrived before the avatar existed is also re-requested once, as
+        /// LLVOAvatar's sEarlyAppearanceList does, in case a newer one was sent meanwhile.
+        /// </summary>
+        private void RestoreAvatarAppearanceCore(SecondLifeClient client, Guid avatarId, bool isNewSceneEntry)
+        {
+            if (_avatarRawAppearanceEpoch != _avatarSessionEpoch)
+            {
+                _avatarRawAppearance.Clear();
+                _avatarRuthTimers.Clear();
+                _avatarRawAppearanceEpoch = _avatarSessionEpoch;
+            }
+
+            if (_avatarRawAppearance.TryGetValue(avatarId, out var raw) == false)
+            {
+                return;
+            }
+
+            if (raw.ArrivedBeforeAvatar == true && isNewSceneEntry == true)
+            {
+                _avatarRawAppearance[avatarId] = raw with { ArrivedBeforeAvatar = false };
+                Interlocked.Increment(ref _avatarEarlyAppearanceRequests);
+                _ = SlSessionService.RequestAvatarTexturesQuietlyAsync(client, avatarId);
+            }
+
+            if (_avatarAppearanceParameters.ContainsKey(avatarId) == true
+                && _avatarAppearanceMaterials.ContainsKey(avatarId) == true)
+            {
+                return;
+            }
+
+            Interlocked.Increment(ref _avatarAppearanceRestores);
+            ApplyAvatarAppearanceCore(avatarId, raw.TextureEntry, raw.VisualParameters, compositionInvalidated: false);
+        }
+
+        /// <summary>
+        /// Keeps seated peers on their seat. The avatar root is stored in the region frame, so when only the
+        /// seat moves (a vehicle, a dead-reckoned prim) the avatar is re-placed from the seat's current scene
+        /// transform and the simulator's seat-relative offset. Runs on the animation pump at 30 Hz; the work is
+        /// proportional to the number of seated avatars.
+        /// </summary>
+        private void FollowSeatedAvatarsCore(SecondLifeClient client)
+        {
+            if (_avatarSeats.Count == 0)
+            {
+                return;
+            }
+
+            foreach (var pair in _avatarSeats)
+            {
+                var seat = pair.Value;
+                if (client.Objects.TryGetObservedById(pair.Key, out var raw) == false
+                    || raw.ParentLocalId != seat.SimulatorParentLocalId
+                    || raw.Position is not { } localOffset
+                    || _sceneLocalIds.TryGet(seat.RegionHandle, seat.SimulatorParentLocalId, out var seatSceneId) == false
+                    || RenderScene.TryGetObjectByLocalId(seatSceneId, out var seatObject) == false
+                    || seatObject is null
+                    || TryResolveSceneRigid(seatObject, out var seatPosition, out var seatRotation) == false)
+                {
+                    continue;
+                }
+
+                var localRotation = raw.Rotation ?? Quaternion.Identity;
+                var position = seatPosition + Vector3.Transform(localOffset, seatRotation);
+                var rotation = Quaternion.Normalize(seatRotation * localRotation);
+                RenderScene.SetAvatarTransform(pair.Key, position, rotation);
+            }
+        }
+
+        /// <summary>Composes a scene object's rigid world transform through its parents (render-scene ids).</summary>
+        private bool TryResolveSceneRigid(WorldSceneObject worldObject, out Vector3 position, out Quaternion rotation)
+        {
+            position = worldObject.Position;
+            rotation = worldObject.Rotation;
+            var parentLocalId = worldObject.ParentLocalId;
+            for (var depth = 0; parentLocalId != 0; depth++)
+            {
+                if (depth >= 32
+                    || RenderScene.TryGetObjectByLocalId(parentLocalId, out var parent) == false
+                    || parent is null)
+                {
+                    // An incomplete chain would place the avatar in the wrong frame; keep the last pose.
+                    return false;
+                }
+
+                position = parent.Position + Vector3.Transform(position, parent.Rotation);
+                rotation = Quaternion.Normalize(parent.Rotation * rotation);
+                parentLocalId = parent.ParentLocalId;
+            }
+
+            return true;
         }
 
         /// <summary>
@@ -2687,8 +2839,33 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            var avatar = RenderScene.Capture().Objects.FirstOrDefault(worldObject =>
-                worldObject.Id == avatarId && worldObject.Shape == WorldPrimitiveShape.Avatar);
+            // A keyed lookup: capturing the whole scene per appearance message was O(objects) (A12).
+            var avatar = RenderScene.TryGetObject(avatarId, out var found) == true
+                && found is not null
+                && found.Shape == WorldPrimitiveShape.Avatar
+                    ? found
+                    : null;
+
+            if (_avatarRawAppearanceEpoch != _avatarSessionEpoch)
+            {
+                _avatarRawAppearance.Clear();
+                _avatarRuthTimers.Clear();
+                _avatarRawAppearanceEpoch = _avatarSessionEpoch;
+            }
+
+            // Keep the bytes so the decoded state can be rebuilt if it is dropped while the simulator
+            // has nothing new to send (A1). A restore passes the stored arrays straight back.
+            if ((_avatarRawAppearance.TryGetValue(avatarId, out var storedRaw) == false
+                    || MemoryMarshal.TryGetArray(textureEntry, out var teSegment) == false
+                    || ReferenceEquals(teSegment.Array, storedRaw.TextureEntry) == false)
+                && (textureEntry.IsEmpty == false || visualParameters.IsEmpty == false))
+            {
+                _avatarRawAppearance[avatarId] = new AvatarRawAppearance(
+                    textureEntry.IsEmpty == true && storedRaw is not null ? storedRaw.TextureEntry : textureEntry.ToArray(),
+                    visualParameters.IsEmpty == true && storedRaw is not null ? storedRaw.VisualParameters : visualParameters.ToArray(),
+                    ArrivedBeforeAvatar: avatar is null);
+            }
+
             var materials = _avatarAppearanceMaterials.TryGetValue(avatarId, out var cachedMaterials) == true
                 ? cachedMaterials
                 : avatar?.FaceMaterials ?? Array.Empty<WorldSurfaceMaterial>();
@@ -2731,8 +2908,18 @@ namespace LibFopSLop.Avalonia.ViewModels
                 _avatarTexturesEverLoaded.Remove(avatarId);
             }
 
-            var parameters = visualParameters.IsEmpty == true ? Array.Empty<byte>() : visualParameters.ToArray();
-            var parametersChanged = _avatarAppearanceParameters.TryGetValue(avatarId, out var cachedParameters) == false
+            // An appearance without visual parameters keeps the shape already known (processAvatarAppearance:
+            // "we already have a non-default shape"); only an avatar that never had one stays without.
+            var hadParameters = _avatarAppearanceParameters.TryGetValue(avatarId, out var cachedParameters) == true;
+            var parameters = visualParameters.IsEmpty == false
+                ? visualParameters.ToArray()
+                : hadParameters == true ? cachedParameters! : Array.Empty<byte>();
+            if (visualParameters.IsEmpty == true && hadParameters == true)
+            {
+                visualParameters = cachedParameters;
+            }
+
+            var parametersChanged = hadParameters == false
                 || cachedParameters.AsSpan().SequenceEqual(parameters) == false;
             _avatarAppearanceParameters[avatarId] = parameters;
             var isSelf = avatarId == _selfId
@@ -3447,66 +3634,106 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void PruneInactiveAvatarStateCore(IReadOnlySet<Guid> activeAvatars)
         {
-            Prune(_avatarAppearanceGeometry);
-            Prune(_avatarAppearanceOptions);
-            Prune(_avatarAppearanceParameters);
-            Prune(_avatarAppearanceMaterials);
-            Prune(_avatarAppearanceProportions);
-            Prune(_avatarCompositionMaterials);
-            Prune(_avatarWearableWeights);
-            Prune(_avatarCloudState);
-            Prune(_avatarCloudFirstSeen);
-            PruneSet(_avatarTexturesEverLoaded);
-            Prune(_avatarTitles);
-            Prune(_avatarSkeletonPoses);
-            Prune(_avatarPublishedPoses);
-            Prune(_avatarPoseBuffers);
+            PruneInactiveAvatarStateCore(activeAvatars, Stopwatch.GetTimestamp());
+        }
 
-            void Prune<T>(Dictionary<Guid, T> dictionary)
+        /// <summary>
+        /// A1: appearance state is dropped only after the avatar has been out of the scene for
+        /// <see cref="AvatarStateRetentionSeconds"/>. Pruning every tick deleted appearances that arrived
+        /// while the avatar's scene entry was still held back (the avatar flush runs every 300 ms, and
+        /// neighbour-region avatars can lag longer); the simulator does not resend them, so those
+        /// avatars stayed clouds for good. The scan runs once a second.
+        /// </summary>
+        private void PruneInactiveAvatarStateCore(IReadOnlySet<Guid> activeAvatars, long now)
+        {
+            if (now - _lastAvatarPruneTimestamp < Stopwatch.Frequency)
             {
-                if (dictionary.Count == 0)
-                {
-                    return;
-                }
+                return;
+            }
 
-                // Most ticks have no departed avatars; gather only stale keys into a reused list
-                // instead of allocating Keys.ToArray() for every dictionary at 30 Hz.
-                var stale = _avatarPruneScratch;
-                stale.Clear();
+            _lastAvatarPruneTimestamp = now;
+            var retentionTicks = (long)(AvatarStateRetentionSeconds * Stopwatch.Frequency);
+
+            // Returning avatars are present again; forget their absence.
+            var stale = _avatarPruneScratch;
+            stale.Clear();
+            foreach (var pair in _avatarAbsentSince)
+            {
+                if (activeAvatars.Contains(pair.Key) == true)
+                {
+                    stale.Add(pair.Key);
+                }
+            }
+
+            for (var index = 0; index < stale.Count; index++)
+            {
+                _avatarAbsentSince.Remove(stale[index]);
+            }
+
+            NoteAbsent(_avatarAppearanceGeometry);
+            NoteAbsent(_avatarAppearanceOptions);
+            NoteAbsent(_avatarAppearanceParameters);
+            NoteAbsent(_avatarAppearanceMaterials);
+            NoteAbsent(_avatarAppearanceProportions);
+            NoteAbsent(_avatarCompositionMaterials);
+            NoteAbsent(_avatarWearableWeights);
+            NoteAbsent(_avatarCloudState);
+            NoteAbsent(_avatarCloudFirstSeen);
+            NoteAbsent(_avatarTitles);
+            NoteAbsent(_avatarSkeletonPoses);
+            NoteAbsent(_avatarPublishedPoses);
+            NoteAbsent(_avatarPoseBuffers);
+            NoteAbsent(_avatarRawAppearance);
+            NoteAbsent(_avatarRuthTimers);
+            NoteAbsent(_avatarSeats);
+            foreach (var avatarId in _avatarTexturesEverLoaded)
+            {
+                if (activeAvatars.Contains(avatarId) == false)
+                {
+                    _avatarAbsentSince.TryAdd(avatarId, now);
+                }
+            }
+
+            stale.Clear();
+            foreach (var pair in _avatarAbsentSince)
+            {
+                if (now - pair.Value >= retentionTicks)
+                {
+                    stale.Add(pair.Key);
+                }
+            }
+
+            for (var index = 0; index < stale.Count; index++)
+            {
+                var avatarId = stale[index];
+                _avatarAbsentSince.Remove(avatarId);
+                _avatarAppearanceGeometry.Remove(avatarId);
+                _avatarAppearanceOptions.Remove(avatarId);
+                _avatarAppearanceParameters.Remove(avatarId);
+                _avatarAppearanceMaterials.Remove(avatarId);
+                _avatarAppearanceProportions.Remove(avatarId);
+                _avatarCompositionMaterials.Remove(avatarId);
+                _avatarWearableWeights.Remove(avatarId);
+                _avatarCloudState.Remove(avatarId);
+                _avatarCloudFirstSeen.Remove(avatarId);
+                _avatarTexturesEverLoaded.Remove(avatarId);
+                _avatarTitles.Remove(avatarId);
+                _avatarSkeletonPoses.Remove(avatarId);
+                _avatarPublishedPoses.Remove(avatarId);
+                _avatarPoseBuffers.Remove(avatarId);
+                _avatarRawAppearance.Remove(avatarId);
+                _avatarRuthTimers.Remove(avatarId);
+                _avatarSeats.Remove(avatarId);
+            }
+
+            void NoteAbsent<T>(Dictionary<Guid, T> dictionary)
+            {
                 foreach (var pair in dictionary)
                 {
                     if (activeAvatars.Contains(pair.Key) == false)
                     {
-                        stale.Add(pair.Key);
+                        _avatarAbsentSince.TryAdd(pair.Key, now);
                     }
-                }
-
-                for (var index = 0; index < stale.Count; index++)
-                {
-                    dictionary.Remove(stale[index]);
-                }
-            }
-
-            void PruneSet(HashSet<Guid> set)
-            {
-                if (set.Count == 0)
-                {
-                    return;
-                }
-
-                var stale = _avatarPruneScratch;
-                stale.Clear();
-                foreach (var avatarId in set)
-                {
-                    if (activeAvatars.Contains(avatarId) == false)
-                    {
-                        stale.Add(avatarId);
-                    }
-                }
-
-                for (var index = 0; index < stale.Count; index++)
-                {
-                    set.Remove(stale[index]);
                 }
             }
         }
@@ -3631,6 +3858,23 @@ namespace LibFopSLop.Avalonia.ViewModels
                 compositionMaterials = _avatarCompositionMaterials.Count,
                 wearableWeights = _avatarWearableWeights.Count,
                 titles = _avatarTitles.Count,
+                // A1/A2/A4/A6 health: retained raw appearances, avatars counting down to prune, appearance
+                // restores, ruth-timer and early-appearance re-requests, first-pose gate bypasses, seated
+                // peers followed, and the event pumps' fault/resubscribe/overflow counters.
+                rawAppearances = _avatarRawAppearance.Count,
+                absentAvatars = _avatarAbsentSince.Count,
+                appearanceRestores = Interlocked.Read(ref _avatarAppearanceRestores),
+                ruthRequests = Interlocked.Read(ref _avatarRuthRequests),
+                ruthTimers = _avatarRuthTimers.Count,
+                earlyAppearanceRequests = Interlocked.Read(ref _avatarEarlyAppearanceRequests),
+                firstPoseBypasses = Interlocked.Read(ref _avatarFirstPoseBypasses),
+                seatedAvatars = _avatarSeats.Count,
+                subscriptionFaults = _session.SubscriptionFaults,
+                subscriptionResubscriptions = _session.SubscriptionResubscriptions,
+                subscriptionOverflowedEvents = _session.SubscriptionOverflowedEvents,
+                resyncedObjects = _session.ResyncedObjects,
+                resyncedAvatars = _session.ResyncedAvatars,
+                resyncedAppearanceRequests = _session.ResyncedAppearanceRequests,
             };
         }
 
@@ -4003,6 +4247,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                     // Texture downloads finish outside the appearance event, so the cloud state is
                     // re-evaluated periodically instead of waiting for another ObjectUpdate.
                     RefreshCloudAppearanceStates(objects, now);
+                    if (_session.Client is { } seatClient)
+                    {
+                        FollowSeatedAvatarsCore(seatClient);
+                    }
+
                     UpdateRenderLoadTimeline(RenderScene.ObjectCount);
                     _avatarTickRequestEpoch = _avatarSessionEpoch;
                     _avatarTickRequestGeneration = generation;
@@ -4210,7 +4459,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                     }
 
                     var candidateDistanceSquared = candidateIsSelf ? 0f : Vector3.DistanceSquared(candidate.Position, cameraPosition);
-                    if (candidateIsSelf == false)
+                    // A2: an avatar that never published a pose is posed regardless of the proxy, stride and
+                    // view-cone gates, so its rigged attachments never fall back to an unposed palette.
+                    if (candidateIsSelf == false && _avatarPublishedPoses.ContainsKey(candidate.Id) == true)
                     {
                         if (hasRemoteAvatarLimit == true && fullRemoteAvatars.Contains(candidate.Id) == false)
                         {
@@ -4368,7 +4619,16 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
 
                 var distanceSquared = isSelfForStride ? 0f : Vector3.DistanceSquared(avatar.Position, cameraPosition);
-                if (isSelfForStride == false)
+                // A2: the overlay chooses its full avatars with its own ranking (visible, in range), which can
+                // differ from this tick's; an avatar with no published pose is posed now whatever the gates say,
+                // so the overlay never draws its rigged attachments through an unposed palette.
+                var neverPosed = isSelfForStride == false && _avatarPublishedPoses.ContainsKey(avatar.Id) == false;
+                if (neverPosed == true)
+                {
+                    Interlocked.Increment(ref _avatarFirstPoseBypasses);
+                }
+
+                if (isSelfForStride == false && neverPosed == false)
                 {
                     if (hasRemoteAvatarLimit == true && fullRemoteAvatars.Contains(avatar.Id) == false)
                     {
@@ -5475,6 +5735,51 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        /// <summary>Diagnostics: which branch of the cloud gate holds an avatar back (null when not clouded).</summary>
+        internal string? AvatarCloudReason(Guid avatarId)
+        {
+            lock (_avatarStateLock)
+            {
+                if (IsAvatarAppearanceCloudedCore(avatarId) == false)
+                {
+                    return null;
+                }
+
+                if (_avatarCloudOverrides.ContainsKey(avatarId))
+                {
+                    return "override";
+                }
+
+                if (_avatarAppearanceParameters.TryGetValue(avatarId, out var parameters) == false || parameters.Length == 0)
+                {
+                    return _avatarAppearanceParameters.ContainsKey(avatarId) ? "emptyParameters" : "noParameters";
+                }
+
+                if (_avatarAppearanceMaterials.TryGetValue(avatarId, out var materials) == false)
+                {
+                    return "noMaterials";
+                }
+
+                var faces = new[]
+                {
+                    SecondLifeAvatarGeometryBuilder.HeadMaterialFace,
+                    SecondLifeAvatarGeometryBuilder.UpperBodyMaterialFace,
+                    SecondLifeAvatarGeometryBuilder.LowerBodyMaterialFace,
+                };
+                foreach (var face in faces)
+                {
+                    if (IsBakedTextureDefined(materials, face) == false)
+                    {
+                        return face < materials.Count
+                            ? $"undefinedBake face={face} id={materials[face].TextureId}"
+                            : $"missingBakeFace face={face} count={materials.Count}";
+                    }
+                }
+
+                return "bakesDownloading";
+            }
+        }
+
         private bool IsAvatarAppearanceCloudedCore(Guid avatarId)
         {
             if (_avatarCloudOverrides.TryGetValue(avatarId, out var overridden) == true)
@@ -5531,7 +5836,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private static bool IsBakedTextureDefined(IReadOnlyList<WorldSurfaceMaterial> materials, int face)
         {
-            return face < materials.Count && SecondLifeAvatarTextureIds.IsRenderable(materials[face].TextureId);
+            return face < materials.Count && SecondLifeAvatarTextureIds.IsBakeDefined(materials[face].TextureId);
         }
 
         /// <summary>True when the three essential avatar bakes are decoded in the scene texture cache.</summary>
@@ -5544,9 +5849,17 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private bool IsBakedTextureLoaded(IReadOnlyList<WorldSurfaceMaterial> materials, int face)
         {
-            return face < materials.Count
-                && SecondLifeAvatarTextureIds.IsRenderable(materials[face].TextureId)
-                && RenderScene.TryGetTexture(materials[face].TextureId, out _);
+            if (face >= materials.Count)
+            {
+                return false;
+            }
+
+            // An invisible or null bake has nothing to download (A3; the official fetch of a null bake
+            // fails at once and the avatar renders untextured).
+            var textureId = materials[face].TextureId;
+            return textureId == SecondLifeAvatarTextureIds.Invisible
+                || textureId == Guid.Empty
+                || (SecondLifeAvatarTextureIds.IsRenderable(textureId) && RenderScene.TryGetTexture(textureId, out _));
         }
 
         /// <summary>
@@ -5577,6 +5890,42 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         /// <summary>
+        /// LLVOAvatar's ruth timer for one peer: while it stays a cloud, re-request its appearance with the
+        /// avatartexturesrequest GenericMessage every 60 s while no visual parameters are known and every
+        /// 120 s otherwise (processAvatarAppearance / updateRuthTimer). Loaded avatars clear the timer.
+        /// </summary>
+        private void UpdateRuthTimerCore(SecondLifeClient client, Guid avatarId, bool clouded, long now)
+        {
+            if (avatarId == _selfId || clouded == false || _avatarCloudOverrides.ContainsKey(avatarId) == true)
+            {
+                _avatarRuthTimers.Remove(avatarId);
+                return;
+            }
+
+            if (_avatarRuthTimers.TryGetValue(avatarId, out var started) == false)
+            {
+                _avatarRuthTimers[avatarId] = now;
+                return;
+            }
+
+            var seconds = RuthTimerSeconds(_avatarAppearanceParameters.TryGetValue(avatarId, out var parameters) == true
+                && parameters.Length > 0);
+            if (now - started < (long)(seconds * Stopwatch.Frequency))
+            {
+                return;
+            }
+
+            _avatarRuthTimers[avatarId] = now;
+            Interlocked.Increment(ref _avatarRuthRequests);
+            _ = SlSessionService.RequestAvatarTexturesQuietlyAsync(client, avatarId);
+        }
+
+        internal static double RuthTimerSeconds(bool hasVisualParameters)
+        {
+            return hasVisualParameters == true ? RuthLoadingSeconds : RuthNoParametersSeconds;
+        }
+
+        /// <summary>
         /// Re-evaluates the loading-cloud state for every scene avatar at ~4 Hz and updates each
         /// changed scene object, so a completed bake download clears the cloud (or the 60 s wait
         /// expires) without another appearance update; the name tag's "Loading" line follows.
@@ -5598,6 +5947,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             _lastCloudRefreshTimestamp = now;
             var changed = false;
+            var client = _session.Client;
             foreach (var avatar in forest)
             {
                 if (avatar.Shape != WorldPrimitiveShape.Avatar)
@@ -5608,9 +5958,19 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var clouded = IsAvatarAppearanceClouded(avatar.Id);
                 if (avatar.AppearanceLoaded != (clouded == false))
                 {
-                    RenderScene.AddOrUpdate(avatar with { AppearanceLoaded = clouded == false });
+                    // The forest is a snapshot; only flip the flag on the live object so a newer
+                    // position or appearance is not overwritten.
+                    var live = RenderScene.TryGetObject(avatar.Id, out var current) == true && current is not null
+                        ? current
+                        : avatar;
+                    RenderScene.AddOrUpdate(live with { AppearanceLoaded = clouded == false });
                     _avatarCloudState[avatar.Id] = clouded;
                     changed = true;
+                }
+
+                if (client is not null)
+                {
+                    UpdateRuthTimerCore(client, avatar.Id, clouded, now);
                 }
             }
 
@@ -7500,23 +7860,16 @@ namespace LibFopSLop.Avalonia.ViewModels
                         return 3;
                     }
                 }
-                else if (avatarDistance <= 2f)
-                {
-                    return 3;
-                }
-                else if (avatarDistance <= 5f)
-                {
-                    return 2;
-                }
-                else if (avatarDistance <= 10f)
-                {
-                    return 1;
-                }
                 else
                 {
-                    // Remote avatars are tiny beyond this range; their attachments dominated the
-                    // overlay rebuild cost in crowded regions.
-                    return 0;
+                    // G18: the official rigged-volume LOD (LLVOVolume::calcLOD), one value per avatar from
+                    // the camera distance and the avatar's extents, scaled by RenderVolumeLODFactor. The
+                    // previous 2/5/10 m tiers dropped every peer to the lowest LOD beyond 10 m.
+                    var height = (ownerAvatar.Avatar?.HeightScale ?? 1f) * WorldAvatarLodSelector.DefaultAvatarHeight;
+                    return WorldAvatarLodSelector.SelectRiggedAttachmentLod(
+                        avatarDistance,
+                        WorldAvatarLodSelector.EstimateAvatarExtentDiagonal(height),
+                        (float)_settings.WorldVolumeLodBias);
                 }
             }
 
@@ -9135,7 +9488,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             };
 
             var sculpt = worldObject.ExtraParams?.Sculpt;
-            var variant = worldObject.GenericData.Span.Length > 0 ? worldObject.GenericData.Span[0] : (byte)0;
+            // llvograss.cpp updateSpecies reads the State byte; trees read mData[0].
+            var variant = WorldFoliageSpecies.SpeciesByte(shape, worldObject.AttachmentState ?? 0, worldObject.GenericData.Span);
             var currentRegionHandle = _session.Client?.Avatar.Location?.RegionHandle ?? worldObject.RegionHandle;
             return new WorldSceneObject(
                 worldObject.Id,
@@ -9287,7 +9641,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             IReadOnlyList<WorldSurfaceMaterial> materials;
             if (textureEntry is null || textureEntry.Length == 0)
             {
-                materials = [new WorldSurfaceMaterial { Color = fallbackColor }];
+                materials = [WorldSurfaceMaterial.TextureEntryDecodeFallback];
             }
             else
             {
@@ -9306,7 +9660,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
                 catch (ObjectException)
                 {
-                    materials = [new WorldSurfaceMaterial { Color = fallbackColor }];
+                    materials = [WorldSurfaceMaterial.TextureEntryDecodeFallback];
                 }
             }
 

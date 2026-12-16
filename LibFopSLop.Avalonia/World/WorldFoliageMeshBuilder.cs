@@ -69,6 +69,67 @@ namespace LibFopSLop.Avalonia.World
             return tables;
         }
 
+        /// <summary>
+        /// The official default of <c>RenderTreeLODFactor</c> (settings.xml); the graphics presets set
+        /// 0 (low), 0.5 (mid to ultra) or 1.0.
+        /// </summary>
+        public const float DefaultTreeLodFactor = 0.5f;
+
+        /// <summary>
+        /// Tree trunk LOD exactly as <c>LLVOTree::idleUpdate</c> (llvotree.cpp:345-372) selects it:
+        /// the apparent angle and the projected billboard size are both scaled by
+        /// <c>RenderTreeLODFactor</c> (sTreeFactor), and the camera distance by
+        /// <c>LLVOVolume::sDistanceFactor = 1 - 0.1 * RenderVolumeLODFactor</c>. 0 is the 10-slice
+        /// trunk, 3 the 3-slice one; the official "disabled" level 4 (no angle above ~0) is clamped
+        /// to 3 because the billboard path is not separate here.
+        /// </summary>
+        /// <param name="scale">The tree object's scale.</param>
+        /// <param name="variant">The tree species (the object's <c>mData[0]</c>).</param>
+        /// <param name="distance">Camera-to-tree distance (<c>mDistanceWRTCamera</c>).</param>
+        /// <param name="treeLodFactor"><c>RenderTreeLODFactor</c>.</param>
+        /// <param name="volumeLodFactor"><c>RenderVolumeLODFactor</c>.</param>
+        public static int SelectTreeLod(Vector3 scale, byte variant, float distance, float treeLodFactor, float volumeLodFactor)
+        {
+            ReadOnlySpan<float> lodAngles = [30f, 20f, 15f, 0.0001f];
+            var maximumScale = MathF.Max(MathF.Abs(scale.X), MathF.Max(MathF.Abs(scale.Y), MathF.Abs(scale.Z)));
+            var diameter = scale.Length();
+            if (float.IsFinite(distance) == false || distance <= 1e-4f || maximumScale <= 1e-4f)
+            {
+                return 0;
+            }
+
+            var treeFactor = float.IsFinite(treeLodFactor) ? MathF.Max(0f, treeLodFactor) : DefaultTreeLodFactor;
+            var lodFactor = float.IsFinite(volumeLodFactor) ? Math.Clamp(volumeLodFactor, 0.01f, 4f) : 1f;
+
+            // LLViewerObject::getAppAngle: atan2(max scale, distance - radius) in degrees.
+            var range = distance - (diameter * 0.5f);
+            var appAngle = range < 1e-6f
+                ? 180f
+                : MathF.Atan2(maximumScale, range) * (180f / MathF.PI);
+            appAngle *= treeFactor;
+            var trunkLod = lodAngles.Length; // disabled
+            for (var level = 0; level < lodAngles.Length; level++)
+            {
+                if (appAngle > lodAngles[level])
+                {
+                    trunkLod = level;
+                    break;
+                }
+            }
+
+            var species = WorldFoliageSpecies.GetTree(variant);
+            var projectedSize = species.BillboardScale * species.BillboardRatio * diameter;
+            var scaledDistance = distance * (1f - lodFactor * 0.1f) * (MathF.PI / 3f);
+            var tangent = scaledDistance > 1e-6f
+                ? (treeFactor * 64f * projectedSize) / scaledDistance
+                : float.MaxValue;
+            tangent = MathF.Floor(tangent / 0.01f + 0.5f) * 0.01f; // ll_round(tan, 0.01)
+            // LLVolumeLODGroup::getDetailFromTan.
+            var detail = tangent <= 0.03f ? 0 : tangent <= 0.06f ? 1 : tangent <= 0.24f ? 2 : 3;
+            trunkLod = Math.Max(trunkLod, 4 - detail - 1);
+            return Math.Clamp(trunkLod, 0, 3);
+        }
+
         public static void Add(
             List<WorldVertex> vertices,
             List<uint> indices,
@@ -473,9 +534,9 @@ namespace LibFopSLop.Avalonia.World
                     normal = Vector3.UnitZ;
                 }
 
-                normal = Vector3.Normalize(normal);
-                // The official normal forces Z to 0.75 so blades light like the ground; the back face
-                // flips X/Y and keeps +0.75 (llvograss.cpp:534-537).
+                // The official normal forces Z to 0.75 on the raw (unnormalised) cross product and only
+                // then normalises, so a blade's horizontal tilt grows with its area; the back face flips
+                // X/Y and keeps +0.75 (llvograss.cpp:534-537).
                 normal = Vector3.Normalize(new Vector3(normal.X, normal.Y, 0.75f));
                 var backNormal = new Vector3(-normal.X, -normal.Y, normal.Z);
                 var first = checked((uint)vertices.Count);

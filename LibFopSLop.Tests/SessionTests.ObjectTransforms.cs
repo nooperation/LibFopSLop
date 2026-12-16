@@ -433,7 +433,7 @@ namespace LibFopSLop.Tests
 
         private static byte[] ObjectTerse(uint localId, Vector3 position, Quaternion rotation,
             Vector3? velocity = null, Vector3? acceleration = null, Vector3? angularVelocity = null,
-            ulong regionHandle = GridFixture.RegionHandle, byte[]? textureEntry = null)
+            ulong regionHandle = GridFixture.RegionHandle, byte[]? textureEntry = null, byte state = 0)
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
@@ -442,7 +442,7 @@ namespace LibFopSLop.Tests
             writer.Write((byte)1);
             writer.Write((byte)44);
             writer.Write(localId);
-            writer.Write((byte)0);
+            writer.Write(state);
             writer.Write(false);
             writer.Write(position.X);
             writer.Write(position.Y);
@@ -457,7 +457,9 @@ namespace LibFopSLop.Tests
             WritePackedVector(writer, angularVelocity ?? Vector3.Zero, 64f);
             if (textureEntry is not null)
             {
-                writer.Write(checked((ushort)textureEntry.Length));
+                // The terse TextureEntry field is an LLDataPacker binary block: S32 length, then the entry.
+                writer.Write(checked((ushort)(textureEntry.Length + sizeof(int))));
+                writer.Write(textureEntry.Length);
                 writer.Write(textureEntry);
             }
             else

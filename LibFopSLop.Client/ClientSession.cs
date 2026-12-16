@@ -845,7 +845,7 @@ namespace LibFopSLop.Client
                     _regionBillableFactor = handshake.BillableFactor;
                     _regionId = handshake.RegionId;
                     Publish(ConnectionStage.RegionHandshakeReceived);
-                    var hasObjectCache = _services.ObjectCache?.HasEntries(login.RegionHandle) == true;
+                    var hasObjectCache = _services.ObjectCache?.HasEntries(login.RegionHandle, handshake.CacheId) == true;
                     _handshake = _circuit.Send(
                         MessageId.RegionHandshakeReply,
                         SimMessages.HandshakeReply(login.Agent, login.Session, hasObjectCache),

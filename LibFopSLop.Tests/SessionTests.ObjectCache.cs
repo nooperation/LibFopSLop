@@ -117,6 +117,14 @@ namespace LibFopSLop.Tests
                 }
             }
 
+            public bool Contains(ulong regionHandle, uint localId)
+            {
+                lock (_gate)
+                {
+                    return _rows.ContainsKey((regionHandle, localId));
+                }
+            }
+
             public bool TryGet(ulong regionHandle, uint localId, uint crc, out WorldObjectSnapshot snapshot)
             {
                 lock (_gate)

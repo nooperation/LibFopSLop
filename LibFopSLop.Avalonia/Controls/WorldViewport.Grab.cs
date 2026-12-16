@@ -619,12 +619,15 @@ namespace LibFopSLop.Avalonia.Controls
             _lastHoverActive = true;
             _lastHoverObjectId = objectId;
             _lastHoverIsLand = isLand;
-            DiagnosticsHub.Record("hover", "Hover target changed.", new
+            if (DiagnosticsHub.IsEnabled)
             {
-                objectId,
-                isLand,
-                position = new[] { position.X, position.Y, position.Z },
-            });
+                DiagnosticsHub.Record("hover", "Hover target changed.", new
+                {
+                    objectId,
+                    isLand,
+                    position = new[] { position.X, position.Y, position.Z },
+                });
+            }
             HoverChanged?.Invoke(this, new WorldHoverChangedRequest(objectId, isLand, position, true, pointer));
         }
 

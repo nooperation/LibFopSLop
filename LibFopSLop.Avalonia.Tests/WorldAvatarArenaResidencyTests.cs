@@ -364,4 +364,38 @@ public sealed class WorldAvatarArenaResidencyTests
         Assert.Null(WorldAvatarArenaResidency.SelectSkippablePacking(gap, 200, resident, 1.0));
         Assert.Null(WorldAvatarArenaResidency.SelectSkippablePacking(Segments(keyA, keyB), 250, resident, 1.0));
     }
+
+    [Fact]
+    public void SwappedEqualSizedBatchesWithDifferentMaterialsAreNotReused()
+    {
+        // A9: A's two batches have equal counts; when their order swaps the resident ranges would draw
+        // each other's triangles, so the segment must upload again.
+        var skin = new object();
+        var hair = new object();
+        var keyA = new object();
+        var keyB = new object();
+        WorldAvatarBatchRange[] first =
+        [
+            new WorldAvatarBatchRange(1, 0, 30, skin),
+            new WorldAvatarBatchRange(2, 30, 30, skin),
+            new WorldAvatarBatchRange(1, 60, 30, hair),
+        ];
+        WorldAvatarBatchRange[] swapped =
+        [
+            new WorldAvatarBatchRange(1, 0, 30, hair),
+            new WorldAvatarBatchRange(2, 30, 30, skin),
+            new WorldAvatarBatchRange(1, 60, 30, skin),
+        ];
+        var residency = new WorldAvatarArenaResidency(2);
+        var plan = residency.Plan(Segments(keyA, keyB), first, 200, 90);
+        Assert.True(plan.Valid);
+        residency.CommitRepack(plan, 300, 200);
+
+        var same = residency.Plan(Segments(keyA, keyB), first, 200, 90);
+        Assert.Equal(2, same.ReusedSegments);
+
+        var reordered = residency.Plan(Segments(keyA, keyB), swapped, 200, 90);
+        Assert.Equal(1, reordered.ReusedSegments);
+        Assert.True(reordered.Upload[0]);
+    }
 }

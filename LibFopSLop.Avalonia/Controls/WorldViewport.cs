@@ -176,12 +176,12 @@ namespace LibFopSLop.Avalonia.Controls
             AvaloniaProperty.Register<WorldViewport, bool>(nameof(AvatarImpostors), true);
 
         /// <summary>
-        /// Renders through the HDR scene target and applies exposure + ACES Hill tone mapping in the
-        /// post pass. The Preferences &gt; World toggle persists the choice; diagnostics can also drive
-        /// <see cref="SetTonemap"/> directly.
+        /// Renders through the HDR scene target and applies the per-sky display transform in the post
+        /// pass (RenderHDREnabled, on by default). The Preferences &gt; World toggle persists the
+        /// choice; diagnostics can also drive <see cref="SetTonemap"/> directly.
         /// </summary>
         public static readonly StyledProperty<bool> TonemapProperty =
-            AvaloniaProperty.Register<WorldViewport, bool>(nameof(Tonemap));
+            AvaloniaProperty.Register<WorldViewport, bool>(nameof(Tonemap), true);
 
         /// <summary>
         /// Anti-aliasing mode: 0 = none, 1 = FXAA (the client's historical look), 2 = SMAA as in the
@@ -353,6 +353,10 @@ namespace LibFopSLop.Avalonia.Controls
         private HashSet<Guid> _activeFlexibleTextureIds = [];
         private HashSet<Guid> _activeHudTextureIds = [];
         private HashSet<Guid> _activeStaticTextureIds = [];
+        // Normal, specular and ORM maps seen on any material. The official viewer uploads these
+        // uncompressed (only colour maps use S3TC), because block compression bends normals and
+        // bands the gloss/roughness ramps; the upload path skips BC for these ids.
+        private readonly HashSet<Guid> _dataTextureIds = [];
         private HashSet<Guid> _activeAvatarTextureIds = [];
         private HashSet<Guid> _activeRemoteAvatarTextureIds = [];
         private HashSet<Guid>? _activeTextureIdCache;
@@ -518,6 +522,8 @@ namespace LibFopSLop.Avalonia.Controls
         private int _waterFresnelScaleLocation;
         private int _waterFresnelOffsetLocation;
         private int _ambientScaleLocation;
+        private int _amblitLocation = -1;
+        private int _lightModelLocation = -1;
         private Vector3 _environmentLightDirection = new(0.4f, 0.8f, 0.7f);
         private Vector3 _environmentLightColor = new(0.9f, 0.88f, 0.82f);
         // The sky displays the actual sun and moon discs independently of which one lights the scene.
@@ -533,7 +539,9 @@ namespace LibFopSLop.Avalonia.Controls
         private Vector3 _environmentAtmosphereHorizonColor = new(0.58f, 0.72f, 0.86f);
         private Vector3 _environmentAtmosphereSunHorizonColor = new(0.58f, 0.72f, 0.86f);
         private Vector3 _environmentAtmosphereZenithColor = new(0.18f, 0.38f, 0.68f);
-        private bool _atmosphereGradientEnabled;
+        // The official skyF.glsl model is the default sky; the authored-gradient path remains as a
+        // diagnostics A/B (atmosphereGradient false) and for the underwater view.
+        private bool _atmosphereGradientEnabled = true;
         private float _atmosphereGradientExposure = 0.5f;
         // Diagnostics A/B: the EEP atmospheric fog model (calcAtmosphericVars) replaces the simple
         // square-exponential distance fog whenever a resolved sky exists. Enabled by default; the
@@ -635,6 +643,13 @@ namespace LibFopSLop.Avalonia.Controls
         // EEP haze colors are coefficients, not final radiance; the environment path needs a higher
         // ambient scale than the fixed-daylight fallback to match the official atmospheric ambient.
         private float _environmentAmbientScale = 0.45f;
+        // calcAtmosphericVars amblit (sRGB space) and the per-sky lighting model: classic skies have
+        // no reflection_probe_ambiance (llsettingsvo.cpp:810); SkyHdrScale is sky_hdr_scale.
+        private Vector3 _environmentAmblit = WorldEnvironment.ComputeAmblit(new Vector3(0.25f), 0.2699f);
+        private bool _environmentClassicSky = true;
+        private float _environmentProbeAmbiance;
+        private float _environmentSkyHdrScale = 1f;
+        private float _environmentSkyGamma = 1f;
         private uint _mirrorFramebuffer;
         private uint _mirrorColorTexture;
         private uint _mirrorDepthTexture;
@@ -857,7 +872,7 @@ namespace LibFopSLop.Avalonia.Controls
         // HDR scene target + tonemap. Requested via the `tonemap` diagnostics action; inactive by
         // default (the validated LDR path). When active, the world/sky shaders write linear colour
         // into an RGBA16F scene target and the post pass applies exposure and ACES/Neutral.
-        private bool _hdrTonemapRequested;
+        private bool _hdrTonemapRequested = true;
         private bool _hdrSceneActive;
         private bool _sceneTargetFormatDirty;
         private int _tonemapMode = 1;
@@ -875,6 +890,7 @@ namespace LibFopSLop.Avalonia.Controls
         private int _postLinearInputLocation = -1;
         private int _hdrSceneLocation = -1;
         private int _skyHdrSceneLocation = -1;
+        private int _skyHdrScaleLocation = -1;
         private int _postSceneTextureLocation;
         private int _postTexelSizeLocation;
         private int _postFxaaEnabledLocation = -1;
@@ -886,6 +902,31 @@ namespace LibFopSLop.Avalonia.Controls
         private int _blurSourceTextureLocation;
         private int _blurTexelSizeLocation;
         private int _blurDirectionLocation;
+        private int _blurStrengthLocation = -1;
+        private DisplayTransformLocations _postDisplayLocations = DisplayTransformLocations.None;
+        private DisplayTransformLocations _bloomDisplayLocations = DisplayTransformLocations.None;
+
+        /// <summary>Uniform locations of <see cref="DisplayTransformShaderSource"/> in one program.</summary>
+        private readonly record struct DisplayTransformLocations(
+            int Exposure,
+            int ExposureTexture,
+            int AutoExposure,
+            int TonemapMode,
+            int TonemapMix,
+            int LinearInput,
+            int LegacyGamma)
+        {
+            public static DisplayTransformLocations None => new(-1, -1, -1, -1, -1, -1, -1);
+
+            public static DisplayTransformLocations Get(OpenGlApi api, uint program) => new(
+                api.GetUniformLocation(program, "uExposure"),
+                api.GetUniformLocation(program, "uExposureTexture"),
+                api.GetUniformLocation(program, "uAutoExposure"),
+                api.GetUniformLocation(program, "uTonemapMode"),
+                api.GetUniformLocation(program, "uTonemapMix"),
+                api.GetUniformLocation(program, "uLinearInput"),
+                api.GetUniformLocation(program, "uLegacyGamma"));
+        }
         private uint _bloomFramebufferA;
         private uint _bloomFramebufferB;
         private uint _bloomTextureA;
@@ -1033,6 +1074,9 @@ namespace LibFopSLop.Avalonia.Controls
         private int _materialColorLocation;
         private int _materialFlagsLocation;
         private int _unlitLocation;
+        // True while DrawHud runs: HUD faces render fullbright and display encoded (HUDs draw after
+        // gamma correction in the official pipeline).
+        private bool _hudPassActive;
         private int _debugTintPbrLocation;
         private int _debugViewLocation;
         private int _glowLocation;
@@ -1077,6 +1121,10 @@ namespace LibFopSLop.Avalonia.Controls
         private int _triangleCount;
         private int _visibleBatchCount;
         private readonly List<(WorldDrawBatch Batch, uint VertexArray, SkinPaletteBinding? Skin, float Depth, int Kind)> _transparentBatches = [];
+        // Main-view batches with a TextureEntry glow, collected during the scene pass and redrawn
+        // into the scene alpha by the glow mask pass (the official per-face glow pass).
+        private readonly List<(WorldDrawBatch Batch, uint VertexArray, SkinPaletteBinding? Skin)> _glowBatches = [];
+        private bool _glowMaskValid;
         // LLDrawPoolAlpha splits alpha submissions into pre-water and post-water pools
         // (lldrawpoolalpha.cpp:592-596; pipeline.cpp:4165-4176): the pre pool is drawn before the
         // water pass so the refraction copy contains it, the post pool after. Reused across frames.
@@ -3556,9 +3604,9 @@ namespace LibFopSLop.Avalonia.Controls
         }
 
         /// <summary>
-        /// Diagnostics A/B: uses the EEP atmospheric radiance, tonemapped with the Khronos Neutral
-        /// curve at <paramref name="exposure"/>, as the sky gradient instead of the authored
-        /// legacy_haze palette. Recomputes the active environment immediately.
+        /// Diagnostics A/B: selects the official skyF.glsl atmospheric sky (the default) or the
+        /// authored legacy_haze gradient. <paramref name="exposure"/> only affects the pre-evaluated
+        /// three-point colours. Recomputes the active environment immediately.
         /// </summary>
         public void SetAtmosphereGradient(bool enabled, float exposure = 0.5f)
         {
@@ -3732,6 +3780,11 @@ namespace LibFopSLop.Avalonia.Controls
                 _activeEnvironmentTextureIds = [];
                 _activeTextureIdCache = null;
                 _environmentAmbientScale = 0.45f;
+                _environmentAmblit = WorldEnvironment.ComputeAmblit(new Vector3(0.25f), 0.2699f);
+                _environmentClassicSky = true;
+                _environmentProbeAmbiance = 0f;
+                _environmentSkyHdrScale = 1f;
+                _environmentSkyGamma = 1f;
                 RequestNextFrameRendering();
                 return;
             }
@@ -3740,23 +3793,15 @@ namespace LibFopSLop.Avalonia.Controls
             _environmentLightDirection = lightDirection.LengthSquared() > 0.000001f
                 ? Vector3.Normalize(lightDirection)
                 : new Vector3(0.4f, 0.8f, 0.7f);
-            // The official object lighting receives the atmosphere-attenuated sunlit colour, so the
-            // direct light warms and dims toward the horizon; keep our LDR intensity below but take the
-            // model's hue (calcAtmosphericVars:62-76, via WorldEnvironment.AttenuateSunlight).
-            var lightColor = WorldEnvironment.AttenuateSunlight(lighting.LightColor, lighting);
-            var luminance = 0.2126f * lightColor.X + 0.7152f * lightColor.Y + 0.0722f * lightColor.Z;
-            var hue = luminance > 0.0001f && float.IsFinite(luminance)
-                ? lightColor / luminance
-                : Vector3.One;
-            // The sun uses the full daylight intensity; the moon is a dim blue-white fill so night stays
-            // readable without pretending to be day (LLSettingsSky::calculateLightSettings uses the
-            // moonlight color times moon_brightness for the same switch).
-            var intensity = lighting.SunIsUp
-                ? 0.9f * lighting.Daylight
-                : lighting.MoonIsUp
-                    ? 0.9f * Math.Clamp(0.25f * lighting.MoonBrightness, 0.04f, 0.5f)
-                    : 0f;
-            _environmentLightColor = ClampEnvironmentColor(hue) * intensity;
+            // Official deferred sun and ambient (atmosphericsFuncs.glsl calcAtmosphericVarsLinear):
+            // the clamped sun/moon colour attenuated through the atmosphere (linearised for
+            // probe-ambiance skies) and amblit from the sky ambient and cloud shadow.
+            _environmentLightColor = WorldEnvironment.ComputeSunlit(lighting);
+            _environmentAmblit = WorldEnvironment.ComputeAmblit(lighting.AtmosphereAmbient, lighting.AtmosphereCloudShadow);
+            _environmentClassicSky = lighting.ClassicSky;
+            _environmentProbeAmbiance = lighting.ReflectionProbeAmbiance;
+            _environmentSkyHdrScale = lighting.SkyHdrScale;
+            _environmentSkyGamma = lighting.SkyGamma;
             var sunDirection = SecondLifeCoordinates.ToRenderDirection(lighting.SunDirection);
             _environmentSunDirection = sunDirection.LengthSquared() > 0.000001f
                 ? Vector3.Normalize(sunDirection)
@@ -5244,6 +5289,9 @@ namespace LibFopSLop.Avalonia.Controls
             DrawReflectionProbeVolumes(api, viewProjection, renderCameraPosition, pixelHeight);
             // The walk_to destination dot is a HUD overlay: pixel-sized, depth test off (LLHUDObject).
             DrawNavigateMarker(api, viewProjection, renderCameraPosition, renderCameraFocus, pixelHeight);
+            // Glow is written into the scene alpha after every scene and overlay pass that could
+            // still blend into alpha; the post pass extracts it (pipeline.cpp generateGlow).
+            DrawGlowMask(api, antiAliased, renderFramebuffer, pixelWidth, pixelHeight);
             _overlayBlockMilliseconds = ElapsedStageMilliseconds(overlayBlockStart);
             Interlocked.Increment(ref _renderedFrames);
             stageStart = Stopwatch.GetTimestamp();
@@ -5817,6 +5865,8 @@ namespace LibFopSLop.Avalonia.Controls
         {
             public const byte WaterFlag = 1;
             public const byte WaterExclusionFlag = 2;
+            /// <summary>Alpha-0, glow-0 blend face: official rebuildGeom leaves it out of every render pool (G21).</summary>
+            public const byte InvisibleFlag = 4;
 
             public WorldDrawBatch? Batch;
             public Guid ModelObjectId;
@@ -5841,7 +5891,9 @@ namespace LibFopSLop.Avalonia.Controls
             public static byte FlagsOf(WorldDrawBatch batch)
             {
                 var material = batch.Material;
-                return (byte)((material.IsWater ? WaterFlag : 0) | (material.WaterExclusion ? WaterExclusionFlag : 0));
+                return (byte)((material.IsWater ? WaterFlag : 0)
+                    | (material.WaterExclusion ? WaterExclusionFlag : 0)
+                    | (material.IsFullyTransparent ? InvisibleFlag : 0));
             }
         }
 
@@ -6348,7 +6400,7 @@ namespace LibFopSLop.Avalonia.Controls
         {
             var scene = Scene;
             var camera = Camera;
-            if (scene is null || camera is null || _meshBuild is { IsCompleted: false } || Volatile.Read(ref _pendingMesh) is not null || _staticUpload is not null)
+            if (scene is null || camera is null || _meshBuild is { IsCompleted: false } || Volatile.Read(ref _pendingMesh) is not null || Volatile.Read(ref _pendingStaticBuild) is not null || _staticUpload is not null)
             {
                 return;
             }
@@ -7747,6 +7799,8 @@ namespace LibFopSLop.Avalonia.Controls
             _cameraNearFarLocation = api.GetUniformLocation(_program, "uCameraNearFar");
             _waterNormalTexturedLocation = api.GetUniformLocation(_program, "uWaterNormalTextured");
             _ambientScaleLocation = api.GetUniformLocation(_program, "uAmbientScale");
+            _amblitLocation = api.GetUniformLocation(_program, "uAmblit");
+            _lightModelLocation = api.GetUniformLocation(_program, "uLightModel");
             _mirrorTextureLocation = api.GetUniformLocation(_program, "uMirrorTexture");
             _mirrorEnabledLocation = api.GetUniformLocation(_program, "uMirrorEnabled");
             _mirrorViewProjectionLocation = api.GetUniformLocation(_program, "uMirrorViewProjection");
@@ -8045,6 +8099,12 @@ namespace LibFopSLop.Avalonia.Controls
                 uniform vec3 uSkyHorizon;
                 uniform vec3 uSkyZenith;
                 uniform float uAmbientScale;
+                // calcAtmosphericVars amblit, pow(ambient + (1-ambient)*cloud_shadow*0.5, 0.9) * 0.57,
+                // in the sky's sRGB space; the shader applies the per-normal ambientLighting term.
+                uniform vec3 uAmblit;
+                // x = 1 for classic skies (no reflection_probe_ambiance), y = probe ambiance,
+                // z = sky_hdr_scale (fog additive), w unused.
+                uniform vec4 uLightModel;
                 uniform vec3 uWaterColor;
                 // Screen-space water refraction: the opaque-scene colour copy is bound to the
                 // occlusion sampler unit for water batches, and the texel size maps gl_FragCoord to UV.
@@ -8059,7 +8119,8 @@ namespace LibFopSLop.Avalonia.Controls
                 // refraction copy; water then samples the mask from the copy's alpha channel.
                 uniform float uWaterExclusionEnabled;
                 // 1 while drawing the invisiprim/water-exclusion alpha mask itself: the fragment
-                // is forced fully transparent so the mask pass only writes alpha.
+                // is forced fully transparent so the mask pass only writes alpha. 2 while drawing
+                // the glow mask: the fragment writes its glow into alpha.
                 uniform float uWaterExclusionMaskPass;
                 // Diagnostics: tint the sampled water-exclusion mask magenta (masked) / cyan (surface).
                 uniform float uWaterExclusionDebug;
@@ -8268,13 +8329,20 @@ namespace LibFopSLop.Avalonia.Controls
                     float normalLightAngle = max(dot(normal, lightDirection), 0.0);
                     return geometrySchlickGGX(normalViewAngle, roughness) * geometrySchlickGGX(normalLightAngle, roughness);
                 }
+                // Exact sRGB transfer (the official srgb_to_linear / linear_to_srgb).
                 vec3 srgbToLinear(vec3 color)
                 {
-                    return pow(max(color, vec3(0.0)), vec3(2.2));
+                    color = max(color, vec3(0.0));
+                    vec3 low = color / 12.92;
+                    vec3 high = pow((color + 0.055) / 1.055, vec3(2.4));
+                    return mix(low, high, step(vec3(0.04045), color));
                 }
                 vec3 linearToSrgb(vec3 color)
                 {
-                    return pow(max(color, vec3(0.0)), vec3(1.0 / 2.2));
+                    color = max(color, vec3(0.0));
+                    vec3 low = color * 12.92;
+                    vec3 high = 1.055 * pow(color, vec3(1.0 / 2.4)) - 0.055;
+                    return mix(low, high, step(vec3(0.0031308), color));
                 }
                 // Scene colour is sRGB in the LDR path and linear when the HDR tonemap scene target
                 // is active. Captures, refraction copies and probe cubemaps follow the same flag.
@@ -8331,9 +8399,10 @@ namespace LibFopSLop.Avalonia.Controls
                     additive *= vec3(1.0) - transmittance;
                     additive = min(additive, vec3(10.0));
                     // atmosFragLighting: no per-channel light tint (official uses atten.r only), and
-                    // the additive haze colour is authored in sRGB space then doubled into linear.
+                    // the additive haze colour is authored in sRGB space then doubled into linear and
+                    // scaled by sky_hdr_scale (atmosphericsF.glsl atmosFragLighting).
                     color *= transmittance.r;
-                    color += srgbToLinear(additive * 2.0);
+                    color += srgbToLinear(additive * 2.0) * uLightModel.z;
                     return color;
                 }
                 // Port of waterFogF.glsl getWaterFogViewNoClip: the part of the eye ray from the water
@@ -8693,36 +8762,116 @@ namespace LibFopSLop.Avalonia.Controls
 
                     return visible / (uShadowTapCount == 3 ? 9.0 : (uShadowTapCount == 2 ? 5.0 : 1.0));
                 }
-                vec3 localLight(vec3 normal, vec3 position, vec3 viewDirection, vec3 baseColor,
-                    float metallic, float roughness, vec3 lightPosition, vec3 lightColor, vec4 lightParams)
+                // ambientLighting (atmosphericsFuncs.glsl): a touch of light opposite the sun so
+                // shadowed sides keep their detail.
+                float ambientLightingFactor(vec3 normal, vec3 lightDirection)
+                {
+                    float ambient = min(abs(dot(normal, lightDirection)), 1.0) * 0.5;
+                    return 1.0 - ambient * ambient;
+                }
+                // Analytic split-sum environment BRDF (Karis), standing in for the official brdfLut
+                // so no sampler unit is spent: x scales F0, y is the bias.
+                vec2 environmentBrdf(float normalView, float roughness)
+                {
+                    const vec4 c0 = vec4(-1.0, -0.0275, -0.572, 0.022);
+                    const vec4 c1 = vec4(1.0, 0.0425, 1.04, -0.04);
+                    vec4 r = roughness * c0 + c1;
+                    float a004 = min(r.x * r.x, exp2(-9.28 * normalView)) * r.x + r.y;
+                    return vec2(-1.04, 1.04) * a004 + r.zw;
+                }
+                // deferredUtil.glsl pbrPunctual: glTF reference microfacet model.
+                void pbrPunctual(vec3 diffuseColor, vec3 specularColor, float perceptualRoughness,
+                    vec3 n, vec3 v, vec3 l, out float nl, out vec3 diffuseOut, out vec3 specularOut)
+                {
+                    perceptualRoughness = max(perceptualRoughness, 8.0 / 255.0);
+                    float alphaRoughness = perceptualRoughness * perceptualRoughness;
+                    float reflectance = max(max(specularColor.r, specularColor.g), specularColor.b);
+                    vec3 reflectance90 = vec3(clamp(reflectance * 25.0, 0.0, 1.0));
+                    vec3 h = normalize(l + v);
+                    float NdotL = clamp(dot(n, l), 0.001, 1.0);
+                    float NdotV = clamp(abs(dot(n, v)), 0.001, 1.0);
+                    float NdotH = clamp(dot(n, h), 0.0, 1.0);
+                    float VdotH = clamp(dot(v, h), 0.0, 1.0);
+                    vec3 F = specularColor + (reflectance90 - specularColor) * pow(clamp(1.0 - VdotH, 0.0, 1.0), 5.0);
+                    float r2 = alphaRoughness * alphaRoughness;
+                    float attenuationL = 2.0 * NdotL / (NdotL + sqrt(r2 + (1.0 - r2) * (NdotL * NdotL)));
+                    float attenuationV = 2.0 * NdotV / (NdotV + sqrt(r2 + (1.0 - r2) * (NdotV * NdotV)));
+                    float G = attenuationL * attenuationV;
+                    float f = (NdotH * r2 - NdotH) * NdotH + 1.0;
+                    float D = r2 / (WorldPi * f * f);
+                    diffuseOut = (1.0 - F) * diffuseColor / WorldPi;
+                    specularOut = F * G * D / (4.0 * NdotL * NdotV);
+                    nl = NdotL;
+                }
+                // The official lightFunc LUT (pipeline.cpp createLUTBuffers, RenderSpecularExponent
+                // 368): normalized Blinn-Phong with exponent glossiness^2 * 368, evaluated here
+                // instead of spending a sampler unit on the 1024x256 texture.
+                float legacySpecularLut(float normalHalf, float glossiness)
+                {
+                    float exponent = glossiness * glossiness * 368.0;
+                    float normalization = ((exponent + 2.0) * (exponent + 4.0))
+                        / (8.0 * WorldPi * (pow(2.0, -exponent * 0.5) + exponent));
+                    return pow(normalHalf, exponent) * normalization;
+                }
+                // multiPointLightF.glsl: lightParams.x is the light size (radius * 1.5) and .z the
+                // falloff (* 0.5), both scaled on the CPU (pipeline.cpp:8721,8759). Legacy faces take
+                // colour * nl * attenuation * albedo plus the LUT highlight; PBR faces the punctual
+                // model times 3.25. The prim's cutoff is not used by the deferred lights.
+                vec3 localLight(vec3 normal, vec3 position, vec3 viewDirection, vec3 diffuseColor,
+                    vec3 specularColor, float roughness, vec4 legacySpecular, float pbrSurface,
+                    vec3 lightPosition, vec3 lightColor, vec4 lightParams)
                 {
                     vec3 toLight = lightPosition - position;
                     float distanceToLight = length(toLight);
-                    if (lightParams.x <= 0.0 || distanceToLight >= lightParams.x)
-                    {
-                        return vec3(0.0);
-                    }
-                    if (lightParams.y > 0.0 && distanceToLight > lightParams.y)
+                    float lightSize = lightParams.x;
+                    if (lightSize <= 0.0 || distanceToLight > lightSize)
                     {
                         return vec3(0.0);
                     }
 
-                    float normalizedDistance = distanceToLight / lightParams.x;
-                    float attenuation = 1.0 - clamp((normalizedDistance + lightParams.z) / (1.0 + lightParams.z), 0.0, 1.0);
+                    float attenuation = 1.0 - clamp((distanceToLight / lightSize + lightParams.z) / (1.0 + lightParams.z), 0.0, 1.0);
                     attenuation *= attenuation * 2.0;
                     toLight /= max(distanceToLight, 0.0001);
-                    float normalLightAngle = max(dot(normal, toLight), 0.0);
-                    vec3 halfVector = normalize(toLight + viewDirection);
-                    vec3 reflectance = mix(vec3(0.04), baseColor.rgb, metallic);
-                    vec3 fresnel = fresnelSchlick(max(dot(halfVector, viewDirection), 0.0), reflectance);
-                    float distribution = distributionGGX(normal, halfVector, roughness);
-                    float geometry = geometrySmith(normal, viewDirection, toLight, roughness);
-                    vec3 specular = distribution * geometry * fresnel / max(4.0 * max(dot(normal, viewDirection), 0.001) * max(normalLightAngle, 0.001), 0.001);
-                    vec3 diffuse = (vec3(1.0) - fresnel) * (1.0 - metallic) * baseColor.rgb / WorldPi;
-                    return (diffuse + specular) * lightColor * attenuation * normalLightAngle;
+                    if (pbrSurface > 0.5)
+                    {
+                        float punctualNl;
+                        vec3 punctualDiffuse;
+                        vec3 punctualSpecular;
+                        pbrPunctual(diffuseColor, specularColor, roughness, normal, viewDirection, toLight,
+                            punctualNl, punctualDiffuse, punctualSpecular);
+                        return attenuation * lightColor * 3.25
+                            * clamp(punctualNl * (punctualDiffuse + punctualSpecular), vec3(0.0), vec3(10.0));
+                    }
+
+                    float nl = dot(normal, toLight);
+                    if (nl <= 0.0)
+                    {
+                        return vec3(0.0);
+                    }
+
+                    vec3 color = lightColor * (nl * attenuation) * diffuseColor;
+                    if (legacySpecular.a > 0.0)
+                    {
+                        vec3 h = normalize(toLight + viewDirection);
+                        float nh = dot(normal, h);
+                        if (nh > 0.0)
+                        {
+                            float vh = max(dot(viewDirection, h), 0.0001);
+                            float nv = max(dot(normal, viewDirection), 0.0);
+                            float lit = min(nl * 6.0, 1.0) * attenuation;
+                            float fresnelTerm = pow(1.0 - vh, 5.0) * 0.4 + 0.5;
+                            float geometryNumerator = 2.0 * nh;
+                            float geometryTerm = max(0.0, min(geometryNumerator * nv / vh, geometryNumerator * nl / vh));
+                            float highlight = fresnelTerm * legacySpecularLut(nh, legacySpecular.a) * geometryTerm / (nh * nl);
+                            color += lit * highlight * lightColor * legacySpecular.rgb;
+                        }
+                    }
+
+                    return color;
                 }
-                vec3 spotLightCore(vec3 normal, vec3 position, vec3 viewDirection, vec3 baseColor,
-                    float metallic, float roughness, vec3 lightPosition, vec3 lightDirection, vec3 lightColor,
+                vec3 spotLightCore(vec3 normal, vec3 position, vec3 viewDirection, vec3 diffuseColor,
+                    vec3 specularColor, float roughness, vec4 legacySpecular, float pbrSurface,
+                    vec3 lightPosition, vec3 lightDirection, vec3 lightColor,
                     vec4 lightParams, vec3 extraParams, vec3 projectedColor, float shadowFactor)
                 {
                     vec3 toLight = lightPosition - position;
@@ -8740,9 +8889,10 @@ namespace LibFopSLop.Avalonia.Controls
                     }
 
                     cone = pow(cone, 1.0 + max(extraParams.x, 0.0));
-                    vec3 contribution = localLight(normal, position, viewDirection, baseColor, metallic, roughness, lightPosition, lightColor, lightParams);
+                    vec3 contribution = localLight(normal, position, viewDirection, diffuseColor, specularColor, roughness,
+                        legacySpecular, pbrSurface, lightPosition, lightColor, lightParams);
                     float ambiance = clamp(extraParams.y, 0.0, 1.0);
-                    return contribution * cone * projectedColor * shadowFactor + baseColor * ambiance * 0.25 * cone;
+                    return contribution * cone * projectedColor * shadowFactor + diffuseColor * lightColor * ambiance * 0.25 * cone;
                 }
                 float terrainHash(vec2 p)
                 {
@@ -9083,6 +9233,18 @@ namespace LibFopSLop.Avalonia.Controls
                     {
                         baseColor.a = 1.0;
                     }
+                    if (uWaterExclusionMaskPass > 1.5)
+                    {
+                        // Glow mask pass (the official glow render pass): only the scene alpha is
+                        // written, additively: diffuse alpha * glow for legacy faces and the brightest
+                        // emissive channel * glow for PBR faces.
+                        vec3 glowEmissive = uLinearColorFactors ? uEmissive : srgbToLinear(uEmissive);
+                        float glowSource = uPbrFactors.z > 0.5
+                            ? max(glowEmissive.r, max(glowEmissive.g, glowEmissive.b))
+                            : baseColor.a;
+                        OUTPUT = vec4(0.0, 0.0, 0.0, max(glowSource * uGlow, 0.0));
+                        return;
+                    }
                     float fullbright = uMaterialFlags.w;
                     float ambientOcclusion = 1.0;
                     if (uOcclusionTextureEnabled > 0.5 && uRenderMode != 2)
@@ -9137,60 +9299,27 @@ namespace LibFopSLop.Avalonia.Controls
                     float normalLightAngle = max(dot(normal, lightDirection), 0.0);
                     float normalViewAngle = max(dot(normal, viewDirection), 0.001);
                     float normalHalfAngle = max(dot(normal, halfVector), 0.0);
-                    float viewHalfAngle = max(dot(viewDirection, halfVector), 0.0001);
-                    vec3 dielectricReflectance = clamp(vec3(0.04) * uSpecular.rgb * specularSample, vec3(0.0), vec3(1.0));
-                    vec3 reflectance = mix(dielectricReflectance, baseColor.rgb, metallic);
-                    vec3 fresnel = fresnelSchlick(viewHalfAngle, reflectance);
-                    float distribution = distributionGGX(normal, halfVector, roughness);
-                    float geometry = geometrySmith(normal, viewDirection, lightDirection, roughness);
-                    vec3 specular = distribution * geometry * fresnel / max(4.0 * normalViewAngle * max(normalLightAngle, 0.001), 0.001);
-                    // Legacy LLMaterial specular (materialF.glsl:367-386): a normalized Blinn-Phong
-                    // highlight sampled from the lightFunc LUT. The LUT is generated analytically by
-                    // pipeline.cpp:1464-1486 (RenderSpecularExponent = 368), so evaluate it here instead
-                    // of spending one of the shader's 16 sampler units on a 1024x256 texture.
-                    vec3 legacyHighlight = vec3(0.0);
-                    bool legacyMaterial = uLegacySpecular.z > 0.5;
-                    if (legacyMaterial)
-                    {
-                        specular = vec3(0.0);
-                        float glossiness = clamp(uLegacySpecular.x * normalMapAlpha, 0.0, 1.0);
-                        if (glossiness > 0.0 && normalHalfAngle > 0.0 && normalLightAngle > 0.0)
-                        {
-                            float exponent = glossiness * glossiness * glossiness * 368.0;
-                            float normalization = ((exponent + 2.0) * (exponent + 4.0))
-                                / (8.0 * WorldPi * (pow(2.0, -exponent * 0.5) + exponent));
-                            float lut = pow(normalHalfAngle, exponent) * normalization;
-                            float fresnelTerm = pow(1.0 - viewHalfAngle, 5.0) * 0.4 + 0.5;
-                            float geometryNumerator = 2.0 * normalHalfAngle;
-                            float geometryTerm = max(0.0, min(
-                                geometryNumerator * normalViewAngle / viewHalfAngle,
-                                geometryNumerator * normalLightAngle / viewHalfAngle));
-                            float scale = shadowFactor(vPosition, normal) * fresnelTerm * lut * geometryTerm
-                                / (normalHalfAngle * normalLightAngle);
-                            legacyHighlight = vec3(min(normalLightAngle * 6.0, 1.0) * scale) * (uSpecular.rgb * specularSample);
-                        }
-                    }
-                    vec3 diffuse = (vec3(1.0) - fresnel) * (1.0 - metallic) * baseColor.rgb / WorldPi;
+                    // Official deferred lighting (softenLightF.glsl / deferredUtil.glsl). Classic skies
+                    // (no reflection_probe_ambiance) compose the sun and ambient in sRGB space; probe-
+                    // ambiance skies light linearly with the probe irradiance.
+                    bool classicSky = uLightModel.x > 0.5;
+                    bool pbrSurface = uPbrFactors.z > 0.5 || terrainPbrActive;
                     // Shared directional-shadow factor; the shadowDebug view paints it directly.
                     float debugSunShadow = shadowFactor(vPosition, normal);
-                    vec3 directLighting = (diffuse + specular) * uSunColor * normalLightAngle * debugSunShadow
-                        + legacyHighlight * uSunColor;
-                    vec3 ambientEnvironment = mix(environmentColor(normal), sampleEnvironment(normal, 0.9), 0.75);
-                    vec3 ambientLighting = baseColor.rgb * (1.0 - metallic) * ambientEnvironment
-                        * (uAmbientScale + reflectionProbeInfluence * 0.25) * ambientOcclusion;
-                    float fresnelFactor = pow(1.0 - max(dot(normal, viewDirection), 0.0), 5.0);
-                    vec3 environmentSpecular = sampleEnvironment(reflect(-viewDirection, normal), roughness)
-                        * (0.04 + 0.96 * fresnelFactor)
-                        * mix(0.04, 1.0, metallic)
-                        * (1.0 - roughness * 0.85)
-                        * (1.0 + reflectionProbeInfluence * 0.5);
-                    if (legacyMaterial)
+                    // scol = max(shadow, emissive mask): fullbright legacy faces ignore the sun shadow.
+                    float scol = pbrSurface ? debugSunShadow : max(debugSunShadow, fullbright);
+                    // calcAtmosphericVarsLinear: uSunColor is the atmosphere-attenuated sunlit colour
+                    // (linearised on the CPU for probe-ambiance skies). Both are then scaled by
+                    // RenderSkySunlightScale / RenderSkyAmbientScale (1.5), and softenLightF scales
+                    // classic sunlight by a further 1.35.
+                    vec3 sunlit = uSunColor * (classicSky ? 1.5 * 1.35 : 1.5);
+                    vec3 amblit = uAmblit * ambientLightingFactor(normal, lightDirection);
+                    if (!classicSky)
                     {
-                        // Official legacy materials only add the environment reflection when the
-                        // material's environment intensity (scaled by the specular map alpha) is
-                        // nonzero (materialF.glsl:306,394-402).
-                        environmentSpecular *= uLegacySpecular.y * specularMapSample.a;
+                        amblit = vec3(dot(srgbToLinear(amblit), vec3(0.2126, 0.7152, 0.0722)));
                     }
+                    amblit *= 1.5;
+                    vec3 mirrorColor = vec3(0.0);
                     if (uMirrorEnabled != 0)
                     {
                         float mirrorInfluence = probeInfluence(vPosition, uMirrorPosition, uMirrorParams,
@@ -9203,45 +9332,152 @@ namespace LibFopSLop.Avalonia.Controls
                                 && mirrorUv.x >= 0.0 && mirrorUv.x <= 1.0
                                 && mirrorUv.y >= 0.0 && mirrorUv.y <= 1.0)
                             {
-                                vec3 mirrorColor = srgbToLinear(TEX(uMirrorTexture, mirrorUv).rgb);
-                                mirrorWeight = clamp(mirrorInfluence * mix(0.45, 1.0, 1.0 - roughness), 0.0, 1.0);
-                                environmentSpecular = mix(environmentSpecular, mirrorColor, mirrorWeight);
+                                mirrorColor = srgbToLinear(TEX(uMirrorTexture, mirrorUv).rgb);
+                                mirrorWeight = clamp(mirrorInfluence, 0.0, 1.0);
                             }
                         }
                     }
+                    vec3 reflectDirection = reflect(-viewDirection, normal);
+                    bool environmentReady = uEnvironmentMapCount > 0 || uDefaultEnvironmentEnabled != 0;
+                    // sampleProbeAmbient: the probe irradiance mixed over amblit by the probe's
+                    // ambiance (the sky's reflection_probe_ambiance for the default probe); classic
+                    // skies use amblit alone.
+                    vec3 irradiance = amblit;
+                    if (!classicSky && environmentReady)
+                    {
+                        float ambiance = reflectionProbeInfluence > 0.0 ? reflectionProbeInfluence : uLightModel.y;
+                        irradiance = mix(amblit, sampleEnvironment(normal, 1.0), clamp(ambiance, 0.0, 1.0));
+                    }
+                    vec3 surfaceDiffuse = baseColor.rgb;
+                    vec3 surfaceSpecular = vec3(0.0);
+                    vec4 legacySpecular = vec4(0.0);
+                    vec3 shadedColor;
+                    if (pbrSurface)
+                    {
+                        // calcDiffuseSpecular + pbrIbl + pbrBaseLight.
+                        surfaceDiffuse = baseColor.rgb * (1.0 - 0.04) * (1.0 - metallic);
+                        surfaceSpecular = mix(vec3(0.04), baseColor.rgb, metallic);
+                        vec3 radiance = mix(sampleEnvironment(reflectDirection, roughness), mirrorColor, mirrorWeight);
+                        vec2 brdf = environmentBrdf(clamp(abs(dot(normal, viewDirection)), 0.001, 1.0), roughness);
+                        vec3 iblDiffuse = irradiance * surfaceDiffuse * ambientOcclusion;
+                        vec3 iblSpecular = radiance * (surfaceSpecular * brdf.x + brdf.y) * ambientOcclusion;
+                        float punctualNl;
+                        vec3 punctualDiffuse;
+                        vec3 punctualSpecular;
+                        pbrPunctual(surfaceDiffuse, surfaceSpecular, roughness, normal, viewDirection, lightDirection,
+                            punctualNl, punctualDiffuse, punctualSpecular);
+                        if (classicSky)
+                        {
+                            vec3 classicIrradiance = srgbToLinear(irradiance * 0.9);
+                            float da = pow(punctualNl, 1.2);
+                            vec3 sunContribution = srgbToLinear(linearToSrgb(vec3(min(da, scol))) * sunlit * 0.7) * WorldPi;
+                            vec3 finalAmbient = classicIrradiance * surfaceDiffuse;
+                            vec3 finalSun = clamp(sunContribution * ((punctualDiffuse + punctualSpecular) * scol), vec3(0.0), vec3(10.0));
+                            shadedColor = srgbToLinear(linearToSrgb(finalAmbient) + linearToSrgb(finalSun) * 1.1);
+                        }
+                        else
+                        {
+                            shadedColor = iblDiffuse
+                                + clamp(punctualNl * (punctualDiffuse + punctualSpecular), vec3(0.0), vec3(10.0)) * sunlit * 3.0 * scol;
+                        }
+                        shadedColor += iblSpecular;
+                    }
+                    else
+                    {
+                        // Legacy faces (softenLightF legacy branch). The specular colour is the
+                        // material's specular colour times its specular map (or the shiny table value),
+                        // linearised; glossiness is the exponent times the normal map alpha
+                        // (materialF.glsl:223-227) and the environment intensity is scaled by the
+                        // specular map alpha (materialF.glsl:306).
+                        legacySpecular = vec4(
+                            srgbToLinear(clamp(uSpecular.rgb * specularSample, vec3(0.0), vec3(1.0))),
+                            clamp(uLegacySpecular.x * normalMapAlpha, 0.0, 1.0));
+                        float environmentIntensity = clamp(uLegacySpecular.y * specularMapSample.a, 0.0, 1.0);
+                        float da = normalLightAngle;
+                        vec3 sunlitSpecular = sunlit;
+                        if (classicSky)
+                        {
+                            da = pow(da, 1.2);
+                            shadedColor = srgbToLinear(irradiance * 0.9 + linearToSrgb(vec3(min(da, scol))) * sunlit * 0.7);
+                            sunlitSpecular = srgbToLinear(sunlit);
+                        }
+                        else
+                        {
+                            shadedColor = irradiance + min(da, scol) * sunlit;
+                        }
+                        shadedColor *= baseColor.rgb;
+                        if (legacySpecular.a > 0.0)
+                        {
+                            if (normalLightAngle > 0.0 && normalHalfAngle > 0.0)
+                            {
+                                float viewHalfAngle = max(dot(viewDirection, halfVector), 0.0001);
+                                float lit = min(normalLightAngle * 6.0, 1.0);
+                                float fresnelTerm = pow(1.0 - viewHalfAngle, 5.0) * 0.4 + 0.5;
+                                float geometryNumerator = 2.0 * normalHalfAngle;
+                                float geometryTerm = max(0.0, min(
+                                    geometryNumerator * normalViewAngle / viewHalfAngle,
+                                    geometryNumerator * normalLightAngle / viewHalfAngle));
+                                float highlight = scol * fresnelTerm * legacySpecularLut(normalHalfAngle, legacySpecular.a)
+                                    * geometryTerm / (normalHalfAngle * normalLightAngle);
+                                shadedColor += lit * highlight * sunlitSpecular * legacySpecular.rgb;
+                            }
+                            // applyGlossEnv: the probe radiance at the glossiness mip.
+                            vec3 glossEnvironment = mix(sampleEnvironment(reflectDirection, 1.0 - legacySpecular.a), mirrorColor, mirrorWeight);
+                            glossEnvironment *= 0.5;
+                            float glossFresnel = clamp(1.0 + dot(-viewDirection, normal), 0.3, 1.0);
+                            glossFresnel *= glossFresnel * legacySpecular.a;
+                            glossEnvironment *= legacySpecular.rgb * glossFresnel * (vec3(1.0) - shadedColor);
+                            shadedColor += glossEnvironment * 0.5;
+                        }
+                        shadedColor = mix(shadedColor, baseColor.rgb, fullbright);
+                        if (environmentIntensity > 0.0)
+                        {
+                            // applyLegacyEnv: the sharp probe reflection.
+                            vec3 legacyEnvironment = mix(sampleEnvironment(reflectDirection, 0.0), mirrorColor, mirrorWeight);
+                            float environmentFresnel = 1.0 + dot(-viewDirection, normal);
+                            environmentFresnel *= environmentFresnel;
+                            environmentFresnel = min(environmentFresnel + environmentIntensity, 1.0);
+                            shadedColor = mix(shadedColor, legacyEnvironment * (environmentIntensity * environmentFresnel) * 0.5, environmentIntensity);
+                        }
+                    }
+                    if (classicSky)
+                    {
+                        shadedColor *= 1.1;
+                    }
+                    float pbrFlag = pbrSurface ? 1.0 : 0.0;
                     vec3 localLighting = vec3(0.0);
                     if (uLightCount > 0)
                     {
-                        localLighting += localLight(normal, vPosition, viewDirection, baseColor.rgb, metallic, roughness, uLightPosition0, uLightColor0, uLightParams0)
+                        localLighting += localLight(normal, vPosition, viewDirection, surfaceDiffuse, surfaceSpecular, roughness, legacySpecular, pbrFlag, uLightPosition0, uLightColor0, uLightParams0)
                             * pointShadowFactor(vPosition);
                     }
                     if (uLightCount > 1)
                     {
-                        localLighting += localLight(normal, vPosition, viewDirection, baseColor.rgb, metallic, roughness, uLightPosition1, uLightColor1, uLightParams1);
+                        localLighting += localLight(normal, vPosition, viewDirection, surfaceDiffuse, surfaceSpecular, roughness, legacySpecular, pbrFlag, uLightPosition1, uLightColor1, uLightParams1);
                     }
                     if (uLightCount > 2)
                     {
-                        localLighting += localLight(normal, vPosition, viewDirection, baseColor.rgb, metallic, roughness, uLightPosition2, uLightColor2, uLightParams2);
+                        localLighting += localLight(normal, vPosition, viewDirection, surfaceDiffuse, surfaceSpecular, roughness, legacySpecular, pbrFlag, uLightPosition2, uLightColor2, uLightParams2);
                     }
                     if (uLightCount > 3)
                     {
-                        localLighting += localLight(normal, vPosition, viewDirection, baseColor.rgb, metallic, roughness, uLightPosition3, uLightColor3, uLightParams3);
+                        localLighting += localLight(normal, vPosition, viewDirection, surfaceDiffuse, surfaceSpecular, roughness, legacySpecular, pbrFlag, uLightPosition3, uLightColor3, uLightParams3);
                     }
                     if (uLightCount > 4)
                     {
-                        localLighting += localLight(normal, vPosition, viewDirection, baseColor.rgb, metallic, roughness, uLightPosition4, uLightColor4, uLightParams4);
+                        localLighting += localLight(normal, vPosition, viewDirection, surfaceDiffuse, surfaceSpecular, roughness, legacySpecular, pbrFlag, uLightPosition4, uLightColor4, uLightParams4);
                     }
                     if (uLightCount > 5)
                     {
-                        localLighting += localLight(normal, vPosition, viewDirection, baseColor.rgb, metallic, roughness, uLightPosition5, uLightColor5, uLightParams5);
+                        localLighting += localLight(normal, vPosition, viewDirection, surfaceDiffuse, surfaceSpecular, roughness, legacySpecular, pbrFlag, uLightPosition5, uLightColor5, uLightParams5);
                     }
                     if (uLightCount > 6)
                     {
-                        localLighting += localLight(normal, vPosition, viewDirection, baseColor.rgb, metallic, roughness, uLightPosition6, uLightColor6, uLightParams6);
+                        localLighting += localLight(normal, vPosition, viewDirection, surfaceDiffuse, surfaceSpecular, roughness, legacySpecular, pbrFlag, uLightPosition6, uLightColor6, uLightParams6);
                     }
                     if (uLightCount > 7)
                     {
-                        localLighting += localLight(normal, vPosition, viewDirection, baseColor.rgb, metallic, roughness, uLightPosition7, uLightColor7, uLightParams7);
+                        localLighting += localLight(normal, vPosition, viewDirection, surfaceDiffuse, surfaceSpecular, roughness, legacySpecular, pbrFlag, uLightPosition7, uLightColor7, uLightParams7);
                     }
                     vec3 spotLighting = vec3(0.0);
                     if (uSpotCount > 0)
@@ -9255,10 +9491,10 @@ namespace LibFopSLop.Avalonia.Controls
                             inside0 = projected0.w > 0.0
                                 && projectedUv0.x >= 0.0 && projectedUv0.x <= 1.0
                                 && projectedUv0.y >= 0.0 && projectedUv0.y <= 1.0 ? 1.0 : 0.0;
-                            projectedColor0 = TEX(uSpotTexture0, projectedUv0).rgb;
+                            projectedColor0 = srgbToLinear(TEX(uSpotTexture0, projectedUv0).rgb);
                         }
 
-                        spotLighting += inside0 * spotLightCore(normal, vPosition, viewDirection, baseColor.rgb, metallic, roughness, uSpotPosition0, uSpotDirection0, uSpotColor0, uSpotParams0, uSpotExtra0, projectedColor0, spotShadowFactor0(vPosition, normal));
+                        spotLighting += inside0 * spotLightCore(normal, vPosition, viewDirection, surfaceDiffuse, surfaceSpecular, roughness, legacySpecular, pbrFlag, uSpotPosition0, uSpotDirection0, uSpotColor0, uSpotParams0, uSpotExtra0, projectedColor0, spotShadowFactor0(vPosition, normal));
                     }
                     if (uSpotCount > 1)
                     {
@@ -9271,12 +9507,15 @@ namespace LibFopSLop.Avalonia.Controls
                             inside1 = projected1.w > 0.0
                                 && projectedUv1.x >= 0.0 && projectedUv1.x <= 1.0
                                 && projectedUv1.y >= 0.0 && projectedUv1.y <= 1.0 ? 1.0 : 0.0;
-                            projectedColor1 = TEX(uSpotTexture1, projectedUv1).rgb;
+                            projectedColor1 = srgbToLinear(TEX(uSpotTexture1, projectedUv1).rgb);
                         }
 
-                        spotLighting += inside1 * spotLightCore(normal, vPosition, viewDirection, baseColor.rgb, metallic, roughness, uSpotPosition1, uSpotDirection1, uSpotColor1, uSpotParams1, uSpotExtra1, projectedColor1, spotShadowFactor1(vPosition, normal));
+                        spotLighting += inside1 * spotLightCore(normal, vPosition, viewDirection, surfaceDiffuse, surfaceSpecular, roughness, legacySpecular, pbrFlag, uSpotPosition1, uSpotDirection1, uSpotColor1, uSpotParams1, uSpotExtra1, projectedColor1, spotShadowFactor1(vPosition, normal));
                     }
-                    vec3 litColor = mix(ambientLighting + directLighting + localLighting + spotLighting, baseColor.rgb, fullbright);
+                    // Local lights add on top of the sun/ambient result (multiPointLightF runs after
+                    // softenLightF); fullbright faces ignore them.
+                    vec3 litColor = clamp(shadedColor, vec3(0.0), vec3(11.2))
+                        + (localLighting + spotLighting) * (1.0 - fullbright);
                     float waterMask = 1.0;
                     // Water-depth diagnostics values, hoisted so the final colour override below can
                     // replace the whole shaded result instead of just the water base term.
@@ -9407,9 +9646,29 @@ namespace LibFopSLop.Avalonia.Controls
                             vec3 shoreColor = decodeSceneColor(TEX(uOcclusionTexture, gl_FragCoord.xy * uWaterScreenTexelSize).rgb);
                             waterColor = mix(shoreColor, waterColor, min(1.0, shorelineFade * 60.0));
                         }
-                        vec3 glintHalf = normalize(lightDirection + viewDirection);
-                        float glint = pow(max(dot(normal, glintHalf), 0.0), 128.0) * normalLightAngle;
-                        litColor = waterColor + uSunColor * glint * 0.6;
+                        // waterF.glsl:289-323: the sun glint is the punctual PBR term of a metallic
+                        // surface whose specular colour is srgb_to_linear(normalize(sunlight) *
+                        // (1.5 + 6 * ground_proj^2)) (lldrawpoolwater.cpp), roughness blur_multiplier * 2
+                        // (default 0.04), and a normal bent toward up with distance and view angle. The
+                        // water takes calcAtmosphericVarsLinear's sunlit without softenLightF's 1.35.
+                        vec3 glintUp = vec3(0.0, 1.0, 0.0);
+                        float glintVdu = clamp(dot(viewDirection, glintUp) * 2.0, 0.0, 1.0);
+                        float glintDistance = length(vPosition - uCameraPosition);
+                        vec3 glintNormal = normalize(normal + glintUp * (max(glintDistance, 32.0) / 32.0 * (1.0 - glintVdu)));
+                        float glintGround = 1.0 - lightDirection.y * lightDirection.y;
+                        vec3 glintSun = uSunColor;
+                        float glintSunLength = length(glintSun);
+                        vec3 glintSpecularColor = glintSunLength > 0.0
+                            ? srgbToLinear(glintSun / glintSunLength * (1.5 + 6.0 * glintGround))
+                            : vec3(0.0);
+                        float glintNl;
+                        vec3 glintDiffuse;
+                        vec3 glintSpecular;
+                        pbrPunctual(vec3(0.0), glintSpecularColor, 0.08, glintNormal, viewDirection, lightDirection,
+                            glintNl, glintDiffuse, glintSpecular);
+                        vec3 glint = clamp(glintNl * (glintDiffuse + glintSpecular), vec3(0.0), vec3(10.0))
+                            * (uSunColor * 1.5) * debugSunShadow;
+                        litColor = waterColor + glint;
                     }
                     vec3 emissiveTexture = uEmissiveTextureEnabled > 0.5
                         ? srgbToLinear(sampleMaterialTexture(uEmissiveTexture, emissiveUv).rgb)
@@ -9417,8 +9676,7 @@ namespace LibFopSLop.Avalonia.Controls
                     vec3 emissive = (uLinearColorFactors ? uEmissive : srgbToLinear(uEmissive)) * emissiveTexture;
                     vec3 rgb = uUnlit
                         ? baseColor.rgb + emissive
-                        : litColor * (1.0 - mirrorWeight * 0.85)
-                            + environmentSpecular * (1.0 - fullbright) + emissive + terrainPbrEmissive + baseColor.rgb * uGlow;
+                        : litColor + emissive + terrainPbrEmissive;
                     if (!uUnlit)
                     {
                         // waterFogF.glsl applySkyAndWaterFog: a fragment below the water plane is always
@@ -9557,9 +9815,14 @@ namespace LibFopSLop.Avalonia.Controls
             var modernFragmentBody = """
                 uniform vec3 uHorizonColor;
                 uniform int uHdrScene;
+                uniform float uSkyHdrScale;
+                // Exact sRGB transfer (srgb_to_linear).
                 vec3 srgbToLinear(vec3 color)
                 {
-                    return pow(max(color, vec3(0.0)), vec3(2.2));
+                    color = max(color, vec3(0.0));
+                    vec3 low = color / 12.92;
+                    vec3 high = pow((color + 0.055) / 1.055, vec3(2.4));
+                    return mix(low, high, step(vec3(0.04045), color));
                 }
                 uniform vec3 uSunHorizonColor;
                 uniform vec3 uZenithColor;
@@ -9739,15 +10002,35 @@ namespace LibFopSLop.Avalonia.Controls
                 }
                 vec3 atmosphereColor(vec3 direction)
                 {
-                    // Per-fragment port of class1/deferred/skyF.glsl (the EEP atmospheric model),
-                    // followed by the Khronos Neutral tonemap from tonemapUtilF.glsl. Our sky pass
-                    // is LDR, so the raw radiance has to be exposed and tonemapped here instead of
-                    // in the deferred post pass the official viewer uses.
-                    vec3 rel = normalize(direction);
-                    float up = rel.y;
-                    float rayLength = up > 0.000001
-                        ? uAtmosphereMaxY / up
-                        : (up < -0.000001 ? 32000.0 / -up : 32000.0);
+                    // Per-fragment port of class1/deferred/skyF.glsl (the EEP atmospheric model). The
+                    // official sky is a dome of radius 15000 with the eye 0.96 * 15000 above its
+                    // centre (llvowlsky.cpp); the fragment position is the dome point along the view
+                    // ray, lifted by +50, then clamped to max_y above / 32000 below. Distances are
+                    // evaluated in kilometres so mediump precision holds.
+                    vec3 rayDirection = normalize(direction);
+                    const float domeRadius = 15.0;
+                    const float eyeHeight = 14.4;
+                    float b = eyeHeight * rayDirection.y;
+                    float t = -b + sqrt(max(b * b + domeRadius * domeRadius - eyeHeight * eyeHeight, 0.0));
+                    vec3 relPosKm = rayDirection * t + vec3(0.0, 0.05, 0.0);
+                    float clampedLength;
+                    if (relPosKm.y > 0.0)
+                    {
+                        clampedLength = uAtmosphereMaxY / (relPosKm.y / length(relPosKm));
+                    }
+                    else if (relPosKm.y < 0.0)
+                    {
+                        clampedLength = 32000.0 / (-relPosKm.y / length(relPosKm));
+                    }
+                    else
+                    {
+                        clampedLength = length(relPosKm) * 1000.0;
+                    }
+                    vec3 rel = normalize(relPosKm);
+                    // lightnorm: the active light (sun, else moon) with its elevation clamped at -0.1
+                    // (LLEnvironment::getClampedLightNorm swizzles without renormalizing).
+                    vec3 lightNorm = uSunDirection.y >= 0.0 ? normalize(uSunDirection) : normalize(uMoonDirection);
+                    lightNorm.y = max(lightNorm.y, -0.1);
                     vec3 lightAtten = (uAtmosphereBlueDensity + vec3(uAtmosphereHazeDensity * 0.25))
                         * (uAtmosphereDensityMultiplier * uAtmosphereMaxY);
                     vec3 combinedHaze = max(
@@ -9755,12 +10038,11 @@ namespace LibFopSLop.Avalonia.Controls
                         vec3(0.000001));
                     vec3 blueWeight = uAtmosphereBlueDensity / combinedHaze;
                     vec3 hazeWeight = vec3(uAtmosphereHazeDensity) / combinedHaze;
-                    vec3 sunDir = normalize(uSunDirection);
                     vec3 sunlight = uAtmosphereSunlight;
-                    float offAxis = 1.0 / max(0.000001, max(0.0, up) + sunDir.y);
+                    float offAxis = 1.0 / max(0.000001, max(0.0, rel.y) + lightNorm.y);
                     sunlight *= exp(-lightAtten * offAxis);
-                    vec3 transmittance = exp(-combinedHaze * (rayLength * uAtmosphereDensityMultiplier));
-                    float glow = 1.0 - dot(rel, sunDir);
+                    vec3 transmittance = exp(-combinedHaze * (clampedLength * uAtmosphereDensityMultiplier));
+                    float glow = 1.0 - dot(rel, lightNorm);
                     glow = max(glow, 0.001);
                     glow *= uAtmosphereGlow.x;
                     glow = pow(glow, uAtmosphereGlow.z);
@@ -9773,25 +10055,11 @@ namespace LibFopSLop.Avalonia.Controls
                     vec3 belowSunlight = sunlight * max(0.0, 1.0 - uAtmosphereCloudShadow);
                     vec3 below = uAtmosphereBlueHorizon * blueWeight * (belowSunlight + belowAmbient)
                         + vec3(uAtmosphereHazeHorizon) * hazeWeight * (belowSunlight * glow + belowAmbient);
-                    vec3 sqrtTransmittance = sqrt(max(transmittance, vec3(0.0)));
-                    color += (below - color) * (vec3(1.0) - sqrtTransmittance);
-                    color = clamp(color * 2.0, vec3(0.0), vec3(5.0));
-
-                    vec3 exposed = max(color * uAtmosphereExposure, vec3(0.0));
-                    float minimum = min(exposed.r, min(exposed.g, exposed.b));
-                    float offset = minimum < 0.08 ? minimum - 6.25 * minimum * minimum : 0.04;
-                    exposed -= vec3(offset);
-                    float peak = max(exposed.r, max(exposed.g, exposed.b));
-                    if (peak < 0.76)
-                    {
-                        return clamp(exposed, vec3(0.0), vec3(1.0));
-                    }
-
-                    float d = 1.0 - 0.76;
-                    float newPeak = 1.0 - d * d / (peak + d - 0.76);
-                    exposed *= newPeak / max(peak, 0.00001);
-                    float blend = 1.0 - 1.0 / (0.15 * (peak - newPeak) + 1.0);
-                    return clamp(mix(exposed, vec3(newPeak), blend), vec3(0.0), vec3(1.0));
+                    // skyF.glsl takes sqrt(combined_haze) and then blends by 1 - sqrt() of that, so the
+                    // below-cloud weight is 1 - transmittance^0.25.
+                    vec3 belowWeight = vec3(1.0) - sqrt(sqrt(max(transmittance, vec3(0.0))));
+                    color += (below - color) * belowWeight;
+                    return color;
                 }
                 void main()
                 {
@@ -9805,7 +10073,9 @@ namespace LibFopSLop.Avalonia.Controls
                     vec3 color;
                     if (atmospheric)
                     {
-                        color = atmosphereColor(direction);
+                        // skyF.glsl doubles the haze colour and clamps it to [0, 5]; the deferred sky
+                        // output then scales by sky_hdr_scale (see the final write).
+                        color = clamp(atmosphereColor(direction) * 2.0, vec3(0.0), vec3(5.0));
                         if (direction.y >= 0.0)
                         {
                             color += vec3(0.9, 0.95, 1.0) * starField(direction) * uStarBrightness
@@ -9972,14 +10242,16 @@ namespace LibFopSLop.Avalonia.Controls
                     vec3 opticLight = uSunDirection.y >= 0.0 ? normalize(uSunDirection) : normalize(uMoonDirection);
                     float opticD = dot(direction, opticLight);
                     float opticVisibility = 1.0 - clamp(cloudCoverage, 0.0, 1.0) * 0.85;
+                    // skyF.glsl adds the optics before its final doubling.
+                    float opticScale = atmospheric ? 2.0 : 1.0;
                     if (uRainbowTextured != 0 && uMoistureLevel > 0.0)
                     {
-                        color += rainbowColor(opticD) * opticVisibility;
+                        color += rainbowColor(opticD) * opticVisibility * opticScale;
                     }
 
                     if (uHaloTextured != 0 && uIceLevel > 0.0)
                     {
-                        color += halo22(opticD) * opticVisibility;
+                        color += halo22(opticD) * opticVisibility * opticScale;
                     }
 
                     float sunDot = max(dot(direction, normalize(uSunDirection)), 0.0);
@@ -10049,9 +10321,10 @@ namespace LibFopSLop.Avalonia.Controls
                     }
 
                     color += uMoonColor * pow(moonDot, 24.0) * 0.08;
-                    // The sky is authored display-referred in the LDR path; the HDR scene target
-                    // needs linear values so the post tonemap can roll the sky off with the rest.
-                    outputColor = vec4(uHdrScene != 0 ? srgbToLinear(color) : color, 1.0);
+                    // softenLightF SKIP_ATMOS: the sky colour is sRGB-authored; the HDR target takes
+                    // srgb_to_linear(color) * sky_hdr_scale (1 for classic skies, 2*sqrt(gamma) for
+                    // probe-ambiance skies) and the LDR target the clamped colour.
+                    outputColor = vec4(uHdrScene != 0 ? srgbToLinear(color) * uSkyHdrScale : clamp(color, vec3(0.0), vec3(1.0)), 1.0);
                 }
                 """;
             var compatibilityVertex = modernVertex
@@ -10077,46 +10350,33 @@ namespace LibFopSLop.Avalonia.Controls
             return shaderSources;
         }
 
-        internal static IReadOnlyList<(string Name, string VertexShader, string FragmentShader)> GetPostShaderSources(GlProfileType profileType)
-        {
-            var modernVertex = """
-                in vec2 aPosition;
-                out vec2 vUv;
-                void main()
-                {
-                    vUv = aPosition * 0.5 + 0.5;
-                    gl_Position = vec4(aPosition, 0.0, 1.0);
-                }
-                """;
-            var modernFragmentBody = """
-                uniform sampler2D uSceneTexture;
-                uniform sampler2D uBloomTexture;
-                uniform sampler2D uSsaoTexture;
-                uniform vec2 uTexelSize;
-                uniform int uFxaaEnabled;
-                uniform float uBloomStrength;
-                uniform float uSsaoStrength;
-                uniform float uSsaoDebug;
+        /// <summary>
+        /// The official display transform shared by the post pass and the glow extract
+        /// (postDeferredTonemap.glsl + tonemapUtilF.glsl + postDeferredGammaCorrect.glsl): for a
+        /// linear HDR scene, exposure (RenderExposure times the eye-adaptation map), ACES Hill or
+        /// Khronos Neutral mixed by RenderTonemapMix, the exact sRGB encode, and for classic skies the
+        /// legacy gamma curve <c>1 - pow(1 - c, gamma)</c>. The LDR scene is already display encoded.
+        /// </summary>
+        internal const string DisplayTransformShaderSource = """
                 uniform float uExposure;
                 uniform int uTonemapMode;
                 uniform float uTonemapMix;
                 uniform int uLinearInput;
-                uniform int uLinearOutput;
                 uniform sampler2D uExposureTexture;
                 uniform int uAutoExposure;
-                in vec2 vUv;
-                out vec4 outputColor;
-                float luma(vec3 color)
-                {
-                    return dot(color, vec3(0.299, 0.587, 0.114));
-                }
+                uniform float uLegacyGamma;
                 vec3 srgbEncode(vec3 color)
                 {
-                    // srgbF.glsl linear_to_srgb: exact sRGB transfer with the linear toe, not the
-                    // pow(1/2.2) approximation. LDR keeps the legacy approximation in the world shader.
+                    // srgbF.glsl linear_to_srgb: exact sRGB transfer with the linear toe.
                     color = clamp(color, vec3(0.0), vec3(1.0));
                     vec3 highRange = 1.055 * pow(color, vec3(0.41666)) - 0.055;
                     return mix(color * 12.92, highRange, step(vec3(0.0031308), color));
+                }
+                vec3 srgbDecode(vec3 color)
+                {
+                    color = max(color, vec3(0.0));
+                    vec3 highRange = pow((color + 0.055) / 1.055, vec3(2.4));
+                    return mix(color / 12.92, highRange, step(vec3(0.04045), color));
                 }
                 // ACES filmic approximation (toneMapACES_Hill, tonemapUtilF.glsl).
                 const mat3 acesInputMat = mat3(
@@ -10160,10 +10420,70 @@ namespace LibFopSLop.Avalonia.Controls
                     float g = 1.0 - 1.0 / (desaturation * (peak - newPeak) + 1.0);
                     return mix(color, newPeak * vec3(1.0), g);
                 }
+                // Exposed and tone-mapped linear colour in [0, 1] (HDR scene only).
+                vec3 displayLinear(vec3 color)
+                {
+                    float autoExposure = uAutoExposure != 0
+                        ? texture(uExposureTexture, vec2(0.5, 0.5)).r
+                        : 1.0;
+                    color *= uExposure * autoExposure;
+                    if (uTonemapMode > 0)
+                    {
+                        vec3 mapped = uTonemapMode == 1 ? toneMapAcesHill(color) : toneMapNeutral(color);
+                        color = mix(color, mapped, uTonemapMix);
+                    }
+
+                    return clamp(color, 0.0, 1.0);
+                }
+                vec3 displayEncode(vec3 color)
+                {
+                    if (uLinearInput > 0)
+                    {
+                        color = srgbEncode(displayLinear(color));
+                    }
+
+                    if (uLegacyGamma > 0.0 && uLegacyGamma != 1.0)
+                    {
+                        // legacyGamma (classic skies): 1 - pow(1 - c, gamma).
+                        color = vec3(1.0) - pow(vec3(1.0) - clamp(color, 0.0, 1.0), vec3(uLegacyGamma));
+                    }
+
+                    return color;
+                }
+""";
+
+        internal static IReadOnlyList<(string Name, string VertexShader, string FragmentShader)> GetPostShaderSources(GlProfileType profileType)
+        {
+            var modernVertex = """
+                in vec2 aPosition;
+                out vec2 vUv;
+                void main()
+                {
+                    vUv = aPosition * 0.5 + 0.5;
+                    gl_Position = vec4(aPosition, 0.0, 1.0);
+                }
+                """;
+            var modernFragmentBody = """
+                uniform sampler2D uSceneTexture;
+                uniform sampler2D uBloomTexture;
+                uniform sampler2D uSsaoTexture;
+                uniform vec2 uTexelSize;
+                uniform int uFxaaEnabled;
+                uniform float uBloomStrength;
+                uniform float uSsaoStrength;
+                uniform float uSsaoDebug;
+                uniform int uLinearOutput;
+                in vec2 vUv;
+                out vec4 outputColor;
+                float luma(vec3 color)
+                {
+                    return dot(color, vec3(0.299, 0.587, 0.114));
+                }
+                """ + DisplayTransformShaderSource + """
                 void main()
                 {
                     // The ambient-occlusion factor is low frequency, so it is applied after FXAA and
-                    // only to the scene colour; bloom stays un-occluded as an additive light term.
+                    // only to the scene colour; glow stays un-occluded as an additive term.
                     float ao = mix(1.0, texture(uSsaoTexture, vUv).r, uSsaoStrength);
                     if (uSsaoDebug > 0.5)
                     {
@@ -10173,66 +10493,55 @@ namespace LibFopSLop.Avalonia.Controls
                     }
                     vec3 bloom = texture(uBloomTexture, vUv).rgb * uBloomStrength;
                     vec3 rgbM = texture(uSceneTexture, vUv).rgb;
-                    vec3 rgbNW = texture(uSceneTexture, vUv + vec2(-1.0, -1.0) * uTexelSize).rgb;
-                    vec3 rgbNE = texture(uSceneTexture, vUv + vec2(1.0, -1.0) * uTexelSize).rgb;
-                    vec3 rgbSW = texture(uSceneTexture, vUv + vec2(-1.0, 1.0) * uTexelSize).rgb;
-                    vec3 rgbSE = texture(uSceneTexture, vUv + vec2(1.0, 1.0) * uTexelSize).rgb;
-                    float lumaM = luma(rgbM);
-                    float lumaNW = luma(rgbNW);
-                    float lumaNE = luma(rgbNE);
-                    float lumaSW = luma(rgbSW);
-                    float lumaSE = luma(rgbSE);
-                    float lumaMin = min(lumaM, min(min(lumaNW, lumaNE), min(lumaSW, lumaSE)));
-                    float lumaMax = max(lumaM, max(max(lumaNW, lumaNE), max(lumaSW, lumaSE)));
-                    float lumaRange = lumaMax - lumaMin;
-                    vec3 finalColor;
-                    if (uFxaaEnabled == 0)
+                    vec3 finalColor = rgbM;
+                    if (uFxaaEnabled != 0)
                     {
-                        // SMAA runs as separate passes after this one (official RenderFSAAType 2);
-                        // with AA off the scene is sampled verbatim.
-                        finalColor = rgbM;
+                        vec3 rgbNW = texture(uSceneTexture, vUv + vec2(-1.0, -1.0) * uTexelSize).rgb;
+                        vec3 rgbNE = texture(uSceneTexture, vUv + vec2(1.0, -1.0) * uTexelSize).rgb;
+                        vec3 rgbSW = texture(uSceneTexture, vUv + vec2(-1.0, 1.0) * uTexelSize).rgb;
+                        vec3 rgbSE = texture(uSceneTexture, vUv + vec2(1.0, 1.0) * uTexelSize).rgb;
+                        float lumaM = luma(rgbM);
+                        float lumaNW = luma(rgbNW);
+                        float lumaNE = luma(rgbNE);
+                        float lumaSW = luma(rgbSW);
+                        float lumaSE = luma(rgbSE);
+                        float lumaMin = min(lumaM, min(min(lumaNW, lumaNE), min(lumaSW, lumaSE)));
+                        float lumaMax = max(lumaM, max(max(lumaNW, lumaNE), max(lumaSW, lumaSE)));
+                        float lumaRange = lumaMax - lumaMin;
+                        if (lumaRange >= max(0.0312, lumaMax * 0.125))
+                        {
+                            vec2 direction;
+                            direction.x = -((lumaNW + lumaNE) - (lumaSW + lumaSE));
+                            direction.y = (lumaNW + lumaSW) - (lumaNE + lumaSE);
+                            float directionReduce = max((lumaNW + lumaNE + lumaSW + lumaSE) * 0.25 * 0.25, 0.0078125);
+                            float inverseDirection = 1.0 / (min(abs(direction.x), abs(direction.y)) + directionReduce);
+                            direction = min(vec2(8.0), max(vec2(-8.0), direction * inverseDirection)) * uTexelSize;
+                            vec3 rgbA = 0.5 * (
+                                texture(uSceneTexture, vUv + direction * (1.0 / 3.0 - 0.5)).rgb
+                                + texture(uSceneTexture, vUv + direction * (2.0 / 3.0 - 0.5)).rgb);
+                            vec3 rgbB = rgbA * 0.5 + 0.25 * (
+                                texture(uSceneTexture, vUv - direction * 0.5).rgb
+                                + texture(uSceneTexture, vUv + direction * 0.5).rgb);
+                            float lumaB = luma(rgbB);
+                            finalColor = (lumaB < lumaMin || lumaB > lumaMax) ? rgbA : rgbB;
+                        }
                     }
-                    else if (lumaRange < max(0.0312, lumaMax * 0.125))
+                    // SSAO and glow apply whatever the anti-aliasing mode (SMAA runs as separate
+                    // passes after this one).
+                    finalColor *= ao;
+                    if (uLinearOutput != 0 && uLinearInput > 0)
                     {
-                        finalColor = rgbM * ao + bloom;
+                        // With CAS enabled the official tonemap pass writes linear colour and the CAS
+                        // pass applies linear_to_srgb itself (pipeline.cpp applyCAS/tonemap); the glow
+                        // is still added in display space.
+                        finalColor = displayLinear(finalColor);
+                        finalColor = srgbDecode(clamp(srgbEncode(finalColor) + bloom, 0.0, 1.0));
                     }
                     else
                     {
-                        vec2 direction;
-                        direction.x = -((lumaNW + lumaNE) - (lumaSW + lumaSE));
-                        direction.y = (lumaNW + lumaSW) - (lumaNE + lumaSE);
-                        float directionReduce = max((lumaNW + lumaNE + lumaSW + lumaSE) * 0.25 * 0.25, 0.0078125);
-                        float inverseDirection = 1.0 / (min(abs(direction.x), abs(direction.y)) + directionReduce);
-                        direction = min(vec2(8.0), max(vec2(-8.0), direction * inverseDirection)) * uTexelSize;
-                        vec3 rgbA = 0.5 * (
-                            texture(uSceneTexture, vUv + direction * (1.0 / 3.0 - 0.5)).rgb
-                            + texture(uSceneTexture, vUv + direction * (2.0 / 3.0 - 0.5)).rgb);
-                        vec3 rgbB = rgbA * 0.5 + 0.25 * (
-                            texture(uSceneTexture, vUv - direction * 0.5).rgb
-                            + texture(uSceneTexture, vUv + direction * 0.5).rgb);
-                        float lumaB = luma(rgbB);
-                        finalColor = ((lumaB < lumaMin || lumaB > lumaMax) ? rgbA : rgbB) * ao + bloom;
-                    }
-                    if (uLinearInput > 0)
-                    {
-                        // HDR scene target: exposure, optionally ACES Hill / Khronos Neutral mixed
-                        // with the exposed linear input (tonemap_mix, default 0.7), then sRGB encode.
-                        // The 1x1 eye-adaptation map scales RenderExposure (tonemapUtilF.glsl).
-                        float autoExposure = uAutoExposure != 0
-                            ? texture(uExposureTexture, vec2(0.5, 0.5)).r
-                            : 1.0;
-                        finalColor *= uExposure * autoExposure;
-                        if (uTonemapMode > 0)
-                        {
-                            vec3 mapped = uTonemapMode == 1 ? toneMapAcesHill(finalColor) : toneMapNeutral(finalColor);
-                            finalColor = mix(finalColor, mapped, uTonemapMix);
-                        }
-
-                        // With CAS enabled the official tonemap pass writes linear colour and the CAS
-                        // pass applies linear_to_srgb itself (pipeline.cpp applyCAS/tonemap).
-                        finalColor = uLinearOutput != 0
-                            ? clamp(finalColor, 0.0, 1.0)
-                            : srgbEncode(clamp(finalColor, 0.0, 1.0));
+                        // Glow combines after the tone map and gamma (pipeline.cpp generateGlow and
+                        // combineGlow run on the display image).
+                        finalColor = clamp(displayEncode(finalColor) + bloom, 0.0, 1.0);
                     }
 
                     outputColor = vec4(finalColor, 1.0);
@@ -10395,18 +10704,16 @@ namespace LibFopSLop.Avalonia.Controls
                 """;
             var modernFragmentBody = """
                 uniform sampler2D uSceneTexture;
-                uniform float uThreshold;
-                uniform float uKnee;
                 in vec2 vUv;
                 out vec4 outputColor;
+                """ + DisplayTransformShaderSource + """
                 void main()
                 {
-                    vec3 color = texture(uSceneTexture, vUv).rgb;
-                    float brightness = max(max(color.r, color.g), color.b);
-                    float soft = clamp(brightness - uThreshold + uKnee, 0.0, 2.0 * uKnee);
-                    soft = soft * soft / (4.0 * uKnee + 0.0001);
-                    float contribution = max(soft, brightness - uThreshold) / max(brightness, 0.0001);
-                    outputColor = vec4(color * contribution, 1.0);
+                    // glowExtractF.glsl with RenderGlowMinLuminance 9999: the display colour weighted
+                    // by the glow the glow mask pass wrote into the scene alpha (no brightness term).
+                    vec4 scene = texture(uSceneTexture, vUv);
+                    vec3 display = clamp(displayEncode(scene.rgb), 0.0, 1.0);
+                    outputColor = vec4(display * clamp(scene.a, 0.0, 1.0), 1.0);
                 }
                 """;
             var compatibilityVertex = modernVertex
@@ -10433,19 +10740,23 @@ namespace LibFopSLop.Avalonia.Controls
                 """;
             var modernFragmentBody = """
                 uniform sampler2D uSourceTexture;
-                uniform vec2 uTexelSize;
+                // glowF.glsl/glowV.glsl: uDirection is glowDelta (RenderGlowWidth / 512 along one
+                // axis) and uStrength RenderGlowStrength.
                 uniform vec2 uDirection;
+                uniform float uStrength;
                 in vec2 vUv;
                 out vec4 outputColor;
                 void main()
                 {
-                    vec2 offset = uDirection * uTexelSize;
-                    vec3 color = texture(uSourceTexture, vUv).rgb * 0.227027;
-                    color += texture(uSourceTexture, vUv + offset * 1.384615).rgb * 0.316216;
-                    color += texture(uSourceTexture, vUv - offset * 1.384615).rgb * 0.316216;
-                    color += texture(uSourceTexture, vUv + offset * 3.230769).rgb * 0.070270;
-                    color += texture(uSourceTexture, vUv - offset * 3.230769).rgb * 0.070270;
-                    outputColor = vec4(color, 1.0);
+                    vec3 color = texture(uSourceTexture, vUv + uDirection * -3.5).rgb * 0.25;
+                    color += texture(uSourceTexture, vUv + uDirection * -2.5).rgb * 0.5;
+                    color += texture(uSourceTexture, vUv + uDirection * -1.5).rgb * 0.8;
+                    color += texture(uSourceTexture, vUv + uDirection * -0.5).rgb;
+                    color += texture(uSourceTexture, vUv + uDirection * 0.5).rgb;
+                    color += texture(uSourceTexture, vUv + uDirection * 1.5).rgb * 0.8;
+                    color += texture(uSourceTexture, vUv + uDirection * 2.5).rgb * 0.5;
+                    color += texture(uSourceTexture, vUv + uDirection * 3.5).rgb * 0.25;
+                    outputColor = vec4(max(color * uStrength, vec3(0.0)), 1.0);
                 }
                 """;
             var compatibilityVertex = modernVertex
@@ -10634,6 +10945,7 @@ namespace LibFopSLop.Avalonia.Controls
 
             _skyHorizonColorLocation = api.GetUniformLocation(_skyProgram, "uHorizonColor");
             _skyHdrSceneLocation = api.GetUniformLocation(_skyProgram, "uHdrScene");
+            _skyHdrScaleLocation = api.GetUniformLocation(_skyProgram, "uSkyHdrScale");
             _skySunHorizonColorLocation = api.GetUniformLocation(_skyProgram, "uSunHorizonColor");
             _skyZenithColorLocation = api.GetUniformLocation(_skyProgram, "uZenithColor");
             _skyAtmosphereHorizonColorLocation = api.GetUniformLocation(_skyProgram, "uAtmosphereHorizonColor");
@@ -10739,6 +11051,7 @@ namespace LibFopSLop.Avalonia.Controls
             _postTonemapMixLocation = api.GetUniformLocation(_postProgram, "uTonemapMix");
             _postLinearInputLocation = api.GetUniformLocation(_postProgram, "uLinearInput");
             _postLinearOutputLocation = api.GetUniformLocation(_postProgram, "uLinearOutput");
+            _postDisplayLocations = DisplayTransformLocations.Get(api, _postProgram);
 
             foreach (var shaderSources in GetSsaoShaderSources(profileType))
             {
@@ -10888,9 +11201,11 @@ namespace LibFopSLop.Avalonia.Controls
             _bloomSceneTextureLocation = api.GetUniformLocation(_bloomProgram, "uSceneTexture");
             _bloomThresholdLocation = api.GetUniformLocation(_bloomProgram, "uThreshold");
             _bloomKneeLocation = api.GetUniformLocation(_bloomProgram, "uKnee");
+            _bloomDisplayLocations = DisplayTransformLocations.Get(api, _bloomProgram);
             _blurSourceTextureLocation = api.GetUniformLocation(_blurProgram, "uSourceTexture");
             _blurTexelSizeLocation = api.GetUniformLocation(_blurProgram, "uTexelSize");
             _blurDirectionLocation = api.GetUniformLocation(_blurProgram, "uDirection");
+            _blurStrengthLocation = api.GetUniformLocation(_blurProgram, "uStrength");
         }
 
         private bool EnsureSceneTarget(OpenGlApi api, int width, int height)
@@ -11239,14 +11554,15 @@ namespace LibFopSLop.Avalonia.Controls
             int outputHeight)
         {
             var ssao = DrawAmbientOcclusion(api, renderWidth, renderHeight);
-            var bloom = QualityLevel > 0 && _bloomEnabled == true && EnsureBloomTarget(api, renderWidth, renderHeight);
-            if (bloom == true)
-            {
-                DrawBloomPasses(api);
-            }
-
             // Eye adaptation runs on the finished HDR scene before the tonemap consumes its 1x1 map.
             var autoExposure = DrawAutoExposure(api);
+            // Glow exists only where the glow mask pass ran this frame (scene alpha holds it).
+            var bloom = QualityLevel > 0 && _bloomEnabled == true && _glowMaskValid == true
+                && EnsureBloomTarget(api, renderWidth, renderHeight);
+            if (bloom == true)
+            {
+                DrawBloomPasses(api, autoExposure);
+            }
 
             // SMAA (official RenderFSAAType 2) is a multi-pass effect that consumes the tone-mapped
             // LDR image, so the post pass writes into an output-sized target. FXAA stays in the
@@ -11289,7 +11605,8 @@ namespace LibFopSLop.Avalonia.Controls
             api.ActiveTexture(OpenGlApi.Texture0 + 1);
             api.BindTexture(OpenGlApi.Texture2D, bloom == true ? _bloomTextureA : _sceneColorTexture);
             api.Uniform1i(_postBloomTextureLocation, 1);
-            api.Uniform1f(_postBloomStrengthLocation, bloom == true ? 0.3f : 0f);
+            // RenderGlowStrength is applied inside each blur pass; the combine adds the result as-is.
+            api.Uniform1f(_postBloomStrengthLocation, bloom == true ? 1f : 0f);
             // The occlusion factor is sampled for every post pixel; when the pass is off, a zero
             // strength makes the shader ignore it while a valid texture stays bound.
             api.ActiveTexture(OpenGlApi.Texture0 + 2);
@@ -11298,17 +11615,11 @@ namespace LibFopSLop.Avalonia.Controls
             api.Uniform1f(_postSsaoStrengthLocation, ssao == true ? 0.8f : 0f);
             api.Uniform1f(_postSsaoDebugLocation, _ssaoDebugEnabled == true && ssao == true ? 1f : 0f);
             // HDR tonemap: the scene target holds linear values; exposure and ACES Hill / Neutral
-            // run here before the sRGB encode (postDeferredTonemap.glsl + tonemapUtilF.glsl).
-            api.Uniform1i(_postLinearInputLocation, _hdrSceneActive == true ? 1 : 0);
-            api.Uniform1f(_postExposureLocation, _tonemapExposure);
-            // The adapted exposure map is sampled from unit 3; when the pass is off, a valid texture
-            // stays bound and the uniform makes the shader ignore it.
-            api.ActiveTexture(OpenGlApi.Texture0 + 3);
-            api.BindTexture(OpenGlApi.Texture2D, autoExposure == true ? _autoExposureTexture : _sceneColorTexture);
-            api.Uniform1i(_postExposureTextureLocation, 3);
-            api.Uniform1i(_postAutoExposureLocation, autoExposure == true ? 1 : 0);
-            api.Uniform1i(_postTonemapModeLocation, _hdrSceneActive == true ? _tonemapMode : 0);
-            api.Uniform1f(_postTonemapMixLocation, _tonemapMix);
+            // run here before the sRGB encode (postDeferredTonemap.glsl + tonemapUtilF.glsl), per
+            // the sky's classic/probe-ambiance rule. The adapted exposure map is sampled from unit 3;
+            // when the pass is off, a valid texture stays bound and the uniform makes the shader
+            // ignore it.
+            SetDisplayTransformUniforms(api, _postDisplayLocations, autoExposure, 3);
             api.Uniform1i(_postLinearOutputLocation, cas ? 1 : 0);
             api.Uniform1i(_postFxaaEnabledLocation, fxaaInPost ? 1 : 0);
             // FXAA samples the scene target, so its texel size follows the render resolution, not the output.
@@ -11441,7 +11752,55 @@ namespace LibFopSLop.Avalonia.Controls
             RequestNextFrameRendering();
         }
 
-        private void DrawBloomPasses(OpenGlApi api)
+        /// <summary>
+        /// The official glow pass: the scene target's alpha is cleared to 0 and every visible glowing
+        /// face is redrawn depth-tested, adding <c>alpha * glow</c> into alpha only. The bloom extract
+        /// then takes <c>display colour * alpha</c>, so only glowing faces bloom (no brightness
+        /// threshold).
+        /// </summary>
+        private void DrawGlowMask(OpenGlApi api, bool sceneTarget, int renderFramebuffer, int width, int height)
+        {
+            _glowMaskValid = false;
+            if (sceneTarget == false || _bloomEnabled == false || QualityLevel <= 0 || _program == 0)
+            {
+                _glowBatches.Clear();
+                return;
+            }
+
+            api.BindFramebuffer(OpenGlApi.Framebuffer, checked((uint)renderFramebuffer));
+            api.Viewport(0, 0, width, height);
+            api.ColorMask(false, false, false, true);
+            api.ClearColor(0f, 0f, 0f, 0f);
+            api.Clear(OpenGlApi.ColorBufferBit);
+            if (_glowBatches.Count > 0)
+            {
+                api.UseProgram(_program);
+                InvalidateMaterialUniformCache();
+                InvalidateMaterialTextureBindings();
+                InvalidateBlendStateCache();
+                api.Enable(OpenGlApi.DepthTest);
+                api.DepthFunc(OpenGlApi.LessOrEqual);
+                foreach (var entry in _glowBatches)
+                {
+                    api.BindVertexArray(entry.VertexArray);
+                    DrawBatch(api, entry.Batch, entry.Skin, glowMask: true);
+                }
+
+                api.Uniform1f(_waterExclusionMaskPassLocation, 0f);
+                _lastWaterExclusionMaskUniform = 0f;
+                api.Uniform1f(_skinLocations.Enabled, 0);
+                _skinLocations.EnabledValue = 0f;
+                SetBlendEnabled(api, false);
+                SetDepthMask(api, true);
+                InvalidateBlendStateCache();
+            }
+
+            api.ColorMask(true, true, true, true);
+            _glowBatches.Clear();
+            _glowMaskValid = true;
+        }
+
+        private void DrawBloomPasses(OpenGlApi api, bool autoExposure)
         {
             api.Disable(OpenGlApi.DepthTest);
             SetCullFace(api, false);
@@ -11449,28 +11808,58 @@ namespace LibFopSLop.Avalonia.Controls
             api.DepthMask(false);
             api.BindVertexArray(_skyVertexArray);
 
+            // Extract: display colour times the glow alpha (glowExtractF.glsl).
             api.BindFramebuffer(OpenGlApi.Framebuffer, _bloomFramebufferA);
             api.Viewport(0, 0, _bloomWidth, _bloomHeight);
             api.UseProgram(_bloomProgram);
             api.ActiveTexture(OpenGlApi.Texture0);
             api.BindTexture(OpenGlApi.Texture2D, _sceneColorTexture);
             api.Uniform1i(_bloomSceneTextureLocation, 0);
-            api.Uniform1f(_bloomThresholdLocation, _hdrSceneActive == true ? 1.0f : 0.9f);
-            api.Uniform1f(_bloomKneeLocation, _hdrSceneActive == true ? 0.5f : 0.1f);
-            api.DrawArrays(OpenGlApi.Triangles, 0, 3);
+            SetDisplayTransformUniforms(api, _bloomDisplayLocations, autoExposure, 1);
 
-            api.BindFramebuffer(OpenGlApi.Framebuffer, _bloomFramebufferB);
+            // Blur: RenderGlowIterations 2 = four alternating horizontal/vertical passes of the
+            // official 8-tap kernel at RenderGlowWidth / 512 (RenderGlowResolutionPow 9), each
+            // scaled by RenderGlowStrength (pipeline.cpp generateGlow).
+            api.DrawArrays(OpenGlApi.Triangles, 0, 3);
+            const float glowDelta = GlowWidth / 512f;
             api.UseProgram(_blurProgram);
-            api.BindTexture(OpenGlApi.Texture2D, _bloomTextureA);
+            api.ActiveTexture(OpenGlApi.Texture0);
             api.Uniform1i(_blurSourceTextureLocation, 0);
-            api.Uniform2f(_blurTexelSizeLocation, 1f / Math.Max(1, _bloomWidth), 1f / Math.Max(1, _bloomHeight));
-            api.Uniform2f(_blurDirectionLocation, 1f, 0f);
-            api.DrawArrays(OpenGlApi.Triangles, 0, 3);
+            api.Uniform1f(_blurStrengthLocation, GlowStrength);
+            for (var pass = 0; pass < GlowIterations * 2; pass++)
+            {
+                var horizontal = pass % 2 == 0;
+                api.BindFramebuffer(OpenGlApi.Framebuffer, horizontal ? _bloomFramebufferB : _bloomFramebufferA);
+                api.BindTexture(OpenGlApi.Texture2D, horizontal ? _bloomTextureA : _bloomTextureB);
+                api.Uniform2f(_blurDirectionLocation, horizontal ? glowDelta : 0f, horizontal ? 0f : glowDelta);
+                api.DrawArrays(OpenGlApi.Triangles, 0, 3);
+            }
+        }
 
-            api.BindFramebuffer(OpenGlApi.Framebuffer, _bloomFramebufferA);
-            api.BindTexture(OpenGlApi.Texture2D, _bloomTextureB);
-            api.Uniform2f(_blurDirectionLocation, 0f, 1f);
-            api.DrawArrays(OpenGlApi.Triangles, 0, 3);
+        // settings.xml: RenderGlowStrength, RenderGlowWidth, RenderGlowIterations.
+        private const float GlowStrength = 0.325f;
+        private const float GlowWidth = 1.3f;
+        private const int GlowIterations = 2;
+
+        /// <summary>
+        /// Uploads the per-sky display transform: probe-ambiance skies get RenderExposure, the
+        /// eye-adaptation map and the selected tone map at RenderTonemapMix; classic skies get
+        /// exposure 1, no tone map and the legacy gamma curve with the sky's gamma
+        /// (llsettingsvo.cpp:810, postDeferredGammaCorrect.glsl).
+        /// </summary>
+        private void SetDisplayTransformUniforms(OpenGlApi api, DisplayTransformLocations locations, bool autoExposure, int exposureUnit)
+        {
+            var classic = _environmentClassicSky;
+            api.Uniform1i(locations.LinearInput, _hdrSceneActive == true ? 1 : 0);
+            api.Uniform1f(locations.Exposure, classic ? 1f : _tonemapExposure);
+            api.ActiveTexture(OpenGlApi.Texture0 + (uint)exposureUnit);
+            api.BindTexture(OpenGlApi.Texture2D, autoExposure == true ? _autoExposureTexture : _sceneColorTexture);
+            api.Uniform1i(locations.ExposureTexture, exposureUnit);
+            api.Uniform1i(locations.AutoExposure, autoExposure == true ? 1 : 0);
+            api.Uniform1i(locations.TonemapMode, _hdrSceneActive == true && classic == false ? _tonemapMode : 0);
+            api.Uniform1f(locations.TonemapMix, classic ? 0f : _tonemapMix);
+            api.Uniform1f(locations.LegacyGamma, classic ? MathF.Max(0.01f, _environmentSkyGamma) : 1f);
+            api.ActiveTexture(OpenGlApi.Texture0);
         }
 
         public void SetBloomEnabled(bool enabled)
@@ -13556,8 +13945,11 @@ namespace LibFopSLop.Avalonia.Controls
             api.Uniform1f(_atmosMaxYLocation, lighting.AtmosphereMaxY);
             api.Uniform3f(_atmosGlowLocation, lighting.AtmosphereGlow.X, lighting.AtmosphereGlow.Y, lighting.AtmosphereGlow.Z);
             api.Uniform3f(_atmosAmbientLocation, lighting.AtmosphereAmbient.X, lighting.AtmosphereAmbient.Y, lighting.AtmosphereAmbient.Z);
-            api.Uniform3f(_atmosSunlightLocation, lighting.AtmosphereSunlight.X, lighting.AtmosphereSunlight.Y, lighting.AtmosphereSunlight.Z);
-            api.Uniform1f(_atmosSunGlowFactorLocation, lighting.AtmosphereSunGlowFactor);
+            // Deferred shaders receive the normalized, clamped sun/moon colour (black with neither
+            // body up) and the raw sun_moon_glow_factor (pipeline.cpp:5795, llsettingsvo.cpp:876).
+            var fogSunlight = lighting.DeferredSunlight;
+            api.Uniform3f(_atmosSunlightLocation, fogSunlight.X, fogSunlight.Y, fogSunlight.Z);
+            api.Uniform1f(_atmosSunGlowFactorLocation, lighting.AtmosphereFogGlowFactor);
             api.Uniform1f(_atmosCloudShadowLocation, lighting.AtmosphereCloudShadow);
         }
 
@@ -13612,6 +14004,8 @@ namespace LibFopSLop.Avalonia.Controls
             api.Uniform3f(_worldSkyHorizonLocation, _environmentHorizonColor.X, _environmentHorizonColor.Y, _environmentHorizonColor.Z);
             api.Uniform3f(_worldSkyZenithLocation, _environmentZenithColor.X, _environmentZenithColor.Y, _environmentZenithColor.Z);
             api.Uniform1f(_ambientScaleLocation, _environmentAmbientScale);
+            api.Uniform3f(_amblitLocation, _environmentAmblit.X, _environmentAmblit.Y, _environmentAmblit.Z);
+            api.Uniform4f(_lightModelLocation, _environmentClassicSky ? 1f : 0f, _environmentProbeAmbiance, _environmentSkyHdrScale, 0f);
             api.Uniform3f(_waterColorLocation, _environmentWaterColor.X, _environmentWaterColor.Y, _environmentWaterColor.Z);
             api.Uniform1f(_waterFresnelModelLocation, _waterFresnelOfficial ? 1f : 0f);
             api.Uniform1f(_waterFresnelScaleLocation, _environmentWaterFresnelScale);
@@ -13656,6 +14050,7 @@ namespace LibFopSLop.Avalonia.Controls
             var tanHalfFov = MathF.Tan(verticalFov * 0.5f);
             api.UseProgram(_skyProgram);
             api.Uniform1i(_skyHdrSceneLocation, _hdrSceneActive ? 1 : 0);
+            api.Uniform1f(_skyHdrScaleLocation, _environmentSkyHdrScale);
             // Cloud layer: sample the region's authored cloud_id map when it has finished uploading;
             // until then (or below water) the fragment shader falls back to procedural noise.
             var cloudResident = false;
@@ -14221,7 +14616,7 @@ namespace LibFopSLop.Avalonia.Controls
             SyncParticleEmitters(mesh.Generation);
             PruneMissingSelection("scene-missing");
 
-            _activeStaticTextureIds = CollectTextureIds(mesh, _activeStaticTextureIds);
+            _activeStaticTextureIds = CollectTextureIds(mesh, _activeStaticTextureIds, _dataTextureIds);
             _activeTextureIdCache = null;
 
             // Queue only textures the active meshes actually reference. The old loop enqueued the
@@ -14311,7 +14706,7 @@ namespace LibFopSLop.Avalonia.Controls
             SyncParticleEmitters(mesh.Generation);
             PruneMissingSelection("scene-missing");
 
-            _activeStaticTextureIds = CollectTextureIds(mesh, _activeStaticTextureIds);
+            _activeStaticTextureIds = CollectTextureIds(mesh, _activeStaticTextureIds, _dataTextureIds);
             _activeTextureIdCache = null;
             EnqueueMissingActiveTextures();
             _indexCount = mesh.EffectiveIndexCount;
@@ -14748,7 +15143,7 @@ namespace LibFopSLop.Avalonia.Controls
             }
         }
 
-        private static HashSet<Guid> CollectTextureIds(WorldMesh mesh, HashSet<Guid>? reuse = null)
+        private static HashSet<Guid> CollectTextureIds(WorldMesh mesh, HashSet<Guid>? reuse = null, HashSet<Guid>? dataTextures = null)
         {
             var textures = reuse ?? new HashSet<Guid>();
             textures.Clear();
@@ -14760,6 +15155,10 @@ namespace LibFopSLop.Avalonia.Controls
                 }
 
                 AddMaterialTextureIds(textures, batch.Material);
+                if (dataTextures is not null)
+                {
+                    AddDataTextureIds(dataTextures, batch.Material);
+                }
             }
 
             foreach (var emitter in mesh.ParticleEmitters)
@@ -14913,7 +15312,7 @@ namespace LibFopSLop.Avalonia.Controls
             // worn attachment motion) invalidates the captured maps even when the static revision and
             // light are unchanged.
             _shadowNeedsCapture = true;
-            _activeAvatarTextureIds = CollectTextureIds(mesh, _activeAvatarTextureIds);
+            _activeAvatarTextureIds = CollectTextureIds(mesh, _activeAvatarTextureIds, _dataTextureIds);
             _activeTextureIdCache = null;
             _avatarIndexCount = mesh.Indices.Length;
             _avatarTriangleCount = mesh.Indices.Length / 3;
@@ -14935,7 +15334,7 @@ namespace LibFopSLop.Avalonia.Controls
             _retiredRemoteAvatarBuffers = CaptureRetiredOverlayBuffers(_activeRemoteAvatarMesh);
             _activeRemoteAvatarMesh = mesh;
             _shadowNeedsCapture = true;
-            _activeRemoteAvatarTextureIds = CollectTextureIds(mesh, _activeRemoteAvatarTextureIds);
+            _activeRemoteAvatarTextureIds = CollectTextureIds(mesh, _activeRemoteAvatarTextureIds, _dataTextureIds);
             _activeTextureIdCache = null;
             _remoteAvatarIndexCount = mesh.Indices.Length;
             _remoteAvatarTriangleCount = mesh.Indices.Length / 3;
@@ -14966,7 +15365,7 @@ namespace LibFopSLop.Avalonia.Controls
             _mergedFlexibleIndices = result.MergedIndices;
 
             _activeFlexibleMesh = mesh;
-            _activeFlexibleTextureIds = CollectTextureIds(mesh, _activeFlexibleTextureIds);
+            _activeFlexibleTextureIds = CollectTextureIds(mesh, _activeFlexibleTextureIds, _dataTextureIds);
             // A freeze rebuilds the flexible prims once at the frozen clock; without this the shadow map
             // could keep the pre-freeze flexible pose for the whole session (the two-state regression bug).
             _shadowNeedsCapture = true;
@@ -15171,7 +15570,7 @@ namespace LibFopSLop.Avalonia.Controls
             // HUD-only textures are not referenced by any other active mesh; tracking them keeps the
             // upload queue, the missing-texture refill and the VRAM trim from treating them as unused
             // and leaving every HUD face on the white fallback texture.
-            _activeHudTextureIds = CollectTextureIds(mesh, _activeHudTextureIds);
+            _activeHudTextureIds = CollectTextureIds(mesh, _activeHudTextureIds, _dataTextureIds);
             _activeTextureIdCache = null;
             EnqueueMissingActiveTextures();
         }
@@ -15281,6 +15680,9 @@ namespace LibFopSLop.Avalonia.Controls
             InvalidateBlendStateCache();
             api.Clear(OpenGlApi.DepthBufferBit);
             api.UseProgram(_program);
+            _hudPassActive = true;
+            InvalidateMaterialUniformCache();
+            api.Uniform1i(_hdrSceneLocation, 0);
             var aspect = pixelWidth / (float)pixelHeight;
             var projection = Matrix4x4.CreateOrthographic(aspect, 1f, 0.01f, 100f);
             api.UniformMatrix4fv(_viewProjectionLocation, 1, false, MatrixToOpenGlColumnMajor(projection));
@@ -15317,6 +15719,9 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             api.BindVertexArray(_vertexArray);
+            _hudPassActive = false;
+            InvalidateMaterialUniformCache();
+            api.Uniform1i(_hdrSceneLocation, _hdrSceneActive ? 1 : 0);
         }
 
         private void UploadPendingTextures(OpenGlApi api)
@@ -15355,7 +15760,7 @@ namespace LibFopSLop.Avalonia.Controls
                     continue;
                 }
 
-                var compressed = WorldTextureCompressionSupport.BcAvailable ? texture.Compressed : null;
+                var compressed = SelectUploadCompression(texture, WorldTextureCompressionSupport.BcAvailable, _dataTextureIds.Contains(texture.Id));
                 var firstCompressedLevel = compressed?.SelectFirstLevel(_gpuTextureDimensionLimit) ?? 0;
                 var uploadTexture = compressed is not null
                     ? texture
@@ -15484,7 +15889,7 @@ namespace LibFopSLop.Avalonia.Controls
 
         private bool NeedsTextureUpload(WorldTextureAsset texture, WorldGpuTexture? resident)
         {
-            var compressed = WorldTextureCompressionSupport.BcAvailable ? texture.Compressed : null;
+            var compressed = SelectUploadCompression(texture, WorldTextureCompressionSupport.BcAvailable, _dataTextureIds.Contains(texture.Id));
             if (compressed is null && texture.Rgba.LongLength < (long)texture.Width * texture.Height * 4)
             {
                 return false;
@@ -15762,6 +16167,7 @@ namespace LibFopSLop.Avalonia.Controls
                 _waterExclusionBatchesVisible = 0;
                 _avatarTransparentThreePassBatches = 0;
                 _avatarTransparentTwoPassBatches = 0;
+                _glowBatches.Clear();
             }
 
             InvalidateMaterialTextureBindings();
@@ -16143,7 +16549,8 @@ namespace LibFopSLop.Avalonia.Controls
                         _waterExclusionBatchesSeen++;
                     }
 
-                    if ((frustum is not null && frustum.IntersectsSphere(sortCenter, boundingRadius) == false)
+                    if ((cullFlags & BatchCullEntry.InvisibleFlag) != 0
+                        || (frustum is not null && frustum.IntersectsSphere(sortCenter, boundingRadius) == false)
                         || ((cullFlags & BatchCullEntry.WaterFlag) != 0 && (_waterEnabled == false || _capturingWaterReflection == true))
                         || (excludedMirror is { } mirror && IsInsideMirrorVolume(sortCenter, mirror)))
                     {
@@ -16196,6 +16603,14 @@ namespace LibFopSLop.Avalonia.Controls
                     }
 
                     count++;
+                    if (mainView == true && batch.Material.Glow > 0f && batch.Material.IsWater == false)
+                    {
+                        _glowBatches.Add((
+                            batch,
+                            deferStaticOpaque == true && batch.Material.AlphaMode != WorldAlphaMode.Blend ? _staticArenaVertexArray : vertexArray,
+                            skin));
+                    }
+
                     if (batch.Material.AlphaMode == WorldAlphaMode.Blend)
                     {
                         transparent.Add((batch, vertexArray, skin, Vector3.Dot(sortCenter - eye, forward), kind));
@@ -16484,7 +16899,8 @@ namespace LibFopSLop.Avalonia.Controls
             WorldDrawBatch batch,
             SkinPaletteBinding? skin = null,
             bool waterExclusionMask = false,
-            int avatarTransparentPass = 0)
+            int avatarTransparentPass = 0,
+            bool glowMask = false)
         {
             SetSkinUniforms(api, _skinLocations, batch, skin);
             var modelTransform = GetModelTransform(batch);
@@ -16500,7 +16916,7 @@ namespace LibFopSLop.Avalonia.Controls
                 _drawModelUniformSkips++;
             }
 
-            var exclusionMaskValue = waterExclusionMask ? 1f : 0f;
+            var exclusionMaskValue = waterExclusionMask ? 1f : glowMask ? 2f : 0f;
             if (_lastWaterExclusionMaskUniform != exclusionMaskValue)
             {
                 api.Uniform1f(_waterExclusionMaskPassLocation, exclusionMaskValue);
@@ -16689,23 +17105,19 @@ namespace LibFopSLop.Avalonia.Controls
             SetMaterialUniform1f(api, MaterialUniformSlot.EmissiveTextureEnabled, _emissiveTextureEnabledLocation, emissiveTexture ? 1 : 0);
             SetMaterialUniform4f(api, MaterialUniformSlot.MaterialColor, _materialColorLocation, material.Color.X, material.Color.Y, material.Color.Z, material.Color.W);
             SetMaterialUniform4f(api, MaterialUniformSlot.MaterialFlags, _materialFlagsLocation, baseTexture ? 1 : 0, normalTexture ? 1 : 0, specularTexture ? 1 : 0, material.Fullbright ? 1 : 0);
-            SetMaterialUniform1i(api, MaterialUniformSlot.Unlit, _unlitLocation, material.IsUnlit ? 1 : 0);
+            // llvovolume.cpp: all HUD attachments are fullbright.
+            SetMaterialUniform1i(api, MaterialUniformSlot.Unlit, _unlitLocation, material.IsUnlit || _hudPassActive ? 1 : 0);
             SetMaterialUniform1f(api, MaterialUniformSlot.DebugTintPbr, _debugTintPbrLocation, _debugTintPbr ? 1 : 0);
             SetMaterialUniform1f(api, MaterialUniformSlot.Glow, _glowLocation, material.Glow);
-            var pbrSpecular = material.Metallic * (1 - material.Roughness * 0.75f);
-            var placeholderSpecular = Math.Max(Math.Max(material.SpecularStrength, pbrSpecular), material.Shiny / 3f * 0.35f);
-            var legacyMaterial = material.LegacyMaterialId != Guid.Empty;
-            // Legacy materials carry glossiness in the specular exponent (materialF.glsl:204,307);
-            // the shader uses uLegacySpecular.z to replace the GGX highlight with the LUT term.
-            var specularAlpha = legacyMaterial ? material.SpecularGlossiness : placeholderSpecular;
-            SetMaterialUniform4f(api, MaterialUniformSlot.Specular, _specularLocation, material.SpecularColor.X, material.SpecularColor.Y, material.SpecularColor.Z, specularAlpha);
+            var legacySpecular = SelectLegacySpecular(material);
+            SetMaterialUniform4f(api, MaterialUniformSlot.Specular, _specularLocation, legacySpecular.Color.X, legacySpecular.Color.Y, legacySpecular.Color.Z, legacySpecular.Glossiness);
             SetMaterialUniform3f(
                 api,
                 MaterialUniformSlot.LegacySpecular,
                 _legacySpecularLocation,
-                material.SpecularGlossiness,
-                material.EnvironmentIntensity,
-                legacyMaterial ? 1 : 0);
+                legacySpecular.Glossiness,
+                legacySpecular.EnvironmentIntensity,
+                material.LegacyMaterialId != Guid.Empty ? 1 : 0);
             SetMaterialUniform3f(api, MaterialUniformSlot.Emissive, _emissiveLocation, material.EmissiveColor.X, material.EmissiveColor.Y, material.EmissiveColor.Z);
             SetMaterialUniform1f(api, MaterialUniformSlot.AlphaCutoff, _alphaCutoffLocation, material.AlphaMode == WorldAlphaMode.Mask ? material.AlphaCutoff : 0);
             SetMaterialUniform1i(
@@ -16734,6 +17146,14 @@ namespace LibFopSLop.Avalonia.Controls
                 // The exclusion mask pass writes only the alpha channel (the caller masks colour)
                 // and must replace alpha rather than blend it, so blending stays disabled.
                 SetBlendEnabled(api, false);
+                SetDepthMask(api, false);
+            }
+            else if (glowMask)
+            {
+                // Glow accumulates additively in alpha (the caller masks colour); depth is tested
+                // against the finished scene but not written.
+                SetBlendEnabled(api, true);
+                SetSceneBlendFunc(api, OpenGlApi.One, OpenGlApi.One);
                 SetDepthMask(api, false);
             }
             else if (avatarTransparentPass != 0)
@@ -16813,6 +17233,33 @@ namespace LibFopSLop.Avalonia.Controls
                 values.Count > 3 ? values[3] : fallback);
         }
 
+        /// <summary>
+        /// Legacy specular inputs for one face. A legacy LLMaterial with a specular map supplies its
+        /// specular colour, exponent (glossiness) and environment intensity; every other non-PBR face,
+        /// including materials without a specular map, uses the TextureEntry shiny table
+        /// {0, 0.25, 0.5, 0.75} as specular colour, glossiness and environment intensity
+        /// (llvovolume.cpp:5546-5584).
+        /// </summary>
+        internal static (Vector3 Color, float Glossiness, float EnvironmentIntensity) SelectLegacySpecular(WorldSurfaceMaterial material)
+        {
+            if (material.LegacyMaterialId != Guid.Empty && material.SpecularTextureId != Guid.Empty)
+            {
+                return (material.SpecularColor, material.SpecularGlossiness, material.EnvironmentIntensity);
+            }
+
+            var shiny = LegacyShininess(material.Shiny);
+            return (new Vector3(shiny), shiny, shiny);
+        }
+
+        /// <summary>The official shiny table: none, low, medium, high.</summary>
+        internal static float LegacyShininess(int shiny) => shiny switch
+        {
+            1 => 0.25f,
+            2 => 0.5f,
+            3 => 0.75f,
+            _ => 0f,
+        };
+
         private void SetLightUniforms(OpenGlApi api, IReadOnlyList<WorldPointLight> lights)
         {
             var count = Math.Min(lights.Count, _lightPositionLocations.Length);
@@ -16824,7 +17271,8 @@ namespace LibFopSLop.Avalonia.Controls
                     var light = lights[index];
                     api.Uniform3f(_lightPositionLocations[index], light.Position.X, light.Position.Y, light.Position.Z);
                     api.Uniform3f(_lightColorLocations[index], light.Color.X, light.Color.Y, light.Color.Z);
-                    api.Uniform4f(_lightParamsLocations[index], light.Radius, light.Cutoff, light.Falloff, 0);
+                    // pipeline.cpp:8721,8759: light size = radius * 1.5, falloff * DEFERRED_LIGHT_FALLOFF (0.5).
+                    api.Uniform4f(_lightParamsLocations[index], light.Radius * 1.5f, light.Cutoff, light.Falloff * 0.5f, 0);
                 }
                 else
                 {
@@ -16847,7 +17295,7 @@ namespace LibFopSLop.Avalonia.Controls
                     api.Uniform3f(_spotPositionLocations[index], light.Position.X, light.Position.Y, light.Position.Z);
                     api.Uniform3f(_spotColorLocations[index], light.Color.X, light.Color.Y, light.Color.Z);
                     api.Uniform3f(_spotDirectionLocations[index], light.Direction.X, light.Direction.Y, light.Direction.Z);
-                    api.Uniform4f(_spotParamsLocations[index], light.Radius, light.Cutoff, light.Falloff, light.CosineOuter);
+                    api.Uniform4f(_spotParamsLocations[index], light.Radius * 1.5f, light.Cutoff, light.Falloff * 0.5f, light.CosineOuter);
                     var hasTexture = light.TextureId != Guid.Empty && _gpuTextures.ContainsKey(light.TextureId);
                     api.Uniform3f(_spotExtraLocations[index], light.Focus, light.Ambiance, hasTexture ? 1 : 0);
                     api.UniformMatrix4fv(_spotMatrixLocations[index], 1, false, MatrixToOpenGlColumnMajor(light.ProjectorMatrix));
@@ -17650,6 +18098,50 @@ namespace LibFopSLop.Avalonia.Controls
             _activeTextureIdPublishedIndex = nextIndex;
             Scene?.SetActiveTextureIds(textures);
             return textures;
+        }
+
+        /// <summary>
+        /// Records the non-colour maps of one material (normal, specular, PBR metallic-roughness and
+        /// occlusion). Matches the official viewer, which never block-compresses these
+        /// (LLViewerTexture data maps upload as plain RGBA8).
+        /// </summary>
+        internal static void AddDataTextureIds(HashSet<Guid> textures, WorldSurfaceMaterial material)
+        {
+            if (material.NormalTextureId != Guid.Empty)
+            {
+                textures.Add(material.NormalTextureId);
+            }
+
+            if (material.SpecularTextureId != Guid.Empty)
+            {
+                textures.Add(material.SpecularTextureId);
+            }
+
+            if (material.PbrMetallicRoughnessTextureId != Guid.Empty)
+            {
+                textures.Add(material.PbrMetallicRoughnessTextureId);
+            }
+
+            if (material.OcclusionTextureId != Guid.Empty)
+            {
+                textures.Add(material.OcclusionTextureId);
+            }
+        }
+
+        /// <summary>
+        /// Picks the BC payload for one upload, or null to upload RGBA. Data maps (normal, specular,
+        /// ORM) stay uncompressed while their RGBA is still resident.
+        /// </summary>
+        internal static WorldCompressedTexture? SelectUploadCompression(WorldTextureAsset texture, bool bcAvailable, bool dataTexture)
+        {
+            if (bcAvailable == false || texture.Compressed is null)
+            {
+                return null;
+            }
+
+            return dataTexture == true && texture.Rgba.LongLength >= (long)texture.Width * texture.Height * 4
+                ? null
+                : texture.Compressed;
         }
 
         private static void AddMaterialTextureIds(HashSet<Guid> textures, WorldSurfaceMaterial material)

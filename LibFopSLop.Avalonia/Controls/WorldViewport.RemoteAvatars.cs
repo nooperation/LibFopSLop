@@ -381,7 +381,7 @@ namespace LibFopSLop.Avalonia.Controls
             for (var index = 0; index < ranges.Length; index++)
             {
                 var batch = batches[index];
-                ranges[index] = new WorldAvatarBatchRange(batch.SkinRoot, batch.StartIndex, batch.IndexCount);
+                ranges[index] = new WorldAvatarBatchRange(batch.SkinRoot, batch.StartIndex, batch.IndexCount, batch.Material);
             }
 
             var plan = _remoteArena.Plan(segments, ranges, mesh.Vertices.Length, mesh.Indices.Length);

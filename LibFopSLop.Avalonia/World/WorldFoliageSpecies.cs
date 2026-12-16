@@ -67,6 +67,21 @@ namespace LibFopSLop.Avalonia.World
             new(new Guid("2a4880b6-b7a3-690a-2049-bfbe38eafb9f"), -15f, 0f, 1f, 1, 1f, 3, 2.5f, 1.35f, 2f, 0.025f, 0.05f, 0.8f, 2f, 1f, 2f, 4.9f, 1f),  // Kelp 2
         ];
 
+        /// <summary>
+        /// The species byte of a foliage object: grass reads the ObjectUpdate State byte
+        /// (LLVOGrass::updateSpecies uses getAttachmentState()), trees read the first byte of the
+        /// object's generic data (LLVOTree::processUpdateMessage, mData[0]). Other shapes return 0.
+        /// </summary>
+        public static byte SpeciesByte(WorldPrimitiveShape shape, byte state, ReadOnlySpan<byte> genericData)
+        {
+            return shape switch
+            {
+                WorldPrimitiveShape.Grass => state,
+                WorldPrimitiveShape.Tree => genericData.Length > 0 ? genericData[0] : (byte)0,
+                _ => 0,
+            };
+        }
+
         /// <summary>The species for a grass object's attachment-state byte; unknown ids use the first entry, like the viewer.</summary>
         public static WorldGrassSpecies GetGrass(byte species)
         {

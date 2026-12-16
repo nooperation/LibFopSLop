@@ -185,16 +185,14 @@ namespace LibFopSLop.Avalonia.World
             var materialSlot = 0;
             foreach (var faceValue in faces.Items)
             {
-                var face = RequireMap(faceValue);
+                // Every face consumes its material slot, even one that is skipped below.
                 var currentMaterialSlot = materialSlot++;
-                if (face.Entries.ContainsKey("NoGeometry") == true)
+                if (faceValue is not LlsdXml.Map face || face.Entries.ContainsKey("NoGeometry") == true)
                 {
                     continue;
                 }
 
-                var packedWeights = face.Entries.ContainsKey("Weights") == true
-                    ? ReadBinary(face, "Weights")
-                    : ReadOnlySpan<byte>.Empty;
+                var packedWeights = TryReadBinary(face, "Weights");
                 hasWeights |= packedWeights.Length > 0;
                 DecodeMeshFace(
                     face,
@@ -234,7 +232,7 @@ namespace LibFopSLop.Avalonia.World
         }
 
         /// <summary>
-        /// Decodes the sculpt texture to an RGBA map without imposing a grid. The prim's own path/profile
+        /// Decodes the sculpt texture to a bottom-up RGBA map without imposing a grid. The prim's own path/profile
         /// parameters determine the topology, matching the viewer's sculpt volume generation.
         /// </summary>
         public static WorldObjectMesh DecodeSculptMap(ReadOnlySpan<byte> texture, byte sculptType)
@@ -253,13 +251,16 @@ namespace LibFopSLop.Avalonia.World
                 throw new FormatException("SculptTopologyUnsupported");
             }
 
+            // LLImageRaw stores decoded images bottom-up, and sculptGenerateMapVertices indexes that raw
+            // buffer: map row 0 is the bottom image row. Store the map the same way.
             var pixels = new byte[checked(bitmap.Width * bitmap.Height * 4)];
             for (var y = 0; y < bitmap.Height; y++)
             {
+                var mapRow = bitmap.Height - 1 - y;
                 for (var x = 0; x < bitmap.Width; x++)
                 {
                     var color = bitmap.GetPixel(x, y);
-                    var offset = (y * bitmap.Width + x) * 4;
+                    var offset = (mapRow * bitmap.Width + x) * 4;
                     pixels[offset] = color.Red;
                     pixels[offset + 1] = color.Green;
                     pixels[offset + 2] = color.Blue;
@@ -366,6 +367,12 @@ namespace LibFopSLop.Avalonia.World
             throw new FormatException("MeshLodMissingOrInvalid");
         }
 
+        /// <summary>
+        /// Appends one face, following <c>LLVolume::unpackVolumeFacesInternal</c>'s per-face tolerance:
+        /// an empty or malformed face is skipped (its material slot is still consumed), an incomplete
+        /// trailing triangle and any triangle with an out-of-range index are dropped, and only a face above
+        /// 65,535 vertices (the U16 index limit) rejects the whole mesh.
+        /// </summary>
         private static void DecodeMeshFace(
             LlsdXml.Map face,
             List<Vector3> positions,
@@ -378,26 +385,43 @@ namespace LibFopSLop.Avalonia.World
             ReadOnlySpan<byte> packedWeights,
             int materialSlot)
         {
-            var packedPositions = ReadBinary(face, "Position");
-            var packedIndices = ReadBinary(face, "TriangleList");
-            if (packedPositions.Length % 6 != 0 || packedIndices.Length < 6)
+            var packedPositions = TryReadBinary(face, "Position");
+            var packedIndices = TryReadBinary(face, "TriangleList");
+            var indexCount = packedIndices.Length / 2;
+            indexCount -= indexCount % 3;
+            var vertexCount = packedPositions.Length / 6;
+            if (indexCount < 3 || vertexCount == 0)
             {
-                throw new FormatException("MeshFaceDataInvalid");
+                // "Empty face present" / "Zero vertices": the face is skipped.
+                return;
             }
 
-            var vertexCount = packedPositions.Length / 6;
-            var positionMinimum = ReadVector3(RequireMap(face.Entries["PositionDomain"]), "Min");
-            var positionMaximum = ReadVector3(RequireMap(face.Entries["PositionDomain"]), "Max");
-            var textureMinimum = face.Entries.TryGetValue("TexCoord0Domain", out var textureDomainValue) == true
-                ? ReadVector2(RequireMap(textureDomainValue), "Min")
-                : Vector2.Zero;
-            var textureMaximum = face.Entries.TryGetValue("TexCoord0Domain", out textureDomainValue) == true
-                ? ReadVector2(RequireMap(textureDomainValue), "Max")
-                : Vector2.One;
-            var packedNormals = face.Entries.ContainsKey("Normal") == true ? ReadBinary(face, "Normal") : ReadOnlySpan<byte>.Empty;
-            var packedTextureCoordinates = face.Entries.ContainsKey("TexCoord0") == true
-                ? ReadBinary(face, "TexCoord0")
-                : ReadOnlySpan<byte>.Empty;
+            if (vertexCount > 65535)
+            {
+                throw new FormatException("MeshFaceVertexLimitExceeded");
+            }
+
+            if (face.Entries.TryGetValue("PositionDomain", out var positionDomainValue) == false
+                || positionDomainValue is not LlsdXml.Map positionDomain
+                || TryReadVector3(positionDomain, "Min", out var positionMinimum) == false
+                || TryReadVector3(positionDomain, "Max", out var positionMaximum) == false)
+            {
+                return;
+            }
+
+            var textureMinimum = Vector2.Zero;
+            var textureMaximum = Vector2.One;
+            if (face.Entries.TryGetValue("TexCoord0Domain", out var textureDomainValue) == true
+                && textureDomainValue is LlsdXml.Map textureDomain
+                && TryReadVector2(textureDomain, "Min", out var parsedTextureMinimum) == true
+                && TryReadVector2(textureDomain, "Max", out var parsedTextureMaximum) == true)
+            {
+                textureMinimum = parsedTextureMinimum;
+                textureMaximum = parsedTextureMaximum;
+            }
+
+            var packedNormals = TryReadBinary(face, "Normal");
+            var packedTextureCoordinates = TryReadBinary(face, "TexCoord0");
             var firstVertex = checked((uint)positions.Count);
             var weightOffset = 0;
             for (var index = 0; index < vertexCount; index++)
@@ -429,18 +453,46 @@ namespace LibFopSLop.Avalonia.World
                     : Vector2.Zero);
             }
 
-            var indexCount = packedIndices.Length / 2;
-            indexCount -= indexCount % 3;
-            for (var index = 0; index < indexCount; index++)
+            for (var index = 0; index < indexCount; index += 3)
             {
-                var localIndex = BinaryPrimitives.ReadUInt16LittleEndian(packedIndices.Slice(index * 2, 2));
-                if (localIndex >= vertexCount)
+                var a = BinaryPrimitives.ReadUInt16LittleEndian(packedIndices.Slice(index * 2, 2));
+                var b = BinaryPrimitives.ReadUInt16LittleEndian(packedIndices.Slice(index * 2 + 2, 2));
+                var c = BinaryPrimitives.ReadUInt16LittleEndian(packedIndices.Slice(index * 2 + 4, 2));
+                if (a >= vertexCount || b >= vertexCount || c >= vertexCount)
                 {
-                    throw new FormatException("MeshIndexOutOfRange");
+                    // A bad triangle is dropped; the rest of the face still draws.
+                    continue;
                 }
 
-                indices.Add(firstVertex + localIndex);
+                indices.Add(firstVertex + a);
+                indices.Add(firstVertex + b);
+                indices.Add(firstVertex + c);
             }
+        }
+
+        /// <summary>
+        /// Applies the mesh asset's sculpt flags as <c>unpackVolumeFacesInternal</c> does: mirror negates
+        /// the whole position and normal (not only X), invert negates the normal. Each flag reverses the
+        /// triangle winding, so the caller flips winding when exactly one is set.
+        /// </summary>
+        public static void ApplyMeshSculptFlags(byte sculptType, ref Vector3 position, ref Vector3 normal)
+        {
+            if ((sculptType & 0x80) != 0)
+            {
+                position = -position;
+                normal = -normal;
+            }
+
+            if ((sculptType & 0x40) != 0)
+            {
+                normal = -normal;
+            }
+        }
+
+        /// <summary>True when the mesh asset's flags reverse triangle winding (mirror XOR invert).</summary>
+        public static bool MeshSculptFlagsReverseWinding(byte sculptType)
+        {
+            return ((sculptType & 0x80) != 0) != ((sculptType & 0x40) != 0);
         }
 
         private static WorldMeshSkin? ReadSkin(LlsdXml.Map header, ReadOnlySpan<byte> payload)
@@ -723,12 +775,40 @@ namespace LibFopSLop.Avalonia.World
                 : throw new FormatException("MeshIntegerMissing");
         }
 
-        private static ReadOnlySpan<byte> ReadBinary(LlsdXml.Map map, string name)
+        private static ReadOnlySpan<byte> TryReadBinary(LlsdXml.Map map, string name)
         {
             return map.Entries.TryGetValue(name, out var value) == true
                 && value is LlsdXml.Scalar<ReadOnlyMemory<byte>> binary
                 ? binary.Data.Span
-                : throw new FormatException("MeshBinaryMissing");
+                : ReadOnlySpan<byte>.Empty;
+        }
+
+        private static bool TryReadVector3(LlsdXml.Map map, string name, out Vector3 vector)
+        {
+            vector = default;
+            try
+            {
+                vector = ReadVector3(map, name);
+                return true;
+            }
+            catch (FormatException)
+            {
+                return false;
+            }
+        }
+
+        private static bool TryReadVector2(LlsdXml.Map map, string name, out Vector2 vector)
+        {
+            vector = default;
+            try
+            {
+                vector = ReadVector2(map, name);
+                return true;
+            }
+            catch (FormatException)
+            {
+                return false;
+            }
         }
 
         private static Vector3 ReadVector3(LlsdXml.Map map, string name)

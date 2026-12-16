@@ -1,12 +1,29 @@
+using System.Runtime.CompilerServices;
 using System.Threading.Channels;
+using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Client
 {
-    /// <summary>An independent, single-reader subscription. Dispose it when no longer needed.</summary>
+    /// <summary>
+    /// An independent, single-reader subscription. Dispose it when no longer needed.
+    /// </summary>
+    /// <remarks>
+    /// By default a subscriber whose bounded queue is full is ended with an error (it "fell behind"), so it can
+    /// resubscribe and rebuild derived state. <see cref="BufferOnOverflow"/> switches a subscription to keep every
+    /// event instead: events that do not fit the bounded queue wait, in order, in an overflow queue the reader
+    /// drains as it consumes. Only a subscriber that falls more than the overflow limit behind is still ended.
+    /// </remarks>
     public sealed class EventSubscription<T> : IDisposable where T : ClientEvent
     {
         private readonly Channel<T> _channel;
         private readonly Action _unsubscribe;
+        private readonly Lock _overflowGate = new();
+        private Queue<T>? _overflow;
+        private int _maximumBuffered;
+        private int _peakBuffered;
+        private long _overflowedEvents;
+        private bool _completionPending;
+        private Exception? _pendingError;
 
         internal EventSubscription(int capacity, Action unsubscribe)
         {
@@ -14,15 +31,69 @@ namespace LibFopSLop.Client
             _channel = Channel.CreateBounded<T>(new BoundedChannelOptions(capacity) { SingleReader = true });
         }
 
-        public IAsyncEnumerable<T> ReadAllAsync(CancellationToken cancellationToken = default)
+        /// <summary>
+        /// Keeps events that arrive while the bounded queue is full instead of ending the subscription, up to
+        /// <paramref name="maximumBuffered"/> waiting events. Call it right after subscribing.
+        /// </summary>
+        public EventSubscription<T> BufferOnOverflow(int maximumBuffered = 262_144)
         {
-            return _channel.Reader.ReadAllAsync(cancellationToken);
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumBuffered);
+            lock (_overflowGate)
+            {
+                _maximumBuffered = maximumBuffered;
+            }
+
+            return this;
+        }
+
+        /// <summary>Events that did not fit the bounded queue and waited in the overflow queue (diagnostics).</summary>
+        public long OverflowedEvents => Interlocked.Read(ref _overflowedEvents);
+
+        /// <summary>Events currently waiting in the overflow queue.</summary>
+        public int BufferedEvents
+        {
+            get
+            {
+                lock (_overflowGate)
+                {
+                    return _overflow?.Count ?? 0;
+                }
+            }
+        }
+
+        /// <summary>The largest overflow queue this subscription has held.</summary>
+        public int PeakBufferedEvents => Volatile.Read(ref _peakBuffered);
+
+        public async IAsyncEnumerable<T> ReadAllAsync([EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            var reader = _channel.Reader;
+            while (await reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                while (reader.TryRead(out var item))
+                {
+                    RefillFromOverflow();
+                    yield return item;
+                }
+            }
         }
 
         /// <summary>Reads one event; a cancelled wait leaves queued events available to the next read.</summary>
         public ValueTask<T> ReadAsync(CancellationToken cancellationToken = default)
         {
-            return _channel.Reader.ReadAsync(cancellationToken);
+            if (_channel.Reader.TryRead(out var item))
+            {
+                RefillFromOverflow();
+                return new ValueTask<T>(item);
+            }
+
+            return ReadSlowAsync(cancellationToken);
+        }
+
+        private async ValueTask<T> ReadSlowAsync(CancellationToken cancellationToken)
+        {
+            var item = await _channel.Reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+            RefillFromOverflow();
+            return item;
         }
 
         public void Dispose()
@@ -32,12 +103,128 @@ namespace LibFopSLop.Client
 
         internal bool Publish(ClientEvent update)
         {
-            return update is not T typed || _channel.Writer.TryWrite(typed);
+            if (update is not T typed)
+            {
+                return true;
+            }
+
+            lock (_overflowGate)
+            {
+                if (_overflow is { Count: > 0 } waiting)
+                {
+                    // Keep order: once events wait, every later event queues behind them.
+                    if (waiting.Count >= _maximumBuffered)
+                    {
+                        return false;
+                    }
+
+                    waiting.Enqueue(typed);
+                    Interlocked.Increment(ref _overflowedEvents);
+                    TrackPeak(waiting.Count);
+                    DrainOverflowLocked();
+                    return true;
+                }
+
+                if (_channel.Writer.TryWrite(typed))
+                {
+                    return true;
+                }
+
+                if (_maximumBuffered == 0)
+                {
+                    return false;
+                }
+
+                _overflow ??= new Queue<T>();
+                _overflow.Enqueue(typed);
+                Interlocked.Increment(ref _overflowedEvents);
+                TrackPeak(_overflow.Count);
+                return true;
+            }
         }
 
         internal void Complete(Exception? error)
         {
+            lock (_overflowGate)
+            {
+                if (_overflow is { Count: > 0 })
+                {
+                    // Deliver what is already buffered first; the reader completes the channel when it drains.
+                    _completionPending = true;
+                    _pendingError = error;
+                    return;
+                }
+            }
+
             _channel.Writer.TryComplete(error);
+        }
+
+        private void RefillFromOverflow()
+        {
+            if (Volatile.Read(ref _overflow) is null)
+            {
+                return;
+            }
+
+            lock (_overflowGate)
+            {
+                DrainOverflowLocked();
+            }
+        }
+
+        private void DrainOverflowLocked()
+        {
+            if (_overflow is not { } waiting)
+            {
+                return;
+            }
+
+            while (waiting.Count > 0 && _channel.Writer.TryWrite(waiting.Peek()))
+            {
+                waiting.Dequeue();
+            }
+
+            if (waiting.Count == 0 && _completionPending)
+            {
+                _completionPending = false;
+                _channel.Writer.TryComplete(_pendingError);
+                _pendingError = null;
+            }
+        }
+
+        private void TrackPeak(int count)
+        {
+            if (count > _peakBuffered)
+            {
+                Volatile.Write(ref _peakBuffered, count);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Avatar appearance requests the viewer sends outside the outfit flow.
+    /// </summary>
+    public static class AvatarAppearanceRequests
+    {
+        /// <summary>
+        /// Asks the agent's simulator to resend an avatar's AvatarAppearance (GenericMessage
+        /// "avatartexturesrequest", LLAvatarPropertiesProcessor::sendAvatarTexturesRequest). The official
+        /// viewer's ruth timer sends it for an avatar that stayed a cloud, or arrived without visual
+        /// parameters, for 60-120 s (LLVOAvatar::updateRuthTimer / processAvatarAppearance). No reply is
+        /// expected; a fresh AvatarAppearance arrives as a normal event if the simulator has one.
+        /// </summary>
+        public static Task RequestAvatarTexturesAsync(this SecondLifeClient client, Guid avatarId, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(client);
+            if (avatarId == Guid.Empty)
+            {
+                throw new ArgumentException("An avatar id is required.", nameof(avatarId));
+            }
+
+            var session = client.GetConnectedSession();
+            var login = session.CurrentLogin ?? throw new InvalidOperationException("This operation requires a connected session.");
+            var body = SimMessages.GenericMessage(login.Agent, login.Session, "avatartexturesrequest", [avatarId.ToString("D")]);
+            return session.Objects.SendAsync(MessageId.GenericMessage, body, cancellationToken);
         }
     }
 

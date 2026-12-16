@@ -621,6 +621,9 @@ namespace LibFopSLop.Avalonia.World
             }
 
             var previous = _assemblies[cell];
+            // S17 guard: a published assembly must never hold an array that is pending or free in the
+            // pool, or a later rental would overwrite geometry a mesh still draws (garbage triangles).
+            CheckNotPooled(assembly.Geometry);
             _assemblies[cell] = assembly;
             if (RetireAssemblyBuffers == false
                 || previous is null
@@ -653,7 +656,59 @@ namespace LibFopSLop.Avalonia.World
                 return;
             }
 
+            if ((buffer is byte[] ? (long)buffer.Length : (long)buffer.Length * sizeof(uint)) >= StaticCellBufferPool.MinimumPooledBytes
+                && IsReferencedByAnyCell(buffer) == true)
+            {
+                // Another cell's live assembly or cache entry still uses this array (S17 guard). Leave it
+                // to the GC instead of handing it to a later rental.
+                Interlocked.Increment(ref _poolLifetimeViolations);
+                System.Diagnostics.Debug.Fail("Static cell assembly array retired while another cell still references it.");
+                return;
+            }
+
             _bufferPool.Retire(sequence, buffer);
+        }
+
+        private long _poolLifetimeViolations;
+
+        /// <summary>
+        /// Diagnostics (S17): times a live assembly was found holding a pooled array, or an array was about
+        /// to be retired while another cell still referenced it. Must stay zero; anything else means a mesh
+        /// could draw a rented, overwritten vertex or index range.
+        /// </summary>
+        public long AssemblyPoolLifetimeViolations => Interlocked.Read(ref _poolLifetimeViolations);
+
+        private void CheckNotPooled(WorldStaticCellGeometry geometry)
+        {
+            if (IsPooled(geometry.PackedVertices)
+                || IsPooled(geometry.PickTags)
+                || IsPooled(geometry.LocalIndices)
+                || IsPooled(geometry.PickTable?.Indices))
+            {
+                Interlocked.Increment(ref _poolLifetimeViolations);
+                System.Diagnostics.Debug.Fail("A published static cell assembly references a pooled array.");
+            }
+        }
+
+        private bool IsPooled(Array? buffer)
+        {
+            return buffer is { Length: > 0 } && _bufferPool.Contains(buffer) == true;
+        }
+
+        // Scans the 64 cells' assemblies and cache entries; runs at most four times per replaced assembly
+        // and only for arrays large enough to pool.
+        private bool IsReferencedByAnyCell(Array buffer)
+        {
+            for (var cell = 0; cell < _assemblies.Length; cell++)
+            {
+                if ((_assemblies[cell] is { } assembly && References(assembly.Geometry, buffer) == true)
+                    || (_cells[cell] is { } cached && References(cached.Geometry, buffer) == true))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         /// <summary>True when any large array of <paramref name="geometry"/> is <paramref name="buffer"/>.</summary>

@@ -231,6 +231,8 @@ public sealed class WorldAssetMeshDecoderTests
             WorldPrimitiveShape.Box,
             Vector4.One)
         {
+            // Sculpted prims carry a circle path and circle profile.
+            Parameters = new WorldPrimitiveParameters { PathCurve = 0x20, ProfileCurve = 0x00, PathScaleY = 150 },
             GeometryAssetId = assetId,
             Geometry = new WorldObjectMesh([], [], [], [])
             {
@@ -245,9 +247,8 @@ public sealed class WorldAssetMeshDecoderTests
         Assert.All(mesh.Vertices, vertex =>
         {
             // Sculpted surfaces use the viewer's face coordinate order (LLVolumeFace::createSide
-            // sets tc = (ss, tt)): S is the profile coordinate (0..4 for a flat square profile)
-            // and T is the path coordinate (0..1).
-            Assert.InRange(vertex.TextureCoordinate.X, 0, 4);
+            // sets tc = (ss, tt)): S is the profile coordinate and T is the path coordinate.
+            Assert.InRange(vertex.TextureCoordinate.X, 0, 1);
             Assert.InRange(vertex.TextureCoordinate.Y, 0, 1);
             Assert.True(float.IsFinite(vertex.Normal.X) && float.IsFinite(vertex.Normal.Y) && float.IsFinite(vertex.Normal.Z));
         });
@@ -256,7 +257,8 @@ public sealed class WorldAssetMeshDecoderTests
     [Fact]
     public void SculptSideTrianglesFaceOutward()
     {
-        // A plane sculpt (R -> local X, G -> local Y) built from the viewer's square profile.
+        // A plane sculpt (R -> local X, G -> local Y). Sculpt maps are stored bottom-up as the
+        // viewer's LLImageRaw is, so row 0 is the bottom of the image and G grows upward.
         const int size = 32;
         var pixels = new byte[size * size * 4];
         for (var y = 0; y < size; y++)
@@ -282,6 +284,7 @@ public sealed class WorldAssetMeshDecoderTests
             WorldPrimitiveShape.Box,
             Vector4.One)
         {
+            Parameters = new WorldPrimitiveParameters { PathCurve = 0x20, ProfileCurve = 0x00, PathScaleY = 150 },
             GeometryAssetId = Guid.NewGuid(),
             Geometry = new WorldObjectMesh([], [], [], [])
             {
@@ -292,15 +295,13 @@ public sealed class WorldAssetMeshDecoderTests
         var mesh = WorldMeshBuilder.Build(scene.Capture(), Vector3.Zero, 32);
         Assert.NotEmpty(mesh.Indices);
 
-        // The map's X/Y gradients leave the authored face pointing along Second Life -Z, which is
-        // render-space -Y. Sculpted prims used to emit their side triangles in the opposite order, so
-        // back-face culling removed the visible surface (inside-out heads, ears and muzzles on worn
-        // sculpt attachments).
+        // With X growing along the profile and Y along the path, the official (BL,TR,TL) winding faces
+        // Second Life +Z, which is render-space +Y.
         var triangleNormal = Vector3.Cross(
             mesh.Vertices[mesh.Indices[1]].Position - mesh.Vertices[mesh.Indices[0]].Position,
             mesh.Vertices[mesh.Indices[2]].Position - mesh.Vertices[mesh.Indices[0]].Position);
-        Assert.True(triangleNormal.Y < 0, $"sculpt triangle normal Y was {triangleNormal.Y}");
-        Assert.True(mesh.Vertices[mesh.Indices[0]].Normal.Y < 0);
+        Assert.True(triangleNormal.Y > 0, $"sculpt triangle normal Y was {triangleNormal.Y}");
+        Assert.True(mesh.Vertices[mesh.Indices[0]].Normal.Y > 0);
     }
 
     [Fact]

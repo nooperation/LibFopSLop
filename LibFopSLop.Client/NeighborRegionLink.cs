@@ -60,7 +60,7 @@ namespace LibFopSLop.Client
         private readonly Action<Packet> _forward;
         private readonly Action<ulong, string> _closed;
         private readonly uint _useCircuit;
-        private readonly Func<ulong, bool>? _hasObjectCache;
+        private readonly Func<ulong, Guid, bool>? _hasObjectCache;
         private Task? _receive;
         private Task? _send;
         private Task? _ticker;
@@ -74,7 +74,7 @@ namespace LibFopSLop.Client
 
         private NeighborRegionLink(IDatagramTransport transport, IPEndPoint endPoint, ulong regionHandle, uint circuitCode,
             Guid agent, Guid session, TimeProvider time, long started, CancellationToken token, Action<ClientEvent> publish,
-            Action<Packet> forward, Action<ulong, string> closed, Func<ulong, bool>? hasObjectCache)
+            Action<Packet> forward, Action<ulong, string> closed, Func<ulong, Guid, bool>? hasObjectCache)
         {
             _transport = transport;
             EndPoint = endPoint;
@@ -253,7 +253,7 @@ namespace LibFopSLop.Client
         internal static NeighborRegionLink Start(IDatagramTransport transport, IPEndPoint endPoint, ulong regionHandle,
             uint circuitCode, Guid agent, Guid session, TimeProvider time, long started, CancellationToken token,
             Action<ClientEvent> publish, Action<Packet> forward, Action<ulong, string> closed,
-            Func<ulong, bool>? hasObjectCache = null)
+            Func<ulong, Guid, bool>? hasObjectCache = null)
         {
             var link = new NeighborRegionLink(transport, endPoint, regionHandle, circuitCode, agent, session, time, started, token, publish, forward, closed, hasObjectCache);
             link.Drain();
@@ -318,7 +318,7 @@ namespace LibFopSLop.Client
                     IsEstateManager = handshake.IsEstateManager;
                     WaterHeight = handshake.WaterHeight;
                     RegionHandshake = handshake;
-                    Enqueue(MessageId.RegionHandshakeReply, SimMessages.HandshakeReply(_agent, _session, _hasObjectCache?.Invoke(RegionHandle) == true), true, true);
+                    Enqueue(MessageId.RegionHandshakeReply, SimMessages.HandshakeReply(_agent, _session, _hasObjectCache?.Invoke(RegionHandle, handshake.CacheId) == true), true, true);
                     _publish(new NeighborRegionReadyEvent(RegionHandle, RegionName, RegionFlags) { WaterHeight = handshake.WaterHeight });
                     if (ClientTraceSwitches.Packets)
                     {

@@ -1631,7 +1631,9 @@ namespace LibFopSLop.Avalonia.World
             var geometry = attachment.Geometry!;
             var skin = geometry.Skin!;
             var skinWeights = geometry.SkinWeights!;
-            var lastJoint = skin.JointNames.Length - 1;
+            // LLSkinningUtil::getMeshJointCount: at most 110 joints are skinned; indices past that clamp to
+            // the last one (A10).
+            var lastJoint = Math.Max(0, Math.Min(skin.JointNames.Length, WorldMeshSkinPalette.MaximumJoints) - 1);
             var skeleton = SecondLifeAvatarGeometryBuilder.Skeleton;
             var pelvisIndex = skeleton.IndexOf("mPelvis");
             build.Scene.AvatarAttachmentSkins.TryGetValue(attachment.Id, out var buildPalette);
@@ -1686,9 +1688,14 @@ namespace LibFopSLop.Avalonia.World
                         }
                         else
                         {
+                            // A2: without any pose the joint is placed by the default skeleton's rest pose.
+                            // An identity matrix drew the mesh in bind space (a quadruped became a 15 m wall).
+                            var restPose = SecondLifeAvatarGeometryBuilder.RestPose;
                             fallback = buildPalette is { Length: > 0 }
                                 ? buildPalette[Math.Min(joint, buildPalette.Length - 1)]
-                                : Matrix4x4.Identity;
+                                : boneIndex >= 0 && boneIndex < restPose.WorldMatrices.Length
+                                    ? inverseBind * restPose.WorldMatrices[boneIndex]
+                                    : inverseBind;
                         }
 
                         build.Slots.Add(new WorldSkinSlot(WorldSkinSlotKind.Rigged, context.AvatarId, attachment.Id, joint, fallback)

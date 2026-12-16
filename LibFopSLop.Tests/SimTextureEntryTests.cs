@@ -84,10 +84,37 @@ namespace LibFopSLop.Tests
         [InlineData(4, 1)]
         [InlineData(8, 1)]
         [InlineData(16, 1)]
-        [InlineData(65, 2)]
+        [InlineData(40, 2)]
         public void TextureEntryRejectsTruncatedOrUnsupportedBlobs(int length, int faceCount)
         {
             Assert.Throws<SimTextureEntryException>(() => SimTextureEntries.Decode(new byte[length], faceCount));
+        }
+
+        [Fact]
+        public void TextureEntryDecodeIsAsLenientAsParseTEMessage()
+        {
+            var texture = Guid.NewGuid();
+            var material = Guid.NewGuid();
+            var face = new SimTextureFace(texture, 10, 20, 30, 40, 1.5f, 2.5f, 100, -200, 500, 0x0A, 0x0B, 0x0C, material);
+            var encoded = SimTextureEntries.Encode([face, face]);
+
+            // No material-id section: every material id is zero (the viewer memsets material_data).
+            var withoutMaterials = encoded[..^16];
+            Assert.Equal(new[] { face with { MaterialId = Guid.Empty }, face with { MaterialId = Guid.Empty } },
+                SimTextureEntries.Decode(withoutMaterials, 2));
+
+            // The glow field left unterminated still decodes: the viewer appends a zero terminator to the blob.
+            Assert.Equal(new[] { face with { MaterialId = Guid.Empty }, face with { MaterialId = Guid.Empty } },
+                SimTextureEntries.Decode(encoded[..^17], 2));
+
+            // Bytes after a terminated material field are ignored.
+            byte[] trailing = [.. encoded, 0, 7, 7, 7];
+            Assert.Equal(new[] { face, face }, SimTextureEntries.Decode(trailing, 2));
+
+            // An all-zero blob is a valid (default-only) entry once the terminator is appended.
+            var zeros = SimTextureEntries.Decode(new byte[65], 2);
+            Assert.Equal(2, zeros.Length);
+            Assert.All(zeros, item => Assert.Equal(Guid.Empty, item.TextureId));
         }
 
         [Theory]

@@ -3844,13 +3844,18 @@ public partial class MainWindow : Window
     private void OnWorldHoverChanged(WorldViewport.WorldHoverChangedRequest hover)
     {
         var text = _viewModel?.UpdateHoverTip(hover.ObjectId, hover.IsLand, hover.Position, hover.IsHovering);
-        DiagnosticsHub.Record("hover", "Shell hover tooltip.", new
+        if (DiagnosticsHub.IsEnabled == true)
         {
-            hover.ObjectId,
-            hover.IsLand,
-            hover.IsHovering,
-            hasText = string.IsNullOrWhiteSpace(text) == false,
-        });
+            // Hover changes fire on every pointer target change; skip the payload allocation when
+            // diagnostics are off.
+            DiagnosticsHub.Record("hover", "Shell hover tooltip.", new
+            {
+                hover.ObjectId,
+                hover.IsLand,
+                hover.IsHovering,
+                hasText = string.IsNullOrWhiteSpace(text) == false,
+            });
+        }
         if (string.IsNullOrWhiteSpace(text))
         {
             _activeHoverTip = null;

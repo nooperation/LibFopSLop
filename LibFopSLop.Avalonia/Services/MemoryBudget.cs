@@ -107,6 +107,18 @@ namespace LibFopSLop.Avalonia.Services
         public TimeSpan MaximumCompactionInterval { get; init; } = TimeSpan.FromMinutes(5);
 
         /// <summary>
+        /// Minimum spacing between a requested (opportunistic) compaction and any earlier compaction;
+        /// see <see cref="MemoryBudget.RequestCompaction"/>.
+        /// </summary>
+        public TimeSpan RequestedCompactionInterval { get; init; } = TimeSpan.FromMinutes(2);
+
+        /// <summary>
+        /// A requested compaction runs only when the process figure is at least this fraction of the
+        /// budget; below it the pause would buy too little.
+        /// </summary>
+        public double RequestedCompactionMinimumRatio { get; init; } = 0.5;
+
+        /// <summary>
         /// Environment overrides: <c>LIBFOPSLOP_MEMORY_BUDGET_MB</c> (absolute budget in MB),
         /// <c>LIBFOPSLOP_MEMORY_BUDGET_PERCENT</c> (percent of physical memory, 10–90), and
         /// <c>LIBFOPSLOP_MEMORY_TRIM=0</c> (monitor only).
@@ -180,6 +192,23 @@ namespace LibFopSLop.Avalonia.Services
     /// instead compacts only under real pressure and rate-limits it. Users who prefer the smaller heap can
     /// still set <c>DOTNET_GCConserveMemory=5</c> in the environment without rebuilding.
     /// </para>
+    /// <para>
+    /// <c>GCSettings.LatencyMode = SustainedLowLatency</c> was measured and is not enabled. A synthetic
+    /// heap shaped like live Ahern (2.4 GB live, 1.6 GB of it 0.1–3 MB LOH arrays, ~750 MB/s allocation,
+    /// workstation concurrent GC, 8 logical cores, 16 GB) gave in 40 s runs, Interactive vs Sustained:
+    /// GC pause 8.2–8.4% vs 7.9–8.0% of wall time (the live figure is 8.8%), peak commit 8.86 vs
+    /// 8.81–8.83 GB, and at most one blocking gen2 (139–291 ms) per run in either mode. About 90% of the
+    /// pause is gen0/gen1, which the latency mode does not touch; it only defers blocking gen2s, which
+    /// background GC already makes rare, at the cost of leaving the LOH uncompacted. The lever is the
+    /// allocation rate, not the mode.
+    /// </para>
+    /// <para>
+    /// The same run showed the commit (8.2 GB) is mostly free space the GC keeps, not fragmentation
+    /// (95 MB): a <c>Forced</c> compacting gen2 took 801 ms and left commit at 8.2 GB, an
+    /// <c>Aggressive</c> one took ~600 ms and dropped it to 2.7 GB. Hence <see cref="CompactHeap"/> uses
+    /// Aggressive, and <see cref="RequestCompaction"/> lets the shell run one at a moment where a pause
+    /// is hidden (after a teleport or region change) instead of waiting for Critical pressure.
+    /// </para>
     /// </summary>
     public sealed class MemoryBudget : IDisposable
     {
@@ -226,6 +255,10 @@ namespace LibFopSLop.Avalonia.Services
         private long _lastCompactionBeforeBytes;
         private long _lastCompactionAfterBytes;
         private long _levelChanges;
+        private string? _requestedCompactionReason;
+        private long _requestedCompactions;
+        private long _requestedCompactionsSkipped;
+        private string? _lastCompactionReason;
 
         /// <summary>The process-wide budget. <see cref="Start"/> it once at startup.</summary>
         public static MemoryBudget Shared => s_shared.Value;
@@ -395,6 +428,7 @@ namespace LibFopSLop.Avalonia.Services
             try
             {
                 Evaluate();
+                RunRequestedCompaction();
             }
             catch (Exception exception)
             {
@@ -513,7 +547,7 @@ namespace LibFopSLop.Avalonia.Services
 
             if (compact == true)
             {
-                RunCompaction(status, now);
+                RunCompaction(status, now, "pressure", adjustInterval: true);
             }
             else if (level == MemoryPressure.Elevated && targets.Count > 0)
             {
@@ -528,7 +562,59 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
-        private void RunCompaction(MemoryStatus before, long now)
+        /// <summary>
+        /// Asks for one aggressive compacting collection on the next sample (within
+        /// <see cref="MemoryBudgetOptions.SampleInterval"/>), for a moment where a ~0.5 s pause is hidden,
+        /// such as right after a teleport or region change once the old region's objects are released.
+        /// It is skipped when trimming is disabled, when the process is below
+        /// <see cref="MemoryBudgetOptions.RequestedCompactionMinimumRatio"/> of the budget, or when any
+        /// compaction ran within <see cref="MemoryBudgetOptions.RequestedCompactionInterval"/>. Safe from
+        /// any thread; repeated requests before the next sample collapse into one.
+        /// </summary>
+        public void RequestCompaction(string reason)
+        {
+            ArgumentException.ThrowIfNullOrEmpty(reason);
+            lock (_gate)
+            {
+                _requestedCompactionReason = reason;
+            }
+        }
+
+        private void RunRequestedCompaction()
+        {
+            string reason;
+            MemoryStatus status;
+            long now;
+            lock (_gate)
+            {
+                if (_requestedCompactionReason is not { } pending)
+                {
+                    return;
+                }
+
+                _requestedCompactionReason = null;
+                reason = pending;
+                status = _lastStatus;
+                now = _time.GetTimestamp();
+                var recent = _hasCompacted == true
+                    && _time.GetElapsedTime(_lastCompactionTimestamp, now) < _options.RequestedCompactionInterval;
+                var worthwhile = _budgetBytes > 0
+                    && status.ProcessBytes >= _budgetBytes * _options.RequestedCompactionMinimumRatio;
+                if (_options.TrimmingEnabled == false || recent == true || worthwhile == false)
+                {
+                    _requestedCompactionsSkipped++;
+                    return;
+                }
+
+                _requestedCompactions++;
+            }
+
+            // A requested compaction does not change the pressure back-off interval: it says nothing
+            // about whether the live set exceeds the budget.
+            RunCompaction(status, now, reason, adjustInterval: false);
+        }
+
+        private void RunCompaction(MemoryStatus before, long now, string reason, bool adjustInterval)
         {
             var started = Stopwatch.GetTimestamp();
             _compact();
@@ -545,15 +631,21 @@ namespace LibFopSLop.Avalonia.Services
                 _lastCompactionAfterBytes = after.ProcessBytes;
                 _bytesTrimmedSinceGen2 = 0;
                 _gen2AtLastTrim = after.Gen2Collections;
-                var recovered = before.ProcessBytes - after.ProcessBytes;
-                _compactionInterval = recovered < _budgetBytes * EffectiveCompactionRatio
-                    ? TimeSpan.FromTicks(Math.Min(_compactionInterval.Ticks * 2, _options.MaximumCompactionInterval.Ticks))
-                    : _options.CompactionInterval;
+                _lastCompactionReason = reason;
+                if (adjustInterval == true)
+                {
+                    var recovered = before.ProcessBytes - after.ProcessBytes;
+                    _compactionInterval = recovered < _budgetBytes * EffectiveCompactionRatio
+                        ? TimeSpan.FromTicks(Math.Min(_compactionInterval.Ticks * 2, _options.MaximumCompactionInterval.Ticks))
+                        : _options.CompactionInterval;
+                }
+
                 _lastStatus = after;
             }
 
             DiagnosticsHub.Record("memory", "Memory budget compacted the heap.", new
             {
+                reason,
                 beforeBytes = before.ProcessBytes,
                 afterBytes = after.ProcessBytes,
                 milliseconds = Math.Round(elapsed.TotalMilliseconds, 1),
@@ -633,6 +725,7 @@ namespace LibFopSLop.Avalonia.Services
                 }
             }
 
+            var gc = DescribeCollector();
             lock (_gate)
             {
                 return new
@@ -662,18 +755,69 @@ namespace LibFopSLop.Avalonia.Services
                     compactions = _compactions,
                     backgroundCollections = _backgroundCollections,
                     compactionIntervalSeconds = _compactionInterval.TotalSeconds,
+                    requestedCompactions = _requestedCompactions,
+                    requestedCompactionsSkipped = _requestedCompactionsSkipped,
+                    requestedCompactionPending = _requestedCompactionReason,
                     lastCompaction = _lastCompactionUtc is { } at
                         ? new
                         {
                             atUtc = at,
+                            reason = _lastCompactionReason,
                             milliseconds = Math.Round(_lastCompactionMilliseconds, 1),
                             beforeBytes = _lastCompactionBeforeBytes,
                             afterBytes = _lastCompactionAfterBytes,
                         }
                         : null,
                     caches,
+                    gc,
                 };
             }
+        }
+
+        /// <summary>
+        /// Collector state for judging GC settings live: the latency mode, cumulative pause, collection
+        /// counts, and the last blocking full and background collections (pause, generation, compacted).
+        /// </summary>
+        private static object DescribeCollector()
+        {
+            var any = GC.GetGCMemoryInfo(GCKind.Any);
+            var blocking = GC.GetGCMemoryInfo(GCKind.FullBlocking);
+            var background = GC.GetGCMemoryInfo(GCKind.Background);
+            return new
+            {
+                latencyMode = GCSettings.LatencyMode.ToString(),
+                isServer = GCSettings.IsServerGC,
+                concurrent = AppContext.TryGetSwitch("System.GC.Concurrent", out var concurrent) ? concurrent : (bool?)null,
+                pauseTimePercentage = Math.Round(any.PauseTimePercentage, 2),
+                totalPauseMilliseconds = Math.Round(GC.GetTotalPauseDuration().TotalMilliseconds, 1),
+                gen0Collections = GC.CollectionCount(0),
+                gen1Collections = GC.CollectionCount(1),
+                gen2Collections = GC.CollectionCount(2),
+                committedBytes = any.TotalCommittedBytes,
+                heapSizeBytes = any.HeapSizeBytes,
+                fragmentedBytes = any.FragmentedBytes,
+                lastBlockingFull = DescribeCollection(blocking),
+                lastBackground = DescribeCollection(background),
+            };
+        }
+
+        private static object? DescribeCollection(GCMemoryInfo info)
+        {
+            if (info.Index == 0)
+            {
+                return null;
+            }
+
+            var pauses = info.PauseDurations;
+            return new
+            {
+                index = info.Index,
+                generation = info.Generation,
+                compacted = info.Compacted,
+                pauseMilliseconds = Math.Round((pauses.Length > 0 ? pauses[0] : TimeSpan.Zero).TotalMilliseconds
+                    + (pauses.Length > 1 ? pauses[1] : TimeSpan.Zero).TotalMilliseconds, 1),
+                heapSizeBytes = info.HeapSizeBytes,
+            };
         }
 
         private sealed class Registration(WeakReference<ITrimmableCache> cache)

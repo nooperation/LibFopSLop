@@ -13,6 +13,21 @@ namespace LibFopSLop.Client
         /// <summary>True when this region has at least one usable cached row, so the handshake can advertise it.</summary>
         bool HasEntries(ulong regionHandle);
 
+        /// <summary>
+        /// Binds the region's RegionHandshake CacheID and reports whether usable rows remain. Rows stored under a
+        /// different CacheID are discarded first, as LLVOCache::readFromCache rejects a file whose id differs.
+        /// </summary>
+        bool HasEntries(ulong regionHandle, Guid cacheId)
+        {
+            return HasEntries(regionHandle);
+        }
+
+        /// <summary>True when a row for this local id is stored, whatever its CRC; used to check a restored row's parent.</summary>
+        bool Contains(ulong regionHandle, uint localId)
+        {
+            return false;
+        }
+
         /// <summary>Looks up a row whose CRC matches the probe; a mismatch means the cache is stale.</summary>
         bool TryGet(ulong regionHandle, uint localId, uint crc, out WorldObjectSnapshot snapshot);
 
@@ -41,7 +56,8 @@ namespace LibFopSLop.Client
     /// </summary>
     public sealed class ObjectDiskCache : IObjectCacheStore, IDisposable
     {
-        private const int FormatVersion = 1;
+        // 2: terse texture entries are stored without their S32 length prefix, and the file records the CacheID.
+        private const int FormatVersion = 2;
         private const long MaximumFileBytes = 64L * 1024 * 1024;
         private static readonly TimeSpan s_flushInterval = TimeSpan.FromSeconds(5);
         private static readonly TimeSpan s_quietInterval = TimeSpan.FromSeconds(5);
@@ -86,6 +102,36 @@ namespace LibFopSLop.Client
             {
                 var region = EnsureLoadedLocked(regionHandle);
                 return region.Rows.Count > 0;
+            }
+        }
+
+        public bool HasEntries(ulong regionHandle, Guid cacheId)
+        {
+            lock (_gate)
+            {
+                var region = EnsureLoadedLocked(regionHandle);
+                if (region.CacheId != cacheId)
+                {
+                    // The simulator's object cache id changed (restart, region move): every stored local id and
+                    // parent id may now name a different object, so the rows are dropped and rewritten under the
+                    // new id.
+                    region.CacheId = cacheId;
+                    if (region.Rows.Count > 0)
+                    {
+                        region.Rows.Clear();
+                        MarkDirtyLocked(regionHandle);
+                    }
+                }
+
+                return region.Rows.Count > 0;
+            }
+        }
+
+        public bool Contains(ulong regionHandle, uint localId)
+        {
+            lock (_gate)
+            {
+                return EnsureLoadedLocked(regionHandle).Rows.ContainsKey(localId);
             }
         }
 
@@ -217,6 +263,7 @@ namespace LibFopSLop.Client
                     {
                         Version = FormatVersion,
                         RegionHandle = handle,
+                        CacheId = region.CacheId,
                         Objects = rows,
                     }));
                 }
@@ -277,6 +324,7 @@ namespace LibFopSLop.Client
                     return region;
                 }
 
+                region.CacheId = cached.CacheId;
                 foreach (var row in rows)
                 {
                     if (row.Snapshot is { } snapshot
@@ -418,6 +466,9 @@ namespace LibFopSLop.Client
         private sealed class RegionCache
         {
             public Dictionary<uint, CacheRowState> Rows { get; } = [];
+
+            /// <summary>The RegionHandshake CacheID the rows belong to.</summary>
+            public Guid CacheId { get; set; }
         }
 
         private readonly record struct CacheRowState(uint Crc, WorldObjectSnapshot Snapshot);
@@ -426,6 +477,7 @@ namespace LibFopSLop.Client
         {
             public int Version { get; set; }
             public ulong RegionHandle { get; set; }
+            public Guid CacheId { get; set; }
             public List<CacheRowFile> Objects { get; set; } = [];
         }
 

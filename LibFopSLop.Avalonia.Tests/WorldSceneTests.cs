@@ -110,9 +110,11 @@ public sealed class WorldSceneTests
             WorldPrimitiveShape.Box,
             Vector4.One);
 
+        // LLVOVolume::calcLOD with the default factor 1: radius |0.5 * scale| = 0.866, the distance is
+        // scaled by 0.9 and PI/3; tangents 2.07 / 0.09 / 0.05 / 0.01.
         Assert.Equal(3, WorldMeshBuilder.SelectMeshLod(worldObject with { Position = new Vector3(1, 0, 0) }, Vector3.Zero));
         Assert.Equal(2, WorldMeshBuilder.SelectMeshLod(worldObject with { Position = new Vector3(10, 0, 0) }, Vector3.Zero));
-        Assert.Equal(1, WorldMeshBuilder.SelectMeshLod(worldObject with { Position = new Vector3(30, 0, 0) }, Vector3.Zero));
+        Assert.Equal(1, WorldMeshBuilder.SelectMeshLod(worldObject with { Position = new Vector3(20, 0, 0) }, Vector3.Zero));
         Assert.Equal(0, WorldMeshBuilder.SelectMeshLod(worldObject with { Position = new Vector3(100, 0, 0) }, Vector3.Zero));
     }
 
@@ -601,7 +603,7 @@ public sealed class WorldSceneTests
     }
 
     [Fact]
-    public void OrphanedChildUpdateMarksItsFallbackCellWithoutClearingTheGrid()
+    public void OrphanedChildUpdateMarksNoCellBecauseOrphansAreHidden()
     {
         var scene = new WorldScene();
         scene.AddOrUpdate(new WorldSceneObject(
@@ -615,8 +617,9 @@ public sealed class WorldSceneTests
             Vector4.One));
         var before = scene.Capture();
 
-        // The parent local id 9999 is not streamed, so the child stays at its linkset-local position
-        // (40, 10), cell (1, 0); the whole grid must not be cleared for that.
+        // The parent local id 9999 is not streamed. The builders hide the orphan
+        // (LLViewerObjectList::orphanize), so no cell holds it: neither the whole grid nor its
+        // linkset-local fallback cell (40, 10) = (1, 0) needs a rebuild.
         scene.AddOrUpdate(new WorldSceneObject(
             Guid.NewGuid(),
             11,
@@ -629,16 +632,17 @@ public sealed class WorldSceneTests
         var after = scene.Capture();
 
         Assert.Equal(before.StaticCellEpoch, after.StaticCellEpoch);
-        Assert.NotEqual(before.StaticCellSerials[1], after.StaticCellSerials[1]);
+        Assert.Equal(before.StaticCellSerials[1], after.StaticCellSerials[1]);
     }
 
     [Fact]
-    public void ArrivingParentInvalidatesTheResolvedAndFallbackCellsOfItsWaitingChildren()
+    public void ArrivingParentInvalidatesTheResolvedCellsOfItsWaitingChildren()
     {
         var scene = new WorldScene();
         var childId = Guid.NewGuid();
         const uint rootLocalId = 20;
-        // The child streams first: its local +40 m offset places the fallback copy in cell (1, 0).
+        // The child streams first: it is an orphan, hidden rather than drawn at its local +40 m
+        // offset in cell (1, 0).
         scene.AddOrUpdate(new WorldSceneObject(
             childId,
             21,
@@ -663,7 +667,7 @@ public sealed class WorldSceneTests
         var after = scene.Capture();
 
         Assert.Equal(before.StaticCellEpoch, after.StaticCellEpoch);
-        Assert.NotEqual(before.StaticCellSerials[1], after.StaticCellSerials[1]);
+        Assert.Equal(before.StaticCellSerials[1], after.StaticCellSerials[1]);
         Assert.NotEqual(before.StaticCellSerials[28], after.StaticCellSerials[28]);
     }
 
@@ -1566,24 +1570,27 @@ public sealed class WorldSceneTests
             GeometryLod = 2,
         };
 
-        // 3.8 m clears the 0.35 boundary by more than the 10% margin, so the mesh steps up.
-        Assert.Equal(3, WorldMeshBuilder.SelectMeshLod(mesh, new Vector3(0, 0, 3.8f)));
-        // 4.2 m barely crosses it; the current LOD is kept.
-        Assert.Equal(2, WorldMeshBuilder.SelectMeshLod(mesh, new Vector3(0, 0, 4.2f)));
+        // Official calcLOD tangents for radius 0.866: 3 m -> 0.31, 3.5 m -> 0.26, 4.2 m -> 0.22,
+        // 4.4 m -> 0.21, 20 m -> 0.05, 25 m -> 0.04, 28 m -> 0.03, 40 m -> 0.02.
+        // 3 m clears the 0.24 boundary by more than the 10% margin, so the mesh steps up.
+        Assert.Equal(3, WorldMeshBuilder.SelectMeshLod(mesh, new Vector3(0, 0, 3f)));
+        // 3.5 m crosses it by less than the margin; the current LOD is kept.
+        Assert.Equal(2, WorldMeshBuilder.SelectMeshLod(mesh, new Vector3(0, 0, 3.5f)));
 
         var high = mesh with { GeometryLod = 3 };
-        // 4.4 m is below the boundary but not below the 10% margin.
-        Assert.Equal(3, WorldMeshBuilder.SelectMeshLod(high, new Vector3(0, 0, 4.4f)));
-        // 5 m falls far enough to step down.
-        Assert.Equal(2, WorldMeshBuilder.SelectMeshLod(high, new Vector3(0, 0, 5f)));
+        // 4.2 m is below the boundary but not below the 10% margin.
+        Assert.Equal(3, WorldMeshBuilder.SelectMeshLod(high, new Vector3(0, 0, 4.2f)));
+        // 4.4 m falls far enough to step down.
+        Assert.Equal(2, WorldMeshBuilder.SelectMeshLod(high, new Vector3(0, 0, 4.4f)));
 
         Assert.Equal(1, WorldMeshBuilder.SelectMeshLod(mesh, new Vector3(0, 0, 20f)));
         var low = mesh with { GeometryLod = 1 };
-        Assert.Equal(1, WorldMeshBuilder.SelectMeshLod(low, new Vector3(0, 0, 40f)));
-        Assert.Equal(0, WorldMeshBuilder.SelectMeshLod(low, new Vector3(0, 0, 50f)));
+        Assert.Equal(1, WorldMeshBuilder.SelectMeshLod(low, new Vector3(0, 0, 25f)));
+        Assert.Equal(1, WorldMeshBuilder.SelectMeshLod(low, new Vector3(0, 0, 28f)));
+        Assert.Equal(0, WorldMeshBuilder.SelectMeshLod(low, new Vector3(0, 0, 40f)));
 
         // Volume prims carry no mesh LOD, so they keep the plain thresholds.
-        Assert.Equal(3, WorldMeshBuilder.SelectMeshLod(CreateObject(id, Vector3.Zero), new Vector3(0, 0, 4.2f)));
+        Assert.Equal(3, WorldMeshBuilder.SelectMeshLod(CreateObject(id, Vector3.Zero), new Vector3(0, 0, 3.5f)));
     }
 
     [Fact]
@@ -1597,10 +1604,10 @@ public sealed class WorldSceneTests
 
         Assert.Equal(2.5f, WorldMeshBuilder.SelectPrimDetail(worldObject, camera));
         Assert.Equal(4f, WorldMeshBuilder.SelectPrimDetail(worldObject, camera, 2f));
-        // LLVOVolume::computeLODDetail: radius |scale| = sqrt(3), distance 8 * PI/3, tangent
-        // sqrt(3) / (8 PI/3) = 0.207 at 1x; at 0.5x it is 0.103, still inside the 0.24 LOD-2
-        // threshold, so the half-rate bias keeps 2.5 rather than dropping to 1.5.
-        Assert.Equal(2.5f, WorldMeshBuilder.SelectPrimDetail(worldObject, camera, 0.5f));
+        // LLVOVolume::calcLOD: a cylinder's radius is |(0.6, 0.6, 0) * scale| = 0.85; the distance is
+        // scaled by 1 - 0.1 * factor and PI/3. At 0.5x the tangent is round(0.5 * 0.85 / 7.96) = 0.05,
+        // LOD 1.
+        Assert.Equal(1.5f, WorldMeshBuilder.SelectPrimDetail(worldObject, camera, 0.5f));
 
         Assert.Equal(3f, WorldMeshBuilder.SelectSculptDetail(worldObject, camera));
         Assert.Equal(4f, WorldMeshBuilder.SelectSculptDetail(worldObject, camera, 2f));
@@ -1616,13 +1623,12 @@ public sealed class WorldSceneTests
         var snapshot = scene.Capture();
         var worldObject = Assert.Single(snapshot.Objects, item => item.Id == id);
 
-        // LLVOVolume::calcLOD thresholds with radius |scale| = sqrt(3):
-        // 2 m -> tan 0.83 (LOD 3), 10 m -> 0.165 (LOD 2), 20 m -> 0.083 (LOD 2),
-        // 40 m -> 0.041 (LOD 1).
+        // LLVOVolume::calcLOD with a cylinder radius |(0.6, 0.6, 0) * scale| = 0.85:
+        // 2 m -> tan 0.5 (LOD 3), 10 m -> 0.09 (LOD 2), 20 m -> 0.05 (LOD 1), 40 m -> 0.02 (LOD 0).
         Assert.Equal(4f, WorldMeshBuilder.SelectPrimDetail(worldObject, new Vector3(0, 0, 2)));
         Assert.Equal(2.5f, WorldMeshBuilder.SelectPrimDetail(worldObject, new Vector3(0, 0, 10)));
-        Assert.Equal(2.5f, WorldMeshBuilder.SelectPrimDetail(worldObject, new Vector3(0, 0, 20)));
-        Assert.Equal(1.5f, WorldMeshBuilder.SelectPrimDetail(worldObject, new Vector3(0, 0, 40)));
+        Assert.Equal(1.5f, WorldMeshBuilder.SelectPrimDetail(worldObject, new Vector3(0, 0, 20)));
+        Assert.Equal(1f, WorldMeshBuilder.SelectPrimDetail(worldObject, new Vector3(0, 0, 40)));
 
         // Each LOD step removes profile and path segments, so a nearer build cannot be cheaper.
         var near = WorldMeshBuilder.Build(snapshot, new Vector3(0, 0, 2), 1000);
@@ -1924,7 +1930,7 @@ public sealed class WorldSceneTests
     }
 
     [Fact]
-    public void RemovingAParentInvalidatesTheChildrensResolvedAndFallbackCells()
+    public void RemovingAParentInvalidatesOnlyTheChildrensResolvedCells()
     {
         var scene = new WorldScene();
         var rootId = Guid.NewGuid();
@@ -1953,9 +1959,10 @@ public sealed class WorldSceneTests
         var after = scene.Capture();
 
         Assert.Equal(before.StaticCellEpoch, after.StaticCellEpoch);
-        // (140, 110) was the resolved child cell; (40, 10) is its fallback once the root is gone.
+        // (140, 110) was the resolved child cell. Once the root is gone the child is a hidden orphan,
+        // so its linkset-local fallback (40, 10) gains no geometry and is left alone.
         Assert.NotEqual(before.StaticCellSerials[28], after.StaticCellSerials[28]);
-        Assert.NotEqual(before.StaticCellSerials[1], after.StaticCellSerials[1]);
+        Assert.Equal(before.StaticCellSerials[1], after.StaticCellSerials[1]);
     }
 
     [Fact]
@@ -2922,8 +2929,9 @@ public sealed class WorldSceneTests
             var uv0 = WorldVertexPacker.ReadTextureCoordinate(packed, index);
             var uv1 = WorldVertexPacker.ReadTextureCoordinate1(packed, index);
             var expected = materials[face].GetShaderTextureTransform().Apply(uv1);
-            Assert.Equal(expected.X, uv0.X, 3);
-            Assert.Equal(expected.Y, uv0.Y, 3);
+            // Packed UVs are half floats; split profile points (1/3, 2/3) are not exact in them.
+            Assert.InRange(uv0.X - expected.X, -0.002f, 0.002f);
+            Assert.InRange(uv0.Y - expected.Y, -0.002f, 0.002f);
         }
     }
 
@@ -3408,20 +3416,21 @@ public sealed class WorldSceneTests
     public void ProfileCutUvsFollowThePathInsteadOfRepeatingPerQuad()
     {
         var scene = new WorldScene();
-        var materials = Enumerable.Range(0, 5)
+        var materials = Enumerable.Range(0, 7)
             .Select(_ => new WorldSurfaceMaterial { TextureId = Guid.NewGuid() })
             .ToArray();
         scene.AddOrUpdate(CreateObject(Guid.NewGuid(), Vector3.Zero) with
         {
-            // A half-circle profile is an open arc, so the viewer generates profile cuts.
-            Parameters = new WorldPrimitiveParameters { ProfileCurve = 0x05 },
+            // A box cut to its last three sides (profile begin 0.25) has an open profile: top cap 0,
+            // sides 1-3, bottom cap 4, then the profile-begin and profile-end cut faces 5 and 6.
+            Parameters = new WorldPrimitiveParameters { ProfileBegin = 12500 },
             FaceMaterials = materials,
         });
         var mesh = WorldMeshBuilder.Build(scene.Capture(), Vector3.Zero, 10);
 
-        // The two profile cuts follow the side, end cap and begin cap slots.
+        var cutFaces = new[] { 5, 6 };
         var cutUvs = mesh.Vertices
-            .Where(vertex => vertex.MaterialSlot is 4 or 5)
+            .Where(vertex => cutFaces.Contains(mesh.MaterialFaceIndices[vertex.MaterialSlot]))
             .Select(vertex => vertex.TextureCoordinate)
             .ToArray();
         Assert.NotEmpty(cutUvs);
@@ -3450,7 +3459,6 @@ public sealed class WorldSceneTests
                 .Select(vertex => vertex.TextureCoordinate)
                 .ToArray();
             Assert.NotEmpty(uvs);
-            Assert.Contains(uvs, uv => Vector2.Distance(uv, new Vector2(0.5f, 0.5f)) < 0.001f);
             foreach (var corner in new[]
             {
                 new Vector2(0, 0),
@@ -3622,9 +3630,10 @@ public sealed class WorldSceneTests
             var face = mesh.MaterialFaceIndices[vertex.MaterialSlot];
             Assert.InRange(face, 0, materials.Length - 1);
             var coordinate = vertex.TextureCoordinate1;
-            // Flat profiles repeat the texture once per side (four for a square, three for a triangle).
-            Assert.InRange(coordinate.X, 0, 4);
-            Assert.InRange(coordinate.Y, 0, 1);
+            // Flat profile sides reset U per side; caps map the profile point (x + 0.5, y + 0.5), whose
+            // corners land within a float epsilon of 0 and 1 as in the official viewer.
+            Assert.InRange(coordinate.X, -1e-5f, 1 + 1e-5f);
+            Assert.InRange(coordinate.Y, -1e-5f, 1 + 1e-5f);
         });
     }
 

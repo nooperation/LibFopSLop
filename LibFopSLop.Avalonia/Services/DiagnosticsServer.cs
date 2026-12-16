@@ -3644,6 +3644,7 @@ namespace LibFopSLop.Avalonia.Services
                         proxyVertices = row.ProxyVertices,
                         wornObjects = row.WornObjects,
                         clouded = row.Clouded,
+                        cloudReason = row.Clouded ? _viewModel.AvatarCloudReason(row.Id) : null,
                         jelly = _viewModel.JellyAvatarColors.ContainsKey(row.Id),
                         hidden = _viewModel.HiddenAvatars.Contains(row.Id),
                         renderMode = _viewModel.AvatarRenderModeFor(row.Id).ToString(),

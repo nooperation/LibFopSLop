@@ -24,6 +24,22 @@ namespace LibFopSLop.Avalonia.World
                 coordinates.X * sine + coordinates.Y * cosine);
             return rotated * Scale + Offset;
         }
+
+        /// <summary>
+        /// The KHR_texture_transform form the official shader uses for glTF/PBR transforms
+        /// (textureUtilV.glsl khr_texture_transform: offset * rotation * scale, whose rotation matrix
+        /// turns by -rotation): uv' = offset + R(-rotation) * (scale * uv). Coordinates are in glTF's
+        /// top-left UV space.
+        /// </summary>
+        public Vector2 ApplyGltf(Vector2 coordinates)
+        {
+            var cosine = MathF.Cos(Rotation);
+            var sine = MathF.Sin(Rotation);
+            var scaled = coordinates * Scale;
+            return new Vector2(
+                (scaled.X * cosine) + (scaled.Y * sine),
+                (-scaled.X * sine) + (scaled.Y * cosine)) + Offset;
+        }
     }
 
     /// <summary>
@@ -283,6 +299,32 @@ namespace LibFopSLop.Avalonia.World
 
         public bool UsesUnsupportedBumpPlaceholder => Bump != 0 && NormalTextureId == Guid.Empty;
 
+        /// <summary>The viewer's default prim texture (IMG_PLYWOOD), also the TextureEntry default.</summary>
+        public static Guid DefaultTextureId { get; } = new("89556747-24cb-43ed-920b-47caed15465f");
+
+        /// <summary>
+        /// The face material used when a TextureEntry cannot be decoded: plain white with the default
+        /// texture, never a tint derived from the prim's physics material (G25).
+        /// </summary>
+        public static WorldSurfaceMaterial TextureEntryDecodeFallback { get; } = new()
+        {
+            TextureId = DefaultTextureId,
+            Color = Vector4.One,
+        };
+
+        /// <summary>
+        /// True for a face the official viewer leaves out of every render pool: an alpha-blended face
+        /// with zero alpha and zero glow (LLVOVolume::rebuildGeom, llvovolume.cpp ~5990: "only treat as
+        /// alpha in the pipeline if &lt; 100% transparent"). It stays pickable and is drawn only by the
+        /// Highlight Transparent overlay (LLDrawPoolAlpha::sShowDebugAlpha). Mask faces go to the
+        /// simple pool officially, so they are not included; neither are water or invisiprim faces.
+        /// </summary>
+        public bool IsFullyTransparent => Color.W <= 0f
+            && Glow <= 0f
+            && AlphaMode != WorldAlphaMode.Mask
+            && IsWater == false
+            && WaterExclusion == false;
+
         public bool UsesUnsupportedPbrEmissiveTexturePlaceholder => PbrEmissiveTextureId != Guid.Empty;
 
         /// <summary>
@@ -312,14 +354,23 @@ namespace LibFopSLop.Avalonia.World
             var transform = GetShaderTextureTransform();
             if (FlipTextureInputV == false)
             {
-                return transform.Apply(surfaceCoordinate);
+                return ApplyTransform(transform, surfaceCoordinate);
             }
 
             // glTF/KHR transforms are authored in the asset's top-left UV space. The shader flips the
             // SL surface coordinate into that space before applying the transform; convert the result
-            // back to the bottom-left texture space that llDetectedTouchUV uses.
-            var gltf = transform.Apply(new Vector2(surfaceCoordinate.X, 1 - surfaceCoordinate.Y));
+            // back to the bottom-left texture space that llDetectedTouchUV uses (texture_transform).
+            var gltf = ApplyTransform(transform, new Vector2(surfaceCoordinate.X, 1 - surfaceCoordinate.Y));
             return new Vector2(gltf.X, 1 - gltf.Y);
+        }
+
+        // Legacy texture-entry transforms use the centred legacy form; glTF/PBR transforms use
+        // KHR_texture_transform (G24).
+        private Vector2 ApplyTransform(WorldTextureTransform transform, Vector2 coordinates)
+        {
+            return UsesCenteredTextureTransform
+                ? transform.Apply(coordinates)
+                : transform.ApplyGltf(coordinates);
         }
 
         /// <summary>Like <see cref="GetShaderTextureTransform()"/> with the prim's texture animation applied.</summary>

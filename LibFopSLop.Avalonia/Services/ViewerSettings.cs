@@ -100,11 +100,21 @@ namespace LibFopSLop.Avalonia.Services
         public bool WorldDynamicRenderResolution { get; set; }
 
         /// <summary>
-        /// Renders the 3D scene to a half-float target and applies exposure + ACES Hill tone mapping
-        /// before sRGB encoding, matching the official HDR post pipeline. Off by default; GPUs that
-        /// cannot render to RGBA16F fall back to the LDR target automatically.
+        /// Renders the 3D scene to a half-float target and applies the official HDR post pipeline
+        /// (RenderHDREnabled, default on): probe-ambiance skies get exposure + ACES Hill at
+        /// RenderTonemapMix 0.7, classic skies the legacy gamma curve. GPUs that cannot render to
+        /// RGBA16F fall back to the LDR target automatically.
         /// </summary>
-        public bool WorldTonemap { get; set; }
+        public bool WorldTonemap { get; set; } = true;
+
+        /// <summary>
+        /// Revision of the render defaults this file was last saved with. Files from before
+        /// <see cref="CurrentRenderDefaultsRevision"/> are migrated once on load (HDR on).
+        /// </summary>
+        public int? RenderDefaultsRevision { get; set; }
+
+        /// <summary>1: WorldTonemap (RenderHDREnabled) defaults to on.</summary>
+        public const int CurrentRenderDefaultsRevision = 1;
 
         /// <summary>
         /// Anti-aliasing mode: 0 = none, 1 = FXAA (this client's historical post pass), 2 = SMAA
@@ -312,6 +322,7 @@ namespace LibFopSLop.Avalonia.Services
             try
             {
                 Directory.CreateDirectory(SettingsDirectory);
+                RenderDefaultsRevision = CurrentRenderDefaultsRevision;
                 var json = JsonSerializer.Serialize(this, SerializerOptions);
                 var temporary = SettingsPath + ".tmp";
                 File.WriteAllText(temporary, json);
@@ -350,8 +361,23 @@ namespace LibFopSLop.Avalonia.Services
             };
         }
 
+        /// <summary>
+        /// Moves a settings file saved before the current render defaults onto them once: older files
+        /// stored the old WorldTonemap default (off), which would otherwise pin the LDR look forever.
+        /// </summary>
+        internal static void MigrateRenderDefaults(ViewerSettings settings)
+        {
+            if ((settings.RenderDefaultsRevision ?? 0) < 1)
+            {
+                settings.WorldTonemap = true;
+            }
+
+            settings.RenderDefaultsRevision = CurrentRenderDefaultsRevision;
+        }
+
         private static ViewerSettings Sanitize(ViewerSettings settings)
         {
+            MigrateRenderDefaults(settings);
             settings.UiScale = settings.EffectiveUiScale;
             settings.SelfVoicingRate = Math.Clamp(settings.SelfVoicingRate, -10, 10);
             settings.SelfVoicingVolume = Math.Clamp(settings.SelfVoicingVolume, 0, 100);

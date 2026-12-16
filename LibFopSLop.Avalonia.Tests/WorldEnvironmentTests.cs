@@ -731,6 +731,108 @@ namespace LibFopSLop.Avalonia.Tests
             };
         }
 
+        [Fact]
+        public void ResolveClassifiesClassicAndProbeAmbianceSkies()
+        {
+            // llsettingsvo.cpp:810: a sky without reflection_probe_ambiance is a classic sky with
+            // sky_hdr_scale 1; with a non-zero ambiance the HDR scale is sqrt(gamma) * 2.
+            var classic = WorldEnvironment.Resolve(
+                CreateSettings((0, "a", Frame([0, 0, 0, 1], [1, 1, 1, 0], [0.2f, 0.2f, 0.2f], [0.3f, 0.3f, 0.3f]))),
+                Epoch,
+                forcedPosition: 0);
+            Assert.NotNull(classic);
+            Assert.True(classic!.ClassicSky);
+            Assert.Equal(0f, classic.ReflectionProbeAmbiance);
+            Assert.Equal(1f, classic.SkyGamma, 4);
+            Assert.Equal(1f, classic.SkyHdrScale, 4);
+
+            var probe = WorldEnvironment.Resolve(
+                CreateSettings((0, "a", WithEntries(
+                    Frame([0, 0, 0, 1], [1, 1, 1, 0], [0.2f, 0.2f, 0.2f], [0.3f, 0.3f, 0.3f]),
+                    ("reflection_probe_ambiance", 0.5),
+                    ("gamma", 2.25)))),
+                Epoch,
+                forcedPosition: 0);
+            Assert.NotNull(probe);
+            Assert.False(probe!.ClassicSky);
+            Assert.Equal(0.5f, probe.ReflectionProbeAmbiance, 4);
+            Assert.Equal(2.25f, probe.SkyGamma, 4);
+            Assert.Equal(3f, probe.SkyHdrScale, 4);
+        }
+
+        [Fact]
+        public void ResolveUsesTheOfficialNightSkySunlightAndFogGlow()
+        {
+            // Sun below the horizon (rotated 90 degrees about +Y), moon on the horizon. skyF.glsl
+            // takes moonlight_color * 0.7 with no moon brightness; the fog glow factor is
+            // moon_brightness * 0.25 (getSunMoonGlowFactor) and the sky glow factor 0.
+            var lighting = WorldEnvironment.Resolve(
+                CreateSettings((0, "a", Frame(
+                    [0, 0.70710677f, 0, 0.70710677f],
+                    [0.8f, 0.6f, 0.4f, 0],
+                    [0.2f, 0.2f, 0.2f],
+                    [0.3f, 0.3f, 0.3f],
+                    moonRotation: [0, 0, 0, 1],
+                    moonBrightness: 0.4f))),
+                Epoch,
+                forcedPosition: 0);
+            Assert.NotNull(lighting);
+            Assert.False(lighting!.SunIsUp);
+            Assert.True(lighting.MoonIsUp);
+            AssertVector(new Vector3(0.56f, 0.42f, 0.28f), lighting.AtmosphereSunlight);
+            Assert.Equal(0f, lighting.AtmosphereSunGlowFactor, 4);
+            Assert.Equal(0.1f, lighting.AtmosphereFogGlowFactor, 4);
+            // The deferred light keeps the full sunlight colour (the moon shares it).
+            AssertVector(new Vector3(0.8f, 0.6f, 0.4f), lighting.DeferredSunlight);
+        }
+
+        [Fact]
+        public void DeferredSunlightIsNormalizedAndClamped()
+        {
+            // pipeline.cpp setupHWLights: scale so the largest channel is 1, then clamp.
+            AssertVector(new Vector3(1f, 0.5f, 0.25f), WorldEnvironmentLighting.ClampDeferredColor(new Vector3(4f, 2f, 1f)));
+            AssertVector(new Vector3(0.5f, 0f, 0.25f), WorldEnvironmentLighting.ClampDeferredColor(new Vector3(0.5f, -1f, 0.25f)));
+        }
+
+        [Fact]
+        public void AmblitFollowsCalcAtmosphericVars()
+        {
+            // pow(ambient + (1 - ambient) * cloud_shadow * 0.5, 0.9) * 0.57.
+            var amblit = WorldEnvironment.ComputeAmblit(new Vector3(0.25f), 0.2699f);
+            var expected = MathF.Pow(0.25f + 0.75f * 0.2699f * 0.5f, 0.9f) * 0.57f;
+            Assert.Equal(expected, amblit.X, 5);
+            Assert.Equal(expected, amblit.Z, 5);
+            Assert.Equal(0.57f, WorldEnvironment.ComputeAmblit(Vector3.One, 0f).Y, 5);
+        }
+
+        [Fact]
+        public void SunlitIsLinearisedOnlyForProbeAmbianceSkies()
+        {
+            var frame = Frame([0, -0.38268343f, 0, 0.9238795f], [0.9f, 0.8f, 0.7f, 0], [0.2f, 0.2f, 0.2f], [0.3f, 0.3f, 0.3f]);
+            var classic = WorldEnvironment.Resolve(CreateSettings((0, "a", frame)), Epoch, forcedPosition: 0)!;
+            var probe = WorldEnvironment.Resolve(
+                CreateSettings((0, "a", WithEntries(frame, ("reflection_probe_ambiance", 1.0)))),
+                Epoch,
+                forcedPosition: 0)!;
+            var classicSunlit = WorldEnvironment.ComputeSunlit(classic);
+            var probeSunlit = WorldEnvironment.ComputeSunlit(probe);
+            Assert.True(classicSunlit.X > 0f && classicSunlit.X <= 0.9f);
+            Assert.Equal(WorldEnvironment.SrgbToLinear(classicSunlit.X), probeSunlit.X, 5);
+            Assert.Equal(0.5f, WorldEnvironment.SrgbToLinear(0.735356983f), 4);
+        }
+
+        private static LlsdXml.Value WithEntries(LlsdXml.Value frame, params (string Key, double Value)[] extra)
+        {
+            var map = Assert.IsType<LlsdXml.Map>(frame);
+            var entries = new Dictionary<string, LlsdXml.Value>(map.Entries);
+            foreach (var (key, value) in extra)
+            {
+                entries[key] = new LlsdXml.Scalar<double>(value);
+            }
+
+            return new LlsdXml.Map(entries);
+        }
+
         private static EnvironmentSettings CreateSettings(params (double Position, string Key, LlsdXml.Value Frame)[] frames)
         {
             var keyframes = frames

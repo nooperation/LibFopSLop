@@ -48,9 +48,23 @@ namespace LibFopSLop.Avalonia.Character
 
         public static Guid BakedHair { get; } = new("09aac1fb-6bce-0bee-7d44-caac6dbb6c63");
 
+        /// <summary>IMG_DEFAULT, the placeholder the official viewer shows for a texture it has no id for.</summary>
+        public static Guid ImageDefault { get; } = new("d2114404-dd59-4a4d-8e6c-49359e91bbf0");
+
         public static bool IsRenderable(Guid textureId)
         {
             return textureId != Guid.Empty && textureId != Invisible && textureId != DefaultAvatar;
+        }
+
+        /// <summary>
+        /// LLVOAvatar::isTextureDefined for a bake slot: any id other than IMG_DEFAULT_AVATAR and IMG_DEFAULT
+        /// is defined, so IMG_INVISIBLE (an alpha-hidden body under a mesh body) does not hold the avatar
+        /// in the loading cloud. A null id is also defined there: agents that never bake (bots) render
+        /// untextured instead of staying a cloud forever.
+        /// </summary>
+        public static bool IsBakeDefined(Guid textureId)
+        {
+            return textureId != DefaultAvatar && textureId != ImageDefault;
         }
 
         /// <summary>
@@ -131,6 +145,15 @@ namespace LibFopSLop.Avalonia.Character
         {
             return s_defaultDefinition.Value.Skeleton.CreatePose();
         }
+
+        private static readonly Lazy<SecondLifeSkeletonPose> s_restPose = new(CreateDefaultPose);
+
+        /// <summary>
+        /// The shared default-skeleton rest pose. Read-only: rigged meshes of an avatar that has no published
+        /// pose yet are skinned through it instead of an identity palette (which would draw them in bind
+        /// space at the region origin, metres across).
+        /// </summary>
+        public static SecondLifeSkeletonPose RestPose => s_restPose.Value;
 
         public static SecondLifeSkeletonPose BuildPoseDefault(
             ReadOnlySpan<byte> visualParameters,

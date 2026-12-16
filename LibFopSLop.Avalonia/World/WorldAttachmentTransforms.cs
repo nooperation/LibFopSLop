@@ -31,10 +31,21 @@ namespace LibFopSLop.Avalonia.World
             var pointPosition = jointOverrides is not null && jointOverrides.TryGetAttachmentPointPosition(attachmentPoint.Name, out var overriddenPosition)
                 ? overriddenPosition
                 : attachmentPoint.Position;
-            var point = SecondLifeSkeleton.CreateRotation(attachmentPoint.RotationDegrees)
-                * Matrix4x4.CreateTranslation(pointPosition);
             var skeleton = SecondLifeAvatarGeometryBuilder.Skeleton;
             var boneIndex = skeleton.IndexOf(attachmentPoint.Joint);
+            // LLXformMatrix::update: joints set mScaleChildOffset, so a child's (the attachment point's)
+            // offset is scaled by the parent joint's own scale before the parent's world rotation.
+            if (boneIndex >= 0 && boneIndex < pose.LocalScales.Length)
+            {
+                var jointScale = pose.LocalScales[boneIndex];
+                if (float.IsFinite(jointScale.X + jointScale.Y + jointScale.Z))
+                {
+                    pointPosition *= jointScale;
+                }
+            }
+
+            var point = SecondLifeSkeleton.CreateRotation(attachmentPoint.RotationDegrees)
+                * Matrix4x4.CreateTranslation(pointPosition);
             var bone = boneIndex >= 0
                 ? pose.WorldRotations[boneIndex] * Matrix4x4.CreateTranslation(pose.WorldPositions[boneIndex])
                 : Matrix4x4.Identity;

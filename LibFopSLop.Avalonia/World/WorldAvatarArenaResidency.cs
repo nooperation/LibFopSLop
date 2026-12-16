@@ -7,8 +7,12 @@ namespace LibFopSLop.Avalonia.World
     /// </summary>
     public readonly record struct WorldAvatarMeshSegment(Guid AvatarId, int RootIndex, int VertexStart, int VertexCount, object? ContentKey);
 
-    /// <summary>The part of a draw batch the arena bookkeeping needs: its avatar root and index range.</summary>
-    public readonly record struct WorldAvatarBatchRange(int SkinRoot, int StartIndex, int IndexCount);
+    /// <summary>
+    /// The part of a draw batch the arena bookkeeping needs: its avatar root, index range and the material it
+    /// draws with. A resident segment is reused only when each batch keeps its count and material, so two
+    /// equal-sized batches that swap order cannot draw each other's triangles (A9).
+    /// </summary>
+    public readonly record struct WorldAvatarBatchRange(int SkinRoot, int StartIndex, int IndexCount, object? Material = null);
 
     /// <summary>
     /// How one overlay upload maps onto the shared remote-avatar GPU arena: which segment every batch belongs
@@ -48,6 +52,9 @@ namespace LibFopSLop.Avalonia.World
         /// <summary>Index count per batch.</summary>
         public int[] BatchIndexCounts { get; init; } = [];
 
+        /// <summary>Material per batch (null when the caller does not supply one).</summary>
+        public object?[] BatchMaterials { get; init; } = [];
+
         public int UploadSegments { get; init; }
 
         public int ReusedSegments { get; init; }
@@ -86,6 +93,7 @@ namespace LibFopSLop.Avalonia.World
             public int VertexCount;
             public long[] BatchStarts = [];
             public int[] BatchCounts = [];
+            public object?[] BatchMaterials = [];
             public bool Live;
         }
 
@@ -304,6 +312,7 @@ namespace LibFopSLop.Avalonia.World
             var indexCounts = new int[segmentArray.Length];
             var batchStarts = new int[batches.Count];
             var batchCounts = new int[batches.Count];
+            var batchMaterials = new object?[batches.Count];
             long expectedIndex = 0;
             for (var index = 0; index < batches.Count; index++)
             {
@@ -315,6 +324,7 @@ namespace LibFopSLop.Avalonia.World
 
                 batchStarts[index] = batch.StartIndex;
                 batchCounts[index] = batch.IndexCount;
+                batchMaterials[index] = batch.Material;
                 expectedIndex += batch.IndexCount;
                 if (segmentByRoot.TryGetValue(batch.SkinRoot, out var segmentIndex) == false
                     || segmentArray[segmentIndex].VertexCount == 0)
@@ -384,6 +394,7 @@ namespace LibFopSLop.Avalonia.World
                 BatchGpuStarts = new int[batches.Count],
                 BatchStartIndexes = batchStarts,
                 BatchIndexCounts = batchCounts,
+                BatchMaterials = batchMaterials,
                 UploadSegments = uploadSegments,
                 ReusedSegments = reusedSegments,
                 UploadVertices = uploadVertices,
@@ -476,12 +487,14 @@ namespace LibFopSLop.Avalonia.World
                     var segment = plan.Segments[index];
                     var starts = new long[batchIndexes.Length];
                     var counts = new int[batchIndexes.Length];
+                    var materials = new object?[batchIndexes.Length];
                     var running = plan.IndexStarts[index];
                     for (var batch = 0; batch < batchIndexes.Length; batch++)
                     {
                         var count = plan.BatchIndexCounts[batchIndexes[batch]];
                         starts[batch] = running;
                         counts[batch] = count;
+                        materials[batch] = plan.BatchMaterials[batchIndexes[batch]];
                         running += count;
                     }
 
@@ -492,6 +505,7 @@ namespace LibFopSLop.Avalonia.World
                         VertexCount = segment.VertexCount,
                         BatchStarts = starts,
                         BatchCounts = counts,
+                        BatchMaterials = materials,
                     };
                 }
 
@@ -554,12 +568,14 @@ namespace LibFopSLop.Avalonia.World
 
                 var starts = new long[batchIndexes.Length];
                 var counts = new int[batchIndexes.Length];
+                var materials = new object?[batchIndexes.Length];
                 for (var batch = 0; batch < batchIndexes.Length; batch++)
                 {
                     var batchIndex = batchIndexes[batch];
                     var start = plan.BatchStartIndexes[batchIndex];
                     starts[batch] = start;
                     counts[batch] = plan.BatchIndexCounts[batchIndex];
+                    materials[batch] = plan.BatchMaterials[batchIndex];
                     plan.BatchGpuStarts[batchIndex] = start;
                 }
 
@@ -571,6 +587,7 @@ namespace LibFopSLop.Avalonia.World
                     VertexCount = segment.VertexCount,
                     BatchStarts = starts,
                     BatchCounts = counts,
+                    BatchMaterials = materials,
                     Live = true,
                 });
             }
@@ -637,7 +654,15 @@ namespace LibFopSLop.Avalonia.World
 
             for (var index = 0; index < batchIndexes.Length; index++)
             {
-                if (entry.BatchCounts[index] != batches[batchIndexes[index]].IndexCount)
+                var batch = batches[batchIndexes[index]];
+                if (entry.BatchCounts[index] != batch.IndexCount)
+                {
+                    return false;
+                }
+
+                // A9: equal counts are not enough; the batch must also draw with the same material.
+                var residentMaterial = index < entry.BatchMaterials.Length ? entry.BatchMaterials[index] : null;
+                if (Equals(residentMaterial, batch.Material) == false)
                 {
                     return false;
                 }

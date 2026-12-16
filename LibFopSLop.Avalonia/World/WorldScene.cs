@@ -533,6 +533,11 @@ namespace LibFopSLop.Avalonia.World
         private long _avatarMotionBumps;
         private long _cachedStaticTimestamp;
         private long _cachedStaticAvatarMotionBumps;
+        // Motion frames that moved a flexible, rigged (animesh) or glTF-animated prim, or the root of a
+        // linkset holding one. The dynamic build bakes those in world space from the snapshot, so a
+        // motion-tolerant basis would draw them up to the tolerance behind their moving root (S16).
+        private long _worldSpaceDynamicMotionBumps;
+        private long _cachedStaticWorldSpaceDynamicMotionBumps;
         private long _dynamicBasisReuses;
         private long _snapshotContentVersion;
         private WorldSceneSnapshot? _cachedStaticSnapshot;
@@ -994,6 +999,55 @@ namespace LibFopSLop.Avalonia.World
         }
 
         // LLViewerObject motion interpolation constants (llviewerobject.cpp:129-143).
+        // LLViewerObject::applyAngularVelocity: omega.magVecSquared() > 0.00001f.
+        internal const float SpinThresholdSquared = 0.00001f;
+
+        /// <summary>
+        /// Per-object llTargetOmega state (LLViewerObject::mPreviousRotation / mAngularVelocityRot):
+        /// the last simulator rotation and the spin accumulated on top of it since then.
+        /// </summary>
+        private readonly record struct SpinState(Quaternion ServerRotation, Quaternion Accumulated);
+
+        private readonly Dictionary<Guid, SpinState> _spinStates = [];
+
+        /// <summary>
+        /// Ports the rotation branch of LLViewerObject::processUpdateMessage (llviewerobject.cpp
+        /// ~2350): a non-physical object whose update repeats the previous simulator rotation keeps the
+        /// client-side llTargetOmega spin (new_rot * mAngularVelocityRot); a new simulator rotation, or
+        /// an omega change on a physical object, resets it. A re-add of the presented pose (the
+        /// incoming rotation equals the stored, already-spun one) leaves the state untouched.
+        /// Caller holds the lock.
+        /// </summary>
+        private WorldSceneObject ApplyAccumulatedSpinLocked(WorldSceneObject? existing, WorldSceneObject incoming)
+        {
+            if (existing is null
+                || _spinStates.TryGetValue(incoming.Id, out var spin) == false
+                || incoming.Rotation == existing.Rotation)
+            {
+                return incoming;
+            }
+
+            if (incoming.Rotation != spin.ServerRotation)
+            {
+                // A new simulator rotation: resetRot().
+                _spinStates.Remove(incoming.Id);
+                return incoming;
+            }
+
+            if (incoming.AngularVelocity != existing.AngularVelocity
+                && (incoming.Flags & LibFopSLop.Client.ObjectFlags.Physics) != 0)
+            {
+                _spinStates.Remove(incoming.Id);
+                return incoming;
+            }
+
+            // LL new_rot * mAngularVelocityRot applies new_rot first; Multiply(a, b) applies b first.
+            return incoming with
+            {
+                Rotation = Quaternion.Normalize(Quaternion.Multiply(spin.Accumulated, incoming.Rotation)),
+            };
+        }
+
         private const float MotionPhysicsTimestep = 1f / 45f;
         private const double MotionPhaseOutSeconds = 2.0;
         private const double MotionStopSeconds = 3.0;
@@ -1026,6 +1080,7 @@ namespace LibFopSLop.Avalonia.World
             var now = nowTimestamp ?? Stopwatch.GetTimestamp();
             var advanced = 0;
             var avatarMotion = false;
+            var worldSpaceDynamicMotion = false;
             lock (_gate)
             {
                 if (_movingObjectCount == 0)
@@ -1051,7 +1106,9 @@ namespace LibFopSLop.Avalonia.World
                     var velocity = worldObject.Velocity;
                     var acceleration = worldObject.Acceleration;
                     var angularVelocity = worldObject.AngularVelocity;
-                    var spins = angularVelocity.LengthSquared() > 0.00000001f;
+                    // applyAngularVelocity spins only above 0.00001 squared magnitude, so the
+                    // quantisation noise of a zero omega (about 1e-3 rad/s per axis) stays still.
+                    var spins = angularVelocity.LengthSquared() > SpinThresholdSquared;
                     if (linearRoot == false && spins == false)
                     {
                         continue;
@@ -1104,6 +1161,18 @@ namespace LibFopSLop.Avalonia.World
                         // LLViewerObject does new_rot * dQ; System.Numerics Multiply(a, b) applies b
                         // first, so Multiply(delta, rotation) spins the existing pose by the delta.
                         rotation = Quaternion.Normalize(Quaternion.Multiply(delta, rotation));
+
+                        // mAngularVelocityRot *= dQ: remember the spin so an update that repeats the
+                        // simulator rotation re-applies it instead of snapping back (S10).
+                        if (_spinStates.TryGetValue(pair.Key, out var spinState) == false)
+                        {
+                            spinState = new SpinState(worldObject.Rotation, Quaternion.Identity);
+                        }
+
+                        _spinStates[pair.Key] = spinState with
+                        {
+                            Accumulated = Quaternion.Normalize(Quaternion.Multiply(delta, spinState.Accumulated)),
+                        };
                     }
 
                     // Overwriting an existing value during enumeration does not invalidate the
@@ -1116,6 +1185,13 @@ namespace LibFopSLop.Avalonia.World
                     };
                     _objectsVersion++;
                     advanced++;
+                    if (worldSpaceDynamicMotion == false
+                        && (IsWorldSpaceDynamic(worldObject) == true
+                            || SubtreeHasWorldSpaceDynamicLocked(worldObject.LocalId, 0) == true))
+                    {
+                        worldSpaceDynamicMotion = true;
+                    }
+
                     if (avatarMotion == false
                         && (IsAvatarOrAttachmentLocked(worldObject) == true
                             || (linearStep > 0f && CarriesSeatedAvatarLocked(worldObject.LocalId, 0) == true)))
@@ -1133,6 +1209,11 @@ namespace LibFopSLop.Avalonia.World
                     if (avatarMotion == true)
                     {
                         _avatarMotionBumps++;
+                    }
+
+                    if (worldSpaceDynamicMotion == true)
+                    {
+                        _worldSpaceDynamicMotionBumps++;
                     }
                 }
             }
@@ -1250,6 +1331,8 @@ namespace LibFopSLop.Avalonia.World
                         FaceMaterials = materials,
                     };
                 }
+
+                worldObject = ApplyAccumulatedSpinLocked(existing, worldObject);
 
                 if (existing == worldObject)
                 {
@@ -1443,14 +1526,15 @@ namespace LibFopSLop.Avalonia.World
                                 existing?.Position,
                                 worldObject,
                                 parentChanged: existing is not null && existing.ParentLocalId != worldObject.ParentLocalId);
-                            if (existing is null)
+                            if (existing is null
+                                || existing.LocalId != worldObject.LocalId)
                             {
-                                // Children can stream before their parent. Their earlier fallback
-                                // geometry and their now-resolved cells both need a rebuild.
+                                // Children can stream before their parent; they were hidden as
+                                // orphans, and their now-resolved cells need a rebuild (findOrphans).
                                 MarkChildStaticCellsLocked(
                                     worldObject.LocalId,
                                     resolveCurrent: true,
-                                    markFallback: true);
+                                    markFallback: false);
                             }
                         }
                     }
@@ -1840,6 +1924,44 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
+        /// <summary>
+        /// Prims the dynamic build bakes in world space from the snapshot instead of drawing with a live
+        /// per-frame model transform: flexible prims, rigged meshes (animesh) and glTF-animated meshes.
+        /// </summary>
+        private static bool IsWorldSpaceDynamic(WorldSceneObject worldObject)
+        {
+            return WorldVolumeMeshBuilder.IsFlexible(worldObject)
+                || worldObject.Geometry?.Skin is not null
+                || worldObject.Geometry?.GltfAnimation is not null;
+        }
+
+        /// <summary>True when a prim linked below <paramref name="parentLocalId"/> is world-space dynamic. Caller holds the lock.</summary>
+        private bool SubtreeHasWorldSpaceDynamicLocked(uint parentLocalId, int depth)
+        {
+            if (parentLocalId == 0
+                || depth >= 8
+                || _childIdsByParentLocalId.TryGetValue(parentLocalId, out var childIds) == false)
+            {
+                return false;
+            }
+
+            foreach (var childId in childIds)
+            {
+                if (_objects.TryGetValue(childId, out var child) == false)
+                {
+                    continue;
+                }
+
+                if (IsWorldSpaceDynamic(child) == true
+                    || (child.LocalId != parentLocalId && SubtreeHasWorldSpaceDynamicLocked(child.LocalId, depth + 1) == true))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         /// <summary>True when an avatar sits on this prim or on any prim linked below it. Caller holds the lock.</summary>
         private bool CarriesSeatedAvatarLocked(uint parentLocalId, int depth)
         {
@@ -1974,9 +2096,9 @@ namespace LibFopSLop.Avalonia.World
         /// Marks the static cells affected by an object add, update or removal. A linked child's
         /// linkset-local transform is resolved through its ancestors so a child edit only rebuilds the
         /// cells that actually held its old and new geometry. When an ancestor has not streamed yet the
-        /// builder falls back to the linkset-local transform, so the fallback cells are marked instead
-        /// of clearing the whole cache; the parent's own add/remove invalidates the descendant subtree
-        /// (<see cref="MarkChildStaticCellsLocked"/>), so a later-resolved position is rebuilt too.
+        /// prim is an orphan that no build draws, so nothing is marked; the parent's own add/remove
+        /// invalidates the descendant subtree (<see cref="MarkChildStaticCellsLocked"/>), so the
+        /// resolved position is rebuilt once the chain completes.
         /// Reparenting keeps the clear-everything fallback. Caller holds the lock.
         /// </summary>
         private void MarkObjectStaticCellsLocked(Vector3? oldPosition, WorldSceneObject updated, bool parentChanged = false)
@@ -1997,10 +2119,10 @@ namespace LibFopSLop.Avalonia.World
                     return;
                 }
 
-                // Parent chain incomplete: this is the position the builder uses for the prim too.
+                // Parent chain incomplete: the builders hide orphans (WorldSnapshotIndex.IsOrphan,
+                // LLViewerObjectList::orphanize), so no cell holds this prim. The parent's add
+                // marks the subtree's resolved cells when it arrives.
                 _staticCellUnresolvedChildMarks++;
-                MarkStaticCellLocked(oldPosition ?? updated.Position);
-                MarkStaticCellLocked(updated.Position);
                 return;
             }
 
@@ -2172,6 +2294,7 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 _objects.Remove(id);
+                _spinStates.Remove(id);
                 _objectsVersion++;
 
                 if (_objectIdsByLocalId.TryGetValue(removed.LocalId, out var mappedId) == true && mappedId == id)
@@ -2180,15 +2303,10 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 RemoveChildLocked(removed.ParentLocalId, id);
-                if (IsAvatarOrAttachmentLocked(removed) == false)
-                {
-                    // With the parent gone the static builder places the remaining descendants at their
-                    // linkset-local transforms, so those fallback cells must rebuild too.
-                    MarkChildStaticCellsLocked(removed.LocalId, resolveCurrent: false, markFallback: true);
-                }
-                // Children keyed by this object's local id stay in the object table but are no longer
-                // reachable from an avatar; a later parent update reattaches them.
-                _childIdsByParentLocalId.Remove(removed.LocalId);
+                // The parent->children index is keyed by the children's own ParentLocalId, so it stays
+                // while they remain: the orphaned descendants are hidden by the builders, and when the
+                // parent streams back its add re-marks their cells and the avatar forest reaches them
+                // again. Dropping the list here lost attachments and tore moving linksets apart (S2).
 
                 if (WorldVolumeMeshBuilder.IsFlexible(removed))
                 {
@@ -3702,6 +3820,7 @@ namespace LibFopSLop.Avalonia.World
             lock (_gate)
             {
                 _objects.Clear();
+                _spinStates.Clear();
                 _objectsVersion++;
                 _objectIdsByLocalId.Clear();
                 _childIdsByParentLocalId.Clear();
@@ -3815,6 +3934,7 @@ namespace LibFopSLop.Avalonia.World
             {
                 MarkAllStaticCellsLocked();
                 _objects.Clear();
+                _spinStates.Clear();
                 _objectsVersion++;
                 _objectIdsByLocalId.Clear();
                 _childIdsByParentLocalId.Clear();
@@ -4061,6 +4181,7 @@ namespace LibFopSLop.Avalonia.World
                         _cachedStaticKey = key;
                         _cachedStaticTimestamp = Stopwatch.GetTimestamp();
                         _cachedStaticAvatarMotionBumps = _avatarMotionBumps;
+                        _cachedStaticWorldSpaceDynamicMotionBumps = _worldSpaceDynamicMotionBumps;
                         _hasCachedStatic = true;
                     }
 
@@ -4084,6 +4205,7 @@ namespace LibFopSLop.Avalonia.World
                 _cachedStaticKey = key;
                 _cachedStaticTimestamp = Stopwatch.GetTimestamp();
                 _cachedStaticAvatarMotionBumps = _avatarMotionBumps;
+                _cachedStaticWorldSpaceDynamicMotionBumps = _worldSpaceDynamicMotionBumps;
                 _hasCachedStatic = true;
                 return snapshot;
             }
@@ -4122,6 +4244,7 @@ namespace LibFopSLop.Avalonia.World
                     _cachedStaticKey = key;
                     _cachedStaticTimestamp = Stopwatch.GetTimestamp();
                     _cachedStaticAvatarMotionBumps = _avatarMotionBumps;
+                    _cachedStaticWorldSpaceDynamicMotionBumps = _worldSpaceDynamicMotionBumps;
                     _hasCachedStatic = true;
                 }
 
@@ -4198,6 +4321,7 @@ namespace LibFopSLop.Avalonia.World
                     _cachedStaticKey = key;
                     _cachedStaticTimestamp = Stopwatch.GetTimestamp();
                     _cachedStaticAvatarMotionBumps = _avatarMotionBumps;
+                    _cachedStaticWorldSpaceDynamicMotionBumps = _worldSpaceDynamicMotionBumps;
                     _hasCachedStatic = true;
                 }
 
@@ -4373,6 +4497,9 @@ namespace LibFopSLop.Avalonia.World
         {
             return _hasCachedStatic == true
                 && (requireStillAvatars == false || _cachedStaticAvatarMotionBumps == _avatarMotionBumps)
+                // The avatar overlay never draws region flexible/animesh prims; only the dynamic build
+                // bakes them in world space.
+                && (requireStillAvatars == true || _cachedStaticWorldSpaceDynamicMotionBumps == _worldSpaceDynamicMotionBumps)
                 && WithoutMotion(_cachedStaticKey).Equals(WithoutMotion(key)) == true
                 && Stopwatch.GetElapsedTime(_cachedStaticTimestamp).TotalSeconds < DynamicBasisMotionToleranceSeconds;
         }
@@ -4521,12 +4648,10 @@ namespace LibFopSLop.Avalonia.World
                 AddChildLocked(worldObject.ParentLocalId, worldObject.Id);
             }
 
-            if (existing is not null
-                && existing.LocalId != worldObject.LocalId
-                && _childIdsByParentLocalId.Remove(existing.LocalId, out var children) == true)
-            {
-                _childIdsByParentLocalId[worldObject.LocalId] = children;
-            }
+            // A local-id change does not move the children list: it is keyed by the ids the children
+            // declare as their ParentLocalId, and they re-key themselves when their own updates name
+            // the new id. Moving it would overwrite a list that early children already started under
+            // the new id and leave children still naming the old id unreachable (S2).
         }
 
         private void AddChildLocked(uint parentLocalId, Guid childId)

@@ -808,7 +808,7 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
-        public async Task FullUpdateCarriesTextureAnimationAndCompressedUpdatesPreserveIt()
+        public async Task FullUpdateCarriesTextureAnimationAndCompressedVolumeUpdatesReplaceIt()
         {
             using var deadline = Watchdog();
             var token = deadline.Token;
@@ -835,15 +835,28 @@ namespace LibFopSLop.Tests
                 var update = await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Id == s_objectId);
                 Assert.Equal(animation, update.Object.TextureAnimation);
 
-                // Compressed updates carry no TextureAnim; they must retain the last full-update value.
+                // A compressed volume update without flag 0x40 clears the animation (llvovolume.cpp deletes
+                // mTextureAnimp), exactly as an empty full-update TextureAnim does.
                 grid.Simulator.Send(MessageId.ObjectUpdateCompressed, 121, CompressedObject(60, 0, s_objectId, 0x20, x: 2f));
                 var compressed = await ExpectEventAsync<ObjectChangedEvent>(
                     reader,
                     item => item.Object.Id == s_objectId && item.Change == SceneChange.Updated);
-                Assert.Equal(animation, compressed.Object.TextureAnimation);
+                Assert.Null(compressed.Object.TextureAnimation);
+
+                // With 0x40 the block follows the texture entry as an S32-length binary block.
+                var fullShape = ObjectFull(60, s_objectId, new Vector3(1, 2, 3), ObjectFlags.None)[120..143];
+                byte[] packedShape = [fullShape[0], .. fullShape[2..17], fullShape[1], .. fullShape[17..]];
+                var faces = SimTextureEntries.Encode([new SimTextureFace(Guid.NewGuid(), 255, 255, 255, 255, 1, 1, 0, 0, 0, 0, 0, 0, Guid.Empty)]);
+                grid.Simulator.Send(MessageId.ObjectUpdateCompressed, 122,
+                    CompressedObjectWithDetails(60, s_objectId, 0x20, 0, [0], packedShape, faces, textureAnimation: animation));
+                var animated = await ExpectEventAsync<ObjectChangedEvent>(
+                    reader,
+                    item => item.Object.Id == s_objectId && item.Object.TextureAnimation is not null);
+                Assert.Equal(animation, animated.Object.TextureAnimation);
+                Assert.Equal(faces, animated.Object.TextureEntry);
 
                 // A full update with an empty TextureAnim clears it.
-                grid.Simulator.Send(MessageId.ObjectUpdate, 122, ObjectFull(60, s_objectId, new Vector3(1, 2, 3), ObjectFlags.None));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 123, ObjectFull(60, s_objectId, new Vector3(1, 2, 3), ObjectFlags.None));
                 var cleared = await ExpectEventAsync<ObjectChangedEvent>(
                     reader,
                     item => item.Object.Id == s_objectId && item.Object.TextureAnimation is null);
@@ -908,19 +921,39 @@ namespace LibFopSLop.Tests
             return body;
         }
 
-        private static byte[] CompressedObjectWithDetails(byte localId, Guid id, uint flags, byte state, byte[] extraParams, byte[] volumeParams, byte[] textureEntry, Vector3? omega = null)
+        private static byte[] CompressedObjectWithDetails(byte localId, Guid id, uint flags, byte state, byte[] extraParams, byte[] volumeParams, byte[] textureEntry, Vector3? omega = null,
+            byte[]? textureAnimation = null, byte[]? particleSystem = null, byte pcode = 9)
         {
             var hasOmega = omega is not null;
             var prefix = hasOmega ? 100 : 88;
-            var tail = new byte[extraParams.Length + volumeParams.Length + sizeof(uint) + textureEntry.Length];
-            extraParams.CopyTo(tail, 0);
-            volumeParams.CopyTo(tail, extraParams.Length);
-            BinaryPrimitives.WriteUInt32LittleEndian(tail.AsSpan(extraParams.Length + volumeParams.Length), (uint)textureEntry.Length);
-            textureEntry.CopyTo(tail, extraParams.Length + volumeParams.Length + sizeof(uint));
+            using var tailStream = new MemoryStream();
+            using (var tailWriter = new BinaryWriter(tailStream, System.Text.Encoding.UTF8, leaveOpen: true))
+            {
+                tailWriter.Write(extraParams);
+                tailWriter.Write(volumeParams);
+                tailWriter.Write(textureEntry.Length);
+                tailWriter.Write(textureEntry);
+                if (textureAnimation is not null)
+                {
+                    // Flag 0x40: LLDataPacker binary block after the texture entry.
+                    flags |= 0x40;
+                    tailWriter.Write(textureAnimation.Length);
+                    tailWriter.Write(textureAnimation);
+                }
+
+                if (particleSystem is not null)
+                {
+                    // Flag 0x400: the new-format PSBlock bytes ([S32][system][S32][particle]) after the animation.
+                    flags |= 0x400;
+                    tailWriter.Write(particleSystem);
+                }
+            }
+
+            var tail = tailStream.ToArray();
             var data = new byte[prefix + tail.Length];
             id.TryWriteBytes(data, bigEndian: true, out _);
             BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(16), localId);
-            data[20] = 9;
+            data[20] = pcode;
             data[21] = state;
             data[26] = (byte)ObjectMaterial.Wood;
             data[27] = (byte)ObjectClickAction.Touch;
@@ -957,7 +990,8 @@ namespace LibFopSLop.Tests
             var mediaBytes = mediaUrl is null ? [] : System.Text.Encoding.UTF8.GetBytes(mediaUrl);
             var mediaPayload = (flags & 0x200) != 0 ? mediaBytes.Length + 1 : 0;
             var genericBytes = genericData ?? [];
-            var genericPayload = (flags & 2) != 0 ? 1 : (flags & 1) != 0 ? sizeof(int) + genericBytes.Length : 0;
+            // Flag 0x1: U32 ScratchPadSize, then an LLDataPacker binary block (S32 length + bytes).
+            var genericPayload = (flags & 2) != 0 ? 1 : (flags & 1) != 0 ? 2 * sizeof(int) + genericBytes.Length : 0;
             var soundPayload = (flags & 0x10) != 0 ? 25 : 0;
             const int ExtraParamsByte = 1;
             var body = new byte[17 + 88 + genericPayload + textPayload + mediaPayload + ExtraParamsByte + soundPayload];
@@ -979,9 +1013,10 @@ namespace LibFopSLop.Tests
             }
             else if ((flags & 1) != 0)
             {
-                BinaryPrimitives.WriteInt32LittleEndian(entry[tailOffset..], genericBytes.Length);
-                genericBytes.CopyTo(entry[(tailOffset + sizeof(int))..]);
-                tailOffset += sizeof(int) + genericBytes.Length;
+                BinaryPrimitives.WriteUInt32LittleEndian(entry[tailOffset..], (uint)genericBytes.Length);
+                BinaryPrimitives.WriteInt32LittleEndian(entry[(tailOffset + sizeof(int))..], genericBytes.Length);
+                genericBytes.CopyTo(entry[(tailOffset + 2 * sizeof(int))..]);
+                tailOffset += 2 * sizeof(int) + genericBytes.Length;
             }
 
             if (carriesText)

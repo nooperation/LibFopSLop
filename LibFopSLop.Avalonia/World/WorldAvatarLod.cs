@@ -87,6 +87,74 @@ namespace LibFopSLop.Avalonia.World
             return new WorldAvatarLodSelection(full, proxy);
         }
 
+        /// <summary>
+        /// The official LOD for a rigged volume worn by a regular avatar (LLVOVolume::calcLOD with the
+        /// RIGGED branch, computeLODDetail and LLVolumeLODGroup::getDetailFromTan). Distance is the
+        /// camera-to-avatar distance and <paramref name="avatarExtentDiagonal"/> the length of the avatar's
+        /// animated extents diagonal (the official keeps the full diagonal, "2x off", as the radius), so every
+        /// rigged part of one avatar resolves to the same detail. <paramref name="lodFactor"/> is
+        /// RenderVolumeLODFactor; the default-FOV term is 1 because the default FOV is used.
+        /// </summary>
+        public static int SelectRiggedAttachmentLod(float distance, float avatarExtentDiagonal, float lodFactor)
+        {
+            if (distance <= 0f || avatarExtentDiagonal <= 0f || lodFactor <= 0f)
+            {
+                return 3;
+            }
+
+            // LLVOVolume::sDistanceFactor (llviewercontrol.cpp) and the close-range ramp.
+            distance *= 1f - (lodFactor * 0.1f);
+            var rampDistance = lodFactor * 2f;
+            if (distance < rampDistance)
+            {
+                distance /= rampDistance;
+                distance *= distance;
+                distance *= rampDistance;
+            }
+
+            distance *= MathF.PI / 3f;
+            distance = RoundTo(distance, 0.01f);
+            var radius = RoundTo(avatarExtentDiagonal, 0.01f);
+            if (distance <= 0f)
+            {
+                return 3;
+            }
+
+            var tanAngle = RoundTo(lodFactor * radius / distance, 0.01f);
+            for (var detail = 0; detail < RiggedDetailThresholds.Length; detail++)
+            {
+                if (tanAngle <= RiggedDetailThresholds[detail])
+                {
+                    return detail;
+                }
+            }
+
+            return 3;
+        }
+
+        /// <summary>
+        /// An avatar's animated-extents diagonal estimated from its height (the official grows the box from
+        /// the posed joints and worn geometry): a standing body about 0.6 m deep and 0.9 m wide.
+        /// </summary>
+        public static float EstimateAvatarExtentDiagonal(float height)
+        {
+            var bodyHeight = height > 0.1f && float.IsFinite(height) ? height : DefaultAvatarHeight;
+            return MathF.Sqrt((0.6f * 0.6f) + (0.9f * 0.9f) + (bodyHeight * bodyHeight));
+        }
+
+        /// <summary>The default avatar's standing height in metres.</summary>
+        public const float DefaultAvatarHeight = 1.9f;
+
+        // LLVolumeLODGroup::mDetailThresholds: BASE_THRESHOLD 0.03 then 2x and 8x; the 100x level is the
+        // "else" (getDetailFromTan returns NUM_LODS - 1 past the third threshold).
+        private static readonly float[] RiggedDetailThresholds = [0.03f, 0.06f, 0.24f];
+
+        /// <summary>ll_round(value, nearest): rounds to the nearest multiple.</summary>
+        private static float RoundTo(float value, float nearest)
+        {
+            return MathF.Floor((value / nearest) + 0.5f) * nearest;
+        }
+
         private static float HorizontalDistanceSquared(Vector3 left, Vector3 right)
         {
             var x = left.X - right.X;

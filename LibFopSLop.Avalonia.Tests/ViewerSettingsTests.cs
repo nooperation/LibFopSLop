@@ -71,16 +71,35 @@ public sealed class ViewerSettingsTests
     }
 
     [Fact]
-    public void TonemapIsOffByDefaultAndRoundTrips()
+    public void TonemapIsOnByDefaultAndRoundTrips()
     {
-        Assert.False(new ViewerSettings().WorldTonemap);
-        Assert.False(JsonSerializer.Deserialize<ViewerSettings>("{}")!.WorldTonemap);
+        // RenderHDREnabled defaults to on (updated from the old off default).
+        Assert.True(new ViewerSettings().WorldTonemap);
+        Assert.True(JsonSerializer.Deserialize<ViewerSettings>("{}")!.WorldTonemap);
 
         var json = JsonSerializer.Serialize(
-            new ViewerSettings { WorldTonemap = true },
+            new ViewerSettings { WorldTonemap = false },
             ViewerSettings.SerializerOptions);
-        Assert.Contains("\"worldTonemap\": true", json, StringComparison.Ordinal);
-        Assert.True(JsonSerializer.Deserialize<ViewerSettings>(json, ViewerSettings.SerializerOptions)!.WorldTonemap);
+        Assert.Contains("\"worldTonemap\": false", json, StringComparison.Ordinal);
+        Assert.False(JsonSerializer.Deserialize<ViewerSettings>(json, ViewerSettings.SerializerOptions)!.WorldTonemap);
+    }
+
+    [Fact]
+    public void RenderDefaultsMigrationTurnsHdrOnOnceForOlderFiles()
+    {
+        // A file saved before the render-defaults revision stored the old WorldTonemap default.
+        var old = JsonSerializer.Deserialize<ViewerSettings>("{\"worldTonemap\": false}", ViewerSettings.SerializerOptions)!;
+        Assert.Null(old.RenderDefaultsRevision);
+        ViewerSettings.MigrateRenderDefaults(old);
+        Assert.True(old.WorldTonemap);
+        Assert.Equal(ViewerSettings.CurrentRenderDefaultsRevision, old.RenderDefaultsRevision);
+
+        // Once migrated, an explicit opt-out survives later loads.
+        var current = JsonSerializer.Deserialize<ViewerSettings>(
+            "{\"worldTonemap\": false, \"renderDefaultsRevision\": 1}",
+            ViewerSettings.SerializerOptions)!;
+        ViewerSettings.MigrateRenderDefaults(current);
+        Assert.False(current.WorldTonemap);
     }
 
     [Fact]

@@ -3,17 +3,90 @@ using System.Runtime.InteropServices;
 
 namespace LibFopSLop.Avalonia.World
 {
+    /// <summary>
+    /// Generated prim and sculpt geometry: a port of the official <c>LLProfile</c>, <c>LLPath</c>,
+    /// <c>LLVolume::generate</c>/<c>sculpt</c> and <c>LLVolumeFace::createCap</c>/<c>createSide</c>
+    /// (llmath/llvolume.cpp).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Material slots are the official volume face indices, which are also the texture-entry face
+    /// indices. They are the order in which <c>LLProfile::generate</c> adds faces:
+    /// </para>
+    /// <list type="number">
+    /// <item>the path-begin cap when the path is open (<c>LL_FACE_PATH_BEGIN</c>; it takes TOP_MASK
+    /// and is built from the last path row, so it is the +Z "top" of a box or cylinder);</item>
+    /// <item>the outer side faces, consecutively: one per profile side the cut keeps for squares (up
+    /// to 4) and triangles (up to 3), one face for circles and half circles;</item>
+    /// <item>the inner (hollow) face when the profile is hollow;</item>
+    /// <item>the path-end cap when the path is open (<c>LL_FACE_PATH_END</c>, the bottom);</item>
+    /// <item>the profile-begin and profile-end cut faces when the profile is open.</item>
+    /// </list>
+    /// <para>
+    /// A path is open when it is a line, when it is cut, skewed, tapered or radius-offset, or when
+    /// <c>twist != twistBegin</c>. So an uncut box is top 0, sides 1-4, bottom 5; a hollow box adds the
+    /// inner face at 5 and the bottom becomes 6; a box with a profile cut keeping two sides is top 0,
+    /// sides 1-2, bottom 3, cuts 4-5. A torus is closed (no caps) unless twisted.
+    /// </para>
+    /// </remarks>
     internal static class WorldVolumeMeshBuilder
     {
+        // llvolume.h curve codes.
         private const byte ProfileMask = 0x0F;
+        private const byte HoleMask = 0xF0;
+        private const byte ProfileCircle = 0x00;
+        private const byte ProfileSquare = 0x01;
+        private const byte ProfileIsoTri = 0x02;
+        private const byte ProfileEqualTri = 0x03;
+        private const byte ProfileRightTri = 0x04;
+        private const byte ProfileCircleHalf = 0x05;
+        private const byte HoleCircle = 0x10;
+        private const byte HoleSquare = 0x20;
+        private const byte HoleTriangle = 0x30;
         private const byte PathMask = 0xF0;
         private const byte PathLine = 0x10;
         private const byte PathCircle = 0x20;
         private const byte PathCircle2 = 0x30;
+        private const byte PathTest = 0x40;
         // LLDynamicPath replaces this curve with the simulated flexible section chain; before the
         // simulation the authored shape is a straight line (LLVolume selects LLDynamicPath at 0x80).
         private const byte PathFlexible = 0x80;
-        private const float CutQuantum = 0.00002f;
+
+        // llvolume.h LLFaceID bits.
+        internal const int FacePathBegin = 0x1 << 0;
+        internal const int FacePathEnd = 0x1 << 1;
+        internal const int FaceInnerSide = 0x1 << 2;
+        internal const int FaceProfileBegin = 0x1 << 3;
+        internal const int FaceProfileEnd = 0x1 << 4;
+        internal const int FaceOuterSide0 = 0x1 << 5;
+
+        // LLVolumeFace type mask bits.
+        private const int CapMask = 0x0002;
+        private const int EndMask = 0x0004;
+        private const int SideMask = 0x0008;
+        private const int InnerMask = 0x0010;
+        private const int OuterMask = 0x0020;
+        private const int HollowMask = 0x0040;
+        private const int OpenMask = 0x0080;
+        private const int FlatMask = 0x0100;
+        private const int TopMask = 0x0200;
+        private const int BottomMask = 0x0400;
+
+        // llvolume.h / llvolume.cpp constants.
+        private const float CutQuanta = 0.00002f;
+        private const float ScaleQuanta = 0.01f;
+        private const float ShearQuanta = 0.01f;
+        private const float TaperQuanta = 0.01f;
+        private const float RevQuanta = 0.015f;
+        private const float HollowQuanta = 0.00002f;
+        private const float MinCutDelta = 0.02f;
+        private const float HollowMax = 0.95f;
+        private const float HollowMaxSquare = 0.7f;
+        private const int MinDetailFaces = 6;
+        private const float SculptMinArea = 0.002f;
+        private const float SculptMaxArea = 384f;
+        private const int SculptMinAreaDetail = 1;
+        private const float ApproximatelyZero = 0.00001f;
         private const int MaximumTemplates = 1024;
 
         // Shared, bounded template cache. A template is the swept volume in prim-local render space with raw
@@ -25,6 +98,9 @@ namespace LibFopSLop.Avalonia.World
         private static long s_flexibleAddTicks;
         private static long s_flexibleSimulateTicks;
         private static long s_flexibleAddAllocBytes;
+
+        [ThreadStatic]
+        private static VolumeGenerator? t_generator;
 
         internal static double LastFlexibleAddMilliseconds => Interlocked.Read(ref s_flexibleAddTicks) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
         internal static double LastFlexibleSimulateMilliseconds => Interlocked.Read(ref s_flexibleSimulateTicks) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
@@ -115,179 +191,16 @@ namespace LibFopSLop.Avalonia.World
             WorldFlexibleFrame? flexibleFrame,
             float detail)
         {
-            var profile = BuildProfile(parameters, ProfileDetailCount(parameters, detail));
-            var flexible = IsFlexiblePath(parameters);
-            var path = flexible && flexibleFrame is not null
-                ? BuildFlexiblePath(worldObject, parameters, objectTransform, flexibleFrame) ?? BuildPath(parameters, PathDetailCount(parameters, detail))
-                : BuildPath(parameters, PathDetailCount(parameters, detail));
-            if (profile.Count < 2 || path.Count < 2)
+            var generator = t_generator ??= new VolumeGenerator();
+            var volume = VolumeParams.FromParameters(parameters);
+            var dynamicPath = IsFlexiblePath(parameters) && flexibleFrame is not null
+                && generator.BuildFlexiblePath(worldObject, volume, objectTransform, flexibleFrame);
+            if (generator.Generate(volume, detail, dynamicPath) == false)
             {
                 return;
             }
 
-            var profileType = (byte)(parameters.ProfileCurve & ProfileMask);
-            var hollowType = (byte)(parameters.ProfileCurve & 0xF0);
-            // LLVolumeParams::setHollow caps square holes inside circles and triangles at 0.7.
-            var maximumHollow = hollowType == 0x20
-                && profileType is 0x00 or 0x05 or 0x03 or 0x02 or 0x04
-                ? 0.7f
-                : 0.95f;
-            var hollow = Math.Clamp(parameters.ProfileHollow * CutQuantum, 0, maximumHollow);
-            // Swept triangles don't fill the bounding box, so the viewer halves their hole size.
-            var holeScale = profileType is 0x02 or 0x03 or 0x04 ? hollow / 2f : hollow;
-            // LLVolume assigns material faces by profile side: four for a box, three for a
-            // triangle, and one for a swept circle/half-circle profile. The path-begin cap comes
-            // first when the path is open, then the outer face(s), the single inner face, the
-            // path-end cap, and the two profile cut faces.
-            var faceCount = profileType switch
-            {
-                0x01 => 4,
-                0x02 or 0x03 or 0x04 => 3,
-                _ => 1,
-            };
-            var flatProfile = profileType is 0x01 or 0x02 or 0x03 or 0x04;
-            var pathOpen = path.IsClosed == false;
-            var outerFaceBase = pathOpen ? 1 : 0;
-            var hasInner = hollow > 0.001f;
-            var outer = new PositionGrid(path.Count, profile.Count);
-            var inner = hasInner ? new PositionGrid(path.Count, profile.Count) : default;
-            try
-            {
-                var innerFace = outerFaceBase + faceCount;
-                var endCapFace = innerFace + (hasInner ? 1 : 0);
-                var beginCutFace = endCapFace + (pathOpen ? 1 : 0);
-                var endCutFace = beginCutFace + 1;
-                for (var pathIndex = 0; pathIndex < path.Count; pathIndex++)
-                {
-                    var pathPoint = path[pathIndex];
-                    for (var profileIndex = 0; profileIndex < profile.Count; profileIndex++)
-                    {
-                        var profilePoint = profile[profileIndex];
-                        outer[pathIndex, profileIndex] = TransformProfilePoint(pathPoint, profilePoint);
-                        if (hasInner)
-                        {
-                            var innerProfilePoint = HollowProfilePoint(parameters, profile, profileIndex, profilePoint);
-                            inner[pathIndex, profileIndex] = TransformProfilePoint(pathPoint, innerProfilePoint * holeScale);
-                        }
-                    }
-                }
-
-                // LLVolumeFace::createSide shares vertices inside each face and accumulates the
-                // adjacent quads' triangle normals, so curved sides shade smoothly instead of
-                // showing one flat normal per quad. Flat profiles keep a separate face per side.
-                var normalWidth = flatProfile ? 2 * (profile.Count - 1) : profile.Count;
-                var normalCount = path.Count * normalWidth;
-                Span<Vector3> outerSideNormals = normalCount <= 1024
-                    ? stackalloc Vector3[normalCount]
-                    : new Vector3[normalCount];
-                FillSideNormals(outer, path.IsClosed, profile.IsClosed, flatProfile, inward: false, outerSideNormals, normalWidth);
-                var innerNormalCount = hasInner ? normalCount : 0;
-                Span<Vector3> innerSideNormals = innerNormalCount == 0
-                    ? Span<Vector3>.Empty
-                    : innerNormalCount <= 1024
-                        ? stackalloc Vector3[innerNormalCount]
-                        : new Vector3[innerNormalCount];
-                if (hasInner)
-                {
-                    FillSideNormals(inner, path.IsClosed, profile.IsClosed, flatProfile, inward: true, innerSideNormals, normalWidth);
-                }
-
-                var normalTransform = Matrix4x4.Invert(objectTransform, out var inverseTransform)
-                    ? Matrix4x4.Transpose(inverseTransform)
-                    : Matrix4x4.Identity;
-                for (var pathIndex = 0; pathIndex < path.Count - 1; pathIndex++)
-                {
-                    var normalRow = pathIndex * normalWidth;
-                    var nextNormalRow = (pathIndex + 1) * normalWidth;
-                    for (var profileIndex = 0; profileIndex < profile.Count - 1; profileIndex++)
-                    {
-                        var normalColumn = flatProfile ? profileIndex * 2 : profileIndex;
-                        var profileStart = profile.FractionAt(profileIndex);
-                        var profileEnd = profile.FractionAt(profileIndex + 1);
-                        var u0 = profileStart;
-                        var u1 = profileEnd;
-                        if (flatProfile == true)
-                        {
-                            // Flat faces reset U at each profile side: floor(profileT) is the side start.
-                            var startParameter = profileStart * faceCount;
-                            var endParameter = profileEnd * faceCount;
-                            var faceStart = MathF.Floor(startParameter);
-                            u0 = startParameter - faceStart;
-                            u1 = Math.Min(1f, endParameter - faceStart);
-                        }
-
-                        var outerFace = flatProfile == true
-                            ? Math.Clamp((int)MathF.Floor(profileStart * faceCount), 0, faceCount - 1)
-                            : 0;
-                        var v0 = path[pathIndex].TextureT;
-                        var v1 = path[pathIndex + 1].TextureT;
-                        // LLVolume orders a side quad's vertices s + mNumS*t and emits (BL,TR,TL)
-                        // then (BL,BR,TR). The old order pointed every outer side face inward.
-                        AddSideQuad(
-                            vertices,
-                            indices,
-                            outer[pathIndex, profileIndex],
-                            outer[pathIndex, profileIndex + 1],
-                            outer[pathIndex + 1, profileIndex + 1],
-                            outer[pathIndex + 1, profileIndex],
-                            new Vector2(u0, v0),
-                            new Vector2(u1, v0),
-                            new Vector2(u1, v1),
-                            new Vector2(u0, v1),
-                            Vector3.TransformNormal(outerSideNormals[normalRow + normalColumn], normalTransform),
-                            Vector3.TransformNormal(outerSideNormals[normalRow + normalColumn + 1], normalTransform),
-                            Vector3.TransformNormal(outerSideNormals[nextNormalRow + normalColumn + 1], normalTransform),
-                            Vector3.TransformNormal(outerSideNormals[nextNormalRow + normalColumn], normalTransform),
-                            objectTransform,
-                            Vector4.One,
-                            MaterialSlot(firstMaterialSlot, materialCount, outerFaceBase + outerFace),
-                            inward: false);
-                        if (hasInner)
-                        {
-                            AddSideQuad(
-                                vertices,
-                                indices,
-                                inner[pathIndex, profileIndex],
-                                inner[pathIndex, profileIndex + 1],
-                                inner[pathIndex + 1, profileIndex + 1],
-                                inner[pathIndex + 1, profileIndex],
-                                new Vector2(u1, v0),
-                                new Vector2(u0, v0),
-                                new Vector2(u0, v1),
-                                new Vector2(u1, v1),
-                                Vector3.TransformNormal(innerSideNormals[normalRow + normalColumn], normalTransform),
-                                Vector3.TransformNormal(innerSideNormals[normalRow + normalColumn + 1], normalTransform),
-                                Vector3.TransformNormal(innerSideNormals[nextNormalRow + normalColumn + 1], normalTransform),
-                                Vector3.TransformNormal(innerSideNormals[nextNormalRow + normalColumn], normalTransform),
-                                objectTransform,
-                                Vector4.One,
-                                MaterialSlot(firstMaterialSlot, materialCount, innerFace),
-                                inward: true);
-                        }
-                    }
-                }
-
-                if (pathOpen == true)
-                {
-                    AddPathCap(vertices, indices, outer, hasInner, inner, profile, parameters, holeScale, path, start: true, objectTransform, Vector4.One, MaterialSlot(firstMaterialSlot, materialCount, 0));
-                    AddPathCap(vertices, indices, outer, hasInner, inner, profile, parameters, holeScale, path, start: false, objectTransform, Vector4.One, MaterialSlot(firstMaterialSlot, materialCount, endCapFace));
-                }
-                if (profile.IsClosed == false)
-                {
-                    var firstCutSlot = MaterialSlot(firstMaterialSlot, materialCount, beginCutFace);
-                    var lastCutSlot = MaterialSlot(firstMaterialSlot, materialCount, endCutFace);
-                    AddProfileCut(vertices, indices, outer, hasInner, inner, path, profileIndex: 0, objectTransform, Vector4.One, firstCutSlot);
-                    AddProfileCut(vertices, indices, outer, hasInner, inner, path, profileIndex: profile.Count - 1, objectTransform, Vector4.One, lastCutSlot);
-                }
-            }
-            finally
-            {
-                outer.Dispose();
-                if (hasInner)
-                {
-                    inner.Dispose();
-                }
-            }
+            generator.EmitFaces(vertices, indices, volume, sculptType: 0, objectTransform, firstMaterialSlot, materialCount);
         }
 
         private static void AppendCachedTemplate(
@@ -414,6 +327,11 @@ namespace LibFopSLop.Avalonia.World
 
         private sealed record PrimitiveTemplate(WorldVertex[] Vertices, uint[] Indices);
 
+        /// <summary>
+        /// Builds a sculpted prim as <c>LLVolume::sculpt</c> does: the prim's path and profile are generated
+        /// at the sculpt resolution, the map supplies the grid positions (rows bottom-up, as LLImageRaw
+        /// stores them), and a degenerate map becomes the official 0.3 m sphere placeholder.
+        /// </summary>
         public static void AddSculpt(
             List<WorldVertex> vertices,
             List<uint> indices,
@@ -426,288 +344,57 @@ namespace LibFopSLop.Avalonia.World
         {
             ArgumentNullException.ThrowIfNull(worldObject);
             ArgumentNullException.ThrowIfNull(sculptMap);
-            var parameters = EffectiveParameters(worldObject);
-            var topology = (byte)(sculptMap.SculptType & 0x3F);
+            var topology = (byte)(sculptMap.SculptType & 0x07);
             if (topology is < 1 or > 4)
             {
                 return;
             }
 
-            SculptResolution(sculptMap.Width, sculptMap.Height, detail, out var requestedPath, out var requestedProfile);
-            var profile = BuildProfile(parameters, requestedProfile);
-            var path = BuildPath(parameters, requestedPath);
-            if (profile.Count < 2 || path.Count < 2)
+            var generator = t_generator ??= new VolumeGenerator();
+            var volume = VolumeParams.FromParameters(EffectiveParameters(worldObject));
+            if (generator.GenerateSculpt(volume, detail, sculptMap, out _) == false)
             {
                 return;
             }
 
-            var invert = (sculptMap.SculptType & 0x40) != 0;
-            var mirror = (sculptMap.SculptType & 0x80) != 0;
-            var reverseHorizontal = invert != mirror;
-            var profileType = (byte)(parameters.ProfileCurve & ProfileMask);
-            var flatProfile = profileType is 0x01 or 0x02 or 0x03 or 0x04;
-            var faceCount = profileType switch
-            {
-                0x01 => 4,
-                0x02 or 0x03 or 0x04 => 3,
-                _ => 1,
-            };
-            var profileTextureRepeat = flatProfile == true ? faceCount : 1f;
-            var pathOpen = path.IsClosed == false;
-            var outerFaceBase = pathOpen ? 1 : 0;
-            var outer = new PositionGrid(path.Count, profile.Count);
-            try
-            {
-                for (var pathIndex = 0; pathIndex < path.Count; pathIndex++)
-                {
-                    var y = (uint)(pathIndex / (float)(path.Count - 1) * sculptMap.Height);
-                    for (var profileIndex = 0; profileIndex < profile.Count; profileIndex++)
-                    {
-                        var reversed = reverseHorizontal ? profile.Count - profileIndex - 1 : profileIndex;
-                        var x = (uint)(reversed / (float)(profile.Count - 1) * sculptMap.Width);
-                        if (y == 0 && topology == 1)
-                        {
-                            x = (uint)(sculptMap.Width / 2);
-                        }
-                        if (y == sculptMap.Height)
-                        {
-                            y = topology == 2 ? 0 : checked((uint)(sculptMap.Height - 1));
-                            if (topology == 1)
-                            {
-                                x = (uint)(sculptMap.Width / 2);
-                            }
-                        }
-                        if (x == sculptMap.Width)
-                        {
-                            x = topology is 1 or 2 or 4 ? 0 : checked((uint)(sculptMap.Width - 1));
-                        }
-
-                        x = Math.Min(x, checked((uint)(sculptMap.Width - 1)));
-                        y = Math.Min(y, checked((uint)(sculptMap.Height - 1)));
-                        var offset = checked((int)((y * (uint)sculptMap.Width + x) * 4));
-                        var position = new Vector3(
-                            sculptMap.Rgba[offset] / 255f - 0.5f,
-                            sculptMap.Rgba[offset + 1] / 255f - 0.5f,
-                            sculptMap.Rgba[offset + 2] / 255f - 0.5f);
-                        if (mirror == true)
-                        {
-                            position.X = -position.X;
-                        }
-
-                        outer[pathIndex, profileIndex] = position;
-                    }
-                }
-
-                AddSculptGrid(
-                    vertices,
-                    indices,
-                    outer,
-                    path,
-                    profile,
-                    objectTransform,
-                    firstMaterialSlot,
-                    materialCount,
-                    reverseHorizontal,
-                    profileTextureRepeat,
-                    outerFaceBase,
-                    faceCount,
-                    flatProfile,
-                    topology);
-                var endCapFace = outerFaceBase + faceCount;
-                if (pathOpen == true)
-                {
-                    AddPathCap(vertices, indices, outer, hasInner: false, inner: default, profile, parameters, 1f, path, start: true, objectTransform, Vector4.One, MaterialSlot(firstMaterialSlot, materialCount, 0));
-                    AddPathCap(vertices, indices, outer, hasInner: false, inner: default, profile, parameters, 1f, path, start: false, objectTransform, Vector4.One, MaterialSlot(firstMaterialSlot, materialCount, endCapFace));
-                }
-                if (profile.IsClosed == false)
-                {
-                    var beginCutFace = endCapFace + (pathOpen ? 1 : 0);
-                    AddProfileCut(vertices, indices, outer, hasInner: false, inner: default, path, profileIndex: 0, objectTransform, Vector4.One, MaterialSlot(firstMaterialSlot, materialCount, beginCutFace));
-                    AddProfileCut(vertices, indices, outer, hasInner: false, inner: default, path, profileIndex: profile.Count - 1, objectTransform, Vector4.One, MaterialSlot(firstMaterialSlot, materialCount, beginCutFace + 1));
-                }
-            }
-            finally
-            {
-                outer.Dispose();
-            }
+            generator.EmitFaces(vertices, indices, volume, sculptMap.SculptType, objectTransform, firstMaterialSlot, materialCount);
         }
 
-        private static void SculptResolution(
-            int width,
-            int height,
-            float detail,
-            out int sizeS,
-            out int sizeT)
+        /// <summary>
+        /// The sculpt map's unscaled surface area as <c>LLVolume::sculptGetSurfaceArea</c> measures it
+        /// (the value stored in <c>LLVolume::mSurfaceArea</c>), or 1 when the map is unusable.
+        /// </summary>
+        internal static float SculptSurfaceArea(WorldSceneObject worldObject, WorldSculptMap sculptMap, float detail = 4f)
         {
-            var sides = detail <= 1f ? 6 : detail <= 2f ? 8 : detail <= 3f ? 16 : 32;
+            ArgumentNullException.ThrowIfNull(worldObject);
+            ArgumentNullException.ThrowIfNull(sculptMap);
+            var generator = t_generator ??= new VolumeGenerator();
+            var volume = VolumeParams.FromParameters(EffectiveParameters(worldObject));
+            return generator.GenerateSculpt(volume, detail, sculptMap, out var area) ? area : 1f;
+        }
+
+        /// <summary>
+        /// <c>sculpt_calc_mesh_resolution</c>: the requested path (s) and profile (t) side counts for a
+        /// sculpt map at one detail. The generated grid has one more vertex than sides per axis.
+        /// </summary>
+        internal static void SculptResolution(int width, int height, float detail, out int sizeS, out int sizeT)
+        {
+            var sides = SculptSides(detail);
             var maximumLod = sides * sides;
             var maximumMap = width * height / 4;
             var vertexCount = maximumMap > 0 ? Math.Min(maximumLod, maximumMap) : maximumLod;
-            var ratio = width <= 0 || height <= 0 ? 1f : width / (float)height;
-            sizeS = Math.Max(4, (int)MathF.Sqrt(vertexCount / ratio));
-            sizeT = Math.Max(4, vertexCount / sizeS);
-            sizeS = Math.Max(4, vertexCount / sizeT);
+            var ratio = width == 0 || height == 0 ? 1f : width / (float)height;
+            sizeS = (int)MathF.Sqrt(vertexCount / ratio);
+            sizeS = Math.Max(sizeS, 4);
+            sizeT = vertexCount / sizeS;
+            sizeT = Math.Max(sizeT, 4);
+            sizeS = vertexCount / sizeT;
         }
 
-        private static void AddSculptGrid(
-            List<WorldVertex> vertices,
-            List<uint> indices,
-            PositionGrid positions,
-            PathPoints path,
-            ProfilePoints profile,
-            Matrix4x4 objectTransform,
-            int firstMaterialSlot,
-            int materialCount,
-            bool reverseHorizontal,
-            float profileTextureRepeat,
-            int outerFaceBase,
-            int faceCount,
-            bool flatProfile,
-            byte topology)
+        private static int SculptSides(float detail)
         {
-            var pathCount = positions.Rows;
-            var profileCount = positions.Columns;
-            var firstVertex = vertices.Count;
-            var accumulated = new Vector3[pathCount * profileCount];
-            var transformed = new Vector3[pathCount * profileCount];
-            for (var pathIndex = 0; pathIndex < pathCount; pathIndex++)
-            {
-                var v = path[pathIndex].TextureT;
-                for (var profileIndex = 0; profileIndex < profileCount; profileIndex++)
-                {
-                    // The viewer scales flat-profile texture coordinates by the profile's face count
-                    // (4 for square, 3 for triangles); sculpted sides keep that same mapping.
-                    var fraction = profile.FractionAt(profileIndex);
-                    var parameter = fraction * profileTextureRepeat;
-                    var faceStart = flatProfile == true ? MathF.Floor(parameter) : 0f;
-                    var u = parameter - faceStart;
-                    if (reverseHorizontal == true)
-                    {
-                        // Sculpt mirroring flips s inside the face, not across the whole repeat.
-                        u = 1f - u;
-                    }
-
-                    var face = flatProfile == true
-                        ? Math.Clamp((int)MathF.Floor(fraction * faceCount), 0, faceCount - 1)
-                        : 0;
-                    var world = Vector3.Transform(positions[pathIndex, profileIndex], objectTransform);
-                    var index = pathIndex * profileCount + profileIndex;
-                    transformed[index] = world;
-                    // Same surface coordinate order as the viewer (LLVolumeFace::createSide:
-                    // tc.set(ss, tt)): S runs along the profile and T along the path. The texture
-                    // entry's scaleS/scaleT and offsetS/offsetT are authored in this order, so
-                    // swapping the two axes makes every worn sculpt sample a crop transposed from
-                    // the one the creator authored (the fox face's white band wraps around the
-                    // head instead of crossing the muzzle).
-                    vertices.Add(new WorldVertex(
-                        SecondLifeCoordinates.ToRenderPosition(world),
-                        Vector3.UnitZ,
-                        new Vector2(u, v),
-                        Vector4.One)
-                    {
-                        MaterialSlot = MaterialSlot(firstMaterialSlot, materialCount, outerFaceBase + face),
-                    });
-                }
-            }
-
-            for (var pathIndex = 0; pathIndex < pathCount - 1; pathIndex++)
-            {
-                for (var profileIndex = 0; profileIndex < profileCount - 1; profileIndex++)
-                {
-                    var a = pathIndex * profileCount + profileIndex;
-                    var b = (pathIndex + 1) * profileCount + profileIndex;
-                    var c = (pathIndex + 1) * profileCount + profileIndex + 1;
-                    var d = pathIndex * profileCount + profileIndex + 1;
-                    // The sculpt map supplies positions per (path row, profile column) cell, which is
-                    // transposed relative to the swept-prim grid AddSideQuad was corrected for. With the
-                    // viewer's (BL,TR,TL)/(BL,BR,TR) order the sculpt surface points inward and back-face
-                    // culling removes it (inside-out worn sculpt heads, ears and muzzles), so the same
-                    // triangles are emitted with the opposite winding here; the normals follow the
-                    // emitted winding through AddSculptTriangle.
-                    var firstNormal = AddSculptTriangle(indices, accumulated, transformed, a, b, c, firstVertex);
-                    var secondNormal = AddSculptTriangle(indices, accumulated, transformed, a, c, d, firstVertex);
-                    // createSide adds one triangle normal twice to the shared top-right corner of
-                    // each quad so the split diagonal does not bias the vertex normal.
-                    accumulated[c] += firstNormal + secondNormal;
-                }
-            }
-
-            // Stitch normals at the sculpt topology seams, matching createSide.
-            if (topology == 1)
-            {
-                AverageNormalRow(accumulated, profileCount, 0);
-                AverageNormalRow(accumulated, profileCount, pathCount - 1);
-            }
-            if (topology is 1 or 2 or 4)
-            {
-                for (var pathIndex = 0; pathIndex < pathCount; pathIndex++)
-                {
-                    var first = pathIndex * profileCount;
-                    var last = first + profileCount - 1;
-                    var sum = accumulated[first] + accumulated[last];
-                    accumulated[first] = sum;
-                    accumulated[last] = sum;
-                }
-            }
-            if (topology == 2)
-            {
-                for (var profileIndex = 0; profileIndex < profileCount; profileIndex++)
-                {
-                    var first = profileIndex;
-                    var last = (pathCount - 1) * profileCount + profileIndex;
-                    var sum = accumulated[first] + accumulated[last];
-                    accumulated[first] = sum;
-                    accumulated[last] = sum;
-                }
-            }
-
-            for (var index = 0; index < accumulated.Length; index++)
-            {
-                var normal = accumulated[index].LengthSquared() < 0.000001f
-                    ? Vector3.UnitZ
-                    : Vector3.Normalize(accumulated[index]);
-                vertices[firstVertex + index] = vertices[firstVertex + index] with
-                {
-                    Normal = Vector3.Normalize(SecondLifeCoordinates.ToRenderDirection(normal)),
-                };
-            }
-        }
-
-        private static Vector3 AddSculptTriangle(
-            List<uint> indices,
-            Vector3[] accumulated,
-            Vector3[] positions,
-            int a,
-            int b,
-            int c,
-            int firstVertex)
-        {
-            // The vertex order already produces the viewer's outward winding; mirroring only
-            // changes sampling and the X coordinate, never the surface orientation.
-            var normal = Vector3.Cross(positions[b] - positions[a], positions[c] - positions[a]);
-            accumulated[a] += normal;
-            accumulated[b] += normal;
-            accumulated[c] += normal;
-            indices.Add(checked((uint)(firstVertex + a)));
-            indices.Add(checked((uint)(firstVertex + b)));
-            indices.Add(checked((uint)(firstVertex + c)));
-            return normal;
-        }
-
-        /// <summary>Averages one path row of a sculpt's normal grid at a pole (createSide).</summary>
-        private static void AverageNormalRow(Vector3[] normals, int profileCount, int pathIndex)
-        {
-            var start = pathIndex * profileCount;
-            var sum = Vector3.Zero;
-            for (var index = 0; index < profileCount; index++)
-            {
-                sum += normals[start + index];
-            }
-
-            for (var index = 0; index < profileCount; index++)
-            {
-                normals[start + index] = sum;
-            }
+            // SCULPT_REZ_1..4; detail is usually one of 1, 1.5, 2.5, 4.
+            return detail <= 1f ? 6 : detail <= 2f ? 8 : detail <= 3f ? 16 : 32;
         }
 
         private static int MaterialSlot(int firstMaterialSlot, int materialCount, int face)
@@ -729,151 +416,6 @@ namespace LibFopSLop.Avalonia.World
                 WorldPrimitiveShape.Sphere => parameters with { PathCurve = 0x20, ProfileCurve = 0x05 },
                 _ => parameters,
             };
-        }
-
-        private static ProfilePoints BuildProfile(WorldPrimitiveParameters parameters)
-        {
-            return BuildProfile(parameters, requestedCount: null);
-        }
-
-        private static ProfilePoints BuildProfile(WorldPrimitiveParameters parameters, int? requestedCount)
-        {
-            var begin = Math.Clamp(parameters.ProfileBegin * CutQuantum, 0, 1);
-            var end = Math.Clamp(1 - parameters.ProfileEnd * CutQuantum, begin + 0.001f, 1);
-            var profileType = (byte)(parameters.ProfileCurve & ProfileMask);
-            var baseSegments = profileType switch
-            {
-                0x00 => 16,
-                0x01 => 4,
-                0x02 or 0x03 or 0x04 => 3,
-                0x05 => 16,
-                _ => 4,
-            };
-            var segmentCount = Math.Max(1, (int)MathF.Ceiling(baseSegments * (end - begin)));
-            var pointCount = Math.Max(2, requestedCount ?? (segmentCount + 1));
-            var points = RentProfilePoints(
-                pointCount,
-                // LLProfile::genNGon sets mOpen when (end - begin) * angScale < 0.99; the
-                // half-circle profile uses angScale 0.5, so it is always an open arc.
-                profileType != 0x05 && begin <= 0.0001f && end >= 0.9999f,
-                begin,
-                end);
-            for (var index = 0; index < pointCount; index++)
-            {
-                var fraction = points.FractionAt(index);
-                points.Add(ProfilePoint(profileType, fraction));
-            }
-
-            return points;
-        }
-
-        /// <summary>
-        /// Requested profile point count for a reduced-detail build. The viewer's detail scales are 1, 1.5,
-        /// 2.5 and 4 (LLVolumeLODGroup::mDetailScales) over MIN_DETAIL_FACES = 6 sides, so a circle uses
-        /// 6-24 sides; detail 4 keeps the authored 16-side ring. Squares and triangles are already minimal,
-        /// and cut arcs scale their count with the visible fraction.
-        /// </summary>
-        private static int? ProfileDetailCount(WorldPrimitiveParameters parameters, float detail)
-        {
-            if (detail >= 3.999f
-                || parameters.ProfileBegin != 0
-                || parameters.ProfileEnd != 0)
-            {
-                return null;
-            }
-
-            var profileType = (byte)(parameters.ProfileCurve & ProfileMask);
-            if (profileType is not (0x00 or 0x05))
-            {
-                return null;
-            }
-
-            // A half circle has half the sides of a full circle in the viewer.
-            var sides = (int)MathF.Round((profileType == 0x05 ? 3f : 6f) * detail);
-            return Math.Max(3, sides) + 1;
-        }
-
-        /// <summary>Requested path point count for a reduced-detail build; null keeps the authored resolution.</summary>
-        private static int? PathDetailCount(WorldPrimitiveParameters parameters, float detail)
-        {
-            if (detail >= 3.999f
-                || parameters.PathBegin != 0
-                || parameters.PathEnd != 0)
-            {
-                return null;
-            }
-
-            var pathType = (byte)(parameters.PathCurve & PathMask);
-            if (pathType is PathLine or PathFlexible)
-            {
-                return null;
-            }
-
-            // LLPath::generate: (MIN_DETAIL_FACES * detail + twist * 3.5 * (detail - 0.5)) * revolutions.
-            var revolutions = 1 + parameters.PathRevolutions * 0.015f;
-            var twist = MathF.Abs(parameters.PathTwist - parameters.PathTwistBegin) * 0.005f;
-            var sides = (int)MathF.Floor((6f * detail + twist * 3.5f * (detail - 0.5f)) * revolutions);
-            return Math.Max(3, sides) + 1;
-        }
-
-        private static Vector2 HollowProfilePoint(
-            WorldPrimitiveParameters parameters,
-            ProfilePoints profile,
-            int profileIndex,
-            Vector2 outerPoint)
-        {
-            var hollowType = (byte)(parameters.ProfileCurve & 0xF0);
-            var profileType = hollowType switch
-            {
-                0x10 => (byte)0x00,
-                0x20 => (byte)0x01,
-                0x30 => (byte)0x03,
-                _ => byte.MaxValue,
-            };
-            return profileType == byte.MaxValue
-                ? outerPoint
-                : ProfilePoint(profileType, profile.FractionAt(profileIndex));
-        }
-
-        private static Vector2 ProfilePoint(byte profileType, float fraction)
-        {
-            // LLProfile::genNGon scales a square's corners out to radius sqrt(2)/2 so the
-            // profile fills its one-metre bounding box, and starts both polygons at the
-            // viewer's canonical angle. Triangles all use the same three-point profile.
-            return profileType switch
-            {
-                0x00 => CirclePoint(fraction),
-                0x01 => PolygonPoint(fraction, 4, -3f * MathF.PI / 4f, 0.70710678f),
-                0x02 or 0x03 or 0x04 => PolygonPoint(fraction, 3, 0, 0.5f),
-                0x05 => HalfCirclePoint(fraction),
-                _ => PolygonPoint(fraction, 4, -3f * MathF.PI / 4f, 0.70710678f),
-            };
-        }
-
-        private static Vector2 CirclePoint(float fraction)
-        {
-            var angle = fraction * MathF.Tau;
-            return new Vector2(MathF.Cos(angle), MathF.Sin(angle)) * 0.5f;
-        }
-
-        private static Vector2 HalfCirclePoint(float fraction)
-        {
-            // The viewer's half-circle profile runs from (-0.5, 0) through (0, -0.5)
-            // to (0.5, 0); revolving it around its diameter produces a sphere.
-            var angle = MathF.PI + fraction * MathF.PI;
-            return new Vector2(MathF.Cos(angle), MathF.Sin(angle)) * 0.5f;
-        }
-
-        private static Vector2 PolygonPoint(float fraction, int sides, float rotation, float radius)
-        {
-            var scaled = fraction * sides;
-            var side = Math.Min(sides - 1, (int)MathF.Floor(scaled));
-            var amount = scaled - side;
-            var angle0 = rotation + side * MathF.Tau / sides;
-            var angle1 = rotation + (side + 1) * MathF.Tau / sides;
-            var first = new Vector2(MathF.Cos(angle0), MathF.Sin(angle0)) * radius;
-            var second = new Vector2(MathF.Cos(angle1), MathF.Sin(angle1)) * radius;
-            return Vector2.Lerp(first, second, amount);
         }
 
         /// <summary>
@@ -898,858 +440,1769 @@ namespace LibFopSLop.Avalonia.World
             return (parameters.PathCurve & PathMask) == PathFlexible;
         }
 
-        /// <summary>
-        /// Replaces the authored line with the simulated section chain. Simulated points are in unscaled
-        /// prim-local meters, so they are divided by the object scale that objectTransform reapplies.
-        /// </summary>
-        private static PathPoints? BuildFlexiblePath(
-            WorldSceneObject worldObject,
-            WorldPrimitiveParameters parameters,
-            Matrix4x4 objectTransform,
-            WorldFlexibleFrame frame)
-        {
-            if (Matrix4x4.Decompose(objectTransform, out var scale, out var rotation, out var position) == false
-                || float.IsFinite(scale.X + scale.Y + scale.Z) == false)
-            {
-                return null;
-            }
-
-            var scaleX = Math.Clamp((200 - parameters.PathScaleX) * 0.01f, 0, 2);
-            var scaleY = Math.Clamp((200 - parameters.PathScaleY) * 0.01f, 0, 2);
-            var shape = new WorldFlexibleShape(
-                new Vector2(scaleX > 1 ? 2 - scaleX : 1, scaleY > 1 ? 2 - scaleY : 1),
-                new Vector2(scaleX < 1 ? scaleX : 1, scaleY < 1 ? scaleY : 1),
-                parameters.PathTwistBegin * 0.01f * MathF.PI,
-                parameters.PathTwist * 0.01f * MathF.PI);
-            Span<WorldFlexiblePathPoint> points = stackalloc WorldFlexiblePathPoint[WorldFlexibleSimulator.MaximumPathPoints];
-            var simulateStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-            var pointCount = frame.Simulator.Simulate(
-                worldObject.Id,
-                worldObject.Flexible ?? WorldFlexibleParameters.Default,
-                shape,
-                position,
-                rotation,
-                scale,
-                Vector3.Distance(frame.CameraPosition, position),
-                frame.Wind,
-                frame.TimeSeconds,
-                points);
-            Interlocked.Add(ref s_flexibleSimulateTicks, System.Diagnostics.Stopwatch.GetTimestamp() - simulateStarted);
-            var safeScale = Vector3.Max(Vector3.Abs(scale), new Vector3(0.001f));
-            var path = RentPathPoints(pointCount, isClosed: false);
-            for (var index = 0; index < pointCount; index++)
-            {
-                var point = points[index];
-                path.Add(new PathPoint(
-                    point.Position / safeScale,
-                    Vector3.Transform(Vector3.UnitX, point.Rotation) * point.Scale.X / safeScale,
-                    Vector3.Transform(Vector3.UnitY, point.Rotation) * point.Scale.Y / safeScale,
-                    1,
-                    1,
-                    point.TextureT));
-            }
-
-            return path;
-        }
-
-        private static PathPoints BuildPath(WorldPrimitiveParameters parameters)
-        {
-            return BuildPath(parameters, requestedCount: null);
-        }
-
-        private static PathPoints BuildPath(WorldPrimitiveParameters parameters, int? requestedCount)
-        {
-            var begin = Math.Clamp(parameters.PathBegin * CutQuantum, 0, 1);
-            var end = Math.Clamp(1 - parameters.PathEnd * CutQuantum, begin + 0.001f, 1);
-            var pathType = (byte)(parameters.PathCurve & PathMask);
-            var revolutions = 1 + parameters.PathRevolutions * 0.015f;
-            var baseSegments = pathType is PathLine or PathFlexible
-                ? 8
-                : Math.Max(12, (int)MathF.Ceiling(24 * revolutions));
-            var segmentCount = Math.Max(1, (int)MathF.Ceiling(baseSegments * (end - begin)));
-            var pointCount = Math.Max(2, requestedCount ?? (segmentCount + 1));
-            var context = CreatePathContext(parameters, pathType, revolutions, begin, end);
-            var points = RentPathPoints(pointCount, context.IsClosed);
-            for (var index = 0; index < pointCount; index++)
-            {
-                var normalized = index / (float)(pointCount - 1);
-                var t = Lerp(begin, end, normalized);
-                points.Add(CreatePathPoint(context, t));
-            }
-
-            return points;
-        }
-
-        private static PathContext CreatePathContext(
-            WorldPrimitiveParameters parameters,
-            byte pathType,
-            float revolutions,
-            float begin,
-            float end)
-        {
-            var scaleX = Math.Clamp((200 - parameters.PathScaleX) * 0.01f, 0, 2);
-            var scaleY = Math.Clamp((200 - parameters.PathScaleY) * 0.01f, 0, 2);
-            var skew = parameters.PathSkew * 0.01f;
-            var skewMagnitude = MathF.Abs(skew);
-            var holeX = scaleX * (1 - skewMagnitude);
-            var holeY = scaleY;
-            var taperXEnd = 1 - parameters.PathTaperX * 0.01f;
-            var taperXBegin = 1f;
-            if (taperXEnd > 1f)
-            {
-                taperXBegin = 2f - taperXEnd;
-                taperXEnd = 1f;
-            }
-
-            var taperYEnd = 1 - parameters.PathTaperY * 0.01f;
-            var taperYBegin = 1f;
-            if (taperYEnd > 1f)
-            {
-                taperYBegin = 2f - taperYEnd;
-                taperYEnd = 1f;
-            }
-
-            var radiusStart = 0.5f;
-            radiusStart *= 1 - holeY;
-            var radiusEnd = radiusStart;
-            var radiusOffset = parameters.PathRadiusOffset * 0.01f;
-            if (radiusOffset < 0)
-            {
-                radiusStart *= 1 + radiusOffset;
-            }
-            else
-            {
-                radiusEnd *= 1 - radiusOffset;
-            }
-
-            // LLPath::genNGon opens the path when any of the end shape differs from the start.
-            // LLDynamicPath is always an open line before its sections are simulated.
-            var isClosed = pathType is not (PathLine or PathFlexible)
-                && begin <= 0.0001f
-                && end >= 0.9999f
-                && skewMagnitude <= 0.001f
-                && MathF.Abs(taperXEnd - taperXBegin) <= 0.001f
-                && MathF.Abs(taperYEnd - taperYBegin) <= 0.001f
-                && MathF.Abs(radiusEnd - radiusStart) <= 0.001f;
-            return new PathContext(
-                pathType,
-                revolutions,
-                begin,
-                end,
-                unchecked((sbyte)parameters.PathShearX) * 0.01f,
-                unchecked((sbyte)parameters.PathShearY) * 0.01f,
-                parameters.PathTwistBegin * 0.01f,
-                parameters.PathTwist * 0.01f,
-                scaleX,
-                scaleY,
-                skew,
-                holeX,
-                holeY,
-                taperXBegin,
-                taperXEnd,
-                taperYBegin,
-                taperYEnd,
-                radiusStart,
-                radiusEnd,
-                isClosed);
-        }
-
-        private static PathPoint CreatePathPoint(PathContext context, float t)
-        {
-            if (context.PathType is PathLine or PathFlexible)
-            {
-                var beginScaleX = context.ScaleX > 1 ? 2 - context.ScaleX : 1f;
-                var endScaleX = context.ScaleX < 1 ? context.ScaleX : 1f;
-                var beginScaleY = context.ScaleY > 1 ? 2 - context.ScaleY : 1f;
-                var endScaleY = context.ScaleY < 1 ? context.ScaleY : 1f;
-                var lineTwist = Lerp(context.TwistBegin, context.TwistEnd, t) * MathF.PI;
-                var lineCenter = new Vector3(
-                    context.ShearX * t,
-                    context.ShearY * t,
-                    t - 0.5f);
-                var lineAxisU = new Vector3(MathF.Cos(lineTwist), MathF.Sin(lineTwist), 0);
-                var lineAxisV = new Vector3(-MathF.Sin(lineTwist), MathF.Cos(lineTwist), 0);
-                return new PathPoint(
-                    lineCenter,
-                    lineAxisU,
-                    lineAxisV,
-                    Math.Max(0.001f, Lerp(beginScaleX, endScaleX, t)),
-                    Math.Max(0.001f, Lerp(beginScaleY, endScaleY, t)),
-                    t);
-            }
-
-            var angle = MathF.Tau * context.Revolutions * t;
-            var sine = MathF.Sin(angle);
-            var cosine = MathF.Cos(angle);
-            var radius = Lerp(context.RadiusStart, context.RadiusEnd, t);
-            var radialDistance = sine * radius;
-            var verticalDistance = cosine * radius;
-            var center = new Vector3(
-                context.ShearX * radialDistance + Lerp(-context.Skew, context.Skew, t) * 0.5f,
-                verticalDistance + context.ShearY * radialDistance,
-                radialDistance);
-            var scaleX = context.HoleX * Lerp(context.TaperXBegin, context.TaperXEnd, t);
-            var scaleY = context.HoleY * Lerp(context.TaperYBegin, context.TaperYEnd, t);
-            var twist = Lerp(context.TwistBegin, context.TwistEnd, t) * MathF.Tau - MathF.PI;
-            // LLPath::genNGon uses twist * qang. Both are row-vector rotations: twist first,
-            // then the path revolution around X.
-            var rotation = Matrix4x4.CreateFromAxisAngle(Vector3.UnitZ, twist)
-                * Matrix4x4.CreateFromAxisAngle(Vector3.UnitX, angle);
-            var axisU = Vector3.TransformNormal(Vector3.UnitX, rotation);
-            var axisV = Vector3.TransformNormal(Vector3.UnitY, rotation);
-            return new PathPoint(center, axisU, axisV, Math.Max(0.001f, scaleX), Math.Max(0.001f, scaleY), t);
-        }
-
         private static float Lerp(float start, float end, float amount)
         {
             return start + (end - start) * amount;
         }
 
-        private static Vector3 TransformProfilePoint(PathPoint pathPoint, Vector2 profilePoint)
+        /// <summary>LLVector4a::setLerp: a + (b - a) * f (not Vector3.Lerp's weighted sum).</summary>
+        private static Vector3 LerpPoint(Vector3 start, Vector3 end, float amount)
         {
-            return pathPoint.Center
-                + pathPoint.AxisU * (profilePoint.X * pathPoint.ScaleX)
-                + pathPoint.AxisV * (profilePoint.Y * pathPoint.ScaleY);
+            return start + (end - start) * amount;
         }
 
-        private static void AddPathCap(
-            List<WorldVertex> vertices,
-            List<uint> indices,
-            PositionGrid outer,
-            bool hasInner,
-            PositionGrid inner,
-            ProfilePoints profile,
-            WorldPrimitiveParameters parameters,
-            float holeScale,
-            PathPoints path,
-            bool start,
-            Matrix4x4 transform,
-            Vector4 color,
-            int materialSlot)
+        private static int LlRound(float value)
         {
-            var pathIndex = start == true ? 0 : path.Count - 1;
-            // LLVolumeFace::createCap maps cap UVs from the profile point: the top cap uses
-            // (x + 0.5, y + 0.5), and the bottom cap mirrors y as (x + 0.5, 0.5 - y).
-            Span<Vector2> outerUvs = profile.Count <= 64
-                ? stackalloc Vector2[profile.Count]
-                : new Vector2[profile.Count];
-            var minimum = new Vector2(float.MaxValue);
-            var maximum = new Vector2(float.MinValue);
-            for (var index = 0; index < profile.Count; index++)
+            return (int)MathF.Floor(value + 0.5f);
+        }
+
+        /// <summary>limit_range: clamps to min first, then max, without throwing on an empty range.</summary>
+        private static float LimitRange(float value, float minimum, float maximum)
+        {
+            if (value - minimum < 0f)
             {
-                var uv = CapUv(profile[index], start);
-                outerUvs[index] = uv;
-                minimum = Vector2.Min(minimum, uv);
-                maximum = Vector2.Max(maximum, uv);
+                value = minimum;
             }
 
-            if (hasInner == false)
+            if (maximum - value < 0f)
             {
-                var center = path[pathIndex].Center;
-                var centerUv = (minimum + maximum) * 0.5f;
-                for (var profileIndex = 0; profileIndex < outer.Columns - 1; profileIndex++)
+                value = maximum;
+            }
+
+            return value;
+        }
+
+        /// <summary>
+        /// LLVolumeParams after <c>LLVolumeMessage::unpack*Params</c> and <c>constrainVolumeParams</c>: the
+        /// official quantization and the checked setters' clamps, in the same order.
+        /// </summary>
+        internal struct VolumeParams
+        {
+            public byte ProfileCurve;
+            public float ProfileBegin;
+            public float ProfileEnd;
+            public float Hollow;
+            public byte PathCurve;
+            public float PathBegin;
+            public float PathEnd;
+            public float ScaleX;
+            public float ScaleY;
+            public float ShearX;
+            public float ShearY;
+            public float TwistBegin;
+            public float Twist;
+            public float RadiusOffset;
+            public float TaperX;
+            public float TaperY;
+            public float Revolutions;
+            public float Skew;
+
+            public readonly Vector2 BeginScale => new(ScaleX > 1 ? 2 - ScaleX : 1f, ScaleY > 1 ? 2 - ScaleY : 1f);
+
+            public readonly Vector2 EndScale => new(ScaleX < 1 ? ScaleX : 1f, ScaleY < 1 ? ScaleY : 1f);
+
+            public static VolumeParams FromParameters(WorldPrimitiveParameters parameters)
+            {
+                var result = default(VolumeParams);
+
+                // unpackProfileParams.
+                var profileBegin = parameters.ProfileBegin * CutQuanta;
+                if (profileBegin > 1f)
                 {
-                    if (start == true)
-                    {
-                        AddTriangle(
-                            vertices,
-                            indices,
-                            center,
-                            outer[pathIndex, profileIndex + 1],
-                            outer[pathIndex, profileIndex],
-                            centerUv,
-                            outerUvs[profileIndex + 1],
-                            outerUvs[profileIndex],
-                            transform,
-                            color,
-                            materialSlot);
-                    }
-                    else
-                    {
-                        AddTriangle(
-                            vertices,
-                            indices,
-                            center,
-                            outer[pathIndex, profileIndex],
-                            outer[pathIndex, profileIndex + 1],
-                            centerUv,
-                            outerUvs[profileIndex],
-                            outerUvs[profileIndex + 1],
-                            transform,
-                            color,
-                            materialSlot);
-                    }
+                    profileBegin = 0f;
                 }
 
-                return;
-            }
-
-            Span<Vector2> innerUvs = profile.Count <= 64
-                ? stackalloc Vector2[profile.Count]
-                : new Vector2[profile.Count];
-            for (var index = 0; index < profile.Count; index++)
-            {
-                var innerPoint = HollowProfilePoint(parameters, profile, index, profile[index]) * holeScale;
-                innerUvs[index] = CapUv(innerPoint, start);
-            }
-
-            for (var profileIndex = 0; profileIndex < outer.Columns - 1; profileIndex++)
-            {
-                if (start == true)
+                var profileEndCut = parameters.ProfileEnd * CutQuanta;
+                if (profileEndCut > 1f)
                 {
-                    AddQuad(
-                        vertices,
-                        indices,
-                        outer[pathIndex, profileIndex + 1],
-                        outer[pathIndex, profileIndex],
-                        inner[pathIndex, profileIndex],
-                        inner[pathIndex, profileIndex + 1],
-                        outerUvs[profileIndex + 1],
-                        outerUvs[profileIndex],
-                        innerUvs[profileIndex],
-                        innerUvs[profileIndex + 1],
-                        transform,
-                        color,
-                        materialSlot);
+                    profileEndCut = 1f;
+                }
+
+                var hollow = parameters.ProfileHollow * HollowQuanta;
+                if (hollow > 1f)
+                {
+                    hollow = 0f;
+                }
+
+                // unpackPathParams.
+                var pathBegin = parameters.PathBegin * CutQuanta;
+                var pathEnd = (50000 - parameters.PathEnd) * CutQuanta;
+                var scaleX = (200 - parameters.PathScaleX) * ScaleQuanta;
+                var scaleY = (200 - parameters.PathScaleY) * ScaleQuanta;
+                var shearX = unchecked((sbyte)parameters.PathShearX) * ShearQuanta;
+                var shearY = unchecked((sbyte)parameters.PathShearY) * ShearQuanta;
+
+                // constrainVolumeParams -> setType.
+                var profile = parameters.ProfileCurve;
+                var path = parameters.PathCurve;
+                var profileType = (byte)(profile & ProfileMask);
+                var holeType = (profile & HoleMask) >> 4;
+                if (profileType > ProfileCircleHalf)
+                {
+                    profile = ProfileSquare;
+                }
+                else if (holeType > 0x03)
+                {
+                    profile = profileType;
+                }
+
+                var pathType = path >> 4;
+                if (pathType is < 0x01 or > 0x08)
+                {
+                    path = PathLine;
+                }
+
+                result.ProfileCurve = profile;
+                result.PathCurve = path;
+                profileType = (byte)(profile & ProfileMask);
+
+                // setBeginAndEndS.
+                var begin = LimitRange(profileBegin, 0f, 1f - MinCutDelta);
+                var end = 1f - profileEndCut;
+                if (end >= .0149f && end < MinCutDelta)
+                {
+                    end = MinCutDelta;
+                }
+
+                end = LimitRange(end, MinCutDelta, 1f);
+                begin = LimitRange(begin, 0f, end - MinCutDelta);
+                result.ProfileBegin = begin;
+                result.ProfileEnd = end;
+
+                // setBeginAndEndT.
+                begin = LimitRange(pathBegin, 0f, 1f - MinCutDelta);
+                end = LimitRange(pathEnd, MinCutDelta, 1f);
+                begin = LimitRange(begin, 0f, end - MinCutDelta);
+                result.PathBegin = begin;
+                result.PathEnd = end;
+
+                // setHollow: only square holes inside circles, half circles and equilateral triangles
+                // are limited to 0.7.
+                var maximumHollow = HollowMax;
+                if ((profile & HoleMask) == HoleSquare
+                    && profileType is ProfileCircle or ProfileCircleHalf or ProfileEqualTri)
+                {
+                    maximumHollow = HollowMaxSquare;
+                }
+
+                result.Hollow = LimitRange(hollow, 0f, maximumHollow);
+                result.TwistBegin = LimitRange(parameters.PathTwistBegin * ScaleQuanta, -1f, 1f);
+                result.Twist = LimitRange(parameters.PathTwist * ScaleQuanta, -1f, 1f);
+
+                // setRatio: on a circular path (not a sphere) the ratio is the hole size.
+                float minimumX = 0f, maximumX = 2f, minimumY = 0f, maximumY = 2f;
+                if (path == PathCircle && profileType != ProfileCircleHalf)
+                {
+                    minimumX = 0.05f;
+                    maximumX = 1.0f;
+                    minimumY = 0.05f;
+                    maximumY = 0.5f;
+                }
+
+                result.ScaleX = LimitRange(scaleX, minimumX, maximumX);
+                result.ScaleY = LimitRange(scaleY, minimumY, maximumY);
+                result.ShearX = LimitRange(shearX, -0.5f, 0.5f);
+                result.ShearY = LimitRange(shearY, -0.5f, 0.5f);
+                result.TaperX = LimitRange(parameters.PathTaperX * TaperQuanta, -1f, 1f);
+                result.TaperY = LimitRange(parameters.PathTaperY * TaperQuanta, -1f, 1f);
+                result.Revolutions = LimitRange(parameters.PathRevolutions * RevQuanta + 1.0f, 1f, 4f);
+
+                // setRadiusOffset.
+                var radiusOffset = parameters.PathRadiusOffset * ScaleQuanta;
+                if (profileType == ProfileCircleHalf || path != PathCircle)
+                {
+                    radiusOffset = 0f;
                 }
                 else
                 {
-                    AddQuad(
-                        vertices,
-                        indices,
-                        outer[pathIndex, profileIndex],
-                        outer[pathIndex, profileIndex + 1],
-                        inner[pathIndex, profileIndex + 1],
-                        inner[pathIndex, profileIndex],
-                        outerUvs[profileIndex],
-                        outerUvs[profileIndex + 1],
-                        innerUvs[profileIndex + 1],
-                        innerUvs[profileIndex],
-                        transform,
-                        color,
-                        materialSlot);
-                }
-            }
-        }
-
-        private static Vector2 CapUv(Vector2 profilePoint, bool start)
-        {
-            // Profile corners land within a float epsilon of 0/1; clamp so cap UVs never leave
-            // the unit square and sample a neighbouring texel at the texture edge.
-            return new Vector2(
-                Math.Clamp(profilePoint.X + 0.5f, 0f, 1f),
-                Math.Clamp(start == true ? 0.5f - profilePoint.Y : profilePoint.Y + 0.5f, 0f, 1f));
-        }
-
-        private static void AddProfileCut(
-            List<WorldVertex> vertices,
-            List<uint> indices,
-            PositionGrid outer,
-            bool hasInner,
-            PositionGrid inner,
-            PathPoints path,
-            int profileIndex,
-            Matrix4x4 transform,
-            Vector4 color,
-            int materialSlot)
-        {
-            for (var pathIndex = 0; pathIndex < path.Count - 1; pathIndex++)
-            {
-                var firstInner = hasInner ? inner[pathIndex, profileIndex] : path[pathIndex].Center;
-                var secondInner = hasInner ? inner[pathIndex + 1, profileIndex] : path[pathIndex + 1].Center;
-                // createSide gives a profile cut two columns (s = 0 and s = 1) and uses the
-                // path's texture T as v, so the cut is textured once along the sweep rather
-                // than stretching the full image across every quad.
-                var firstV = path[pathIndex].TextureT;
-                var secondV = path[pathIndex + 1].TextureT;
-                AddQuad(
-                    vertices,
-                    indices,
-                    outer[pathIndex, profileIndex],
-                    firstInner,
-                    secondInner,
-                    outer[pathIndex + 1, profileIndex],
-                    new Vector2(0, firstV),
-                    new Vector2(1, firstV),
-                    new Vector2(1, secondV),
-                    new Vector2(0, secondV),
-                    transform,
-                    color,
-                    materialSlot);
-            }
-        }
-
-        private static void AddQuad(
-            List<WorldVertex> vertices,
-            List<uint> indices,
-            Vector3 a,
-            Vector3 b,
-            Vector3 c,
-            Vector3 d,
-            Matrix4x4 transform,
-            Vector4 color,
-            int materialSlot)
-        {
-            AddQuad(
-                vertices,
-                indices,
-                a,
-                b,
-                c,
-                d,
-                new Vector2(0, 0),
-                new Vector2(1, 0),
-                new Vector2(1, 1),
-                new Vector2(0, 1),
-                transform,
-                color,
-                materialSlot);
-        }
-
-        private static void AddQuad(
-            List<WorldVertex> vertices,
-            List<uint> indices,
-            Vector3 a,
-            Vector3 b,
-            Vector3 c,
-            Vector3 d,
-            Vector2 uvA,
-            Vector2 uvB,
-            Vector2 uvC,
-            Vector2 uvD,
-            Matrix4x4 transform,
-            Vector4 color,
-            int materialSlot)
-        {
-            var transformedA = Vector3.Transform(a, transform);
-            var transformedB = Vector3.Transform(b, transform);
-            var transformedC = Vector3.Transform(c, transform);
-            var transformedD = Vector3.Transform(d, transform);
-            var cross = Vector3.Cross(transformedB - transformedA, transformedC - transformedA);
-            if (cross.LengthSquared() < 0.000001f)
-            {
-                // Profile cuts at converged rows collapse the first triangle; use the second
-                // one before giving up on the quad entirely.
-                cross = Vector3.Cross(transformedC - transformedA, transformedD - transformedA);
-            }
-            if (cross.LengthSquared() < 0.000001f)
-            {
-                return;
-            }
-
-            var normal = Vector3.Normalize(cross);
-            var first = checked((uint)vertices.Count);
-            AddVertex(vertices, transformedA, normal, uvA, color, materialSlot);
-            AddVertex(vertices, transformedB, normal, uvB, color, materialSlot);
-            AddVertex(vertices, transformedC, normal, uvC, color, materialSlot);
-            AddVertex(vertices, transformedD, normal, uvD, color, materialSlot);
-            indices.Add(first);
-            indices.Add(first + 1);
-            indices.Add(first + 2);
-            indices.Add(first);
-            indices.Add(first + 2);
-            indices.Add(first + 3);
-        }
-
-        /// <summary>
-        /// One side quad in the viewer's (s, t) order: (BL, TR, TL) then (BL, BR, TR). Each corner
-        /// takes the smoothed vertex normal from its face grid; inner (hollow) faces reverse the
-        /// winding.
-        /// </summary>
-        private static void AddSideQuad(
-            List<WorldVertex> vertices,
-            List<uint> indices,
-            Vector3 bottomLeft,
-            Vector3 bottomRight,
-            Vector3 topRight,
-            Vector3 topLeft,
-            Vector2 uvBottomLeft,
-            Vector2 uvBottomRight,
-            Vector2 uvTopRight,
-            Vector2 uvTopLeft,
-            Vector3 normalBottomLeft,
-            Vector3 normalBottomRight,
-            Vector3 normalTopRight,
-            Vector3 normalTopLeft,
-            Matrix4x4 transform,
-            Vector4 color,
-            int materialSlot,
-            bool inward)
-        {
-            var transformedA = Vector3.Transform(bottomLeft, transform);
-            var transformedB = Vector3.Transform(bottomRight, transform);
-            var transformedC = Vector3.Transform(topRight, transform);
-            var transformedD = Vector3.Transform(topLeft, transform);
-            var first = checked((uint)vertices.Count);
-            AddVertex(vertices, transformedA, normalBottomLeft, uvBottomLeft, color, materialSlot);
-            AddVertex(vertices, transformedB, normalBottomRight, uvBottomRight, color, materialSlot);
-            AddVertex(vertices, transformedC, normalTopRight, uvTopRight, color, materialSlot);
-            AddVertex(vertices, transformedD, normalTopLeft, uvTopLeft, color, materialSlot);
-            if (inward == true)
-            {
-                indices.Add(first);
-                indices.Add(first + 3);
-                indices.Add(first + 2);
-                indices.Add(first);
-                indices.Add(first + 2);
-                indices.Add(first + 1);
-            }
-            else
-            {
-                indices.Add(first);
-                indices.Add(first + 2);
-                indices.Add(first + 3);
-                indices.Add(first);
-                indices.Add(first + 1);
-                indices.Add(first + 2);
-            }
-        }
-
-        /// <summary>
-        /// Fills the flat normal buffer for a swept side surface. Flat profiles keep a separate
-        /// two-column face per profile side (box edges stay hard); curved profiles share one
-        /// profile-wide grid around the sweep.
-        /// </summary>
-        private static void FillSideNormals(
-            PositionGrid positions,
-            bool pathClosed,
-            bool profileClosed,
-            bool flatProfile,
-            bool inward,
-            Span<Vector3> destination,
-            int destinationWidth)
-        {
-            var profileCount = positions.Columns;
-            if (flatProfile == true)
-            {
-                for (var segment = 0; segment < profileCount - 1; segment++)
-                {
-                    ComputeSideNormalsColumns(
-                        positions,
-                        segment,
-                        2,
-                        pathClosed,
-                        profileClosed: false,
-                        inward,
-                        destination,
-                        destinationWidth,
-                        segment * 2);
-                }
-
-                return;
-            }
-
-            ComputeSideNormalsColumns(
-                positions,
-                0,
-                profileCount,
-                pathClosed,
-                profileClosed,
-                inward,
-                destination,
-                destinationWidth,
-                0);
-        }
-
-        private static void ComputeSideNormalsColumns(
-            PositionGrid positions,
-            int profileStart,
-            int columns,
-            bool pathClosed,
-            bool profileClosed,
-            bool inward,
-            Span<Vector3> destination,
-            int destinationWidth,
-            int destinationColumn)
-        {
-            var pathCount = positions.Rows;
-            var total = pathCount * columns;
-            Span<Vector3> accumulated = total <= 512
-                ? stackalloc Vector3[total]
-                : new Vector3[total];
-            accumulated.Clear();
-            for (var pathIndex = 0; pathIndex < pathCount - 1; pathIndex++)
-            {
-                var row = pathIndex * columns;
-                var nextRow = (pathIndex + 1) * columns;
-                for (var column = 0; column < columns - 1; column++)
-                {
-                    var bottomLeft = positions[pathIndex, profileStart + column];
-                    var bottomRight = positions[pathIndex, profileStart + column + 1];
-                    var topRight = positions[pathIndex + 1, profileStart + column + 1];
-                    var topLeft = positions[pathIndex + 1, profileStart + column];
-                    var first = Vector3.Cross(topRight - bottomLeft, topLeft - bottomLeft);
-                    var second = Vector3.Cross(bottomRight - bottomLeft, topRight - bottomLeft);
-                    if (inward == true)
+                    var taperY = result.TaperY;
+                    var radiusMagnitude = MathF.Abs(radiusOffset);
+                    var holeYMagnitude = MathF.Abs(result.ScaleY);
+                    var taperYMagnitude = MathF.Abs(taperY);
+                    if ((radiusOffset > 0f && taperY < 0f) || (radiusOffset < 0f && taperY > 0f))
                     {
-                        first = -first;
-                        second = -second;
+                        taperYMagnitude = 0f;
                     }
 
-                    // createSide adds each triangle's normal to its vertices and adds both once
-                    // more at the quad's shared top-right corner to even out the diagonal split.
-                    accumulated[row + column] += first + second;
-                    accumulated[row + column + 1] += second;
-                    accumulated[nextRow + column] += first;
-                    accumulated[nextRow + column + 1] += 2f * (first + second);
-                }
-            }
-
-            if (pathClosed == true && pathCount > 1)
-            {
-                var lastRow = (pathCount - 1) * columns;
-                for (var column = 0; column < columns; column++)
-                {
-                    var sum = accumulated[column] + accumulated[lastRow + column];
-                    accumulated[column] = sum;
-                    accumulated[lastRow + column] = sum;
-                }
-            }
-
-            if (profileClosed == true && columns > 2)
-            {
-                for (var pathIndex = 0; pathIndex < pathCount; pathIndex++)
-                {
-                    var row = pathIndex * columns;
-                    var sum = accumulated[row] + accumulated[row + columns - 1];
-                    accumulated[row] = sum;
-                    accumulated[row + columns - 1] = sum;
-                }
-            }
-
-            for (var pathIndex = 0; pathIndex < pathCount; pathIndex++)
-            {
-                var row = pathIndex * columns;
-                var destinationRow = pathIndex * destinationWidth + destinationColumn;
-                for (var column = 0; column < columns; column++)
-                {
-                    var normal = accumulated[row + column];
-                    if (normal.LengthSquared() < 0.000001f)
+                    var maximumRadius = 1f - holeYMagnitude * (1f - taperYMagnitude) / (1f - holeYMagnitude);
+                    if (maximumRadius - radiusMagnitude < 0f)
                     {
-                        normal = FallbackSideNormal(positions, profileStart, columns, pathIndex, column, pathClosed, profileClosed, inward);
+                        radiusOffset = radiusOffset < 0f ? -maximumRadius : maximumRadius;
                     }
-
-                    destination[destinationRow + column] = normal.LengthSquared() < 0.000001f
-                        ? Vector3.UnitZ
-                        : Vector3.Normalize(normal);
                 }
+
+                result.RadiusOffset = radiusOffset;
+
+                // setSkew: a skew below the revolution's minimum is pushed out to it.
+                var skew = Math.Clamp(parameters.PathSkew * ScaleQuanta, -0.95f, 0.95f);
+                var skewMagnitude = MathF.Abs(skew);
+                var minimumSkew = 1.0f - 1.0f / (result.Revolutions * result.ScaleX + 1.0f);
+                if (MathF.Abs(result.Revolutions - 1.0f) < 0.001f)
+                {
+                    minimumSkew = 0f;
+                }
+
+                if (skewMagnitude - minimumSkew < 0f)
+                {
+                    skew = skew < 0f ? -minimumSkew : minimumSkew;
+                }
+
+                result.Skew = skew;
+                return result;
             }
         }
 
-        private static Vector3 FallbackSideNormal(
-            PositionGrid positions,
-            int profileStart,
-            int columns,
-            int pathIndex,
-            int column,
-            bool pathClosed,
-            bool profileClosed,
-            bool inward)
+        private struct ProfileFace
         {
-            var pathCount = positions.Rows;
-            var previousPath = pathClosed == true
-                ? (pathIndex - 1 + pathCount) % pathCount
-                : Math.Max(0, pathIndex - 1);
-            var nextPath = pathClosed == true
-                ? (pathIndex + 1) % pathCount
-                : Math.Min(pathCount - 1, pathIndex + 1);
-            var previousColumn = profileClosed == true
-                ? (column - 1 + columns) % columns
-                : Math.Max(0, column - 1);
-            var nextColumn = profileClosed == true
-                ? (column + 1) % columns
-                : Math.Min(columns - 1, column + 1);
-            // A converged row (sphere poles) has no usable triangle normals. The quad's position
-            // relative to the volume center still gives a usable outward direction there.
-            var position = positions[pathIndex, profileStart + column];
-            if (position.LengthSquared() >= 0.000001f)
-            {
-                var radial = Vector3.Normalize(position);
-                return inward == true ? -radial : radial;
-            }
-
-            var tangentPath = positions[nextPath, profileStart + column] - positions[previousPath, profileStart + column];
-            var tangentProfile = positions[pathIndex, profileStart + nextColumn] - positions[pathIndex, profileStart + previousColumn];
-            var normal = Vector3.Cross(tangentProfile, tangentPath);
-            return inward == true ? -normal : normal;
+            public int Index;
+            public int Count;
+            public float ScaleU;
+            public int FaceId;
+            public bool Flat;
+            public bool Cap;
         }
 
-        private static void AddTriangle(
-            List<WorldVertex> vertices,
-            List<uint> indices,
-            Vector3 a,
-            Vector3 b,
-            Vector3 c,
-            Vector2 uvA,
-            Vector2 uvB,
-            Vector2 uvC,
-            Matrix4x4 transform,
-            Vector4 color,
-            int materialSlot)
+        private struct PathPoint
         {
-            var transformedA = Vector3.Transform(a, transform);
-            var transformedB = Vector3.Transform(b, transform);
-            var transformedC = Vector3.Transform(c, transform);
-            var normal = SafeNormal(transformedA, transformedB, transformedC);
-            var first = checked((uint)vertices.Count);
-            AddVertex(vertices, transformedA, normal, uvA, color, materialSlot);
-            AddVertex(vertices, transformedB, normal, uvB, color, materialSlot);
-            AddVertex(vertices, transformedC, normal, uvC, color, materialSlot);
-            indices.Add(first);
-            indices.Add(first + 1);
-            indices.Add(first + 2);
-        }
-
-        private static Vector3 SafeNormal(Vector3 a, Vector3 b, Vector3 c)
-        {
-            var cross = Vector3.Cross(b - a, c - a);
-            return cross.LengthSquared() < 0.000001f ? Vector3.UnitZ : Vector3.Normalize(cross);
-        }
-
-        private static void AddVertex(
-            List<WorldVertex> vertices,
-            Vector3 position,
-            Vector3 normal,
-            Vector2 textureCoordinate,
-            Vector4 color,
-            int materialSlot)
-        {
-            vertices.Add(new WorldVertex(
-                SecondLifeCoordinates.ToRenderPosition(position),
-                Vector3.Normalize(SecondLifeCoordinates.ToRenderDirection(normal)),
-                textureCoordinate,
-                color)
-            {
-                MaterialSlot = materialSlot,
-            });
+            public Vector3 Position;
+            public Vector3 AxisX;
+            public Vector3 AxisY;
+            public Vector2 Scale;
+            public float TextureT;
         }
 
         /// <summary>
-        /// Row/column view over a pooled flat Vector3 buffer for the swept prim's path-by-profile
-        /// position grid; replaces a per-prim rectangular Vector3[,] allocation.
+        /// Per-thread profile, path, mesh and face scratch. Volume generation runs on loader worker
+        /// threads; every buffer grows to the largest shape seen and is reused afterwards.
         /// </summary>
-        private readonly struct PositionGrid : IDisposable
+        private sealed class VolumeGenerator
         {
-            private readonly Vector3[] _data;
+            private Vector3[] _profile = new Vector3[64];
+            private int _profileCount;
+            private ProfileFace[] _faces = new ProfileFace[16];
+            private int _faceCount;
+            private bool _profileOpen;
+            private int _totalOut;
+            private Vector3[] _hole = new Vector3[64];
 
-            public PositionGrid(int rows, int columns)
+            private PathPoint[] _path = new PathPoint[64];
+            private int _pathCount;
+            private bool _pathOpen;
+
+            private Vector3[] _mesh = new Vector3[256];
+
+            private Vector3[] _facePositions = new Vector3[256];
+            private Vector3[] _faceNormals = new Vector3[256];
+            private Vector2[] _faceUvs = new Vector2[256];
+            private int[] _faceIndices = new int[512];
+            private Vector3[] _triangleNormals = new Vector3[256];
+            private int _faceVertexCount;
+            private int _faceIndexCount;
+
+            /// <summary>LLVolume::generate: the path, the profile and the mesh grid.</summary>
+            public bool Generate(in VolumeParams volume, float detail, bool dynamicPath)
             {
-                Rows = rows;
-                Columns = columns;
-                _data = System.Buffers.ArrayPool<Vector3>.Shared.Rent(rows * columns);
-            }
-
-            public int Rows { get; }
-
-            public int Columns { get; }
-
-            public Vector3 this[int row, int column]
-            {
-                get => _data[row * Columns + column];
-                set => _data[row * Columns + column] = value;
-            }
-
-            public void Dispose()
-            {
-                if (_data is not null)
+                // Split tessellates profile edges so stretched (twisted or scaled) triangles light and
+                // texture evenly; flat profiles on a scaled line path skip it.
+                var split = (int)(detail * 0.66f);
+                if (volume.PathCurve == PathLine
+                    && (volume.ScaleX != 1.0f || volume.ScaleY != 1.0f)
+                    && volume.ProfileCurve is ProfileSquare or ProfileIsoTri or ProfileEqualTri or ProfileRightTri)
                 {
-                    System.Buffers.ArrayPool<Vector3>.Shared.Return(_data);
+                    split = 0;
+                }
+
+                if (dynamicPath == false)
+                {
+                    GeneratePath(volume, detail, split, isSculpted: false, sculptSize: 0);
+                }
+
+                if (GenerateProfile(volume, _pathOpen, detail, split, isSculpted: false, sculptSize: 0) == false
+                    || _pathCount < 2
+                    || _profileCount < 2)
+                {
+                    return false;
+                }
+
+                BuildMesh();
+                return true;
+            }
+
+            /// <summary>LLVolume::sculpt: sculpt-resolution path/profile, map vertices, area test.</summary>
+            public bool GenerateSculpt(in VolumeParams volume, float detail, WorldSculptMap sculptMap, out float area)
+            {
+                area = 1f;
+                var width = sculptMap.Width;
+                var height = sculptMap.Height;
+                var dataIsEmpty = width <= 0 || height <= 0 || sculptMap.Rgba.Length < checked(width * height * 4);
+                SculptResolution(Math.Max(0, width), Math.Max(0, height), detail, out var requestedS, out var requestedT);
+                GeneratePath(volume, detail, 0, isSculpted: true, requestedS);
+                if (GenerateProfile(volume, _pathOpen, detail, 0, isSculpted: true, requestedT) == false
+                    || _pathCount < 2
+                    || _profileCount < 2)
+                {
+                    return false;
+                }
+
+                EnsureCapacity(ref _mesh, _pathCount * _profileCount);
+                if (dataIsEmpty == true)
+                {
+                    // An unloaded map would be the invisible placeholder; there is nothing to draw.
+                    return false;
+                }
+
+                SculptGenerateMapVertices(sculptMap);
+                area = SculptGetSurfaceArea();
+                // The lowest LOD is not tested, to keep legacy content (DEV-33670).
+                if (detail > SculptMinAreaDetail && (area < SculptMinArea || area > SculptMaxArea))
+                {
+                    SculptGenerateSpherePlaceholder();
+                }
+
+                return true;
+            }
+
+            private void SculptGenerateMapVertices(WorldSculptMap sculptMap)
+            {
+                var stitching = sculptMap.SculptType & 0x07;
+                var invert = (sculptMap.SculptType & 0x40) != 0;
+                var mirror = (sculptMap.SculptType & 0x80) != 0;
+                var reverseHorizontal = invert ? !mirror : mirror;
+                var sizeS = _pathCount;
+                var sizeT = _profileCount;
+                var width = (uint)sculptMap.Width;
+                var height = (uint)sculptMap.Height;
+                var data = sculptMap.Rgba;
+                var line = 0;
+                for (var s = 0; s < sizeS; s++)
+                {
+                    for (var t = 0; t < sizeT; t++)
+                    {
+                        var reversedT = reverseHorizontal ? sizeT - t - 1 : t;
+                        var x = (uint)((float)reversedT / (sizeT - 1) * (float)width);
+                        var y = (uint)((float)s / (sizeS - 1) * (float)height);
+                        if (y == 0 && stitching == 1)
+                        {
+                            // Sphere: pinch the top row.
+                            x = width / 2;
+                        }
+
+                        if (y == height)
+                        {
+                            // Torus wraps; everything else clamps to the last row. Spheres pinch.
+                            y = stitching == 2 ? 0 : height - 1;
+                            if (stitching == 1)
+                            {
+                                x = width / 2;
+                            }
+                        }
+
+                        if (x == width)
+                        {
+                            x = stitching is 1 or 2 or 4 ? 0 : width - 1;
+                        }
+
+                        x = Math.Min(x, width - 1);
+                        y = Math.Min(y, height - 1);
+                        var offset = (int)((x + y * width) * 4);
+                        var point = new Vector3(data[offset], data[offset + 1], data[offset + 2]) * (1f / 255f) - new Vector3(0.5f);
+                        if (mirror == true)
+                        {
+                            point.X = -point.X;
+                        }
+
+                        _mesh[line + t] = point;
+                    }
+
+                    line += sizeT;
+                }
+            }
+
+            private float SculptGetSurfaceArea()
+            {
+                var area = 0f;
+                var sizeS = _pathCount;
+                var sizeT = _profileCount;
+                for (var s = 0; s < sizeS - 1; s++)
+                {
+                    for (var t = 0; t < sizeT - 1; t++)
+                    {
+                        var p1 = _mesh[s * sizeT + t];
+                        var p2 = _mesh[(s + 1) * sizeT + t];
+                        var p3 = _mesh[s * sizeT + t + 1];
+                        var p4 = _mesh[(s + 1) * sizeT + t + 1];
+                        var cross1 = Vector3.Cross(p1 - p2, p1 - p3);
+                        var cross2 = Vector3.Cross(p4 - p2, p4 - p3);
+                        area += (cross1.Length() + cross2.Length()) / 2f;
+                    }
+                }
+
+                return area;
+            }
+
+            private void SculptGenerateSpherePlaceholder()
+            {
+                const double Radius = 0.3;
+                var sizeS = _pathCount;
+                var sizeT = _profileCount;
+                var line = 0;
+                for (var s = 0; s < sizeS; s++)
+                {
+                    for (var t = 0; t < sizeT; t++)
+                    {
+                        var u = (float)s / (sizeS - 1);
+                        var v = (float)t / (sizeT - 1);
+                        _mesh[line + t] = new Vector3(
+                            (float)(Math.Sin(Math.PI * v) * Math.Cos(2.0 * Math.PI * u) * Radius),
+                            (float)(Math.Sin(Math.PI * v) * Math.Sin(2.0 * Math.PI * u) * Radius),
+                            (float)(Math.Cos(Math.PI * v) * Radius));
+                    }
+
+                    line += sizeT;
+                }
+            }
+
+            private void BuildMesh()
+            {
+                var sizeS = _pathCount;
+                var sizeT = _profileCount;
+                EnsureCapacity(ref _mesh, sizeS * sizeT);
+                var destination = 0;
+                for (var s = 0; s < sizeS; s++)
+                {
+                    ref readonly var point = ref _path[s];
+                    var offset = float.IsFinite(point.Position.X + point.Position.Y + point.Position.Z)
+                        ? point.Position
+                        : Vector3.Zero;
+                    // The path scale has z = 0, so the profile's texture coordinate (z) drops out.
+                    var axisX = point.AxisX * point.Scale.X;
+                    var axisY = point.AxisY * point.Scale.Y;
+                    for (var t = 0; t < sizeT; t++)
+                    {
+                        var profilePoint = _profile[t];
+                        _mesh[destination++] = offset + axisX * profilePoint.X + axisY * profilePoint.Y;
+                    }
+                }
+            }
+
+            // ---- LLProfile ----------------------------------------------------------------------
+
+            private void PushProfile(Vector3 point)
+            {
+                if (_profileCount == _profile.Length)
+                {
+                    Array.Resize(ref _profile, _profile.Length * 2);
+                }
+
+                _profile[_profileCount++] = point;
+            }
+
+            private ref ProfileFace AppendFace()
+            {
+                if (_faceCount == _faces.Length)
+                {
+                    Array.Resize(ref _faces, _faces.Length * 2);
+                }
+
+                ref var face = ref _faces[_faceCount++];
+                face = default;
+                return ref face;
+            }
+
+            private void AddCap(int faceId)
+            {
+                ref var face = ref AppendFace();
+                face.Index = 0;
+                face.Count = _profileCount;
+                face.ScaleU = 1f;
+                face.Cap = true;
+                face.FaceId = faceId;
+            }
+
+            private void AddFace(int index, int count, float scaleU, int faceId, bool flat)
+            {
+                ref var face = ref AppendFace();
+                face.Index = index;
+                face.Count = count;
+                face.ScaleU = scaleU;
+                face.Flat = flat;
+                face.Cap = false;
+                face.FaceId = faceId;
+            }
+
+            /// <summary>LLProfile::genNGon, including the small-polygon scale table.</summary>
+            private void GenProfileNGon(in VolumeParams volume, int sides, float offset, float angleScale, int split)
+            {
+                ReadOnlySpan<float> tableScale = [1f, 1f, 1f, 0.5f, 0.707107f, 0.53f, 0.525f, 0.5f];
+                var scale = 0.5f;
+                var begin = volume.ProfileBegin;
+                var end = volume.ProfileEnd;
+                var tStep = 1.0f / sides;
+                var angleStep = 2.0f * MathF.PI * tStep * angleScale;
+
+                // Scale to have size "match" scale; compensates to get the object to fill its bounding box.
+                var totalSides = LlRound(sides / angleScale);
+                if (totalSides is >= 0 and < 8)
+                {
+                    scale = tableScale[totalSides];
+                }
+
+                var tFirst = MathF.Floor(begin * sides) / sides;
+                var t = tFirst;
+                var angle = 2.0f * MathF.PI * (t * angleScale + offset);
+                var point1 = new Vector3(MathF.Cos(angle) * scale, MathF.Sin(angle) * scale, t);
+                t += tStep;
+                angle += angleStep;
+                var point2 = new Vector3(MathF.Cos(angle) * scale, MathF.Sin(angle) * scale, t);
+                var tFraction = (begin - tFirst) * sides;
+
+                // Only use the lerped begin point if it is not almost exactly on an edge.
+                if (tFraction < 0.9999f)
+                {
+                    PushProfile(LerpPoint(point1, point2, tFraction));
+                }
+
+                while (t < end)
+                {
+                    point1 = new Vector3(MathF.Cos(angle) * scale, MathF.Sin(angle) * scale, t);
+                    PushSplitPoints(point1, split);
+                    PushProfile(point1);
+                    t += tStep;
+                    angle += angleStep;
+                }
+
+                point2 = new Vector3(MathF.Cos(angle) * scale, MathF.Sin(angle) * scale, t);
+                tFraction = (end - (t - tStep)) * sides;
+                if (tFraction > 0.0001f)
+                {
+                    var endPoint = LerpPoint(point1, point2, tFraction);
+                    PushSplitPoints(endPoint, split);
+                    PushProfile(endPoint);
+                }
+
+                // If we're sliced, the profile is open.
+                if ((end - begin) * angleScale < 0.99f)
+                {
+                    _profileOpen = true;
+                    if (volume.Hollow <= 0)
+                    {
+                        // Put the center point if not hollow.
+                        PushProfile(Vector3.Zero);
+                    }
+                }
+                else
+                {
+                    _profileOpen = false;
+                }
+            }
+
+            private void PushSplitPoints(Vector3 next, int split)
+            {
+                if (_profileCount == 0)
+                {
+                    return;
+                }
+
+                var previous = _profile[_profileCount - 1];
+                for (var index = 0; index < split; index++)
+                {
+                    PushProfile((next - previous) * (1.0f / (split + 1) * (index + 1)) + previous);
+                }
+            }
+
+            /// <summary>
+            /// LLProfile::addHole: an independent hole ring with its own side count and offset, scaled by
+            /// the box hollow (texture coordinate included) and reversed so caps can walk outer then inner.
+            /// </summary>
+            private void AddHole(in VolumeParams volume, bool flat, float sides, float offset, float boxHollow, float angleScale, int split)
+            {
+                _totalOut = _profileCount;
+                GenProfileNGon(volume, (int)MathF.Floor(sides), offset, angleScale, split);
+                AddFace(_totalOut, _profileCount - _totalOut, 0, FaceInnerSide, flat);
+                var holeCount = _profileCount - _totalOut;
+                EnsureCapacity(ref _hole, holeCount);
+                for (var index = 0; index < holeCount; index++)
+                {
+                    _hole[index] = _profile[_totalOut + index] * boxHollow;
+                }
+
+                var reversed = holeCount - 1;
+                for (var index = _totalOut; index < _profileCount; index++)
+                {
+                    _profile[index] = _hole[reversed--];
+                }
+            }
+
+            /// <summary>LLProfile::generate.</summary>
+            private bool GenerateProfile(in VolumeParams volume, bool pathOpen, float detail, int split, bool isSculpted, int sculptSize)
+            {
+                detail = MathF.Max(detail, 0f);
+                _profileCount = 0;
+                _faceCount = 0;
+                _totalOut = 0;
+                _profileOpen = false;
+                var begin = volume.ProfileBegin;
+                var end = volume.ProfileEnd;
+                var hollow = volume.Hollow;
+                if (begin > end - 0.01f)
+                {
+                    return false;
+                }
+
+                var faceNumber = 0;
+                switch (volume.ProfileCurve & ProfileMask)
+                {
+                    case ProfileSquare:
+                        {
+                            GenProfileNGon(volume, 4, -0.375f, 1f, split);
+                            if (pathOpen)
+                            {
+                                AddCap(FacePathBegin);
+                            }
+
+                            for (var side = (int)MathF.Floor(begin * 4f); side < (int)MathF.Floor(end * 4f + .999f); side++)
+                            {
+                                AddFace(faceNumber++ * (split + 1), split + 2, 1, FaceOuterSide0 << side, true);
+                            }
+
+                            // Scale by 4 to generate proper texture coordinates.
+                            for (var index = 0; index < _profileCount; index++)
+                            {
+                                _profile[index].Z *= 4f;
+                            }
+
+                            if (hollow != 0)
+                            {
+                                switch (volume.ProfileCurve & HoleMask)
+                                {
+                                    case HoleTriangle:
+                                        // "This offset is not correct, but we can't change it now."
+                                        AddHole(volume, true, 3, -0.375f, hollow, 1f, split);
+                                        break;
+                                    case HoleCircle:
+                                        AddHole(volume, false, MinDetailFaces * detail, -0.375f, hollow, 1f, 0);
+                                        break;
+                                    default:
+                                        AddHole(volume, true, 4, -0.375f, hollow, 1f, split);
+                                        break;
+                                }
+                            }
+
+                            if (pathOpen)
+                            {
+                                _faces[0].Count = _profileCount;
+                            }
+                        }
+
+                        break;
+                    case ProfileIsoTri:
+                    case ProfileRightTri:
+                    case ProfileEqualTri:
+                        {
+                            GenProfileNGon(volume, 3, 0, 1f, split);
+                            for (var index = 0; index < _profileCount; index++)
+                            {
+                                _profile[index].Z *= 3f;
+                            }
+
+                            if (pathOpen)
+                            {
+                                AddCap(FacePathBegin);
+                            }
+
+                            for (var side = (int)MathF.Floor(begin * 3f); side < (int)MathF.Floor(end * 3f + .999f); side++)
+                            {
+                                AddFace(faceNumber++ * (split + 1), split + 2, 1, FaceOuterSide0 << side, true);
+                            }
+
+                            if (hollow != 0)
+                            {
+                                // Swept triangles need smaller hollowness values, because the triangle
+                                // doesn't fill the bounding box.
+                                var triangleHollow = hollow / 2f;
+                                switch (volume.ProfileCurve & HoleMask)
+                                {
+                                    case HoleCircle:
+                                        AddHole(volume, false, MinDetailFaces * detail, 0, triangleHollow, 1f, 0);
+                                        break;
+                                    case HoleSquare:
+                                        AddHole(volume, true, 4, 0, triangleHollow, 1f, split);
+                                        break;
+                                    default:
+                                        AddHole(volume, true, 3, 0, triangleHollow, 1f, split);
+                                        break;
+                                }
+                            }
+                        }
+
+                        break;
+                    case ProfileCircle:
+                        {
+                            // A square hollow snaps the circle to a multiple of four sides so the
+                            // corners line up.
+                            var holeType = 0;
+                            var circleDetail = MinDetailFaces * detail;
+                            if (hollow != 0)
+                            {
+                                holeType = volume.ProfileCurve & HoleMask;
+                                if (holeType == HoleSquare)
+                                {
+                                    circleDetail = MathF.Ceiling(circleDetail / 4.0f) * 4.0f;
+                                }
+                            }
+
+                            var sides = (int)circleDetail;
+                            if (isSculpted)
+                            {
+                                sides = sculptSize;
+                            }
+
+                            GenProfileNGon(volume, sides, 0f, 1f, 0);
+                            if (pathOpen)
+                            {
+                                AddCap(FacePathBegin);
+                            }
+
+                            if (_profileOpen && hollow == 0)
+                            {
+                                AddFace(0, _profileCount - 1, 0, FaceOuterSide0, false);
+                            }
+                            else
+                            {
+                                AddFace(0, _profileCount, 0, FaceOuterSide0, false);
+                            }
+
+                            if (hollow != 0)
+                            {
+                                switch (holeType)
+                                {
+                                    case HoleSquare:
+                                        AddHole(volume, true, 4, 0, hollow, 1f, split);
+                                        break;
+                                    case HoleTriangle:
+                                        AddHole(volume, true, 3, 0, hollow, 1f, split);
+                                        break;
+                                    default:
+                                        AddHole(volume, false, circleDetail, 0, hollow, 1f, 0);
+                                        break;
+                                }
+                            }
+                        }
+
+                        break;
+                    case ProfileCircleHalf:
+                        {
+                            // Half the faces of a circle, because it is only a half circle.
+                            var holeType = 0;
+                            var circleDetail = MinDetailFaces * detail * 0.5f;
+                            if (hollow != 0)
+                            {
+                                holeType = volume.ProfileCurve & HoleMask;
+                                if (holeType == HoleSquare)
+                                {
+                                    circleDetail = MathF.Ceiling(circleDetail / 2.0f) * 2.0f;
+                                }
+                            }
+
+                            GenProfileNGon(volume, (int)MathF.Floor(circleDetail), 0.5f, 0.5f, 0);
+                            if (pathOpen)
+                            {
+                                AddCap(FacePathBegin);
+                            }
+
+                            if (_profileOpen && hollow == 0)
+                            {
+                                AddFace(0, _profileCount - 1, 0, FaceOuterSide0, false);
+                            }
+                            else
+                            {
+                                AddFace(0, _profileCount, 0, FaceOuterSide0, false);
+                            }
+
+                            if (hollow != 0)
+                            {
+                                switch (holeType)
+                                {
+                                    case HoleSquare:
+                                        AddHole(volume, true, 2, 0.5f, hollow, 0.5f, split);
+                                        break;
+                                    case HoleTriangle:
+                                        AddHole(volume, true, 3, 0.5f, hollow, 0.5f, split);
+                                        break;
+                                    default:
+                                        AddHole(volume, false, circleDetail, 0.5f, hollow, 0.5f, 0);
+                                        break;
+                                }
+                            }
+
+                            // Special case for the openness of a sphere.
+                            if (volume.ProfileEnd - volume.ProfileBegin < 1f)
+                            {
+                                _profileOpen = true;
+                            }
+                            else if (hollow == 0)
+                            {
+                                _profileOpen = false;
+                                PushProfile(_profile[0]);
+                            }
+                        }
+
+                        break;
+                    default:
+                        return false;
+                }
+
+                if (pathOpen)
+                {
+                    AddCap(FacePathEnd);
+                }
+
+                if (_profileOpen)
+                {
+                    // Interior edge caps.
+                    AddFace(_profileCount - 1, 2, 0.5f, FaceProfileBegin, true);
+                    if (hollow != 0)
+                    {
+                        AddFace(_totalOut - 1, 2, 0.5f, FaceProfileEnd, true);
+                    }
+                    else
+                    {
+                        AddFace(_profileCount - 2, 2, 0.5f, FaceProfileEnd, true);
+                    }
+                }
+
+                return true;
+            }
+
+            // ---- LLPath -------------------------------------------------------------------------
+
+            private ref PathPoint AppendPath()
+            {
+                if (_pathCount == _path.Length)
+                {
+                    Array.Resize(ref _path, _path.Length * 2);
+                }
+
+                return ref _path[_pathCount++];
+            }
+
+            /// <summary>LLPath::generate.</summary>
+            private void GeneratePath(in VolumeParams volume, float detail, int split, bool isSculpted, int sculptSize)
+            {
+                detail = MathF.Max(detail, 0f);
+                _pathCount = 0;
+                _pathOpen = true;
+                switch (volume.PathCurve & PathMask)
+                {
+                    default:
+                        {
+                            // LL_PCODE_PATH_LINE (and the unsimulated flexible path): take the begin/end
+                            // twist into account for detail.
+                            var pointCount = (int)MathF.Floor(MathF.Abs(volume.TwistBegin - volume.Twist) * 3.5f * (detail - 0.5f)) + 2;
+                            if (pointCount < split + 2)
+                            {
+                                pointCount = split + 2;
+                            }
+
+                            var step = 1.0f / (pointCount - 1);
+                            var startScale = volume.BeginScale;
+                            var endScale = volume.EndScale;
+                            for (var index = 0; index < pointCount; index++)
+                            {
+                                var t = Lerp(volume.PathBegin, volume.PathEnd, index * step);
+                                ref var point = ref AppendPath();
+                                point.Position = new Vector3(
+                                    Lerp(0f, volume.ShearX, t),
+                                    Lerp(0f, volume.ShearY, t),
+                                    t - 0.5f);
+                                var twist = Lerp(MathF.PI * volume.TwistBegin, MathF.PI * volume.Twist, t);
+                                var cosine = MathF.Cos(twist);
+                                var sine = MathF.Sin(twist);
+                                point.AxisX = new Vector3(cosine, sine, 0f);
+                                point.AxisY = new Vector3(-sine, cosine, 0f);
+                                point.Scale = new Vector2(
+                                    Lerp(startScale.X, endScale.X, t),
+                                    Lerp(startScale.Y, endScale.Y, t));
+                                point.TextureT = t;
+                            }
+                        }
+
+                        break;
+                    case PathCircle:
+                        {
+                            // Increase the detail as the revolutions and twist increase.
+                            var twistMagnitude = MathF.Abs(volume.TwistBegin - volume.Twist);
+                            var sides = (int)MathF.Floor(MathF.Floor(MinDetailFaces * detail + twistMagnitude * 3.5f * (detail - 0.5f)) * volume.Revolutions);
+                            if (isSculpted)
+                            {
+                                sides = Math.Max(sculptSize, 1);
+                            }
+
+                            if (sides > 0)
+                            {
+                                GenPathNGon(volume, sides);
+                            }
+                        }
+
+                        break;
+                    case PathCircle2:
+                        {
+                            GenPathNGon(volume, (int)MathF.Floor(MinDetailFaces * detail));
+                            var toggle = 0.5f;
+                            for (var index = 0; index < _pathCount; index++)
+                            {
+                                _path[index].Position.X = toggle;
+                                toggle = toggle == 0.5f ? -0.5f : 0.5f;
+                            }
+                        }
+
+                        break;
+                    case PathTest:
+                        {
+                            const int PointCount = 5;
+                            var step = 1.0f / (PointCount - 1);
+                            for (var index = 0; index < PointCount; index++)
+                            {
+                                var t = index * step;
+                                ref var point = ref AppendPath();
+                                point.Position = new Vector3(
+                                    0f,
+                                    Lerp(0f, -MathF.Sin(MathF.PI * volume.Twist * t) * 0.5f, t),
+                                    Lerp(-0.5f, MathF.Cos(MathF.PI * volume.Twist * t) * 0.5f, t));
+                                point.Scale = new Vector2(Lerp(1f, volume.ScaleX, t), Lerp(1f, volume.ScaleY, t));
+                                point.TextureT = t;
+                                var angle = MathF.PI * volume.Twist * t;
+                                point.AxisX = Vector3.UnitX;
+                                point.AxisY = new Vector3(0f, MathF.Cos(angle), MathF.Sin(angle));
+                            }
+                        }
+
+                        break;
+                }
+
+                if (volume.Twist != volume.TwistBegin)
+                {
+                    _pathOpen = true;
+                }
+            }
+
+            /// <summary>LLPath::genNGon: a circular path starting at (1, 0, 0), counterclockwise in XZ.</summary>
+            private void GenPathNGon(in VolumeParams volume, int sides, float endScale = 1f, float twistScale = 1f)
+            {
+                ReadOnlySpan<float> tableScale = [1f, 1f, 1f, 0.5f, 0.707107f, 0.53f, 0.525f, 0.5f];
+                var revolutions = volume.Revolutions;
+                var skew = volume.Skew;
+                var skewMagnitude = MathF.Abs(skew);
+                var holeX = volume.ScaleX * (1.0f - skewMagnitude);
+                var holeY = volume.ScaleY;
+
+                // Taper begin/end for x and y; negative means taper the beginning.
+                var taperXBegin = 1.0f;
+                var taperXEnd = 1.0f - volume.TaperX;
+                var taperYBegin = 1.0f;
+                var taperYEnd = 1.0f - volume.TaperY;
+                if (taperXEnd > 1.0f)
+                {
+                    taperXBegin = 2.0f - taperXEnd;
+                    taperXEnd = 1.0f;
+                }
+
+                if (taperYEnd > 1.0f)
+                {
+                    taperYBegin = 2.0f - taperYEnd;
+                    taperYEnd = 1.0f;
+                }
+
+                var radiusStart = 0.5f;
+                if (sides < 8)
+                {
+                    radiusStart = tableScale[sides];
+                }
+
+                // Scale the radius to take the hole size into account.
+                radiusStart *= 1.0f - holeY;
+                var radiusEnd = radiusStart;
+                var radiusOffset = volume.RadiusOffset;
+                if (radiusOffset < 0f)
+                {
+                    radiusStart *= 1f + radiusOffset;
+                }
+                else
+                {
+                    radiusEnd *= 1f - radiusOffset;
+                }
+
+                _pathOpen = volume.PathEnd * endScale - volume.PathBegin < 1.0f
+                    || skewMagnitude > 0.001f
+                    || MathF.Abs(taperXEnd - taperXBegin) > 0.001f
+                    || MathF.Abs(taperYEnd - taperYBegin) > 0.001f
+                    || MathF.Abs(radiusEnd - radiusStart) > 0.001f;
+
+                var twistBegin = volume.TwistBegin * twistScale;
+                var twistEnd = volume.Twist * twistScale;
+                var context = new CirclePathContext(
+                    revolutions,
+                    skew,
+                    holeX,
+                    holeY,
+                    taperXBegin,
+                    taperXEnd,
+                    taperYBegin,
+                    taperYEnd,
+                    radiusStart,
+                    radiusEnd,
+                    twistBegin,
+                    twistEnd,
+                    volume.ShearX,
+                    volume.ShearY);
+
+                // One point first so the path begins at the cut.
+                var step = 1.0f / sides;
+                var t = volume.PathBegin;
+                AppendCirclePoint(context, t);
+                t += step;
+
+                // Snap to a quantized parameter, so that the cut does not affect most sample points.
+                t = (int)(t * sides) / (float)sides;
+                while (t < volume.PathEnd)
+                {
+                    AppendCirclePoint(context, t);
+                    t += step;
+                }
+
+                // One final pass for the end cut.
+                AppendCirclePoint(context, volume.PathEnd);
+            }
+
+            private void AppendCirclePoint(in CirclePathContext context, float t)
+            {
+                ref var point = ref AppendPath();
+                var angle = 2.0f * MathF.PI * context.Revolutions * t;
+                var radius = Lerp(context.RadiusStart, context.RadiusEnd, t);
+                var cosine = MathF.Cos(angle) * radius;
+                var sine = MathF.Sin(angle) * radius;
+                point.Position = new Vector3(
+                    0 + Lerp(0f, context.ShearX, sine) + Lerp(-context.Skew, context.Skew, t) * 0.5f,
+                    cosine + Lerp(0f, context.ShearY, sine),
+                    sine);
+                point.Scale = new Vector2(
+                    context.HoleX * Lerp(context.TaperXBegin, context.TaperXEnd, t),
+                    context.HoleY * Lerp(context.TaperYBegin, context.TaperYEnd, t));
+                point.TextureT = t;
+
+                // rot = twist (about Z) then the revolution angle about the path axis (X), row-vector order.
+                var twist = Lerp(context.TwistBegin, context.TwistEnd, t) * 2.0f * MathF.PI - MathF.PI;
+                var twistCosine = MathF.Cos(twist);
+                var twistSine = MathF.Sin(twist);
+                var angleCosine = MathF.Cos(angle);
+                var angleSine = MathF.Sin(angle);
+                point.AxisX = new Vector3(twistCosine, twistSine * angleCosine, twistSine * angleSine);
+                point.AxisY = new Vector3(-twistSine, twistCosine * angleCosine, twistCosine * angleSine);
+            }
+
+            private readonly record struct CirclePathContext(
+                float Revolutions,
+                float Skew,
+                float HoleX,
+                float HoleY,
+                float TaperXBegin,
+                float TaperXEnd,
+                float TaperYBegin,
+                float TaperYEnd,
+                float RadiusStart,
+                float RadiusEnd,
+                float TwistBegin,
+                float TwistEnd,
+                float ShearX,
+                float ShearY);
+
+            /// <summary>
+            /// Replaces the authored line with the simulated section chain (LLDynamicPath, always open).
+            /// Simulated points are in unscaled prim-local meters, so they are divided by the object scale
+            /// that objectTransform reapplies.
+            /// </summary>
+            public bool BuildFlexiblePath(
+                WorldSceneObject worldObject,
+                in VolumeParams volume,
+                Matrix4x4 objectTransform,
+                WorldFlexibleFrame frame)
+            {
+                if (Matrix4x4.Decompose(objectTransform, out var scale, out var rotation, out var position) == false
+                    || float.IsFinite(scale.X + scale.Y + scale.Z) == false)
+                {
+                    return false;
+                }
+
+                var shape = new WorldFlexibleShape(
+                    volume.BeginScale,
+                    volume.EndScale,
+                    volume.TwistBegin * MathF.PI,
+                    volume.Twist * MathF.PI);
+                Span<WorldFlexiblePathPoint> points = stackalloc WorldFlexiblePathPoint[WorldFlexibleSimulator.MaximumPathPoints];
+                var simulateStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+                var pointCount = frame.Simulator.Simulate(
+                    worldObject.Id,
+                    worldObject.Flexible ?? WorldFlexibleParameters.Default,
+                    shape,
+                    position,
+                    rotation,
+                    scale,
+                    Vector3.Distance(frame.CameraPosition, position),
+                    frame.Wind,
+                    frame.TimeSeconds,
+                    points);
+                Interlocked.Add(ref s_flexibleSimulateTicks, System.Diagnostics.Stopwatch.GetTimestamp() - simulateStarted);
+                if (pointCount < 2)
+                {
+                    return false;
+                }
+
+                var safeScale = Vector3.Max(Vector3.Abs(scale), new Vector3(0.001f));
+                _pathCount = 0;
+                _pathOpen = true;
+                for (var index = 0; index < pointCount; index++)
+                {
+                    var simulated = points[index];
+                    ref var point = ref AppendPath();
+                    point.Position = simulated.Position / safeScale;
+                    point.AxisX = Vector3.Transform(Vector3.UnitX, simulated.Rotation) / safeScale;
+                    point.AxisY = Vector3.Transform(Vector3.UnitY, simulated.Rotation) / safeScale;
+                    point.Scale = simulated.Scale;
+                    point.TextureT = simulated.TextureT;
+                }
+
+                return true;
+            }
+
+            // ---- LLVolumeFace ---------------------------------------------------------------------
+
+            /// <summary>
+            /// LLVolume::createVolumeFaces + LLVolumeFace::create, emitting each face with its volume face
+            /// index as the material slot.
+            /// </summary>
+            public void EmitFaces(
+                List<WorldVertex> vertices,
+                List<uint> indices,
+                in VolumeParams volume,
+                byte sculptType,
+                Matrix4x4 transform,
+                int firstMaterialSlot,
+                int materialCount)
+            {
+                var normalTransform = Matrix4x4.Invert(transform, out var inverseTransform)
+                    ? Matrix4x4.Transpose(inverseTransform)
+                    : Matrix4x4.Identity;
+                for (var faceIndex = 0; faceIndex < _faceCount; faceIndex++)
+                {
+                    var face = _faces[faceIndex];
+                    var typeMask = 0;
+                    var numS = face.Count;
+                    if (volume.Hollow > 0)
+                    {
+                        typeMask |= HollowMask;
+                    }
+
+                    if (_profileOpen)
+                    {
+                        typeMask |= OpenMask;
+                    }
+
+                    if (face.Cap)
+                    {
+                        typeMask |= CapMask | (face.FaceId == FacePathBegin ? TopMask : BottomMask);
+                    }
+                    else if ((face.FaceId & (FaceProfileBegin | FaceProfileEnd)) != 0)
+                    {
+                        typeMask |= FlatMask | EndMask;
+                    }
+                    else
+                    {
+                        typeMask |= SideMask;
+                        if (face.Flat)
+                        {
+                            typeMask |= FlatMask;
+                        }
+
+                        if ((face.FaceId & FaceInnerSide) != 0)
+                        {
+                            typeMask |= InnerMask;
+                            if (face.Flat && numS > 2)
+                            {
+                                // Flat inner faces duplicate their corner vertices for hard normals.
+                                numS *= 2;
+                            }
+                        }
+                        else
+                        {
+                            typeMask |= OuterMask;
+                        }
+                    }
+
+                    var built = (typeMask & CapMask) != 0
+                        ? CreateCap(volume, face, typeMask)
+                        : CreateSide(volume, face, typeMask, numS, sculptType);
+                    if (built)
+                    {
+                        AppendFace(vertices, indices, transform, normalTransform, MaterialSlot(firstMaterialSlot, materialCount, faceIndex));
+                    }
+                }
+            }
+
+            private void ResetFace(int vertexCount, int indexCount)
+            {
+                EnsureCapacity(ref _facePositions, vertexCount);
+                EnsureCapacity(ref _faceNormals, vertexCount);
+                EnsureCapacity(ref _faceUvs, vertexCount);
+                EnsureCapacity(ref _faceIndices, indexCount);
+                _faceVertexCount = 0;
+                _faceIndexCount = 0;
+            }
+
+            /// <summary>LLVolumeFace::createUnCutCubeCap: a (split+1)^2 grid on an uncut box's caps.</summary>
+            private bool CreateUnCutCubeCap(in ProfileFace face, int typeMask)
+            {
+                var maxS = _profileCount;
+                var maxT = _pathCount;
+                var gridSize = (_profileCount - 1) / 4;
+                if (gridSize < 1)
+                {
+                    return false;
+                }
+
+                var top = (typeMask & TopMask) != 0;
+                var offset = top ? (maxT - 1) * maxS : face.Index;
+                Span<Vector3> cornerPositions = stackalloc Vector3[4];
+                Span<Vector2> cornerUvs = stackalloc Vector2[4];
+                for (var corner = 0; corner < 4; corner++)
+                {
+                    cornerPositions[corner] = _mesh[offset + gridSize * corner];
+                    var profilePoint = _profile[gridSize * corner];
+                    cornerUvs[corner] = new Vector2(profilePoint.X + 0.5f, 0.5f - profilePoint.Y);
+                }
+
+                var normal = Vector3.Cross(cornerPositions[1] - cornerPositions[0], cornerPositions[2] - cornerPositions[1]);
+                normal = normal.LengthSquared() > 0f ? Vector3.Normalize(normal) : Vector3.UnitZ;
+                if (top == false)
+                {
+                    normal = -normal;
+                }
+                else
+                {
+                    // Swap the UVs on the U axis for the top face.
+                    (cornerUvs[0], cornerUvs[3]) = (cornerUvs[3], cornerUvs[0]);
+                    (cornerUvs[1], cornerUvs[2]) = (cornerUvs[2], cornerUvs[1]);
+                }
+
+                var size = (gridSize + 1) * (gridSize + 1);
+                ResetFace(size, gridSize * gridSize * 6);
+                for (var gx = 0; gx < gridSize + 1; gx++)
+                {
+                    for (var gy = 0; gy < gridSize + 1; gy++)
+                    {
+                        // LerpPlanarVertex(corners[0], corners[1], corners[3], gx/grid, gy/grid).
+                        var coefficient01 = (float)gx / gridSize;
+                        var coefficient02 = (float)gy / gridSize;
+                        var vertex = _faceVertexCount++;
+                        _facePositions[vertex] = (cornerPositions[1] - cornerPositions[0]) * coefficient01
+                            + (cornerPositions[3] - cornerPositions[0]) * coefficient02
+                            + cornerPositions[0];
+                        _faceUvs[vertex] = cornerUvs[0]
+                            + (cornerUvs[1] - cornerUvs[0]) * coefficient01
+                            + (cornerUvs[3] - cornerUvs[0]) * coefficient02;
+                        _faceNormals[vertex] = normal;
+                    }
+                }
+
+                ReadOnlySpan<int> pattern = [0, 1, gridSize + 1 + 1, gridSize + 1 + 1, gridSize + 1, 0];
+                for (var gx = 0; gx < gridSize; gx++)
+                {
+                    for (var gy = 0; gy < gridSize; gy++)
+                    {
+                        var baseIndex = gy * (gridSize + 1) + gx;
+                        if (top)
+                        {
+                            for (var index = 5; index >= 0; index--)
+                            {
+                                _faceIndices[_faceIndexCount++] = baseIndex + pattern[index];
+                            }
+                        }
+                        else
+                        {
+                            for (var index = 0; index < 6; index++)
+                            {
+                                _faceIndices[_faceIndexCount++] = baseIndex + pattern[index];
+                            }
+                        }
+                    }
+                }
+
+                return true;
+            }
+
+            /// <summary>
+            /// LLVolumeFace::createCap: a flat cap from the first (bottom) or last (top) path row. Solid caps
+            /// fan around a center vertex; hollow caps walk the outer ring and the reversed hole ring with the
+            /// official two-pointer triangulation.
+            /// </summary>
+            private bool CreateCap(in VolumeParams volume, in ProfileFace face, int typeMask)
+            {
+                if ((typeMask & HollowMask) == 0
+                    && (typeMask & OpenMask) == 0
+                    && volume.PathBegin == 0.0f
+                    && volume.PathEnd == 1.0f
+                    && volume.ProfileCurve == ProfileSquare
+                    && volume.PathCurve == PathLine)
+                {
+                    return CreateUnCutCubeCap(face, typeMask);
+                }
+
+                var profileCount = _profileCount;
+                if (profileCount < 3)
+                {
+                    return false;
+                }
+
+                var solid = (typeMask & HollowMask) == 0 && (typeMask & OpenMask) == 0;
+                var numVertices = profileCount;
+                var numIndices = (profileCount - 2) * 3;
+                ResetFace(numVertices + 1, numIndices + 3);
+                var maxS = _profileCount;
+                var maxT = _pathCount;
+                var top = (typeMask & TopMask) != 0;
+                var offset = top ? (maxT - 1) * maxS : face.Index;
+                var minimum = _mesh[offset];
+                var maximum = minimum;
+                var firstProfile = _profile[0];
+                var minimumUv = top
+                    ? new Vector2(firstProfile.X + 0.5f, firstProfile.Y + 0.5f)
+                    : new Vector2(firstProfile.X + 0.5f, 0.5f - firstProfile.Y);
+                var maximumUv = minimumUv;
+                for (var index = 0; index < numVertices; index++)
+                {
+                    var profilePoint = _profile[index];
+                    // The bottom cap mirrors V.
+                    var uv = top
+                        ? new Vector2(profilePoint.X + 0.5f, profilePoint.Y + 0.5f)
+                        : new Vector2(profilePoint.X + 0.5f, 0.5f - profilePoint.Y);
+                    var position = _mesh[offset + index];
+                    minimum = Vector3.Min(minimum, position);
+                    maximum = Vector3.Max(maximum, position);
+                    minimumUv = Vector2.Min(minimumUv, uv);
+                    maximumUv = Vector2.Max(maximumUv, uv);
+                    _facePositions[index] = position;
+                    _faceUvs[index] = uv;
+                }
+
+                _faceVertexCount = numVertices;
+                if (solid)
+                {
+                    _facePositions[numVertices] = (minimum + maximum) * 0.5f;
+                    _faceUvs[numVertices] = (minimumUv + maximumUv) * 0.5f;
+                    numVertices++;
+                    _faceVertexCount = numVertices;
+                }
+
+                if ((typeMask & HollowMask) != 0)
+                {
+                    var point1 = 0;
+                    var point2 = numVertices - 1;
+                    while (point2 - point1 > 1)
+                    {
+                        // Use the untransformed profile distances.
+                        var p1 = _profile[point1];
+                        var p2 = _profile[point2];
+                        var pa = _profile[point1 + 1];
+                        var pb = _profile[point2 - 1];
+                        var area1a2 = (p1.X * pa.Y - pa.X * p1.Y) + (pa.X * p2.Y - p2.X * pa.Y) + (p2.X * p1.Y - p1.X * p2.Y);
+                        var area1ba = (p1.X * pb.Y - pb.X * p1.Y) + (pb.X * pa.Y - pa.X * pb.Y) + (pa.X * p1.Y - p1.X * pa.Y);
+                        var area21b = (p2.X * p1.Y - p1.X * p2.Y) + (p1.X * pb.Y - pb.X * p1.Y) + (pb.X * p2.Y - p2.X * pb.Y);
+                        var area2ab = (p2.X * pa.Y - pa.X * p2.Y) + (pa.X * pb.Y - pb.X * pa.Y) + (pb.X * p2.Y - p2.X * pb.Y);
+                        var triangle1a2 = area1a2 >= 0 && area2ab >= 0;
+                        var triangle21b = area21b >= 0 && area1ba >= 0;
+                        bool useTriangle1a2;
+                        if (triangle1a2 == false)
+                        {
+                            useTriangle1a2 = false;
+                        }
+                        else if (triangle21b == false)
+                        {
+                            useTriangle1a2 = true;
+                        }
+                        else
+                        {
+                            var d1 = p1 - pa;
+                            var d2 = p2 - pb;
+                            useTriangle1a2 = Vector3.Dot(d1, d1) < Vector3.Dot(d2, d2);
+                        }
+
+                        if (top)
+                        {
+                            if (useTriangle1a2)
+                            {
+                                AddFaceTriangle(point1, point1 + 1, point2);
+                                point1++;
+                            }
+                            else
+                            {
+                                AddFaceTriangle(point1, point2 - 1, point2);
+                                point2--;
+                            }
+                        }
+                        else
+                        {
+                            // Flipped backfacing from the top.
+                            if (useTriangle1a2)
+                            {
+                                AddFaceTriangle(point1, point2, point1 + 1);
+                                point1++;
+                            }
+                            else
+                            {
+                                AddFaceTriangle(point1, point2, point2 - 1);
+                                point2--;
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    // Not hollow: a triangle fan around the last vertex (the center).
+                    for (var index = 0; index < numVertices - 2; index++)
+                    {
+                        if (top)
+                        {
+                            AddFaceTriangle(numVertices - 1, index, index + 1);
+                        }
+                        else
+                        {
+                            AddFaceTriangle(numVertices - 1, index + 1, index);
+                        }
+                    }
+                }
+
+                if (_faceIndexCount < 3)
+                {
+                    return false;
+                }
+
+                var normal = Vector3.Cross(
+                    _facePositions[_faceIndices[1]] - _facePositions[_faceIndices[0]],
+                    _facePositions[_faceIndices[2]] - _facePositions[_faceIndices[0]]);
+                if (Vector3.Dot(normal, normal) > ApproximatelyZero)
+                {
+                    normal = Vector3.Normalize(normal);
+                }
+                else
+                {
+                    // Degenerate: make up a value.
+                    normal = normal.Z >= 0 ? Vector3.UnitZ : -Vector3.UnitZ;
+                }
+
+                _faceNormals.AsSpan(0, _faceVertexCount).Fill(normal);
+                return true;
+            }
+
+            private void AddFaceTriangle(int a, int b, int c)
+            {
+                _faceIndices[_faceIndexCount++] = a;
+                _faceIndices[_faceIndexCount++] = b;
+                _faceIndices[_faceIndexCount++] = c;
+            }
+
+            /// <summary>
+            /// LLVolumeFace::createSide: one outer, inner or profile-cut face over every path row, with the
+            /// official (BL,TR,TL)/(BL,BR,TR) winding, accumulated normals and the wrap/stitch rules.
+            /// </summary>
+            private bool CreateSide(in VolumeParams volume, in ProfileFace face, int typeMask, int numS, byte sculptType)
+            {
+                var numT = _pathCount;
+                if (numS < 2 || numT < 2)
+                {
+                    return false;
+                }
+
+                var flat = (typeMask & FlatMask) != 0;
+                var stitching = sculptType & 0x07;
+                var sculptInvert = (sculptType & 0x40) != 0;
+                var sculptMirror = (sculptType & 0x80) != 0;
+                var reverseHorizontal = sculptInvert ? !sculptMirror : sculptMirror;
+                var maxS = _profileCount;
+                var beginS = face.Index;
+                var numVertices = numS * numT;
+                var numIndices = (numS - 1) * (numT - 1) * 6;
+                ResetFace(numVertices, numIndices);
+                var beginTexture = MathF.Floor(_profile[beginS].Z);
+                var innerFlat = (typeMask & InnerMask) != 0 && flat && numS > 2;
+                var sourceS = innerFlat ? numS / 2 : numS;
+                var endFace = (typeMask & EndMask) != 0;
+                var vertex = 0;
+                for (var t = 0; t < numT; t++)
+                {
+                    var tt = _path[t].TextureT;
+                    for (var s = 0; s < sourceS; s++)
+                    {
+                        float ss;
+                        if (endFace)
+                        {
+                            ss = s != 0 ? 1f : 0f;
+                        }
+                        else
+                        {
+                            var profileIndex = beginS + s;
+                            if (profileIndex >= _profileCount)
+                            {
+                                ss = flat ? 1f - beginTexture : 1f;
+                            }
+                            else if (flat == false)
+                            {
+                                ss = _profile[profileIndex].Z;
+                            }
+                            else
+                            {
+                                ss = _profile[profileIndex].Z - beginTexture;
+                            }
+                        }
+
+                        if (reverseHorizontal)
+                        {
+                            ss = 1f - ss;
+                        }
+
+                        // A face that runs past the end of the profile wraps to the start of its row.
+                        var meshIndex = beginS + s >= maxS
+                            ? beginS + s + maxS * (t - 1)
+                            : beginS + s + maxS * t;
+                        _facePositions[vertex] = _mesh[meshIndex];
+                        _faceUvs[vertex] = new Vector2(ss, tt);
+                        vertex++;
+                        if (innerFlat && s > 0)
+                        {
+                            _facePositions[vertex] = _mesh[meshIndex];
+                            _faceUvs[vertex] = new Vector2(ss, tt);
+                            vertex++;
+                        }
+                    }
+
+                    if (innerFlat)
+                    {
+                        var s = (typeMask & OpenMask) != 0 ? sourceS - 1 : 0;
+                        var meshIndex = beginS + s + maxS * t;
+                        _facePositions[vertex] = _mesh[meshIndex];
+                        _faceUvs[vertex] = new Vector2(_profile[beginS + s].Z - beginTexture, tt);
+                        vertex++;
+                    }
+                }
+
+                _faceVertexCount = vertex;
+                for (var t = 0; t < numT - 1; t++)
+                {
+                    for (var s = 0; s < numS - 1; s++)
+                    {
+                        _faceIndices[_faceIndexCount++] = s + numS * t;             // bottom left
+                        _faceIndices[_faceIndexCount++] = s + 1 + numS * (t + 1);   // top right
+                        _faceIndices[_faceIndexCount++] = s + numS * (t + 1);       // top left
+                        _faceIndices[_faceIndexCount++] = s + numS * t;             // bottom left
+                        _faceIndices[_faceIndexCount++] = s + 1 + numS * t;         // bottom right
+                        _faceIndices[_faceIndexCount++] = s + 1 + numS * (t + 1);   // top right
+                    }
+                }
+
+                var positions = _facePositions;
+                var normals = _faceNormals.AsSpan(0, numVertices);
+                normals.Clear();
+                var triangleCount = _faceIndexCount / 3;
+                for (var triangle = 0; triangle < triangleCount; triangle++)
+                {
+                    var i0 = _faceIndices[triangle * 3];
+                    var i1 = _faceIndices[triangle * 3 + 1];
+                    var i2 = _faceIndices[triangle * 3 + 2];
+                    var origin = positions[i0];
+                    var normal = Vector3.Cross(origin - positions[i1], origin - positions[i2]);
+                    normals[i0] += normal;
+                    normals[i1] += normal;
+                    normals[i2] += normal;
+
+                    // Even out quad contributions: the shared top-right corner gets the normal twice.
+                    if (triangle % 2 == 0)
+                    {
+                        normals[i1] += normal;
+                    }
+                    else
+                    {
+                        normals[i2] += normal;
+                    }
+                }
+
+                // Adjust normals based on wrapping and stitching.
+                var bottomDelta = positions[0] - positions[numS * (numT - 2)];
+                var bottomConverges = Vector3.Dot(bottomDelta, bottomDelta) < 0.000001f;
+                var topDelta = positions[numS - 1] - positions[numS * (numT - 2) + numS - 1];
+                var topConverges = Vector3.Dot(topDelta, topDelta) < 0.000001f;
+                if (stitching == 0)
+                {
+                    if (_pathOpen == false)
+                    {
+                        // Wrap normals on T.
+                        for (var index = 0; index < numS; index++)
+                        {
+                            var sum = normals[index] + normals[numS * (numT - 1) + index];
+                            normals[index] = sum;
+                            normals[numS * (numT - 1) + index] = sum;
+                        }
+                    }
+
+                    if (_profileOpen == false && bottomConverges == false)
+                    {
+                        // Wrap normals on S.
+                        for (var index = 0; index < numT; index++)
+                        {
+                            var sum = normals[numS * index] + normals[numS * index + numS - 1];
+                            normals[numS * index] = sum;
+                            normals[numS * index + numS - 1] = sum;
+                        }
+                    }
+
+                    if (volume.PathCurve == PathCircle && (volume.ProfileCurve & ProfileMask) == ProfileCircleHalf)
+                    {
+                        if (bottomConverges)
+                        {
+                            // All lower S have the same normal.
+                            for (var index = 0; index < numT; index++)
+                            {
+                                normals[numS * index] = Vector3.UnitX;
+                            }
+                        }
+
+                        if (topConverges)
+                        {
+                            // All upper S have the same normal.
+                            for (var index = 0; index < numT; index++)
+                            {
+                                normals[numS * index + numS - 1] = -Vector3.UnitX;
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    var averagePoles = stitching == 1;
+                    var wrapS = stitching is 1 or 2 or 4;
+                    var wrapT = stitching == 2;
+                    if (averagePoles)
+                    {
+                        var average = Vector3.Zero;
+                        for (var index = 0; index < numS; index++)
+                        {
+                            average += normals[index];
+                        }
+
+                        normals[..numS].Fill(average);
+                        average = Vector3.Zero;
+                        var lastRow = numS * (numT - 1);
+                        for (var index = 0; index < numS; index++)
+                        {
+                            average += normals[lastRow + index];
+                        }
+
+                        normals.Slice(lastRow, numS).Fill(average);
+                    }
+
+                    if (wrapS)
+                    {
+                        for (var index = 0; index < numT; index++)
+                        {
+                            var sum = normals[numS * index] + normals[numS * index + numS - 1];
+                            normals[numS * index] = sum;
+                            normals[numS * index + numS - 1] = sum;
+                        }
+                    }
+
+                    if (wrapT)
+                    {
+                        for (var index = 0; index < numS; index++)
+                        {
+                            var sum = normals[index] + normals[numS * (numT - 1) + index];
+                            normals[index] = sum;
+                            normals[numS * (numT - 1) + index] = sum;
+                        }
+                    }
+                }
+
+                return true;
+            }
+
+            /// <summary>
+            /// Transforms the built face into the output lists. Triangles with two coincident corners
+            /// (the flat inner faces' duplicated corners, converged rows) have no area and are skipped.
+            /// </summary>
+            private void AppendFace(
+                List<WorldVertex> vertices,
+                List<uint> indices,
+                Matrix4x4 transform,
+                Matrix4x4 normalTransform,
+                int materialSlot)
+            {
+                var vertexCount = _faceVertexCount;
+                var firstVertex = vertices.Count;
+                CollectionsMarshal.SetCount(vertices, firstVertex + vertexCount);
+                var destination = CollectionsMarshal.AsSpan(vertices).Slice(firstVertex, vertexCount);
+                for (var index = 0; index < vertexCount; index++)
+                {
+                    var localPosition = _facePositions[index];
+                    var localNormal = _faceNormals[index];
+                    if (localNormal.LengthSquared() < 1e-20f || float.IsFinite(localNormal.X + localNormal.Y + localNormal.Z) == false)
+                    {
+                        // A fully converged row has no triangle normals; point away from the volume center.
+                        localNormal = localPosition.LengthSquared() > 1e-12f ? localPosition : Vector3.UnitZ;
+                    }
+
+                    var position = Vector3.Transform(localPosition, transform);
+                    var normal = Vector3.TransformNormal(localNormal, normalTransform);
+                    normal = SecondLifeCoordinates.ToRenderDirection(normal);
+                    normal = normal.LengthSquared() > 1e-20f ? Vector3.Normalize(normal) : Vector3.UnitY;
+                    destination[index] = new WorldVertex(
+                        SecondLifeCoordinates.ToRenderPosition(position),
+                        normal,
+                        _faceUvs[index],
+                        Vector4.One)
+                    {
+                        MaterialSlot = materialSlot,
+                    };
+                }
+
+                var start = indices.Count;
+                CollectionsMarshal.SetCount(indices, start + _faceIndexCount);
+                var output = CollectionsMarshal.AsSpan(indices).Slice(start);
+                var written = 0;
+                var baseVertex = checked((uint)firstVertex);
+                for (var index = 0; index + 2 < _faceIndexCount; index += 3)
+                {
+                    var a = _faceIndices[index];
+                    var b = _faceIndices[index + 1];
+                    var c = _faceIndices[index + 2];
+                    var pa = _facePositions[a];
+                    var pb = _facePositions[b];
+                    var pc = _facePositions[c];
+                    if (pa == pb || pb == pc || pa == pc)
+                    {
+                        continue;
+                    }
+
+                    output[written++] = baseVertex + (uint)a;
+                    output[written++] = baseVertex + (uint)b;
+                    output[written++] = baseVertex + (uint)c;
+                }
+
+                CollectionsMarshal.SetCount(indices, start + written);
+            }
+
+            private static void EnsureCapacity<T>(ref T[] buffer, int count)
+            {
+                if (buffer.Length < count)
+                {
+                    buffer = new T[Math.Max(count, buffer.Length * 2)];
                 }
             }
         }
-
-        [ThreadStatic]
-        private static ProfilePoints? t_profilePoints;
-
-        [ThreadStatic]
-        private static PathPoints? t_pathPoints;
-
-        private static ProfilePoints RentProfilePoints(int capacity, bool isClosed, float begin, float end)
-        {
-            var points = t_profilePoints ??= new ProfilePoints();
-            points.Reset(capacity, isClosed, begin, end);
-            return points;
-        }
-
-        private static PathPoints RentPathPoints(int capacity, bool isClosed)
-        {
-            var points = t_pathPoints ??= new PathPoints();
-            points.Reset(capacity, isClosed);
-            return points;
-        }
-
-        private sealed class ProfilePoints : List<Vector2>
-        {
-            private float _begin;
-            private float _end;
-            private int _count;
-
-            public bool IsClosed { get; private set; }
-
-            public void Reset(int capacity, bool isClosed, float begin, float end)
-            {
-                Clear();
-                if (Capacity < capacity)
-                {
-                    Capacity = capacity;
-                }
-
-                IsClosed = isClosed;
-                _begin = begin;
-                _end = end;
-                _count = capacity;
-            }
-
-            public float FractionAt(int index)
-            {
-                return Lerp(_begin, _end, index / (float)(_count - 1));
-            }
-        }
-
-        private sealed class PathPoints : List<PathPoint>
-        {
-            public bool IsClosed { get; private set; }
-
-            public void Reset(int capacity, bool isClosed)
-            {
-                Clear();
-                if (Capacity < capacity)
-                {
-                    Capacity = capacity;
-                }
-
-                IsClosed = isClosed;
-            }
-        }
-
-        private readonly record struct PathContext(
-            byte PathType,
-            float Revolutions,
-            float Begin,
-            float End,
-            float ShearX,
-            float ShearY,
-            float TwistBegin,
-            float TwistEnd,
-            float ScaleX,
-            float ScaleY,
-            float Skew,
-            float HoleX,
-            float HoleY,
-            float TaperXBegin,
-            float TaperXEnd,
-            float TaperYBegin,
-            float TaperYEnd,
-            float RadiusStart,
-            float RadiusEnd,
-            bool IsClosed);
-
-        private readonly record struct PathPoint(
-            Vector3 Center,
-            Vector3 AxisU,
-            Vector3 AxisV,
-            float ScaleX,
-            float ScaleY,
-            float TextureT);
     }
 }

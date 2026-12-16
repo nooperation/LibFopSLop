@@ -97,6 +97,66 @@ namespace LibFopSLop.Avalonia.World
         public float AtmosphereSunGlowFactor { get; init; }
         public float AtmosphereCloudShadow { get; init; }
 
+        /// <summary>
+        /// The haze-glow factor the deferred fog uses (LLSettingsSky::getSunMoonGlowFactor): 1 with
+        /// the sun up, moon_brightness * 0.25 with only the moon up, else 0. Unlike the sky shader the
+        /// fog has no below-1 cutoff.
+        /// </summary>
+        public float AtmosphereFogGlowFactor { get; init; }
+
+        /// <summary>
+        /// The sky's <c>reflection_probe_ambiance</c>; 0 for classic skies that do not carry the key.
+        /// </summary>
+        public float ReflectionProbeAmbiance { get; init; }
+
+        /// <summary>
+        /// True when the sky has no <c>reflection_probe_ambiance</c> key: a pre-PBR "classic" sky
+        /// (LLSettingsSky::canAutoAdjust with RenderSkyAutoAdjustLegacy off, llsettingsvo.cpp:810).
+        /// Classic skies light with the legacy curves and tone map with the legacy gamma.
+        /// </summary>
+        public bool ClassicSky { get; init; } = true;
+
+        /// <summary>The sky's <c>gamma</c> (default 1).</summary>
+        public float SkyGamma { get; init; } = 1f;
+
+        /// <summary>
+        /// sky_hdr_scale (llsettingsvo.cpp:840): sqrt(gamma) * 2 when the sky sets a non-zero
+        /// reflection_probe_ambiance, else 1.
+        /// </summary>
+        public float SkyHdrScale => ClassicSky == false && ReflectionProbeAmbiance != 0f
+            ? MathF.Sqrt(MathF.Max(0f, SkyGamma)) * 2f
+            : 1f;
+
+        /// <summary>
+        /// The deferred sun/moon colour (pipeline.cpp setupHWLights): the sky's sunlight_color (the
+        /// moon shares it) normalized so its largest channel is at most 1 and clamped, black when
+        /// neither body is up. Shaders attenuate it per pixel through the atmosphere.
+        /// </summary>
+        public Vector3 DeferredSunlight
+        {
+            get
+            {
+                if (SunIsUp == false && MoonIsUp == false)
+                {
+                    return Vector3.Zero;
+                }
+
+                return ClampDeferredColor(SunlightColor);
+            }
+        }
+
+        /// <summary>Normalizes a colour so its largest channel is at most 1, then clamps it to [0, 1].</summary>
+        public static Vector3 ClampDeferredColor(Vector3 color)
+        {
+            var maximum = MathF.Max(color.X, MathF.Max(color.Y, color.Z));
+            if (maximum > 1f)
+            {
+                color *= 1f / maximum;
+            }
+
+            return Vector3.Clamp(color, Vector3.Zero, Vector3.One);
+        }
+
         public bool SunIsUp => SunDirection.Z >= 0f;
         public bool MoonIsUp => MoonDirection.Z >= 0f;
 
@@ -185,6 +245,10 @@ namespace LibFopSLop.Avalonia.World
                 AtmosphereSunlight = Vector3.Lerp(start.AtmosphereSunlight, end.AtmosphereSunlight, t),
                 AtmosphereSunGlowFactor = Mix(start.AtmosphereSunGlowFactor, end.AtmosphereSunGlowFactor, t),
                 AtmosphereCloudShadow = Mix(start.AtmosphereCloudShadow, end.AtmosphereCloudShadow, t),
+                AtmosphereFogGlowFactor = Mix(start.AtmosphereFogGlowFactor, end.AtmosphereFogGlowFactor, t),
+                ReflectionProbeAmbiance = Mix(start.ReflectionProbeAmbiance, end.ReflectionProbeAmbiance, t),
+                SkyGamma = Mix(start.SkyGamma, end.SkyGamma, t),
+                ClassicSky = t < 0.5f ? start.ClassicSky : end.ClassicSky,
             };
         }
 
@@ -391,15 +455,16 @@ namespace LibFopSLop.Avalonia.World
             var antiHorizonDirection = Vector3.Normalize(new Vector3(-horizontalSun.X, -horizontalSun.Y, 0.06f));
             var sunlight = Vector3.Lerp(firstValues.SunlightColor, secondValues.SunlightColor, blend);
             var moonBrightness = MathF.Max(0, Lerp(firstValues.MoonBrightness, secondValues.MoonBrightness, blend));
-            // skyF.glsl: sunlight_color while the sun is up, else moonlight_color * 0.7; the haze glow
-            // factor is 1 with the sun up and moonBrightness * 0.25 with the moon up, and the shader
-            // zeroes the glow whenever the factor is below 1 (llsettingssky.cpp:1317-1321).
+            // skyF.glsl: sunlight_color while the sun is up, else moonlight_color * 0.7 (the moon
+            // shares the sunlight colour, LLSettingsSky::getMoonlightColor, and the sky shader applies
+            // no moon brightness). The haze glow factor is 1 with the sun up and moonBrightness * 0.25
+            // with the moon up, and the sky shader zeroes the glow whenever the factor is below 1
+            // (llsettingssky.cpp:1317-1321); the deferred fog keeps the raw factor.
             var skySunlight = direction.Z >= 0
                 ? sunlight
-                : moonDirection.Z >= 0
-                    ? sunlight * (moonBrightness * 0.7f)
-                    : Vector3.Zero;
+                : sunlight * 0.7f;
             var sunGlowFactor = direction.Z >= 0 ? 1f : 0f;
+            var fogGlowFactor = direction.Z >= 0 ? 1f : moonDirection.Z >= 0 ? moonBrightness * 0.25f : 0f;
             var atmosphere = BlendAtmosphere(firstValues, secondValues, blend, skySunlight, sunGlowFactor);
             var atmosphericSunHorizon = AtmosphericHazeColor(atmosphere, direction, sunHorizonDirection);
             var atmosphericHorizon = AtmosphericHazeColor(atmosphere, direction, antiHorizonDirection);
@@ -440,6 +505,10 @@ namespace LibFopSLop.Avalonia.World
                 AtmosphereSunlight = atmosphere.Sunlight,
                 AtmosphereSunGlowFactor = atmosphere.SunGlowFactor,
                 AtmosphereCloudShadow = atmosphere.CloudShadow,
+                AtmosphereFogGlowFactor = fogGlowFactor,
+                ReflectionProbeAmbiance = Lerp(firstValues.ReflectionProbeAmbiance ?? 0f, secondValues.ReflectionProbeAmbiance ?? 0f, blend),
+                ClassicSky = (blend < 0.5f ? firstValues : secondValues).ReflectionProbeAmbiance is null,
+                SkyGamma = Lerp(firstValues.Gamma, secondValues.Gamma, blend),
                 CloudTextureId = firstValues.CloudTextureId != Guid.Empty
                     ? firstValues.CloudTextureId
                     : secondValues.CloudTextureId,
@@ -565,6 +634,44 @@ namespace LibFopSLop.Avalonia.World
                 sunlight.X * MathF.Exp(-attenuation.X * inverseElevation),
                 sunlight.Y * MathF.Exp(-attenuation.Y * inverseElevation),
                 sunlight.Z * MathF.Exp(-attenuation.Z * inverseElevation));
+        }
+
+        /// <summary>
+        /// calcAtmosphericVars' amblit in the sky's sRGB space: cloud cover lifts the ambient, then
+        /// <c>pow(tmpAmbient, 0.9) * 0.57</c> (atmosphericsFuncs.glsl:112-125). The shader applies the
+        /// per-normal ambientLighting term and, for probe-ambiance skies, the luminance of its
+        /// linear value.
+        /// </summary>
+        public static Vector3 ComputeAmblit(Vector3 ambient, float cloudShadow)
+        {
+            var temporary = ambient + (Vector3.One - ambient) * (cloudShadow * 0.5f);
+            return new Vector3(
+                MathF.Pow(MathF.Max(temporary.X, 0f), 0.9f),
+                MathF.Pow(MathF.Max(temporary.Y, 0f), 0.9f),
+                MathF.Pow(MathF.Max(temporary.Z, 0f), 0.9f)) * 0.57f;
+        }
+
+        /// <summary>
+        /// The deferred sunlit colour the object shaders receive (calcAtmosphericVarsLinear): the
+        /// clamped sun/moon colour attenuated through the atmosphere, linearised for probe-ambiance
+        /// skies and left in sRGB space for classic skies (RenderSkySunlightScale is 1).
+        /// </summary>
+        public static Vector3 ComputeSunlit(WorldEnvironmentLighting lighting)
+        {
+            var sunlit = AttenuateSunlight(lighting.DeferredSunlight, lighting);
+            return lighting.ClassicSky ? sunlit : SrgbToLinear(sunlit);
+        }
+
+        /// <summary>The exact sRGB to linear transfer (the shaders' srgb_to_linear).</summary>
+        public static Vector3 SrgbToLinear(Vector3 color)
+        {
+            return new Vector3(SrgbToLinear(color.X), SrgbToLinear(color.Y), SrgbToLinear(color.Z));
+        }
+
+        public static float SrgbToLinear(float value)
+        {
+            value = MathF.Max(value, 0f);
+            return value <= 0.04045f ? value / 12.92f : MathF.Pow((value + 0.055f) / 1.055f, 2.4f);
         }
 
         private static Vector3 ComponentExp(Vector3 value)
@@ -936,7 +1043,13 @@ namespace LibFopSLop.Avalonia.World
                 glow,
                 cloudShadow,
                 sunScale,
-                moonScale);
+                moonScale)
+            {
+                ReflectionProbeAmbiance = TryReadFloat(frame, "reflection_probe_ambiance", out var probeAmbiance)
+                    ? Math.Clamp(probeAmbiance, 0f, 10f)
+                    : null,
+                Gamma = TryReadFloat(frame, "gamma", out var gamma) ? gamma : 1f,
+            };
         }
 
         private static Vector4 ReadAtmosphereVector4(LlsdXml.Map frame, string key, Vector4 fallback)
@@ -1083,6 +1196,12 @@ namespace LibFopSLop.Avalonia.World
             Vector3 Glow,
             float CloudShadow,
             float SunScale,
-            float MoonScale);
+            float MoonScale)
+        {
+            /// <summary>reflection_probe_ambiance, or null when the frame does not carry the key (classic sky).</summary>
+            public float? ReflectionProbeAmbiance { get; init; }
+
+            public float Gamma { get; init; } = 1f;
+        }
     }
 }

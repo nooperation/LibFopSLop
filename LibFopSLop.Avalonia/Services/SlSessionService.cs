@@ -15,6 +15,8 @@ namespace LibFopSLop.Avalonia.Services
     {
         private readonly Lock _gate = new();
         private readonly List<IDisposable> _subscriptions = [];
+        // Typed subscriptions by event type, for overflow diagnostics and resubscription after a fault.
+        private readonly Dictionary<Type, ISubscriptionStatistics> _subscriptionStatistics = [];
         private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, AvatarChangedEvent> _pendingAvatarChanges = new();
         private readonly PendingObjectUpdates _pendingObjectChanges = new();
         private sealed record ObjectView(ulong RegionHandle, Vector3 Eye, float Distance);
@@ -24,6 +26,11 @@ namespace LibFopSLop.Avalonia.Services
         private long _coalescedObjectUpdates;
         private long _objectFlushBudgetHits;
         private long _deferredObjectUpdates;
+        private long _subscriptionFaults;
+        private long _subscriptionResubscriptions;
+        private long _resyncedObjects;
+        private long _resyncedAvatars;
+        private long _resyncedAppearanceRequests;
         private SecondLifeClient? _client;
         private CancellationTokenSource? _pumpCancellation;
 
@@ -167,8 +174,73 @@ namespace LibFopSLop.Avalonia.Services
         /// <summary>Raised on the UI thread for every subscribed client event.</summary>
         public event EventHandler<ClientEvent>? ClientEventReceived;
 
-        /// <summary>Raised on the UI thread when a subscription ends unexpectedly.</summary>
+        /// <summary>Raised on the UI thread when a subscription ends unexpectedly and could not be resubscribed.</summary>
         public event EventHandler<string>? SubscriptionFaulted;
+
+        /// <summary>
+        /// Raised on the UI thread after a faulted subscription was replaced and its derived state replayed
+        /// (observed objects and avatars re-queued, appearances re-requested). The argument is the event type.
+        /// </summary>
+        public event EventHandler<Type>? SubscriptionResynced;
+
+        /// <summary>Subscriptions that ended with an error while the session was live (should stay zero).</summary>
+        public long SubscriptionFaults => Interlocked.Read(ref _subscriptionFaults);
+
+        /// <summary>Faulted subscriptions that were replaced by a fresh subscription and resynced.</summary>
+        public long SubscriptionResubscriptions => Interlocked.Read(ref _subscriptionResubscriptions);
+
+        /// <summary>Observed objects re-queued by a resync of the object stream.</summary>
+        public long ResyncedObjects => Interlocked.Read(ref _resyncedObjects);
+
+        /// <summary>Observed avatars re-queued by a resync of the avatar stream.</summary>
+        public long ResyncedAvatars => Interlocked.Read(ref _resyncedAvatars);
+
+        /// <summary>avatartexturesrequest messages sent by a resync of the appearance stream.</summary>
+        public long ResyncedAppearanceRequests => Interlocked.Read(ref _resyncedAppearanceRequests);
+
+        /// <summary>
+        /// Events that arrived while a typed pump's bounded queue was full and waited in its overflow queue,
+        /// summed over the live subscriptions. Non-zero means a pump fell behind but lost nothing.
+        /// </summary>
+        public long SubscriptionOverflowedEvents
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    long total = 0;
+                    foreach (var statistics in _subscriptionStatistics.Values)
+                    {
+                        total += statistics.OverflowedEvents;
+                    }
+
+                    return total;
+                }
+            }
+        }
+
+        /// <summary>The deepest overflow queue any live typed pump has held, and its event type.</summary>
+        public (int Depth, string? EventType) SubscriptionPeakBuffered
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    var peak = 0;
+                    string? type = null;
+                    foreach (var pair in _subscriptionStatistics)
+                    {
+                        if (pair.Value.PeakBufferedEvents > peak)
+                        {
+                            peak = pair.Value.PeakBufferedEvents;
+                            type = pair.Key.Name;
+                        }
+                    }
+
+                    return (peak, type);
+                }
+            }
+        }
 
         public SecondLifeClient? Client
         {
@@ -297,6 +369,7 @@ namespace LibFopSLop.Avalonia.Services
                 }
 
                 _subscriptions.Clear();
+                _subscriptionStatistics.Clear();
                 SelfId = Guid.Empty;
             }
 
@@ -477,12 +550,17 @@ namespace LibFopSLop.Avalonia.Services
         private void Subscribe<T>(SecondLifeClient client, CancellationToken token, int capacity = 512)
             where T : ClientEvent
         {
-            var subscription = client.Subscribe<T>(capacity);
+            // Pumps never drop a subscriber for falling behind: a lost appearance pump clouded every avatar
+            // and a lost object pump left children without parents for the rest of the session. Events that
+            // do not fit the bounded queue wait in order in the subscription's overflow queue; only a pump
+            // that is hundreds of thousands of events behind still faults, and is then resubscribed.
+            var subscription = client.Subscribe<T>(capacity).BufferOnOverflow();
             _subscriptions.Add(subscription);
-            _ = Task.Run(() => PumpAsync(client, subscription, token), CancellationToken.None);
+            _subscriptionStatistics[typeof(T)] = new SubscriptionStatistics<T>(subscription);
+            _ = Task.Run(() => PumpAsync(client, subscription, token, capacity), CancellationToken.None);
         }
 
-        private async Task PumpAsync<T>(SecondLifeClient client, EventSubscription<T> subscription, CancellationToken token)
+        private async Task PumpAsync<T>(SecondLifeClient client, EventSubscription<T> subscription, CancellationToken token, int capacity)
             where T : ClientEvent
         {
             try
@@ -523,8 +601,148 @@ namespace LibFopSLop.Avalonia.Services
             catch (Exception exception)
             {
                 Debug.WriteLine($"Event pump for {typeof(T).Name} stopped: {exception}");
+                Interlocked.Increment(ref _subscriptionFaults);
+                DiagnosticsHub.Record("event-pump", "A typed event subscription faulted.", new
+                {
+                    eventType = typeof(T).Name,
+                    type = exception.GetType().Name,
+                    message = exception.Message,
+                    overflowed = subscription.OverflowedEvents,
+                    peakBuffered = subscription.PeakBufferedEvents,
+                });
+                if (TryResubscribe<T>(client, subscription, token, capacity) == true)
+                {
+                    Resync<T>(client);
+                    Dispatcher.UIThread.Post(() => SubscriptionResynced?.Invoke(this, typeof(T)));
+                    return;
+                }
+
                 Dispatcher.UIThread.Post(() => SubscriptionFaulted?.Invoke(this, exception.Message));
             }
+        }
+
+        /// <summary>
+        /// Replaces a faulted subscription with a fresh one for the same event type while the session is still
+        /// the current one. Returns false after teardown or when the client refuses the subscription.
+        /// </summary>
+        private bool TryResubscribe<T>(SecondLifeClient client, EventSubscription<T> faulted, CancellationToken token, int capacity)
+            where T : ClientEvent
+        {
+            lock (_gate)
+            {
+                if (token.IsCancellationRequested == true || ReferenceEquals(_client, client) == false)
+                {
+                    return false;
+                }
+
+                _subscriptions.Remove(faulted);
+                faulted.Dispose();
+                try
+                {
+                    Subscribe<T>(client, token, capacity);
+                }
+                catch (Exception exception) when (exception is ObjectDisposedException or InvalidOperationException)
+                {
+                    return false;
+                }
+            }
+
+            Interlocked.Increment(ref _subscriptionResubscriptions);
+            return true;
+        }
+
+        /// <summary>
+        /// Rebuilds the state a faulted stream would have delivered. The library keeps the observed object
+        /// and avatar rows, so those are replayed through the normal coalescing queues; peer appearances are
+        /// not retained by the library, so every observed avatar is asked to resend its appearance.
+        /// </summary>
+        private void Resync<T>(SecondLifeClient client)
+            where T : ClientEvent
+        {
+            IReadOnlyList<WorldObjectSnapshot> observed;
+            try
+            {
+                observed = client.Objects.GetObserved();
+            }
+            catch (Exception exception) when (exception is ObjectDisposedException or InvalidOperationException)
+            {
+                return;
+            }
+
+            if (typeof(T) == typeof(ObjectChangedEvent))
+            {
+                foreach (var snapshot in observed)
+                {
+                    _pendingObjectChanges.Enqueue(new ObjectChangedEvent(SceneChange.Updated, snapshot), GetObjectPriority(client, snapshot));
+                    Interlocked.Increment(ref _resyncedObjects);
+                }
+            }
+            else if (typeof(T) == typeof(AvatarChangedEvent))
+            {
+                foreach (var snapshot in observed)
+                {
+                    if (snapshot.Pcode != 47)
+                    {
+                        continue;
+                    }
+
+                    var entity = new SceneEntity(snapshot.Id, snapshot.RegionHandle, snapshot.LocalId, snapshot.ParentLocalId, snapshot.Position)
+                    {
+                        Rotation = snapshot.Rotation,
+                        Velocity = snapshot.Velocity,
+                        Acceleration = snapshot.Acceleration,
+                    };
+                    _pendingAvatarChanges[snapshot.Id] = new AvatarChangedEvent(SceneChange.Updated, entity, null);
+                    Interlocked.Increment(ref _resyncedAvatars);
+                }
+            }
+            else if (typeof(T) == typeof(AvatarAppearanceReceivedEvent))
+            {
+                var self = SelfId;
+                foreach (var snapshot in observed)
+                {
+                    if (snapshot.Pcode != 47 || snapshot.Id == self)
+                    {
+                        continue;
+                    }
+
+                    Interlocked.Increment(ref _resyncedAppearanceRequests);
+                    _ = RequestAvatarTexturesQuietlyAsync(client, snapshot.Id);
+                }
+            }
+        }
+
+        /// <summary>Sends one avatartexturesrequest; a disconnect or send failure is only recorded.</summary>
+        internal static async Task RequestAvatarTexturesQuietlyAsync(SecondLifeClient client, Guid avatarId)
+        {
+            try
+            {
+                await client.RequestAvatarTexturesAsync(avatarId).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                DiagnosticsHub.Record("avatar-appearance", "avatartexturesrequest could not be sent.", new
+                {
+                    avatarId,
+                    type = exception.GetType().Name,
+                    message = exception.Message,
+                });
+            }
+        }
+
+        private interface ISubscriptionStatistics
+        {
+            long OverflowedEvents { get; }
+
+            int PeakBufferedEvents { get; }
+        }
+
+        private sealed class SubscriptionStatistics<T>(EventSubscription<T> subscription) : ISubscriptionStatistics
+            where T : ClientEvent
+        {
+            public long OverflowedEvents => subscription.OverflowedEvents;
+
+            public int PeakBufferedEvents => subscription.PeakBufferedEvents;
         }
 
         public async ValueTask DisposeAsync()

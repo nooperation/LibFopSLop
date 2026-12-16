@@ -20,9 +20,11 @@ namespace LibFopSLop.Avalonia.Controls
         private const float AutoExposureCoefficient = 0.175f; // RenderDynamicExposureCoefficient
         private const float AutoExposureSpeedError = 0.1f; // RenderDynamicExposureSpeedError
         private const float AutoExposureSpeedTarget = 2f; // RenderDynamicExposureSpeedTarget
-        // sqrt(sky gamma) * 2 with the viewer's legacy gamma 2.2 (pipeline.cpp:7214).
-        private static readonly float AutoExposureMax = MathF.Sqrt(2.2f) * 2f;
-        private static readonly float AutoExposureMin = 1f / AutoExposureMax;
+        // The dynamic exposure range is [1/sky_hdr_scale, sky_hdr_scale] (pipeline.cpp:7214);
+        // sky_hdr_scale is sqrt(gamma) * 2 for probe-ambiance skies and 1 for classic skies, so
+        // classic skies get no eye adaptation.
+        private float AutoExposureMax => MathF.Max(1f, _environmentSkyHdrScale);
+        private float AutoExposureMin => 1f / AutoExposureMax;
 
         private uint _luminanceFramebuffer;
         private uint _luminanceTexture;
@@ -335,6 +337,8 @@ namespace LibFopSLop.Avalonia.Controls
         {
             _autoExposureActive = false;
             if (_hdrSceneActive == false
+                || _environmentClassicSky == true
+                || AutoExposureMax <= 1f
                 || _luminanceProgram == 0
                 || _exposureProgram == 0
                 || _skyVertexArray == 0

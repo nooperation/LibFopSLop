@@ -259,6 +259,109 @@ public sealed class MemoryBudgetTests
     }
 
     [Fact]
+    public void RequestedCompactionRunsOnceOnTheNextSampleWhenWorthwhile()
+    {
+        // 600 of 1000 is Normal pressure but above the 50% floor for a requested compaction.
+        var status = new FixedStatus { Status = Process(600) };
+        var time = new ManualTime();
+        var compactions = 0;
+        using var budget = CreateBudget(status, time, 1000, () => compactions++);
+
+        budget.Tick();
+        Assert.Equal(0, compactions);
+
+        budget.RequestCompaction("teleport");
+        budget.RequestCompaction("region-change");
+        time.Now = TimeSpan.FromSeconds(2);
+        budget.Tick();
+        Assert.Equal(1, compactions);
+        Assert.Equal(MemoryPressure.Normal, budget.Level);
+
+        // Collapsed into one; the next sample does nothing.
+        time.Now = TimeSpan.FromSeconds(4);
+        budget.Tick();
+        Assert.Equal(1, compactions);
+    }
+
+    [Fact]
+    public void RequestedCompactionIsSkippedWhenSmallRecentOrMonitorOnly()
+    {
+        var status = new FixedStatus { Status = Process(400) };
+        var time = new ManualTime();
+        var compactions = 0;
+        using var budget = CreateBudget(status, time, 1000, () => compactions++);
+
+        // Below half the budget: not worth a pause.
+        budget.RequestCompaction("teleport");
+        budget.Tick();
+        Assert.Equal(0, compactions);
+
+        status.Status = Process(700);
+        time.Now = TimeSpan.FromSeconds(2);
+        budget.RequestCompaction("teleport");
+        budget.Tick();
+        Assert.Equal(1, compactions);
+
+        // Within the 2 min spacing of the previous compaction.
+        time.Now = TimeSpan.FromSeconds(60);
+        budget.RequestCompaction("teleport");
+        budget.Tick();
+        Assert.Equal(1, compactions);
+
+        time.Now = TimeSpan.FromSeconds(125);
+        budget.RequestCompaction("teleport");
+        budget.Tick();
+        Assert.Equal(2, compactions);
+
+        var monitorCompactions = 0;
+        using var monitor = CreateBudget(
+            new FixedStatus { Status = Process(900) },
+            new ManualTime(),
+            1000,
+            () => monitorCompactions++,
+            trimming: false);
+        monitor.RequestCompaction("teleport");
+        monitor.Tick();
+        Assert.Equal(0, monitorCompactions);
+    }
+
+    [Fact]
+    public void RequestedCompactionDoesNotChangeThePressureBackOff()
+    {
+        // Critical pressure compacts at 0 s; a requested compaction at 125 s recovers nothing, but the
+        // pressure interval must stay at its base 30 s rather than doubling.
+        var status = new FixedStatus { Status = Process(700) };
+        var time = new ManualTime();
+        var compactions = 0;
+        using var budget = CreateBudget(status, time, 1000, () => compactions++);
+
+        budget.RequestCompaction("teleport");
+        budget.Tick();
+        Assert.Equal(1, compactions);
+
+        status.Status = Process(1100);
+        time.Now = TimeSpan.FromSeconds(10);
+        budget.Tick();
+        Assert.Equal(1, compactions);
+        time.Now = TimeSpan.FromSeconds(30);
+        budget.Tick();
+        Assert.Equal(2, compactions);
+    }
+
+    [Fact]
+    public void DescribeReportsCollectorState()
+    {
+        using var budget = CreateBudget(new FixedStatus { Status = Process(100) }, new ManualTime(), 1000);
+        budget.Tick();
+
+        var json = System.Text.Json.JsonSerializer.Serialize(budget.Describe());
+
+        Assert.Contains("\"gc\":", json, StringComparison.Ordinal);
+        Assert.Contains("\"latencyMode\":", json, StringComparison.Ordinal);
+        Assert.Contains("\"requestedCompactions\":0", json, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void MonitorOnlyModeNeverTrimsOrCompacts()
     {
         var status = new FixedStatus { Status = Process(1100) };

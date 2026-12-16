@@ -92,6 +92,49 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public void RowsStoredUnderAnotherRegionCacheIdAreDiscarded()
+        {
+            var root = NewDirectory();
+            try
+            {
+                var handle = 0x000003E80000012EUL;
+                var snapshot = CreateSnapshot(handle);
+                var cacheId = Guid.NewGuid();
+                using (var cache = new ObjectDiskCache(new ObjectCacheOptions { Directory = root }))
+                {
+                    Assert.False(cache.HasEntries(handle, cacheId));
+                    cache.Store(handle, snapshot.LocalId, crc: 4242, snapshot);
+                    Assert.True(cache.Contains(handle, snapshot.LocalId));
+                    Assert.False(cache.Contains(handle, snapshot.LocalId + 1));
+                }
+
+                // The same CacheID keeps the persisted rows (LLVOCache::readFromCache accepts the file).
+                using (var same = new ObjectDiskCache(new ObjectCacheOptions { Directory = root }))
+                {
+                    Assert.True(same.HasEntries(handle, cacheId));
+                    Assert.True(same.TryGet(handle, snapshot.LocalId, 4242, out _));
+                }
+
+                // A different CacheID (simulator restart) drops every row before the handshake reply is built.
+                using (var changed = new ObjectDiskCache(new ObjectCacheOptions { Directory = root }))
+                {
+                    Assert.False(changed.HasEntries(handle, Guid.NewGuid()));
+                    Assert.False(changed.TryGet(handle, snapshot.LocalId, 4242, out _));
+                    Assert.False(changed.Contains(handle, snapshot.LocalId));
+                }
+
+                using (var reopened = new ObjectDiskCache(new ObjectCacheOptions { Directory = root }))
+                {
+                    Assert.False(reopened.HasEntries(handle, cacheId));
+                }
+            }
+            finally
+            {
+                DeleteDirectory(root);
+            }
+        }
+
+        [Fact]
         public void CorruptFilesBehaveLikeAnEmptyCache()
         {
             var root = NewDirectory();
