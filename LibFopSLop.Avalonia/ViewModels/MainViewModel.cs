@@ -1031,6 +1031,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 _avatarSessionEpoch++;
                 RenderScene.Clear();
+                _sceneLocalIds.RetainRegions(static _ => false);
             }
             ClearCategoryBeacons();
             RenderBanLines = null;
@@ -1666,6 +1667,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 _avatarSessionEpoch++;
                 RenderScene.Clear();
+                _sceneLocalIds.RetainRegions(static _ => false);
             }
             ClearCategoryBeacons();
             _session.ClientEventReceived -= OnClientEvent;

@@ -288,7 +288,7 @@ namespace LibFopSLop.Avalonia.Controls
             // LLToolGrabBase::handleObjectHit points the avatar at the picked surface for the drag; the
             // selection clear above already published the CLEAR row.
             PointAtChanged?.Invoke(this, new WorldPointAtRequest(picked.Id, PointAtLocalOffset(picked, hit), Grab: true));
-            ObjectGrabStarted?.Invoke(this, new WorldObjectGrabStart(objectId, picked.LocalId, root.Id, grabOffset, surface, vertical, spin));
+            ObjectGrabStarted?.Invoke(this, new WorldObjectGrabStart(objectId, picked.SimulatorLocalId, root.Id, grabOffset, surface, vertical, spin));
             DiagnosticsHub.Record("pointer", "Object grab started.", new
             {
                 objectId,

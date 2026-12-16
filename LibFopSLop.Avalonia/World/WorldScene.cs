@@ -140,6 +140,21 @@ namespace LibFopSLop.Avalonia.World
         /// </summary>
         public ulong RegionHandle { get; init; }
 
+        private readonly uint _simulatorLocalId;
+
+        /// <summary>
+        /// The id the owning simulator knows this object by. <see cref="LocalId"/> and
+        /// <see cref="ParentLocalId"/> are scene keys (see <see cref="WorldSceneLocalIds"/>): they are
+        /// unique across every region in the scene and may differ from the simulator's numbers, so any
+        /// message sent to a simulator must use this value together with <see cref="RegionHandle"/>.
+        /// Defaults to <see cref="LocalId"/> for fixture and synthetic content.
+        /// </summary>
+        public uint SimulatorLocalId
+        {
+            get => _simulatorLocalId != 0 ? _simulatorLocalId : LocalId;
+            init => _simulatorLocalId = value;
+        }
+
         public WorldPrimitiveParameters Parameters { get; init; } = new();
 
         /// <summary>
@@ -3933,6 +3948,7 @@ namespace LibFopSLop.Avalonia.World
                     {
                         var preserved = worldObject with
                         {
+                            SimulatorLocalId = worldObject.SimulatorLocalId,
                             LocalId = remappedLocalIds[worldObject.LocalId],
                             ParentLocalId = worldObject.ParentLocalId != 0
                                 && remappedLocalIds.TryGetValue(worldObject.ParentLocalId, out var parentLocalId)

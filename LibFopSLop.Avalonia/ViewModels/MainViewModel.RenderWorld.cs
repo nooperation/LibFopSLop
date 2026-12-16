@@ -423,6 +423,11 @@ namespace LibFopSLop.Avalonia.ViewModels
         // Reused by the 30 Hz animation tick so a crowded region does not allocate two lookup
         // structures plus one list per avatar on every tick.
         private readonly Dictionary<uint, WorldSceneObject> _animationObjectsByLocalId = [];
+
+        // Simulator local ids are unique per region only; the scene holds several regions at once.
+        private readonly WorldSceneLocalIds _sceneLocalIds = new();
+
+        internal WorldSceneLocalIds SceneLocalIds => _sceneLocalIds;
         private readonly Dictionary<Guid, List<WorldSceneObject>> _animationWornObjectsByAvatar = [];
         private readonly List<WorldSceneObject> _animationObjectBuffer = [];
         private readonly List<(Guid AvatarId, float DistanceSquared)> _animationRemoteAvatars = [];
@@ -2578,9 +2583,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             var scale = geometry is null
                 ? new Vector3(proportions.ThicknessScale, proportions.ThicknessScale, 1.5f * proportions.HeightScale)
                 : Vector3.One;
+            var avatarRegionHandle = isSelf == true ? location.RegionHandle : entity.RegionHandle;
             var avatar = new WorldSceneObject(
                 entity.Id,
-                entity.LocalId,
+                _sceneLocalIds.Map(avatarRegionHandle, entity.LocalId, location.RegionHandle),
                 0,
                 avatarPosition,
                 rotation,
@@ -2589,6 +2595,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 Vector4.One)
             {
                 RegionHandle = entity.RegionHandle,
+                SimulatorLocalId = entity.LocalId,
                 FaceMaterials = faceMaterials,
                 Avatar = proportions,
                 AvatarGeometry = geometry,
@@ -6851,7 +6858,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                 // This runs for every streamed object update. Comparing local IDs against the scene's
                 // parent chain avoids capturing the whole scene and building a local-id dictionary per
                 // object, which made login-time streaming O(n²).
-                var prioritize = worldObject.ParentLocalId == client.Avatar.LocalId
+                var prioritize = (worldObject.ParentLocalId != 0
+                        && RenderScene.TryGetObject(_session.SelfId, out var selfRenderObject) == true
+                        && worldObject.ParentLocalId == selfRenderObject!.LocalId)
                     || (worldObject.ParentLocalId != 0 && RenderScene.HasAvatarAncestor(worldObject.Id, _session.SelfId));
                 if (prioritize == false)
                 {
@@ -7713,7 +7722,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                     return;
                 }
 
-                var overrides = client.Objects.GetMaterialOverride(location.RegionHandle, current.LocalId);
+                var overrides = client.Objects.GetMaterialOverride(
+                    current.RegionHandle != 0 ? current.RegionHandle : location.RegionHandle,
+                    current.SimulatorLocalId);
                 var materials = current.FaceMaterials.Select((material, face) =>
                 {
                     if (material.PbrMaterialId != materialId)
@@ -9125,10 +9136,11 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             var sculpt = worldObject.ExtraParams?.Sculpt;
             var variant = worldObject.GenericData.Span.Length > 0 ? worldObject.GenericData.Span[0] : (byte)0;
+            var currentRegionHandle = _session.Client?.Avatar.Location?.RegionHandle ?? worldObject.RegionHandle;
             return new WorldSceneObject(
                 worldObject.Id,
-                worldObject.LocalId,
-                worldObject.ParentLocalId,
+                _sceneLocalIds.Map(worldObject.RegionHandle, worldObject.LocalId, currentRegionHandle),
+                _sceneLocalIds.Map(worldObject.RegionHandle, worldObject.ParentLocalId, currentRegionHandle),
                 position,
                 rotation,
                 scale,
@@ -9136,6 +9148,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 color)
             {
                 RegionHandle = worldObject.RegionHandle,
+                SimulatorLocalId = worldObject.LocalId,
                 Flags = worldObject.Flags,
                 // LLViewerObject::idleUpdate dead-reckons moving prims from these terse-update fields.
                 Velocity = worldObject.Velocity ?? Vector3.Zero,

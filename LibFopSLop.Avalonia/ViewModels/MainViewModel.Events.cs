@@ -546,6 +546,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     else
                     {
                         RenderScene.ClearPreservingSelfAvatar(_selfId);
+                        // The cleared regions' objects are gone, so their scene ids can be reused.
+                        _sceneLocalIds.RetainRegions(static _ => false);
                         // Client-side derender ids belong to the replaced region's object set.
                         ClearDerenderedObjects();
                         // A non-adjacent entry discards the old patches, so their region materials go too. Adjacent
