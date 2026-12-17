@@ -502,4 +502,148 @@ public sealed class MemoryBudgetTests
         Assert.True(scene.TryGetTexture(active, out _));
         Assert.True(scene.TryGetTexture(retained, out _));
     }
+
+    [Fact]
+    public async Task TextureServiceTrimReleasesPixelsAndReloadsAtTheSameDimension()
+    {
+        var service = new WorldTextureAssetService();
+        var id = Guid.NewGuid();
+        var dimensions = new List<int>();
+        Task<WorldTextureAsset?> Download(int dimension)
+        {
+            lock (dimensions)
+            {
+                dimensions.Add(dimension);
+            }
+
+            return Task.FromResult<WorldTextureAsset?>(new WorldTextureAsset(id, 256, 256, new byte[256 * 256 * 4], false));
+        }
+
+        var first = await service.GetForTestAsync(id, bake: false, Download);
+        Assert.NotNull(first);
+        // The completion continuation records the bytes off-thread.
+        for (var attempt = 0; attempt < 200 && service.CachedBytes == 0; attempt++)
+        {
+            await Task.Delay(5);
+        }
+
+        Assert.True(service.CachedBytes > 0);
+        Assert.True(service.TrimCompletedTo(0) > 0);
+        Assert.Equal(0, service.CachedBytes);
+        Assert.Equal(0, service.LiveResultBytes);
+        // A second trim has nothing left to release.
+        Assert.Equal(0, service.TrimCompletedTo(0));
+
+        var second = await service.GetForTestAsync(id, bake: false, Download);
+        Assert.NotNull(second);
+        Assert.Equal(1, service.ReleasedReloads);
+        Assert.Equal(2, dimensions.Count);
+        // The reload never asks for less than the released entry had reached (its 256 px result).
+        Assert.True(dimensions[1] >= 256);
+    }
+
+    [Fact]
+    public void ScenePreviewNeverReplacesTheFullTexture()
+    {
+        var scene = new WorldScene();
+        var id = Guid.NewGuid();
+        var full = new WorldTextureAsset(id, 8, 8, new byte[256], false);
+        scene.ApplyTexture(full);
+        var revision = scene.Capture().TextureRevision;
+
+        scene.ApplyTexture(new WorldTextureAsset(id, 4, 4, new byte[64], false) { Preview = true });
+        Assert.Equal(1, scene.TexturePreviewDowngradesIgnored);
+        Assert.Equal(revision, scene.Capture().TextureRevision);
+        Assert.True(scene.TryGetTexture(id, out var resident));
+        Assert.Equal(8, resident!.Width);
+
+        // A preview may still replace another preview, and a full texture always replaces a preview.
+        var other = Guid.NewGuid();
+        scene.ApplyTexture(new WorldTextureAsset(other, 4, 4, new byte[64], false) { Preview = true });
+        scene.ApplyTexture(new WorldTextureAsset(other, 8, 8, new byte[256], false));
+    }
+
+    [Fact]
+    public void SceneReleasesAnUploadedPayloadAndAsksForItAgain()
+    {
+        var scene = new WorldScene();
+        var id = Guid.NewGuid();
+        var compressed = new WorldCompressedTexture(WorldTextureCompression.Bc1, 8, 8, [new byte[32], new byte[8]]);
+        var released = new List<Guid>();
+        scene.TexturePayloadReleased += released.Add;
+        scene.ApplyTexture(new WorldTextureAsset(id, 8, 8, [], false) { Compressed = compressed });
+
+        // Only textures the service can load again give up their payload.
+        Assert.False(scene.ReleaseTexturePayload(id));
+        Assert.False(scene.IsTextureUploaded(id));
+        scene.RequestTextureReload(id);
+        var requests = new List<Guid>();
+        scene.DrainTextureReloadRequests(requests);
+        Assert.Empty(requests);
+
+        scene.MarkTextureReloadable(id);
+        var before = scene.Capture().TextureRevision;
+        Assert.True(scene.ReleaseTexturePayload(id));
+        Assert.True(compressed.IsReleased);
+        Assert.Equal(0, compressed.ByteCount);
+        Assert.True(scene.IsTextureUploaded(id));
+        Assert.Equal([id], released);
+        Assert.Equal(40, scene.TexturePayloadBytesReleased);
+        // The record stays (dimensions, alpha state) and nothing is republished.
+        Assert.True(scene.TryGetTexture(id, out var resident));
+        Assert.Equal(8, resident!.Width);
+        Assert.Equal(before, scene.Capture().TextureRevision);
+        Assert.False(scene.ReleaseTexturePayload(id));
+
+        scene.RequestTextureReload(id);
+        scene.RequestTextureReload(id);
+        scene.DrainTextureReloadRequests(requests);
+        Assert.Equal([id], requests);
+        Assert.Equal(1, scene.TextureReloadsRequested);
+
+        // The reloaded asset carries a fresh payload and replaces the released one.
+        var reloaded = new WorldCompressedTexture(WorldTextureCompression.Bc1, 8, 8, [new byte[32], new byte[8]]);
+        scene.ApplyTexture(new WorldTextureAsset(id, 8, 8, [], false) { Compressed = reloaded });
+        Assert.False(scene.IsTextureUploaded(id));
+        Assert.True(scene.TryGetTexture(id, out resident));
+        Assert.Same(reloaded, resident!.Compressed);
+    }
+
+    [Fact]
+    public void AuxiliaryPassLimiterHoldsBackExpensivePassesOnly()
+    {
+        var limiter = new LibFopSLop.Avalonia.Controls.WorldViewport.AuxiliaryPassLimiter(0.10);
+        var frequency = System.Diagnostics.Stopwatch.Frequency;
+        Assert.True(limiter.Due(0));
+
+        // A cheap run leaves the pass due on the next frame.
+        limiter.Ran(1000, 2.0);
+        Assert.True(limiter.Due(1001));
+
+        // A 40 ms run may take 10% of the wall time: next run 400 ms after it started.
+        limiter.Ran(frequency, 40.0);
+        Assert.False(limiter.Due(frequency + (frequency * 399 / 1000)));
+        Assert.True(limiter.Due(frequency + (frequency * 401 / 1000)));
+        Assert.Equal(1, limiter.Skips);
+
+        // A run that found nothing to do does not count and stays due.
+        limiter.Ran(frequency * 3, 0.01);
+        Assert.Equal(2, limiter.Runs);
+        Assert.True(limiter.Due(frequency * 3));
+    }
+
+    [Fact]
+    public async Task WorkBudgetCapacityIncreaseGrantsQueuedWaiters()
+    {
+        var budget = new WorldWorkBudgetCore(1);
+        var first = await budget.AcquireAsync(WorldWorkPriority.Normal);
+        var second = budget.AcquireAsync(WorldWorkPriority.Normal).AsTask();
+        Assert.False(second.IsCompleted);
+
+        budget.SetCapacity(2);
+        using var granted = await second.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(2, budget.InUse);
+        first.Dispose();
+        Assert.Equal(1, budget.InUse);
+    }
 }

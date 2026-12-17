@@ -42,12 +42,14 @@ param(
     [switch]$RenderPump,
     [int]$RenderPumpIntervalMs = 16,
     [string]$ScreenshotPath,
-    [switch]$PerformanceOverlay
+    [switch]$PerformanceOverlay,
+    [ValidateSet('Debug', 'Release')]
+    [string]$Configuration = 'Release'
 )
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
-$viewerExe = Join-Path $repo 'LibFopSLop.Avalonia\bin\Debug\net11.0\LibFopSLop.Avalonia.exe'
+$viewerExe = Join-Path $repo "LibFopSLop.Avalonia\bin\$Configuration\net11.0\LibFopSLop.Avalonia.exe"
 if ((Test-Path $viewerExe) -eq $false) {
     throw "Build the Avalonia project first; missing $viewerExe"
 }

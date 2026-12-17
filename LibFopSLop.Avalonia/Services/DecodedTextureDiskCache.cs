@@ -52,9 +52,13 @@ namespace LibFopSLop.Avalonia.Services
         /// True for a server-baked avatar texture. Bakes are fetched from the appearance service and kept in
         /// their own files, so a bake and a world texture with the same id never replace each other.
         /// </param>
-        public async Task<WorldTextureAsset?> TryReadAsync(Guid assetId, int maximumDimension, CancellationToken cancellationToken, bool bake = false)
+        /// <param name="preview">
+        /// True for a progressive-prefix decode. Previews are softer than a whole-asset decode of the same
+        /// size, so they live in their own files and are never returned for a whole-asset read.
+        /// </param>
+        public async Task<WorldTextureAsset?> TryReadAsync(Guid assetId, int maximumDimension, CancellationToken cancellationToken, bool bake = false, bool preview = false)
         {
-            var path = PathFor(assetId, maximumDimension, bake);
+            var path = PathFor(assetId, maximumDimension, bake, preview);
             try
             {
                 WorldTextureAsset? texture;
@@ -102,7 +106,7 @@ namespace LibFopSLop.Avalonia.Services
                 {
                     // One-time migration: rewrite the version-3 entry without its redundant RGBA mips. The
                     // returned texture keeps the mips it was read with, so this read behaves exactly as before.
-                    await WriteAsync(texture, maximumDimension, CancellationToken.None, bake).ConfigureAwait(false);
+                    await WriteAsync(texture, maximumDimension, CancellationToken.None, bake, preview).ConfigureAwait(false);
                     return texture;
                 }
 
@@ -264,7 +268,7 @@ namespace LibFopSLop.Avalonia.Services
             return block;
         }
 
-        public async Task WriteAsync(WorldTextureAsset texture, int maximumDimension, CancellationToken cancellationToken, bool bake = false)
+        public async Task WriteAsync(WorldTextureAsset texture, int maximumDimension, CancellationToken cancellationToken, bool bake = false, bool preview = false)
         {
             if (texture.Width <= 0
                 || texture.Height <= 0
@@ -279,7 +283,7 @@ namespace LibFopSLop.Avalonia.Services
             // without BC rebuilds them from the base level after the read.
             var compressed = ValidCompressed(texture);
             var mips = compressed is null ? ValidMipLevels(texture) : null;
-            var path = PathFor(texture.Id, maximumDimension, bake);
+            var path = PathFor(texture.Id, maximumDimension, bake, preview);
             var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
@@ -450,10 +454,11 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
-        private string PathFor(Guid assetId, int maximumDimension, bool bake)
+        private string PathFor(Guid assetId, int maximumDimension, bool bake, bool preview = false)
         {
             var dimension = Math.Clamp(maximumDimension, 128, MaximumDimension);
-            return Path.Combine(_directory, bake ? $"{assetId:N}-{dimension}-bake.rgba" : $"{assetId:N}-{dimension}.rgba");
+            var suffix = bake ? "-bake" : preview ? "-preview" : string.Empty;
+            return Path.Combine(_directory, $"{assetId:N}-{dimension}{suffix}.rgba");
         }
 
         private static bool IsStorageFailure(Exception exception)

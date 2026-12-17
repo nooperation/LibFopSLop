@@ -30,7 +30,66 @@ namespace LibFopSLop.Avalonia.World
         int Height,
         IReadOnlyList<byte[]> Levels)
     {
-        public long ByteCount => Levels.Sum(level => (long)level.Length);
+        private volatile IReadOnlyList<byte[]> _levels = Levels;
+
+        /// <summary>
+        /// The mip chain, largest first. After <see cref="ReleaseLevels"/> every level is an empty array:
+        /// the dimensions, format and level count stay readable so upload decisions still work.
+        /// </summary>
+        public IReadOnlyList<byte[]> Levels
+        {
+            get => _levels;
+            init => _levels = value;
+        }
+
+        /// <summary>True once the payload was dropped after its GPU upload (<see cref="ReleaseLevels"/>).</summary>
+        public bool IsReleased
+        {
+            get
+            {
+                var levels = _levels;
+                return levels.Count > 0 && levels[0].Length == 0;
+            }
+        }
+
+        /// <summary>
+        /// Drops the payload in place, for every record that shares this instance (scene, mesh snapshots,
+        /// service cache), and returns the bytes released. The GPU copy is then the only one; a re-upload
+        /// has to reload the texture through the texture service.
+        /// </summary>
+        public long ReleaseLevels()
+        {
+            var levels = _levels;
+            if (levels.Count == 0 || levels[0].Length == 0)
+            {
+                return 0;
+            }
+
+            long bytes = 0;
+            var empty = new byte[levels.Count][];
+            for (var index = 0; index < empty.Length; index++)
+            {
+                bytes += levels[index].LongLength;
+                empty[index] = [];
+            }
+
+            _levels = empty;
+            return bytes;
+        }
+
+        public long ByteCount
+        {
+            get
+            {
+                long bytes = 0;
+                foreach (var level in _levels)
+                {
+                    bytes += level.LongLength;
+                }
+
+                return bytes;
+            }
+        }
 
         public int LevelCount => Levels.Count;
 

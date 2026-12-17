@@ -282,14 +282,13 @@ namespace LibFopSLop.Avalonia.Services
         {
             get
             {
-#if DEBUG
                 // The live GUI smoke can isolate preference changes from the developer's saved settings.
                 var testPath = Environment.GetEnvironmentVariable("LIBFOPSLOP_VIEWER_TEST_SETTINGS");
-                if (string.IsNullOrWhiteSpace(testPath) == false)
+                if (ViewerTestHooks.Enabled == true && string.IsNullOrWhiteSpace(testPath) == false)
                 {
                     return testPath;
                 }
-#endif
+
                 return ViewerPaths.SettingsPath;
             }
         }

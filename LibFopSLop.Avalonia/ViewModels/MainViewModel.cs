@@ -84,12 +84,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         private int _worldSettlingObjectCount = -1;
         private bool _keepChatOpenAfterDisconnect;
         private Protocol.Wire.SimParcelProperties? _currentParcel;
-#if DEBUG
         private static readonly bool s_testDisconnectEnabled =
-            string.Equals(Environment.GetEnvironmentVariable("LIBFOPSLOP_VIEWER_TEST_DISCONNECT"), "1", StringComparison.Ordinal);
-#else
-        private static readonly bool s_testDisconnectEnabled = false;
-#endif
+            ViewerTestHooks.Enabled == true
+            && string.Equals(Environment.GetEnvironmentVariable("LIBFOPSLOP_VIEWER_TEST_DISCONNECT"), "1", StringComparison.Ordinal);
         private ConversationViewModel? _selectedConversation;
         private string _inputText = string.Empty;
         private string _selfName = "Not signed in";
@@ -160,6 +157,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             // Demand upgrades re-decode a distant texture at a higher resolution; publish the replacement
             // so the viewport's next texture sweep uploads it.
             _worldTextureAssets.TextureUpgraded += OnTextureUpgraded;
+            RenderScene.TexturePayloadReleased += _worldTextureAssets.NotePayloadReleased;
 
             // Avalonia 12's DispatcherTimer defaults to Background, below Input and Render. A
             // streaming region posts thousands of events, so these timers must outrank that work
@@ -1660,6 +1658,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             _disposed = true;
             _worldTextureAssets.TextureUpgraded -= OnTextureUpgraded;
+            RenderScene.TexturePayloadReleased -= _worldTextureAssets.NotePayloadReleased;
             _fixtureEditTimer?.Stop();
             _worldTimer.Stop();
             _lodScanTimer.Stop();

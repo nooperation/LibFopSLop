@@ -1836,3 +1836,75 @@ Xe) the GPU texture budget (1 GB) and ANGLE's staging copies also come out of sy
   before, the process hit 7.0–8.5 GB, and Critical pressure compactions (1.0–1.1 s) landed mid-walk (the
   1.14 s walk hitch); now an idle compaction took 1.07 s, 6.4 → 4.5 GB, LOH free 1.5 GB → 0.
   SustainedLowLatency stays off (measured no benefit).
+
+## 12. Performance audit follow-up (2026-12-16, from `docs/renderer-todo.md` sections B, D and G)
+
+- [x] **B1. Release is measurable and the tool default.** `ViewerTestHooks.Enabled` (Debug, or diagnostics
+  opted in through `LIBFOPSLOP_DIAGNOSTICS_PORT`/`LIBFOPSLOP_DIAGNOSTICS`) replaces `#if DEBUG` around
+  auto-login, the test settings file, theme/neighbour overrides and the test disconnect switch
+  (`App.axaml.cs`, `ViewerSettings.cs`, `MainViewModel.cs`). `tools/start-world-fixture.ps1`,
+  `start-live-viewer.ps1` and `benchmark-world-fixture.ps1` take `-Configuration` and default to Release.
+  Verified: Release fixture ran on the isolated settings file (the user's `settings.json` hash unchanged),
+  Release auto-login reached Lusk, render regression passed on Release. Fixture Debug vs Release: CPU render
+  4.72 vs 3.47 ms. `tools/gui-live-smoke.ps1` still launches Debug.
+- [x] **D3. `WorldSurfaceMaterial` interned.** A Lusk heap dump held 2,092,153 material records (870 MB): a
+  TextureEntry decodes to 45 faces per object, and the reference-keyed variant caches
+  (`s_bakedLegacyTransforms`, auto alpha) doubled each one. `WorldSurfaceMaterialInterner` (bounded at 131,072
+  distinct values, then starts over) canonicalises at `DecodeFaceMaterials` and `ComposeMeshMaterials`, and the
+  decode converts a run of equal faces once. Live Lusk: 8,242 distinct materials for 19.7k objects (69,985
+  hits), gen2 1,436 MB -> 692-802 MB. Counters: `loadTimeline.materialIntern*`.
+- [x] **G1 (texture flicker part). Trimmed textures no longer come back blurry.** Cause: a memory-budget trim
+  removed the texture service's cache entry, so the next request for a texture the scene still showed started
+  from scratch as a low-detail progressive preview, which replaced the sharp texture until its refinement
+  arrived again. Now `TrimCompletedTo` releases only the entry's pixels (decode dimension, preview/refine state
+  and download delegates stay), a request for a released entry reloads at the dimension it had reached with the
+  whole-asset download when it was not a preview, and `WorldScene.ApplyTexture` ignores a preview for a texture
+  it holds in full at the same or larger size. Live Lusk: 101-190 previews ignored and 49-137 released reloads
+  per load (`loadTimeline.texturePreviewDowngradesIgnored`, `textureReleasedReloads`). Tests:
+  `TextureServiceTrimReleasesPixelsAndReloadsAtTheSameDimension`, `ScenePreviewNeverReplacesTheFullTexture`.
+- [x] **Coplanar layers z-fought (user report: Lusk platform showed striped plywood instead of grass).** The
+  scene depth texture was `DEPTH_COMPONENT16`: with the 0.1 m near plane that resolves about 7.5 mm at 7 m and
+  26 mm at 13 m, while the platform stacks a grass layer 2 mm and stone pavers 7 mm above the wooden deck. The
+  scene depth, its water-refraction copy, the water reflection and the mirror targets are now
+  `DEPTH_COMPONENT24`/`UNSIGNED_INT` (the official viewer's depth precision). Shadow atlases (orthographic),
+  probes and impostor bakes stay 16-bit. Verified live from a top-down `cameraPose` capture; fixture render
+  regression passed. To find the object behind a wrong surface: `/pick?x=&y=` (viewport DIPs), `/object?localId=`,
+  and `derender` to peel layers.
+- [x] **C1 (pack buffer part).** The remote overlay's packed vertex array (92-200 MB in Lusk) exceeded the
+  64 MB shared-pool cap and was a fresh large-object allocation per rebuild. `LargePackBuffer` retains one
+  array between builds: 60 of 61 rents reused live (`remoteAvatarArena.packBuffer*`).
+- [x] **G1 (texture payload release).** Once the renderer has uploaded a world texture's compressed chain it
+  calls `WorldScene.ReleaseTexturePayload`: the shared `WorldCompressedTexture` drops its levels in place
+  (`ReleaseLevels`, `IsReleased`), so scene records, mesh snapshots and the texture-service entry all lose the
+  bytes; the scene raises `TexturePayloadReleased` and the service releases the rest of the entry
+  (`NotePayloadReleased`). Only ids marked reloadable (loaded through `WorldTextureAssetService.GetAsync`)
+  qualify; avatar bakes, generated maps, composites and terrain PBR textures keep their payload. When an upload
+  is needed again (GPU eviction, a changed dimension limit, a new GL context) `NeedsTextureUpload` calls
+  `RequestTextureReload`; `MainViewModel.RefreshMissingTextures` drains the requests and reloads through the
+  service, which restarts a released entry at the dimension it had. The view model skips the service for a
+  texture that is already uploaded (`IsTextureUploaded`). Reloads are cheap because every whole-asset decode
+  is now written to the decoded disk cache per dimension and progressive previews have their own
+  `{id}-{dim}-preview.rgba` files (`texturePreviewCacheHits`). `LIBFOPSLOP_KEEP_TEXTURE_PAYLOADS=1` disables the
+  release. Live Lusk: scene texture bytes 1,000 → 116 MB (compressed 926 → 85 MB), 2,490–2,656 payloads
+  released per load, no reload requests in steady state; fixture tab switch restores every texture; regression
+  passed. Counters: `loadTimeline.texturePayloadsReleased`, `texturePayloadBytesReleased`,
+  `textureReloadsRequested`.
+- [x] **G1 (idle GPU texture eviction).** `gpuTextureByteLimit` is 2 GB at quality 2, so the byte limit never
+  evicted: one session hopping eight regions went from 3,636 to 7,472 GPU textures with the budget Critical
+  throughout. `EvictIdleGpuTextures` scans every 5 s and deletes textures that no active mesh references and
+  nothing has bound for 90 s (`LIBFOPSLOP_IDLE_TEXTURE_SECONDS`, 0 disables; at most 256 per scan). Live
+  London City → Kuula → London City: 1,182 evicted about 90 s after leaving, 3,360 over the round trip, GPU
+  textures 2,418 → 2,219 while Kuula loaded, and London City was fully textured again on return (capture
+  checked). Counters: `textureCache.gpuTextureIdleEvictions`, `gpuTextureIdleTracked`.
+- [x] **G1 (secondary pass duty cycle).** `AuxiliaryPassLimiter` (10% share) holds back probe capture and
+  spot/point shadow maps after a run that cost more than 4 ms, until the pass would take at most a tenth of
+  the wall time; cheap runs are unlimited, so fast scenes are unchanged (fixture regression passed).
+  London City spent 40 ms (probes) and 12 ms (spot shadows) of a 210 ms frame on them; after the change the
+  session averages were 1.1 ms and 2.9 ms (averages over the whole session, load frames included, so not a
+  back-to-back figure; 30 of 81 probe runs and 52 of 386 spot-shadow runs were held back). `LIBFOPSLOP_AUX_PASS_SHARE=1` disables it;
+  `meshBuilds.auxiliaryPasses` counts runs and skips.
+- [x] **Work budget A/B (no default change).** `workBudget {capacity, lowPriority}` diagnostics action,
+  `WorldWorkBudget.SetCapacity` and an optional below-normal thread priority for budget jobs
+  (`LIBFOPSLOP_WORK_PRIORITY=low`). Measured back to back in London City with all six slots decoding:
+  2.6 vs 2.5 and 4.0 vs 4.1 FPS with and without low priority, 4.1/3.5/2.8 FPS at 4/3/6 slots (noise). Left
+  off; do not retry without a different hypothesis.

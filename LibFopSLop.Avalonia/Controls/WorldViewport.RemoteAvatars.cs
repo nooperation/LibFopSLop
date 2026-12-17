@@ -32,6 +32,51 @@ namespace LibFopSLop.Avalonia.Controls
         private const long RemoteArenaMaximumVertices = 8L << 20;
         private const long RemoteArenaMaximumIndices = 32L << 20;
 
+        private static readonly LargePackBuffer s_remotePackBuffer = new();
+
+        /// <summary>
+        /// One retained upload array for packed meshes too large for the shared pool. A rent takes the
+        /// retained array when it is big enough (and not more than twice the need, so one huge crowd does
+        /// not pin its buffer forever); a miss allocates with 1/8 headroom so a growing crowd keeps fitting.
+        /// </summary>
+        internal sealed class LargePackBuffer
+        {
+            private byte[]? _retained;
+            private long _rents;
+            private long _reuses;
+
+            public long Rents => Interlocked.Read(ref _rents);
+
+            public long Reuses => Interlocked.Read(ref _reuses);
+
+            public long RetainedBytes => Volatile.Read(ref _retained)?.LongLength ?? 0;
+
+            public byte[] Rent(int byteCount)
+            {
+                Interlocked.Increment(ref _rents);
+                var retained = Interlocked.Exchange(ref _retained, null);
+                if (retained is not null && retained.Length >= byteCount && retained.Length / 2 <= byteCount)
+                {
+                    Interlocked.Increment(ref _reuses);
+                    return retained;
+                }
+
+                var capacity = (int)Math.Min(Array.MaxLength, byteCount + ((long)byteCount / 8));
+                return GC.AllocateUninitializedArray<byte>(capacity);
+            }
+
+            public void Return(byte[] buffer)
+            {
+                Volatile.Write(ref _retained, buffer);
+            }
+
+            /// <summary>Drops the retained array (memory pressure).</summary>
+            public long Trim()
+            {
+                return Interlocked.Exchange(ref _retained, null)?.LongLength ?? 0;
+            }
+        }
+
         private readonly WorldAvatarArenaResidency _remoteArena = new();
         private readonly RemoteAvatarArenaStats _remoteArenaStats = new();
         private bool _remoteArenaEnabled = true;
@@ -166,9 +211,14 @@ namespace LibFopSLop.Avalonia.Controls
                 : WorldAvatarArenaResidency.SelectSkippablePacking(segments, mesh.Vertices.Length, hint.Resident, hint.RepackFraction);
             var byteCount = checked(mesh.Vertices.Length * SkinnedVertexStride);
             var pooled = byteCount > 0 && byteCount <= MaximumPooledMeshBytes;
+            // A crowd of mesh avatars packs past the shared-pool cap (113-200 MB in Lusk); that array was a
+            // fresh large-object allocation on every rebuild. One retained buffer serves consecutive builds.
+            var owner = byteCount > MaximumPooledMeshBytes ? s_remotePackBuffer : null;
             var vertexData = pooled
                 ? ArrayPool<byte>.Shared.Rent(byteCount)
-                : GC.AllocateUninitializedArray<byte>(byteCount);
+                : owner is not null
+                    ? owner.Rent(byteCount)
+                    : GC.AllocateUninitializedArray<byte>(byteCount);
             long skippedVertices = 0;
             long copiedVertices = 0;
             for (var index = 0; index < segments.Count; index++)
@@ -197,6 +247,7 @@ namespace LibFopSLop.Avalonia.Controls
             return new PreparedMesh(mesh, vertexData, byteCount, pooled)
             {
                 DeferredPacking = new RemoteAvatarDeferredPacking(skipped ?? new bool[segments.Count], skippedVertices, copiedVertices),
+                Owner = owner,
             };
         }
 
@@ -296,6 +347,9 @@ namespace LibFopSLop.Avalonia.Controls
                 freeDelayFrames = _remoteArena.FreeDelayFrames,
                 incrementalUploads = stats.IncrementalUploads,
                 repacks = stats.Repacks,
+                packBufferRents = s_remotePackBuffer.Rents,
+                packBufferReuses = s_remotePackBuffer.Reuses,
+                packBufferBytes = s_remotePackBuffer.RetainedBytes,
                 legacyUploads = stats.LegacyUploads,
                 invalidPlans = stats.InvalidPlans,
                 lastInvalidReason = stats.LastInvalidReason,

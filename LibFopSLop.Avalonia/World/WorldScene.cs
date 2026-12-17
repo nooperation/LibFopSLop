@@ -582,6 +582,19 @@ namespace LibFopSLop.Avalonia.World
         private long _revisionFromReplace;
         private long _revisionFromClear;
         private long _textureRevisionChanges;
+        private long _texturePreviewDowngradesIgnored;
+
+        /// <summary>Previews that arrived for a texture the scene already held in full and were ignored.</summary>
+        public long TexturePreviewDowngradesIgnored
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _texturePreviewDowngradesIgnored;
+                }
+            }
+        }
         private long _avatarVersionChanges;
         private (WorldSceneObject Existing, WorldSceneObject Updated)? _lastStaticUpdate;
         private long _staticCellEpochBumps;
@@ -826,6 +839,126 @@ namespace LibFopSLop.Avalonia.World
             }
 
             return released;
+        }
+
+        /// <summary>
+        /// A/B switch (<c>LIBFOPSLOP_KEEP_TEXTURE_PAYLOADS=1</c> keeps the old behaviour): drop a reloadable
+        /// texture's compressed payload once the renderer has uploaded it.
+        /// </summary>
+        public static bool ReleaseUploadedTexturePayloads { get; set; } =
+            Environment.GetEnvironmentVariable("LIBFOPSLOP_KEEP_TEXTURE_PAYLOADS") != "1";
+
+        private readonly HashSet<Guid> _reloadableTextureIds = new();
+        private readonly HashSet<Guid> _textureReloadRequests = new();
+        private long _texturePayloadsReleased;
+        private long _texturePayloadBytesReleased;
+        private long _textureReloadsRequested;
+
+        /// <summary>Raised (outside the scene lock) after a texture's compressed payload was dropped.</summary>
+        public event Action<Guid>? TexturePayloadReleased;
+
+        public long TexturePayloadsReleased => Interlocked.Read(ref _texturePayloadsReleased);
+
+        public long TexturePayloadBytesReleased => Interlocked.Read(ref _texturePayloadBytesReleased);
+
+        public long TextureReloadsRequested => Interlocked.Read(ref _textureReloadsRequested);
+
+        /// <summary>
+        /// Marks a texture id as one the texture service can load again by id (a world texture, not an
+        /// avatar bake, generated bump map or composite). Only these lose their payload after upload.
+        /// </summary>
+        public void MarkTextureReloadable(Guid textureId)
+        {
+            lock (_gate)
+            {
+                if (_reloadableTextureIds.Count > 262144)
+                {
+                    _reloadableTextureIds.Clear();
+                }
+
+                _reloadableTextureIds.Add(textureId);
+            }
+        }
+
+        /// <summary>
+        /// Drops the compressed payload of a texture the renderer has just uploaded. On an integrated GPU
+        /// the GPU copy is system memory too, so keeping both doubled the texture footprint (926 MB next to
+        /// 857 MB in Lusk). The record, its dimensions and its pick mask stay.
+        /// </summary>
+        public bool ReleaseTexturePayload(Guid textureId)
+        {
+            long bytes;
+            lock (_gate)
+            {
+                if (ReleaseUploadedTexturePayloads == false
+                    || _reloadableTextureIds.Contains(textureId) == false
+                    || _textures.TryGetValue(textureId, out var texture) == false
+                    || texture.Compressed is not { IsReleased: false } compressed
+                    || texture.Rgba.Length != 0
+                    || IsTerrainPbrTextureLocked(textureId))
+                {
+                    return false;
+                }
+
+                bytes = compressed.ReleaseLevels();
+                _textureBytes -= bytes;
+                _textureReloadRequests.Remove(textureId);
+            }
+
+            Interlocked.Increment(ref _texturePayloadsReleased);
+            Interlocked.Add(ref _texturePayloadBytesReleased, bytes);
+            TexturePayloadReleased?.Invoke(textureId);
+            return true;
+        }
+
+        /// <summary>
+        /// The renderer needs a released payload again (GPU eviction, a lower GPU dimension limit, a new GL
+        /// context). The view model drains these and loads the texture through the service.
+        /// </summary>
+        public void RequestTextureReload(Guid textureId)
+        {
+            lock (_gate)
+            {
+                if (_reloadableTextureIds.Contains(textureId) == true && _textureReloadRequests.Add(textureId) == true)
+                {
+                    Interlocked.Increment(ref _textureReloadsRequested);
+                }
+            }
+        }
+
+        /// <summary>Moves the pending reload requests into <paramref name="destination"/>.</summary>
+        public void DrainTextureReloadRequests(List<Guid> destination)
+        {
+            lock (_gate)
+            {
+                destination.AddRange(_textureReloadRequests);
+                _textureReloadRequests.Clear();
+            }
+        }
+
+        /// <summary>
+        /// True when the scene holds this texture with its payload released, which means the renderer has
+        /// uploaded it: asking the texture service for it again would only reload what is on the GPU.
+        /// </summary>
+        public bool IsTextureUploaded(Guid textureId)
+        {
+            lock (_gate)
+            {
+                return _textures.TryGetValue(textureId, out var texture) == true
+                    && texture.Compressed is { IsReleased: true };
+            }
+        }
+
+        /// <summary>Promotes a resident texture to retained (a prioritized request for a texture already uploaded).</summary>
+        public void RetainTexture(Guid textureId)
+        {
+            lock (_gate)
+            {
+                if (_textures.TryGetValue(textureId, out var texture) == true && texture.Retain == false)
+                {
+                    _textures[textureId] = texture with { Retain = true };
+                }
+            }
         }
 
         public bool ReleaseTexturePixels(Guid textureId)
@@ -3026,6 +3159,8 @@ namespace LibFopSLop.Avalonia.World
                     : meshMaterials[index];
             }
 
+            WorldSurfaceMaterialInterner.InternInPlace(composed);
+
             return Array.AsReadOnly(composed);
         }
 
@@ -3582,6 +3717,19 @@ namespace LibFopSLop.Avalonia.World
                         TouchTextureLocked(texture.Id);
                         return false;
                     }
+
+                    if (texture.Preview == true
+                        && previous.Preview == false
+                        && (long)previous.Width * previous.Height >= (long)texture.Width * texture.Height)
+                    {
+                        // A progressive preview must never replace the whole texture the scene already
+                        // shows: a re-request after a cache trim would otherwise blur a sharp surface
+                        // until the refinement arrives again.
+                        _texturePreviewDowngradesIgnored++;
+                        TouchTextureLocked(texture.Id);
+                        return false;
+                    }
+
                     if (previous.Retain && !texture.Retain)
                     {
                         texture = texture with { Retain = true };
@@ -3734,7 +3882,11 @@ namespace LibFopSLop.Avalonia.World
                         _textureLru.Remove(node);
                         _textureLruNodes.Remove(textureId);
                     }
-                    else if (resident.Retain == false && _activeTextureIds.Contains(textureId) == false)
+                    else if (resident.Retain == false
+                        && _activeTextureIds.Contains(textureId) == false
+                        // A released payload frees nothing here, and evicting the record would make the
+                        // next sighting reload a texture the GPU may still hold.
+                        && resident.Compressed is not { IsReleased: true })
                     {
                         _textureLru.Remove(node);
                         _textureLruNodes.Remove(textureId);

@@ -49,7 +49,7 @@ dotnet run --project LibFopSLop.Avalonia/LibFopSLop.Avalonia.csproj
 - Settings: `%LOCALAPPDATA%\LibFopSLop\viewer\settings.json` (camelCase; loader also accepts PascalCase).
   `LIBFOPSLOP_VIEWER_TEST_SETTINGS=<path>` swaps in a throwaway file (deleted on exit).
 - Remembered passwords use DPAPI. Chat logs: `%LOCALAPPDATA%\LibFopSLop\viewer\<account>\logs`.
-- Debug-only auto-login: `LIBFOPSLOP_VIEWER_TEST_USER`, `_DIGEST` (base64 of the 16-byte legacy MD5
+- Auto-login (Debug builds, or Release with diagnostics opted in; `ViewerTestHooks`): `LIBFOPSLOP_VIEWER_TEST_USER`, `_DIGEST` (base64 of the 16-byte legacy MD5
   digest, fed through `LoginCredential.FromDigest`; typing it into the login form double-hashes it and the
   grid answers `LoginRejected`), `_START`, plus `_SETTINGS`, `_THEME`, `_DISCONNECT`, `_NEIGHBOR_REGIONS`.
   Smoke accounts live DPAPI-protected in `%LOCALAPPDATA%\LibFopSLop\smoke-test.json`; never print or commit
@@ -119,7 +119,7 @@ their value. Main groups:
   (refraction, shoreline, blur, fog, fresnel, reflection, exclusion and their debug views), `atmosFog`,
   `atmosphereGradient`, `atmosphereOverrides`, `cloudModel`, `sunTextureOverride`, `environmentPosition`,
   `environmentPush`, `experiencePermission`, `transparentOrder`, `staticDrawSort`, `hud`, `hoverText`,
-  `chatBubbles`, `chatBubble`, `nameTagDepth`, `particles`, `spawnEffect`, `freezeTime`, `renderScale`,
+  `chatBubbles`, `chatBubble`, `nameTagDepth`, `particles`, `spawnEffect`, `freezeTime`, `renderScale`, `workBudget` (`capacity`, `lowPriority`),
   `dynamicResolution`, `frameCap`, `renderPump`, `jpeg2000Decoder`.
 - **Overlays:** `beacon`, `showBeacons`, `beaconCategories`, `skyBeacons`, `banLines`, `propertyLines`,
   `parcelOwners`, `parcelOverlay`, `hiddenSelection`, `highlightTransparent`, `lightRadius`,
@@ -163,12 +163,27 @@ their value. Main groups:
 - Foreground the window first: inactive windows present at ~4 FPS.
 - Never measure pacing with `gpuTiming` on: ANGLE blocks on query reads (render 2.2 → 7.7 ms, 30 FPS lock).
   Use `gpuStagesAverage` over a reset window for GPU A/Bs.
-- 33 ms frames with a cheap render are usually the Avalonia compositor dropping to 30 Hz
+- 33 ms frames with a cheap CPU render usually mean the GPU cost is over one refresh (check the counter below), less often the compositor
   (`animationFrameIntervalMilliseconds` > 20); `renderPump` is only a manual probe; `frameCap` 57/58 makes it
   worse.
 - ANGLE cost model: a texture-binding change costs ~10–16 µs inside the next draw vs ~2–4 µs for uniforms only,
   and each active sampler adds ≈0.35–0.9 µs per texture-changing draw. Drive down `drawStats.textureBindCalls`.
 - `renderScale 0.5` barely changing FPS means CPU-submission/upload bound, not raster bound.
+- Crowd/streaming performance is measured in **London City (128,128,25)**: ~60 avatars, 7,500+ objects
+  (`teleportRegionByName {name, positionX, positionY, positionZ}`). A fresh arrival keeps streaming for
+  minutes; compare the same seconds-after-arrival window. Check `% Processor Performance` first.
+- Environment switches for A/B: `LIBFOPSLOP_KEEP_TEXTURE_PAYLOADS=1` (keep CPU texture payloads after upload),
+  `LIBFOPSLOP_IDLE_TEXTURE_SECONDS` (idle GPU texture eviction, 0 off), `LIBFOPSLOP_AUX_PASS_SHARE=1` (no
+  probe/spot-shadow duty cycle), `LIBFOPSLOP_WORK_PRIORITY=low` (background jobs below normal priority).
+- GPU-bound check that works under vsync: GPU ms per frame ≈ `\GPU Engine(pid_<pid>_*engtype_3D)\Utilization Percentage` × frame
+  interval. On the Iris Xe laptop the fixture is fill-bound (scene pass ~20 ms GPU): uniform branches in the uber
+  fragment shader do not skip work under ANGLE/D3D11, so feature toggles barely change GPU cost (`docs/renderer-todo.md`, A1).
+- `start-world-fixture.ps1`, `start-live-viewer.ps1` and `benchmark-world-fixture.ps1` launch the Release build
+  (`-Configuration Debug` to override); rebuild Release before measuring. A running viewer locks its exe, so
+  stop it before building.
+- Memory: `/memory` for the budget and cache sizes, `dotnet-gcdump collect -p <pid>` + `dotnet-gcdump report`
+  for a type census (first column is one object's size; multiply by the count), `/allocations?seconds=&top=`
+  for allocation rate by type.
 - Pitfalls: the status-line FPS is a 600-frame mean; `drawStats` covers the last main-view pass only;
   `renderer.stages` is the last frame, `stagesAverage` the window; shadow stats describe the last capture.
 

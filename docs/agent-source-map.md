@@ -82,8 +82,8 @@ Paths beginning `Controls/`, `World/`, `Character/`, `ViewModels/`, `Views/`, `S
   `..._DENSITY`, `..._UNIQUE_TEXTURES`, `..._AVATARS`, `..._PARTICLES`, `..._FOLIAGE`, `..._GRAB`,
   `..._MOVING`, `..._EDIT`. `tools/start-world-fixture.ps1` sets the fixture, an isolated
   `LIBFOPSLOP_VIEWER_TEST_SETTINGS` file and `LIBFOPSLOP_DIAGNOSTICS_PORT`.
-- **Debug auto-login.** `LIBFOPSLOP_VIEWER_TEST_USER`, `_DIGEST`, `_START`, plus optional `_SETTINGS`,
-  `_THEME`, `_DISCONNECT`, `_NEIGHBOR_REGIONS`. These are Debug-only and set on the child process by the
+- **Test auto-login.** `LIBFOPSLOP_VIEWER_TEST_USER`, `_DIGEST`, `_START`, plus optional `_SETTINGS`,
+  `_THEME`, `_DISCONNECT`, `_NEIGHBOR_REGIONS`. These work in Debug, and in Release only when diagnostics are opted in (`ViewerTestHooks`); they are set on the child process by the
   smoke scripts; never print credentials or digests.
 - **Other A/B/trace switches.** `LIBFOPSLOP_GPU_TIMING`, `_PROGRESSIVE_TEXTURES`, `_OCCLUSION`,
   `_TRACE_PACKETS`, `_TRACE_GENERIC`, `_TRACE_EQ`, `_TRACE_AVATAR_NV`, `_LEGACY_DUMP`, `_SOUND_FIXTURE`;

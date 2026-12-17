@@ -39,6 +39,7 @@ namespace LibFopSLop.Avalonia.Controls
         public const uint ColorAttachment0 = 0x8CE0;
         public const uint DepthAttachment = 0x8D00;
         public const uint DepthComponent16 = 0x81A5;
+        public const uint DepthComponent24 = 0x81A6;
         public const uint DepthComponent = 0x1902;
         public const uint UnsignedShort = 0x1403;
         public const uint Byte = 0x1400;

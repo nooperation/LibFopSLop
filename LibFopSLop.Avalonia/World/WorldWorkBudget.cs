@@ -176,7 +176,38 @@ namespace LibFopSLop.Avalonia.World
             Func<T> work)
         {
             using var lease = await AcquireAsync(priority, cancellationToken).ConfigureAwait(false);
-            return await Task.Run(work, cancellationToken).ConfigureAwait(false);
+            return await Task.Run(
+                () =>
+                {
+                    using var scope = WorldWorkBudget.EnterBackground();
+                    return work();
+                },
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        /// <summary>Changes the slot count; raising it grants the new slots to queued waiters at once.</summary>
+        public void SetCapacity(int capacity)
+        {
+            lock (_gate)
+            {
+                _capacity = Math.Max(1, capacity);
+                while (_inUse < _capacity && _waiters.TryDequeue(out var waiter, out _))
+                {
+                    if (Interlocked.Exchange(ref waiter.Waiting, 0) == 0)
+                    {
+                        continue;
+                    }
+
+                    Interlocked.Decrement(ref _waitingCount);
+                    if (waiter.Canceled == true)
+                    {
+                        continue;
+                    }
+
+                    _inUse++;
+                    waiter.Completion.TrySetResult(new WorldWorkLease(this));
+                }
+            }
         }
 
         public void Release()
@@ -215,6 +246,7 @@ namespace LibFopSLop.Avalonia.World
             {
                 return new
                 {
+                    lowPriorityWorkers = WorldWorkBudget.LowPriorityWorkers,
                     capacity = _capacity,
                     inUse = _inUse,
                     waiting = Volatile.Read(ref _waitingCount),
@@ -238,6 +270,57 @@ namespace LibFopSLop.Avalonia.World
 
         /// <summary>Total concurrent CPU work slots shared by scheduled background jobs.</summary>
         public static int Capacity => s_core.Capacity;
+
+        /// <summary>Diagnostics A/B: changes the number of concurrent background jobs.</summary>
+        public static void SetCapacity(int capacity)
+        {
+            s_core.SetCapacity(Math.Clamp(capacity, 1, MaximumCapacity));
+        }
+
+        /// <summary>
+        /// A/B switch: budget jobs run below normal thread priority, so the render/UI thread is scheduled
+        /// ahead of decode and mesh-build workers. Off by default: measured live in London City (i7-1165G7,
+        /// 6 slots busy with texture decodes) it changed nothing (2.6 vs 2.5 and 4.0 vs 4.1 FPS back to
+        /// back), and neither did 3 or 4 slots; the render thread's own stages were the cost. Enable with
+        /// <c>LIBFOPSLOP_WORK_PRIORITY=low</c> or the <c>workBudget</c> diagnostics action.
+        /// </summary>
+        public static bool LowPriorityWorkers { get; set; } =
+            string.Equals(Environment.GetEnvironmentVariable("LIBFOPSLOP_WORK_PRIORITY"), "low", StringComparison.OrdinalIgnoreCase) == true;
+
+        /// <summary>Lowers the current (pool) thread's priority for one background job; dispose to restore it.</summary>
+        public static BackgroundScope EnterBackground()
+        {
+            return new BackgroundScope(LowPriorityWorkers);
+        }
+
+        public readonly struct BackgroundScope : IDisposable
+        {
+            private readonly Thread? _thread;
+            private readonly ThreadPriority _previous;
+
+            internal BackgroundScope(bool lower)
+            {
+                var thread = Thread.CurrentThread;
+                if (lower == false || thread.IsThreadPoolThread == false || thread.Priority == ThreadPriority.BelowNormal)
+                {
+                    _thread = null;
+                    _previous = ThreadPriority.Normal;
+                    return;
+                }
+
+                _thread = thread;
+                _previous = thread.Priority;
+                thread.Priority = ThreadPriority.BelowNormal;
+            }
+
+            public void Dispose()
+            {
+                if (_thread is not null)
+                {
+                    _thread.Priority = _previous;
+                }
+            }
+        }
 
         /// <summary>Slots currently in use (diagnostics / tests).</summary>
         public static int InUse => s_core.InUse;
@@ -320,6 +403,7 @@ namespace LibFopSLop.Avalonia.World
                     var lease = leases[helper];
                     var task = Task.Run(() =>
                     {
+                        using var scope = EnterBackground();
                         try
                         {
                             while (true)

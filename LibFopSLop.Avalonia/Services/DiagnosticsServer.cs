@@ -5318,6 +5318,23 @@ namespace LibFopSLop.Avalonia.Services
                 return JsonResponse(200, new { ok = true, action = "quality", level });
             }
 
+            if (string.Equals(action, "workBudget", StringComparison.Ordinal) == true)
+            {
+                // Perf A/B: background job slots and whether jobs run below normal thread priority.
+                if (TryReadNumber(root, "capacity", out var budgetCapacity) == true)
+                {
+                    LibFopSLop.Avalonia.World.WorldWorkBudget.SetCapacity((int)budgetCapacity);
+                }
+
+                if (root.TryGetProperty("lowPriority", out var lowPriority) == true
+                    && lowPriority.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                {
+                    LibFopSLop.Avalonia.World.WorldWorkBudget.LowPriorityWorkers = lowPriority.GetBoolean();
+                }
+
+                return JsonResponse(200, new { ok = true, action = "workBudget", budget = LibFopSLop.Avalonia.World.WorldWorkBudget.Snapshot() });
+            }
+
             if (string.Equals(action, "renderScale", StringComparison.Ordinal) == true)
             {
                 // Perf A/B: 0.5-1.0 scene-target scale. If FPS scales with the pixel count the frame is

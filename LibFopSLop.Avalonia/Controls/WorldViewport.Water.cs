@@ -351,12 +351,12 @@ namespace LibFopSLop.Avalonia.Controls
             api.TexImage2D(
                 OpenGlApi.Texture2D,
                 0,
-                (int)OpenGlApi.DepthComponent16,
+                (int)OpenGlApi.DepthComponent24,
                 WaterReflectionMapSize,
                 WaterReflectionMapSize,
                 0,
                 OpenGlApi.DepthComponent,
-                OpenGlApi.UnsignedShort,
+                OpenGlApi.UnsignedInt,
                 IntPtr.Zero);
             api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMinFilter, OpenGlApi.Nearest);
             api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMagFilter, OpenGlApi.Nearest);
@@ -534,12 +534,12 @@ namespace LibFopSLop.Avalonia.Controls
             api.TexImage2D(
                 OpenGlApi.Texture2D,
                 0,
-                (int)OpenGlApi.DepthComponent16,
+                (int)OpenGlApi.DepthComponent24,
                 width,
                 height,
                 0,
                 OpenGlApi.DepthComponent,
-                OpenGlApi.UnsignedShort,
+                OpenGlApi.UnsignedInt,
                 IntPtr.Zero);
             api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMinFilter, OpenGlApi.Nearest);
             api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMagFilter, OpenGlApi.Nearest);

@@ -1003,6 +1003,61 @@ namespace LibFopSLop.Avalonia.Controls
         private uint _remoteAvatarIndexBuffer;
         private WorldMesh? _activeRemoteAvatarMesh;
 
+        /// <summary>
+        /// Duty-cycle limit for a secondary pass that re-renders the scene (probe cube faces, local-light
+        /// shadow maps). A run that cost more than <see cref="FreeMilliseconds"/> holds the next one back
+        /// until the pass would take at most <c>share</c> of the wall time, so a heavy scene refreshes its
+        /// probes and spot shadows a few times a second instead of paying for them in every frame (live
+        /// London City: probes 40 ms and spot/point shadows 12 ms of a 210 ms frame). Cheap runs are not
+        /// limited, so a fast scene keeps its per-frame refresh. <c>LIBFOPSLOP_AUX_PASS_SHARE=1</c> disables it.
+        /// </summary>
+        internal sealed class AuxiliaryPassLimiter(double share)
+        {
+            internal const double FreeMilliseconds = 4.0;
+
+            private static readonly double s_shareOverride =
+                double.TryParse(Environment.GetEnvironmentVariable("LIBFOPSLOP_AUX_PASS_SHARE"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var value)
+                    ? Math.Clamp(value, 0.01, 1.0)
+                    : 0;
+
+            private long _notBefore;
+
+            public long Runs { get; private set; }
+
+            public long Skips { get; private set; }
+
+            public bool Due(long timestamp)
+            {
+                if (timestamp >= _notBefore)
+                {
+                    return true;
+                }
+
+                Skips++;
+                return false;
+            }
+
+            public void Ran(long startedTimestamp, double milliseconds)
+            {
+                var effective = s_shareOverride > 0 ? s_shareOverride : share;
+                if (milliseconds < 0.05)
+                {
+                    // The pass found nothing to capture; it stays due.
+                    return;
+                }
+
+                Runs++;
+                _notBefore = milliseconds <= FreeMilliseconds || effective >= 1.0
+                    ? 0
+                    : startedTimestamp + (long)(milliseconds / effective * Stopwatch.Frequency / 1000.0);
+            }
+
+            public object Describe() => new { runs = Runs, skips = Skips };
+        }
+
+        private readonly AuxiliaryPassLimiter _probeCaptureLimiter = new(0.10);
+        private readonly AuxiliaryPassLimiter _spotShadowLimiter = new(0.10);
+
         // Frame on which the last static mesh upload completed (impostor slow-bake attribution).
         private long _staticUploadFrame = -10;
         private WorldAvatarOverlayBuffers? _retiredRemoteAvatarBuffers;
@@ -1469,6 +1524,8 @@ namespace LibFopSLop.Avalonia.Controls
         private long _avatarMeshBuildAllocatedBytes;
         private long _remoteAvatarMeshBuildAllocatedBytes;
         private long _flexibleMeshBuildAllocatedBytes;
+        private long _lastFlexibleWorldBuildAllocationBytes;
+        private long _lastFlexibleProxyBuildAllocationBytes;
         private long _lastAvatarBuildMilliseconds;
         private long _lastAvatarBuildAllocationBytes;
         private long _lastRemoteAvatarBuildAllocationBytes;
@@ -1527,9 +1584,24 @@ namespace LibFopSLop.Avalonia.Controls
             /// <summary>Remote overlay only: avatar segments left unpacked as resident (WorldViewport.RemoteAvatars.cs).</summary>
             public RemoteAvatarDeferredPacking? DeferredPacking { get; init; }
 
+            /// <summary>Set when the packed bytes came from <see cref="LargePackBuffer"/> rather than the shared pool.</summary>
+            public LargePackBuffer? Owner { get; init; }
+
             public void ReleaseVertexData()
             {
-                if (Pooled == false || _released == true)
+                if (_released == true)
+                {
+                    return;
+                }
+
+                if (Owner is { } owner)
+                {
+                    _released = true;
+                    owner.Return(VertexData);
+                    return;
+                }
+
+                if (Pooled == false)
                 {
                     return;
                 }
@@ -2657,6 +2729,7 @@ namespace LibFopSLop.Avalonia.Controls
             lastStaticCellLoopMs = WorldMeshBuilder.LastCellLoopMilliseconds,
             staticCellsReusedLastBuild = WorldMeshBuilder.LastCellsReused,
             staticArena = DescribeStaticArena(),
+            auxiliaryPasses = new { probes = _probeCaptureLimiter.Describe(), spotShadows = _spotShadowLimiter.Describe() },
             staticCellsRebuiltLastBuild = WorldMeshBuilder.LastCellsRebuilt,
             staticCellsContentReusedLastBuild = WorldMeshBuilder.LastCellsContentReused,
             contentReuseNoPrevious = WorldMeshBuilder.LastContentReuseNoPrevious,
@@ -2741,6 +2814,16 @@ namespace LibFopSLop.Avalonia.Controls
             lastFlexibleMs = Interlocked.Read(ref _lastFlexibleMeshBuildMilliseconds),
             lastFlexibleAllocBytes = Interlocked.Read(ref _lastFlexibleMeshBuildAllocationBytes),
             flexibleBuildAllocatedBytes = Interlocked.Read(ref _flexibleMeshBuildAllocatedBytes),
+            // Cumulative within the last flexible build: after the estimate, object and batch phases of the
+            // world build, after the whole world build, and after the proxy-avatar build.
+            flexiblePhaseAllocBytes = new[]
+            {
+                WorldMeshBuilder.LastFlexiblePhaseAllocatedBytes.Estimate,
+                WorldMeshBuilder.LastFlexiblePhaseAllocatedBytes.Objects,
+                WorldMeshBuilder.LastFlexiblePhaseAllocatedBytes.Batches,
+                Interlocked.Read(ref _lastFlexibleWorldBuildAllocationBytes),
+                Interlocked.Read(ref _lastFlexibleProxyBuildAllocationBytes),
+            },
             activeFlexibleVertices = _activeFlexibleMesh?.Vertices.Length ?? 0,
             activeFlexibleTriangles = _flexibleTriangleCount,
             flexibleBatches = _activeFlexibleMesh?.Batches.Count ?? 0,
@@ -2993,6 +3076,8 @@ namespace LibFopSLop.Avalonia.Controls
             gpuTextureBytes = _gpuTextureBytes,
             gpuTextureByteLimit = _gpuTextureByteLimit,
             gpuTextureEvictions = _gpuTextureEvictions,
+            gpuTextureIdleEvictions = _gpuTextureIdleEvictions,
+            gpuTextureIdleTracked = _idleGpuTextures.Count,
             gpuTextureResolutionReductions = _gpuTextureResolutionReductions,
             gpuTextureUploadFailures = _gpuTextureUploadFailures,
             lastGpuTextureUploadError = _lastGpuTextureUploadError,
@@ -5235,6 +5320,7 @@ namespace LibFopSLop.Avalonia.Controls
             }
             _selfAvatarUploadAllocatedBytes = GC.GetAllocatedBytesForCurrentThread() - selfAvatarUploadAllocStart;
             AdvanceRemoteAvatarArenaFrame();
+            EvictIdleGpuTextures(api, Stopwatch.GetTimestamp());
             var remoteAvatarMesh = Interlocked.Exchange(ref _pendingRemoteAvatarMesh, null);
             var remoteAvatarUploadAllocStart = GC.GetAllocatedBytesForCurrentThread();
             if (remoteAvatarMesh is not null)
@@ -5353,10 +5439,15 @@ namespace LibFopSLop.Avalonia.Controls
             if (_activeMesh is not null && effectsEnabled)
             {
                 stageStart = Stopwatch.GetTimestamp();
-                BeginGpuStage(api, GpuStageProbeCapture);
-                TryCaptureProbes(api, renderFramebuffer, pixelWidth, pixelHeight, drawDistance, _activeMesh.ReflectionProbes, maximumProbes);
-                TryCaptureDefaultProbe(api, renderFramebuffer, pixelWidth, pixelHeight, drawDistance, renderCameraPosition);
-                EndGpuStage(api, GpuStageProbeCapture);
+                if (_probeCaptureLimiter.Due(stageStart) == true)
+                {
+                    BeginGpuStage(api, GpuStageProbeCapture);
+                    TryCaptureProbes(api, renderFramebuffer, pixelWidth, pixelHeight, drawDistance, _activeMesh.ReflectionProbes, maximumProbes);
+                    TryCaptureDefaultProbe(api, renderFramebuffer, pixelWidth, pixelHeight, drawDistance, renderCameraPosition);
+                    EndGpuStage(api, GpuStageProbeCapture);
+                    _probeCaptureLimiter.Ran(stageStart, ElapsedStageMilliseconds(stageStart));
+                }
+
                 _stageTimings = _stageTimings with { ProbeCaptureMilliseconds = ElapsedStageMilliseconds(stageStart) };
                 stageStart = Stopwatch.GetTimestamp();
                 BeginGpuStage(api, GpuStageShadow);
@@ -5364,9 +5455,14 @@ namespace LibFopSLop.Avalonia.Controls
                 EndGpuStage(api, GpuStageShadow);
                 _stageTimings = _stageTimings with { ShadowMilliseconds = ElapsedStageMilliseconds(stageStart) };
                 stageStart = Stopwatch.GetTimestamp();
-                BeginGpuStage(api, GpuStageSpotShadow);
-                UpdateSpotShadowMaps(api, renderFramebuffer, pixelWidth, pixelHeight);
-                EndGpuStage(api, GpuStageSpotShadow);
+                if (_spotShadowLimiter.Due(stageStart) == true)
+                {
+                    BeginGpuStage(api, GpuStageSpotShadow);
+                    UpdateSpotShadowMaps(api, renderFramebuffer, pixelWidth, pixelHeight);
+                    EndGpuStage(api, GpuStageSpotShadow);
+                    _spotShadowLimiter.Ran(stageStart, ElapsedStageMilliseconds(stageStart));
+                }
+
                 _stageTimings = _stageTimings with { SpotShadowMilliseconds = ElapsedStageMilliseconds(stageStart) };
                 if (QualityLevel >= 2)
                 {
@@ -7319,6 +7415,7 @@ namespace LibFopSLop.Avalonia.Controls
                             reuseVertices: reuseVertices,
                             reuseIndices: reuseIndices)
                         : null;
+                    Interlocked.Exchange(ref _lastFlexibleWorldBuildAllocationBytes, GC.GetAllocatedBytesForCurrentThread() - allocatedBefore);
                     var proxyMesh = hasProxyAvatars
                         ? WorldAvatarProxyBuilder.Build(
                             snapshot,
@@ -7330,6 +7427,7 @@ namespace LibFopSLop.Avalonia.Controls
                             reuseProxyVertices,
                             reuseProxyIndices)
                         : null;
+                    Interlocked.Exchange(ref _lastFlexibleProxyBuildAllocationBytes, GC.GetAllocatedBytesForCurrentThread() - allocatedBefore);
                     var mergedVertices = reuseMergedVertices;
                     var mergedIndices = reuseMergedIndices;
                     var prepared = PrepareMesh(MergeDynamicMeshes(
@@ -12393,12 +12491,12 @@ namespace LibFopSLop.Avalonia.Controls
             api.TexImage2D(
                 OpenGlApi.Texture2D,
                 0,
-                (int)OpenGlApi.DepthComponent16,
+                (int)OpenGlApi.DepthComponent24,
                 width,
                 height,
                 0,
                 OpenGlApi.DepthComponent,
-                OpenGlApi.UnsignedShort,
+                OpenGlApi.UnsignedInt,
                 IntPtr.Zero);
             api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMinFilter, OpenGlApi.Nearest);
             api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMagFilter, OpenGlApi.Nearest);
@@ -13621,12 +13719,12 @@ namespace LibFopSLop.Avalonia.Controls
             api.TexImage2D(
                 OpenGlApi.Texture2D,
                 0,
-                (int)OpenGlApi.DepthComponent16,
+                (int)OpenGlApi.DepthComponent24,
                 MirrorMapSize,
                 MirrorMapSize,
                 0,
                 OpenGlApi.DepthComponent,
-                OpenGlApi.UnsignedShort,
+                OpenGlApi.UnsignedInt,
                 IntPtr.Zero);
             api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMinFilter, OpenGlApi.Nearest);
             api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMagFilter, OpenGlApi.Nearest);
@@ -17261,6 +17359,8 @@ namespace LibFopSLop.Avalonia.Controls
                 if (compressed is not null)
                 {
                     Scene?.ReleaseTexturePixels(texture.Id);
+                    // The GPU copy is now the only one this texture needs (WorldScene.ReleaseTexturePayload).
+                    Scene?.ReleaseTexturePayload(texture.Id);
                 }
 
                 _gpuTextureBytes += requiredBytes;
@@ -17282,18 +17382,28 @@ namespace LibFopSLop.Avalonia.Controls
                 return false;
             }
 
-            if (resident is null)
+            var needed = resident is null;
+            if (resident is not null)
             {
-                return true;
+                var longestSide = Math.Max(texture.Width, texture.Height);
+                var targetDimension = compressed is not null
+                    ? Math.Max(1, longestSide >> compressed.SelectFirstLevel(_gpuTextureDimensionLimit))
+                    : Math.Max(1, longestSide / GetTextureDownscaleDivisor(longestSide, _gpuTextureDimensionLimit));
+                needed = targetDimension != resident.UploadedDimension
+                    || (longestSide <= _gpuTextureDimensionLimit
+                        && (resident.AssetWidth != texture.Width || resident.AssetHeight != texture.Height));
             }
 
-            var longestSide = Math.Max(texture.Width, texture.Height);
-            var targetDimension = compressed is not null
-                ? Math.Max(1, longestSide >> compressed.SelectFirstLevel(_gpuTextureDimensionLimit))
-                : Math.Max(1, longestSide / GetTextureDownscaleDivisor(longestSide, _gpuTextureDimensionLimit));
-            return targetDimension != resident.UploadedDimension
-                || (longestSide <= _gpuTextureDimensionLimit
-                    && (resident.AssetWidth != texture.Width || resident.AssetHeight != texture.Height));
+            if (needed == true && compressed is { IsReleased: true })
+            {
+                // The payload was dropped after an earlier upload (GPU eviction, a changed dimension limit
+                // or a new GL context brought us back): ask for it again instead of uploading empty levels.
+                Scene?.RequestTextureReload(texture.Id);
+                _textureUploadRetryAfter[texture.Id] = Stopwatch.GetTimestamp() + 5 * Stopwatch.Frequency;
+                return false;
+            }
+
+            return needed;
         }
 
         private void EnqueueTextureUpload(WorldTextureAsset texture)
@@ -19580,6 +19690,91 @@ namespace LibFopSLop.Avalonia.Controls
             textures.Add(material.PbrMetallicRoughnessTextureId);
             textures.Add(material.PbrEmissiveTextureId);
             textures.Add(material.OcclusionTextureId);
+        }
+
+        /// <summary>How long a GPU texture no mesh references and nothing binds stays resident.</summary>
+        internal static double IdleGpuTextureSeconds { get; set; } =
+            double.TryParse(Environment.GetEnvironmentVariable("LIBFOPSLOP_IDLE_TEXTURE_SECONDS"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var idleSeconds)
+                ? Math.Max(0, idleSeconds)
+                : 90.0;
+
+        private const double IdleGpuTextureScanSeconds = 5.0;
+        private const int IdleGpuTextureEvictionsPerScan = 256;
+        private readonly Dictionary<Guid, (long Since, long Access)> _idleGpuTextures = [];
+        private readonly List<Guid> _idleGpuTextureScratch = [];
+        private long _lastIdleGpuTextureScan;
+        private long _gpuTextureIdleEvictions;
+
+        /// <summary>
+        /// Deletes GPU textures that no active mesh references and that nothing has bound for
+        /// <see cref="IdleGpuTextureSeconds"/>. The byte limit alone never fires on a 2 GB budget, so a
+        /// session that teleports kept every region's textures (live: 3,636 to 7,472 GPU textures over eight
+        /// regions with the memory budget Critical throughout; on an integrated GPU that is system memory).
+        /// A texture that becomes active again is uploaded from its retained payload or reloaded through
+        /// <see cref="WorldScene.RequestTextureReload"/>. 0 disables the sweep.
+        /// </summary>
+        private void EvictIdleGpuTextures(OpenGlApi api, long timestamp)
+        {
+            if (IdleGpuTextureSeconds <= 0
+                || Stopwatch.GetElapsedTime(_lastIdleGpuTextureScan, timestamp).TotalSeconds < IdleGpuTextureScanSeconds)
+            {
+                return;
+            }
+
+            _lastIdleGpuTextureScan = timestamp;
+            var active = ActiveTextureIds();
+            var idle = _idleGpuTextures;
+            var scratch = _idleGpuTextureScratch;
+            scratch.Clear();
+            foreach (var pair in idle)
+            {
+                if (active.Contains(pair.Key) == true
+                    || _gpuTextures.TryGetValue(pair.Key, out var tracked) == false
+                    || tracked.LastAccess != pair.Value.Access)
+                {
+                    scratch.Add(pair.Key);
+                }
+            }
+
+            foreach (var id in scratch)
+            {
+                idle.Remove(id);
+            }
+
+            scratch.Clear();
+            var idleTicks = (long)(IdleGpuTextureSeconds * Stopwatch.Frequency);
+            foreach (var pair in _gpuTextures)
+            {
+                if (active.Contains(pair.Key) == true)
+                {
+                    continue;
+                }
+
+                if (idle.TryGetValue(pair.Key, out var seen) == false)
+                {
+                    idle[pair.Key] = (timestamp, pair.Value.LastAccess);
+                }
+                else if (timestamp - seen.Since >= idleTicks && scratch.Count < IdleGpuTextureEvictionsPerScan)
+                {
+                    scratch.Add(pair.Key);
+                }
+            }
+
+            foreach (var id in scratch)
+            {
+                if (_gpuTextures.Remove(id, out var texture) == true)
+                {
+                    var handle = texture.Handle;
+                    api.DeleteTextures(1, ref handle);
+                    _gpuTextureBytes -= texture.ByteCount;
+                    _gpuTextureEvictions++;
+                    _gpuTextureIdleEvictions++;
+                }
+
+                idle.Remove(id);
+            }
+
+            scratch.Clear();
         }
 
         private bool EvictOldestInactiveTexture(OpenGlApi api, IReadOnlySet<Guid> activeTextures)

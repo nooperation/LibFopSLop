@@ -1093,6 +1093,16 @@ namespace LibFopSLop.Avalonia.ViewModels
             textureDemand = _textureDemand.Count,
             textureDemandDrawn = _textureDemandDrawn,
             textureDemandUpgrades = _worldTextureAssets.DemandUpgrades,
+            textureReleasedReloads = _worldTextureAssets.ReleasedReloads,
+            texturePreviewCacheHits = _worldTextureAssets.PreviewCacheHits,
+            texturePayloadsReleased = RenderScene.TexturePayloadsReleased,
+            texturePayloadBytesReleased = RenderScene.TexturePayloadBytesReleased,
+            textureReloadsRequested = RenderScene.TextureReloadsRequested,
+            materialInternCount = WorldSurfaceMaterialInterner.Count,
+            materialInternHits = WorldSurfaceMaterialInterner.Hits,
+            materialInternMisses = WorldSurfaceMaterialInterner.Misses,
+            materialInternResets = WorldSurfaceMaterialInterner.Resets,
+            texturePreviewDowngradesIgnored = RenderScene.TexturePreviewDowngradesIgnored,
             textureDemandDowngrades = _worldTextureAssets.DemandDowngrades,
             textureUpgrades = _worldTextureAssets.TextureUpgrades,
             progressivePreviews = _worldTextureAssets.ProgressivePreviews,
@@ -8201,18 +8211,54 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
+            if (texture.Retain == false)
+            {
+                // Demand upgrades and refinements are world textures; a published bake retry is retained.
+                RenderScene.MarkTextureReloadable(texture.Id);
+            }
+
             RenderScene.ApplyTexture(texture);
+        }
+
+        private readonly List<Guid> _textureReloadScratch = [];
+
+        /// <summary>
+        /// Loads the textures whose released payload the renderer asked for again
+        /// (<see cref="WorldScene.RequestTextureReload"/>).
+        /// </summary>
+        private void DrainTextureReloadRequests(SecondLifeClient client)
+        {
+            _textureReloadScratch.Clear();
+            RenderScene.DrainTextureReloadRequests(_textureReloadScratch);
+            foreach (var textureId in _textureReloadScratch)
+            {
+                _ = LoadRenderTextureAsync(client, textureId, _sessionLifetime.Token, prioritize: false, reload: true);
+            }
         }
 
         private async Task LoadRenderTextureAsync(
             SecondLifeClient client,
             Guid textureId,
             CancellationToken cancellationToken,
-            bool prioritize = false)
+            bool prioritize = false,
+            bool reload = false)
         {
+            if (reload == false && RenderScene.IsTextureUploaded(textureId) == true)
+            {
+                // Already on the GPU with its payload released: every object update that references the
+                // texture queues it, and fetching it again would reload what the renderer does not need.
+                if (prioritize == true)
+                {
+                    RenderScene.RetainTexture(textureId);
+                }
+
+                return;
+            }
+
             var texture = await _worldTextureAssets.GetAsync(client, textureId, cancellationToken, prioritize).ConfigureAwait(false);
             if (texture is not null && cancellationToken.IsCancellationRequested == false)
             {
+                RenderScene.MarkTextureReloadable(textureId);
                 // Textures are content-addressed and remain valid across a scene generation change.
                 // The old generation guard discarded downloads that completed during region entry or
                 // a teleport, leaving mesh and attachment faces untextured with no retry.
@@ -9527,6 +9573,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void RefreshMissingTextures(SecondLifeClient client)
         {
             var now = Stopwatch.GetTimestamp();
+            DrainTextureReloadRequests(client);
             var scene = RenderScene.Capture();
             var objects = scene.Objects;
             if (scene.Generation != _missingTextureScanGeneration)
@@ -9851,10 +9898,19 @@ namespace LibFopSLop.Avalonia.ViewModels
                         faceCount = propertyFaceCount;
                     }
 
-                    materials = ObjectSurfaceCodec
-                        .DecodeTextureEntry(textureEntry, faceCount)
-                        .Select(ToWorldMaterial)
-                        .ToArray();
+                    var faces = ObjectSurfaceCodec.DecodeTextureEntry(textureEntry, faceCount);
+                    var decoded = new WorldSurfaceMaterial[faces.Count];
+                    ObjectSurfaceFace? previousFace = null;
+                    for (var face = 0; face < decoded.Length; face++)
+                    {
+                        // Faces that only carry the TextureEntry default are value-equal; convert once.
+                        decoded[face] = face > 0 && faces[face] == previousFace
+                            ? decoded[face - 1]
+                            : ToWorldMaterial(faces[face]);
+                        previousFace = faces[face];
+                    }
+
+                    materials = decoded;
                 }
                 catch (ObjectException)
                 {
@@ -9920,6 +9976,12 @@ namespace LibFopSLop.Avalonia.ViewModels
                         : material with { PrimTextureAnimated = true })
                     .ToArray();
             }
+
+            // One shared record per distinct value: a TextureEntry decodes to 45 faces that are mostly
+            // equal, and equal faces repeat across the region (WorldSurfaceMaterialInterner).
+            var interned = materials as WorldSurfaceMaterial[] ?? materials.ToArray();
+            WorldSurfaceMaterialInterner.InternInPlace(interned);
+            materials = interned;
 
             if (renderMaterial is null)
             {

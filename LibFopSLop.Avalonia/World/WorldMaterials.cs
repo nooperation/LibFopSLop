@@ -163,6 +163,102 @@ namespace LibFopSLop.Avalonia.World
         }
     }
 
+    /// <summary>
+    /// Canonical instances of <see cref="WorldSurfaceMaterial"/>. A TextureEntry decodes to 45 faces per
+    /// object and most are value-equal, within the object and across the region; a Lusk heap dump held
+    /// 2.09 million records (870 MB) for ~16,000 objects, counting the per-record alpha and baked-transform
+    /// variants. Sharing one instance per distinct value also lets the reference-keyed variant caches and
+    /// batch merges hit.
+    /// </summary>
+    public static class WorldSurfaceMaterialInterner
+    {
+        // Losing the table only loses sharing, so a session that has seen this many distinct materials
+        // starts over rather than pinning every material of every region visited.
+        private const int MaximumEntries = 131072;
+
+        private static readonly Lock s_gate = new();
+        private static readonly Dictionary<WorldSurfaceMaterial, WorldSurfaceMaterial> s_table = new();
+        private static long s_hits;
+        private static long s_misses;
+        private static long s_resets;
+
+        public static long Hits => Interlocked.Read(ref s_hits);
+
+        public static long Misses => Interlocked.Read(ref s_misses);
+
+        public static long Resets => Interlocked.Read(ref s_resets);
+
+        public static int Count
+        {
+            get
+            {
+                lock (s_gate)
+                {
+                    return s_table.Count;
+                }
+            }
+        }
+
+        public static WorldSurfaceMaterial Intern(WorldSurfaceMaterial material)
+        {
+            ArgumentNullException.ThrowIfNull(material);
+            lock (s_gate)
+            {
+                return InternLocked(material);
+            }
+        }
+
+        /// <summary>Replaces every element with its canonical instance.</summary>
+        public static void InternInPlace(WorldSurfaceMaterial[] materials)
+        {
+            ArgumentNullException.ThrowIfNull(materials);
+            lock (s_gate)
+            {
+                WorldSurfaceMaterial? previousSource = null;
+                WorldSurfaceMaterial? previousCanonical = null;
+                for (var index = 0; index < materials.Length; index++)
+                {
+                    var material = materials[index];
+                    if (material is null)
+                    {
+                        continue;
+                    }
+
+                    // Runs of identical faces (the TextureEntry default) skip the table lookup.
+                    if (previousSource is not null
+                        && (ReferenceEquals(material, previousSource) || ReferenceEquals(material, previousCanonical)))
+                    {
+                        materials[index] = previousCanonical!;
+                        continue;
+                    }
+
+                    previousSource = material;
+                    previousCanonical = InternLocked(material);
+                    materials[index] = previousCanonical;
+                }
+            }
+        }
+
+        private static WorldSurfaceMaterial InternLocked(WorldSurfaceMaterial material)
+        {
+            if (s_table.TryGetValue(material, out var canonical) == true)
+            {
+                s_hits++;
+                return canonical;
+            }
+
+            if (s_table.Count >= MaximumEntries)
+            {
+                s_table.Clear();
+                s_resets++;
+            }
+
+            s_table[material] = material;
+            s_misses++;
+            return material;
+        }
+    }
+
     public sealed record WorldSurfaceMaterial
     {
         public Guid TextureId { get; init; }

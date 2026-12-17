@@ -1099,6 +1099,15 @@ namespace LibFopSLop.Avalonia.World
         private static long s_lastFlexibleObjectMilliseconds;
         private static long s_lastFlexibleBatchMilliseconds;
         private static int s_lastFlexiblePrimitiveCount;
+        private static long s_lastFlexibleEstimateAllocatedBytes;
+        private static long s_lastFlexibleObjectAllocatedBytes;
+        private static long s_lastFlexibleBatchAllocatedBytes;
+
+        /// <summary>Cumulative bytes allocated by the last flexible build when each phase ended.</summary>
+        internal static (long Estimate, long Objects, long Batches) LastFlexiblePhaseAllocatedBytes => (
+            Interlocked.Read(ref s_lastFlexibleEstimateAllocatedBytes),
+            Interlocked.Read(ref s_lastFlexibleObjectAllocatedBytes),
+            Interlocked.Read(ref s_lastFlexibleBatchAllocatedBytes));
         private static int s_lastWornFlexiblePrimitiveCount;
         private static int s_lastOtherDynamicObjectCount;
 
@@ -1562,6 +1571,7 @@ namespace LibFopSLop.Avalonia.World
             long estimatedVertices = 0;
             var dynamicOnly = geometryFilter == WorldGeometryFilter.Flexible;
             var estimateStarted = Stopwatch.GetTimestamp();
+            var buildAllocationStart = GC.GetAllocatedBytesForCurrentThread();
             var flexiblePrimitiveCount = 0;
             var wornFlexiblePrimitiveCount = 0;
             var otherDynamicObjectCount = 0;
@@ -1628,6 +1638,7 @@ namespace LibFopSLop.Avalonia.World
             if (dynamicOnly == true)
             {
                 Interlocked.Exchange(ref s_lastFlexibleEstimateMilliseconds, (long)Stopwatch.GetElapsedTime(estimateStarted).TotalMilliseconds);
+                Interlocked.Exchange(ref s_lastFlexibleEstimateAllocatedBytes, GC.GetAllocatedBytesForCurrentThread() - buildAllocationStart);
                 Volatile.Write(ref s_lastFlexiblePrimitiveCount, flexiblePrimitiveCount);
                 Volatile.Write(ref s_lastWornFlexiblePrimitiveCount, wornFlexiblePrimitiveCount);
                 Volatile.Write(ref s_lastOtherDynamicObjectCount, otherDynamicObjectCount);
@@ -2374,6 +2385,7 @@ namespace LibFopSLop.Avalonia.World
             else
             {
                 Interlocked.Exchange(ref s_lastFlexibleObjectMilliseconds, (long)Stopwatch.GetElapsedTime(objectPhaseStarted).TotalMilliseconds);
+                Interlocked.Exchange(ref s_lastFlexibleObjectAllocatedBytes, GC.GetAllocatedBytesForCurrentThread() - buildAllocationStart);
             }
 
             var batchPhaseStarted = Stopwatch.GetTimestamp();
@@ -2412,6 +2424,7 @@ namespace LibFopSLop.Avalonia.World
             else
             {
                 Interlocked.Exchange(ref s_lastFlexibleBatchMilliseconds, (long)Stopwatch.GetElapsedTime(batchPhaseStarted).TotalMilliseconds);
+                Interlocked.Exchange(ref s_lastFlexibleBatchAllocatedBytes, GC.GetAllocatedBytesForCurrentThread() - buildAllocationStart);
             }
             return mesh with
             {

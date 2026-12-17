@@ -53,14 +53,16 @@ param(
     [switch]$Moving,
     [switch]$Edit,
     [switch]$Foliage,
-    [switch]$Grab
+    [switch]$Grab,
+    [ValidateSet('Debug', 'Release')]
+    [string]$Configuration = 'Release'
 )
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
-$exe = Join-Path $repo 'LibFopSLop.Avalonia\bin\Debug\net11.0\LibFopSLop.Avalonia.exe'
+$exe = Join-Path $repo "LibFopSLop.Avalonia\bin\$Configuration\net11.0\LibFopSLop.Avalonia.exe"
 if (-not (Test-Path $exe)) {
-    throw 'Build LibFopSLop.Avalonia (Debug) before starting the fixture.'
+    throw "Build LibFopSLop.Avalonia ($Configuration) before starting the fixture: dotnet build LibFopSLop.Avalonia -c $Configuration"
 }
 
 $settingsPath = Join-Path ([System.IO.Path]::GetTempPath()) 'fopslop-fixture-settings.json'

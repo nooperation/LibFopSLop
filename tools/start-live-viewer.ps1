@@ -7,7 +7,7 @@
 .DESCRIPTION
   The credential file lives under %LOCALAPPDATA%\LibFopSLop\smoke-test.json and is never copied into the
   repository. Each client stores a DPAPI-protected, password-equivalent MD5 digest (not plaintext). This
-  script unprotects it in memory and hands it to the viewer's Debug-only auto-login hook through
+  script unprotects it in memory and hands it to the viewer's auto-login test hook through
   LIBFOPSLOP_VIEWER_TEST_USER / _DIGEST / _START. Typing the digest into the login form would hash it a
   second time and the grid would reject it. Never print the digest.
 
@@ -29,7 +29,8 @@
   Preloaded preferences for the isolated settings file, e.g. '{"WorldTonemap":true}'.
 
 .PARAMETER Configuration
-  Build configuration to launch. Default Debug (auto-login is Debug-only).
+  Build configuration to launch. Default Release, so measurements use optimised code; the test hooks
+  work in Release whenever the diagnostics port is set (which this script always does).
 
 .PARAMETER WaitConnected
   Poll /status until session.connected is true (up to -TimeoutSeconds), then print the region.
@@ -46,7 +47,7 @@ param(
     [string]$Start,
     [string]$SettingsJson = '{}',
     [ValidateSet('Debug', 'Release')]
-    [string]$Configuration = 'Debug',
+    [string]$Configuration = 'Release',
     [switch]$WaitConnected,
     [int]$TimeoutSeconds = 120,
     [switch]$LogOutput

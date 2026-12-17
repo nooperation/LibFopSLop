@@ -28,22 +28,24 @@ public partial class App : Application
             DiagnosticsHub.ConfigureFromEnvironment();
             DiagnosticsTraceListener.Attach();
             var settings = ViewerSettings.Load();
-#if DEBUG
-            // The live GUI smoke uses a separate neighbour-region limit without changing the saved preference.
-            var neighborOverride = Environment.GetEnvironmentVariable("LIBFOPSLOP_VIEWER_TEST_NEIGHBOR_REGIONS");
-            if (int.TryParse(neighborOverride, out var neighborLimit) == true)
+            if (ViewerTestHooks.Enabled == true)
             {
-                settings.NeighborRegionLimit = Math.Clamp(neighborLimit, 0, 8);
+                // The live GUI smoke uses a separate neighbour-region limit without changing the saved preference.
+                var neighborOverride = Environment.GetEnvironmentVariable("LIBFOPSLOP_VIEWER_TEST_NEIGHBOR_REGIONS");
+                if (int.TryParse(neighborOverride, out var neighborLimit) == true)
+                {
+                    settings.NeighborRegionLimit = Math.Clamp(neighborLimit, 0, 8);
+                }
+
+                // Theme screenshots and colour checks can select a theme without changing the saved preference.
+                var themeOverride = Environment.GetEnvironmentVariable("LIBFOPSLOP_VIEWER_TEST_THEME");
+                if (string.IsNullOrWhiteSpace(themeOverride) == false
+                    && Enum.TryParse<ViewerTheme>(themeOverride, ignoreCase: true, out var testTheme) == true)
+                {
+                    settings.Theme = testTheme;
+                }
             }
 
-            // Theme screenshots and colour checks can select a theme without changing the saved preference.
-            var themeOverride = Environment.GetEnvironmentVariable("LIBFOPSLOP_VIEWER_TEST_THEME");
-            if (string.IsNullOrWhiteSpace(themeOverride) == false
-                && Enum.TryParse<ViewerTheme>(themeOverride, ignoreCase: true, out var testTheme) == true)
-            {
-                settings.Theme = testTheme;
-            }
-#endif
             var announcer = new AnnouncementService(settings);
             var viewModel = new MainViewModel(settings, announcer);
             RegisterMemoryBudget(viewModel);
@@ -66,10 +68,9 @@ public partial class App : Application
                 s_diagnosticsServer = null;
                 DiagnosticsHub.Shutdown();
             };
-#if DEBUG
             // The focused theme-color smoke uses an isolated settings file; remove it when the app exits.
             var testSettingsPath = Environment.GetEnvironmentVariable("LIBFOPSLOP_VIEWER_TEST_SETTINGS");
-            if (string.IsNullOrWhiteSpace(testSettingsPath) == false)
+            if (ViewerTestHooks.Enabled == true && string.IsNullOrWhiteSpace(testSettingsPath) == false)
             {
                 desktop.Exit += (_, _) =>
                 {
@@ -82,7 +83,7 @@ public partial class App : Application
                     }
                 };
             }
-#endif
+
             Window.WindowOpenedEvent.AddClassHandler<Window>((openedWindow, _) => ApplyWindowTheme(openedWindow));
             ApplyTheme(settings, window);
             viewModel.PreferencesApplied += (_, _) => ApplyTheme(settings, window);
@@ -94,9 +95,10 @@ public partial class App : Application
                 }
             };
             desktop.MainWindow = window;
-#if DEBUG
-            TryAutoLogin(viewModel);
-#endif
+            if (ViewerTestHooks.Enabled == true)
+            {
+                TryAutoLogin(viewModel);
+            }
         }
 
         base.OnFrameworkInitializationCompleted();
@@ -122,9 +124,9 @@ public partial class App : Application
         budget.Start();
     }
 
-#if DEBUG
     /// <summary>
-    /// Debug-only automation hook for the live GUI smoke test. The digest is already password-equivalent,
+    /// Automation hook for the live GUI smoke test and benchmarks (Debug builds, or any build started with the
+    /// diagnostics server enabled; see <see cref="ViewerTestHooks"/>). The digest is already password-equivalent,
     /// is read from the process environment, is never displayed, and is only present in local test runs.
     /// </summary>
     private static void TryAutoLogin(MainViewModel viewModel)
@@ -169,7 +171,6 @@ public partial class App : Application
             }
         }, DispatcherPriority.Background);
     }
-#endif
 
     /// <summary>Applies the selected theme's palette to the whole application and the high-contrast class.</summary>
     public static void ApplyTheme(ViewerSettings settings, Window? window = null)

@@ -79,6 +79,8 @@ namespace LibFopSLop.Avalonia.Services
         private long _demandDowngrades;
         private long _completedDownloads;
         private long _textureUpgrades;
+        private long _releasedReloads;
+        private long _previewCacheHits;
         private long _progressivePreviews;
         private long _progressiveFallbacks;
         private long _progressiveRefinements;
@@ -269,6 +271,12 @@ namespace LibFopSLop.Avalonia.Services
 
         /// <summary>Textures that were re-decoded at a higher dimension after coming closer to the camera.</summary>
         public long TextureUpgrades => Interlocked.Read(ref _textureUpgrades);
+
+        /// <summary>Requests that reloaded an entry whose pixels the memory budget had released.</summary>
+        public long ReleasedReloads => Interlocked.Read(ref _releasedReloads);
+
+        /// <summary>Progressive previews served from the decoded disk cache instead of a range fetch.</summary>
+        public long PreviewCacheHits => Interlocked.Read(ref _previewCacheHits);
 
         /// <summary>Diagnostics: decoded assets currently retained by the session cache.</summary>
         public int CachedEntryCount
@@ -465,7 +473,9 @@ namespace LibFopSLop.Avalonia.Services
                 token => client.Inventory.GetTextureAsync(assetId, token),
                 maximumDimension: dimension,
                 retain: false,
-                writeDiskCache: dimension >= MaximumDecodedDimension);
+                // Every whole-asset decode is cached, per dimension (the file name carries it): a reload
+                // after a payload release and the next visit then skip the JPEG2000 decode.
+                writeDiskCache: true);
             return GetOrCreateAsync(
                 new TextureKey(assetId, Bake: false),
                 dimension => progressive && (progressiveForceAll || dimension < MaximumDecodedDimension)
@@ -560,7 +570,9 @@ namespace LibFopSLop.Avalonia.Services
 
         private static bool ShouldRedecodeBake(CacheEntry existing, int requestedDimension, int sourceDimension)
         {
-            return existing.Task.IsCompletedSuccessfully
+            return existing.PayloadReleased == false
+                && existing.Task.IsCompletedSuccessfully
+                && existing.Task.Result is not null
                 && ShouldRedecodeBake(existing.FixedDimension, existing.Task.Result, requestedDimension, sourceDimension);
         }
 
@@ -599,7 +611,33 @@ namespace LibFopSLop.Avalonia.Services
             Task<WorldTextureAsset?> task;
             lock (_gate)
             {
-                if (_cache.TryGetValue(key, out var existing) == true)
+                if (_cache.TryGetValue(key, out var existing) == true
+                    && existing.PayloadReleased == false
+                    && existing.FixedDimension is null
+                    && existing.UpgradeInFlight == false
+                    && existing.Task.IsCompletedSuccessfully == true
+                    && existing.Task.Result is { Compressed.IsReleased: true })
+                {
+                    // The scene dropped this asset's payload in place after the GPU upload and the notice
+                    // has not arrived yet; the cached asset can no longer be uploaded.
+                    _completedBytes -= existing.ByteCount;
+                    existing.ByteCount = 0;
+                    existing.ReleasePayload();
+                }
+
+                if (existing is not null && existing.PayloadReleased == true)
+                {
+                    // The memory budget dropped this entry's decoded pixels. Load it again at the quality
+                    // it had reached, never as a fresh low-detail preview: the scene may still hold the
+                    // full texture and a preview arriving now would replace it (visible as flicker).
+                    task = StartEntryLocked(key, create, fullDownload, fixedDimension, priority, attempts: 0, publishOnComplete: false);
+                    var restarted = _cache[key];
+                    restarted.RestoreDimension = existing.RequestedDimension;
+                    restarted.RestoreFull = existing.ProgressivePreview == false;
+                    restarted.ProgressiveRefined = existing.ProgressiveRefined;
+                    Interlocked.Increment(ref _releasedReloads);
+                }
+                else if (existing is not null)
                 {
                     existing.LastAccess = ++_accessSequence;
                     task = existing.Task;
@@ -922,9 +960,14 @@ namespace LibFopSLop.Avalonia.Services
                 // The demand bucket at start time picks the decode cap; a texture that comes closer later
                 // is re-decoded by the upgrade path in UpdateDemand.
                 var dimension = entry.FixedDimension
-                    ?? SelectDemandDecodeDimension(entry.Priority, MaximumDecodedDimension);
+                    ?? Math.Max(
+                        SelectDemandDecodeDimension(entry.Priority, MaximumDecodedDimension),
+                        Math.Min(entry.RestoreDimension ?? 0, MaximumDecodedDimension));
                 entry.RequestedDimension = dimension;
-                entry.Completion.SetResult(await entry.Download(dimension).ConfigureAwait(false));
+                var download = entry.RestoreFull == true && entry.FullDownload is { } restoreFull
+                    ? restoreFull
+                    : entry.Download;
+                entry.Completion.SetResult(await download(dimension).ConfigureAwait(false));
                 succeeded = true;
             }
             catch (Exception exception)
@@ -955,7 +998,8 @@ namespace LibFopSLop.Avalonia.Services
             int maximumDimension,
             bool retain,
             CancellationToken cancellationToken,
-            bool bake = false)
+            bool bake = false,
+            bool preview = false)
         {
             if (_diskCache is null)
             {
@@ -963,7 +1007,7 @@ namespace LibFopSLop.Avalonia.Services
             }
 
             var cacheDimension = Math.Clamp(maximumDimension, 128, MaximumDimension);
-            var cached = await _diskCache.TryReadAsync(assetId, cacheDimension, cancellationToken, bake).ConfigureAwait(false);
+            var cached = await _diskCache.TryReadAsync(assetId, cacheDimension, cancellationToken, bake, preview).ConfigureAwait(false);
             if (cached is null)
             {
                 return null;
@@ -1215,6 +1259,25 @@ namespace LibFopSLop.Avalonia.Services
                 }
 
                 var target = Math.Clamp(maximumDimension, 128, MaximumDimension);
+                if (target != MaximumDecodedDimension)
+                {
+                    // A whole-asset decode at this size, then a preview decoded on an earlier visit or
+                    // before a payload release: both skip the range request and the JPEG2000 decode.
+                    cached = await TryReadCachedAssetAsync(assetId, target, retain: false, CancellationToken.None).ConfigureAwait(false);
+                    if (cached is not null)
+                    {
+                        return cached;
+                    }
+                }
+
+                cached = await TryReadCachedAssetAsync(assetId, target, retain: false, CancellationToken.None, preview: true).ConfigureAwait(false);
+                if (cached is not null)
+                {
+                    Interlocked.Increment(ref _progressivePreviews);
+                    Interlocked.Increment(ref _previewCacheHits);
+                    return cached with { Preview = true };
+                }
+
                 var prefixBytes = target <= 128 ? 8192 : target <= 256 ? 32768 : 65536;
                 ViewerAssetRange range;
                 try
@@ -1278,6 +1341,11 @@ namespace LibFopSLop.Avalonia.Services
                 if (preview is not null)
                 {
                     Interlocked.Increment(ref _progressivePreviews);
+                    if (_diskCache is not null)
+                    {
+                        await _diskCache.WriteAsync(preview, target, CancellationToken.None, bake: false, preview: true).ConfigureAwait(false);
+                    }
+
                     return preview with { Preview = true };
                 }
 
@@ -1304,7 +1372,7 @@ namespace LibFopSLop.Avalonia.Services
                     token => client.Inventory.GetTextureAsync(assetId, token),
                     maximumDimension,
                     retain: false,
-                    writeDiskCache: false).ConfigureAwait(false);
+                    writeDiskCache: true).ConfigureAwait(false);
             }
         }
 
@@ -1717,6 +1785,31 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
+        /// <summary>
+        /// The scene dropped a world texture's compressed payload after its GPU upload
+        /// (<see cref="LibFopSLop.Avalonia.World.WorldScene.ReleaseTexturePayload"/>). The cached asset shares
+        /// that payload, so release the rest of it (RGBA, mips) and keep only the entry's state: a later
+        /// request reloads the texture at the dimension it had.
+        /// </summary>
+        public void NotePayloadReleased(Guid assetId)
+        {
+            lock (_gate)
+            {
+                if (_cache.TryGetValue(new TextureKey(assetId, Bake: false), out var entry) == false
+                    || entry.PayloadReleased == true
+                    || entry.UpgradeInFlight == true
+                    || entry.Task.IsCompletedSuccessfully == false
+                    || entry.Task.Result is not { Compressed.IsReleased: true })
+                {
+                    return;
+                }
+
+                _completedBytes -= entry.ByteCount;
+                entry.ByteCount = 0;
+                entry.ReleasePayload();
+            }
+        }
+
         string ITrimmableCache.Name => "textureService";
 
         // Completed entries hold decoded RGBA the scene has usually already released to BC; a later
@@ -1737,9 +1830,9 @@ namespace LibFopSLop.Avalonia.Services
         }
 
         /// <summary>
-        /// Evicts least-recently-used completed entries until the completed bytes are at or below
-        /// <paramref name="targetBytes"/>. In-flight downloads are kept (evicting them would duplicate
-        /// the work); an upgrade completing for an evicted entry is discarded by its identity check.
+        /// Releases the decoded pixels of least-recently-used completed entries until the completed bytes
+        /// are at or below <paramref name="targetBytes"/>. In-flight downloads and upgrades are kept
+        /// (dropping them would duplicate the work); the entries themselves stay so their state survives.
         /// Returns the bytes released.
         /// </summary>
         internal long TrimCompletedTo(long targetBytes)
@@ -1769,8 +1862,17 @@ namespace LibFopSLop.Avalonia.Services
                         break;
                     }
 
-                    _cache.Remove(pair.Key);
+                    if (pair.Value.PayloadReleased == true || pair.Value.UpgradeInFlight == true)
+                    {
+                        continue;
+                    }
+
+                    // Keep the entry (decode dimension, preview/refine state, download delegates) and drop
+                    // only its pixels: demand upgrades keep working and a later request reloads the same
+                    // quality from the disk cache.
                     _completedBytes -= pair.Value.ByteCount;
+                    pair.Value.ByteCount = 0;
+                    pair.Value.ReleasePayload();
                 }
 
                 return Math.Max(0, before - _completedBytes);
@@ -1837,7 +1939,33 @@ namespace LibFopSLop.Avalonia.Services
             /// <summary>Set for textures with a fixed decode size (avatar bakes); they never demand-upgrade.</summary>
             public int? FixedDimension { get; } = fixedDimension;
 
-            public TaskCompletionSource<WorldTextureAsset?> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            private static readonly TaskCompletionSource<WorldTextureAsset?> s_releasedCompletion = CreateReleasedCompletion();
+
+            public TaskCompletionSource<WorldTextureAsset?> Completion { get; private set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            /// <summary>The memory budget dropped the decoded pixels; the next request reloads them.</summary>
+            public bool PayloadReleased { get; private set; }
+
+            /// <summary>Decode dimension a reload must reach again (set on the replacement of a released entry).</summary>
+            public int? RestoreDimension { get; set; }
+
+            /// <summary>The released entry held the whole asset, so the reload must not be a preview.</summary>
+            public bool RestoreFull { get; set; }
+
+            public void ReleasePayload()
+            {
+                _upgradedAsset = null;
+                _upgradedTask = null;
+                Completion = s_releasedCompletion;
+                PayloadReleased = true;
+            }
+
+            private static TaskCompletionSource<WorldTextureAsset?> CreateReleasedCompletion()
+            {
+                var completion = new TaskCompletionSource<WorldTextureAsset?>();
+                completion.SetResult(null);
+                return completion;
+            }
 
             public Task<WorldTextureAsset?> Task => _upgradedTask ?? Completion.Task;
 
@@ -1870,6 +1998,10 @@ namespace LibFopSLop.Avalonia.Services
                 {
                     _upgradedAsset = value;
                     _upgradedTask = value is null ? null : System.Threading.Tasks.Task.FromResult<WorldTextureAsset?>(value);
+                    if (value is not null)
+                    {
+                        PayloadReleased = false;
+                    }
                 }
             }
         }
