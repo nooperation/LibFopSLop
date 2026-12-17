@@ -1,4 +1,5 @@
 using LibFopSLop.Avalonia.Controls;
+using LibFopSLop.Avalonia.World;
 
 namespace LibFopSLop.Avalonia.Tests;
 
@@ -16,7 +17,8 @@ public sealed class WorldImpostorTests
         Assert.Contains("aTextureCoordinate", shaders[0].VertexShader, StringComparison.Ordinal);
         Assert.Contains("uImpostorTexture", shaders[0].FragmentShader, StringComparison.Ordinal);
         Assert.Contains("discard", shaders[0].FragmentShader, StringComparison.Ordinal);
-        Assert.Contains("color.a < 0.02", shaders[0].FragmentShader, StringComparison.Ordinal);
+        // The official impostor is alpha-tested at 0.01 (lldrawpoolavatar.cpp:498).
+        Assert.Contains("color.a < 0.01", shaders[0].FragmentShader, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -66,5 +68,28 @@ public sealed class WorldImpostorTests
         // The nearest `limit` ranks enter immediately; an already-active avatar survives while it stays
         // within `limit + ImpostorRankHysteresis` (2) ranks, so small distance changes do not flap LOD.
         Assert.Equal(expected, WorldViewport.ShouldKeepImpostorActive(rank, limit, wasActive, 2));
+    }
+
+    [Theory]
+    [InlineData(11, false, false)]
+    [InlineData(12, false, true)]
+    [InlineData(20, false, true)]
+    [InlineData(11, true, true)]
+    [InlineData(10, true, true)]
+    [InlineData(9, true, false)]
+    public void AvatarsPastTheFullDetailRankAreForcedCardsWithHysteresis(int rank, bool wasForced, bool expected)
+    {
+        // V5: every built avatar past RenderAvatarMaxNonImpostors (12) is a card; a card stays one until
+        // it is two ranks inside the full set.
+        Assert.Equal(expected, WorldViewport.ShouldForceImpostor(rank, 12, wasForced, 2));
+    }
+
+    [Fact]
+    public void CardAvatarsAreBuiltPastTheFullDetailLimitAndFitThePool()
+    {
+        Assert.Equal(
+            WorldAvatarOverlayBuilder.DefaultMaximumRemoteAvatars + WorldAvatarOverlayBuilder.DefaultMaximumCardAvatars,
+            WorldAvatarOverlayBuilder.DefaultMaximumBuiltRemoteAvatars);
+        Assert.True(WorldViewport.ForcedImpostorMinimumDistance < WorldViewport.DefaultImpostorMinimumDistance);
     }
 }

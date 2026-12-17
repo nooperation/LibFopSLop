@@ -1214,6 +1214,14 @@ internal sealed unsafe partial class J2kDecoder
                 continue;
             }
 
+            if (dest.DcShiftPending)
+            {
+                // Only the whole-buffer hand-over above keeps the shift deferred; a copied region is shifted
+                // first so uncovered samples keep upstream's zero.
+                DcLevelShiftComponent(i);
+                dest.DcShiftPending = false;
+            }
+
             if (!dest.HasData)
             {
                 if (dest.Data.Length < destLength)
@@ -1292,6 +1300,11 @@ internal sealed unsafe partial class J2kDecoder
                 UpdateImageDimensions();
                 ReadTileParts(pos);
 
+                for (var i = 0; i < _numComps; i++)
+                {
+                    _comps[i].DcShiftPending = false;
+                }
+
                 var nbTiles = (int)(_tw * _th);
                 for (var tileNo = 0; tileNo < nbTiles; tileNo++)
                 {
@@ -1317,6 +1330,7 @@ internal sealed unsafe partial class J2kDecoder
                         }
                         comp.Data.AsSpan(0, length).Clear();
                         comp.HasData = true;
+                        comp.DcShiftPending = false;
                     }
                 }
                 return new ReadOnlySpan<ImageComponent>(_comps, 0, _numComps);

@@ -21,7 +21,14 @@ namespace LibFopSLop.Avalonia.World
         float Distance,
         int FaceIndex,
         Vector2 StCoordinate,
-        Vector2 UvCoordinate);
+        Vector2 UvCoordinate)
+    {
+        /// <summary>
+        /// The face would have been rejected without <c>pickTransparent</c> (fully transparent colour or a
+        /// see-through mask texel). A transparent pick whose winner is not transparent equals the visible pick.
+        /// </summary>
+        public bool Transparent { get; init; }
+    }
 
     /// <summary>One triangle hit along a HUD pick ray, with the material state needed to explain the pick.</summary>
     public readonly record struct WorldHudHit(
@@ -182,8 +189,8 @@ namespace LibFopSLop.Avalonia.World
 
                 var first = mesh.Vertices[firstIndex];
                 if (first.ObjectId == Guid.Empty
-                    || first.ObjectId != mesh.Vertices[secondIndex].ObjectId
-                    || first.ObjectId != mesh.Vertices[thirdIndex].ObjectId)
+                    || first.ObjectHandle != mesh.Vertices[secondIndex].ObjectHandle
+                    || first.ObjectHandle != mesh.Vertices[thirdIndex].ObjectHandle)
                 {
                     continue;
                 }
@@ -346,8 +353,8 @@ namespace LibFopSLop.Avalonia.World
 
                     var first = mesh.Vertices[firstIndex];
                     if (first.ObjectId == Guid.Empty
-                        || first.ObjectId != mesh.Vertices[secondIndex].ObjectId
-                        || first.ObjectId != mesh.Vertices[thirdIndex].ObjectId)
+                        || first.ObjectHandle != mesh.Vertices[secondIndex].ObjectHandle
+                        || first.ObjectHandle != mesh.Vertices[thirdIndex].ObjectHandle)
                     {
                         continue;
                     }
@@ -882,7 +889,8 @@ namespace LibFopSLop.Avalonia.World
 
                 // A fully transparent face is not pickable unless the tool asks for transparent
                 // hits (llvovolume.cpp:4847-4851); the left-click transparent pick does.
-                if (pickTransparent == false && material is not null && material.Color.W <= 0f)
+                var transparentFace = material is not null && material.Color.W <= 0f;
+                if (pickTransparent == false && transparentFace)
                 {
                     return;
                 }
@@ -908,11 +916,16 @@ namespace LibFopSLop.Avalonia.World
                     uv = material?.SurfaceToTexture(st) ?? st;
                 }
 
-                if (pickTransparent == false
-                    && material is not null
+                if (material is not null
+                    && transparentFace == false
                     && IsPickMaskOpaque(material, uv, mesh.Textures) == false)
                 {
-                    return;
+                    if (pickTransparent == false)
+                    {
+                        return;
+                    }
+
+                    transparentFace = true;
                 }
 
                 nearestDistance = hitDistance;
@@ -928,7 +941,7 @@ namespace LibFopSLop.Avalonia.World
                     faceIndex = faceIndices[first.MaterialSlot];
                 }
 
-                best = new WorldSurfacePick(first.ObjectId, hitDistance, faceIndex, st, uv);
+                best = new WorldSurfacePick(first.ObjectId, hitDistance, faceIndex, st, uv) { Transparent = transparentFace };
                 found = true;
             }
 
@@ -979,7 +992,8 @@ namespace LibFopSLop.Avalonia.World
                     material = cellMaterials[firstSlot];
                 }
 
-                if (pickTransparent == false && material is not null && material.Color.W <= 0f)
+                var transparentFace = material is not null && material.Color.W <= 0f;
+                if (pickTransparent == false && transparentFace)
                 {
                     return;
                 }
@@ -998,15 +1012,20 @@ namespace LibFopSLop.Avalonia.World
                 {
                     uv = material?.SurfaceToTexture(st) ?? st;
                 }
-                if (pickTransparent == false
-                    && material is not null
+                if (material is not null
+                    && transparentFace == false
                     && IsPickMaskOpaque(material, uv, mesh.Textures) == false)
                 {
-                    return;
+                    if (pickTransparent == false)
+                    {
+                        return;
+                    }
+
+                    transparentFace = true;
                 }
 
                 nearestDistance = hitDistance;
-                best = new WorldSurfacePick(firstObjectId, hitDistance, firstFaceIndex, st, uv);
+                best = new WorldSurfacePick(firstObjectId, hitDistance, firstFaceIndex, st, uv) { Transparent = transparentFace };
                 found = true;
             }
         }

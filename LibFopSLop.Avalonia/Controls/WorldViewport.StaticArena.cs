@@ -244,7 +244,10 @@ namespace LibFopSLop.Avalonia.Controls
                 indexCount,
                 arenaVertexStart: vertexStart,
                 arenaVertexCount: vertexCount,
-                arenaIndexStart: indexStart);
+                arenaIndexStart: indexStart)
+            {
+                BlendFaces = part.BlendFaces,
+            };
             return true;
         }
 
@@ -341,6 +344,8 @@ namespace LibFopSLop.Avalonia.Controls
                 // Attribute pointers capture the ARRAY_BUFFER bound when they are specified.
                 api.BindBuffer(OpenGlApi.ArrayBuffer, grown);
                 ConfigureStaticVertexAttributes(api);
+                // The sorted-alpha VAO points at the same vertex buffer.
+                _sortedBlendVertexArrayStale = true;
             }
             else
             {
@@ -380,6 +385,7 @@ namespace LibFopSLop.Avalonia.Controls
                 api.DeleteBuffers(1, ref _staticArenaIndexBuffer);
             }
 
+            DeleteSortedBlendResources(api);
             ResetStaticArenaHandles();
         }
 
@@ -390,6 +396,7 @@ namespace LibFopSLop.Avalonia.Controls
             _staticArenaIndexBuffer = 0;
             _staticArenaVertices = null;
             _staticArenaIndices = null;
+            ResetSortedBlendHandles();
         }
     }
 }

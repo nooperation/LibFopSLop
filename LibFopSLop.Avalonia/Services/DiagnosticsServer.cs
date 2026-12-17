@@ -368,6 +368,7 @@ namespace LibFopSLop.Avalonia.Services
                     // the overlay program warm-up result.
                     selectionTiming = viewport?.SelectionTimingDiagnostics,
                     pickStages = viewport?.PickStageDiagnostics,
+                    hoverPicks = viewport?.HoverPickDiagnostics,
                     editLinkedParts = viewport?.EditLinkedParts,
                     faceSelection = viewport?.FaceSelectionEnabled,
                     selectedFaces = viewport?.SelectedFaces,
@@ -4253,6 +4254,8 @@ namespace LibFopSLop.Avalonia.Services
 
         private async Task<HttpResponse> HandleInputAsync(HttpRequest request, CancellationToken token)
         {
+            // Scripted input is user activity too: a benchmark must not trip the idle compaction.
+            MemoryBudget.Shared.NotifyUserActivity();
             using var document = JsonDocument.Parse(request.Body);
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
@@ -6990,7 +6993,8 @@ namespace LibFopSLop.Avalonia.Services
                         break;
                     case "debugView":
                         // Render override for the main shader: 1 = world-space normals, 2 = unlit base
-                        // texture colour, 0 = normal shading. Useful for winding/normal-map/tint audits.
+                        // texture colour, 3 = early-out after the base sample (shading-cost A/B), 0 = normal
+                        // shading. Useful for winding/normal-map/tint audits.
                         RequireViewport().DebugView = (int)ReadNumber(root, "mode");
                         break;
                     case "performanceOverlay":
@@ -7215,11 +7219,17 @@ namespace LibFopSLop.Avalonia.Services
                         RequireViewport().SetProbeIrradianceEnabled(ReadFlag(root, "enabled"));
                         break;
                     case "shadowTaps":
-                        // Shadow PCF A/B: taps 0 = quality tier default (9 on High/Ultra, 5 on
-                        // Balanced/Low), 1 = single tap, 2 = 5-tap cross, 3 = 9-tap 3x3. The effective
-                        // mode is reported as meshBuilds.shadowDrawStats.tapCount.
+                        // Shadow PCF A/B: taps 0 = default (the official five hardware-compared taps),
+                        // 1 = single hardware-compared tap; 2 and 3 select the default as well. The
+                        // effective mode is reported as meshBuilds.shadowDrawStats.tapCount.
                         var shadowTapMode = TryReadNumber(root, "taps", out var shadowTapValue) ? (int)shadowTapValue : 0;
                         RequireViewport().SetShadowTapCountOverride(shadowTapMode);
+                        break;
+                    case "shadowCascades":
+                        // Directional cascade A/B: cascades 0 = quality default (4 on High/Ultra, 2 on
+                        // Balanced/Low), 2 or 4 force the layout. frameLoop.shadowCascades reports it.
+                        var shadowCascadeMode = TryReadNumber(root, "cascades", out var shadowCascadeValue) ? (int)shadowCascadeValue : 0;
+                        RequireViewport().SetShadowCascadeCountOverride(shadowCascadeMode);
                         break;
                     case "staticAssemblyPool":
                         // Static cell assembly buffer pool A/B: `enabled:false` leaves replaced cell
@@ -7336,6 +7346,34 @@ namespace LibFopSLop.Avalonia.Services
                             root.TryGetProperty("gpuCopy", out var remoteGpuCopy) && remoteGpuCopy.ValueKind is JsonValueKind.True or JsonValueKind.False
                                 ? remoteGpuCopy.ValueKind == JsonValueKind.True
                                 : null);
+                        break;
+                    case "ssr":
+                        // Official RenderScreenSpaceReflections A/B (renderer.draw.screenSpaceReflections).
+                        RequireViewport().SetScreenSpaceReflectionsEnabled(ReadFlag(root, "enabled"));
+                        if (root.TryGetProperty("occlusionGuard", out var ssrGuard) && ssrGuard.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                        {
+                            // Skips rays for fragments hidden in the previous frame (forward-pass overdraw).
+                            RequireViewport().SetScreenSpaceReflectionOcclusionGuard(ssrGuard.ValueKind == JsonValueKind.True);
+                        }
+                        break;
+                    case "samplerBenchmark":
+                        // Driver micro-benchmark: per-draw CPU cost after a texture change versus the number
+                        // of active samplers (status renderer.samplerBenchmark after the next frame).
+                        RequireViewport().RequestSamplerBenchmark();
+                        break;
+                    case "transparentOrder":
+                        // Alpha-pass ordering A/B. `faceSort:false` draws static blend batches whole
+                        // (the 8 m material buckets) instead of the per-face sorted runs;
+                        // `particleInterleave:false` draws particles after all world alpha;
+                        // `glowSuppression:false` skips the glow attenuation by blended faces;
+                        // `resortDistance` (m) / `resortAngle` (deg) set the face re-sort thresholds.
+                        // Stats: meshBuilds.drawStats.transparentOrder.
+                        RequireViewport().SetTransparentOrderOptions(
+                            ReadOptionalFlag(root, "faceSort"),
+                            ReadOptionalFlag(root, "particleInterleave"),
+                            ReadOptionalFlag(root, "glowSuppression"),
+                            TryReadNumber(root, "resortDistance", out var resortDistance) ? (float)resortDistance : null,
+                            TryReadNumber(root, "resortAngle", out var resortAngle) ? (float)resortAngle : null);
                         break;
                     case "staticDrawSort":
                         // Submission A/B: `enabled:false` draws arena cells cell by cell instead of
@@ -8754,6 +8792,22 @@ namespace LibFopSLop.Avalonia.Services
         {
             return element.TryGetProperty(name, out var property) == true
                 && property.ValueKind == JsonValueKind.True;
+        }
+
+        private static bool? ReadOptionalFlag(JsonElement element, string name)
+        {
+            if (element.TryGetProperty(name, out var property) == false)
+            {
+                return null;
+            }
+
+            return property.ValueKind switch
+            {
+                JsonValueKind.True => true,
+                JsonValueKind.False => false,
+                JsonValueKind.String => bool.TryParse(property.GetString(), out var parsed) ? parsed : null,
+                _ => null,
+            };
         }
 
         /// <summary>Parses RRGGBB or RRGGBBAA (with an optional leading '#') for beacon colours.</summary>

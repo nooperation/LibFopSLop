@@ -9,10 +9,10 @@ namespace LibFopSLop.Avalonia.Tests;
 public sealed class WorldMaterialLegacySpecularTests
 {
     [Fact]
-    public void InvisibleTextureFacesBecomeWaterExclusionSurfaces()
+    public void AlphaRampTexturesBecomeWaterExclusionSurfaces()
     {
         var face = new ObjectSurfaceFace(
-            SecondLifeAvatarTextureIds.Invisible,
+            MainViewModel.AlphaGradientTextureId,
             255,
             255,
             255,
@@ -27,16 +27,22 @@ public sealed class WorldMaterialLegacySpecularTests
             0,
             Guid.Empty);
 
+        // IMG_ALPHA_GRAD / IMG_ALPHA_GRAD_2D are the GL_ALPHA ramps the official draws only into the
+        // water mask (PASS_INVISIBLE); they are viewer-local, so no texture request either (O3).
         var material = MainViewModel.ToWorldMaterial(face);
-
-        // IMG_INVISIBLE is the legacy invisiprim/water-exclusion sentinel: it must not request or
-        // render a texture, and the flag keeps it distinguishable from a textureless face.
         Assert.True(material.WaterExclusion);
         Assert.Equal(Guid.Empty, material.TextureId);
+        Assert.True(MainViewModel.ToWorldMaterial(face with { TextureId = MainViewModel.AlphaGradient2DTextureId }).WaterExclusion);
 
-        var ordinary = MainViewModel.ToWorldMaterial(face with { TextureId = Guid.NewGuid() });
-        Assert.False(ordinary.WaterExclusion);
-        Assert.NotEqual(Guid.Empty, ordinary.TextureId);
+        // An alpha face with a ramp texture goes to the alpha pool instead.
+        var translucent = MainViewModel.ToWorldMaterial(face with { Alpha = 128 });
+        Assert.False(translucent.WaterExclusion);
+        Assert.Equal(Guid.Empty, translucent.TextureId);
+
+        // IMG_INVISIBLE on a prim is an ordinary (transparent) dataserver texture.
+        var invisible = MainViewModel.ToWorldMaterial(face with { TextureId = SecondLifeAvatarTextureIds.Invisible });
+        Assert.False(invisible.WaterExclusion);
+        Assert.Equal(SecondLifeAvatarTextureIds.Invisible, invisible.TextureId);
     }
 
     [Fact]
@@ -87,7 +93,9 @@ public sealed class WorldMaterialLegacySpecularTests
         Assert.Equal(128 / 255f, result.EnvironmentIntensity, 5);
         Assert.Equal(new Vector3(128, 64, 32) / 255f, result.SpecularColor);
         Assert.NotEqual(Guid.Empty, result.LegacyMaterialId);
-        Assert.Equal(WorldAlphaMode.Blend, result.AlphaMode);
+        // Blend mode on a full-alpha face stays opaque until the texture shows alpha (O1).
+        Assert.Equal(WorldAlphaMode.Opaque, result.AlphaMode);
+        Assert.True(result.AutoDetectAlpha);
     }
 
     [Fact]

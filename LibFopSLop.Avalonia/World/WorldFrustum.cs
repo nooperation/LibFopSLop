@@ -65,6 +65,36 @@ namespace LibFopSLop.Avalonia.World
                 && (Vector4.Dot(_far, point) < limit) == false;
         }
 
+        /// <summary>
+        /// LLCamera::AABBInFrustumNoFarClip: true when the axis-aligned box centre ± halfExtent is not
+        /// entirely outside any of the side or near planes (the far plane is ignored).
+        /// </summary>
+        public bool IntersectsBoxNoFarClip(Vector3 center, float halfExtent)
+        {
+            if (float.IsFinite(center.X) == false
+                || float.IsFinite(center.Y) == false
+                || float.IsFinite(center.Z) == false
+                || float.IsFinite(halfExtent) == false
+                || halfExtent < 0)
+            {
+                return false;
+            }
+
+            var point = new Vector4(center, 1f);
+            return BoxOutside(_left, point, halfExtent) == false
+                && BoxOutside(_right, point, halfExtent) == false
+                && BoxOutside(_bottom, point, halfExtent) == false
+                && BoxOutside(_top, point, halfExtent) == false
+                && BoxOutside(_near, point, halfExtent) == false;
+        }
+
+        private static bool BoxOutside(Vector4 plane, Vector4 center, float halfExtent)
+        {
+            // The box corner furthest along the plane normal is halfExtent * (|nx| + |ny| + |nz|) away.
+            var reach = halfExtent * (MathF.Abs(plane.X) + MathF.Abs(plane.Y) + MathF.Abs(plane.Z));
+            return Vector4.Dot(plane, center) < -reach;
+        }
+
         private static Vector4 CreatePlane(float x, float y, float z, float distance)
         {
             var normal = new Vector3(x, y, z);

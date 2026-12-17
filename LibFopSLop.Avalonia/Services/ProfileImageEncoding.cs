@@ -1,5 +1,4 @@
-using CoreJ2K;
-using CoreJ2K.j2k.util;
+using LibFopSLop.Jpeg2000;
 using SkiaSharp;
 
 namespace LibFopSLop.Avalonia.Services
@@ -73,19 +72,24 @@ namespace LibFopSLop.Avalonia.Services
                     canvas.Clear(SKColors.Black);
                     var left = (canvasSide - width) / 2f;
                     var top = (canvasSide - height) / 2f;
-                    canvas.DrawBitmap(
-                        source,
+                    using var sourceImage = SKImage.FromBitmap(source);
+                    canvas.DrawImage(
+                        sourceImage,
                         new SKRect(left, top, left + width, top + height),
                         new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear));
                 }
 
-                var parameters = new ParameterList
+                // Lossless 5/3 + RCT: a 256² RGB canvas is at most ~200 KB, well inside the upload limit.
+                var bgra = opaque.GetPixelSpan();
+                var rgb = new byte[canvasSide * canvasSide * 3];
+                for (int pixel = 0, source4 = 0, target3 = 0; pixel < canvasSide * canvasSide; pixel++, source4 += 4, target3 += 3)
                 {
-                    ["rate"] = "2.0",
-                    ["file_format"] = "off",
-                    ["Mct"] = "on",
-                };
-                return J2kImage.ToBytes(opaque, parameters);
+                    rgb[target3] = bgra[source4 + 2];
+                    rgb[target3 + 1] = bgra[source4 + 1];
+                    rgb[target3 + 2] = bgra[source4];
+                }
+
+                return Jpeg2000Encoder.EncodeLossless(rgb, canvasSide, canvasSide, 3);
             }
             finally
             {
@@ -96,7 +100,7 @@ namespace LibFopSLop.Avalonia.Services
         /// <summary>Decodes a JPEG2000 codestream (or JP2 file) to an RGBA bitmap with the OpenJPEG port.</summary>
         private static SKBitmap? DecodeJpeg2000(byte[] bytes)
         {
-            var image = LibFopSLop.Jpeg2000.Jpeg2000Decoder.DecodeRgba(bytes);
+            var image = Jpeg2000Decoder.DecodeRgba(bytes);
             var bitmap = new SKBitmap(new SKImageInfo(image.Width, image.Height, SKColorType.Rgba8888, SKAlphaType.Unpremul));
             System.Runtime.InteropServices.Marshal.Copy(image.Rgba, 0, bitmap.GetPixels(), image.Rgba.Length);
             return bitmap;

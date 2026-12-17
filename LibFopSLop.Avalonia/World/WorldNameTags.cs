@@ -233,21 +233,13 @@ namespace LibFopSLop.Avalonia.World
     }
 
     /// <summary>
-    /// Screen projection and distance scaling for floating name tags. The tag has a fixed world
-    /// height, projects to pixels through the viewport's perspective camera, and is clamped to a
-    /// readable pixel range; the last fifth of the draw distance fades it out.
+    /// Screen projection, fade and overlap layout for floating name tags. Tags keep a fixed pixel
+    /// size like LLHUDNameTag; only their alpha changes with distance.
     /// </summary>
     public static class WorldAvatarNameTagLayout
     {
         /// <summary>The default vertical field of view (60 degrees); callers pass the current FOV when zoomed.</summary>
         public const float VerticalFieldOfViewRadians = MathF.PI / 3f;
-
-        /// <summary>Height of the tag in metres before the pixel clamp. At 3 m this is about 52 DIP.</summary>
-        public const float WorldHeightMeters = 0.28f;
-
-        /// <summary>Clamp range for the projected tag height, in DIPs (before render scaling).</summary>
-        public const float MinimumHeightDip = 20f;
-        public const float MaximumHeightDip = 52f;
 
         /// <summary>
         /// LLVOAvatar::idleUpdateNameTagText sets the name tag fade distance to CHAT_NORMAL_RADIUS
@@ -387,24 +379,6 @@ namespace LibFopSLop.Avalonia.World
         }
 
         /// <summary>
-        /// Projected tag height for a distance: a fixed 0.28 m world height, clamped between 20 and
-        /// 52 DIP so close tags stay compact and distant tags stay legible.
-        /// </summary>
-        public static float HeightPixelsForDistance(
-            float distanceMeters,
-            float viewportHeightPixels,
-            float pixelScale,
-            float fieldOfViewRadians = VerticalFieldOfViewRadians)
-        {
-            var focalLength = viewportHeightPixels * 0.5f / MathF.Tan(fieldOfViewRadians * 0.5f);
-            var height = WorldHeightMeters * focalLength / MathF.Max(distanceMeters, 0.001f);
-            var scale = MathF.Max(pixelScale, 0.01f);
-            var minimum = MinimumHeightDip * scale;
-            var maximum = MathF.Max(minimum, MaximumHeightDip * scale);
-            return Math.Clamp(height, minimum, maximum);
-        }
-
-        /// <summary>
         /// LLHUDText's fade alpha: full until the fade distance (20 m, or 40 m while chat is shown),
         /// then linearly to zero over the 5 m range (llhudtext.cpp:124-135).
         /// </summary>
@@ -457,6 +431,151 @@ namespace LibFopSLop.Avalonia.World
             }
 
             return (angle - ApparentAngleZeroDegrees) / (ApparentAngleFullDegrees - ApparentAngleZeroDegrees);
+        }
+
+        /// <summary>The scene camera's near plane, in metres.</summary>
+        public const float CameraNearPlaneMeters = 0.1f;
+
+        /// <summary>
+        /// LLHUDText / LLHUDNameTag::updateVisibility (llhudtext.cpp:367-385, llhudnametag.cpp:583-600):
+        /// the text is pushed toward the camera by the source object's radius, or to just past the
+        /// near plane when that would cross it, and the fade distance and depth are measured from the
+        /// pushed point. The push runs along the view ray, so the screen position is unchanged.
+        /// Returns false when the anchor is behind the camera. The view direction is read from the
+        /// view-projection's clip-w row (w is the distance along the view axis).
+        /// </summary>
+        public static bool TryPushTowardCamera(
+            Vector3 anchor,
+            Vector3 camera,
+            Matrix4x4 viewProjection,
+            float radius,
+            out Vector3 pushed)
+        {
+            pushed = anchor;
+            var forward = new Vector3(viewProjection.M14, viewProjection.M24, viewProjection.M34);
+            var vector = anchor - camera;
+            var length = vector.Length();
+            if (forward.LengthSquared() < 1e-12f || length < 1e-6f || float.IsFinite(length) == false)
+            {
+                return length >= 1e-6f;
+            }
+
+            forward = Vector3.Normalize(forward);
+            var along = Vector3.Dot(vector, forward);
+            if (along <= 0f)
+            {
+                return false;
+            }
+
+            var pushRadius = float.IsFinite(radius) ? MathF.Max(radius, 0f) : 0f;
+            const float NearOffset = CameraNearPlaneMeters + 0.1f;
+            pushed = along <= NearOffset + pushRadius
+                ? camera + vector * (NearOffset / along)
+                : anchor - vector * (pushRadius / length);
+            return true;
+        }
+
+        /// <summary>LLHUDNameTag's overlap constants (llhudnametag.cpp:54-61).</summary>
+        public const float OverlapBufferPixels = 2f;
+        public const float OverlapSpringStrength = 0.7f;
+        public const int OverlapIterations = 10;
+        public const float OverlapPositionDampingSeconds = 0.2f;
+        public const float OverlapMaximumStableCameraVelocity = 0.1f;
+
+        /// <summary>LLSmoothInterpolation::calcInterpolant: <c>1 - 2^(-dt / tc)</c>.</summary>
+        public static float DampingInterpolant(float deltaSeconds, float timeConstantSeconds = OverlapPositionDampingSeconds)
+        {
+            if (timeConstantSeconds <= 0f)
+            {
+                return 1f;
+            }
+
+            return Math.Clamp(1f - MathF.Pow(2f, -MathF.Max(deltaSeconds, 0f) / timeConstantSeconds), 0f, 1f);
+        }
+
+        /// <summary>
+        /// LLHUDNameTag::updateScreenPos: the offset that keeps a tag rectangle (left, top, width,
+        /// height in pixels, drawn at <paramref name="offset"/>) inside the viewport.
+        /// </summary>
+        public static Vector2 ClampOffset(Vector4 rect, Vector2 offset, float viewportWidth, float viewportHeight)
+        {
+            var left = rect.X + offset.X;
+            var top = rect.Y + offset.Y;
+            var clampedLeft = Math.Clamp(left, 0f, MathF.Max(0f, viewportWidth - rect.Z));
+            var clampedTop = Math.Clamp(top, 0f, MathF.Max(0f, viewportHeight - rect.W));
+            return new Vector2(offset.X + (clampedLeft - left), offset.Y + (clampedTop - top));
+        }
+
+        /// <summary>
+        /// LLHUDNameTag::updateAll's overlap pass (llhudnametag.cpp:788-841): ten rounds of pairwise
+        /// spring pushes between overlapping tag rectangles (each grown by a 2 px buffer), aspect-
+        /// weighted and limited by the overlap size, re-clamping each tag to the screen after every
+        /// push. <paramref name="rects"/> are the tags at zero offset, ordered far to near;
+        /// <paramref name="targets"/> receives the target offsets and should start at the clamp offset.
+        /// All tags share the official mass of 10, so each side takes half of the push.
+        /// </summary>
+        public static void ResolveOverlapTargets(
+            ReadOnlySpan<Vector4> rects,
+            Span<Vector2> targets,
+            float viewportWidth,
+            float viewportHeight)
+        {
+            if (targets.Length < rects.Length)
+            {
+                throw new ArgumentException("One target offset per rectangle is required.", nameof(targets));
+            }
+
+            const float Half = 0.5f;
+            for (var iteration = 0; iteration < OverlapIterations; iteration++)
+            {
+                for (var source = 0; source < rects.Length; source++)
+                {
+                    for (var destination = source + 1; destination < rects.Length; destination++)
+                    {
+                        var sourceRect = SoftRect(rects[source], targets[source]);
+                        var destinationRect = SoftRect(rects[destination], targets[destination]);
+                        var intersectLeft = MathF.Max(sourceRect.X, destinationRect.X);
+                        var intersectTop = MathF.Max(sourceRect.Y, destinationRect.Y);
+                        var intersectRight = MathF.Min(sourceRect.X + sourceRect.Z, destinationRect.X + destinationRect.Z);
+                        var intersectBottom = MathF.Min(sourceRect.Y + sourceRect.W, destinationRect.Y + destinationRect.W);
+                        if (intersectRight < intersectLeft || intersectBottom < intersectTop)
+                        {
+                            continue;
+                        }
+
+                        // intersect_rect.stretch(-BUFFER_SIZE * 0.5f)
+                        var intersectWidth = MathF.Max(0f, intersectRight - intersectLeft - OverlapBufferPixels);
+                        var intersectHeight = MathF.Max(0f, intersectBottom - intersectTop - OverlapBufferPixels);
+                        var sourceCenter = new Vector2(sourceRect.X + (sourceRect.Z * 0.5f), sourceRect.Y + (sourceRect.W * 0.5f));
+                        var destinationCenter = new Vector2(destinationRect.X + (destinationRect.Z * 0.5f), destinationRect.Y + (destinationRect.W * 0.5f));
+                        var force = NormalizeOrZero(destinationCenter - sourceCenter);
+                        var sourceForce = -force;
+                        var destinationForce = force;
+                        sourceForce.Y *= sourceRect.Z / MathF.Max(sourceRect.W, 0.001f);
+                        sourceForce = NormalizeOrZero(sourceForce);
+                        destinationForce.Y *= destinationRect.Z / MathF.Max(destinationRect.W, 0.001f);
+                        destinationForce = NormalizeOrZero(destinationForce);
+                        sourceForce.X *= MathF.Min(intersectWidth * Half, intersectHeight * OverlapSpringStrength);
+                        sourceForce.Y *= MathF.Min(intersectHeight * Half, intersectWidth * OverlapSpringStrength);
+                        destinationForce.X *= MathF.Min(intersectWidth * Half, intersectHeight * OverlapSpringStrength);
+                        destinationForce.Y *= MathF.Min(intersectHeight * Half, intersectWidth * OverlapSpringStrength);
+                        targets[source] = ClampOffset(rects[source], targets[source] + sourceForce, viewportWidth, viewportHeight);
+                        targets[destination] = ClampOffset(rects[destination], targets[destination] + destinationForce, viewportWidth, viewportHeight);
+                    }
+                }
+            }
+        }
+
+        private static Vector4 SoftRect(Vector4 rect, Vector2 offset)
+        {
+            var half = OverlapBufferPixels * 0.5f;
+            return new Vector4(rect.X + offset.X - half, rect.Y + offset.Y - half, rect.Z + OverlapBufferPixels, rect.W + OverlapBufferPixels);
+        }
+
+        private static Vector2 NormalizeOrZero(Vector2 value)
+        {
+            var length = value.Length();
+            return length > 1e-6f ? value / length : Vector2.Zero;
         }
     }
 

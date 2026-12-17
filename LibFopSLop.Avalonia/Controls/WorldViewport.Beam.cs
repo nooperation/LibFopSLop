@@ -180,7 +180,9 @@ namespace LibFopSLop.Avalonia.Controls
 
         /// <summary>
         /// Draws the grab beam dots as camera-facing quads after the selection silhouette. The official
-        /// effect is alpha-blended over the depth-tested scene without writing depth.
+        /// effect is an LLHUDObject: LLHUDObject::renderAll disables the depth test
+        /// (llhudobject.cpp:279) and LLHUDEffectBeam::render never re-enables it, so the alpha-blended
+        /// dots show through everything.
         /// </summary>
         private void DrawSelectionBeam(OpenGlApi api, Matrix4x4 viewProjection, Vector3 cameraPosition, Vector3 cameraFocus)
         {
@@ -273,14 +275,15 @@ namespace LibFopSLop.Avalonia.Controls
                 handle.Free();
             }
 
-            api.Enable(OpenGlApi.DepthTest);
-            api.DepthFunc(OpenGlApi.LessOrEqual);
+            api.Disable(OpenGlApi.DepthTest);
             api.DepthMask(false);
             api.Enable(OpenGlApi.Blend);
             api.BlendFunc(OpenGlApi.SourceAlpha, OpenGlApi.OneMinusSourceAlpha);
             SetCullFace(api, false);
             api.DrawArrays(OpenGlApi.Triangles, 0, vertexCount);
             SetCullFace(api, true);
+            api.Enable(OpenGlApi.DepthTest);
+            api.DepthFunc(OpenGlApi.LessOrEqual);
             api.DepthMask(true);
             api.Disable(OpenGlApi.Blend);
             api.UseProgram(_program);

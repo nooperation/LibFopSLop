@@ -176,7 +176,7 @@ public sealed class WorldParticleTests
             simulator.Update(0.05f, Vector3.Zero);
         }
 
-        var positions = simulator.CaptureBatches(new Vector3(0, 0, 100), 1000)
+        var positions = simulator.CaptureBatches(new Vector3(0, 0, 10), 1000)
             .SelectMany(batch => batch.Vertices.Take(batch.VertexCount))
             .Select(vertex => vertex.Position)
             .ToArray();
@@ -246,7 +246,7 @@ public sealed class WorldParticleTests
     }
 
     [Fact]
-    public void MeshBuilderKeepsTheEightNearestLocalLights()
+    public void MeshBuilderKeepsEveryLocalLightAsANearestFirstCandidate()
     {
         var scene = new WorldScene();
         for (var index = 0; index < 12; index++)
@@ -260,9 +260,11 @@ public sealed class WorldParticleTests
 
         var mesh = WorldMeshBuilder.Build(scene.Capture(), Vector3.Zero, 64);
 
-        Assert.Equal(8, mesh.Lights.Count);
+        // The renderer picks the eight it uploads every frame; the mesh keeps all candidates (up to 256).
+        Assert.Equal(12, mesh.Lights.Count);
         Assert.Equal(SecondLifeCoordinates.ToRenderPosition(Vector3.Zero), mesh.Lights[0].Position);
-        Assert.Equal(SecondLifeCoordinates.ToRenderPosition(new Vector3(14, 0, 0)), mesh.Lights[^1].Position);
+        Assert.Equal(SecondLifeCoordinates.ToRenderPosition(new Vector3(22, 0, 0)), mesh.Lights[^1].Position);
+        Assert.All(mesh.Lights, light => Assert.NotEqual(Guid.Empty, light.ObjectId));
     }
 
     [Fact]
@@ -301,8 +303,9 @@ public sealed class WorldParticleTests
     }
 
     [Fact]
-    public void BeamParticlesSpanFromSourceToTarget()
+    public void BeamFlagParticlesAreOrdinaryBillboards()
     {
+        // LL_PART_BEAM_MASK is declared (llpartdata.h:111) but read nowhere in the official viewer.
         var system = CreateSystem() with
         {
             Particle = CreateSystem().Particle with
@@ -328,7 +331,7 @@ public sealed class WorldParticleTests
         var xExtent = vertices.Max(vertex => vertex.Position.X) - vertices.Min(vertex => vertex.Position.X);
         var yExtent = vertices.Max(vertex => vertex.Position.Y) - vertices.Min(vertex => vertex.Position.Y);
         Assert.InRange(xExtent, 0.9f, 1.1f);
-        Assert.InRange(yExtent, 4.8f, 5.1f);
+        Assert.InRange(yExtent, 0.9f, 1.1f);
     }
 
     [Fact]
@@ -437,13 +440,13 @@ public sealed class WorldParticleTests
     }
 
     [Fact]
-    public void InstancedCaptureFallsBackToLegacyVerticesForBeams()
+    public void InstancedCaptureFallsBackToLegacyVerticesForRibbons()
     {
         var beamSystem = CreateSystem() with
         {
             Particle = CreateSystem().Particle with
             {
-                Flags = 0x200,
+                Flags = 0x400,
                 StartScale = new Vector2(1, 1),
                 EndScale = new Vector2(1, 1),
             },

@@ -16,8 +16,6 @@
       <IncludeAssets Condition="'$(Configuration)' != 'Debug'">None</IncludeAssets>
       <PrivateAssets Condition="'$(Configuration)' != 'Debug'">All</PrivateAssets>
     </PackageReference>
-    <PackageReference Include="CoreJ2K" Version="2.4.2.112" />
-    <PackageReference Include="CoreJ2K.Skia" Version="2.4.2.112" />
     <PackageReference Include="NAudio" Version="2.2.1" />
     <PackageReference Include="NAudio.Vorbis" Version="1.5.0" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="11.0.0" />

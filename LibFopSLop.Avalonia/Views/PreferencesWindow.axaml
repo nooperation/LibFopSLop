@@ -261,6 +261,10 @@
                       IsChecked="{Binding DepthOfField}"
                       AutomationProperties.Name="Depth of field"
                       AutomationProperties.HelpText="Applies the official post-process depth-of-field effect: a circle-of-confusion map from the scene depth, a circular bokeh blur and a combine pass focused on the camera's focus point (the alt-zoom target). Off by default; costs GPU fill rate while enabled." />
+            <CheckBox Content="Use screen-space reflections"
+                      IsChecked="{Binding ScreenSpaceReflections}"
+                      AutomationProperties.Name="Screen-space reflections"
+                      AutomationProperties.HelpText="Applies the official screen-space reflections: glossy surfaces trace their reflection through the previous frame's image and depth, so nearby avatars and moving objects appear in reflections that the probes miss. Off by default; needs HDR tone mapping and costs GPU time on glossy surfaces." />
             <TextBlock Text="Sharpening (HDR post)" FontWeight="SemiBold" />
             <TextBlock Text="Contrast-adaptive sharpening (AMD FidelityFX CAS) applied to the tone-mapped image before the sRGB conversion, as the official viewer's post pipeline does. The official default is 0.4; this client ships off by default. Only active while HDR tone mapping is on."
                        Classes="muted"

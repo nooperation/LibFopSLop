@@ -111,6 +111,69 @@ public sealed class WorldSelectionGeometryTests
     }
 
     [Fact]
+    public void PackedExtractionWalksOnlyTheSelectedObjectsPickRuns()
+    {
+        var selectedId = Guid.NewGuid();
+        var otherId = Guid.NewGuid();
+        WorldVertex[] vertices =
+        [
+            CreateVertex(new Vector3(1, 0, 0), selectedId),
+            CreateVertex(new Vector3(2, 0, 0), selectedId),
+            CreateVertex(new Vector3(1, 1, 0), selectedId),
+            CreateVertex(new Vector3(2, 1, 0), selectedId),
+            CreateVertex(new Vector3(40, 0, 0), otherId),
+            CreateVertex(new Vector3(41, 0, 0), otherId),
+            CreateVertex(new Vector3(40, 1, 0), otherId),
+        ];
+        var packed = new byte[vertices.Length * WorldVertexPacker.Stride];
+        for (var index = 0; index < vertices.Length; index++)
+        {
+            WorldVertexPacker.Write(packed, index * WorldVertexPacker.Stride, vertices[index]);
+        }
+
+        // Batched draw order interleaves the objects; the pick table keeps each object's run contiguous.
+        uint[] pickIndices = [0u, 1u, 2u, 1u, 3u, 2u, 4u, 5u, 6u];
+        var cell = new WorldStaticCellLayout(
+            0,
+            0,
+            0,
+            [],
+            [4u, 5u, 6u, 1u, 3u, 2u, 0u, 1u, 2u],
+            [],
+            new Vector3(1, 0, 0),
+            2,
+            Reused: false)
+        {
+            PackedVertices = packed,
+            PickTags = [1u << 8, 1u << 8, 1u << 8, 1u << 8, 2u << 8, 2u << 8, 2u << 8],
+            PickVertexObjects =
+            [
+                new WorldPickVertexObject(selectedId, 0),
+                new WorldPickVertexObject(otherId, 0),
+            ],
+            PickTable = new WorldPickTable(
+                [
+                    new WorldPickObject(selectedId, new Vector3(1.5f, 0.5f, 0), 1, 0, 6),
+                    new WorldPickObject(otherId, new Vector3(40.5f, 0.5f, 0), 1, 6, 3),
+                ],
+                pickIndices,
+                hasUntrackedTriangles: false),
+        };
+        var selected = new HashSet<Guid> { selectedId };
+
+        var withRuns = WorldSelectionGeometry.Extract(new WorldMesh([], [], [], NoTextures, 12) { StaticCells = [cell] }, null, selected);
+        var scanned = WorldSelectionGeometry.Extract(new WorldMesh([], [], [], NoTextures, 12) { StaticCells = [cell with { PickTable = null }] }, null, selected);
+
+        Assert.Equal(6, withRuns.IndexCount);
+        Assert.Equal(4, withRuns.VertexCount);
+        Assert.Equal(scanned.IndexCount, withRuns.IndexCount);
+        Assert.Equal(scanned.VertexCount, withRuns.VertexCount);
+        Assert.Equal(scanned.Minimum, withRuns.Minimum);
+        Assert.Equal(scanned.Maximum, withRuns.Maximum);
+        Assert.Equal(new[] { selectedId }, withRuns.ModelObjectIds);
+    }
+
+    [Fact]
     public void PackedCellPrefilterConsultsBothPickTables()
     {
         var selectedId = Guid.NewGuid();
@@ -584,6 +647,62 @@ public sealed class WorldSelectionGeometryTests
 
         Assert.Equal(new[] { avatarId, unknownId }.Order().ToArray(), families);
         Assert.DoesNotContain(attachmentId, families);
+    }
+
+    [Fact]
+    public void SceneIndexFamiliesMatchTheCapturedCollection()
+    {
+        var rootA = Guid.NewGuid();
+        var childA = Guid.NewGuid();
+        var grandchildA = Guid.NewGuid();
+        var rootB = Guid.NewGuid();
+        var childB = Guid.NewGuid();
+        var neighbourRoot = Guid.NewGuid();
+        var neighbourChild = Guid.NewGuid();
+        var avatarId = Guid.NewGuid();
+        var attachmentRoot = Guid.NewGuid();
+        var attachmentChild = Guid.NewGuid();
+        var unknown = Guid.NewGuid();
+        WorldSceneObject[] objects =
+        [
+            CreateObject(rootA, 30, 0, regionHandle: 1),
+            CreateObject(childA, 31, 30, regionHandle: 1),
+            CreateObject(grandchildA, 32, 31, regionHandle: 1),
+            CreateObject(rootB, 40, 0, regionHandle: 1),
+            CreateObject(childB, 41, 40, regionHandle: 1),
+            // A neighbouring region reuses the same local ids; its linkset must not join.
+            CreateObject(neighbourRoot, 30, 0, regionHandle: 2),
+            CreateObject(neighbourChild, 31, 30, regionHandle: 2),
+            CreateObject(avatarId, 60, 0, WorldPrimitiveShape.Avatar, regionHandle: 1),
+            CreateObject(attachmentRoot, 61, 60, regionHandle: 1),
+            CreateObject(attachmentChild, 62, 61, regionHandle: 1),
+        ];
+        var scene = new WorldScene();
+        foreach (var worldObject in objects)
+        {
+            scene.AddOrUpdate(worldObject);
+        }
+
+        Guid[][] selections =
+        [
+            [childA],
+            [grandchildA, childB],
+            [neighbourChild],
+            [avatarId, unknown],
+            [attachmentChild],
+            [attachmentRoot, rootB],
+            [],
+        ];
+        foreach (var selection in selections)
+        {
+            Assert.Equal(WorldSelectionGeometry.CollectFamilies(objects, selection), scene.CollectSelectionFamilies(selection));
+        }
+
+        Assert.Equal(new[] { rootA, childA, grandchildA }.Order().ToArray(), scene.CollectSelectionFamilies([childA]));
+        Assert.Equal(new[] { neighbourRoot, neighbourChild }.Order().ToArray(), scene.CollectSelectionFamilies([neighbourChild]));
+
+        // Selecting a worn prim selects its attachment linkset, not the wearer and every other attachment.
+        Assert.Equal(new[] { attachmentRoot, attachmentChild }.Order().ToArray(), scene.CollectSelectionFamilies([attachmentChild]));
     }
 
     private static WorldVertex CreateVertex(

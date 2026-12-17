@@ -112,16 +112,9 @@ namespace LibFopSLop.Avalonia.Controls
                     DrawMaskBatches(_activeMesh?.Batches, _vertexArray, null);
                 }
 
-                if (_activeMesh is null || _activeAvatarMesh?.Generation == _activeMesh.Generation)
-                {
-                    DrawMaskBatches(_activeAvatarMesh?.Batches, _avatarVertexArray, _selfSkin);
-                }
-
-                if (_activeMesh is null || _activeRemoteAvatarMesh?.Generation == _activeMesh.Generation)
-                {
-                    DrawMaskBatches(_activeRemoteAvatarMesh?.Batches, _remoteAvatarVertexArray, _remoteSkin);
-                }
-
+                // Avatar meshes hold attachments and rigged meshes, whose alpha-ramp faces the official
+                // never registers in PASS_INVISIBLE (llvovolume.cpp: !isAttachment && !isRiggedMesh):
+                // they neither draw nor cut the water.
                 DrawMaskBatches(_activeFlexibleMesh?.Batches, _flexibleVertexArray, null);
             }
             finally
@@ -293,8 +286,8 @@ namespace LibFopSLop.Avalonia.Controls
             api.BindTexture(OpenGlApi.Texture2D, 0);
             if (_activeMesh is { } mesh)
             {
-                SetLightUniforms(api, mesh.Lights);
-                SetSpotLightUniforms(api, mesh.SpotLights);
+                SetLightUniforms(api, _framePointLights);
+                SetSpotLightUniforms(api, _frameSpotLights);
                 SetProbeUniforms(api, mesh.ReflectionProbes);
             }
 

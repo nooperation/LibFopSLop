@@ -14,6 +14,27 @@ public sealed class WorldTextureDemandTests
         Assert.Equal(4, WorldTextureAssetService.DemandPriority(0.30f, offScreen: true));
     }
 
+    [Fact]
+    public void BakesRedecodeOnlyWhenTheWantedSizeAddsOrDropsTexels()
+    {
+        // V11: nearby remote avatars ask for 1024 bakes; far ones drop back to 512.
+        var clamped = new LibFopSLop.Avalonia.World.WorldTextureAsset(Guid.NewGuid(), 512, 512, [], HasAlpha: false);
+        var small = clamped with { Width = 256, Height = 256 };
+        var large = clamped with { Width = 1024, Height = 1024 };
+
+        // Upgrade: clamped at 512 with a larger (or unknown) source.
+        Assert.True(WorldTextureAssetService.ShouldRedecodeBake(512, clamped, 1024, sourceDimension: 2048));
+        Assert.True(WorldTextureAssetService.ShouldRedecodeBake(512, clamped, 1024, sourceDimension: 0));
+        // No gain: the source is 512, or the decode was already the whole (smaller) source.
+        Assert.False(WorldTextureAssetService.ShouldRedecodeBake(512, clamped, 1024, sourceDimension: 512));
+        Assert.False(WorldTextureAssetService.ShouldRedecodeBake(512, small, 1024, sourceDimension: 0));
+        // Downgrade only when the cached decode is larger than the new cap.
+        Assert.True(WorldTextureAssetService.ShouldRedecodeBake(1024, large, 512, sourceDimension: 2048));
+        Assert.False(WorldTextureAssetService.ShouldRedecodeBake(1024, clamped, 512, sourceDimension: 512));
+        Assert.False(WorldTextureAssetService.ShouldRedecodeBake(512, clamped, 512, sourceDimension: 2048));
+        Assert.False(WorldTextureAssetService.ShouldRedecodeBake(null, clamped, 1024, sourceDimension: 2048));
+    }
+
     [Theory]
     [InlineData(0, 2048, 2048)]
     [InlineData(0, 1024, 1024)]
@@ -73,7 +94,7 @@ public sealed class WorldTextureDemandTests
         bool willRefine,
         WorldTextureAssetService.ProgressiveRangeDecision expected)
     {
-        // CoreJ2K allocates near-full-size working buffers even for a reduced preview. A small asset
+        // A preview decode is thrown away once the full asset arrives. A small asset
         // that the demand pass will refine anyway (one preview decode plus one full decode) is cheaper
         // to download whole; a small non-refined asset keeps its preview because it saves the whole
         // download for the same single decode. A response that already holds the whole asset is

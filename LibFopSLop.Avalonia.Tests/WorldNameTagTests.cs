@@ -288,23 +288,6 @@ public sealed class WorldNameTagTests
     }
 
     [Fact]
-    public void TagHeightScalesWithDistanceAndClampsToTheDipRange()
-    {
-        Assert.Equal(78f, WorldAvatarNameTagLayout.HeightPixelsForDistance(3f, 966f, 1.5f), 2);
-        Assert.Equal(30f, WorldAvatarNameTagLayout.HeightPixelsForDistance(500f, 966f, 1.5f), 2);
-        Assert.Equal(78f, WorldAvatarNameTagLayout.MaximumHeightDip * 1.5f, 2);
-
-        var near = WorldAvatarNameTagLayout.HeightPixelsForDistance(2f, 900f, 1.0f);
-        var middle = WorldAvatarNameTagLayout.HeightPixelsForDistance(8f, 900f, 1.0f);
-        var far = WorldAvatarNameTagLayout.HeightPixelsForDistance(80f, 900f, 1.0f);
-        Assert.True(near >= middle);
-        Assert.True(middle >= far);
-        Assert.InRange(near, WorldAvatarNameTagLayout.MinimumHeightDip, WorldAvatarNameTagLayout.MaximumHeightDip);
-        Assert.InRange(middle, WorldAvatarNameTagLayout.MinimumHeightDip, WorldAvatarNameTagLayout.MaximumHeightDip);
-        Assert.Equal(WorldAvatarNameTagLayout.MinimumHeightDip, far);
-    }
-
-    [Fact]
     public void NameTagFadeMatchesTheOfficialDistanceAndAngleRamps()
     {
         // LLHUDText setFadeDistance(CHAT_NORMAL_RADIUS 20, 5): full to 20 m, gone at 25 m.

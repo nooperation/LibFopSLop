@@ -1050,6 +1050,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 _avatarCloudState.Clear();
                 _avatarTexturesEverLoaded.Clear();
                 _avatarCloudFirstSeen.Clear();
+                ClearAvatarLoadState();
             }
             // RenderScene.Clear() dropped the synthetic cloud texture with the other assets.
             _cloudParticleTextureApplied = false;
@@ -1599,6 +1600,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             OnPropertyChanged(nameof(WorldShowNameTags));
             OnPropertyChanged(nameof(WorldTonemap));
             OnPropertyChanged(nameof(WorldCasSharpness));
+            OnPropertyChanged(nameof(WorldAntiAliasing));
+            OnPropertyChanged(nameof(WorldDepthOfField));
+            OnPropertyChanged(nameof(WorldScreenSpaceReflections));
             OnPropertyChanged(nameof(WorldAvatarImpostors));
             OnPropertyChanged(nameof(WorldAvatarMaxComplexity));
             OnPropertyChanged(nameof(WorldAvatarMaxAttachmentArea));

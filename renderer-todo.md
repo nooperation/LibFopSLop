@@ -46,15 +46,32 @@ inflated every stage 2–3× in one run), so A/B within one session.
 - [x] Auto-mask for non-rigged worn attachments in `WorldAvatarOverlayBuilder` (`ResolveWornFaceAlpha`:
   worn faces go through the same LLFace::canRenderAsMask gate as in-world prims; rigged faces stay Blend,
   HUDs never reach the overlay). Unit-tested; live verification pending.
-- [ ] Follow-up: the dynamic/avatar in-place alpha refresh (`RefreshActiveBatchAlphaModes`) still resolves
-  late-arriving textures to Blend for overlay batches (a batch does not record whether it is rigged); the
-  next fragment rebuild picks the mask.
+- [x] Follow-up: the dynamic/avatar in-place alpha refresh (`RefreshActiveBatchAlphaModes`) resolved
+  late-arriving textures to Blend for overlay batches. Done 2026-12-16: `WorldDrawBatch.AllowAutoMask` records
+  the context gates at build time (dynamic slots: not animesh/skinned/avatar; overlay groups: not rigged,
+  carried through cached fragments, AND-ed on merge; static cells always). The dynamic batch key splits on it so
+  rigged and non-rigged faces never share a batch. Overlay packing tests assert the flag.
+- [x] **Sampler count measured and trimmed (2026-12-16).** New `/input {"action":"samplerBenchmark"}` (result in
+  `renderer.draw.samplerBenchmark`) times 4,000 zero-area draws in the live ANGLE context per program with 1/4/8/14
+  active samplers. Per-draw CPU after a texture change grows linearly with the program's *active* sampler count:
+  ~1.5–2.8 µs at 1, 2.4–5.2 at 4, 4.6–9 at 8, 6.5–14.8 at 14 (≈0.35–0.9 µs per sampler, three runs); a
+  uniform-only change stays ~1–1.6 µs regardless. Unbinding the unused units ("sparse") or pointing every sampler
+  at one unit ("aliased units") did **not** help, so only fewer active samplers in the program pays. The terrain
+  layer samplers already shared units 0–3 with the material maps (terrain batches bind their layers there), so
+  `uTerrain0..3` are now `#define`d to the base/normal/specular/emissive samplers: the main fragment shader went
+  16 → 12 samplers (13 with the vertex skin palette) with pixel-identical render regression (6/6 views). Expected
+  saving ≈4 × 0.35–0.9 µs on every texture-changing draw (~250–360 per settled Ahern frame ≈ 0.4–1.2 ms).
+  Remaining active samplers: 5 material, environment ×2, shadow atlas, spot projector ×2, spot shadow, mirror.
+  The other five rarely matter per frame (spot projectors, mirror, second probe), so a frame-level lean program
+  variant could reach 7–8, but it needs per-program uniform state (158 cached locations, values per program) —
+  tracked below.
 - [ ] **Next submission lever: fewer texture-change events.** Options, in order of expected payoff:
   (1) texture arrays for the base-colour unit keyed by (format, size, mip count) — only pays when a few
   large pages hold most visible textures, which costs memory on mobile; (2) split rarely used samplers
-  (terrain ×4, spot ×3, mirror, second environment map) out of the main program into variants so ANGLE
-  re-syncs fewer samplers per change (an aliasing experiment was inconclusive and is not evidence either
-  way); (3) `GL_ANGLE_multi_draw`/instancing for same-material static runs now that cells share a VAO.
+  (terrain ×4 — done by aliasing, see above — spot ×3, mirror, second environment map) out of the main
+  program into variants so ANGLE re-syncs fewer samplers per change (now measured: ≈0.35–0.9 µs per active
+  sampler per texture-changing draw; a lean variant must keep identical uniform locations or carry its own
+  location/uniform-value state); (3) `GL_ANGLE_multi_draw`/instancing for same-material static runs now that cells share a VAO.
 - Settled live frame (Debug, ~250 visible batches, 60 FPS vsync): render ~10.9 ms, of which scene
   4.5–5.5 ms (submit ~3 ms, setup ~1 ms), particles 0.5–0.9, shadow 0.5, HUD 0.4, uploads ~0.7; the
   pre-sky frame work (camera, motion, build scheduling, clear) is ~0.2 ms.
@@ -256,7 +273,7 @@ crowd (`-Avatars 16`) before/after each item.
     from the small per-split closure/lease array. Fixture textures are tiny synthetic images (13 KB
     compressed), so no live decode timing was observed; the new status timings cover real region loads.
 
-- [ ] **Mobile GPU texture formats: ETC2/EAC and ASTC (where exposed) + skip unused BC compression.** Impact
+- [x] **Mobile GPU texture formats: ETC2/EAC and ASTC (where exposed) + skip unused BC compression.** Impact
   **M (mobile)**. Deferred from the texture SIMD/parallel item (2026-12-15). GLES 3 guarantees ETC2/EAC and
   some devices expose ASTC, while S3TC/BC is often unavailable. Add format-aware compression (from-scratch
   encoders since no external packages are used, or confirm a package), extend `WorldTextureCompression`/
@@ -300,6 +317,25 @@ crowd (`-Avatars 16`) before/after each item.
     validation (or bump `LFTEX004`) so a BC entry is not served to an ETC2 host and vice versa; (5) ASTC
     (`GL_KHR_texture_compression_astc_ldr`) is a much larger encoder and should follow only if ETC2 quality is
     insufficient. Validate on a real mobile GLES host before enabling.
+  - Done (2026-12-16), ETC2 items (1)–(4): `WorldEtc2Encoder` encodes ETC2 RGB8 blocks in the individual and
+    differential modes. Both flips and both modes are tried around the sub-block means, with all eight tables
+    searched exactly. Unclamped tables use the identity Q + 3m² ∓ 2mS, clamped tables use exact clamped
+    candidates, and both are summed four pixels at a time with `Vector128`, with indices derived only for the
+    winning table. Differential deltas are clamped so a block never overflows into T/H/planar. EAC alpha
+    searches 16 tables × the multipliers spanning the block range × base ±1, sign-split per pixel; uniform
+    blocks are exact. `WorldTextureCompression.Etc2Rgb`/`Etc2RgbaEac` (alpha block first, as
+    RGBA8_ETC2_EAC requires) use the BC block sizes, so the size decision is shared.
+    `WorldTextureCompressionFamily`, `PreferredFamily` (ETC2 when `Etc2Preferred`), `FamilyOf`, `CanUpload`,
+    `GlInternalFormat`, `BlockBytes` and `ContextLost` replace the BC-only assumptions in the decode service,
+    upload selection (`CanUploadCompressed`), the compressed upload's internal format, the scene's apply-time
+    and post-init RGBA release, and the disk cache. Cached chains of the other family are dropped instead of
+    uploaded (`CachedChainStillWanted`). Tests (`WorldEtc2EncoderTests`) use a reference decoder written from
+    the spec that rejects T/H/planar blocks: 4000 random and gradient blocks (gradient PSNR > 30 dB), solid,
+    two-tone, hand-built differential and EAC words, exact uniform alpha, cut-out alpha preserved across 0.5,
+    and the compressor's block layout. Single-threaded 512² encode: ETC2 RGB 42 ms and RGBA 84 ms, against BC
+    scalar 7 / 20 ms (decode workers split rows across helpers). Desktop hosts are unaffected (`Etc2Preferred`
+    is false under ANGLE/D3D11). Still open: validation on a real GLES device; T/H/planar modes for
+    gradients; ASTC.
 
 - [x] **Parallelize/SIMD terrain and foliage generation; cache or template grass.** Done 2026-12-15.
   Impact **M/L**. `BuildTerrainPatch` (`SecondLifeSceneGeometry.cs:2987-3055`) samples five heights and normalizes per vertex
@@ -1222,9 +1258,12 @@ and x64 SSE, with guarded paths if needed). Rough priority: **H** = measurable s
   Original note: avatar skeleton pose arrays (`CreatePose` ~30 KB/avatar/tick) and animesh palette arrays
   are the remaining animation-tick allocations; pose-array pooling needs the same immutable-publish rule as
   the rigged skin refactor. `animationPublishAllocatedBytes` excluding animesh (~5 KB) is now small.
-- [ ] Follow-up: remote overlay builds merge every included avatar into one mesh and allocate up to ~64 MB
+- [x] Follow-up: remote overlay builds merge every included avatar into one mesh and allocate up to ~64 MB
   per rebuild; per-avatar GPU buffers would make a single avatar's physics/fragment change re-upload only
   that avatar instead of the whole remote overlay.
+  *Closed 2026-12-16:* the per-avatar remote arena exists (`remoteAvatarArena`), but on ANGLE an incremental
+  `BufferSubData` measured 15.2 ms against 3.8 ms for an orphaning full repack, so always-repack is the
+  default, with cached avatars block-copied from pre-packed fragment bytes (performance-todo §10).
 - [x] **Animesh palette sampling throttled to 15 Hz.** The 30 Hz animation tick sampled every animated
   animesh object's pose and palette every tick even though the dynamic mesh consumes them at ~8–10 Hz;
   `AdvanceAvatarAnimations` now samples at most every ~66 ms (or immediately when the playback/revision
@@ -1245,9 +1284,11 @@ and x64 SSE, with guarded paths if needed). Rough priority: **H** = measurable s
   lookup dictionary and merged-group list. Live Ahern steady after these passes: ~48 MB/s total
   allocation (flexible 52 MB/12 s at 8.7 Hz, 0.52 MB / 8 ms per build; remote overlay 246 MB/12 s,
   3.7 MB / 19 ms per build; animation tick 0.79 MB/tick), frame interval 16.7 ms p50 16.7 ms.
-- [ ] Follow-up: avatar overlay/HUD builders still read `scene.AvatarAttachmentSkins` as fallback when
+- [x] Follow-up: avatar overlay/HUD builders still read `scene.AvatarAttachmentSkins` as fallback when
   `AvatarPoses` has no entry (manual tests, pre-pose avatars); the live tick no longer updates that
   dictionary (`attachmentSkinPalettes` on `/status` is 0 in live runs).
+  *Closed 2026-12-16:* kept on purpose. The fallback serves pre-pose avatars and the unit tests, and costs
+  nothing live: the dictionary is empty, so its snapshot is an empty copy.
 
 ## Performance: per-object static-cell fragments and content reuse (2026-12-14)
 
@@ -1281,9 +1322,13 @@ and x64 SSE, with guarded paths if needed). Rough priority: **H** = measurable s
 - [ ] Follow-up: assembly still allocates full cell packed/tags/indices arrays when it does run; dirty-fragment
   patching or pooled per-cell buffers would avoid the remaining ~35 MB LOH write per reassembly. Full initial
   builds are still dominated by object tessellation + fragment packing (`lastStaticPackMs`).
-- [ ] Follow-up: steady-state draw submission (~500+ static batches/frame) and mobile memory (LOH compaction,
+- [x] Follow-up: steady-state draw submission (~500+ static batches/frame) and mobile memory (LOH compaction,
   decode pooling) remain untouched by this round. (2026-12-15: submission cost model measured, static
   arena + sorted opaque submission + auto alpha-mask landed; see the top section. Mobile memory remains.)
+  *2026-12-16:* LOH policy landed: `MemoryBudget` compacts after a region change and after 20 s of input
+  idle when the LOH holds ≥ 1 GB of free space (live 6.4 → 4.5 GB, 1.07 s, while idle). The 84-byte
+  `WorldVertex`, pooled-list trimming and the split overlay pools cut the steady heap 3.9 → 2.6 GB. Further
+  submission work is tracked in the "fewer texture-change events" item at the top.
 
 ## Performance: static scheduling, overlay cadence and selection caching (2026-12-13)
 
@@ -1356,7 +1401,8 @@ and x64 SSE, with guarded paths if needed). Rough priority: **H** = measurable s
   large CPU win. Settled Ahern soak with corrected textures (16.5k objects, streaming stopped):
   `collectGarbage` reduced a 4.55 GB heap to 2.65 GB live (0.66 GB gen2 + 1.98 GB LOH) with zero
   reported fragmentation, but the process kept ~7.8 GB working set; an automatic
-  LOH-compaction/ConserveMemory policy or decode-buffer pooling remains for multi-hour sessions. Idle
+  LOH-compaction/ConserveMemory policy or decode-buffer pooling remains for multi-hour sessions.
+  (*2026-12-16:* the automatic LOH policy landed as the idle compaction; see performance-todo §11.) Idle
   p50 34.4 ms (29 FPS); the earlier 43.1 ms sample included the decode/alpha regression. Walking p50
   51.2 ms with one 2.8 s camera build per 8.3 s interval.
 
@@ -1496,12 +1542,23 @@ and x64 SSE, with guarded paths if needed). Rough priority: **H** = measurable s
   Mirror/probe captures keep the single sorted list because they have no refraction copy.
   `drawStats.transparentPreWaterBatches`/`transparentPostWaterBatches` expose the split; live Ahern
   above water reported 0 pre / 179 post and an underwater camera rendered correctly.
-- [ ] **Renderer gaps found by the official-source audit, not yet implemented:** screen-space
-  reflections. The camera-following default reflection probe and a cosine-convolved diffuse
-  irradiance approximation (stored in the probe cubes' top mips) are implemented. SSR is gated by
-  the forward renderer's lack of a G-buffer/scene-color sampler: the world shader is at the ES 3.0
-  16-sampler limit, so a faithful screen-space march needs an architecture change (deferred buffer or
-  a freed sampler), not a drop-in pass. (FXAA and SMAA are implemented; the official
+- [x] **Renderer gaps found by the official-source audit:** screen-space reflections. Done 2026-12-16:
+  official `RenderScreenSpaceReflections` (default off upstream and here; Preferences > World "Use
+  screen-space reflections", `/input {"action":"ssr","enabled":true}`, status
+  `renderer.draw.screenSpaceReflections`). The terrain sampler aliasing freed the slots. Like upstream, the
+  march reads the previous frame: `copyScreenSpaceReflections` runs first in the post chain and packs the HDR
+  scene colour (rgb) and linear view depth (a) into one RGBA16F texture (one extra sampler, 0.03 ms CPU), and
+  the world shader ports class3 `screenSpaceReflUtil.glsl` (traceScreenRay with binary search, adaptive and
+  exponential steps; tapScreenSpaceReflection's vignette, glossiness gate and four Poisson-jittered rays) in
+  world space, with the previous view-projection standing in for `inv_modelview_delta` + projection. It mixes
+  into the PBR radiance and both legacy gloss/environment terms before the mirror (hero) probe, as
+  `sampleReflectionProbes(Legacy)` does; alpha-blended faces tap at full glossiness and scale by it. Captures,
+  probes, mirrors, water reflection and impostor bakes run with it off (`!gCubeSnapshot`). Requires the HDR
+  scene target. Forward-pass cost: every shaded fragment traces (upstream: once per pixel), so a guard skips
+  fragments the previous frame showed hidden (`occlusionGuard`, default on): fixture GPU scene 8.2 ms off →
+  16.0–16.3 ms SSR without the guard → 11.4–14.4 ms with it. Render regression (SSR off) pixel-identical.
+  Known difference: the scene depth is 16-bit, so hits beyond ~10 m are less stable than upstream's 24-bit
+  depth. (FXAA and SMAA are implemented; the official
   `RenderFSAASamples` selects the SMAA quality preset, not hardware MSAA, and the deferred pipeline
   has no multisampled target path, so MSAA is not an official feature to port.)
 
@@ -5459,3 +5516,14 @@ These are verified repairs, not a claim of full viewer parity. PBR terrain, GLTF
   f/9/50 mm lens produces the subtle effect the official defaults imply. The six-view regression
   passes with DoF off (the default and baseline state); 1,137 Avalonia tests pass (new DoF shader
   source test included).
+
+## Start-up: shader program binary cache (2026-12-16)
+
+- [x] **The world program took 10-40 s to link on every start.** ANGLE translates GLSL ES to HLSL and runs the
+  D3D compiler at link time; the ~116 KB world fragment shader dominated (`Slow shader program link.` events
+  showed 10.3 s idle, 32 s under load, and the pre-parity build was the same order). `GlProgramBinaryCache`
+  stores every linked program with `glGetProgramBinary` (retrievable hint set before the link; file write off the
+  render thread) under `%LOCALAPPDATA%\LibFopSLop\viewer\shader-cache`, keyed by GL_RENDERER + GL_VERSION and
+  the exact sources, and loads it with `glProgramBinary` on the next start (rejected binaries are deleted and
+  rebuilt). Fixture: first frames after `selectWorld` 11.9 s cold -> 0.7 s warm; 19 programs load in ~9 ms;
+  render regression byte-identical with the cached binaries. `frameLoop.shaderProgramCache` reports the counters.

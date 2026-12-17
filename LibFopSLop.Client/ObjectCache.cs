@@ -35,6 +35,21 @@ namespace LibFopSLop.Client
 
         void Remove(ulong regionHandle, uint localId);
 
+        /// <summary>
+        /// Persists the latest GLTF material override message of a local id (LLVOCache generic extras,
+        /// LLViewerRegion::cacheFullUpdateGLTFOverride); null erases it. Removing the row erases it too.
+        /// </summary>
+        void StoreMaterialOverride(ulong regionHandle, uint localId, byte[]? message)
+        {
+        }
+
+        /// <summary>The stored override message for a local id restored from this cache.</summary>
+        bool TryGetMaterialOverride(ulong regionHandle, uint localId, out byte[] message)
+        {
+            message = [];
+            return false;
+        }
+
         /// <summary>Writes dirty regions to disk. Safe to call from any thread.</summary>
         void Flush();
     }
@@ -116,9 +131,10 @@ namespace LibFopSLop.Client
                     // parent id may now name a different object, so the rows are dropped and rewritten under the
                     // new id.
                     region.CacheId = cacheId;
-                    if (region.Rows.Count > 0)
+                    if (region.Rows.Count > 0 || region.MaterialOverrides.Count > 0)
                     {
                         region.Rows.Clear();
+                        region.MaterialOverrides.Clear();
                         MarkDirtyLocked(regionHandle);
                     }
                 }
@@ -188,11 +204,61 @@ namespace LibFopSLop.Client
                     return;
                 }
 
-                if (region.Rows.Remove(localId) == true)
+                if (region.Rows.Remove(localId) | region.MaterialOverrides.Remove(localId))
                 {
                     MarkDirtyLocked(regionHandle);
                 }
             }
+        }
+
+        public void StoreMaterialOverride(ulong regionHandle, uint localId, byte[]? message)
+        {
+            if (regionHandle == 0 || localId == 0)
+            {
+                return;
+            }
+
+            lock (_gate)
+            {
+                if (_disposed == true)
+                {
+                    return;
+                }
+
+                var region = EnsureLoadedLocked(regionHandle);
+                if (message is null || message.Length == 0)
+                {
+                    if (region.MaterialOverrides.Remove(localId))
+                    {
+                        MarkDirtyLocked(regionHandle);
+                    }
+
+                    return;
+                }
+
+                if (region.MaterialOverrides.TryGetValue(localId, out var existing) && existing.AsSpan().SequenceEqual(message))
+                {
+                    return;
+                }
+
+                region.MaterialOverrides[localId] = message;
+                MarkDirtyLocked(regionHandle);
+            }
+        }
+
+        public bool TryGetMaterialOverride(ulong regionHandle, uint localId, out byte[] message)
+        {
+            lock (_gate)
+            {
+                if (EnsureLoadedLocked(regionHandle).MaterialOverrides.TryGetValue(localId, out var stored))
+                {
+                    message = stored;
+                    return true;
+                }
+            }
+
+            message = [];
+            return false;
         }
 
         /// <summary>Writes every dirty region now.</summary>
@@ -259,12 +325,23 @@ namespace LibFopSLop.Client
                         });
                     }
 
+                    List<CacheOverrideFile>? overrides = null;
+                    foreach (var pair in region.MaterialOverrides)
+                    {
+                        (overrides ??= new List<CacheOverrideFile>(region.MaterialOverrides.Count)).Add(new CacheOverrideFile
+                        {
+                            LocalId = pair.Key,
+                            Message = pair.Value,
+                        });
+                    }
+
                     writes.Add((handle, new CacheFile
                     {
                         Version = FormatVersion,
                         RegionHandle = handle,
                         CacheId = region.CacheId,
                         Objects = rows,
+                        MaterialOverrides = overrides,
                     }));
                 }
             }
@@ -337,11 +414,20 @@ namespace LibFopSLop.Client
                         region.Rows[row.LocalId] = new CacheRowState(row.Crc, snapshot);
                     }
                 }
+
+                foreach (var entry in cached.MaterialOverrides ?? [])
+                {
+                    if (entry.LocalId != 0 && entry.Message is { Length: > 0 } message)
+                    {
+                        region.MaterialOverrides[entry.LocalId] = message;
+                    }
+                }
             }
             catch (Exception exception) when (IsStorageFailure(exception) || exception is JsonException)
             {
                 // A corrupt or unreadable file behaves like an empty cache; the next session can replace it.
                 region.Rows.Clear();
+                region.MaterialOverrides.Clear();
             }
 
             return region;
@@ -467,6 +553,9 @@ namespace LibFopSLop.Client
         {
             public Dictionary<uint, CacheRowState> Rows { get; } = [];
 
+            /// <summary>The latest raw GLTF override message per local id (generic extras).</summary>
+            public Dictionary<uint, byte[]> MaterialOverrides { get; } = [];
+
             /// <summary>The RegionHandshake CacheID the rows belong to.</summary>
             public Guid CacheId { get; set; }
         }
@@ -479,6 +568,15 @@ namespace LibFopSLop.Client
             public ulong RegionHandle { get; set; }
             public Guid CacheId { get; set; }
             public List<CacheRowFile> Objects { get; set; } = [];
+
+            // Optional: files written before overrides were persisted simply have none.
+            public List<CacheOverrideFile>? MaterialOverrides { get; set; }
+        }
+
+        private sealed class CacheOverrideFile
+        {
+            public uint LocalId { get; set; }
+            public byte[]? Message { get; set; }
         }
 
         private sealed class CacheRowFile

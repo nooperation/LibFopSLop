@@ -202,8 +202,26 @@ namespace LibFopSLop.Avalonia.World
         /// </summary>
         public bool WaterExclusion { get; init; }
 
-        /// <summary>The prim's TextureAnim block, applied only to legacy texture-entry transforms.</summary>
+        /// <summary>
+        /// The prim's TextureAnim block on the faces it targets. Legacy faces fold it into the base
+        /// transform; PBR faces apply it to the surface UV before every glTF transform
+        /// (textureUtilV.glsl texture_transform, sl_animation_transform first).
+        /// </summary>
         public WorldTextureAnimation? TextureAnimation { get; init; }
+
+        /// <summary>
+        /// True on every face of a prim that has a texture animation, targeted or not. With a legacy
+        /// material the normal and specular maps then use the diffuse transform (llface.cpp tex_anim:
+        /// "override specular and normal map tex coords with diffuse texcoords").
+        /// </summary>
+        public bool PrimTextureAnimated { get; init; }
+
+        /// <summary>
+        /// The TextureEntry repeat/offset/rotation (raw, not centred) kept on a PBR face, whose own
+        /// transform fields hold the glTF base-colour transform. LLVOVolume::animateTextures takes
+        /// the channels the animation does not drive from it.
+        /// </summary>
+        public WorldTextureTransform? TextureEntryTransform { get; init; }
 
         public int TextureCoordinateSet { get; init; }
 
@@ -325,10 +343,11 @@ namespace LibFopSLop.Avalonia.World
         /// alpha in the pipeline if &lt; 100% transparent"). It stays pickable and is drawn only by the
         /// Highlight Transparent overlay (LLDrawPoolAlpha::sShowDebugAlpha). Mask faces go to the
         /// simple pool officially, so they are not included; neither are water or invisiprim faces.
+        /// Opaque faces (including opaque PBR with base-colour alpha 0) ignore alpha and are drawn.
         /// </summary>
         public bool IsFullyTransparent => Color.W <= 0f
             && Glow <= 0f
-            && AlphaMode != WorldAlphaMode.Mask
+            && AlphaMode == WorldAlphaMode.Blend
             && IsWater == false
             && WaterExclusion == false;
 
@@ -379,6 +398,34 @@ namespace LibFopSLop.Avalonia.World
                 ? transform.Apply(coordinates)
                 : transform.ApplyGltf(coordinates);
         }
+
+        /// <summary>
+        /// The texture-animation matrix of a PBR face (texture_matrix0) in the shader's legacy
+        /// rotate-then-scale form, applied to the SL surface UV before the glTF transforms; false when
+        /// the face is legacy (its base transform already carries the animation) or not animated.
+        /// </summary>
+        public bool TryGetPbrTextureAnimationTransform(float animationTime, out WorldTextureTransform transform)
+        {
+            if (UsesCenteredTextureTransform == true
+                || TextureAnimation is not { } animation
+                || (animation.Mode & WorldTextureAnimation.On) == 0)
+            {
+                transform = WorldTextureTransform.Identity;
+                return false;
+            }
+
+            var animated = animation.Animate(TextureEntryTransform ?? WorldTextureTransform.Identity, animationTime);
+            transform = CenterLegacyTextureTransform(animated.Scale, animated.Offset, animated.Rotation);
+            return true;
+        }
+
+        /// <summary>
+        /// True when a legacy material's normal and specular maps must follow the diffuse transform
+        /// because the prim has a texture animation (llface.cpp:1660-1664, materialV.glsl:91-98).
+        /// </summary>
+        public bool MapsFollowBaseTransform => UsesCenteredTextureTransform
+            && LegacyMaterialId != Guid.Empty
+            && (PrimTextureAnimated || TextureAnimation is not null);
 
         /// <summary>Like <see cref="GetShaderTextureTransform()"/> with the prim's texture animation applied.</summary>
         public WorldTextureTransform GetShaderTextureTransform(float animationTime)
@@ -520,7 +567,14 @@ namespace LibFopSLop.Avalonia.World
         float CosineOuter,
         float Focus,
         float Ambiance,
-        float ProjectorRange = 0f);
+        float ProjectorRange = 0f)
+    {
+        /// <summary>Source object id: keys the per-frame selection and its fade (pipeline.cpp calcNearbyLights).</summary>
+        public Guid ObjectId { get; init; }
+
+        /// <summary>True for a light on a moving object (calc_light_dist gives ACTIVE drawables priority).</summary>
+        public bool IsMoving { get; init; }
+    }
 
     /// <summary>Scripted reflection-probe parameters; flags are box 0x1, dynamic 0x2 and mirror 0x4.</summary>
     public sealed record WorldReflectionProbeParameters(float Ambiance, float ClipDistance, byte Flags);
@@ -701,6 +755,19 @@ namespace LibFopSLop.Avalonia.World
 
         /// <summary>The palette index that this batch's per-vertex joints are relative to (<see cref="WorldVertexSkin"/>).</summary>
         public int SkinBase { get; init; }
+
+        /// <summary>
+        /// True when LLFace::canRenderAsMask's context gates pass for every face in this batch (not rigged, not a
+        /// HUD), so a texture that arrives after the build may switch it to the alpha-tested pass in place.
+        /// </summary>
+        public bool AllowAutoMask { get; init; }
+
+        /// <summary>
+        /// Avatar body or rigged attachment geometry. The official pick never tests it (LLVOVolume skips rigged faces
+        /// unless pick_rigged, and LLVOAvatar::lineSegmentIntersect tests collision volumes instead), so mesh picks
+        /// skip these batches and <see cref="WorldAvatarVolumePicker"/> hits the avatar.
+        /// </summary>
+        public bool AvatarVolumePicked { get; init; }
 
         /// <summary>Set when the terrain batch renders PBR swatches; TerrainTextureIds then hold the channel atlases.</summary>
         public WorldTerrainPbrLayers? TerrainPbr { get; init; }

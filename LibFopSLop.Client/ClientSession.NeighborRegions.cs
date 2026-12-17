@@ -607,6 +607,7 @@ namespace LibFopSLop.Client
                     break;
                 }
                 case MessageId.KillObject:
+                    ForgetMaterialOverrides(packet, regionHandle);
                     Objects.Observe(packet, regionHandle);
                     _scene.Observe(packet, regionHandle);
                     break;

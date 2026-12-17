@@ -130,6 +130,12 @@ namespace LibFopSLop.Avalonia.Services
         public bool WorldDepthOfField { get; set; }
 
         /// <summary>
+        /// Official RenderScreenSpaceReflections (default off): glossy surfaces march the previous frame's
+        /// HDR colour and depth for reflections of nearby dynamic content. Needs the HDR tone-map target.
+        /// </summary>
+        public bool WorldScreenSpaceReflections { get; set; }
+
+        /// <summary>
         /// AMD FidelityFX contrast-adaptive sharpening strength (official RenderCASSharpness) applied
         /// at the end of the HDR post chain, in [0, 1]; 0 disables. The official default is 0.4; this
         /// client ships off by default so stored render regression baselines keep their look.

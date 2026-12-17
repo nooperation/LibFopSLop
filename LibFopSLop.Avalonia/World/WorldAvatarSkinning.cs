@@ -482,7 +482,8 @@ namespace LibFopSLop.Avalonia.World
             Func<int, Vector3> rootPosition,
             WorldSkinResolveScratch scratch,
             float maxDistance = float.PositiveInfinity,
-            float[]? paletteArray = null)
+            float[]? paletteArray = null,
+            bool skipVolumePicked = false)
         {
             ArgumentNullException.ThrowIfNull(mesh);
             ArgumentNullException.ThrowIfNull(rootPosition);
@@ -523,7 +524,7 @@ namespace LibFopSLop.Avalonia.World
             {
                 var start = Math.Max(0, batch.StartIndex);
                 var end = Math.Min(indices.Length, batch.StartIndex + batch.IndexCount);
-                if (end <= start)
+                if (end <= start || (skipVolumePicked && batch.AvatarVolumePicked))
                 {
                     continue;
                 }

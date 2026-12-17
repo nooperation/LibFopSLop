@@ -613,10 +613,8 @@ namespace LibFopSLop.Avalonia.Controls
                 var represented = extractedGeometry.ModelObjectIds.Count == 0
                     ? null
                     : new HashSet<Guid>(extractedGeometry.ModelObjectIds);
-                // The static cache is re-extracted after every streaming cell upload, so avoid a full
-                // scene capture unless a selected root's own triangles are missing and its family must
-                // be checked for a merged/represented member.
-                IReadOnlyList<WorldSceneObject>? sceneObjects = null;
+                // A selected root whose own triangles are missing is checked for a merged/represented
+                // family member through the scene's linkset index (no full capture).
                 var bounds = WorldSelectionMesh.Empty;
                 foreach (var selected in roots)
                 {
@@ -626,10 +624,9 @@ namespace LibFopSLop.Avalonia.Controls
                         && represented is not null
                         && represented.Contains(selected.Id) == false)
                     {
-                        sceneObjects ??= Scene?.Capture(includeAttachmentState: false).Objects;
-                        if (sceneObjects is not null)
+                        if (Scene is { } familyScene)
                         {
-                            var family = WorldSelectionGeometry.CollectFamily(sceneObjects, selected.Id);
+                            var family = familyScene.CollectSelectionFamilies([selected.Id]);
                             needsBounds = family.Any(id => represented.Contains(id)) == false;
                         }
                     }
@@ -736,9 +733,7 @@ namespace LibFopSLop.Avalonia.Controls
                 return _selectionRoots.Keys.Order().ToArray();
             }
 
-            return WorldSelectionGeometry.CollectFamilies(
-                scene.Capture(includeAttachmentState: false).Objects,
-                _selectionRoots.Keys);
+            return scene.CollectSelectionFamilies(_selectionRoots.Keys);
         }
 
         /// <summary>Re-expands every selected root's linkset after the selection set changes.</summary>

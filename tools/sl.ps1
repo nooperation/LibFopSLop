@@ -434,11 +434,15 @@ try {
             $gpuSun = $null
             $gpuSpot = $null
             $gpuPost = $null
+            $gpuAlpha = $null
+            $gpuImpostor = $null
             if ($gpuSupported) {
                 $gpuScene = $gpu.SceneMilliseconds
                 $gpuSun = $gpu.ShadowMilliseconds
                 $gpuSpot = $gpu.SpotShadowMilliseconds
                 $gpuPost = $gpu.PostMilliseconds
+                $gpuAlpha = $gpu.SceneAlphaMilliseconds
+                $gpuImpostor = $gpu.ImpostorMilliseconds
             }
 
             $result = [ordered]@{
@@ -465,6 +469,8 @@ try {
                 gpuSunMs = $gpuSun
                 gpuSpotMs = $gpuSpot
                 gpuPostMs = $gpuPost
+                gpuAlphaMs = $gpuAlpha
+                gpuImpostorMs = $gpuImpostor
             }
 
             if ($Json) {
@@ -478,7 +484,7 @@ try {
             Write-Output ('cpu ms  render {0:N1}  scene {1:N1}  shadow {2:N1}  spot {3:N1}  particles {4:N1}  upload {5:N1}/{6:N1}' -f `
                 $timing.AverageRenderMs, $stages.SceneMilliseconds, $stages.ShadowMilliseconds, $stages.SpotShadowMilliseconds, $stages.ParticleMilliseconds, $stages.MeshUploadMilliseconds, $stages.TextureUploadMilliseconds)
             if ($gpuSupported) {
-                Write-Output ('gpu ms  scene {0:N2}  sun {1:N2}  spot {2:N2}  post {3:N2}' -f $gpuScene, $gpuSun, $gpuSpot, $gpuPost)
+                Write-Output ('gpu ms  scene {0:N2}  alpha {4:N2}  impostor {5:N2}  sun {1:N2}  spot {2:N2}  post {3:N2}' -f $gpuScene, $gpuSun, $gpuSpot, $gpuPost, $gpuAlpha, $gpuImpostor)
             }
             else {
                 Write-Output 'gpu ms  unavailable (use -GpuTiming on a driver with EXT_disjoint_timer_query)'

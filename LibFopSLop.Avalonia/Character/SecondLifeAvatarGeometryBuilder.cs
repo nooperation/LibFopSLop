@@ -48,6 +48,29 @@ namespace LibFopSLop.Avalonia.Character
 
         public static Guid BakedHair { get; } = new("09aac1fb-6bce-0bee-7d44-caac6dbb6c63");
 
+        /// <summary>IMG_USE_BAKED_LEFTARM (indra_constants.cpp); universal-wearable bake slot.</summary>
+        public static Guid BakedLeftArm { get; } = new("ff62763f-d60a-9855-890b-0c96f8f8cd98");
+
+        /// <summary>IMG_USE_BAKED_LEFTLEG; universal-wearable bake slot.</summary>
+        public static Guid BakedLeftLeg { get; } = new("8e915e25-31d1-cc95-ae08-d58a47488251");
+
+        /// <summary>IMG_USE_BAKED_AUX1; universal-wearable bake slot.</summary>
+        public static Guid BakedAux1 { get; } = new("9742065b-19b5-297c-858a-29711d539043");
+
+        /// <summary>IMG_USE_BAKED_AUX2; universal-wearable bake slot.</summary>
+        public static Guid BakedAux2 { get; } = new("03642e83-2bd1-4eb9-34b4-4c47ed586d2d");
+
+        /// <summary>IMG_USE_BAKED_AUX3; universal-wearable bake slot.</summary>
+        public static Guid BakedAux3 { get; } = new("edd51b77-fc10-ce7a-4b3d-011dfc349e4f");
+
+        /// <summary>Avatar texture-entry faces of the universal bakes (TEX_LEFT_ARM_BAKED .. TEX_AUX3_BAKED,
+        /// llavatarappearancedefines.h). No classic body mesh draws them; only Bakes-on-Mesh faces do.</summary>
+        public const int LeftArmBakedFace = 40;
+        public const int LeftLegBakedFace = 41;
+        public const int Aux1BakedFace = 42;
+        public const int Aux2BakedFace = 43;
+        public const int Aux3BakedFace = 44;
+
         /// <summary>IMG_DEFAULT, the placeholder the official viewer shows for a texture it has no id for.</summary>
         public static Guid ImageDefault { get; } = new("d2114404-dd59-4a4d-8e6c-49359e91bbf0");
 
@@ -101,6 +124,31 @@ namespace LibFopSLop.Avalonia.Character
             if (textureId == BakedHair)
             {
                 face = SecondLifeAvatarGeometryBuilder.HairMaterialFace;
+                return true;
+            }
+            if (textureId == BakedLeftArm)
+            {
+                face = LeftArmBakedFace;
+                return true;
+            }
+            if (textureId == BakedLeftLeg)
+            {
+                face = LeftLegBakedFace;
+                return true;
+            }
+            if (textureId == BakedAux1)
+            {
+                face = Aux1BakedFace;
+                return true;
+            }
+            if (textureId == BakedAux2)
+            {
+                face = Aux2BakedFace;
+                return true;
+            }
+            if (textureId == BakedAux3)
+            {
+                face = Aux3BakedFace;
                 return true;
             }
 

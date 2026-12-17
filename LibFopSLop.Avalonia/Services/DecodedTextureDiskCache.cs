@@ -186,7 +186,7 @@ namespace LibFopSLop.Avalonia.Services
                 || (long)width * height * 4 != rgbaLength
                 || mipCount < 0
                 || mipCount > MaximumMipCount
-                || compression is < (int)WorldTextureCompression.None or > (int)WorldTextureCompression.Bc3
+                || compression is < (int)WorldTextureCompression.None or > (int)WorldTextureCompression.Etc2RgbaEac
                 || (compression == (int)WorldTextureCompression.None
                     ? compressedLevelCount != 0
                     : compressedLevelCount is < 1 or > MaximumMipCount + 1))
@@ -369,7 +369,10 @@ namespace LibFopSLop.Avalonia.Services
             if (texture.Compressed is not { } compressed
                 || compressed.Width != texture.Width
                 || compressed.Height != texture.Height
-                || compressed.Format is not (WorldTextureCompression.Bc1 or WorldTextureCompression.Bc3)
+                || compressed.Format is not (WorldTextureCompression.Bc1
+                    or WorldTextureCompression.Bc3
+                    or WorldTextureCompression.Etc2Rgb
+                    or WorldTextureCompression.Etc2RgbaEac)
                 || compressed.Levels.Count is < 1 or > MaximumMipCount + 1)
             {
                 return null;

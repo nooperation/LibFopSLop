@@ -19,7 +19,9 @@ namespace LibFopSLop.Avalonia.World
     /// Draws llSetText hover text into a bitmap for the screen-space text pass. The official viewer
     /// renders object text through LLHUDText in the object's TextColor (with the wire alpha un-flipped
     /// by the client) plus a black drop shadow; this factory bakes the colored text and shadow into a
-    /// transparent bitmap so the pass draws one textured quad.
+    /// transparent bitmap so the pass draws one textured quad. Like LLHUDText every line is centred,
+    /// long lines wrap on word boundaries at 1000 px with no ellipsis (HUD_TEXT_MAX_WIDTH_NO_BUBBLE,
+    /// llhudtext.cpp:55,279-290), and the 1 px drop shadow uses the text alpha (llhudtext.cpp:135).
     /// </summary>
     public static class WorldHoverTextTextureFactory
     {
@@ -29,7 +31,7 @@ namespace LibFopSLop.Avalonia.World
         private const double ShadowOffset = 1;
         private const double Padding = 2;
         private const double LineGap = 1;
-        private const double MaximumTextWidth = 240;
+        private const double MaximumTextWidth = 1000;
 
         /// <summary>
         /// Rasterizes the text at <paramref name="pixelScale"/> device pixels per DIP. Returns null for
@@ -54,21 +56,28 @@ namespace LibFopSLop.Avalonia.World
                 ToByte(color.X),
                 ToByte(color.Y),
                 ToByte(color.Z)));
-            // LLHUDText draws a black shadow behind the colored text; keep it translucent so dense
-            // scenes do not read as black blocks.
-            var shadow = new ImmutableSolidColorBrush(Color.FromArgb(ToByte(alpha * 0.8f), 0, 0, 0));
+            // LLHUDText's drop shadow is black at the text alpha.
+            var shadow = new ImmutableSolidColorBrush(Color.FromArgb(ToByte(alpha), 0, 0, 0));
 
             var lines = text.Replace("\r", string.Empty, StringComparison.Ordinal)
                 .Split('\n');
-            var formatted = new List<FormattedText>(lines.Length);
+            // First pass: wrap each line at the 1000 px limit to find the widest wrapped line.
             var width = 0.0;
+            foreach (var line in lines)
+            {
+                width = Math.Max(width, CreateText(line, brush, scale, MaximumTextWidth * scale).Width);
+            }
+
+            // Second pass: lay every line out centred in that width. Greedy wrapping at a limit no
+            // smaller than the widest wrapped line keeps the same breaks as the 1000 px pass.
+            var layoutWidth = Math.Max(1.0, Math.Ceiling(width));
+            var formatted = new List<FormattedText>(lines.Length);
             var height = 0.0;
             var first = true;
             foreach (var line in lines)
             {
-                var entry = CreateText(line, brush, scale);
+                var entry = CreateText(line, brush, scale, layoutWidth);
                 formatted.Add(entry);
-                width = Math.Max(width, entry.Width);
                 height += first ? entry.Height : LineGap * scale + entry.Height;
                 first = false;
             }
@@ -78,7 +87,7 @@ namespace LibFopSLop.Avalonia.World
                 return null;
             }
 
-            var bitmapWidth = Math.Max(1, (int)Math.Ceiling(width + 2 * Padding * scale + ShadowOffset * scale));
+            var bitmapWidth = Math.Max(1, (int)Math.Ceiling(layoutWidth + 2 * Padding * scale + ShadowOffset * scale));
             var bitmapHeight = Math.Max(1, (int)Math.Ceiling(height + 2 * Padding * scale + ShadowOffset * scale));
             var pixelSize = new PixelSize(bitmapWidth, bitmapHeight);
             using var renderTarget = new RenderTargetBitmap(pixelSize, new global::Avalonia.Vector(96, 96));
@@ -89,7 +98,7 @@ namespace LibFopSLop.Avalonia.World
                 {
                     var entry = formatted[lineIndex];
                     var x = Padding * scale;
-                    var shadowed = CreateText(lines[lineIndex], shadow, scale);
+                    var shadowed = CreateText(lines[lineIndex], shadow, scale, layoutWidth);
                     context.DrawText(shadowed, new Point(x + ShadowOffset * scale, y + ShadowOffset * scale));
                     context.DrawText(entry, new Point(x, y));
                     y += entry.Height;
@@ -106,7 +115,7 @@ namespace LibFopSLop.Avalonia.World
             return new WorldHoverTextTextureData(bitmapWidth, bitmapHeight, WorldNameTagTextureFactory.CopyRgba(framebuffer, bitmapWidth, bitmapHeight));
         }
 
-        private static FormattedText CreateText(string text, IBrush brush, double scale)
+        private static FormattedText CreateText(string text, IBrush brush, double scale, double maximumWidth)
         {
             var formatted = new FormattedText(
                 text.Length == 0 ? " " : text,
@@ -114,14 +123,12 @@ namespace LibFopSLop.Avalonia.World
                 FlowDirection.LeftToRight,
                 Typeface.Default,
                 FontSize * scale,
-                brush);
-            var maximumWidth = MaximumTextWidth * scale;
-            if (formatted.Width > maximumWidth)
+                brush)
             {
-                formatted.MaxTextWidth = maximumWidth;
-                formatted.Trimming = TextTrimming.CharacterEllipsis;
-            }
-
+                // Word-boundary wrapping (maxDrawableChars WORD_BOUNDARY_IF_POSSIBLE), centred lines.
+                MaxTextWidth = maximumWidth,
+                TextAlignment = TextAlignment.Center,
+            };
             return formatted;
         }
 

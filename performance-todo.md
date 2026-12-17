@@ -19,10 +19,14 @@ payoff. Each one names the current behaviour (with code locations) and the viewe
 - [x] **FXAA no longer works on raw linear HDR.** The single-pass FXAA compresses taps with the reversible
   `c / (1 + e*luma)` map (e = exposure), finds edges on sqrt of the compressed luma and expands the resolved
   colour before the display transform, approximating the official tonemap-then-FXAA order without extra passes.
-- [ ] **Impostor bake cadence vs official.** Official avatars rebake only on view-angle/distance(10%)/extents
+- [x] **Impostor bake cadence vs official.** Official avatars rebake only on view-angle/distance(10%)/extents
   (5 cm) changes checked every 32–64 frames (`LLVOAvatar::computeUpdatePeriod`, `updateCharacter`); ours uses
   a `0.15 + d/60` s timer plus 4°/0.3 m triggers with a 0.2 s floor. Live bake cost was 1.3 ms; tune only if a
   crowd capture shows bakes in the frame budget.
+  *Done 2026-12-16:* the distance-scaled timer is gone. Cards re-bake on the official 10% eye-distance change
+  (`TakenDistance`), the 4° view turn, a 0.3 m move, or a 2 s pose refresh that stands in for the 5 cm extents
+  check (scanning bounds every frame would cost more than a bake). Live Ahern, 4–5 cards: idle 1.95 bakes/s
+  (one per card per 2 s; the old timer gave ~4–9/s), orbiting 5.6 → 3.5 bakes/s, ~0.5 ms per bake.
 
 ## Progress 2026-12-13
 
@@ -1513,7 +1517,9 @@ before and after each fix.
     `GroupBy`/`ToDictionary` over every object on each 300 ms avatar flush.
   - It also ignores the region handle, so neighbour-region local ids can collide (a correctness issue too).
   - Use `ObjectController.TryGetWorldTransform`.
-- [~] **Per-packet allocations in decode and receive.** Impact **L/M**. *Partly done 2026-12-15:* the zero-code
+- [x] **Per-packet allocations in decode and receive.** Impact **L/M**. *Closed 2026-12-16:* the exact-length
+  datagram copy is ~0.5 MB/s of short-lived gen0 arrays at a busy region's packet rate, against 100+ MB/s from
+  the renderer, so a client-wide ownership change for pooling is not worth its risk. *Partly done 2026-12-15:* the zero-code
   expansion uses a per-thread scratch buffer instead of a zero-filled 8 KB `stackalloc` (no unsafe/SkipLocalsInit
   needed), ack-less packets use `Array.Empty<uint>()`, and `ObserveAcks` skips both `RemoveWhere` closures when the
   sets are empty. Remaining: the `DatagramHub` per-datagram `ToArray` and `IPEndPoint` (needs pooled ownership
@@ -1632,11 +1638,31 @@ against the code. The seated-avatar and material-override object copies are in s
 Goal: a steady 60 FPS during interaction, not only with an idle camera. Measure each case live in Ahern with
 `/frames` (per-frame CPU stages, allocations, gen0) and `/status.renderer.stagesAverage`, A/B within one session.
 
-- [ ] **Camera rotation (orbit, mouselook, arrow-key turn).** Check for per-frame work keyed on the view
+- [x] **Camera rotation (orbit, mouselook, arrow-key turn).** Check for per-frame work keyed on the view
   direction: frustum-culling cost, transparent re-sorting, LOD/texture demand rescans, shadow cascade refits,
   impostor/probe refreshes and static-cell visibility churn. Record the worst frame and p95 while turning
   continuously for 10 s.
-- [ ] **Selecting an object in-world.** Click selection, Shift multi-select, the Edit window and the move
+  *Measured 2026-12-16 (live Ahern, `benchmark` action, 10 s):* idle p50 16.8 / p95 41.5 ms, render 10.4 ms;
+  orbiting the avatar-following camera p50 17.0 / p95 50.2 ms, render 11.7 ms (cull 0.5 ms, no static rebuilds),
+  so pure rotation adds little. Orbiting a camera parked 46 m out (the eye sweeps a ~90 m circle) was the bad
+  case: p95 108 ms, 400 ms worst, 128 MB/s allocated, because remote avatars left and re-entered range and
+  `PruneNotIncluded` dropped their fragments at once, so every return re-tessellated the crowd (1.5 s,
+  250 MB per build: 200 MB overlay + 58 MB pack; new `lastRemoteAvatarOverlayAllocBytes`/`PackAllocBytes`).
+  *Fixed:* excluded fragments are kept for 30 s within a 64 MB budget, longest-excluded evicted first
+  (`AvatarFragmentCache.RetentionSeconds`/`RetentionByteBudget`, `remoteAvatarFragmentsRetained`;
+  `ExcludedAvatarFragmentsAreRetainedForAGracePeriodWithinTheBudget`). Live far→near return build
+  1.5 s → 0.21–0.63 s. Follow-ups: (a) a remote avatar fragment averages ~13 MB (12 fragments = 161 MB:
+  CPU vertices + skins + packed GPU bytes held side by side), so only ~5 fit the budget; (b) a 0→800k
+  vertex transition still allocates ~150 MB of merged output arrays because `ToArrayOrReuse` reuses only
+  on an exact length match.
+  *2026-12-16:* (a) measured with the new `/memory renderer.avatarFragmentUsed`: 11 fragments, 1.03M
+  vertices, 197 MB used against 191 MiB capacity, so there is no growth slack. Per vertex: 84 B vertex
+  (44%), 56 B packed (29%), 32 B skin (17%), plus indices (10%). Storing the skin in its 16 B packed
+  joint+fraction form would save ~8%, but that form is lossy (weights clamped to 0.001–0.999) and changes
+  CPU skinning results; not done. (b) stays: making `WorldMesh` carry a vertex count shorter than its
+  array touches ~64 `Vertices.Length` sites. Its LOH cost (1.5 GB of free space committed) is now
+  reclaimed by the idle compaction below instead.
+- [x] **Selecting an object in-world.** Click selection, Shift multi-select, the Edit window and the move
   manipulator: check for hitches from silhouette/highlight builds, properties requests, selection-geometry
   rebuilds and any static-cell invalidation triggered by selection.
   *Progress 2026-12-15:* `/status renderer.selectionTiming` (per-click stage attribution: pick, commit,
@@ -1647,13 +1673,42 @@ Goal: a steady 60 FPS during interaction, not only with an idle camera. Measure 
   skips batches whose sphere starts beyond the confirmed static hit (remote crowd 94–137 ms → 0.3–12 ms);
   the resolve scratch is grow-only (it reallocated ~56 MB on the LOH per overlay rebuild); large resolves
   skin in parallel on free work-budget slots; the overlay triangle loop no longer searches every batch per
-  triangle (O(T×B) → cursor). Clicks now 46–108 ms pick + 8–34 ms commit. Remaining: (1) the self avatar
-  is still resolved on most clicks because the camera ray grazes it — the official avatar pick tests
-  collision volumes, not the skinned mesh (LLVOAvatar::lineSegmentIntersect), which would remove this;
-  (2) the static pick (4–9 ms) and the 3 remaining distinct picks (transparent, visible, terrain) could
-  share one ray traversal; (3) `RebuildSelectionFamily` captures the whole scene per click; (4) highlight
-  extraction scans the whole static mesh (8–24 ms inside the render). Hover picks (20 Hz while the mouse
+  triangle (O(T×B) → cursor). Clicks now 46–108 ms pick + 8–34 ms commit. Remaining: (1) *done
+  2026-12-16:* avatars are picked through their collision volumes like LLVOAvatar::lineSegmentIntersect
+  (`WorldAvatarVolumePicker`; body and rigged batches carry `AvatarVolumePicked` and are skipped by the skin
+  resolve; rigid attachments within ATTACHMENT_OVERRIDE_DIST keep the pick; self skipped in mouselook). Live
+  Ahern click: static 3.6 ms, self attachments 1.0 ms (resolve 0.05 ms), volumes ~0.06 ms — the self resolve
+  was 20–35 ms per pick; remote volume hits and the 0.1 m attachment rule verified with `/pick`;
+  (2) *done 2026-12-16:* the static pick (4–9 ms) and the 3 remaining distinct picks (transparent,
+  visible, terrain) could share one ray traversal. Instead of a shared traversal, the transparent pick now
+  answers the visible request exactly whenever its world winner (before the avatar volume step) is not a
+  transparent-only face, because the visible candidates are a subset and the avatar step then sees the same
+  segment and attachment state. `WorldSurfacePick.Transparent` marks the flagged faces; the memo reuses only
+  unflagged winners. The terrain pick stays separate (it skips the HUD pass). Injected `press` now opens the
+  same timing window as a real click, so automation exercises the memo. Live Ahern: object clicks 3 → 2 full
+  picks (9.5–12 ms), 4–5 memo hits per click; (3) *done 2026-12-16:* `RebuildSelectionFamily`, the manipulator preview and the
+  bounds fallback walk the scene's parent/child local-id indexes (`WorldScene.CollectSelectionFamilies`,
+  equivalence-tested against `CollectFamilies`) instead of capturing ~15k objects per click; the walk now stops
+  at the attachment root like LLViewerObject::getRootEdit (selecting a worn prim used to pull in the wearer
+  and all 17 of its attachments); (4) *done 2026-12-16:* packed-cell highlight extraction walks only the
+  selected objects' pick-table runs (falls back to the full scan when the table lacks a tagged object). Live
+  Ahern right-click highlight build 1.35–3.3 ms after JIT (was 8–24 ms). Hover picks (20 Hz while the mouse
   moves) pay the same costs: mouse-sweep frame interval p50 36 ms / p95 70 ms vs idle 20/51 ms.
+  *2026-12-16:* new `/status renderer.hoverPicks` (count, average/max/total ms) and a `hover` scenario in
+  `tools/interaction-benchmark.ps1`. Hover now casts one world ray with the land included (HUD first), not an
+  object ray followed by a second terrain ray over open ground; land occludes buried objects as in the
+  official land-inclusive hover pick. Live crowd sweep: 16.9 → 15.0 ms average, max 109 → 61 ms; hover p95
+  80 ms vs idle 66 ms, same p50. Remaining split: static 6.3 ms, flexible 3.0 ms, avatar volumes 3.1 ms. The
+  volume test takes `AvatarSkinFrameLock`, which the render thread holds while it advances every palette, so
+  most of that 3 ms is waiting. Options: publish an immutable per-tick copy of collision-volume matrices for
+  picking, or skip a hover pick when the pointer moved < 2 px and the view did not change.
+  *2026-12-16 correction:* the "avatar volumes" stage never restarted its stopwatch, so it also counted the
+  flexible stage (flexible 2.85 / volumes 2.89 ms). With the timer fixed, the volume test itself is
+  ~0.1 ms. A lock-free path landed anyway (`WorldViewport.AvatarPickSnapshot.cs`): while picks are happening,
+  the render thread copies roots and collision-volume matrices under a sequence counter, and the UI thread
+  tests that copy, falling back to the locked path on a torn read or a stale window. Live Ahern: 136/137 and
+  55/56 picks served by the snapshot (`hoverPicks.avatarSnapshotHits`/`avatarSnapshotFallbacks`). The real
+  hover costs are the static (3.6 ms settled) and flexible (2.9 ms) triangle stages.
 - [x] **Zooming the camera in and out.** *Done 2026-12-15 (main cause):* any static rebuild while the camera moved
   reassembled and re-uploaded every cell containing blended faces, because content reuse demanded an exact match
   of the build camera (`contentReuseCameraMismatch`). The camera only orders batches inside a cell; transparent
@@ -1669,8 +1724,27 @@ Goal: a steady 60 FPS during interaction, not only with an idle camera. Measure 
   vertices block-copied, 0 late-packed).
   Original note: Mouse-wheel and Alt-zoom: LOD switches, avatar morph/cloud LOD
   gates, impostor transitions, texture demand changes and shadow cascade ranges as the distance changes.
-- [ ] Add a repeatable scripted run for each (diagnostics `key`/`input` actions) so regressions show up in
+- [x] Add a repeatable scripted run for each (diagnostics `key`/`input` actions) so regressions show up in
   `/frames`, and fix whatever stage misses the 16.7 ms budget.
+  *Done 2026-12-16:* `tools/interaction-benchmark.ps1 -Port <n>` runs idle/orbit/zoom/click/walk/turn against
+  a running viewer and prints p50/p95/max interval, over-budget frames, the dominant stage of the worst 5%,
+  their render time versus out-of-render gap, and gen0 counts. Live Ahern crowd baseline (Debug):
+  p95 43–70 ms in every scenario. In the worst frames, render time is 11–39 ms and the rest is spent
+  outside the render callback; the main contributors are remote overlay uploads (`meshUploadMs` 9–17 ms on
+  a crowd repack) and impostor bakes. Fixed from these runs: the idle compaction (no 1.1 s pressure pause
+  mid-walk) and the pick memo (object clicks 3 → 2 full picks). Impostor bakes: most cost ~0.5 ms, but
+  20–45% took 11–145 ms. New `impostors.slowBakes`/`lastSlowBake` (clear/opaque time, draws, slowest draw and
+  its index, frames since the last remote upload, that frame's upload times) show the time is spent inside
+  the bake's draw calls (~0.4 ms per draw against ~33 µs in the main pass). With an experimental `glFinish`
+  first, the draws mostly dropped to 0.5–1 ms and the wait moved into the finish (8–15 ms): the driver is
+  waiting on queued GPU work. Bakes now wait two frames after a remote upload (`deferredForUpload`), and
+  each card renders into a second texture and then swaps, so a bake never writes the texture the previous
+  frame's card draw sampled. Neither removed the stall. The slowest draw repeats on the same batch of the
+  same avatar, which fits deferred driver work on that avatar's own textures (an impostored avatar's
+  textures are drawn only by bakes, so any pending texture storage update resolves there). Next: count
+  texture storage changes per bake, or skip a bake while one of its textures changed this frame.
+  Still open: the out-of-render gap (UI thread layout/input, GC) and the crowd repack upload, tracked
+  under the remote overlay upload item above.
 
 ## 11. Process memory (requested 2026-12-15: routinely 5–10 GB)
 
@@ -1696,17 +1770,53 @@ Xe) the GPU texture budget (1 GB) and ANGLE's staging copies also come out of sy
 - Measured 2026-12-15 after these: live heap after a forced compacting GC 2.48 GB (gen2 0.83, LOH 1.68), but the
   heap swings 2.7→5.2 GB between gen2 collections and committed stays ~5.4 GB, so most of the Task Manager
   figure is uncollected garbage plus committed-free space. Idle allocation was 13–98 MB/s depending on activity.
-- [ ] Attribute the ~1.1 GB of live LOH that `/memory` does not account for (needs a heap census; the in-process
+- [x] Attribute the ~1.1 GB of live LOH that `/memory` does not account for (needs a heap census; the in-process
   GC heap-walk events fire but `EventListener` does not decode the node payload — dotnet-gcdump would answer it,
   needs approval to install). Measure LOH contents after the texture fix: static cell parts, the merged remote-avatar overlay
   (~16 MB vertices plus retired copies), flexible buffers, asset cache (≤256 MB), decoded disk-cache reads.
+  *Done 2026-12-16 (dotnet-gcdump, approved):* live Ahern after a 180 s settle had a 3.9 GB heap (LOH 3.47 GB), and
+  `WorldVertex[]` (112 bytes per vertex) was ~59% of it, with `WorldVertexSkin[]` ~17%. The unaccounted holder was the
+  avatar overlay build pool: per-avatar work-unit scratch and the top-level self/remote/HUD builds shared one
+  `ConcurrentBag<OverlayBuild>` that was never trimmed, so every pooled build grew to the whole crowd (~1M
+  vertices, ~150 MB of lists) and the pool grew to peak concurrency. *Fixed:* separate pools; top-level
+  builds capped at 4; work-unit scratch capped at the core count and trimmed above 512k vertices on return
+  (`OverlayBuild.TrimTo`, also bounds the pooled index lists); `/memory renderer.pooledOverlayBuilds`/
+  `pooledOverlayUnitScratch`. Same scene: live heap 3.9 → 2.6 GB; steady remote build 7 MB / 219 ms. The
+  freed space then sits as LOH fragmentation (2.07 GB) until a compacting GC: a forced `collectGarbage` took
+  ~2.1 s and brought the LOH 3.63 → 2.02 GB and the working set 5.9 → 4.2 GB. Remaining large holders are
+  structural: the active and retired remote overlay arrays (~90 MB each at 805k vertices), fragments
+  (~177 MB / 12 avatars), static meshes, and the per-skin pick-resolve scratch. Follow-ups: shrink `WorldVertex`
+  (two Guids + three spare UV sets = 56 of its 112 bytes) and compact the LOH behind teleport/loading covers
+  when fragmentation exceeds ~1 GB.
+  *Follow-ups done 2026-12-16:*
+  - **Compaction trigger.** `MemoryBudget`'s requested compaction (already raised behind the teleport cover
+    for non-adjacent arrivals) also runs when LOH fragmentation is at least 1 GB, whatever the process ratio.
+    `MemoryStatus.LargeObjectFragmentedBytes`;
+    `RequestedCompactionRunsForLargeObjectHeapFragmentationBelowTheRatio`.
+  - **Smaller vertices.** `WorldVertex` 112 → 84 bytes. Object ids are interned into 4-byte handles
+    (`WorldObjectIdTable`, append-only, ~48 B per distinct id), and the `ObjectId`/`ModelObjectId`
+    properties are unchanged for callers. Picker and selection triangle checks compare `ObjectHandle`.
+    Tests: `WorldObjectIdTableTests`; the render regression is pixel-identical.
+  - **Exact attribution.** The ClrMD retention analyzer (`agent-temp/gcgraph`, attaches to the live pid;
+    gcdump's per-type report is sampled and overstated `WorldVertex[]` ~2.7x) found the real holders:
+    - `WorldMeshBuilder`'s static vertex/index list pool held 336 MB, sized by an early login build.
+      Pooled lists are now shrunk on return when capacity exceeds 2x the use
+      (`WorldPooledLists.ClearAndTrim`), also in the proxy builder, bringing it to 11 MB.
+    - The top-level overlay pool is now per filter (self/remote/HUD), so a small self build no longer takes
+      the crowd-sized remote scratch.
+    - Work-unit scratch now trims above 262k vertices (the same as its pre-size clamp).
+  - **What remains** scales with the crowd (2.0M remote vertices ≈ 168 MB per copy): active overlay mesh,
+    retired reuse buffers, fragments, the pooled remote build lists, and unit scratch. The next lever is
+    writing the merged overlay straight into the reuse arrays instead of a pooled list plus a copy.
+  - **Note:** `BuildPoseDefaultIntoRepeatedCallsDoNotAllocate` failed once in a full run and passed 4/4
+    re-runs (its own-thread allocation counter; likely tiering during the loop). Watch for repeats.
 - [x] Bound the remaining caches by a single process-wide budget derived from physical memory (e.g. a quarter of
   RAM), and trim on `GC.RegisterForFullGCNotification`/memory-load pressure (`GCMemoryInfo.MemoryLoadBytes`).
   *Done (c6c8265, re-checked 2026-12-15):* `MemoryBudget` (40% of RAM clamped 2–8 GB, `MemoryLoadBytes` vs the
   high-load threshold, 2 s sampler) trims the UI image, map tile, texture/geometry service, scene and static-cell
   caches; the remaining animation/material caches are small fixed-entry LRUs. `RegisterForFullGCNotification` is
   not usable: it throws while concurrent GC is enabled. `MemoryBudgetTests` pass.
-- [~] Consider `GCSettings.LatencyMode = SustainedLowLatency` and periodic LOH compaction after region changes.
+- [x] Consider `GCSettings.LatencyMode = SustainedLowLatency` and periodic LOH compaction after region changes.
   *Measured 2026-12-15* with a synthetic heap shaped like live Ahern (2.4 GB live, 1.6 GB LOH, ~750 MB/s,
   workstation concurrent GC): Interactive vs Sustained gave GC pause 8.2–8.4% vs 7.9–8.0% (live 8.8%), the same
   ~8.8 GB peak commit, and at most one blocking gen2 per 40 s in either mode; ~90% of pause is gen0/gen1. Not
@@ -1715,3 +1825,11 @@ Xe) the GPU texture budget (1 GB) and ANGLE's staging copies also come out of sy
   `MemoryBudget.RequestCompaction(reason)` (next sample, only when ≥50% of budget and ≥2 min since any
   compaction, no effect on the pressure back-off) and a `gc` block in `/memory`. Left: call it from the
   teleport/region-change completion in `MainViewModel` and verify the pause/commit drop live.
+  *2026-12-16:* region change requests it (non-adjacent arrivals, behind the teleport cover), and it also
+  runs when LOH free space is ≥ 1 GB. New **idle compaction**: after 20 s without user input (window
+  pointer/key/wheel tunnel handlers, held world keys every 5 s, and every diagnostics `/input`), a LOH
+  holding ≥ 1 GB of free space is compacted once per idle period (`IdleCompactionDelay`,
+  `NotifyUserActivity`; `IdleCompactionWaitsForQuietInputAndRunsOncePerIdlePeriod`). Live Ahern crowd:
+  before, the process hit 7.0–8.5 GB, and Critical pressure compactions (1.0–1.1 s) landed mid-walk (the
+  1.14 s walk hitch); now an idle compaction took 1.07 s, 6.4 → 4.5 GB, LOH free 1.5 GB → 0.
+  SustainedLowLatency stays off (measured no benefit).

@@ -172,6 +172,35 @@ namespace LibFopSLop.Avalonia.Controls
             float WindowDepth,
             bool DepthTest);
 
+        /// <summary>One name tag before overlap avoidance: its rectangle (left, top, width, height) at zero offset.</summary>
+        private readonly record struct NameTagLayout(
+            Guid AvatarId,
+            uint Texture,
+            Vector4 Rect,
+            float Alpha,
+            float Distance,
+            float WindowDepth,
+            bool DepthTest,
+            uint BubbleTexture,
+            float BubbleWidth,
+            float BubbleHeight,
+            float BubbleFade);
+
+        private readonly List<NameTagLayout> _nameTagLayouts = [];
+        // Per-avatar eased screen offsets (LLHUDNameTag::mPositionOffset) with the layout frame that
+        // last used them, so offsets of avatars no longer tagged can be dropped.
+        private readonly Dictionary<Guid, (Vector2 Offset, long Frame)> _nameTagOffsets = [];
+        private readonly List<Guid> _nameTagStaleOffsets = [];
+        private Vector4[] _nameTagRectScratch = [];
+        private Vector2[] _nameTagTargetScratch = [];
+        private long _nameTagLastLayoutTimestamp;
+        private Vector3 _nameTagLastLayoutCamera;
+        private long _nameTagLayoutFrame;
+        // Hover text: the wearing avatar of each scanned object (Guid.Empty when not worn), parallel
+        // to _hoverTextObjectIds, and the local-id index the scan builds to find it.
+        private readonly List<Guid> _hoverTextWearerIds = [];
+        private readonly Dictionary<uint, WorldSceneObject> _hoverTextObjectsByLocalId = [];
+
         /// <summary>GLSL for the screen-space name-tag pass, with the same dialect fallbacks as the sky pass.</summary>
         internal static IReadOnlyList<(string Name, string VertexShader, string FragmentShader)> GetNameTagShaderSources(
             GlProfileType profileType)
@@ -283,11 +312,12 @@ namespace LibFopSLop.Avalonia.Controls
         /// <summary>
         /// Draws one billboarded quad per remote resident after the HUD pass: the display name in
         /// pale green over the smaller username line inside a translucent rounded bubble. The quad
-        /// tracks the avatar's presented (dead-reckoned) head, has a fixed world height clamped to a
-        /// 20-52 DIP pixel range, and fades like LLHUDText: full to the official 20 m tag distance
-        /// (40 m while chat is shown), linearly to zero over 5 m, with the avatar's apparent-angle
-        /// ramp on top. The self avatar gets a tag in third person and loses it in mouselook; behind-
-        /// camera and off-screen points are skipped.
+        /// tracks the avatar's presented (dead-reckoned) head, keeps the bitmap's fixed pixel size
+        /// (LLHUDNameTag), is pushed toward the camera by the avatar's radius, and fades like
+        /// LLHUDText: full to the official 20 m tag distance (40 m while chat is shown), linearly to
+        /// zero over 5 m, with the avatar's apparent-angle ramp on top. Overlapping tags are pushed
+        /// apart while the camera is still and every tag stays inside the view. The self avatar gets
+        /// a tag in third person and loses it in mouselook; behind-camera tags are skipped.
         /// Tags and hover text are depth-tested against the scene like the official HUD passes
         /// (llhudnametag.cpp:294-308, llhudtext.cpp:100-107): with a scene target the drawer samples
         /// its depth texture; without one (Low quality renders straight to the backbuffer) it falls
@@ -358,6 +388,8 @@ namespace LibFopSLop.Avalonia.Controls
 
             var items = _nameTagDrawItems;
             items.Clear();
+            var tagLayouts = _nameTagLayouts;
+            tagLayouts.Clear();
             if (ShowNameTags && directory is { Count: > 0 } tags)
             {
                 foreach (var avatar in avatars)
@@ -402,10 +434,17 @@ namespace LibFopSLop.Avalonia.Controls
                         bubble = foundBubble;
                     }
 
-                    var distance = Vector3.Distance(headPosition, cameraRender);
                     var avatarRadius = MathF.Max(0.5f, headHeight * 0.55f);
+                    // LLHUDNameTag::updateVisibility pushes the tag toward the camera by the avatar's
+                    // radius and measures the fade from there (llhudnametag.cpp:583-603).
+                    if (WorldAvatarNameTagLayout.TryPushTowardCamera(headPosition, cameraRender, viewProjection, avatarRadius, out var tagPosition) == false)
+                    {
+                        continue;
+                    }
+
+                    var distance = Vector3.Distance(tagPosition, cameraRender);
                     var alpha = WorldAvatarNameTagLayout.FadeAlpha(distance, bubble is not null)
-                        * WorldAvatarNameTagLayout.ApparentAngleAlpha(avatarRadius, distance);
+                        * WorldAvatarNameTagLayout.ApparentAngleAlpha(avatarRadius, Vector3.Distance(headPosition, cameraRender));
                     // The official tag pass draws through the water for a resident below the water
                     // height while the camera is above water and transparent water is enabled
                     // (NametagOverWater, llhudnametag.cpp:294-308).
@@ -415,7 +454,7 @@ namespace LibFopSLop.Avalonia.Controls
                         && avatar.Position.Z < waterHeight;
                     if (alpha <= 0.01f
                         || WorldAvatarNameTagLayout.TryProjectToScreen(
-                            headPosition,
+                            tagPosition,
                             viewProjection,
                             pixelWidth,
                             pixelHeight,
@@ -425,69 +464,60 @@ namespace LibFopSLop.Avalonia.Controls
                         continue;
                     }
 
-                    var height = WorldAvatarNameTagLayout.HeightPixelsForDistance(
-                        distance,
-                        pixelHeight,
-                        pixelScale,
-                        _currentFieldOfView);
                     if (GetOrCreateNameTagTexture(api, avatar.Id, tag, pixelScale, now) is not { } texture)
                     {
                         continue;
                     }
 
-                    var width = height * texture.Width / Math.Max(1, texture.Height);
-                    if (screen.X + width * 0.5f < 0
-                        || screen.X - width * 0.5f > pixelWidth
-                        || screen.Y < 0
-                        || screen.Y - height > pixelHeight)
+                    // Official tags are a fixed pixel size at every distance; only alpha changes
+                    // (llhudnametag.cpp:276-312), so the bitmap draws at its native device-pixel size.
+                    var height = (float)Math.Max(1, texture.Height);
+                    var width = (float)Math.Max(1, texture.Width);
+                    var tagLeft = screen.X - width * 0.5f;
+                    var tagTop = screen.Y - height - WorldAvatarNameTagLayout.VerticalScreenOffsetPixels;
+                    // A tag entirely off screen is hidden unless chat is showing (setVisibleOffScreen),
+                    // in which case it is held at the screen edge like projectPosAgentToScreenEdge.
+                    if (bubble is null
+                        && (tagLeft + width < 0
+                            || tagLeft > pixelWidth
+                            || tagTop + height < 0
+                            || tagTop > pixelHeight))
                     {
                         continue;
                     }
 
-                    var tagLeft = screen.X - width * 0.5f;
-                    var tagTop = screen.Y - height - WorldAvatarNameTagLayout.VerticalScreenOffsetPixels;
-                    items.Add(new NameTagDrawItem(
-                        avatar.Id,
-                        texture.Handle,
-                        tagLeft,
-                        tagTop,
-                        width,
-                        height,
-                        alpha,
-                        distance,
-                        windowDepth,
-                        renderOverWater == false));
-
-                    // Nearby-chat bubble lines sit just below the name tag, like LLVOAvatar's chat
-                    // lines under the name text. The line fades in three steps over BUBBLE_CHAT_TIME
-                    // as the official color ramp does (new -> normal -> old).
+                    NameTagTexture? bubbleTexture = null;
+                    var bubbleFade = 1f;
                     if (bubble is not null)
                     {
+                        // Nearby-chat bubble lines sit just below the name tag, like LLVOAvatar's chat
+                        // lines under the name text. The line fades in three steps over BUBBLE_CHAT_TIME
+                        // as the official color ramp does (new -> normal -> old).
                         var age = (DateTimeOffset.UtcNow - bubble.UpdatedAt).TotalSeconds;
-                        var chatFade = age < 8 ? 1f : age < 16 ? 0.78f : 0.55f;
+                        bubbleFade = age < 8 ? 1f : age < 16 ? 0.78f : 0.55f;
                         var chatColor = new Vector4(0.86f, 0.9f, 1f, 1f);
                         var chatColorKey = (PackColorByte(chatColor.X) << 24)
                             | (PackColorByte(chatColor.Y) << 16)
                             | (PackColorByte(chatColor.Z) << 8)
                             | PackColorByte(chatColor.W);
-                        if (GetOrCreateHoverTextTexture(api, bubble.Text, chatColor, chatColorKey, pixelScale, now) is { } bubbleTexture)
-                        {
-                            var bubbleHeight = (float)Math.Max(1, bubbleTexture.Height);
-                            var bubbleWidth = bubbleHeight * bubbleTexture.Width / Math.Max(1, bubbleTexture.Height);
-                            items.Add(new NameTagDrawItem(
-                                avatar.Id,
-                                bubbleTexture.Handle,
-                                tagLeft + ((width - bubbleWidth) * 0.5f),
-                                tagTop + height + 2f,
-                                bubbleWidth,
-                                bubbleHeight,
-                                alpha * chatFade,
-                                distance + 0.001f,
-                                windowDepth,
-                                renderOverWater == false));
-                        }
+                        bubbleTexture = GetOrCreateHoverTextTexture(api, bubble.Text, chatColor, chatColorKey, pixelScale, now);
                     }
+
+                    tagLayouts.Add(new NameTagLayout(
+                        avatar.Id,
+                        texture.Handle,
+                        new Vector4(tagLeft, tagTop, width, height),
+                        alpha,
+                        distance,
+                        windowDepth,
+                        renderOverWater == false,
+                        bubbleTexture?.Handle ?? 0,
+                        bubbleTexture is null ? 0 : Math.Max(1, bubbleTexture.Width),
+                        bubbleTexture is null ? 0 : Math.Max(1, bubbleTexture.Height),
+                        bubbleFade));
                 }
+
+                AddSeparatedNameTags(tagLayouts, items, cameraRender, pixelWidth, pixelHeight, now);
             }
 
             if (ShowHoverText)
@@ -613,6 +643,112 @@ namespace LibFopSLop.Avalonia.Controls
             PruneNameTagTextures(api, now);
         }
 
+        /// <summary>
+        /// Applies LLHUDNameTag::updateAll's overlap avoidance (llhudnametag.cpp:731-847) and emits the
+        /// tag and chat-bubble quads. While the camera is still (under 0.1 m/s) overlapping tags are
+        /// pushed apart and each tag's offset eases toward its target with a 0.2 s time constant; while
+        /// it moves the offsets hold. Every tag is kept inside the viewport (updateScreenPos).
+        /// </summary>
+        private void AddSeparatedNameTags(
+            List<NameTagLayout> layouts,
+            List<NameTagDrawItem> items,
+            Vector3 cameraRender,
+            int pixelWidth,
+            int pixelHeight,
+            long now)
+        {
+            var deltaSeconds = _nameTagLastLayoutTimestamp == 0
+                ? 0f
+                : (float)Stopwatch.GetElapsedTime(_nameTagLastLayoutTimestamp, now).TotalSeconds;
+            var cameraSpeed = deltaSeconds > 0.0001f
+                ? Vector3.Distance(cameraRender, _nameTagLastLayoutCamera) / deltaSeconds
+                : 0f;
+            _nameTagLastLayoutTimestamp = now;
+            _nameTagLastLayoutCamera = cameraRender;
+            _nameTagLayoutFrame++;
+            var count = layouts.Count;
+            if (count == 0)
+            {
+                return;
+            }
+
+            var stable = cameraSpeed <= WorldAvatarNameTagLayout.OverlapMaximumStableCameraVelocity;
+            // Far to near, the official sVisibleTextObjects order the overlap pass walks.
+            layouts.Sort(static (left, right) => right.Distance.CompareTo(left.Distance));
+            if (_nameTagRectScratch.Length < count)
+            {
+                _nameTagRectScratch = new Vector4[Math.Max(count, _nameTagRectScratch.Length * 2)];
+                _nameTagTargetScratch = new Vector2[_nameTagRectScratch.Length];
+            }
+
+            var rects = _nameTagRectScratch.AsSpan(0, count);
+            var targets = _nameTagTargetScratch.AsSpan(0, count);
+            for (var index = 0; index < count; index++)
+            {
+                rects[index] = layouts[index].Rect;
+                targets[index] = WorldAvatarNameTagLayout.ClampOffset(rects[index], Vector2.Zero, pixelWidth, pixelHeight);
+            }
+
+            if (stable && count > 1)
+            {
+                WorldAvatarNameTagLayout.ResolveOverlapTargets(rects, targets, pixelWidth, pixelHeight);
+            }
+
+            var interpolant = WorldAvatarNameTagLayout.DampingInterpolant(deltaSeconds);
+            for (var index = 0; index < count; index++)
+            {
+                var layout = layouts[index];
+                var previous = _nameTagOffsets.TryGetValue(layout.AvatarId, out var stored) ? stored.Offset : Vector2.Zero;
+                var offset = stable ? Vector2.Lerp(previous, targets[index], interpolant) : previous;
+                _nameTagOffsets[layout.AvatarId] = (offset, _nameTagLayoutFrame);
+                var drawn = WorldAvatarNameTagLayout.ClampOffset(layout.Rect, offset, pixelWidth, pixelHeight);
+                var left = layout.Rect.X + drawn.X;
+                var top = layout.Rect.Y + drawn.Y;
+                items.Add(new NameTagDrawItem(
+                    layout.AvatarId,
+                    layout.Texture,
+                    left,
+                    top,
+                    layout.Rect.Z,
+                    layout.Rect.W,
+                    layout.Alpha,
+                    layout.Distance,
+                    layout.WindowDepth,
+                    layout.DepthTest));
+                if (layout.BubbleTexture != 0)
+                {
+                    items.Add(new NameTagDrawItem(
+                        layout.AvatarId,
+                        layout.BubbleTexture,
+                        left + ((layout.Rect.Z - layout.BubbleWidth) * 0.5f),
+                        top + layout.Rect.W + 2f,
+                        layout.BubbleWidth,
+                        layout.BubbleHeight,
+                        layout.Alpha * layout.BubbleFade,
+                        layout.Distance + 0.001f,
+                        layout.WindowDepth,
+                        layout.DepthTest));
+                }
+            }
+
+            if (_nameTagOffsets.Count > count + 32)
+            {
+                _nameTagStaleOffsets.Clear();
+                foreach (var pair in _nameTagOffsets)
+                {
+                    if (pair.Value.Frame != _nameTagLayoutFrame)
+                    {
+                        _nameTagStaleOffsets.Add(pair.Key);
+                    }
+                }
+
+                foreach (var avatarId in _nameTagStaleOffsets)
+                {
+                    _nameTagOffsets.Remove(avatarId);
+                }
+            }
+        }
+
         private static void AddVertex(float[] vertices, ref int offset, float x, float y, float u, float v)
         {
             vertices[offset] = x;
@@ -726,12 +862,14 @@ namespace LibFopSLop.Avalonia.Controls
         }
 
         /// <summary>
-        /// Collects the llSetText quads. The anchor and fade follow the official viewer: render
-        /// position + scale.z * 0.6 (LLViewerObject::updateText) and LLHUDText's 8 m fade distance with
-        /// a 4 m range. The id set is rescanned at most once per second (and immediately on a region
-        /// generation change); each frame resolves current objects by id, because a busy region's
-        /// revision changes almost every frame and a full Capture() each time allocated hundreds of
-        /// kilobytes per frame.
+        /// Collects the llSetText quads. The anchor and fade follow the official viewer: the object's
+        /// render position (linked children and worn objects resolved through the scene's transform
+        /// chain) + scale.z * 0.6 (LLViewerObject::updateText), pushed toward the camera by the object's
+        /// radius (LLHUDText::updateVisibility) before LLHUDText's 8 m fade distance with a 4 m range.
+        /// HUD attachments draw in the HUD pass instead, and text worn by a muted resident is hidden.
+        /// The id set is rescanned at most once per second (and immediately on a region generation
+        /// change); each frame resolves current objects by id, because a busy region's revision changes
+        /// almost every frame and a full Capture() each time allocated hundreds of kilobytes per frame.
         /// </summary>
         private void CollectHoverTextItems(
             OpenGlApi api,
@@ -756,38 +894,99 @@ namespace LibFopSLop.Avalonia.Controls
                 _hoverTextGeneration = version.Generation;
                 _hoverTextScanTimestamp = now;
                 _hoverTextObjectIds.Clear();
+                _hoverTextWearerIds.Clear();
                 var snapshot = scene.Capture(includeAttachmentState: false);
+                var hasHoverText = false;
                 foreach (var worldObject in snapshot.Objects)
                 {
-                    if (worldObject.HoverText is { Length: > 0 }
-                        && worldObject.Shape != WorldPrimitiveShape.Avatar
-                        && worldObject.AttachmentPoint == 0)
+                    if (worldObject.HoverText is { Length: > 0 } && worldObject.Shape != WorldPrimitiveShape.Avatar)
                     {
-                        _hoverTextObjectIds.Add(worldObject.Id);
+                        hasHoverText = true;
+                        break;
                     }
+                }
+
+                if (hasHoverText)
+                {
+                    var byLocalId = _hoverTextObjectsByLocalId;
+                    byLocalId.Clear();
+                    foreach (var worldObject in snapshot.Objects)
+                    {
+                        byLocalId[worldObject.LocalId] = worldObject;
+                    }
+
+                    foreach (var worldObject in snapshot.Objects)
+                    {
+                        if (worldObject.HoverText is not { Length: > 0 }
+                            || worldObject.Shape == WorldPrimitiveShape.Avatar
+                            || WorldAttachmentHierarchy.IsHudAttachment(worldObject, byLocalId))
+                        {
+                            continue;
+                        }
+
+                        _hoverTextObjectIds.Add(worldObject.Id);
+                        _hoverTextWearerIds.Add(FindWearer(worldObject, byLocalId));
+                    }
+
+                    byLocalId.Clear();
                 }
             }
 
-            foreach (var objectId in _hoverTextObjectIds)
+            var hiddenAvatars = HiddenAvatars;
+            for (var index = 0; index < _hoverTextObjectIds.Count; index++)
             {
+                var objectId = _hoverTextObjectIds[index];
+                var wearerId = _hoverTextWearerIds[index];
                 if (scene.TryGetObject(objectId, out var worldObject) == false || worldObject is null)
                 {
                     continue;
                 }
 
                 var text = worldObject.HoverText;
-                if (string.IsNullOrEmpty(text))
+                if (string.IsNullOrEmpty(text)
+                    || (wearerId != Guid.Empty && hiddenAvatars is not null && hiddenAvatars.Contains(wearerId)))
                 {
                     continue;
                 }
 
+                // getRenderPosition(): worn objects follow their bone, linked children their parent chain.
+                Vector3 renderPosition;
+                if (wearerId != Guid.Empty)
+                {
+                    if (scene.TryGetAvatarAttachmentTransform(objectId, out var attachmentTransform))
+                    {
+                        renderPosition = attachmentTransform.Translation;
+                    }
+                    else if (scene.TryGetObject(wearerId, out var wearer) && wearer is not null)
+                    {
+                        renderPosition = wearer.Position;
+                    }
+                    else
+                    {
+                        continue;
+                    }
+                }
+                else
+                {
+                    renderPosition = scene.TryGetRigidRenderTransform(objectId, out var rigidTransform)
+                        ? rigidTransform.Translation
+                        : worldObject.Position;
+                }
+
                 var anchor = SecondLifeCoordinates.ToRenderPosition(
-                    worldObject.Position + new Vector3(0, 0, worldObject.Scale.Z * 0.6f));
-                var distance = Vector3.Distance(anchor, cameraRender);
+                    renderPosition + new Vector3(0, 0, worldObject.Scale.Z * 0.6f));
+                // The drawable radius is half the bounding box diagonal.
+                var radius = worldObject.Scale.Length() * 0.5f;
+                if (WorldAvatarNameTagLayout.TryPushTowardCamera(anchor, cameraRender, viewProjection, radius, out var textPosition) == false)
+                {
+                    continue;
+                }
+
+                var distance = Vector3.Distance(textPosition, cameraRender);
                 var alpha = Math.Clamp(1f - ((distance - 8f) / 4f), 0f, 1f);
                 if (alpha <= 0.01f
                     || WorldAvatarNameTagLayout.TryProjectToScreen(
-                        anchor,
+                        textPosition,
                         viewProjection,
                         pixelWidth,
                         pixelHeight,
@@ -829,6 +1028,30 @@ namespace LibFopSLop.Avalonia.Controls
                     windowDepth,
                     true));
             }
+        }
+
+        /// <summary>The avatar wearing <paramref name="worldObject"/>'s linkset, or <see cref="Guid.Empty"/>.</summary>
+        private static Guid FindWearer(WorldSceneObject worldObject, IReadOnlyDictionary<uint, WorldSceneObject> byLocalId)
+        {
+            var current = worldObject;
+            var worn = false;
+            for (var depth = 0; depth < 64; depth++)
+            {
+                worn |= current.AttachmentPoint != 0;
+                if (current.ParentLocalId == 0 || byLocalId.TryGetValue(current.ParentLocalId, out var parent) == false)
+                {
+                    return Guid.Empty;
+                }
+
+                if (parent.Shape == WorldPrimitiveShape.Avatar)
+                {
+                    return worn ? parent.Id : Guid.Empty;
+                }
+
+                current = parent;
+            }
+
+            return Guid.Empty;
         }
 
         private static uint PackColorByte(float value)
@@ -1053,6 +1276,11 @@ namespace LibFopSLop.Avalonia.Controls
             _nameTagRigidSlotLayout = null;
             _hoverTextTextures.Clear();
             _hoverTextObjectIds.Clear();
+            _hoverTextWearerIds.Clear();
+            _hoverTextObjectsByLocalId.Clear();
+            _nameTagLayouts.Clear();
+            _nameTagOffsets.Clear();
+            _nameTagLastLayoutTimestamp = 0;
             _hoverTextRevision = -1;
             _hoverTextGeneration = -1;
             _hoverTextScanTimestamp = 0;

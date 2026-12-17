@@ -26,7 +26,34 @@ namespace LibFopSLop.Avalonia.World
 
             using var document = JsonDocument.Parse(asset.ToArray());
             var materials = ReadMaterials(document.RootElement);
-            return materials.Count > 0 ? materials[0] : throw new FormatException("GltfMaterialMissing");
+            return materials.Count > 0 ? ToMaterialAssetSemantics(materials[0]) : throw new FormatException("GltfMaterialMissing");
+        }
+
+        /// <summary>
+        /// A Second Life material asset is read like LLGLTFMaterial::setFromModel
+        /// (llgltfmaterial.cpp:239-283): four texture slots on UV set 0, the occlusion slot is the
+        /// metallic-roughness (ORM) texture's red channel, normal scale, occlusion strength and
+        /// KHR_materials_unlit are not read, and alpha cutoff, metallic and roughness are clamped to
+        /// 0..1. Imported glTF meshes keep the full glTF reading.
+        /// </summary>
+        internal static WorldSurfaceMaterial ToMaterialAssetSemantics(WorldSurfaceMaterial material)
+        {
+            return material with
+            {
+                TextureCoordinateSet = 0,
+                NormalTextureCoordinateSet = 0,
+                PbrMetallicRoughnessTextureCoordinateSet = 0,
+                PbrEmissiveTextureCoordinateSet = 0,
+                OcclusionTextureId = Guid.Empty,
+                OcclusionTextureTransform = null,
+                OcclusionTextureCoordinateSet = 0,
+                OcclusionStrength = 1,
+                NormalScale = 1,
+                IsUnlit = false,
+                AlphaCutoff = Math.Clamp(float.IsFinite(material.AlphaCutoff) ? material.AlphaCutoff : 0.5f, 0, 1),
+                Metallic = Math.Clamp(float.IsFinite(material.Metallic) ? material.Metallic : 1, 0, 1),
+                Roughness = Math.Clamp(float.IsFinite(material.Roughness) ? material.Roughness : 1, 0, 1),
+            };
         }
 
         public static IReadOnlyList<Guid> ReadBufferAssetIds(ReadOnlySpan<byte> asset)

@@ -1,8 +1,6 @@
 using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Numerics;
-using CoreJ2K;
-using CoreJ2K.j2k.util;
 using LibFopSLop.Avalonia.World;
 using LibFopSLop.Protocol;
 using SkiaSharp;
@@ -166,13 +164,7 @@ public sealed class WorldAssetMeshDecoderTests
             }
         }
 
-        var parameters = new ParameterList
-        {
-            ["rate"] = "2.0",
-            ["file_format"] = "off",
-            ["Mct"] = "on",
-        };
-        var texture = J2kImage.ToBytes(bitmap, parameters);
+        var texture = TestJpeg2000.Encode(bitmap);
 
         var regular = SecondLifeAssetMeshDecoder.DecodeSculpt(texture, 3);
         var inverted = SecondLifeAssetMeshDecoder.DecodeSculpt(texture, 3 | 0x40);

@@ -101,6 +101,13 @@ namespace LibFopSLop.Client
 
         internal long ObjectCacheHits => Interlocked.Read(ref _objectCacheHits);
 
+        /// <summary>
+        /// Called with the region and local id of an object restored from the persistent cache, before
+        /// its Added event is queued, so per-object extras stored with the row (GLTF material overrides,
+        /// LLViewerRegion::applyCacheMiscExtras) are in place when consumers see the object.
+        /// </summary>
+        internal Action<ulong, uint>? CachedObjectRestored { get; set; }
+
         internal long ObjectCacheMisses => Interlocked.Read(ref _objectCacheMisses);
 
         /// <summary>ObjectUpdateCached rows the simulator probed, including rows for objects already in memory.</summary>
@@ -3360,6 +3367,7 @@ namespace LibFopSLop.Client
                             }
 
                             Interlocked.Increment(ref _objectCacheHits);
+                            CachedObjectRestored?.Invoke(region, row.LocalId);
                             Enqueue(new ObjectChangedEvent(SceneChange.Added, restored));
                             continue;
                         }

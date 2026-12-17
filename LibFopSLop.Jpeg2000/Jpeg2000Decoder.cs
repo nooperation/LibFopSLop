@@ -1,3 +1,6 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
+
 namespace LibFopSLop.Jpeg2000;
 
 /// <summary>Main-header information of a JPEG 2000 codestream.</summary>
@@ -147,6 +150,7 @@ public static class Jpeg2000Decoder
         var decoder = Instance;
         try
         {
+            decoder.DeferDcShift = true;
             var comps = decoder.Decode(Unwrap(codestream), reduce, layers, maxThreads);
             if (comps.Length == 0)
             {
@@ -165,6 +169,7 @@ public static class Jpeg2000Decoder
         }
         finally
         {
+            decoder.DeferDcShift = false;
             decoder.TrimBuffers();
         }
     }
@@ -208,6 +213,31 @@ public static class Jpeg2000Decoder
     {
         var count = comps.Length;
         var pixels = width * height;
+        // RGBA reads at most the first four components (extra ones, e.g. Second Life's 5-component bakes, are ignored).
+        if (IsFullSize8Bit(comps[..Math.Min(count, 4)], width, height))
+        {
+            return InterleaveRgba8(comps, pixels, rgba);
+        }
+
+        // The decoder only defers the shift for images the fused path takes; shift anything else in place.
+        foreach (var comp in comps)
+        {
+            if (comp.DcShiftPending)
+            {
+                var w = (int)comp.W;
+                var h = (int)comp.H;
+                if (comp.DcShiftFloat)
+                {
+                    Mct.DcShiftIrreversible(comp.Data, w, w, h, comp.DcShift, 0, 255);
+                }
+                else
+                {
+                    Mct.DcShiftReversible(comp.Data, w, w, h, comp.DcShift, 0, 255);
+                }
+                comp.DcShiftPending = false;
+            }
+        }
+
         fixed (byte* dst = rgba)
         {
             if (count >= 3)
@@ -239,6 +269,121 @@ public static class Jpeg2000Decoder
             FillAlpha(dst, pixels);
             return false;
         }
+    }
+
+    private static bool IsFullSize8Bit(ReadOnlySpan<ImageComponent> comps, int width, int height)
+    {
+        foreach (var comp in comps)
+        {
+            if (comp.W != width || comp.H != height || comp.Prec != 8 || comp.Signed)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// One pass from the first 1–4 full-size 8-bit components to packed RGBA (grey replicated to RGB, missing alpha 255),
+    /// applying a pending DC level shift + clamp (opj_tcd_dc_level_shift_decode) on the way. Equivalent to the
+    /// shift followed by the per-channel byte copy, without the extra read/write passes.
+    /// </summary>
+    private static unsafe bool InterleaveRgba8(ReadOnlySpan<ImageComponent> comps, int pixels, byte[] rgba)
+    {
+        var count = comps.Length;
+        var c0 = comps[0];
+        var c1 = count switch { 1 => c0, 2 => c0, _ => comps[1] };
+        var c2 = count switch { 1 => c0, 2 => c0, _ => comps[2] };
+        var ca = count switch { 2 => comps[1], >= 4 => comps[3], _ => null };
+        var minAlpha = 255;
+        fixed (int* s0 = c0.Data, s1 = c1.Data, s2 = c2.Data, sa = ca is null ? null : ca.Data)
+        fixed (byte* dstBytes = rgba)
+        {
+            var dst = (uint*)dstBytes;
+            var i = 0;
+            if (Vector128.IsHardwareAccelerated)
+            {
+                var opaque = Vector128.Create(unchecked((int)0xFF000000));
+                var vMinAlpha = Vector128.Create(255);
+                for (; i + 4 <= pixels; i += 4)
+                {
+                    var r = LoadChannel(c0, s0 + i);
+                    var g = ReferenceEquals(c1, c0) ? r : LoadChannel(c1, s1 + i);
+                    var b = ReferenceEquals(c2, c0) ? r : LoadChannel(c2, s2 + i);
+                    var px = r | (g << 8) | (b << 16);
+                    if (ca is null)
+                    {
+                        px |= opaque;
+                    }
+                    else
+                    {
+                        var a = LoadChannel(ca, sa + i);
+                        vMinAlpha = Vector128.Min(vMinAlpha, a);
+                        px |= a << 24;
+                    }
+                    px.AsUInt32().Store(dst + i);
+                }
+                for (var lane = 0; lane < 4; lane++)
+                {
+                    minAlpha = Math.Min(minAlpha, vMinAlpha.GetElement(lane));
+                }
+            }
+            for (; i < pixels; i++)
+            {
+                var r = LoadSample(c0, s0 + i);
+                var g = ReferenceEquals(c1, c0) ? r : LoadSample(c1, s1 + i);
+                var b = ReferenceEquals(c2, c0) ? r : LoadSample(c2, s2 + i);
+                var a = 255;
+                if (ca is not null)
+                {
+                    a = LoadSample(ca, sa + i);
+                    minAlpha = Math.Min(minAlpha, a);
+                }
+                dst[i] = (uint)(r | (g << 8) | (b << 16) | (a << 24));
+            }
+        }
+        foreach (var comp in comps)
+        {
+            comp.DcShiftPending = false;
+        }
+        return minAlpha < 255;
+    }
+
+    /// <summary>Four samples as bytes in int lanes (the byte truncation of the shifted sample, as WriteChannel).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static unsafe Vector128<int> LoadChannel(ImageComponent comp, int* src)
+    {
+        var mask = Vector128.Create(0xFF);
+        if (!comp.DcShiftPending)
+        {
+            return Vector128.Load(src) & mask;
+        }
+        var shift = Vector128.Create(comp.DcShift);
+        if (!comp.DcShiftFloat)
+        {
+            return Vector128.Min(Vector128.Max(Vector128.Load(src) + shift, Vector128<int>.Zero), mask);
+        }
+        var f = Vector128.Load((float*)src);
+        if (!Vector128.LessThanAll(Vector128.Abs(f), Vector128.Create(1073741824f)))
+        {
+            return Vector128.Create(LoadSample(comp, src), LoadSample(comp, src + 1), LoadSample(comp, src + 2), LoadSample(comp, src + 3));
+        }
+        return Vector128.Min(Vector128.Max(Vector128.ConvertToInt32(Vector128.Round(f)) + shift, Vector128<int>.Zero), mask);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static unsafe int LoadSample(ImageComponent comp, int* src)
+    {
+        if (!comp.DcShiftPending)
+        {
+            return *src & 0xFF;
+        }
+        if (comp.DcShiftFloat)
+        {
+            return Mct.ShiftOne(*(float*)src, comp.DcShift, 0, 255);
+        }
+        var v = *src + comp.DcShift;
+        return v < 0 ? 0 : v > 255 ? 255 : v;
     }
 
     private static unsafe void FillAlpha(byte* dst, int pixels)

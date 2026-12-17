@@ -132,9 +132,11 @@ namespace LibFopSLop.Avalonia.ViewModels
             float Radius,
             bool PositionFromPose,
             long TransformVersion,
-            Guid[] Textures);
+            Guid[] Textures,
+            float[]? TextureFactors);
         private readonly HashSet<Guid> _textureDemandTextureSet = [];
         private readonly List<Guid> _textureDemandTextureList = [];
+        private readonly List<float> _textureDemandFactorList = [];
         private Vector3 _renderObjectLodScanCameraPosition;
         private Vector3 _renderObjectLodScanCameraForward;
         private bool _renderObjectLodScanHasCameraForward;
@@ -1148,6 +1150,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             _renderObjectLodScanCursor = 0;
             _renderObjectLodScanObjects.Clear();
             _textureDemandPositions.Clear();
+            _bakeBoostCandidates.Clear();
+            _bakeBoostAvatars.Clear();
             _textureDemandPositionsGeneration = -1;
             _missingTextureScanCursor = 0;
             _missingTextureScanGeneration = -1;
@@ -1219,6 +1223,13 @@ namespace LibFopSLop.Avalonia.ViewModels
             (SecondLifeAvatarGeometryBuilder.EyesMaterialFace, "eyes"),
             (SecondLifeAvatarGeometryBuilder.SkirtMaterialFace, "skirt"),
             (SecondLifeAvatarGeometryBuilder.HairMaterialFace, "hair"),
+            // Universal-wearable bakes (TEX_LEFT_ARM_BAKED .. TEX_AUX3_BAKED). Only Bakes-on-Mesh faces
+            // draw them, so they download only once a worn face refers to them.
+            (SecondLifeAvatarTextureIds.LeftArmBakedFace, "leftarm"),
+            (SecondLifeAvatarTextureIds.LeftLegBakedFace, "leftleg"),
+            (SecondLifeAvatarTextureIds.Aux1BakedFace, "aux1"),
+            (SecondLifeAvatarTextureIds.Aux2BakedFace, "aux2"),
+            (SecondLifeAvatarTextureIds.Aux3BakedFace, "aux3"),
         ];
         private static readonly int[] s_avatarTextureFaces = s_avatarBakedTextureNames.Select(entry => entry.Face).ToArray();
 
@@ -1601,6 +1612,26 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
 
                 _settings.WorldDepthOfField = value;
+                _settings.Save();
+                OnPropertyChanged();
+            }
+        }
+
+        /// <summary>
+        /// Official RenderScreenSpaceReflections (default off); see
+        /// <see cref="ViewerSettings.WorldScreenSpaceReflections"/>.
+        /// </summary>
+        public bool WorldScreenSpaceReflections
+        {
+            get => _settings.WorldScreenSpaceReflections;
+            set
+            {
+                if (_settings.WorldScreenSpaceReflections == value)
+                {
+                    return;
+                }
+
+                _settings.WorldScreenSpaceReflections = value;
                 _settings.Save();
                 OnPropertyChanged();
             }
@@ -2035,7 +2066,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                     return;
                 }
 
+                var previous = _jellyAvatarColors;
                 _jellyAvatarColors = value;
+                RebuildAvatarGeometryForJellyChange(previous, value);
                 OnPropertyChanged();
             }
         }
@@ -2609,6 +2642,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                 _avatarAppearanceMaterials.TryGetValue(entity.Id, out var appearanceMaterials) == true
                     ? appearanceMaterials
                     : existing?.FaceMaterials ?? Array.Empty<WorldSurfaceMaterial>());
+            if (_avatarPendingBakeSwaps.Contains(entity.Id) == true)
+            {
+                faceMaterials = ResolveShownAvatarMaterials(entity.Id, faceMaterials, existing?.FaceMaterials);
+            }
             var proportions = _avatarAppearanceProportions.TryGetValue(entity.Id, out var cachedProportions) == true
                 ? cachedProportions
                 : WorldAvatarProportions.Neutral;
@@ -2903,13 +2940,11 @@ namespace LibFopSLop.Avalonia.ViewModels
             // Client-composed wearable layers win over the server bake, but keep the bake underneath so any
             // region the compositor did not produce still has its server texture.
             materials = ApplyAvatarComposition(avatarId, materials);
+            // The scene keeps showing a previous bake until its replacement has downloaded; the geometry
+            // options and the downloads below follow the new appearance.
+            var shownMaterials = ResolveShownAvatarMaterials(avatarId, materials, avatar?.FaceMaterials);
             var materialsChanged = bakedChanged == true
-                || (avatar is not null && materials.SequenceEqual(avatar.FaceMaterials) == false);
-            if (materialsChanged == true)
-            {
-                // A changed appearance carries new bake ids; wait for those downloads again.
-                _avatarTexturesEverLoaded.Remove(avatarId);
-            }
+                || (avatar is not null && shownMaterials.SequenceEqual(avatar.FaceMaterials) == false);
 
             // An appearance without visual parameters keeps the shape already known (processAvatarAppearance:
             // "we already have a non-default shape"); only an avatar that never had one stays without.
@@ -2980,7 +3015,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             // not on the texture ids/colours inside the face materials. A new bake texture that keeps
             // the same included faces must not re-tessellate the whole body (and invalidate the
             // avatar's overlay fragment geometry): only a changed geometry-options record rebuilds.
-            var options = CreateAvatarGeometryOptions(materials);
+            var options = CreateAvatarGeometryOptions(materials, _jellyAvatarColors.ContainsKey(avatarId));
             var optionsChanged = _avatarAppearanceOptions.TryGetValue(avatarId, out var cachedOptions) == false
                 || cachedOptions != options;
             var geometryNeedsRebuild = parametersChanged == true
@@ -3035,7 +3070,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             var updated = avatar with
             {
-                FaceMaterials = materials,
+                FaceMaterials = shownMaterials,
                 Scale = updatedScale,
                 Avatar = proportions,
                 AvatarGeometry = geometry,
@@ -3125,18 +3160,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                     {
                         Retain = true,
                     });
-                    var doubleSided = face is SecondLifeAvatarGeometryBuilder.HairMaterialFace
-                        or SecondLifeAvatarGeometryBuilder.SkirtMaterialFace;
-                    var alphaMode = doubleSided == true
-                        ? WorldAlphaMode.Blend
-                        : hasAlpha == true ? WorldAlphaMode.Mask : WorldAlphaMode.Opaque;
-                    overrides[face] = new WorldSurfaceMaterial
-                    {
-                        TextureId = textureId,
-                        AlphaMode = alphaMode,
-                        AlphaCutoff = alphaMode == WorldAlphaMode.Mask ? 0.5f : 0,
-                        DoubleSided = doubleSided,
-                    };
+                    // A local composite goes through the same avatar passes as a server bake: body,
+                    // head and eyes alpha-tested at 0.2, hair and skirt in the transparent sequence.
+                    overrides[face] = ApplyAvatarFaceAlpha(face, new WorldSurfaceMaterial { TextureId = textureId });
                     applied.Add(new
                     {
                         region = region.BodyRegion,
@@ -3219,17 +3245,38 @@ namespace LibFopSLop.Avalonia.ViewModels
             return new Guid(MD5.HashData(input));
         }
 
-        private static SecondLifeAvatarGeometryOptions CreateAvatarGeometryOptions(IReadOnlyList<WorldSurfaceMaterial> materials)
+        internal static SecondLifeAvatarGeometryOptions CreateAvatarGeometryOptions(IReadOnlyList<WorldSurfaceMaterial> materials, bool jelly = false)
         {
+            if (jelly == true)
+            {
+                // A jelly doll is drawn from the head, upper, lower and eyes meshes even when their bakes are
+                // invisible, never hair (or skirt and eyelashes): LLVOAvatar::updateImpostor and the muted
+                // render path use only the rigid body parts (llvoavatar.cpp:5493-5513, 5564).
+                return new SecondLifeAvatarGeometryOptions
+                {
+                    IncludeHead = true,
+                    IncludeUpperBody = true,
+                    IncludeLowerBody = true,
+                    IncludeHair = false,
+                    IncludeSkirt = false,
+                    IncludeEyes = true,
+                    IncludeEyelashes = false,
+                    BindPose = true,
+                };
+            }
+
+            var includeHead = HasAvatarTexture(materials, SecondLifeAvatarGeometryBuilder.HeadMaterialFace);
             return new SecondLifeAvatarGeometryOptions
             {
-                IncludeHead = HasAvatarTexture(materials, SecondLifeAvatarGeometryBuilder.HeadMaterialFace),
+                IncludeHead = includeHead,
                 IncludeUpperBody = HasAvatarTexture(materials, SecondLifeAvatarGeometryBuilder.UpperBodyMaterialFace),
                 IncludeLowerBody = HasAvatarTexture(materials, SecondLifeAvatarGeometryBuilder.LowerBodyMaterialFace),
                 IncludeHair = HasAvatarTexture(materials, SecondLifeAvatarGeometryBuilder.HairMaterialFace),
                 IncludeSkirt = HasAvatarTexture(materials, SecondLifeAvatarGeometryBuilder.SkirtMaterialFace),
                 IncludeEyes = HasAvatarTexture(materials, SecondLifeAvatarGeometryBuilder.EyesMaterialFace),
-                IncludeEyelashes = false,
+                // LLVOAvatar::renderTransparent draws the eyelashes whenever the head bake is visible, with
+                // the head bake; they share the head's material slot, so Bakes-on-Mesh hides them with it.
+                IncludeEyelashes = includeHead,
                 BindPose = true,
             };
         }
@@ -3720,6 +3767,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 _avatarCloudState.Remove(avatarId);
                 _avatarCloudFirstSeen.Remove(avatarId);
                 _avatarTexturesEverLoaded.Remove(avatarId);
+                ForgetAvatarLoadState(avatarId);
                 _avatarTitles.Remove(avatarId);
                 _avatarSkeletonPoses.Remove(avatarId);
                 _avatarPublishedPoses.Remove(avatarId);
@@ -3910,6 +3958,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _avatarCloudState.Remove(avatarId);
             _avatarTexturesEverLoaded.Remove(avatarId);
             _avatarCloudFirstSeen.Remove(avatarId);
+            ForgetAvatarLoadState(avatarId);
             _avatarHandPoses.Remove(avatarId);
             _avatarHandPoseBlends.Remove(avatarId);
             _avatarSkeletonPoses.Remove(avatarId);
@@ -4421,11 +4470,12 @@ namespace LibFopSLop.Avalonia.ViewModels
                 _animationRemoteAvatars.Add((worldObject.Id, (deltaX * deltaX) + (deltaY * deltaY)));
             }
 
-            var hasRemoteAvatarLimit = _animationRemoteAvatars.Count > WorldAvatarOverlayBuilder.DefaultMaximumRemoteAvatars;
+            // Card avatars (V5) are posed too: their impostor bakes draw the animated skeleton.
+            var hasRemoteAvatarLimit = _animationRemoteAvatars.Count > WorldAvatarOverlayBuilder.DefaultMaximumBuiltRemoteAvatars;
             if (hasRemoteAvatarLimit == true)
             {
                 _animationRemoteAvatars.Sort((left, right) => left.DistanceSquared.CompareTo(right.DistanceSquared));
-                for (var index = 0; index < WorldAvatarOverlayBuilder.DefaultMaximumRemoteAvatars; index++)
+                for (var index = 0; index < WorldAvatarOverlayBuilder.DefaultMaximumBuiltRemoteAvatars; index++)
                 {
                     fullRemoteAvatars.Add(_animationRemoteAvatars[index].AvatarId);
                 }
@@ -4673,7 +4723,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 // morphs; rebuilding it then invalidates the peer's whole overlay fragment (a 97k
                 // vertex outfit) for a morph that is not even drawn.
                 var showsClassicBody = _avatarAppearanceGeometry.ContainsKey(avatar.Id)
-                    && AvatarShowsClassicBody(avatarWorn);
+                    && AvatarShowsClassicBodyCached(avatar.Id, avatarWorn);
                 var updatesMorphGeometry = showsClassicBody
                     && (isSelfForStride || distanceSquared <= MorphGeometryUpdateDistanceSquared);
                 if (_avatarLocomotion.ContainsKey(avatar.Id) == true
@@ -5700,34 +5750,14 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// instead; the self avatar and the offline fixture always render.
         /// </summary>
         /// <summary>
-        /// Mirrors the avatar overlay's classic-body visibility rule: a skin-bearing worn mesh at
-        /// ATTACH_AVATAR_CENTER (40) hides the classic body once every known mesh piece has arrived.
+        /// Mirrors the avatar overlay's Bakes-on-Mesh visibility rule (LLVOAvatar::updateMeshVisibility)
+        /// for the parts that carry the blink and hand-pose morphs: true while the classic head (with the
+        /// eyelashes) or upper body is still drawn.
         /// </summary>
         private static bool AvatarShowsClassicBody(IReadOnlyList<WorldSceneObject> worn)
         {
-            var hasMeshBody = false;
-            var pendingMeshBody = false;
-            for (var index = 0; index < worn.Count; index++)
-            {
-                var attachment = worn[index];
-                if (attachment.AttachmentPoint != 40)
-                {
-                    continue;
-                }
-
-                if (attachment.Geometry?.Skin is not null)
-                {
-                    hasMeshBody = true;
-                }
-                else if (attachment.Geometry is null
-                    && attachment.GeometryAssetId != Guid.Empty
-                    && (attachment.GeometryType & 0x3F) is 5 or 6)
-                {
-                    pendingMeshBody = true;
-                }
-            }
-
-            return hasMeshBody == false || pendingMeshBody;
+            const AvatarBakeMask MorphParts = AvatarBakeMask.Head | AvatarBakeMask.Upper;
+            return (WorldAvatarBakeVisibility.ComputeHiddenParts(worn) & MorphParts) != MorphParts;
         }
 
         private bool IsAvatarAppearanceClouded(Guid avatarId)
@@ -5816,17 +5846,15 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return true;
             }
 
-            // The official also waits for the bakes to finish downloading, but only up to
-            // MAX_TEXTURE_WAIT_TIME_SEC (60 s); an avatar that has been fully textured once is not
-            // sent back to the cloud by a later texture-cache eviction.
-            if (_avatarTexturesEverLoaded.Contains(avatarId) == true
-                || AreAvatarBakedTexturesLoaded(materials) == true)
+            // After the first full load only missing parts (above) cloud an avatar again
+            // (llvoavatar.cpp:8650-8661): an outfit change or a texture-cache eviction keeps it visible.
+            if (_avatarTexturesEverLoaded.Contains(avatarId) == true)
             {
-                _avatarTexturesEverLoaded.Add(avatarId);
-                _avatarCloudFirstSeen.Remove(avatarId);
                 return false;
             }
 
+            // The first reveal also waits for the bakes to finish downloading, up to
+            // MAX_TEXTURE_WAIT_TIME_SEC (60 s), and for the attachments (EvaluateFirstReveal).
             var now = Stopwatch.GetTimestamp();
             if (_avatarCloudFirstSeen.TryGetValue(avatarId, out var firstSeen) == false)
             {
@@ -5834,7 +5862,17 @@ namespace LibFopSLop.Avalonia.ViewModels
                 firstSeen = now;
             }
 
-            return Stopwatch.GetElapsedTime(firstSeen, now).TotalSeconds < CloudTextureWaitSeconds;
+            var bakesReady = AreAvatarBakedTexturesLoaded(materials) == true
+                || Stopwatch.GetElapsedTime(firstSeen, now).TotalSeconds >= CloudTextureWaitSeconds;
+            if (EvaluateFirstReveal(avatarId, bakesReady, now, firstSeen) == true)
+            {
+                return true;
+            }
+
+            _avatarTexturesEverLoaded.Add(avatarId);
+            _avatarCloudFirstSeen.Remove(avatarId);
+            _avatarRevealProgress.Remove(avatarId);
+            return false;
         }
 
         private static bool IsBakedTextureDefined(IReadOnlyList<WorldSurfaceMaterial> materials, int face)
@@ -5949,6 +5987,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             _lastCloudRefreshTimestamp = now;
+            RefreshAvatarLoadStateCore(forest, now);
             var changed = false;
             var client = _session.Client;
             foreach (var avatar in forest)
@@ -7280,27 +7319,108 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        /// <summary>Remote avatars whose bakes decode up to 1024 px (V11).</summary>
+        internal const int BakeBoostAvatarCount = 3;
+
+        /// <summary>Within this range an avatar fills enough of the view for a 1024 bake to show.</summary>
+        internal const float BakeBoostDistance = 8f;
+
+        // Avatars seen by the current demand pass with their distance; consumed at the pass end.
+        private readonly List<(WorldSceneObject Avatar, float Distance)> _bakeBoostCandidates = [];
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, byte> _bakeBoostAvatars = new();
+        private readonly List<Guid> _bakeBoostScratch = [];
+
+        /// <summary>
+        /// Picks the nearest <see cref="BakeBoostAvatarCount"/> remote avatars within
+        /// <see cref="BakeBoostDistance"/> for full-size bakes and re-queues avatars whose state changed.
+        /// A boosted avatar drops back to 512 only beyond twice the range (or when gone), so one walking
+        /// along the edge does not re-decode every second.
+        /// </summary>
+        private void UpdateBakeBoost(SecondLifeClient client)
+        {
+            var candidates = _bakeBoostCandidates;
+            candidates.Sort(static (left, right) => left.Distance.CompareTo(right.Distance));
+            var selfId = _session.SelfId;
+            var picked = 0;
+            foreach (var (avatar, distance) in candidates)
+            {
+                if (avatar.Id == selfId || avatar.Id == _selfId)
+                {
+                    continue;
+                }
+
+                if (picked >= BakeBoostAvatarCount || distance > BakeBoostDistance)
+                {
+                    break;
+                }
+
+                picked++;
+                if (_bakeBoostAvatars.TryAdd(avatar.Id, 0) == true)
+                {
+                    QueueAvatarBakedTextures(client, avatar);
+                }
+            }
+
+            var release = _bakeBoostScratch;
+            release.Clear();
+            foreach (var boostedId in _bakeBoostAvatars.Keys)
+            {
+                var index = candidates.FindIndex(candidate => candidate.Avatar.Id == boostedId);
+                if (index < 0 || candidates[index].Distance > BakeBoostDistance * 2f)
+                {
+                    release.Add(boostedId);
+                }
+            }
+
+            foreach (var avatarId in release)
+            {
+                _bakeBoostAvatars.TryRemove(avatarId, out _);
+                var index = candidates.FindIndex(candidate => candidate.Avatar.Id == avatarId);
+                if (index >= 0)
+                {
+                    QueueAvatarBakedTextures(client, candidates[index].Avatar);
+                }
+            }
+
+            candidates.Clear();
+        }
+
         private void QueueAvatarBakedTextures(SecondLifeClient client, WorldSceneObject avatar)
         {
             var queued = new List<object>();
             IReadOnlyDictionary<int, WorldSurfaceMaterial>? composed;
+            IReadOnlyList<WorldSurfaceMaterial> materials;
+            AvatarBakeMask universalDemand;
             lock (_avatarStateLock)
             {
                 composed = _avatarCompositionMaterials.TryGetValue(avatar.Id, out var compositionFaces) == true
                     ? compositionFaces
                     : null;
+                // The scene object may still show the previous bakes while the new ones download
+                // (HoldPreviousBakes); always fetch the current appearance's ids.
+                materials = _avatarAppearanceMaterials.TryGetValue(avatar.Id, out var appearanceMaterials) == true
+                    ? appearanceMaterials
+                    : avatar.FaceMaterials;
+                universalDemand = _avatarUniversalBakeDemand.GetValueOrDefault(avatar.Id);
             }
             foreach (var (face, name) in s_avatarBakedTextureNames)
             {
                 // Never ask the appearance service for a face the client compositor owns: the service
                 // answer is cached under the composed texture id and would replace the client bake.
-                if (face >= avatar.FaceMaterials.Count
+                if (face >= materials.Count
                     || (composed is not null && composed.ContainsKey(face) == true))
                 {
                     continue;
                 }
 
-                var textureId = avatar.FaceMaterials[face].TextureId;
+                var bake = WorldAvatarBakeVisibility.BakeOfFace(face);
+                if ((bake & AvatarBakeMask.Universal) != 0 && (universalDemand & bake) == 0)
+                {
+                    // No worn Bakes-on-Mesh face uses this universal bake yet.
+                    continue;
+                }
+
+                var textureId = materials[face].TextureId;
                 if (SecondLifeAvatarTextureIds.IsRenderable(textureId) == false)
                 {
                     continue;
@@ -7327,8 +7447,18 @@ namespace LibFopSLop.Avalonia.ViewModels
             Guid textureId,
             CancellationToken cancellationToken)
         {
+            // The self avatar's bakes are boosted like BOOST_AVATAR_BAKED_SELF; the nearest few remote
+            // avatars get the same cap (V11, the official sizes bakes by pixel area); the rest stay at 512.
+            var isSelf = avatarId == _selfId || avatarId == _session.SelfId;
+            var boosted = isSelf || _bakeBoostAvatars.ContainsKey(avatarId);
             var texture = await _worldTextureAssets
-                .GetAvatarBakedAsync(client, avatarId, textureName, textureId, cancellationToken)
+                .GetAvatarBakedAsync(
+                    client,
+                    avatarId,
+                    textureName,
+                    textureId,
+                    cancellationToken,
+                    boosted ? WorldTextureAssetService.MaximumSelfAvatarBakedDimension : 512)
                 .ConfigureAwait(false);
             if (texture is null)
             {
@@ -7516,6 +7646,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             _renderObjectLodScanScene = scene;
             _renderObjectLodScanCursor = 0;
+            _bakeBoostCandidates.Clear();
             _renderObjectLodScanCameraPosition = cameraPosition;
             _renderObjectLodScanCameraForward = cameraForward;
             _renderObjectLodScanHasCameraForward = hasCameraForward;
@@ -7585,11 +7716,16 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 var stepStarted = Stopwatch.GetTimestamp();
                 var worldObject = objects[_renderObjectLodScanCursor];
-                var (worldPosition, worldRadius, worldTextures) = ResolveTextureDemandPosition(scene, worldObject, objectsByLocalId);
+                var (worldPosition, worldRadius, worldTextures, worldTextureFactors) = ResolveTextureDemandPosition(scene, worldObject, objectsByLocalId);
                 if ((worldObject.GeometryType & 0x3F) == 5
                     && SelectRenderMeshLod(worldObject, cameraPosition, scene, objectsByLocalId, worldPosition) != worldObject.GeometryLod)
                 {
                     QueueRenderGeometry(client, worldObject);
+                }
+
+                if (worldObject.Shape == WorldPrimitiveShape.Avatar)
+                {
+                    _bakeBoostCandidates.Add((worldObject, Vector3.Distance(worldPosition, cameraPosition)));
                 }
 
                 var meshDone = Stopwatch.GetTimestamp();
@@ -7599,6 +7735,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     worldPosition,
                     worldRadius,
                     worldTextures,
+                    worldTextureFactors,
                     cameraPosition,
                     cameraForward,
                     hasCameraForward,
@@ -7623,6 +7760,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             _worldTextureAssets.UpdateDemand(_textureDemand);
+            UpdateBakeBoost(client);
             Interlocked.Exchange(ref _worldMeshLodMilliseconds, TicksToMilliseconds(_renderObjectLodScanMeshTicks));
             Interlocked.Exchange(ref _worldTextureDemandMilliseconds, TicksToMilliseconds(_renderObjectLodScanDemandTicks));
             Interlocked.Exchange(
@@ -7642,7 +7780,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// large or close surfaces jump ahead of distant/tiny ones, and surfaces outside the view cone
         /// fall behind visible work until they come back into view.
         /// </summary>
-        private (Vector3 Position, float Radius, Guid[] Textures) ResolveTextureDemandPosition(
+        private (Vector3 Position, float Radius, Guid[] Textures, float[]? TextureFactors) ResolveTextureDemandPosition(
             WorldSceneSnapshot scene,
             WorldSceneObject worldObject,
             IReadOnlyDictionary<uint, WorldSceneObject> objectsByLocalId)
@@ -7654,7 +7792,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 if (hasPosedTransform == true)
                 {
-                    return (Vector3.Transform(Vector3.Zero, posedTransform), cached.Radius, cached.Textures);
+                    return (Vector3.Transform(Vector3.Zero, posedTransform), cached.Radius, cached.Textures, cached.TextureFactors);
                 }
 
                 // A cached world position is valid only while the scene's placement version is
@@ -7662,7 +7800,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 // did not change, so parent movement/reparenting bumps ObjectTransformVersion.
                 if (cached.PositionFromPose == false && cached.TransformVersion == transformVersion)
                 {
-                    return (cached.Position, cached.Radius, cached.Textures);
+                    return (cached.Position, cached.Radius, cached.Textures, cached.TextureFactors);
                 }
 
                 var updatedPosition = Vector3.Transform(
@@ -7674,11 +7812,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                     PositionFromPose = false,
                     TransformVersion = transformVersion,
                 };
-                return (updatedPosition, cached.Radius, cached.Textures);
+                return (updatedPosition, cached.Radius, cached.Textures, cached.TextureFactors);
             }
 
             var radius = MathF.Max(0.1f, worldObject.Scale.Length() * 0.5f);
-            var textures = CollectObjectTextures(worldObject);
+            var textures = CollectObjectTextures(worldObject, out var textureFactors);
             var position = hasPosedTransform
                 ? Vector3.Transform(Vector3.Zero, posedTransform)
                 : Vector3.Transform(Vector3.Zero, SecondLifeCoordinates.ResolveObjectTransform(worldObject, objectsByLocalId));
@@ -7688,8 +7826,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                 radius,
                 hasPosedTransform,
                 transformVersion,
-                textures);
-            return (position, radius, textures);
+                textures,
+                textureFactors);
+            return (position, radius, textures, textureFactors);
         }
 
         /// <summary>
@@ -7697,8 +7836,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// order. Cached alongside the object instance so a scan pass does not walk every face's six
         /// texture slots again for unchanged objects.
         /// </summary>
-        private Guid[] CollectObjectTextures(WorldSceneObject worldObject)
+        private Guid[] CollectObjectTextures(WorldSceneObject worldObject, out float[]? factors)
         {
+            factors = null;
             var materials = worldObject.FaceMaterials;
             if (materials.Count == 0)
             {
@@ -7707,28 +7847,70 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             var seen = _textureDemandTextureSet;
             var list = _textureDemandTextureList;
+            var factorList = _textureDemandFactorList;
             seen.Clear();
             list.Clear();
+            factorList.Clear();
+            var anyFactor = false;
             for (var face = 0; face < materials.Count; face++)
             {
                 var material = materials[face];
-                Add(material.TextureId);
-                Add(material.NormalTextureId);
-                Add(material.SpecularTextureId);
-                Add(material.PbrMetallicRoughnessTextureId);
-                Add(material.PbrEmissiveTextureId);
-                Add(material.OcclusionTextureId);
+                var baseScale = material.TextureScale;
+                Add(material.TextureId, baseScale);
+                Add(material.NormalTextureId, material.NormalTextureTransform?.Scale ?? baseScale);
+                Add(material.SpecularTextureId, material.PbrMetallicRoughnessTextureTransform?.Scale ?? baseScale);
+                Add(material.PbrMetallicRoughnessTextureId, material.PbrMetallicRoughnessTextureTransform?.Scale ?? baseScale);
+                Add(material.PbrEmissiveTextureId, material.PbrEmissiveTextureTransform?.Scale ?? baseScale);
+                Add(material.OcclusionTextureId, material.OcclusionTextureTransform?.Scale ?? baseScale);
+            }
+
+            if (anyFactor == true)
+            {
+                factors = factorList.ToArray();
             }
 
             return list.Count == 0 ? Array.Empty<Guid>() : list.ToArray();
 
-            void Add(Guid textureId)
+            void Add(Guid textureId, Vector2 repeats)
             {
-                if (textureId != Guid.Empty && seen.Add(textureId) == true)
+                if (textureId == Guid.Empty)
+                {
+                    return;
+                }
+
+                var factor = TextureRepeatDemandScale(repeats);
+                if (seen.Add(textureId) == true)
                 {
                     list.Add(textureId);
+                    factorList.Add(factor);
                 }
+                else
+                {
+                    // A texture shared by several faces must be sharp on the face that needs most texels.
+                    var index = list.IndexOf(textureId);
+                    factor = MathF.Max(factor, factorList[index]);
+                    factorList[index] = factor;
+                }
+
+                anyFactor |= factor != 1f;
             }
+        }
+
+        /// <summary>
+        /// LLFace::getTextureVirtualSize divides the face's pixel area by the texture-space area the face
+        /// covers, <c>texel_area = pi * |repeats / 2|^2</c> clamped to [1/64, 128], so a texture repeated
+        /// 8x8 needs 64x fewer pixels and a face showing a quarter of an atlas 4x more. Returned as the
+        /// factor on a projected radius, relative to a face showing the texture once (R29).
+        /// </summary>
+        internal static float TextureRepeatDemandScale(Vector2 repeats)
+        {
+            var lengthSquared = (repeats.X * repeats.X) + (repeats.Y * repeats.Y);
+            var texelArea = float.IsFinite(lengthSquared) && lengthSquared > 0
+                ? lengthSquared * 0.25f * MathF.PI
+                : 1f;
+            texelArea = Math.Clamp(texelArea, 1f / 64f, 128f);
+            var factor = MathF.Sqrt(MathF.PI * 0.5f / texelArea);
+            return MathF.Abs(factor - 1f) < 1e-4f ? 1f : factor;
         }
 
         private void AddObjectTextureDemand(
@@ -7736,6 +7918,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             Vector3 position,
             float radius,
             Guid[] textures,
+            float[]? textureFactors,
             Vector3 cameraPosition,
             Vector3 cameraForward,
             bool hasCameraForward,
@@ -7768,7 +7951,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             // A texture that the viewport actually submitted last second uses its drawn projected
             // size instead of this object's bounding radius; culled or screen-tiny faces stop
             // keeping a texture hot. HUD textures keep the boost because they draw in the HUD pass.
-            int FacePriority(Guid textureId)
+            // Texture repeats scale the needed size per texture (R29, getTextureVirtualSize texel area).
+            int FacePriority(Guid textureId, float factor)
             {
                 if (isHud == true)
                 {
@@ -7779,16 +7963,16 @@ namespace LibFopSLop.Avalonia.ViewModels
                     && drawnTextureRadii.TryGetValue(textureId, out var drawnProjected) == true
                     && drawnProjected > 0)
                 {
-                    return WorldTextureAssetService.DemandPriority(drawnProjected, offScreen: false);
+                    return WorldTextureAssetService.DemandPriority(drawnProjected * factor, offScreen: false);
                 }
 
-                return priority;
+                return factor == 1f ? priority : WorldTextureAssetService.DemandPriority(projected * factor, offScreen);
             }
 
             for (var textureIndex = 0; textureIndex < textures.Length; textureIndex++)
             {
                 var textureId = textures[textureIndex];
-                AddTextureDemand(demand, textureId, FacePriority(textureId));
+                AddTextureDemand(demand, textureId, FacePriority(textureId, textureFactors?[textureIndex] ?? 1f));
             }
 
             if (worldObject.Particles is { TextureId: var particleTextureId })
@@ -7990,10 +8174,19 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void QueueRenderTexture(SecondLifeClient client, Guid textureId, bool prioritize = false)
         {
+            // IMG_INVISIBLE is fetched: on a prim it is an ordinary transparent dataserver texture
+            // (avatar bake slots filter it with IsRenderable before queueing). The two GL_ALPHA ramps
+            // are viewer-local images that the grid does not serve.
             if (textureId == Guid.Empty
-                || textureId == SecondLifeAvatarTextureIds.Invisible
+                || IsAlphaRampTexture(textureId)
                 || textureId == SecondLifeAvatarTextureIds.DefaultAvatar)
             {
+                return;
+            }
+
+            if (WorldStandardBumpMaps.TryGetCode(textureId, out var standardBump))
+            {
+                _ = LoadStandardBumpNormalMapAsync(client, textureId, standardBump, _sessionLifetime.Token);
                 return;
             }
 
@@ -8089,7 +8282,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     }
 
                     var faceOverride = overrides?.Faces.FirstOrDefault(entry => entry.Face == face);
-                    return faceOverride is null ? pbr : ApplyPbrOverride(pbr, faceOverride);
+                    var faceMaterial = WithTextureEntryState(pbr, material);
+                    return faceOverride is null ? faceMaterial : ApplyPbrOverride(faceMaterial, faceOverride);
                 }).ToArray();
                 if (RenderScene.ApplyFaceMaterials(objectId, current.FaceMaterials, materials))
                 {
@@ -8962,6 +9156,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             QueueEnvironmentTexture(client, lighting.WaterNormalTextureId);
             QueueEnvironmentTexture(client, lighting.RainbowTextureId);
             QueueEnvironmentTexture(client, lighting.HaloTextureId);
+            QueueEnvironmentTexture(client, lighting.BloomTextureId);
         }
 
         private void QueueEnvironmentTexture(SecondLifeClient client, Guid textureId)
@@ -9677,8 +9872,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                         continue;
                     }
 
-                    assigned[entry.Face] = _worldPbrMaterialAssets.GetCached(entry.MaterialId)
+                    var pbr = _worldPbrMaterialAssets.GetCached(entry.MaterialId)
                         ?? new WorldSurfaceMaterial { PbrMaterialId = entry.MaterialId, AutoDetectAlpha = false, ColorFactorsAreLinear = true, UsesCenteredTextureTransform = false, FlipTextureV = false, FlipTextureInputV = true, Metallic = 1 };
+                    assigned[entry.Face] = WithTextureEntryState(pbr, assigned[entry.Face]);
                 }
                 materials = assigned;
             }
@@ -9688,7 +9884,12 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var merged = materials.ToArray();
                 foreach (var faceOverride in materialOverride.Faces)
                 {
-                    if (faceOverride.Face < 0 || faceOverride.Face >= merged.Length)
+                    // LLViewerObject::setTEGLTFMaterialOverride accepts an override only on a face
+                    // that has a base glTF material (llviewerobject.cpp:5925-5940); a plain face must
+                    // keep its TextureEntry colour and UV rules.
+                    if (faceOverride.Face < 0
+                        || faceOverride.Face >= merged.Length
+                        || merged[faceOverride.Face].PbrMaterialId == Guid.Empty)
                     {
                         continue;
                     }
@@ -9710,10 +9911,13 @@ namespace LibFopSLop.Avalonia.ViewModels
                     decodedAnimation.Start,
                     decodedAnimation.Length,
                     decodedAnimation.Rate);
+                // Every face learns that the prim is animated (legacy normal/specular maps then follow
+                // the diffuse transform, O5); targeted faces carry the animation, PBR ones included
+                // (texture_matrix0 is applied before the glTF transforms, O4).
                 materials = materials
-                    .Select((material, face) => animation.AppliesTo(face) && material.UsesCenteredTextureTransform
-                        ? material with { TextureAnimation = animation }
-                        : material)
+                    .Select((material, face) => animation.AppliesTo(face)
+                        ? material with { TextureAnimation = animation, PrimTextureAnimated = true }
+                        : material with { PrimTextureAnimated = true })
                     .ToArray();
             }
 
@@ -9742,7 +9946,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// Avatar hair and skirt bakes use texture alpha for cutout cards, while the body and clothing bakes
         /// are opaque. Blend those two faces instead of drawing their transparent texels as opaque white.
         /// </summary>
-        private static WorldSurfaceMaterial ApplyAvatarFaceAlpha(int face, WorldSurfaceMaterial material)
+        internal static WorldSurfaceMaterial ApplyAvatarFaceAlpha(int face, WorldSurfaceMaterial material)
         {
             // lldrawpoolavatar.cpp draws the body, head and eyes with sMinimumAlpha (0.2) alpha testing and depth writes:
             // the transparent regions of a bake (alpha wearables under mesh bodies and clothes) are cut out, not blended.
@@ -9753,7 +9957,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                     => material with
                     {
                         AlphaMode = WorldAlphaMode.Blend,
-                        AlphaCutoff = 0,
+                        // alphaF.glsl minimum_alpha: the avatar alpha shader discards below 0.2 in all
+                        // three passes, so the depth-only pass never writes depth for clear texels.
+                        AlphaCutoff = AvatarMinimumAlpha,
                         DoubleSided = true,
                         AvatarTransparent = true,
                     },
@@ -9766,10 +9972,14 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         internal static WorldSurfaceMaterial ToWorldMaterial(ObjectSurfaceFace face)
         {
-            // IMG_INVISIBLE is the legacy invisiprim/water-exclusion sentinel: the face has no texture
-            // request and is never drawn. Keep the flag so the renderer can treat it as exclusion
-            // geometry instead of rendering a texture-less white surface.
-            var waterExclusion = face.TextureId == SecondLifeAvatarTextureIds.Invisible;
+            // A face is an invisiprim / water-exclusion surface when its texture is one of the two
+            // built-in GL_ALPHA ramps (IMG_ALPHA_GRAD, set by the build tool's "hide water", and
+            // IMG_ALPHA_GRAD_2D) and the face is not alpha (llvovolume.cpp genDrawInfo PASS_INVISIBLE).
+            // The ramps are viewer-local images, so never request them. IMG_INVISIBLE on a prim is an
+            // ordinary (fully transparent) dataserver texture. Attachments and rigged meshes never
+            // draw exclusion faces; the water-mask pass leaves avatar meshes out for that.
+            var alphaRamp = IsAlphaRampTexture(face.TextureId);
+            var waterExclusion = alphaRamp && face.Alpha == byte.MaxValue;
             var alphaMode = face.Alpha < byte.MaxValue ? WorldAlphaMode.Blend : WorldAlphaMode.Opaque;
             // TextureEntry repeat is a raw F32 pair and a malformed attachment can deliver NaN or
             // infinity. A non-finite transform turns every UV in the face into NaN, so clamp each
@@ -9781,7 +9991,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             var rotation = WorldSurfaceMaterial.DecodeTextureEntryRotation(face.Rotation);
             return new WorldSurfaceMaterial
             {
-                TextureId = waterExclusion ? Guid.Empty : face.TextureId,
+                TextureId = alphaRamp ? Guid.Empty : face.TextureId,
                 WaterExclusion = waterExclusion,
                 Color = new Vector4(face.Red, face.Green, face.Blue, face.Alpha) / byte.MaxValue,
                 TextureScale = new Vector2(scaleS, scaleT),
@@ -9791,17 +10001,59 @@ namespace LibFopSLop.Avalonia.ViewModels
                 Glow = face.Glow / (float)byte.MaxValue,
                 Shiny = face.Shiny,
                 Bump = face.Bumpmap,
+                // Standard bump codes 3-17 draw a normal map generated from a grid texture with the
+                // diffuse texture coordinates (LLStandardBumpmap, bumpF.glsl); 1/2 stay in the shader.
+                NormalTextureId = WorldStandardBumpMaps.NormalMapId(face.Bumpmap),
                 LegacyMaterialId = face.MaterialId,
                 PlanarMapping = face.TexGen == 1,
                 AlphaMode = alphaMode,
             };
         }
 
+        /// <summary>
+        /// Carries the TextureEntry properties that stay in force on a PBR face onto its glTF material:
+        /// glow (PASS_GLTF_GLOW, llvovolume.cpp:6940; M1), planar texgen (llface.cpp reads texgen
+        /// whatever the material; M2), the TE transform the texture animation reads, and the prim's
+        /// texture animation (O4). <paramref name="textureEntryFace"/> is the face's TE-derived material
+        /// or a previous PBR material that already carries these values.
+        /// </summary>
+        internal static WorldSurfaceMaterial WithTextureEntryState(WorldSurfaceMaterial pbr, WorldSurfaceMaterial textureEntryFace)
+        {
+            var transform = textureEntryFace.UsesCenteredTextureTransform
+                ? new WorldTextureTransform(textureEntryFace.TextureScale, textureEntryFace.TextureOffset, textureEntryFace.TextureRotation)
+                : textureEntryFace.TextureEntryTransform;
+            return pbr with
+            {
+                Glow = textureEntryFace.Glow,
+                PlanarMapping = textureEntryFace.PlanarMapping,
+                TextureEntryTransform = transform,
+                TextureAnimation = textureEntryFace.TextureAnimation,
+                PrimTextureAnimated = textureEntryFace.PrimTextureAnimated,
+            };
+        }
+
+        /// <summary>IMG_ALPHA_GRAD (llviewertexturelist.cpp, GL_ALPHA8 ramp; the "hide water" texture).</summary>
+        internal static readonly Guid AlphaGradientTextureId = new("e97cf410-8e61-7005-ec06-629eba4cd1fb");
+
+        /// <summary>IMG_ALPHA_GRAD_2D (llviewertexturelist.cpp, GL_ALPHA8 2D ramp).</summary>
+        internal static readonly Guid AlphaGradient2DTextureId = new("38b86f85-2575-52a9-a531-23108d8da837");
+
+        internal static bool IsAlphaRampTexture(Guid textureId)
+        {
+            return textureId == AlphaGradientTextureId || textureId == AlphaGradient2DTextureId;
+        }
+
         internal static WorldSurfaceMaterial ApplyLegacyMaterial(WorldSurfaceMaterial material, LegacyMaterial legacy)
         {
+            // DIFFUSE_ALPHA_MODE_BLEND (1) is LLMaterial's default, so most faces that only carry a
+            // normal or specular map have it. The official pool choice (LLPipeline::getPoolTypeFromTE)
+            // looks at the mode only when the face is already alpha (colour alpha < 1 or a texture with
+            // alpha); an opaque texture goes to the material pass, where genDrawInfo rewrites blend to
+            // none. Keep the face opaque and let the texture-alpha resolve switch it to Blend once the
+            // texture is known to carry alpha; CanAutoAlphaMask stays false (legacy material id set),
+            // matching canRenderAsMask's refusal for blend-mode materials.
             var alphaMode = legacy.DiffuseAlphaMode switch
             {
-                1 => WorldAlphaMode.Blend,
                 2 => WorldAlphaMode.Mask,
                 _ => WorldAlphaMode.Opaque,
             };
@@ -9809,12 +10061,17 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 alphaMode = WorldAlphaMode.Blend;
             }
+            var blendWhenTextureHasAlpha = legacy.DiffuseAlphaMode == 1 && alphaMode == WorldAlphaMode.Opaque;
             var glossiness = Math.Clamp(legacy.SpecularExponent / 255f, 0f, 1f);
             return material with
             {
-                AutoDetectAlpha = false,
-                NormalTextureId = legacy.NormalMap,
-                NormalTextureTransform = WorldSurfaceMaterial.CenterLegacyTextureTransform(new Vector2(legacy.NormalRepeatX, legacy.NormalRepeatY), new Vector2(legacy.NormalOffsetX, legacy.NormalOffsetY), legacy.NormalRotation),
+                AutoDetectAlpha = blendWhenTextureHasAlpha,
+                // A material without a normal map keeps the TextureEntry bump (getPoolTypeFromTE sends
+                // it to the bump pool), so a standard bump normal map stays with the diffuse transform.
+                NormalTextureId = legacy.NormalMap != Guid.Empty ? legacy.NormalMap : material.NormalTextureId,
+                NormalTextureTransform = legacy.NormalMap != Guid.Empty
+                    ? WorldSurfaceMaterial.CenterLegacyTextureTransform(new Vector2(legacy.NormalRepeatX, legacy.NormalRepeatY), new Vector2(legacy.NormalOffsetX, legacy.NormalOffsetY), legacy.NormalRotation)
+                    : material.NormalTextureTransform,
                 SpecularTextureId = legacy.SpecularMap,
                 PbrMetallicRoughnessTextureTransform = WorldSurfaceMaterial.CenterLegacyTextureTransform(new Vector2(legacy.SpecularRepeatX, legacy.SpecularRepeatY), new Vector2(legacy.SpecularOffsetX, legacy.SpecularOffsetY), legacy.SpecularRotation),
                 SpecularColor = new Vector3(legacy.SpecularRed, legacy.SpecularGreen, legacy.SpecularBlue) / byte.MaxValue,

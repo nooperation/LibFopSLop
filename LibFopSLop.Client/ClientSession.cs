@@ -150,6 +150,7 @@ namespace LibFopSLop.Client
                 id => _objectAnimations.TryRemove(id, out _),
                 services.ObjectCache,
                 avatarLocalId: () => _avatarLocalId);
+            Objects.CachedObjectRestored = RestoreCachedMaterialOverride;
             GroupAdministration = new GroupAdministration(() => _login!, () => GetRegionContext().Token, QueueGroupCommandAsync, QueueGroupPacketAsync,
                 update => events.TryWrite(update), GetKnownGroupMemberIds);
             _events = events;
@@ -946,6 +947,7 @@ namespace LibFopSLop.Client
                     ObserveNameValueMessage(packet);
                     break;
                 case MessageId.KillObject when _circuitConfirmed && _closing == false:
+                    ForgetMaterialOverrides(packet, login.RegionHandle);
                     Objects.Observe(packet, login.RegionHandle);
                     _scene.Observe(packet, login.RegionHandle);
                     ObserveKilledAttachmentObjects(packet, login);

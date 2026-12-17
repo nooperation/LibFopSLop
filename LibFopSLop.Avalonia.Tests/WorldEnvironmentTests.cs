@@ -213,6 +213,8 @@ namespace LibFopSLop.Avalonia.Tests
                 ["normal_map"] = new LlsdXml.Scalar<Guid>(normalMapId),
                 ["scale_above"] = new LlsdXml.Scalar<double>(0.05),
                 ["scale_below"] = new LlsdXml.Scalar<double>(0.3),
+                ["wave1_direction"] = Floats(0.5f, -0.25f),
+                ["wave2_direction"] = Floats(-1.5f, 2f),
             });
             var frames = new Dictionary<string, LlsdXml.Value>(sky.Frames)
             {
@@ -235,6 +237,9 @@ namespace LibFopSLop.Avalonia.Tests
             Assert.Equal(normalMapId, lighting.WaterNormalTextureId);
             Assert.Equal(0.05f, lighting.WaterRefractionScale, 5);
             Assert.Equal(0.3f, lighting.WaterRefractionScaleBelow, 5);
+            // waterV.glsl's waveDir1/waveDir2 scroll the big and little wave samples.
+            Assert.Equal(new Vector2(0.5f, -0.25f), lighting.WaterWave1Direction);
+            Assert.Equal(new Vector2(-1.5f, 2f), lighting.WaterWave2Direction);
         }
 
         [Fact]
@@ -369,6 +374,8 @@ namespace LibFopSLop.Avalonia.Tests
             Assert.Equal(0.3999f, lighting.WaterFresnelScale, 5);
             Assert.Equal(0.5f, lighting.WaterFresnelOffset, 5);
             Assert.Equal(0.2f, lighting.WaterRefractionScaleBelow, 5);
+            Assert.Equal(new Vector2(1.04999f, -0.42f), lighting.WaterWave1Direction);
+            Assert.Equal(new Vector2(1.10999f, -1.16f), lighting.WaterWave2Direction);
         }
 
         [Fact]

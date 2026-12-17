@@ -326,6 +326,65 @@ public sealed class MemoryBudgetTests
     }
 
     [Fact]
+    public void RequestedCompactionRunsForLargeObjectHeapFragmentationBelowTheRatio()
+    {
+        // 300 of 1000 is below the 50% floor, but 1 GB of LOH free space is worth the pause on its own.
+        var status = new FixedStatus { Status = Process(300) with { LargeObjectFragmentedBytes = 1024L * 1024 * 1024 } };
+        var time = new ManualTime();
+        var compactions = 0;
+        using var budget = CreateBudget(status, time, 1000, () => compactions++);
+
+        budget.RequestCompaction("region-change");
+        budget.Tick();
+        Assert.Equal(1, compactions);
+
+        status.Status = Process(300) with { LargeObjectFragmentedBytes = 100L * 1024 * 1024 };
+        time.Now = TimeSpan.FromMinutes(3);
+        budget.RequestCompaction("region-change");
+        budget.Tick();
+        Assert.Equal(1, compactions);
+    }
+
+    [Fact]
+    public void IdleCompactionWaitsForQuietInputAndRunsOncePerIdlePeriod()
+    {
+        var status = new FixedStatus { Status = Process(300) with { LargeObjectFragmentedBytes = 1536L * 1024 * 1024 } };
+        var time = new ManualTime();
+        var compactions = 0;
+        using var budget = CreateBudget(status, time, 1000, () => compactions++);
+
+        // Input keeps arriving: no compaction however fragmented the heap is.
+        time.Now = TimeSpan.FromSeconds(15);
+        budget.NotifyUserActivity();
+        time.Now = TimeSpan.FromSeconds(30);
+        budget.Tick();
+        Assert.Equal(0, compactions);
+
+        // 20 s of quiet: one compaction.
+        time.Now = TimeSpan.FromSeconds(36);
+        budget.Tick();
+        Assert.Equal(1, compactions);
+
+        // Still idle (and past the 2 min spacing): no second compaction without new input.
+        time.Now = TimeSpan.FromMinutes(5);
+        budget.Tick();
+        Assert.Equal(1, compactions);
+
+        // New input, then quiet again: the next idle period compacts once more.
+        budget.NotifyUserActivity();
+        time.Now = TimeSpan.FromMinutes(5) + TimeSpan.FromSeconds(21);
+        budget.Tick();
+        Assert.Equal(2, compactions);
+
+        // Below the fragmentation threshold an idle period does nothing.
+        status.Status = Process(300) with { LargeObjectFragmentedBytes = 100L * 1024 * 1024 };
+        budget.NotifyUserActivity();
+        time.Now = TimeSpan.FromMinutes(9);
+        budget.Tick();
+        Assert.Equal(2, compactions);
+    }
+
+    [Fact]
     public void RequestedCompactionDoesNotChangeThePressureBackOff()
     {
         // Critical pressure compacts at 0 s; a requested compaction at 125 s recovers nothing, but the

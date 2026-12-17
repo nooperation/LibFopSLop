@@ -63,7 +63,7 @@ public sealed class WorldViewportShaderTests
         Assert.Contains("uShadowMatrix0", shaders[0].FragmentShader, StringComparison.Ordinal);
         Assert.Contains("shadowFactor(", shaders[0].FragmentShader, StringComparison.Ordinal);
         Assert.Contains("uShadowCascadeCount", shaders[0].FragmentShader, StringComparison.Ordinal);
-        Assert.Contains("shadowCascade1(", shaders[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Contains("shadowCascadeCoordinate(", shaders[0].FragmentShader, StringComparison.Ordinal);
         Assert.Contains("sampleEnvironment(", shaders[0].FragmentShader, StringComparison.Ordinal);
         Assert.Contains("uSpotCount", shaders[0].FragmentShader, StringComparison.Ordinal);
         Assert.Contains("uSpotDirection1", shaders[0].FragmentShader, StringComparison.Ordinal);
@@ -90,11 +90,40 @@ public sealed class WorldViewportShaderTests
     public void FragmentShaderStaysWithinTheSixteenSamplerBudget()
     {
         var shader = GetShaderSources(GlProfileType.OpenGL)[0].FragmentShader;
+        // Distinct sampler names: the shadow samplers are declared twice (sampler2DShadow, and a
+        // sampler2D fallback for GLSL ES 1.00 behind #if).
         var samplerCount = System.Text.RegularExpressions.Regex.Matches(
-            shader,
-            @"uniform\s+sampler(?:2D|Cube)\s+").Count;
+                shader,
+                @"uniform\s+(?:mediump\s+)?sampler(?:2D|Cube|2DShadow)\s+(\w+)")
+            .Select(match => match.Groups[1].Value)
+            .Distinct(StringComparer.Ordinal)
+            .Count();
 
-        Assert.Equal(16, samplerCount);
+        // 14 of the 16-sampler budget: every active sampler costs CPU on each texture change under ANGLE,
+        // so the terrain layers alias the material samplers instead of declaring their own, and SSR packs
+        // colour and depth into one texture. The 14th is the SSAO map for adjustIrradiance (R18).
+        Assert.Equal(14, samplerCount);
+        Assert.Contains("#define uTerrain0 uBaseTexture", shader, StringComparison.Ordinal);
+        Assert.DoesNotContain("uniform sampler2D uTerrain", shader, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ScreenSpaceReflectionsPortTheOfficialMarch()
+    {
+        var shader = GetShaderSources(GlProfileType.OpenGL)[0].FragmentShader;
+        Assert.Contains("uniform sampler2D uSsrSceneTexture;", shader, StringComparison.Ordinal);
+        Assert.Contains("bool ssrTraceRay(vec3 position, vec3 reflection, out vec3 hitColor)", shader, StringComparison.Ordinal);
+        // Official vignette terms and the glossiness gate (screenSpaceReflUtil.glsl tapScreenSpaceReflection).
+        Assert.Contains("vignette *= clamp(tapGlossiness * 3.0 - 1.7, 0.0, 1.0);", shader, StringComparison.Ordinal);
+        Assert.Contains("if (roughness < 0.35 && vignette > 0.0)", shader, StringComparison.Ordinal);
+        // glossenv = mix(glossenv, ssr.rgb, ssr.a) before the hero (mirror) probe.
+        Assert.Contains("mix(mix(sampleEnvironment(reflectDirection, roughness), pbrSsr.rgb, pbrSsr.a), mirrorColor, mirrorWeight)", shader, StringComparison.Ordinal);
+
+        var copy = WorldViewport.GetSsrCopyShaderSources(GlProfileType.OpenGLES);
+        Assert.Contains("outputColor = vec4(color, linearDepth);", copy[0].FragmentShader, StringComparison.Ordinal);
+        Assert.Equal(25, WorldViewport.OfficialSsrIterations);
+        Assert.Equal(0.1f, WorldViewport.OfficialSsrRayStep);
+        Assert.Equal(4, WorldViewport.OfficialSsrGlossySamples);
     }
 
     [Fact]
@@ -137,14 +166,90 @@ public sealed class WorldViewportShaderTests
     }
 
     [Fact]
-    public void ShadowPcfTapsScaleWithQuality()
+    public void ShadowPcfUsesTheOfficialHardwareComparedTaps()
     {
         var shader = GetShaderSources(GlProfileType.OpenGL)[0].FragmentShader;
         Assert.Contains("uniform int uShadowTapCount;", shader, StringComparison.Ordinal);
-        // 5-tap cross skips the four corners; single tap skips everything but the centre.
-        Assert.Contains("uShadowTapCount == 2 && x != 0 && y != 0", shader, StringComparison.Ordinal);
-        Assert.Contains("uShadowTapCount == 1 && (x != 0 || y != 0)", shader, StringComparison.Ordinal);
-        Assert.Contains("visible / (uShadowTapCount == 3 ? 9.0", shader, StringComparison.Ordinal);
+        Assert.Contains("uniform mediump sampler2DShadow uShadowMapAtlas;", shader, StringComparison.Ordinal);
+        Assert.Contains("uniform mediump sampler2DShadow uSpotShadowMap0;", shader, StringComparison.Ordinal);
+        // shadowUtil.glsl pcfShadow: centre x4 plus four rotated taps, / 8.
+        Assert.Contains("float shadow = shadowTap(coordinate) * 4.0;", shader, StringComparison.Ordinal);
+        Assert.Contains("shadowTap(coordinate + vec3(1.5 * texel.x, 0.5 * texel.y, 0.0))", shader, StringComparison.Ordinal);
+        Assert.Contains("shadowTap(coordinate + vec3(-0.5 * texel.x, 1.5 * texel.y, 0.0))", shader, StringComparison.Ordinal);
+        Assert.Contains("return clamp(shadow * 0.125, 0.0, 1.0);", shader, StringComparison.Ordinal);
+        // pcfSpotShadow: centre plus (2,1.5), (1,-1.5), (-1,1.5), (-2,-1.5) texels, / 5.
+        Assert.Contains("vec2 offset = vec2(texelSize, texelSize * 1.5);", shader, StringComparison.Ordinal);
+        Assert.Contains("spotShadowTap(coordinate + vec3(-offset.x * 2.0, -offset.y, 0.0))", shader, StringComparison.Ordinal);
+        Assert.Contains("return shadow * 0.2;", shader, StringComparison.Ordinal);
+        // The old manual 3x3 compare loop is gone.
+        Assert.DoesNotContain("visible / (uShadowTapCount == 3 ? 9.0", shader, StringComparison.Ordinal);
+        // GLSL ES 1.00 falls back to a manual single compare.
+        var compatibility = GetShaderSources(GlProfileType.OpenGLES)[1].FragmentShader;
+        Assert.Contains("uniform sampler2D uShadowMapAtlas;", compatibility, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DirectionalShadowsBlendFourCascadesAndFadeAtTheEndOfTheRange()
+    {
+        var shader = GetShaderSources(GlProfileType.OpenGL)[0].FragmentShader;
+        Assert.Contains("uniform mat4 uShadowMatrix3;", shader, StringComparison.Ordinal);
+        Assert.Contains("uniform vec4 uShadowBias;", shader, StringComparison.Ordinal);
+        // Next cascade blends in over the outer band of the current one.
+        Assert.Contains("shadow = mix(shadow, next, smoothstep(uShadowParams.x, 1.0, edge));", shader, StringComparison.Ordinal);
+        // sampleDirectionalShadow last split: shadow += fade, so the range ends fully lit.
+        Assert.Contains("return clamp(shadow + shadowRangeFade(radial), 0.0, 1.0);", shader, StringComparison.Ordinal);
+        Assert.Contains("float shadowRangeFade(float radial)", shader, StringComparison.Ordinal);
+        // Slope-scaled receiver bias.
+        Assert.Contains("float biasScale = 1.0 + min(", shader, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ShadowCascadeLayoutFollowsTheSplitCurve()
+    {
+        Span<float> extents = stackalloc float[4];
+        WorldViewport.ComputeShadowCascadeExtents(128f, 4, extents);
+        Assert.Equal(8f, extents[0], 3);
+        Assert.Equal(32f, extents[1], 3);
+        Assert.Equal(72f, extents[2], 3);
+        Assert.Equal(128f, extents[3], 3);
+        // Short draw distances keep a usable near box and strictly growing cascades.
+        WorldViewport.ComputeShadowCascadeExtents(32f, 4, extents);
+        Assert.Equal(6f, extents[0], 3);
+        Assert.True(extents[1] >= 9f && extents[2] > extents[1] && extents[3] >= 32f);
+        // Two cascades keep the original split.
+        WorldViewport.ComputeShadowCascadeExtents(256f, 2, extents);
+        Assert.Equal(48f, extents[0], 3);
+        Assert.Equal(256f, extents[1], 3);
+
+        // Fade over the second half of the last split interval.
+        Assert.Equal(0.5f * (72f / 128f + 1f), WorldViewport.ShadowRangeFadeStart([8f, 32f, 72f, 128f], 4), 4);
+        Assert.Equal(0.5f, WorldViewport.ShadowRangeFadeStart([8f, 0f, 0f, 0f], 1), 4);
+        // One texel plus 2 cm, in window depth over twice the ortho range.
+        Assert.Equal((16f / 1024f + 0.02f) / (2f * (32f - 0.1f)), WorldViewport.ShadowCascadeDepthBias(8f, 1024), 6);
+        Assert.Equal(0f, WorldViewport.ShadowCascadeDepthBias(0f, 1024));
+        Assert.True(WorldViewport.ShadowUsableEdgeScale(1024) > 1f);
+    }
+
+    [Fact]
+    public void SsaoDarkensOnlyTheAmbientIrradiance()
+    {
+        var shader = GetShaderSources(GlProfileType.OpenGL)[0].FragmentShader;
+        Assert.Contains("uniform sampler2D uSsaoMap;", shader, StringComparison.Ordinal);
+        // softenLightF.glsl adjustIrradiance with RenderSSAOIrradianceScale 0.6 / Max 0.18 / Effect 0.8.
+        Assert.Contains("vec3 occluded = min(irradiance * 0.6, vec3(0.18));", shader, StringComparison.Ordinal);
+        Assert.Contains("occluded += vec3((0.8 - 1.0) / 3.0 * (occluded.r + occluded.g + occluded.b));", shader, StringComparison.Ordinal);
+        Assert.Contains("irradiance = adjustIrradiance(irradiance, sceneAmbientOcclusion());", shader, StringComparison.Ordinal);
+        // Blended faces are not in the SSAO depth and the official forward alpha path has no SSAO.
+        Assert.Contains("if (uSsaoMapEnabled == 0 || uAlphaMode == 2)", shader, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ScreenSpaceReflectionsSkipRoughPbrSurfaces()
+    {
+        var shader = GetShaderSources(GlProfileType.OpenGL)[0].FragmentShader;
+        // reflectionProbeF.glsl doProbeSample: SSR for PBR only when glossiness >= 0.9.
+        Assert.Contains("bool pbrTap = uPbrFactors.z > 0.5 || (uRenderMode == 1 && uTerrainPbr != 0);", shader, StringComparison.Ordinal);
+        Assert.Contains("if (pbrTap && glossiness < 0.9)", shader, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -233,7 +338,7 @@ public sealed class WorldViewportShaderTests
         var shader = GetShaderSources(GlProfileType.OpenGL)[0].FragmentShader;
 
         // waterFogF.glsl getWaterFogViewNoClip: the submerged part of the eye ray tints the fragment
-        // and attenuates it by 0.98^(length·density); above-water fragments and the water surface
+        // and attenuates it by 0.98^(lengthÂ·density); above-water fragments and the water surface
         // (render mode 2) keep the sky fog.
         Assert.Contains("uniform vec4 uWaterPlane;", shader, StringComparison.Ordinal);
         Assert.Contains("uniform float uWaterFogDensity;", shader, StringComparison.Ordinal);
@@ -250,7 +355,7 @@ public sealed class WorldViewportShaderTests
         var shader = GetShaderSources(GlProfileType.OpenGL)[0].FragmentShader;
 
         // waterF.glsl calculateFresnelFactors: three ripple layers, each contributing
-        // clamp01(dot(eye→fragment, wave) * fresnel_scale + fresnel_offset), squared and summed as
+        // clamp01(dot(eyeâ†’fragment, wave) * fresnel_scale + fresnel_offset), squared and summed as
         // the mix weight; the reflected radiance is scaled by the un-squared wavef term.
         Assert.Contains("uniform float uWaterFresnelModel;", shader, StringComparison.Ordinal);
         Assert.Contains("uniform float uWaterFresnelScale;", shader, StringComparison.Ordinal);
@@ -259,6 +364,19 @@ public sealed class WorldViewportShaderTests
         Assert.Contains("fresnelFactors *= fresnelFactors;", shader, StringComparison.Ordinal);
         Assert.Contains("waterReflectionRadiance *= clamp(", shader, StringComparison.Ordinal);
         Assert.Contains("normalize((waterWave1 + waterWave2 * 0.4 + waterWave3 * 0.6) * 0.5)", shader, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WorldShaderSamplesTheOfficialThreeWaterWaves()
+    {
+        var shader = GetShaderSources(GlProfileType.OpenGL)[0].FragmentShader;
+
+        // waterV.glsl: sweeping offset, one big wave on waveDir1 and two little waves; time is elapsed * 0.5.
+        Assert.Contains("uniform vec4 uWaterWaveDirections;", shader, StringComparison.Ordinal);
+        Assert.Contains("wavePoint.x += (cos(wavePoint.x * 0.08) + sin(wavePoint.y * 0.02)) * 6.0;", shader, StringComparison.Ordinal);
+        Assert.Contains("vec2 bigWave = wavePoint * 0.04 + uWaterWaveDirections.xy * wavePhase * 0.055;", shader, StringComparison.Ordinal);
+        Assert.Contains("vec2 littleWaveA = wavePoint * vec2(0.45, 0.9) + uWaterWaveDirections.zw * wavePhase * 0.13;", shader, StringComparison.Ordinal);
+        Assert.Contains("vec2 littleWaveB = wavePoint * vec2(0.1, 0.2) + uWaterWaveDirections.xy * wavePhase * 0.1;", shader, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -363,8 +481,11 @@ public sealed class WorldViewportShaderTests
         Assert.Contains("uSkyForward", shaders[0].FragmentShader, StringComparison.Ordinal);
         Assert.Contains("vNdc", shaders[0].FragmentShader, StringComparison.Ordinal);
         Assert.Contains("gl_FragColor", shaders[3].FragmentShader, StringComparison.Ordinal);
-        Assert.Contains("attribute vec2 aPosition", shaders[3].VertexShader, StringComparison.Ordinal);
-        Assert.DoesNotContain(" in vec2 ", shaders[3].VertexShader, StringComparison.Ordinal);
+        Assert.Contains("attribute vec3 aPosition", shaders[3].VertexShader, StringComparison.Ordinal);
+        Assert.DoesNotContain(" in vec", shaders[3].VertexShader, StringComparison.Ordinal);
+        Assert.DoesNotContain(" out ", shaders[3].VertexShader, StringComparison.Ordinal);
+        Assert.Contains("varying float vStarPass", shaders[3].FragmentShader, StringComparison.Ordinal);
+        Assert.DoesNotContain(" in vec", shaders[3].FragmentShader, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -519,18 +640,89 @@ public sealed class WorldViewportShaderTests
         // skies use the luminance of linear amblit and add min(da, scol) * sunlit.
         Assert.Contains("uniform vec3 uAmblit;", shader, StringComparison.Ordinal);
         Assert.Contains("uniform vec4 uLightModel;", shader, StringComparison.Ordinal);
-        Assert.Contains("vec3 sunlit = uSunColor * (classicSky ? 1.5 * 1.35 : 1.5);", shader, StringComparison.Ordinal);
-        Assert.Contains("amblit *= 1.5;", shader, StringComparison.Ordinal);
+        // RenderSkySunlightScale / RenderHDRSkySunlightScale / RenderSkyAmbientScale ship as 1.0.
+        Assert.Contains("vec3 sunlit = uSunColor * (classicSky ? 1.35 : 1.0);", shader, StringComparison.Ordinal);
+        Assert.DoesNotContain("amblit *= 1.5;", shader, StringComparison.Ordinal);
+        Assert.DoesNotContain("uSunColor * 1.5) * debugSunShadow", shader, StringComparison.Ordinal);
         Assert.Contains("amblit = vec3(dot(srgbToLinear(amblit), vec3(0.2126, 0.7152, 0.0722)));", shader, StringComparison.Ordinal);
         Assert.Contains("shadedColor = srgbToLinear(irradiance * 0.9 + linearToSrgb(vec3(min(da, scol))) * sunlit * 0.7);", shader, StringComparison.Ordinal);
         Assert.Contains("shadedColor = irradiance + min(da, scol) * sunlit;", shader, StringComparison.Ordinal);
-        Assert.Contains("shadedColor *= 1.1;", shader, StringComparison.Ordinal);
+        Assert.Contains("float classicScale = classicSky && !fullbrightPass && uRenderMode != 2 && !uUnlit ? 1.1 : 1.0;", shader, StringComparison.Ordinal);
+        Assert.Contains("shadedColor *= opaqueScale;", shader, StringComparison.Ordinal);
         // Exact sRGB transfer instead of pow 2.2.
         Assert.Contains("vec3 high = pow((color + 0.055) / 1.055, vec3(2.4));", shader, StringComparison.Ordinal);
         Assert.DoesNotContain("vec3(2.2)", shader, StringComparison.Ordinal);
         // The base-colour glow term is gone; glow only feeds the glow mask.
         Assert.DoesNotContain("baseColor.rgb * uGlow", shader, StringComparison.Ordinal);
         Assert.Contains("OUTPUT = vec4(0.0, 0.0, 0.0, max(glowSource * uGlow, 0.0));".Replace("OUTPUT", "outputColor", StringComparison.Ordinal), shader, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WorldShaderMatchesOfficialClassicScalesAndPassRouting()
+    {
+        var shader = GetShaderSources(GlProfileType.OpenGL)[0].FragmentShader;
+
+        // Legacy colour: sRGB texture * sRGB face/vertex colour, linearised once.
+        Assert.Contains(": srgbToLinear(sampled.rgb * uMaterialColor.rgb * vColor.rgb)),", shader, StringComparison.Ordinal);
+        Assert.DoesNotContain("srgbToLinear(vColor.rgb)", shader, StringComparison.Ordinal);
+        // Local lights: classic 0.9, none on the fullbright pass.
+        Assert.Contains("+ (localLighting + spotLighting) * ((classicSky ? 0.9 : 1.0) * (fullbrightPass ? 0.0 : 1.0));", shader, StringComparison.Ordinal);
+        // Plain fullbright faces (opaque without a legacy environment, blend without a legacy material)
+        // take neither final_scale nor local lights.
+        Assert.Contains("&& (uAlphaMode == 2 ? !legacyMaterial : !(legacyMaterial && uLegacySpecular.y > 0.0));", shader, StringComparison.Ordinal);
+        // Blend faces take final_scale after the fog; PBR emissive is scaled with the lit colour.
+        var fogIndex = shader.IndexOf("rgb = atmosphereFog(rgb, vPosition);", StringComparison.Ordinal);
+        var blendScaleIndex = shader.IndexOf("rgb *= classicScale;", StringComparison.Ordinal);
+        Assert.True(fogIndex > 0 && blendScaleIndex > fogIndex);
+        Assert.Contains("float opaqueScale = uAlphaMode == 2 ? 1.0 : classicScale;", shader, StringComparison.Ordinal);
+        Assert.Contains(": litColor + (emissive + terrainPbrEmissive) * opaqueScale;", shader, StringComparison.Ordinal);
+        // Blend faces without a legacy material have no shiny highlight or reflection.
+        Assert.Contains("if (uAlphaMode == 2 && !legacyMaterial)", shader, StringComparison.Ordinal);
+        // materialF blend glare raises the output alpha.
+        Assert.Contains("? max(sampled.a, min(glare, 1.0)) * uMaterialColor.a * vColor.a", shader, StringComparison.Ordinal);
+        // Forward blend lights clamp lit to 1.
+        Assert.Contains("float forwardLit = min(da * attenuation, 1.0);", shader, StringComparison.Ordinal);
+        // R21: forward blend faces use seven lights, plain cone spotlights and no light shadows.
+        Assert.Contains("int pointLightLimit = forwardBlend ? 7 - min(uSpotCount, 2) : 8;", shader, StringComparison.Ordinal);
+        Assert.Contains("* (forwardBlend ? 1.0 : pointShadowFactor(vPosition));", shader, StringComparison.Ordinal);
+        Assert.Contains("if (uSpotCount > 0 && forwardBlend)", shader, StringComparison.Ordinal);
+        Assert.Contains("float da = spot * spot * dot(normal, toLight);", shader, StringComparison.Ordinal);
+        // R8: the forward lights' specular raises the glare before the emissive cut.
+        Assert.Contains("forwardGlare = max(forwardGlare, specularTerm.r)", shader, StringComparison.Ordinal);
+        Assert.Contains("glare = forwardGlare * (1.0 - fullbright);", shader, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WorldShaderGlowAndMaskMatchTheOfficialGlowShaders()
+    {
+        var shader = GetShaderSources(GlProfileType.OpenGL)[0].FragmentShader;
+
+        // emissiveF: texture alpha * glow, evaluated before (and without) the mask discard.
+        var glowIndex = shader.IndexOf("if (uWaterExclusionMaskPass > 1.5 && uWaterExclusionMaskPass < 2.5)", StringComparison.Ordinal);
+        var maskIndex = shader.IndexOf("? sampled.a < uAlphaCutoff - 0.001953125", StringComparison.Ordinal);
+        Assert.True(glowIndex > 0 && maskIndex > glowIndex);
+        Assert.Contains("float glowSource = sampled.a;", shader, StringComparison.Ordinal);
+        // pbrglowF: max3(emissive factor * emissive map) * glow.
+        Assert.Contains("? srgbToLinear(sampleMaterialTexture(uEmissiveTexture, emissiveUv).rgb)", shader.Substring(glowIndex, 1600), StringComparison.Ordinal);
+        // materialF alphaMask: legacy materials test the texture alpha with a 1/512 bias.
+        Assert.Contains("if (uAlphaMode == 1 && (legacyMaterial && uMaterialFlags.w < 0.5", shader, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WorldShaderWaterAndProbeAmbianceFollowTheOfficialShaders()
+    {
+        var shader = GetShaderSources(GlProfileType.OpenGL)[0].FragmentShader;
+
+        // waterF: refraction falls back to the undistorted sample when the distorted one is in front.
+        Assert.Contains("if (surfaceViewDepth > refractedViewDepth + 0.05)", shader, StringComparison.Ordinal);
+        Assert.Contains("distortionUv = screenUv;", shader, StringComparison.Ordinal);
+        // waterF: glint * atten, colour clamped to [0, 1].
+        Assert.Contains("* uSunColor * debugSunShadow * glintAttenuation;", shader, StringComparison.Ordinal);
+        Assert.Contains("litColor = clamp(waterColor, vec3(0.0), vec3(1.0));", shader, StringComparison.Ordinal);
+        // tapIrradianceMap: a = max(sky, probe ambiance), mix(amblit, irradiance * a, min(a, 1)).
+        Assert.Contains("float ambiance = max(uLightModel.y, probeAmbiance);", shader, StringComparison.Ordinal);
+        Assert.Contains("irradiance = amblit * (1.0 - skyCoverage) + probeIrradiance * (uLightModel.y * skyCoverage);", shader, StringComparison.Ordinal);
+        Assert.Contains("irradiance = mix(irradiance, manualIrradiance, min(probeWeightSum, 1.0));", shader, StringComparison.Ordinal);
     }
 
     [Fact]

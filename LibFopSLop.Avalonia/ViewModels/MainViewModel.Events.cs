@@ -430,6 +430,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 case AvatarAppearanceReceivedEvent avatarAppearance:
                     ApplyAvatarHoverHeight(avatarAppearance.AvatarId, avatarAppearance.Appearance.HoverHeight);
+                    RecordAvatarSimAttachments(avatarAppearance.AvatarId, avatarAppearance.Appearance.Attachments);
                     ApplyAvatarAppearance(
                         avatarAppearance.AvatarId,
                         avatarAppearance.Appearance.TextureEntry,

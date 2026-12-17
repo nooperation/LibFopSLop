@@ -16,13 +16,20 @@ public sealed class QualityPresetTests
     }
 
     [Theory]
-    [InlineData(0, 1.5f)]
-    [InlineData(1, 0.75f)]
-    [InlineData(2, 0.5f)]
-    [InlineData(3, 0.25f)]
-    public void MinimumBatchPixelRadiusTightensWithQuality(int qualityLevel, float expected)
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void MinimumBatchPixelRadiusMatchesTheOfficialCullArea(int qualityLevel)
     {
-        Assert.Equal(expected, WorldViewport.SelectQualityMinimumPixelRadius(qualityLevel));
+        // FORCE_CULL_AREA: faces whose pixel circle covers 8 px or less are not built (R32).
+        var radius = WorldViewport.SelectQualityMinimumPixelRadius(qualityLevel);
+        Assert.Equal(8f, MathF.PI * radius * radius, 3);
+    }
+
+    [Fact]
+    public void UltraKeepsSmallerDetailsThanTheOfficialCull()
+    {
+        Assert.Equal(0.25f, WorldViewport.SelectQualityMinimumPixelRadius(3));
     }
 
     [Theory]

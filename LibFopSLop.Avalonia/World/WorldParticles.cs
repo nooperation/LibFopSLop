@@ -123,7 +123,14 @@ namespace LibFopSLop.Avalonia.World
     }
 
     /// <summary>A scripted local point light in render coordinates with intensity folded into the colour.</summary>
-    public readonly record struct WorldPointLight(Vector3 Position, Vector3 Color, float Radius, float Cutoff, float Falloff);
+    public readonly record struct WorldPointLight(Vector3 Position, Vector3 Color, float Radius, float Cutoff, float Falloff)
+    {
+        /// <summary>Source object id: keys the per-frame selection and its fade (pipeline.cpp calcNearbyLights).</summary>
+        public Guid ObjectId { get; init; }
+
+        /// <summary>True for a light on a moving object (calc_light_dist gives ACTIVE drawables priority).</summary>
+        public bool IsMoving { get; init; }
+    }
 
     /// <summary>One billboard vertex in render coordinates.</summary>
     /// <summary>
@@ -175,7 +182,35 @@ namespace LibFopSLop.Avalonia.World
         /// <summary>Number of valid entries in <see cref="Instances"/>.</summary>
         public int InstanceCount { get; init; }
 
+        /// <summary>
+        /// The glowing particles of a vertex batch, redrawn into the glow buffer with glow in the
+        /// colour alpha (the official emissive pass); null when nothing in the batch glows.
+        /// </summary>
+        public WorldParticleVertex[]? GlowVertices { get; init; }
+
+        /// <summary>Number of valid entries in <see cref="GlowVertices"/>.</summary>
+        public int GlowVertexCount { get; init; }
+
+        /// <summary>The glowing billboards of an instanced batch, with glow in the colour alpha.</summary>
+        public WorldParticleInstance[]? GlowInstances { get; init; }
+
+        /// <summary>Number of valid entries in <see cref="GlowInstances"/>.</summary>
+        public int GlowInstanceCount { get; init; }
+
+        public bool HasGlow => GlowVertexCount > 0 || GlowInstanceCount > 0;
+
         public bool UsesInstancing => Instances is not null;
+
+        /// <summary>
+        /// View depth of the run's farthest particle along the camera axis (radial distance when the
+        /// capture had no view direction): the run's key in the sorted alpha list.
+        /// </summary>
+        public float SortDepth { get; init; }
+
+        /// <summary>Lowest and highest render-space height the run's billboards reach (water-plane split).</summary>
+        public float MinHeight { get; init; } = float.NegativeInfinity;
+
+        public float MaxHeight { get; init; } = float.PositiveInfinity;
     }
 
     /// <summary>
@@ -192,9 +227,12 @@ namespace LibFopSLop.Avalonia.World
     public sealed class WorldParticleSimulator
     {
         private const int MaximumParticles = 4096;
+        // LLViewerPartSim::MAX_PART_COUNT, the hard stop of updatePartBurstRate.
+        private const int OfficialMaximumParticles = 8192;
         private const int MaximumBurstsPerUpdate = 8;
         private const uint FollowVelocityFlag = 0x20;
-        private const uint BeamFlag = 0x200;
+        private const float NearParticleDistanceSquared = 5f * 5f;
+        private const float MinimumParticleArea = 0.005f * 0.005f;
         private const uint RibbonFlag = 0x400;
         private static readonly Vector3 s_renderUp = Vector3.UnitY;
 
@@ -210,31 +248,84 @@ namespace LibFopSLop.Avalonia.World
         // Per-frame capture scratch. Reused across frames so a 60 FPS crowd does not allocate a fresh
         // grouping dictionary, sort array and vertex buffer for every particle frame.
         private readonly Dictionary<ParticleBatchKey, List<ParticleDraw>> _batchGroups = [];
-        private readonly Dictionary<ParticleBatchKey, float> _batchMaxDistances = [];
-        private readonly Dictionary<ParticleBatchKey, WorldParticleVertex[]> _batchVertexPools = [];
-        private readonly Dictionary<ParticleBatchKey, WorldParticleInstance[]> _batchInstancePools = [];
-        private readonly Dictionary<ParticleBatchKey, int[]> _batchIndexPools = [];
+        // Per-run output pools (run index -> capacity buffer), reused across frames.
+        private readonly List<WorldParticleVertex[]> _runVertexPools = [];
+        private readonly List<WorldParticleInstance[]> _runInstancePools = [];
+        // Emissive-redraw copies of each run's glowing particles only (X3), pooled like the colour streams.
+        private readonly List<WorldParticleVertex[]> _runGlowVertexPools = [];
+        private readonly List<WorldParticleInstance[]> _runGlowInstancePools = [];
+        private int[] _runGlowCounts = new int[16];
+        private readonly WorldTransparentRunBuilder _runBuilder = new()
+        {
+            MaximumDepthSpan = ParticleRunDepthSpan,
+            MaximumRuns = MaximumParticleRuns,
+            MaximumLookback = 16,
+        };
+        private int[] _sortRefs = [];
+        private int[] _sortRuns = [];
+        private float[] _sortDepths = [];
+        private WorldScreenBounds[] _sortBounds = [];
+        private int[] _runCounts = new int[16];
+        private bool[] _runSpecial = new bool[16];
+        private float[] _runMinHeights = new float[16];
+        private float[] _runMaxHeights = new float[16];
         // Negated distances sorted alongside the draw indices (primitive-key sort: no comparison delegate,
         // no per-frame closure, and no 144-byte ParticleDraw copies per comparison).
         private float[] _sortKeys = [];
         private readonly List<KeyValuePair<ParticleBatchKey, List<ParticleDraw>>> _orderedGroups = [];
         private readonly List<WorldParticleBatch> _batches = [];
-        private readonly Comparison<KeyValuePair<ParticleBatchKey, List<ParticleDraw>>> _compareGroupDistance;
         private long _generation = -1;
         private long _sequence;
+        // Viewer pose for the source-side throttles (LLViewerCamera origin and pixel/metre ratio);
+        // a zero ratio disables them.
+        private Vector3 _viewerPositionRender;
+        private float _pixelMeterRatio;
+        // LLViewerPartSim::sParticleAdaptiveRate and sParticleBurstRate, re-evaluated every 16
+        // updates. The official burst rate starts at 0.5 at launch and climbs to 1 within seconds of
+        // the first particles; this starts converged so a fresh session does not halve emission.
+        private float _adaptiveRate = 0.0625f;
+        private float _burstRate = 1f;
+        private long _updateFrame;
 
-        public WorldParticleSimulator()
+        /// <summary>LLViewerPartSim::sParticleBurstRate: the share of each burst that is emitted.</summary>
+        public float BurstRate => _burstRate;
+
+        /// <summary>LLViewerPartSim::sParticleAdaptiveRate (the distance throttle's reference rate).</summary>
+        public float AdaptiveRate => _adaptiveRate;
+
+        /// <summary>
+        /// Sets the camera the source-side emission throttles measure against
+        /// (llviewerpartsource.cpp:243-300): <paramref name="pixelMeterRatio"/> is the viewport height
+        /// in pixels over <c>2 tan(defaultFov / 2)</c> (LLViewerCamera::mPixelMeterRatio). Pass zero to
+        /// disable the throttles.
+        /// </summary>
+        public void SetViewer(Vector3 cameraPositionRender, float pixelMeterRatio)
         {
-            // Cached once so particle capture does not allocate a closure delegate every frame.
-            _compareGroupDistance = CompareGroupDistance;
+            _viewerPositionRender = cameraPositionRender;
+            _pixelMeterRatio = float.IsFinite(pixelMeterRatio) && pixelMeterRatio > 0f ? pixelMeterRatio : 0f;
         }
 
-        private int CompareGroupDistance(
-            KeyValuePair<ParticleBatchKey, List<ParticleDraw>> left,
-            KeyValuePair<ParticleBatchKey, List<ParticleDraw>> right)
+        /// <summary>LLViewerCamera::mPixelMeterRatio for a viewport height and vertical field of view.</summary>
+        public static float PixelMeterRatio(float viewportHeightPixels, float verticalFieldOfViewRadians)
         {
-            return _batchMaxDistances[right.Key].CompareTo(_batchMaxDistances[left.Key]);
+            var tangent = MathF.Tan(verticalFieldOfViewRadians * 0.5f);
+            return viewportHeightPixels > 0f && tangent > 0.0001f ? viewportHeightPixels / (2f * tangent) : 0f;
         }
+
+        /// <summary>
+        /// A run's single depth key interleaves it with world alpha, so a run never spans more depth than
+        /// this (official particle groups are PART_SIM_BOX_SIDE 16 m spatial boxes, llviewerpartsim.cpp:46).
+        /// </summary>
+        private const float ParticleRunDepthSpan = 8f;
+
+        /// <summary>Draw budget the overlap slab widens to meet (O7/P7 draw-count control).</summary>
+        private const int ParticleRunTarget = 24;
+
+        /// <summary>Hard cap on particle draws: past it particles join their key's latest run (bucket behaviour).</summary>
+        private const int MaximumParticleRuns = 64;
+
+        /// <summary>The overlap slab (m) the last capture needed to fit its runs in the draw budget.</summary>
+        public float LastRunOverlapTolerance { get; private set; }
 
         public int ParticleCount => _particles.Count;
 
@@ -352,6 +443,48 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
+        /// <summary>
+        /// Diagnostics: one row per live source (object, owner, texture, pattern, flags, glow, scale,
+        /// blend and live particle count). Allocates; call it from diagnostics only.
+        /// </summary>
+        public IReadOnlyList<object> DescribeEmitters()
+        {
+            var counts = new Dictionary<Guid, int>(_emitters.Count);
+            foreach (var particle in _particles)
+            {
+                counts[particle.EmitterId] = counts.GetValueOrDefault(particle.EmitterId) + 1;
+            }
+
+            var rows = new List<object>(_emitters.Count);
+            foreach (var state in _emitters.Values)
+            {
+                var system = state.System;
+                var data = system.Particle;
+                rows.Add(new
+                {
+                    objectId = state.ObjectId,
+                    ownerId = state.OwnerId,
+                    textureId = system.TextureId,
+                    pattern = system.Pattern,
+                    sourceFlags = system.SourceFlags,
+                    particleFlags = data.Flags,
+                    maxAge = data.MaxAge,
+                    startScale = new[] { data.StartScale.X, data.StartScale.Y },
+                    endScale = new[] { data.EndScale.X, data.EndScale.Y },
+                    startColor = new[] { data.StartColor.X, data.StartColor.Y, data.StartColor.Z, data.StartColor.W },
+                    endColor = new[] { data.EndColor.X, data.EndColor.Y, data.EndColor.Z, data.EndColor.W },
+                    startGlow = data.StartGlow,
+                    endGlow = data.EndGlow,
+                    blendSource = data.BlendSource,
+                    blendDest = data.BlendDest,
+                    position = new[] { state.Position.X, state.Position.Y, state.Position.Z },
+                    particles = counts.GetValueOrDefault(state.ObjectId),
+                });
+            }
+
+            return rows;
+        }
+
         /// <summary>Moves a live source without touching its particles; worn sources follow their avatar every frame.</summary>
         public void MoveEmitter(Guid objectId, Vector3 position, Quaternion rotation)
         {
@@ -445,6 +578,55 @@ namespace LibFopSLop.Avalonia.World
                     }
                 }
             }
+
+            UpdateAdaptiveRates();
+        }
+
+        /// <summary>
+        /// LLViewerPartSim::updateSimulation's tail and updatePartBurstRate (llviewerpartsim.cpp:818-868):
+        /// every 16 updates the distance throttle's reference rate doubles above 87.5% of the cap and
+        /// halves below 50%, and the burst rate steers the estimated unthrottled count to 90% of the cap.
+        /// </summary>
+        private void UpdateAdaptiveRates()
+        {
+            if ((_updateFrame++ & 0xf) != 0)
+            {
+                return;
+            }
+
+            var count = _particles.Count;
+            if (count > MaximumParticles * 0.875f && _adaptiveRate < 2f)
+            {
+                _adaptiveRate *= 2f;
+            }
+            else if (count < MaximumParticles * 0.5f && _adaptiveRate > 0.03125f)
+            {
+                _adaptiveRate *= 0.5f;
+            }
+
+            if (count >= OfficialMaximumParticles)
+            {
+                _burstRate = 0f;
+            }
+            else if (count > 0)
+            {
+                if (_burstRate > 0.0000001f)
+                {
+                    var totalParticles = count / _burstRate;
+                    var newRate = Math.Clamp(0.9f * MaximumParticles / totalParticles, 0f, 1f);
+                    var threshold = MathF.Min(0.1f * MathF.Max(newRate, _burstRate), 0.1f);
+                    var deltaRate = Math.Clamp(newRate - _burstRate, -threshold, threshold);
+                    _burstRate = Math.Clamp(_burstRate + 0.5f * deltaRate, 0f, 1f);
+                }
+                else
+                {
+                    _burstRate += 0.0000001f;
+                }
+            }
+            else
+            {
+                _burstRate = MathF.Min(1f, _burstRate + 0.00125f);
+            }
         }
 
         private void UnlinkRibbonParticle(Particle particle)
@@ -467,7 +649,10 @@ namespace LibFopSLop.Avalonia.World
             particle.RibbonChild = null;
         }
 
-        /// <summary>Builds billboard, beam and ribbon geometry grouped by texture/blend, farthest first.</summary>
+        /// <summary>
+        /// Builds billboard, beam and ribbon geometry as depth-sorted runs, farthest first: one batch per
+        /// run of the same texture/blend key in the global far-to-near order.
+        /// </summary>
         /// <param name="viewNormal">
         /// The frame's view direction written into every vertex normal; particles are lit head-on
         /// and the caller usually derives this from the camera pose. Zero falls back to world up so
@@ -494,7 +679,6 @@ namespace LibFopSLop.Avalonia.World
             {
                 group.Clear();
             }
-            _batchMaxDistances.Clear();
             // Consecutive particles usually come from the same emitter and share a batch key, so remember the
             // last key's group instead of hashing a Guid-keyed struct for every particle.
             var hasLastKey = false;
@@ -505,6 +689,16 @@ namespace LibFopSLop.Avalonia.World
                 var position = SecondLifeCoordinates.ToRenderPosition(particle.Position);
                 var distanceSquared = Vector3.DistanceSquared(position, cameraPositionRender);
                 if (distanceSquared > maximumDistanceSquared)
+                {
+                    continue;
+                }
+
+                // llvopartgroup.cpp:326-347: particles beyond 5 m that cover less than 5 mm x 5 mm at
+                // 1 m (scale.x * scale.y / dist^2 < 0.005^2) are not drawn. The official group area cap
+                // (maxParticles * 0.02) compares the largest single particle area, which a packed
+                // particle scale (< 8 m) cannot reach, so it has no counterpart here.
+                if (distanceSquared > NearParticleDistanceSquared
+                    && particle.Scale.X * particle.Scale.Y < MinimumParticleArea * distanceSquared)
                 {
                     continue;
                 }
@@ -580,18 +774,13 @@ namespace LibFopSLop.Avalonia.World
             }
 
             _orderedGroups.Clear();
+            var total = 0;
             foreach (var pair in _batchGroups)
             {
                 if (pair.Value.Count > 0)
                 {
                     _orderedGroups.Add(pair);
-                    var maximum = 0f;
-                    foreach (ref readonly var draw in CollectionsMarshal.AsSpan(pair.Value))
-                    {
-                        maximum = MathF.Max(maximum, draw.DistanceSquared);
-                    }
-
-                    _batchMaxDistances[pair.Key] = maximum;
+                    total += pair.Value.Count;
                 }
             }
 
@@ -605,91 +794,221 @@ namespace LibFopSLop.Avalonia.World
             }
 
             var collectEnd = System.Diagnostics.Stopwatch.GetTimestamp();
-            _orderedGroups.Sort(_compareGroupDistance);
+
+            // One far-to-near order across every texture/blend key, like the official per-group face
+            // sort (llvopartgroup.cpp:783-805); a new draw starts only where the key changes and the
+            // particle cannot join its key's previous run without crossing a different run that it
+            // overlaps on screen (P7). The view depth (along the camera axis) is the same metric the
+            // viewport sorts every other alpha entry by, so runs interleave with world transparency.
+            var viewDepth = viewNormal is { } normal && normal.LengthSquared() > 0.000001f;
+            var forward = -vertexNormal;
+            WorldTransparentSort.CreateBasis(forward, out var basisRight, out var basisUp);
+            if (_sortKeys.Length < total)
+            {
+                _sortKeys = new float[Math.Max(total, _sortKeys.Length * 2)];
+                _sortRefs = new int[_sortKeys.Length];
+                _sortRuns = new int[_sortKeys.Length];
+                _sortDepths = new float[_sortKeys.Length];
+                _sortBounds = new WorldScreenBounds[_sortKeys.Length];
+            }
+
+            var item = 0;
+            for (var group = 0; group < _orderedGroups.Count; group++)
+            {
+                var draws = CollectionsMarshal.AsSpan(_orderedGroups[group].Value);
+                for (var index = 0; index < draws.Length; index++)
+                {
+                    _sortKeys[item] = viewDepth
+                        ? -Vector3.Dot(draws[index].Position - cameraPositionRender, forward)
+                        : -draws[index].DistanceSquared;
+                    _sortRefs[item] = (group << 16) | index;
+                    item++;
+                }
+            }
+
+            _sortKeys.AsSpan(0, total).Sort(_sortRefs.AsSpan(0, total));
+            var singleKey = _orderedGroups.Count == 1;
+            for (var sorted = 0; sorted < total; sorted++)
+            {
+                var reference = _sortRefs[sorted];
+                ref readonly var draw = ref CollectionsMarshal.AsSpan(_orderedGroups[reference >> 16].Value)[reference & 0xFFFF];
+                _sortDepths[sorted] = viewDepth ? -_sortKeys[sorted] : MathF.Sqrt(draw.DistanceSquared);
+                // One key has nothing to interleave with: only the depth span splits its runs.
+                _sortBounds[sorted] = viewDepth && singleKey == false && (draw.Flags & RibbonFlag) == 0
+                    ? WorldTransparentSort.ProjectSphere(
+                        draw.Position,
+                        0.5f * draw.Scale.Length(),
+                        cameraPositionRender,
+                        basisRight,
+                        basisUp,
+                        forward)
+                    : WorldScreenBounds.Unbounded;
+            }
+
+            // Strict order first; when overlapping emitters of different keys alternate particle by
+            // particle (one draw per change, as in the official face list) the slab within which
+            // their relative order is ignored widens until the runs fit the draw budget. Degrading
+            // evenly over depth keeps the nearest particles as correct as the farthest ones.
+            var runs = _runBuilder;
+            var tolerance = 0f;
+            while (true)
+            {
+                runs.Reset();
+                runs.OverlapTolerance = tolerance;
+                // A pass that overshoots the budget is abandoned as soon as it does, so the widening
+                // costs little more than the one full pass that fits.
+                var lastPass = tolerance >= ParticleRunDepthSpan;
+                var completed = true;
+                for (var sorted = 0; sorted < total; sorted++)
+                {
+                    _sortRuns[sorted] = runs.Add(_sortRefs[sorted] >> 16, _sortBounds[sorted], _sortDepths[sorted]);
+                    if (lastPass == false && runs.RunCount > ParticleRunTarget)
+                    {
+                        completed = false;
+                        break;
+                    }
+                }
+
+                if (completed)
+                {
+                    break;
+                }
+
+                tolerance = tolerance == 0f ? 0.125f : tolerance * 2f;
+            }
+
+            LastRunOverlapTolerance = tolerance;
+
+            var runCount = runs.RunCount;
+            while (_runCounts.Length < runCount)
+            {
+                Array.Resize(ref _runCounts, _runCounts.Length * 2);
+                Array.Resize(ref _runSpecial, _runCounts.Length);
+                Array.Resize(ref _runMinHeights, _runCounts.Length);
+                Array.Resize(ref _runMaxHeights, _runCounts.Length);
+                Array.Resize(ref _runGlowCounts, _runCounts.Length);
+            }
+
+            Array.Clear(_runCounts, 0, runCount);
+            Array.Clear(_runSpecial, 0, runCount);
+            Array.Clear(_runGlowCounts, 0, runCount);
+            Array.Fill(_runMinHeights, float.PositiveInfinity, 0, runCount);
+            Array.Fill(_runMaxHeights, float.NegativeInfinity, 0, runCount);
+            for (var sorted = 0; sorted < total; sorted++)
+            {
+                var reference = _sortRefs[sorted];
+                ref readonly var draw = ref CollectionsMarshal.AsSpan(_orderedGroups[reference >> 16].Value)[reference & 0xFFFF];
+                var run = _sortRuns[sorted];
+                _runCounts[run]++;
+                if (HasGlow(in draw))
+                {
+                    _runGlowCounts[run]++;
+                }
+
+                _runSpecial[run] |= (draw.Flags & RibbonFlag) != 0;
+                var extent = 0.5f * MathF.Max(draw.Scale.X, draw.Scale.Y);
+                _runMinHeights[run] = MathF.Min(_runMinHeights[run], draw.Position.Y - extent);
+                _runMaxHeights[run] = MathF.Max(_runMaxHeights[run], draw.Position.Y + extent);
+            }
+
             var sortEnd = System.Diagnostics.Stopwatch.GetTimestamp();
             _batches.Clear();
-            foreach (var (key, drawList) in _orderedGroups)
+            while (_runVertexPools.Count < runCount)
             {
-                // Sort small indices instead of the 144-byte ParticleDraw values, keyed by the negated
-                // distance (farthest first) so the sort compares primitive floats only.
-                var draws = CollectionsMarshal.AsSpan(drawList);
-                if (_batchIndexPools.TryGetValue(key, out var indices) == false || indices.Length < draws.Length)
-                {
-                    indices = new int[Math.Max(draws.Length, (indices?.Length ?? 0) * 2)];
-                    _batchIndexPools[key] = indices;
-                }
+                _runVertexPools.Add([]);
+                _runInstancePools.Add([]);
+                _runGlowVertexPools.Add([]);
+                _runGlowInstancePools.Add([]);
+            }
 
-                if (_sortKeys.Length < draws.Length)
+            for (var run = 0; run < runCount; run++)
+            {
+                // Beams and ribbons keep their dedicated CPU expansion; a run mixing them with plain
+                // billboards uses the legacy vertex path for the whole run to preserve order.
+                var useInstances = instancedBillboards && _runSpecial[run] == false;
+                if (useInstances)
                 {
-                    _sortKeys = new float[Math.Max(draws.Length, _sortKeys.Length * 2)];
-                }
-
-                for (var index = 0; index < draws.Length; index++)
-                {
-                    indices[index] = index;
-                    _sortKeys[index] = -draws[index].DistanceSquared;
-                }
-
-                _sortKeys.AsSpan(0, draws.Length).Sort(indices.AsSpan(0, draws.Length));
-                var useInstances = instancedBillboards;
-                if (useInstances == true)
-                {
-                    // Beams and ribbons keep their dedicated CPU expansion; a batch mixing them
-                    // with plain billboards falls back to the legacy vertex path to preserve order.
-                    foreach (ref readonly var draw in draws)
+                    if (_runInstancePools[run].Length < _runCounts[run])
                     {
-                        if ((draw.Flags & (BeamFlag | RibbonFlag)) != 0)
+                        _runInstancePools[run] = new WorldParticleInstance[Math.Max(_runCounts[run], _runInstancePools[run].Length * 2)];
+                    }
+
+                    if (_runGlowInstancePools[run].Length < _runGlowCounts[run])
+                    {
+                        _runGlowInstancePools[run] = new WorldParticleInstance[Math.Max(_runGlowCounts[run], _runGlowInstancePools[run].Length * 2)];
+                    }
+                }
+                else
+                {
+                    if (_runVertexPools[run].Length < _runCounts[run] * 6)
+                    {
+                        _runVertexPools[run] = new WorldParticleVertex[Math.Max(_runCounts[run] * 6, _runVertexPools[run].Length * 2)];
+                    }
+
+                    if (_runGlowVertexPools[run].Length < _runGlowCounts[run] * 6)
+                    {
+                        _runGlowVertexPools[run] = new WorldParticleVertex[Math.Max(_runGlowCounts[run] * 6, _runGlowVertexPools[run].Length * 2)];
+                    }
+                }
+
+                _runCounts[run] = 0;
+                _runGlowCounts[run] = 0;
+            }
+
+            for (var sorted = 0; sorted < total; sorted++)
+            {
+                var reference = _sortRefs[sorted];
+                ref readonly var draw = ref CollectionsMarshal.AsSpan(_orderedGroups[reference >> 16].Value)[reference & 0xFFFF];
+                var run = _sortRuns[sorted];
+                var slot = _runCounts[run]++;
+                var glow = HasGlow(in draw);
+                if (instancedBillboards && _runSpecial[run] == false)
+                {
+                    ref var instance = ref _runInstancePools[run][slot];
+                    AddBillboardInstance(ref instance, in draw, cameraPositionRender);
+                    if (glow)
+                    {
+                        // The emissive redraw carries glow in the colour alpha; RGB is unused.
+                        _runGlowInstancePools[run][_runGlowCounts[run]++] = instance with
                         {
-                            useInstances = false;
-                            break;
-                        }
+                            Color = new Vector4(0, 0, 0, Math.Clamp(draw.Glow, 0f, 1f)),
+                        };
                     }
                 }
-
-                if (useInstances == true)
+                else
                 {
-                    var requiredInstances = draws.Length;
-                    if (_batchInstancePools.TryGetValue(key, out var instances) == false
-                        || instances.Length < requiredInstances)
+                    var quad = _runVertexPools[run].AsSpan(slot * 6, 6);
+                    AddBillboard(quad, in draw, cameraPositionRender, vertexNormal);
+                    if (glow)
                     {
-                        instances = new WorldParticleInstance[Math.Max(requiredInstances, (instances?.Length ?? 0) * 2)];
-                        _batchInstancePools[key] = instances;
+                        WriteGlowQuad(quad, _runGlowVertexPools[run].AsSpan(_runGlowCounts[run] * 6, 6), in draw);
+                        _runGlowCounts[run]++;
                     }
-
-                    var instanceSpan = instances.AsSpan(0, requiredInstances);
-                    for (var index = 0; index < draws.Length; index++)
-                    {
-                        AddBillboardInstance(ref instanceSpan[index], in draws[indices[index]], cameraPositionRender);
-                    }
-
-                    _batches.Add(new WorldParticleBatch(key.TextureId, key.BlendSource, key.BlendDest, Array.Empty<WorldParticleVertex>())
-                    {
-                        Fullbright = key.Fullbright,
-                        VertexCount = 0,
-                        Instances = instances,
-                        InstanceCount = requiredInstances,
-                    });
-                    continue;
                 }
+            }
 
-                var requiredVertices = draws.Length * 6;
-                if (_batchVertexPools.TryGetValue(key, out var vertices) == false
-                    || vertices.Length < requiredVertices)
-                {
-                    vertices = new WorldParticleVertex[Math.Max(requiredVertices, (vertices?.Length ?? 0) * 2)];
-                    _batchVertexPools[key] = vertices;
-                }
-
-                var vertexSpan = vertices.AsSpan(0, requiredVertices);
-                for (var index = 0; index < draws.Length; index++)
-                {
-                    AddBillboard(vertexSpan.Slice(index * 6, 6), in draws[indices[index]], cameraPositionRender, vertexNormal);
-                }
-
-                _batches.Add(new WorldParticleBatch(key.TextureId, key.BlendSource, key.BlendDest, vertices)
+            for (var run = 0; run < runCount; run++)
+            {
+                ref readonly var info = ref runs.GetRun(run);
+                var key = _orderedGroups[info.Key].Key;
+                var instanced = instancedBillboards && _runSpecial[run] == false;
+                _batches.Add(new WorldParticleBatch(
+                    key.TextureId,
+                    key.BlendSource,
+                    key.BlendDest,
+                    instanced ? Array.Empty<WorldParticleVertex>() : _runVertexPools[run])
                 {
                     Fullbright = key.Fullbright,
-                    VertexCount = requiredVertices,
+                    VertexCount = instanced ? 0 : _runCounts[run] * 6,
+                    Instances = instanced ? _runInstancePools[run] : null,
+                    InstanceCount = instanced ? _runCounts[run] : 0,
+                    GlowVertices = instanced || _runGlowCounts[run] == 0 ? null : _runGlowVertexPools[run],
+                    GlowVertexCount = instanced ? 0 : _runGlowCounts[run] * 6,
+                    GlowInstances = instanced && _runGlowCounts[run] > 0 ? _runGlowInstancePools[run] : null,
+                    GlowInstanceCount = instanced ? _runGlowCounts[run] : 0,
+                    SortDepth = info.FirstDepth,
+                    MinHeight = _runMinHeights[run],
+                    MaxHeight = _runMaxHeights[run],
                 });
             }
 
@@ -701,17 +1020,42 @@ namespace LibFopSLop.Avalonia.World
             return _batches;
         }
 
+        /// <summary>
+        /// The official glow is the colour-unchanged particle redrawn with the emissive shader, which
+        /// adds <c>texture alpha * glow</c> to the glow buffer (llvopartgroup.cpp:613-644,
+        /// lldrawpoolalpha.cpp:792-833). A particle contributes when its U8 glow, or a ribbon's parent
+        /// glow, is non-zero.
+        /// </summary>
+        private static bool HasGlow(in ParticleDraw draw)
+        {
+            const float MinimumGlow = 0.5f / 255f;
+            return draw.Glow >= MinimumGlow
+                || ((draw.Flags & RibbonFlag) != 0 && draw.RibbonParentGlow >= MinimumGlow);
+        }
+
+        /// <summary>
+        /// Copies one written quad into the emissive-redraw stream with glow in the colour alpha. Ribbon
+        /// vertices 0, 1 and 3 belong to the parent segment end and carry the parent's glow.
+        /// </summary>
+        private static void WriteGlowQuad(ReadOnlySpan<WorldParticleVertex> quad, Span<WorldParticleVertex> glow, in ParticleDraw draw)
+        {
+            var own = new Vector4(0, 0, 0, Math.Clamp(draw.Glow, 0f, 1f));
+            var parent = (draw.Flags & RibbonFlag) != 0
+                ? new Vector4(0, 0, 0, Math.Clamp(draw.RibbonParentGlow, 0f, 1f))
+                : own;
+            for (var index = 0; index < 6; index++)
+            {
+                var isParentVertex = index is 0 or 1 or 3;
+                glow[index] = quad[index] with { Color = isParentVertex ? parent : own };
+            }
+        }
+
         private static void AddBillboard(Span<WorldParticleVertex> vertices, in ParticleDraw draw, Vector3 cameraPosition, Vector3 viewNormal)
         {
+            // Colour is unchanged by glow; glow reaches the glow buffer through the emissive redraw.
+            // LL_PART_BEAM_MASK is declared but read nowhere (llpartdata.h:111), so beam particles are
+            // ordinary billboards.
             var color = draw.Color;
-            var glow = Math.Clamp(draw.Glow, 0, 1);
-            var rgb = color with { W = 1 } * (1 + glow * 2);
-            color = new Vector4(rgb.X, rgb.Y, rgb.Z, color.W);
-            if ((draw.Flags & BeamFlag) != 0 && TryAddBeam(vertices, draw, cameraPosition, color, viewNormal) == true)
-            {
-                return;
-            }
-
             if ((draw.Flags & RibbonFlag) != 0)
             {
                 AddRibbon(vertices, draw, color, cameraPosition, viewNormal);
@@ -725,9 +1069,6 @@ namespace LibFopSLop.Avalonia.World
         private static void AddBillboardInstance(ref WorldParticleInstance instance, in ParticleDraw draw, Vector3 cameraPosition)
         {
             var color = draw.Color;
-            var glow = Math.Clamp(draw.Glow, 0, 1);
-            var rgb = color with { W = 1 } * (1 + glow * 2);
-            color = new Vector4(rgb.X, rgb.Y, rgb.Z, color.W);
             ComputeBillboardAxes(in draw, cameraPosition, out var right, out var up);
             instance = new WorldParticleInstance(
                 draw.Position,
@@ -775,18 +1116,23 @@ namespace LibFopSLop.Avalonia.World
             particleAxis = Vector3.Normalize(particleAxis) * draw.Scale.X;
             parentAxis = Vector3.Normalize(parentAxis) * draw.RibbonParentScale;
             var parentColor = draw.RibbonParentColor;
-            var parentRgb = parentColor with { W = 1 } * (1 + Math.Clamp(draw.RibbonParentGlow, 0, 1) * 2);
-            parentColor = new Vector4(parentRgb.X, parentRgb.Y, parentRgb.Z, parentColor.W);
             var currentPlus = draw.Position + particleAxis * 0.5f;
             var currentMinus = draw.Position - particleAxis * 0.5f;
             var parentPlus = parentPosition + parentAxis * 0.5f;
             var parentMinus = parentPosition - parentAxis * 0.5f;
-            vertices[0] = new WorldParticleVertex(parentPlus, viewNormal, new Vector2(0, 0), parentColor);
-            vertices[1] = new WorldParticleVertex(parentMinus, viewNormal, new Vector2(1, 0), parentColor);
-            vertices[2] = new WorldParticleVertex(currentPlus, viewNormal, new Vector2(0, 1), color);
-            vertices[3] = new WorldParticleVertex(parentPlus, viewNormal, new Vector2(0, 0), parentColor);
-            vertices[4] = new WorldParticleVertex(currentPlus, viewNormal, new Vector2(0, 1), color);
-            vertices[5] = new WorldParticleVertex(currentMinus, viewNormal, new Vector2(1, 1), color);
+            // Official quad (llvopartgroup.cpp:465-513,708-731): vertices parent+, parent-, current+,
+            // current- with UVs (0,1), (0,0), (1,1), (1,0) and indices (0,1,2), (1,3,2), so both
+            // triangles share the parent- / current+ diagonal and U runs along the ribbon.
+            var parentPlusVertex = new WorldParticleVertex(parentPlus, viewNormal, new Vector2(0, 1), parentColor);
+            var parentMinusVertex = new WorldParticleVertex(parentMinus, viewNormal, new Vector2(0, 0), parentColor);
+            var currentPlusVertex = new WorldParticleVertex(currentPlus, viewNormal, new Vector2(1, 1), color);
+            var currentMinusVertex = new WorldParticleVertex(currentMinus, viewNormal, new Vector2(1, 0), color);
+            vertices[0] = parentPlusVertex;
+            vertices[1] = parentMinusVertex;
+            vertices[2] = currentPlusVertex;
+            vertices[3] = parentMinusVertex;
+            vertices[4] = currentMinusVertex;
+            vertices[5] = currentPlusVertex;
         }
 
         private static void AddBillboardFallback(Span<WorldParticleVertex> vertices, in ParticleDraw draw, Vector4 color, Vector3 cameraPosition, Vector3 viewNormal)
@@ -806,36 +1152,6 @@ namespace LibFopSLop.Avalonia.World
                 up = Vector3.Normalize(up);
             }
             WriteQuad(vertices, draw.Position, right, up, draw.Scale.X * 0.5f, draw.Scale.Y * 0.5f, color, viewNormal);
-        }
-
-        private static bool TryAddBeam(Span<WorldParticleVertex> vertices, in ParticleDraw draw, Vector3 cameraPosition, Vector4 color, Vector3 viewNormal)
-        {
-            var start = SecondLifeCoordinates.ToRenderPosition(draw.SourcePosition);
-            var end = SecondLifeCoordinates.ToRenderPosition(draw.TargetPosition);
-            var axis = end - start;
-            var length = axis.Length();
-            if (length < 0.0001f)
-            {
-                return false;
-            }
-
-            var center = (start + end) * 0.5f;
-            var toCamera = cameraPosition - center;
-            var forward = toCamera.LengthSquared() > 0.000001f ? Vector3.Normalize(toCamera) : Vector3.UnitZ;
-            if (TryGetScreenDirection(axis, forward, out var up) == false)
-            {
-                return false;
-            }
-
-            var right = Vector3.Cross(up, forward);
-            if (right.LengthSquared() < 0.000001f)
-            {
-                return false;
-            }
-
-            right = Vector3.Normalize(right);
-            WriteQuad(vertices, center, right, up, MathF.Max(draw.Scale.X, 0.001f) * 0.5f, length * 0.5f, color, viewNormal);
-            return true;
         }
 
         private static bool TryGetScreenDirection(Vector3 direction, Vector3 forward, out Vector3 projected)
@@ -899,12 +1215,44 @@ namespace LibFopSLop.Avalonia.World
 
             state.LastBurstTime = state.Elapsed;
             state.TotalBursts += bursts;
+            // LLViewerPartSourceScript copies mPartAccel unconditionally (llviewerpartsource.cpp:349);
+            // LL_PART_SRC_OBJ_REL_MASK is declared but never applied to the acceleration.
             var acceleration = system.Acceleration;
-            if (system.IsObjectRelative == true)
+            // Source-side throttles (llviewerpartsource.cpp:243-300). Without a viewer pose (offline
+            // callers and tests) nothing is throttled.
+            var limitedRate = 0f;
+            if (_pixelMeterRatio > 0f)
             {
-                acceleration = Vector3.Transform(acceleration, state.ObjectRotation);
+                var start = particleData.StartScale;
+                var end = particleData.EndScale;
+                var maximumShortSide = MathF.Max(
+                    MathF.Max(MathF.Min(start.X, start.Y), MathF.Min(end.X, end.Y)),
+                    MathF.Min((start.X + end.X) / 2f, (start.Y + end.Y) / 2f));
+                // The distance at which a particle's short side still covers a pixel; under a
+                // quarter metre the source is useless (sub-pixel even up close) and emits nothing.
+                var maximumDistance = maximumShortSide * _pixelMeterRatio;
+                if (maximumDistance < 0.25f)
+                {
+                    return;
+                }
+
+                var distance = Vector3.Distance(SecondLifeCoordinates.ToRenderPosition(state.Position), _viewerPositionRender);
+                if (distance - maximumDistance > 0f)
+                {
+                    var referenceRate = MathF.Min(_adaptiveRate, 1f);
+                    if ((distance - maximumDistance) * referenceRate > particleData.MaxAge - 0.2f)
+                    {
+                        return;
+                    }
+
+                    limitedRate = (distance - maximumDistance) * referenceRate / MathF.Max(particleData.MaxAge, 0.0001f);
+                }
             }
 
+            // Each particle of a burst is skipped when rand < max(1 - burstRate, limitedRate); only
+            // draw a random number when that threshold can skip, so unthrottled sources stay
+            // deterministic for recorded tests.
+            var skipThreshold = MathF.Max(1f - _burstRate, limitedRate);
             for (var burst = 0; burst < bursts; burst++)
             {
                 for (var index = 0; index < system.BurstPartCount; index++)
@@ -912,6 +1260,17 @@ namespace LibFopSLop.Avalonia.World
                     if (_particles.Count >= MaximumParticles)
                     {
                         return;
+                    }
+
+                    if (skipThreshold > 0f)
+                    {
+                        var random = state.Random;
+                        var roll = random.NextFloat();
+                        state.Random = random;
+                        if (roll < skipThreshold)
+                        {
+                            continue;
+                        }
                     }
 
                     var particle = CreateParticle(state, acceleration);

@@ -43,6 +43,15 @@ namespace LibFopSLop.Avalonia.World
         public float WaterFresnelScale { get; init; } = 0.3999f;
         public float WaterFresnelOffset { get; init; } = 0.5f;
         /// <summary>
+        /// The water track's <c>wave1_direction</c>/<c>wave2_direction</c> (defaults (1.05, -0.42) and (1.11, -1.16),
+        /// LLSettingsWater::defaults): the scroll directions of waterV.glsl's big wave and two little-wave samples.
+        /// </summary>
+        public Vector2 WaterWave1Direction { get; init; } = DefaultWave1Direction;
+        public Vector2 WaterWave2Direction { get; init; } = DefaultWave2Direction;
+
+        internal static readonly Vector2 DefaultWave1Direction = new(1.04999f, -0.42000f);
+        internal static readonly Vector2 DefaultWave2Direction = new(1.10999f, -1.16000f);
+        /// <summary>
         /// The water track's <c>scale_above</c> refraction distortion (default 0.0299, matching
         /// LLSettingsWater::defaults), used to offset the screen-space refraction sample by the wave normal.
         /// </summary>
@@ -59,6 +68,13 @@ namespace LibFopSLop.Avalonia.World
         public Guid WaterNormalTextureId { get; init; }
         public Guid RainbowTextureId { get; init; }
         public Guid HaloTextureId { get; init; }
+        /// <summary>
+        /// The star texture (<c>bloom_id</c>); the official falls back to IMG_BLOOM1 when a frame does not
+        /// author one (llsettingssky.cpp GetDefaultBloomTextureId, llvosky.cpp setBloomTextures).
+        /// </summary>
+        public Guid BloomTextureId { get; init; }
+        /// <summary>LLSettingsSky::GetDefaultBloomTextureId (IMG_BLOOM1).</summary>
+        public static readonly Guid DefaultBloomTextureId = new("3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3bef");
         // The authored cloud layer: cloud_color tints the lit cloud, cloud_scale maps the noise field,
         // cloud_pos_density1/2 carry the large/small layer offsets and density weights, and the scroll
         // rate advances the large layer (llsettingsvo.cpp:774-777, skyF.glsl cloudsF.glsl:110-180).
@@ -212,6 +228,8 @@ namespace LibFopSLop.Avalonia.World
                 WaterFogMod = Mix(start.WaterFogMod, end.WaterFogMod, t),
                 WaterFresnelScale = Mix(start.WaterFresnelScale, end.WaterFresnelScale, t),
                 WaterFresnelOffset = Mix(start.WaterFresnelOffset, end.WaterFresnelOffset, t),
+                WaterWave1Direction = Vector2.Lerp(start.WaterWave1Direction, end.WaterWave1Direction, t),
+                WaterWave2Direction = Vector2.Lerp(start.WaterWave2Direction, end.WaterWave2Direction, t),
                 WaterRefractionScale = Mix(start.WaterRefractionScale, end.WaterRefractionScale, t),
                 WaterRefractionScaleBelow = Mix(start.WaterRefractionScaleBelow, end.WaterRefractionScaleBelow, t),
                 CloudTextureId = useEnd ? end.CloudTextureId : start.CloudTextureId,
@@ -220,6 +238,7 @@ namespace LibFopSLop.Avalonia.World
                 WaterNormalTextureId = useEnd ? end.WaterNormalTextureId : start.WaterNormalTextureId,
                 RainbowTextureId = useEnd ? end.RainbowTextureId : start.RainbowTextureId,
                 HaloTextureId = useEnd ? end.HaloTextureId : start.HaloTextureId,
+                BloomTextureId = useEnd ? end.BloomTextureId : start.BloomTextureId,
                 CloudColor = Vector3.Lerp(start.CloudColor, end.CloudColor, t),
                 CloudScale = Mix(start.CloudScale, end.CloudScale, t),
                 CloudPosDensity1 = Vector4.Lerp(start.CloudPosDensity1, end.CloudPosDensity1, t),
@@ -443,7 +462,7 @@ namespace LibFopSLop.Avalonia.World
                 moonDirection = Vector3.Normalize(moonDirection);
             }
 
-            TryReadWater(settings, position, out var waterColor, out var waterFogDensity, out var waterFogMod, out var waterFresnelScale, out var waterFresnelOffset, out var waterNormalTextureId, out var waterRefractionScale, out var waterRefractionScaleBelow);
+            TryReadWater(settings, position, out var waterColor, out var waterFogDensity, out var waterFogMod, out var waterFresnelScale, out var waterFresnelOffset, out var waterNormalTextureId, out var waterRefractionScale, out var waterRefractionScaleBelow, out var waterWave1, out var waterWave2);
             var horizontalSun = new Vector2(direction.X, direction.Y);
             if (horizontalSun.LengthSquared() < 0.000001f)
             {
@@ -487,6 +506,8 @@ namespace LibFopSLop.Avalonia.World
                 WaterFogMod = waterFogMod,
                 WaterFresnelScale = waterFresnelScale,
                 WaterFresnelOffset = waterFresnelOffset,
+                WaterWave1Direction = waterWave1,
+                WaterWave2Direction = waterWave2,
                 WaterRefractionScale = waterRefractionScale,
                 WaterRefractionScaleBelow = waterRefractionScaleBelow,
                 WaterNormalTextureId = waterNormalTextureId,
@@ -524,6 +545,9 @@ namespace LibFopSLop.Avalonia.World
                 HaloTextureId = firstValues.HaloTextureId != Guid.Empty
                     ? firstValues.HaloTextureId
                     : secondValues.HaloTextureId,
+                BloomTextureId = firstValues.BloomTextureId != Guid.Empty
+                    ? firstValues.BloomTextureId
+                    : secondValues.BloomTextureId,
                 MoistureLevel = Lerp(firstValues.MoistureLevel, secondValues.MoistureLevel, blend),
                 DropletRadius = Lerp(firstValues.DropletRadius, secondValues.DropletRadius, blend),
                 IceLevel = Lerp(firstValues.IceLevel, secondValues.IceLevel, blend),
@@ -758,8 +782,12 @@ namespace LibFopSLop.Avalonia.World
             out float fresnelOffset,
             out Guid normalMapId,
             out float refractionScale,
-            out float refractionScaleBelow)
+            out float refractionScaleBelow,
+            out Vector2 wave1Direction,
+            out Vector2 wave2Direction)
         {
+            wave1Direction = WorldEnvironmentLighting.DefaultWave1Direction;
+            wave2Direction = WorldEnvironmentLighting.DefaultWave2Direction;
             color = new Vector3(0.0156f, 0.1490f, 0.2509f);
             density = 2f;
             fogMod = 0.25f;
@@ -814,6 +842,8 @@ namespace LibFopSLop.Avalonia.World
             normalMapId = dominant.NormalMapId != Guid.Empty ? dominant.NormalMapId : fallback.NormalMapId;
             refractionScale = MathF.Max(0, Lerp(firstValues.ScaleAbove, secondValues.ScaleAbove, blend));
             refractionScaleBelow = MathF.Max(0, Lerp(firstValues.ScaleBelow, secondValues.ScaleBelow, blend));
+            wave1Direction = Vector2.Lerp(firstValues.Wave1, secondValues.Wave1, blend);
+            wave2Direction = Vector2.Lerp(firstValues.Wave2, secondValues.Wave2, blend);
             return true;
         }
 
@@ -883,6 +913,18 @@ namespace LibFopSLop.Avalonia.World
                 found = true;
             }
 
+            if (TryReadFloats(frame, "wave1_direction", out var wave1Values) && wave1Values.Length >= 2)
+            {
+                values = values with { Wave1 = new Vector2(wave1Values[0], wave1Values[1]) };
+                found = true;
+            }
+
+            if (TryReadFloats(frame, "wave2_direction", out var wave2Values) && wave2Values.Length >= 2)
+            {
+                values = values with { Wave2 = new Vector2(wave2Values[0], wave2Values[1]) };
+                found = true;
+            }
+
             return found ? values with { Found = true } : values;
         }
 
@@ -895,7 +937,12 @@ namespace LibFopSLop.Avalonia.World
             Guid NormalMapId,
             float ScaleAbove,
             float ScaleBelow,
-            bool Found);
+            bool Found)
+        {
+            public Vector2 Wave1 { get; init; } = WorldEnvironmentLighting.DefaultWave1Direction;
+
+            public Vector2 Wave2 { get; init; } = WorldEnvironmentLighting.DefaultWave2Direction;
+        }
 
         private static float Lerp(float first, float second, float blend)
         {
@@ -1049,6 +1096,9 @@ namespace LibFopSLop.Avalonia.World
                     ? Math.Clamp(probeAmbiance, 0f, 10f)
                     : null,
                 Gamma = TryReadFloat(frame, "gamma", out var gamma) ? gamma : 1f,
+                BloomTextureId = TryReadGuid(frame, "bloom_id", out var bloomId) && bloomId != Guid.Empty
+                    ? bloomId
+                    : WorldEnvironmentLighting.DefaultBloomTextureId,
             };
         }
 
@@ -1202,6 +1252,8 @@ namespace LibFopSLop.Avalonia.World
             public float? ReflectionProbeAmbiance { get; init; }
 
             public float Gamma { get; init; } = 1f;
+
+            public Guid BloomTextureId { get; init; }
         }
     }
 }

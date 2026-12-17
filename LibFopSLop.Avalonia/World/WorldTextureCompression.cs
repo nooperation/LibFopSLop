@@ -10,6 +10,17 @@ namespace LibFopSLop.Avalonia.World
         None,
         Bc1,
         Bc3,
+        /// <summary><c>GL_COMPRESSED_RGB8_ETC2</c>: 8 bytes per 4×4 block, like BC1.</summary>
+        Etc2Rgb,
+        /// <summary><c>GL_COMPRESSED_RGBA8_ETC2_EAC</c>: EAC alpha + ETC2 colour, 16 bytes per block, like BC3.</summary>
+        Etc2RgbaEac,
+    }
+
+    /// <summary>Which block-compression family a decode worker produces for the current host.</summary>
+    public enum WorldTextureCompressionFamily
+    {
+        Bc,
+        Etc2,
     }
 
     /// <summary>One compressed texture ready for <c>glCompressedTexImage2D</c>, base level and mip chain.</summary>
@@ -100,12 +111,13 @@ namespace LibFopSLop.Avalonia.World
             set => Volatile.Write(ref s_bcAvailable, value ? 1 : 0);
         }
 
-        /// <summary>The last configured context accepts ETC2/EAC uploads (possibly emulated). Plumbing only.</summary>
+        /// <summary>The last configured context accepts ETC2/EAC uploads (possibly emulated by the driver).</summary>
         public static bool Etc2Available => Volatile.Read(ref s_etc2Available) != 0;
 
         /// <summary>
-        /// ETC2 is accepted, expected to be hardware-native, and BC is unavailable: the case where a future ETC2
-        /// encoder would pay off. No encoder exists yet, so nothing consumes this beyond diagnostics.
+        /// ETC2 is accepted, expected to be hardware-native, and BC is unavailable: decode workers then produce
+        /// ETC2/EAC chains (<see cref="WorldEtc2Encoder"/>) and the renderer uploads them. Desktop hosts never set
+        /// it (ANGLE on Direct3D and desktop drivers emulate ETC2), so it only takes effect on a native GLES host.
         /// </summary>
         public static bool Etc2Preferred => Volatile.Read(ref s_etc2Preferred) != 0;
 
@@ -157,6 +169,16 @@ namespace LibFopSLop.Avalonia.World
             return new WorldTextureCompressionCapabilities(bc, etc2, etc2Native, angle);
         }
 
+        /// <summary>
+        /// The live context went away (deinit, loss or failed init): nothing compressed can upload until the next
+        /// <see cref="Configure"/>. The host verdict that steers decode workers is kept.
+        /// </summary>
+        public static void ContextLost()
+        {
+            BcAvailable = false;
+            Volatile.Write(ref s_etc2Preferred, 0);
+        }
+
         /// <summary>Publishes a freshly initialized context's capabilities to the decode workers.</summary>
         public static void Configure(WorldTextureCompressionCapabilities capabilities)
         {
@@ -169,7 +191,8 @@ namespace LibFopSLop.Avalonia.World
         /// <summary>Uses the process-wide host state; see <see cref="Decide(int, int, bool, bool)"/>.</summary>
         public static WorldBcCompressionDecision Decide(int width, int height, bool hasAlpha)
         {
-            return Decide(width, height, hasAlpha, ShouldCompressBc);
+            // A native-ETC2 host without S3TC compresses ETC2 (same block sizes, so the size test holds).
+            return Decide(width, height, hasAlpha, ShouldCompressBc || Etc2Preferred);
         }
 
         /// <summary>
@@ -200,6 +223,48 @@ namespace LibFopSLop.Avalonia.World
             return WorldBcCompressionDecision.Compress;
         }
 
+        /// <summary>Bytes per 4×4 block: 16 for the alpha formats (BC3, RGBA8 ETC2 EAC), else 8.</summary>
+        public static int BlockBytes(WorldTextureCompression format)
+        {
+            return format is WorldTextureCompression.Bc3 or WorldTextureCompression.Etc2RgbaEac ? 16 : 8;
+        }
+
+        /// <summary>The family a decode worker should produce now: ETC2 on a native-ETC2 host without S3TC.</summary>
+        public static WorldTextureCompressionFamily PreferredFamily =>
+            Etc2Preferred == true ? WorldTextureCompressionFamily.Etc2 : WorldTextureCompressionFamily.Bc;
+
+        /// <summary>The family a compressed payload belongs to.</summary>
+        public static WorldTextureCompressionFamily FamilyOf(WorldTextureCompression format)
+        {
+            return format is WorldTextureCompression.Etc2Rgb or WorldTextureCompression.Etc2RgbaEac
+                ? WorldTextureCompressionFamily.Etc2
+                : WorldTextureCompressionFamily.Bc;
+        }
+
+        /// <summary>True while a live GL context accepts uploads of this payload format.</summary>
+        public static bool CanUpload(WorldTextureCompression format)
+        {
+            return format switch
+            {
+                WorldTextureCompression.Bc1 or WorldTextureCompression.Bc3 => BcAvailable,
+                WorldTextureCompression.Etc2Rgb or WorldTextureCompression.Etc2RgbaEac => Etc2Preferred,
+                _ => false,
+            };
+        }
+
+        /// <summary>GL internal format for a compressed payload.</summary>
+        public static int GlInternalFormat(WorldTextureCompression format)
+        {
+            return format switch
+            {
+                WorldTextureCompression.Bc1 => 0x83F0, // GL_COMPRESSED_RGB_S3TC_DXT1_EXT
+                WorldTextureCompression.Bc3 => 0x83F3, // GL_COMPRESSED_RGBA_S3TC_DXT5_EXT
+                WorldTextureCompression.Etc2Rgb => GlCompressedRgb8Etc2,
+                WorldTextureCompression.Etc2RgbaEac => GlCompressedRgba8Etc2Eac,
+                _ => throw new ArgumentOutOfRangeException(nameof(format), format, "Not a compressed format."),
+            };
+        }
+
         // Substring match, exactly as the renderer's original S3TC check did, so BC detection is unchanged.
         private static bool HasExtension(string extensions, string name)
         {
@@ -228,9 +293,10 @@ namespace LibFopSLop.Avalonia.World
             int height,
             byte[] rgba,
             bool hasAlpha,
-            IReadOnlyList<byte[]>? mipLevels)
+            IReadOnlyList<byte[]>? mipLevels,
+            WorldTextureCompressionFamily family = WorldTextureCompressionFamily.Bc)
         {
-            return CompressCore(width, height, rgba, hasAlpha, mipLevels, useSimd: true);
+            return CompressCore(width, height, rgba, hasAlpha, mipLevels, useSimd: true, family);
         }
 
         internal static WorldCompressedTexture? CompressScalar(
@@ -249,7 +315,8 @@ namespace LibFopSLop.Avalonia.World
             byte[] rgba,
             bool hasAlpha,
             IReadOnlyList<byte[]>? mipLevels,
-            bool useSimd)
+            bool useSimd,
+            WorldTextureCompressionFamily family = WorldTextureCompressionFamily.Bc)
         {
             ArgumentNullException.ThrowIfNull(rgba);
             if (width <= 0
@@ -262,7 +329,9 @@ namespace LibFopSLop.Avalonia.World
             }
 
             var simd = useSimd && Vector128.IsHardwareAccelerated;
-            var format = hasAlpha ? WorldTextureCompression.Bc3 : WorldTextureCompression.Bc1;
+            var format = family == WorldTextureCompressionFamily.Etc2
+                ? (hasAlpha ? WorldTextureCompression.Etc2RgbaEac : WorldTextureCompression.Etc2Rgb)
+                : (hasAlpha ? WorldTextureCompression.Bc3 : WorldTextureCompression.Bc1);
             var levels = new List<byte[]>((mipLevels?.Count ?? 0) + 1)
             {
                 CompressLevel(width, height, rgba, format, simd),
@@ -296,7 +365,7 @@ namespace LibFopSLop.Avalonia.World
         {
             var blocksWide = (width + BlockSize - 1) / BlockSize;
             var blocksHigh = (height + BlockSize - 1) / BlockSize;
-            var blockBytes = format == WorldTextureCompression.Bc3 ? 16 : 8;
+            var blockBytes = WorldTextureCompressionSupport.BlockBytes(format);
             var destination = GC.AllocateUninitializedArray<byte>(blocksWide * blocksHigh * blockBytes);
             if (simd && blocksWide * blocksHigh >= ParallelBlockThreshold && blocksHigh > 1)
             {
@@ -333,13 +402,22 @@ namespace LibFopSLop.Avalonia.World
             for (var blockX = 0; blockX < blocksWide; blockX++)
             {
                 LoadBlock(width, height, rgba, blockX, blockY, block);
-                if (format == WorldTextureCompression.Bc3)
+                switch (format)
                 {
-                    EncodeBc3Block(block, destination.AsSpan(destinationOffset, 16), simd);
-                }
-                else
-                {
-                    EncodeBc1Block(block, destination.AsSpan(destinationOffset, 8), simd);
+                    case WorldTextureCompression.Bc3:
+                        EncodeBc3Block(block, destination.AsSpan(destinationOffset, 16), simd);
+                        break;
+                    case WorldTextureCompression.Etc2Rgb:
+                        WorldEtc2Encoder.EncodeColorBlock(block, destination.AsSpan(destinationOffset, 8));
+                        break;
+                    case WorldTextureCompression.Etc2RgbaEac:
+                        // RGBA8_ETC2_EAC: the EAC alpha block comes first, then the ETC2 colour block.
+                        WorldEtc2Encoder.EncodeAlphaBlock(block, destination.AsSpan(destinationOffset, 8));
+                        WorldEtc2Encoder.EncodeColorBlock(block, destination.AsSpan(destinationOffset + 8, 8));
+                        break;
+                    default:
+                        EncodeBc1Block(block, destination.AsSpan(destinationOffset, 8), simd);
+                        break;
                 }
 
                 destinationOffset += blockBytes;

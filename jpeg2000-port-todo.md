@@ -9,7 +9,8 @@ procedure). Reference checkout: `D:\libs\openjpeg`; native reference tools (orac
 `D:\libs\openjpeg\build\bin\Release\opj_decompress.exe` / `opj_compress.exe`.
 
 Scope: JPEG 2000 Part 1 raw codestreams (what Second Life textures are); JP2 files are unwrapped to their
-codestream. Out of scope: encoding (uploads keep CoreJ2K for now), JP2 colour boxes, JPX, Part 2 (custom MCT/MCC/MCO, arbitrary wavelets), HTJ2K (Part 15,
+codestream. Out of scope: lossy encoding (profile uploads use the in-tree lossless
+`Jpeg2000Encoder`), JP2 colour boxes, JPX, Part 2 (custom MCT/MCC/MCO, arbitrary wavelets), HTJ2K (Part 15,
 `ht_dec.c`), ICC/colour-space conversion. Out-of-scope features are rejected with a clear error.
 
 ## Tasks
@@ -50,16 +51,31 @@ codestream. Out of scope: encoding (uploads keep CoreJ2K for now), JP2 colour bo
 - [x] **P14. Parallel decode.** Code-blocks per tile and DWT row/column ranges on the thread pool when
   `maxThreads > 1` and the tile is large; the viewer uses `TextureImageService.DecodeThreads`
   (ProcessorCount/4, 1–4) for decodes of 512² and up.
-- [x] **P15. CoreJ2K decoding retired.** Only `ProfileImageEncoding` still uses CoreJ2K, for encoding.
+- [x] **P15. CoreJ2K decoding retired.** Encoding followed (see Follow-ups); the CoreJ2K packages are gone.
 
 ## Follow-ups
 
-- [ ] Move profile-image encoding off CoreJ2K (an encoder port of OpenJPEG's `t1`/`t2`/`tcd` encode paths, or
-  a minimal 5/3 lossless encoder) so the CoreJ2K packages can be dropped.
+- [x] Move profile-image encoding off CoreJ2K. Done 2026-12-16: `Jpeg2000Encoder.EncodeLossless` (one tile,
+  reversible 5/3, RCT for ≥3 components, 64×64 blocks, one layer, LRCP, adaptive guard bits) with upstream's
+  MQ coder, bit writer, tag trees and packet header layout. Profile images (≤256² RGB) encode losslessly
+  (≤~200 KB, inside the 1 MB limit). `EncoderTests` round-trip noise/smooth/extreme/constant images across
+  odd sizes and level counts through our decoder and through native `opj_decompress`. The CoreJ2K and
+  CoreJ2K.Skia package references were removed; tests build codestreams with `TestJpeg2000.Encode`. Note
+  OpenJPEG's ZC LUT "orient 2" swap applies to the horizontally high-pass band in raster terms (its encoder
+  flags are column-major).
 - [ ] Single-thread tier-1: the remaining ~1.2x gap to native is register pressure in the 17 KB cleanup
   pass; candidates are upstream's dedicated 64x64 / non-VSC pass variants and splitting the partial-stripe path.
-- [ ] Decode straight into the RGBA output for the 8-bit single-tile case (skip the int component buffer
-  after DC shift) to save one pass and 4 bytes/sample of pooled memory.
+  *2026-12-16:* the 64x64 / non-VSC variants were tried as generic struct-flag specialisations of
+  `CleanPass` (JIT-constant width/height/vsc): corpus best-of-3 37.5 s before vs 38.0 s after (noise), so it
+  was reverted. The JIT already folds the per-call `vsc` constants after inlining; remaining ideas need a
+  profiler (e.g. PerfView/ETW) on the cleanup loop rather than more source-level variants.
+- [x] Decode straight into the RGBA output for the 8-bit single-tile case. Done 2026-12-16: `DecodeRgba` sets
+  `DeferDcShift`; a single tile whose first 1–4 components are full-size 8-bit unsigned skips
+  `opj_tcd_dc_level_shift_decode` and `InterleaveRgba8` applies shift + clamp (5/3 ints, 9/7 float bits) while
+  packing RGBA in one SIMD pass (copied regions are still shifted first, so uncovered samples stay zero). The int
+  buffer stays (the DWT needs it), so the saving is passes, not memory: the conversion stage was ~1.8 s of 37 s
+  on the 500-texture corpus; best-of-3 went ~36.7 → 35.7 s single-thread. `RgbaMatchesTheComponentConversion`
+  checks every oracle vector, and all 500 corpus textures (full and reduce 2) matched the component conversion.
 
 ## Notes
 

@@ -201,6 +201,9 @@ namespace LibFopSLop.Client
 
             var state = _materialOverrides.GetOrAdd((regionHandle, localId), static _ => new MaterialOverrideState());
             state.Apply(faces);
+            // Persist the latest message with the object cache so a cache-hit object gets its override
+            // back next session (llgltfmateriallist.cpp cacheFullUpdateGLTFOverride).
+            _services.ObjectCache?.StoreMaterialOverride(regionHandle, localId, faces.Count > 0 ? data.ToArray() : null);
             var objectId = FindObjectIdForLocalId(localId, regionHandle);
             _events.TryWrite(state.GetEvent(regionHandle, localId, objectId)
                 ?? new ObjectMaterialOverrideEvent(regionHandle, localId, objectId, Array.Empty<ObjectMaterialFaceOverride>()));
@@ -221,6 +224,45 @@ namespace LibFopSLop.Client
 
             return state.GetEvent(regionHandle, localId, FindObjectIdForLocalId(localId, regionHandle));
         }
+
+        /// <summary>
+        /// Drops the stored overrides of killed objects (LLViewerRegion::killCacheEntry erases the
+        /// region's GLTF override copy, llviewerregion.cpp:1165), so a reused local id never inherits
+        /// an old object's override and the table does not grow for the whole session.
+        /// </summary>
+        private void ForgetMaterialOverrides(Packet packet, ulong regionHandle)
+        {
+            if (_materialOverrides.IsEmpty || SimMessages.TryReadKilledObjectIds(packet.Body, out var localIds) == false)
+            {
+                return;
+            }
+
+            foreach (var localId in localIds)
+            {
+                _materialOverrides.TryRemove((regionHandle, localId), out _);
+            }
+        }
+
+        /// <summary>
+        /// Re-applies a persisted override to an object restored from the object cache
+        /// (LLViewerRegion::applyCacheMiscExtras). Overrides received this session win.
+        /// </summary>
+        private void RestoreCachedMaterialOverride(ulong regionHandle, uint localId)
+        {
+            if (_materialOverrides.ContainsKey((regionHandle, localId))
+                || _services.ObjectCache?.TryGetMaterialOverride(regionHandle, localId, out var message) != true
+                || TryReadMaterialOverride(message, out var storedLocalId, out var faces) == false
+                || storedLocalId != localId
+                || faces.Count == 0)
+            {
+                return;
+            }
+
+            _materialOverrides.GetOrAdd((regionHandle, localId), static _ => new MaterialOverrideState()).Apply(faces);
+        }
+
+        /// <summary>Test seam: the number of stored override rows.</summary>
+        internal int MaterialOverrideCount => _materialOverrides.Count;
 
         private Guid? FindObjectIdForLocalId(uint localId, ulong regionHandle)
         {

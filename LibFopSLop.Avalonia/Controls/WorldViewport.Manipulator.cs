@@ -2649,9 +2649,7 @@ namespace LibFopSLop.Avalonia.Controls
             var rootsSet = new HashSet<Guid>(roots);
             var family = EditLinkedParts
                 ? roots.Distinct().ToArray()
-                : WorldSelectionGeometry.CollectFamilies(
-                    scene.Capture(includeAttachmentState: false).Objects,
-                    roots);
+                : scene.CollectSelectionFamilies(roots);
             var ids = new List<Guid>(family.Length + roots.Count);
             ids.AddRange(family);
             foreach (var root in roots)

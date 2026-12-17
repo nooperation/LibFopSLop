@@ -1,6 +1,11 @@
 # OpenJPEG upstream tracking
 
-This project is a C# port of the **decoder** half of OpenJPEG (BSD-2-Clause, see `LICENSE-OpenJPEG.txt`).
+This project is a C# port of the **decoder** half of OpenJPEG (BSD-2-Clause, see `LICENSE-OpenJPEG.txt`), plus a
+minimal lossless encoder (`Jpeg2000Encoder.cs`) whose MQ coder (`mqc.c` encode), packet-header bit writer (`bio.c`),
+tag trees (`tgt.c`), packet header layout (`t2.c` `opj_t2_encode_packet`), forward 5/3 (`dwt.c`
+`opj_dwt_encode_and_deinterleave_h_one_row`) and RCT follow upstream; its tier-1 is a straightforward
+EBCOT implementation (not a port of `t1.c`'s encoder). Encoder-side upstream fixes in those functions should
+be mirrored there; `EncoderTests.OfficialDecoderAgrees` checks output against the native `opj_decompress`.
 
 | | |
 |---|---|

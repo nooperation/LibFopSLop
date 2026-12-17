@@ -13,13 +13,27 @@ namespace LibFopSLop.Avalonia.Controls
         // then drawn as camera-facing cards instead of their full skinned batches. Candidates without
         // a bake still draw their full geometry, so enabling the tier never leaves a hole.
         private const float ImpostorRebakeSeconds = 2f;
-        // Official impostor pictures are refreshed on a distance-scaled period and immediately when
-        // the view turns or the avatar moves (LLVOAvatar::needsImpostorUpdate): near avatars more
-        // often, far avatars at most about once a second.
+        // LLVOAvatar::idleUpdate re-bakes an impostor only when the view angle, the eye distance (10%) or the
+        // spatial extents (5 cm) change; it never refreshes on time alone, so a still avatar keeps one picture.
+        // The 2 s refresh stands in for the extents check (a per-frame bounds scan would cost more than the
+        // bake) and keeps animated poses from freezing for long.
         private const float ImpostorMaxAngleCos = 0.99756f; // 4 degrees
         private const float ImpostorMaxMoveMeters = 0.3f;
+        private const float ImpostorMaxDistanceChange = 0.1f;
         private const float ImpostorMinimumBakeSeconds = 0.2f;
-        private const int MaximumImpostorCards = 8;
+        // Preferred cards (farthest full avatars, `_impostorLimit`) plus the forced cards of every built
+        // avatar past the full-detail rank (V5).
+        private const int MaximumPreferredImpostorCards = 8;
+        private const int MaximumImpostorCards = MaximumPreferredImpostorCards + WorldAvatarOverlayBuilder.DefaultMaximumCardAvatars;
+
+        /// <summary>
+        /// A forced card (an avatar past the full-detail rank) switches back to full geometry only this close,
+        /// standing in for the official `1 + bounding half size` metres (llvoavatar.cpp:4521).
+        /// </summary>
+        internal const float ForcedImpostorMinimumDistance = 2.5f;
+
+        /// <summary>A forced card returns to full geometry only this many ranks inside the full-detail set.</summary>
+        private const int ForcedImpostorRankHysteresis = 2;
         private const int ImpostorCardVertices = 6;
         private const int ImpostorCardFloatsPerVertex = 5;
 
@@ -43,7 +57,15 @@ namespace LibFopSLop.Avalonia.Controls
 
         private sealed class ImpostorCard
         {
-            public uint Texture { get; init; }
+            /// <summary>The picture the card draws.</summary>
+            public uint Texture { get; set; }
+
+            /// <summary>
+            /// The texture the next re-bake renders into, swapped with <see cref="Texture"/> afterwards.
+            /// Rendering into the texture the previous frame's card draw still samples made ANGLE wait
+            /// for the GPU inside the bake's draws (live: 20–40 ms per bake).
+            /// </summary>
+            public uint BackTexture { get; set; }
 
             public long LastBakeTimestamp { get; set; }
 
@@ -60,6 +82,9 @@ namespace LibFopSLop.Avalonia.Controls
 
             /// <summary>Normalized eye-to-avatar direction at bake time; a 4 degree turn makes it stale.</summary>
             public Vector3 TakenDirection { get; set; }
+
+            /// <summary>Eye-to-avatar distance when the picture was taken (official 10% distance trigger).</summary>
+            public float TakenDistance { get; set; }
         }
 
         private readonly Dictionary<Guid, ImpostorCard> _impostorCards = [];
@@ -67,12 +92,36 @@ namespace LibFopSLop.Avalonia.Controls
         private readonly List<Guid> _impostorStaleIds = [];
         private readonly HashSet<Guid> _impostorActive = [];
         private readonly HashSet<Guid> _impostorNextActive = [];
+
+        // Built avatars ranked past the full-detail limit: always cards once baked (V5).
+        private readonly HashSet<Guid> _impostorForced = [];
+        private readonly HashSet<Guid> _impostorNextForced = [];
+        private readonly List<(Guid Id, float Distance)> _impostorRanked = [];
         private Vector3 _mainRenderCameraPosition;
         private bool _impostorsEnabled = true;
         private int _impostorLimit = DefaultImpostorLimit;
         private float _impostorMinimumDistance = DefaultImpostorMinimumDistance;
         private long _impostorBakesCompleted;
         private long _lastImpostorBakeTimestamp;
+
+        // Frame of the last remote overlay upload. A bake drawn from the arena while the driver is still
+        // copying tens of megabytes into it waits for that copy: live crowd bakes took 85–93 ms instead of
+        // ~0.5 ms. Bakes wait two frames after an upload.
+        private long _remoteAvatarUploadFrame = -10;
+        private long _impostorBakesDeferredForUpload;
+
+        // Why the last frame's bake pass did not bake (diagnostics).
+        private string _impostorSkipReason = "none";
+        private float _maxImpostorBakeMilliseconds;
+        private long _slowImpostorBakes;
+        private long _bakeClearTicks;
+        private long _bakeOpaqueTicks;
+        private int _bakeOpaqueDraws;
+        private int _bakeBlendDraws;
+        private long _bakeMaxDrawTicks;
+
+        private int _bakeMaxDrawIndex;
+        private object? _lastSlowImpostorBake;
         private float _lastImpostorBakeMilliseconds;
         private int _impostorBatchesSkipped;
         private int _impostorCardsDrawn;
@@ -96,12 +145,13 @@ namespace LibFopSLop.Avalonia.Controls
         {
             EnsureUiThread();
             _impostorsEnabled = enabled;
-            _impostorLimit = Math.Clamp(limit, 1, MaximumImpostorCards);
+            _impostorLimit = Math.Clamp(limit, 1, MaximumPreferredImpostorCards);
             _impostorMinimumDistance = MathF.Max(1f, minimumDistance);
             if (enabled == false)
             {
                 _impostorActive.Clear();
                 _impostorNextActive.Clear();
+                _impostorForced.Clear();
             }
 
             RequestNextFrameRendering();
@@ -164,11 +214,44 @@ namespace LibFopSLop.Avalonia.Controls
             var hiddenAvatars = HiddenAvatars;
             var candidates = _impostorCandidates;
             candidates.Clear();
+            var ranked = _impostorRanked;
+            ranked.Clear();
             for (var index = 0; index < layout.Roots.Count; index++)
             {
                 var id = layout.Roots[index];
-                if (id == Guid.Empty
-                    || (hiddenAvatars is not null && hiddenAvatars.Contains(id))
+                if (id == Guid.Empty || (hiddenAvatars is not null && hiddenAvatars.Contains(id)))
+                {
+                    continue;
+                }
+
+                ranked.Add((id, Vector3.Distance(_remoteSkin.State.GetRootRenderPosition(index), eye)));
+            }
+
+            // V5: like shouldImpostor (llvoavatar.cpp:11168-11178), every built avatar ranked past the
+            // full-detail limit is a card unless it is within a couple of metres of the camera.
+            ranked.Sort(static (left, right) => left.Distance.CompareTo(right.Distance));
+            // V10: a jelly doll is always an impostor card (llvoavatar.cpp:4517-4520).
+            var nextForced = _impostorNextForced;
+            nextForced.Clear();
+            var jellyAvatars = JellyAvatars;
+            for (var index = 0; index < ranked.Count; index++)
+            {
+                var (id, distance) = ranked[index];
+                if ((ShouldForceImpostor(index, MaximumFullRemoteAvatars, _impostorForced.Contains(id), ForcedImpostorRankHysteresis)
+                        || (jellyAvatars is not null && jellyAvatars.ContainsKey(id)))
+                    && distance >= ForcedImpostorMinimumDistance
+                    && IsCloudedAvatar(id) == false)
+                {
+                    nextForced.Add(id);
+                }
+            }
+
+            _impostorForced.Clear();
+            _impostorForced.UnionWith(nextForced);
+            foreach (var (id, distance) in ranked)
+            {
+                if (_impostorForced.Contains(id) == true
+                    || distance < _impostorMinimumDistance
                     || IsCloudedAvatar(id) == true)
                 {
                     // A loading-cloud avatar draws its particle cloud, never an impostor card
@@ -176,11 +259,7 @@ namespace LibFopSLop.Avalonia.Controls
                     continue;
                 }
 
-                var distance = Vector3.Distance(_remoteSkin.State.GetRootRenderPosition(index), eye);
-                if (distance >= _impostorMinimumDistance)
-                {
-                    candidates.Add((id, distance));
-                }
+                candidates.Add((id, distance));
             }
 
             candidates.Sort(static (left, right) => right.Distance.CompareTo(left.Distance));
@@ -204,22 +283,39 @@ namespace LibFopSLop.Avalonia.Controls
                 _impostorActive.Add(id);
             }
 
+            foreach (var (id, distance) in ranked)
+            {
+                if (_impostorForced.Contains(id) == true)
+                {
+                    _impostorActive.Add(id);
+                    candidates.Add((id, distance));
+                }
+            }
+
             PruneImpostorCards(api, layout);
 
-            // A static rebuild is already competing for the render/UI threads; keep the existing
-            // pictures until it finishes instead of adding avatar renders and bakes to the hitch.
-            if (_meshBuild is { IsCompleted: false }
-                || Volatile.Read(ref _pendingStaticBuild) is not null
-                || _staticUpload is not null)
+            // Bakes no longer wait for static builds or their paced uploads: the bake draws only the remote
+            // avatar arena, and animesh regions rebuild and upload the static scene almost continuously
+            // (interval 0 on palette changes), which starved every bake (live Ahern: 0 bakes in minutes).
+            // Only a remote-overlay upload, which the bake does read, still defers it (below).
+            if (RenderedFrameCount - _remoteAvatarUploadFrame < 2)
             {
+                _impostorBakesDeferredForUpload++;
                 return;
             }
 
             // The bake loop runs at most one avatar per frame; this global floor bounds the added
             // render cost when the view turns continuously and every card becomes stale at once.
+
+            // More cards share the bake rate: the floor shrinks with the active count (bakes cost ~0.5 ms).
+            var bakeFloorSeconds = ImpostorMinimumBakeSeconds * MathF.Min(1f, MaximumPreferredImpostorCards / (float)Math.Max(1, _impostorActive.Count));
+            // Duty-cycle cap: a bake that stalled (live: 15-50 ms right after a remote-overlay upload on a
+            // GPU-bound frame) pushes the next one out to 20x its cost, so bakes stay near 5% of frame time.
+            bakeFloorSeconds = MathF.Max(bakeFloorSeconds, _lastImpostorBakeMilliseconds * 0.02f);
             if (_lastImpostorBakeTimestamp != 0
-                && Stopwatch.GetElapsedTime(_lastImpostorBakeTimestamp, now).TotalSeconds < ImpostorMinimumBakeSeconds)
+                && Stopwatch.GetElapsedTime(_lastImpostorBakeTimestamp, now).TotalSeconds < bakeFloorSeconds)
             {
+                _impostorSkipReason = "floor";
                 return;
             }
 
@@ -244,8 +340,11 @@ namespace LibFopSLop.Avalonia.Controls
                     }
                 }
 
-                if (candidateRoot < 0)
+                if (candidateRoot < 0 || RootHasDrawableBatch(remoteMesh, candidateRoot) == false)
                 {
+                    // No uploaded batches yet (or none built): its bake would be blank. Skipping it here
+                    // instead of after the pick keeps a never-baked avatar from winning the oldest-first
+                    // choice every frame and starving every other card (live Ahern: stuck at 5 bakes).
                     continue;
                 }
 
@@ -260,13 +359,12 @@ namespace LibFopSLop.Avalonia.Controls
                 }
 
                 direction = direction.LengthSquared() > 1e-8f ? Vector3.Normalize(direction) : Vector3.UnitZ;
-                // Distance-scaled period (LLVOAvatar refreshes near impostors more often), plus the
-                // official immediate refresh when the view turned 4 degrees or the avatar moved 0.3 m.
-                var period = MathF.Min(ImpostorRebakeSeconds, 0.15f + (distance / 60f));
+                var eyeDistance = Vector3.Distance(eye, target);
                 var stale = existing is null
-                    || Stopwatch.GetElapsedTime(existing.LastBakeTimestamp, now).TotalSeconds > period
+                    || Stopwatch.GetElapsedTime(existing.LastBakeTimestamp, now).TotalSeconds > ImpostorRebakeSeconds
                     || Vector3.DistanceSquared(rootPosition, existing.TakenCenter) > ImpostorMaxMoveMeters * ImpostorMaxMoveMeters
-                    || Vector3.Dot(direction, existing.TakenDirection) < ImpostorMaxAngleCos;
+                    || Vector3.Dot(direction, existing.TakenDirection) < ImpostorMaxAngleCos
+                    || MathF.Abs(eyeDistance - existing.TakenDistance) > existing.TakenDistance * ImpostorMaxDistanceChange;
                 if (stale == false)
                 {
                     continue;
@@ -285,31 +383,25 @@ namespace LibFopSLop.Avalonia.Controls
 
             if (rootIndex < 0)
             {
+                _impostorSkipReason = "noStaleCard";
                 return;
             }
 
-            // Never create a card for an avatar whose overlay batches have not uploaded yet: its bake
-            // would be blank, and IsImpostorBatch would hide the full geometry behind it.
-            var hasDrawableBatch = false;
-            foreach (var batch in remoteMesh.Batches)
-            {
-                if (batch.SkinRoot == rootIndex)
-                {
-                    hasDrawableBatch = true;
-                    break;
-                }
-            }
-
-            if (hasDrawableBatch == false)
-            {
-                return;
-            }
+            _impostorSkipReason = "baked";
+            var bakeDuringStaticUpload = Volatile.Read(ref _pendingStaticBuild) is not null || _staticUpload is not null;
 
             try
             {
                 EnsureImpostorBakeResources(api);
+                var newCard = _impostorCards.ContainsKey(bakeId) == false;
                 var card = EnsureImpostorCard(api, bakeId);
-                AttachImpostorColorTexture(api, card.Texture);
+                var rebake = card.BakeCount > 0;
+                if (rebake == true && card.BackTexture == 0)
+                {
+                    card.BackTexture = CreateImpostorColorTexture(api);
+                }
+
+                AttachImpostorColorTexture(api, rebake == true ? card.BackTexture : card.Texture);
                 var started = Stopwatch.GetTimestamp();
                 var (centerOffset, halfExtent) = ResolveImpostorBounds(remoteMesh, _remoteSkin, rootIndex);
                 var target = _remoteSkin.State.GetRootRenderPosition(rootIndex) + new Vector3(0f, centerOffset, 0f);
@@ -322,6 +414,7 @@ namespace LibFopSLop.Avalonia.Controls
                 var takenRoot = _remoteSkin.State.GetRootRenderPosition(rootIndex);
                 var takenDirection = target - eye;
                 card.TakenCenter = takenRoot;
+                card.TakenDistance = Vector3.Distance(eye, target);
                 card.TakenDirection = takenDirection.LengthSquared() > 1e-8f
                     ? Vector3.Normalize(takenDirection)
                     : Vector3.UnitZ;
@@ -330,9 +423,35 @@ namespace LibFopSLop.Avalonia.Controls
                 var completed = Stopwatch.GetTimestamp();
                 card.LastBakeTimestamp = completed;
                 _lastImpostorBakeTimestamp = completed;
+                if (rebake == true)
+                {
+                    (card.Texture, card.BackTexture) = (card.BackTexture, card.Texture);
+                }
+
                 card.BakeCount++;
                 Interlocked.Increment(ref _impostorBakesCompleted);
                 _lastImpostorBakeMilliseconds = (float)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                _maxImpostorBakeMilliseconds = MathF.Max(_maxImpostorBakeMilliseconds, _lastImpostorBakeMilliseconds);
+                if (_lastImpostorBakeMilliseconds > 10f)
+                {
+                    _slowImpostorBakes++;
+                    _lastSlowImpostorBake = new
+                    {
+                        milliseconds = MathF.Round(_lastImpostorBakeMilliseconds, 2),
+                        newCard,
+                        staticUploading = bakeDuringStaticUpload,
+                        framesSinceStaticUpload = RenderedFrameCount - _staticUploadFrame,
+                        framesSinceRemoteUpload = RenderedFrameCount - _remoteAvatarUploadFrame,
+                        frameTextureUploadMs = Math.Round(_stageTimings.TextureUploadMilliseconds, 2),
+                        frameMeshUploadMs = Math.Round(_stageTimings.MeshUploadMilliseconds, 2),
+                        clearMs = Math.Round(_bakeClearTicks * 1000.0 / Stopwatch.Frequency, 2),
+                        opaqueMs = Math.Round(_bakeOpaqueTicks * 1000.0 / Stopwatch.Frequency, 2),
+                        opaqueDraws = _bakeOpaqueDraws,
+                        blendDraws = _bakeBlendDraws,
+                        maxDrawMs = Math.Round(_bakeMaxDrawTicks * 1000.0 / Stopwatch.Frequency, 2),
+                        maxDrawIndex = _bakeMaxDrawIndex,
+                    };
+                }
             }
             catch (Exception exception)
             {
@@ -362,6 +481,42 @@ namespace LibFopSLop.Avalonia.Controls
                 && scene.TryGetObject(avatarId, out var avatar)
                 && avatar is not null
                 && avatar.AppearanceLoaded == false;
+        }
+
+        // Per skin root: whether the remote overlay mesh has a batch for it; rebuilt when the mesh changes.
+        private bool[] _impostorRootHasBatch = [];
+        private object? _impostorRootHasBatchMesh;
+
+        /// <summary>
+        /// True when the remote overlay mesh has at least one batch for this skin root. Never create a card
+        /// for an avatar whose batches have not uploaded: its bake would be blank, and IsImpostorBatch
+        /// would hide nothing while the card covered it.
+        /// </summary>
+        private bool RootHasDrawableBatch(WorldMesh remoteMesh, int rootIndex)
+        {
+            if (ReferenceEquals(_impostorRootHasBatchMesh, remoteMesh) == false)
+            {
+                var maximumRoot = -1;
+                foreach (var batch in remoteMesh.Batches)
+                {
+                    maximumRoot = Math.Max(maximumRoot, batch.SkinRoot);
+                }
+
+                var flags = _impostorRootHasBatch.Length > maximumRoot ? _impostorRootHasBatch : new bool[maximumRoot + 1];
+                Array.Clear(flags);
+                foreach (var batch in remoteMesh.Batches)
+                {
+                    if (batch.SkinRoot >= 0)
+                    {
+                        flags[batch.SkinRoot] = true;
+                    }
+                }
+
+                _impostorRootHasBatch = flags;
+                _impostorRootHasBatchMesh = remoteMesh;
+            }
+
+            return rootIndex >= 0 && rootIndex < _impostorRootHasBatch.Length && _impostorRootHasBatch[rootIndex];
         }
 
         private void PruneImpostorCards(OpenGlApi api, WorldSkinLayout layout)
@@ -418,10 +573,24 @@ namespace LibFopSLop.Avalonia.Controls
 
         private void DeleteImpostorCard(OpenGlApi api, Guid avatarId)
         {
-            if (_impostorCards.Remove(avatarId, out var card) && card.Texture != 0)
+            if (_impostorCards.Remove(avatarId, out var card))
             {
-                var texture = card.Texture;
+                DeleteImpostorCardTextures(api, card);
+            }
+        }
+
+        private static void DeleteImpostorCardTextures(OpenGlApi api, ImpostorCard card)
+        {
+            var texture = card.Texture;
+            if (texture != 0)
+            {
                 api.DeleteTextures(1, ref texture);
+            }
+
+            var back = card.BackTexture;
+            if (back != 0)
+            {
+                api.DeleteTextures(1, ref back);
             }
         }
 
@@ -449,7 +618,7 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             // Close avatars switch back to full geometry immediately even before their card is evicted.
-            if (Vector3.Distance(skin.State.GetRootRenderPosition(batch.SkinRoot), eye) < _impostorMinimumDistance)
+            if (Vector3.Distance(skin.State.GetRootRenderPosition(batch.SkinRoot), eye) < ImpostorDistanceGate(avatarId))
             {
                 return false;
             }
@@ -478,7 +647,7 @@ namespace LibFopSLop.Avalonia.Controls
             return _impostorActive.Contains(avatarId)
                 && _impostorCards.ContainsKey(avatarId)
                 && Vector3.Distance(skin.State.GetRootRenderPosition(batch.SkinRoot), _mainRenderCameraPosition)
-                    >= _impostorMinimumDistance;
+                    >= ImpostorDistanceGate(avatarId);
         }
 
         /// <summary>
@@ -489,6 +658,22 @@ namespace LibFopSLop.Avalonia.Controls
         internal static bool ShouldKeepImpostorActive(int rank, int limit, bool wasActive, int hysteresis)
         {
             return rank < limit || (wasActive && rank < limit + hysteresis);
+        }
+
+        /// <summary>
+        /// True when the avatar at this nearest-first <paramref name="rank"/> must be a card: past the
+        /// full-detail limit, or already a card and still within <paramref name="hysteresis"/> ranks of it,
+        /// so an avatar crossing the boundary does not toggle between card and geometry.
+        /// </summary>
+        internal static bool ShouldForceImpostor(int rank, int fullLimit, bool wasForced, int hysteresis)
+        {
+            return rank >= fullLimit || (wasForced && rank >= fullLimit - hysteresis);
+        }
+
+        /// <summary>Camera distance below which the avatar draws full geometry instead of its card.</summary>
+        private float ImpostorDistanceGate(Guid avatarId)
+        {
+            return _impostorForced.Contains(avatarId) ? ForcedImpostorMinimumDistance : _impostorMinimumDistance;
         }
         /// <summary>
         /// True when the batch belongs to a jelly-dolled remote avatar. LLDrawPoolAvatar::renderShadow
@@ -509,9 +694,12 @@ namespace LibFopSLop.Avalonia.Controls
         }
 
         /// <summary>
-        /// Draws one camera-facing card per baked impersonated avatar after the scene pass. The card
-        /// spans the same 3 m vertical/horizontal window the bake framed, is alpha-blended without depth
-        /// writes, and tests against the scene depth buffer, so nearer geometry still occludes it.
+        /// Draws one camera-facing card per baked impersonated avatar inside the scene pass, after the opaque
+        /// batches and before any transparent one. Like the official impostor (drawn in the avatar pool's
+        /// opaque pass with alpha test 0.01 and depth writes, lldrawpoolavatar.cpp:498,557) the card writes
+        /// depth where it is not clear, so later glass, water and particles sort against it instead of
+        /// being painted over. The card spans the same window the bake framed; its edge texels still blend
+        /// over the finished opaque scene.
         /// </summary>
         private void DrawImpostorBillboards(
             OpenGlApi api,
@@ -548,7 +736,7 @@ namespace LibFopSLop.Avalonia.Controls
             api.Enable(OpenGlApi.DepthTest);
             api.Enable(OpenGlApi.Blend);
             api.BlendFunc(OpenGlApi.SourceAlpha, OpenGlApi.OneMinusSourceAlpha);
-            api.DepthMask(false);
+            api.DepthMask(true);
             SetCullFace(api, false);
             var hiddenAvatars = HiddenAvatars;
             for (var index = 0; index < layout.Roots.Count; index++)
@@ -564,7 +752,7 @@ namespace LibFopSLop.Avalonia.Controls
                 }
 
                 var rootPosition = _remoteSkin.State.GetRootRenderPosition(index);
-                if (Vector3.Distance(rootPosition, eye) < _impostorMinimumDistance)
+                if (Vector3.Distance(rootPosition, eye) < ImpostorDistanceGate(id))
                 {
                     continue;
                 }
@@ -618,8 +806,9 @@ namespace LibFopSLop.Avalonia.Controls
                 _impostorCardsDrawn++;
             }
 
-            // Restore the world pass's expectations. The texture binding cache does not know about the
-            // direct bind above, so drop it; the next pass binds what it needs.
+            // Restore the world pass's expectations: the scene pass continues with the world program. The
+            // texture binding and blend caches do not know about the direct binds above, so drop them.
+            api.UseProgram(_program);
             api.BindVertexArray(_vertexArray);
             api.DepthMask(true);
             api.Enable(OpenGlApi.DepthTest);
@@ -627,6 +816,7 @@ namespace LibFopSLop.Avalonia.Controls
             api.Disable(OpenGlApi.Blend);
             _activeMaterialTextureUnit = -1;
             InvalidateMaterialTextureBindings();
+            InvalidateBlendStateCache();
         }
 
         /// <summary>Fills two triangles of a world-space, vertical, camera-facing card.</summary>
@@ -663,11 +853,7 @@ namespace LibFopSLop.Avalonia.Controls
             pending?.Completion.TrySetResult(null);
             foreach (var card in _impostorCards.Values)
             {
-                var texture = card.Texture;
-                if (texture != 0)
-                {
-                    api.DeleteTextures(1, ref texture);
-                }
+                DeleteImpostorCardTextures(api, card);
             }
 
             _impostorCards.Clear();
@@ -768,7 +954,7 @@ namespace LibFopSLop.Avalonia.Controls
                 void main()
                 {
                     vec4 color = texture(uImpostorTexture, vTextureCoordinate);
-                    if (color.a < 0.02)
+                    if (color.a < 0.01)
                     {
                         discard;
                     }
@@ -792,7 +978,7 @@ namespace LibFopSLop.Avalonia.Controls
                 void main()
                 {
                     vec4 color = texture2D(uImpostorTexture, vTextureCoordinate);
-                    if (color.a < 0.02)
+                    if (color.a < 0.01)
                     {
                         discard;
                     }

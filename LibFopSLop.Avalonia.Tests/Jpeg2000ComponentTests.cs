@@ -1,5 +1,3 @@
-using System.Text;
-using CoreJ2K;
 using LibFopSLop.Avalonia.Services;
 
 namespace LibFopSLop.Avalonia.Tests;
@@ -58,19 +56,12 @@ public sealed class Jpeg2000ComponentTests
 
     private static byte[] Encode(int components, byte[] values)
     {
-        var streams = new List<Stream>();
-        for (var component = 0; component < components; component++)
+        var pixels = new byte[Size * Size * components];
+        for (var index = 0; index < pixels.Length; index++)
         {
-            var header = Encoding.ASCII.GetBytes($"P5\n{Size} {Size}\n255\n");
-            var data = new byte[header.Length + (Size * Size)];
-            header.CopyTo(data, 0);
-            Array.Fill(data, values[component], header.Length, Size * Size);
-            streams.Add(new MemoryStream(data));
+            pixels[index] = values[index % components];
         }
 
-        var parameters = J2kImage.GetDefaultEncoderParameterList();
-        parameters["lossless"] = "on";
-        parameters["file_format"] = "off";
-        return J2kImage.ToBytes(J2kImage.CreateEncodableSource(streams), parameters);
+        return LibFopSLop.Jpeg2000.Jpeg2000Encoder.EncodeLossless(pixels, Size, Size, components);
     }
 }

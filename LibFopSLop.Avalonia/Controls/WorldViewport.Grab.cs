@@ -562,6 +562,21 @@ namespace LibFopSLop.Avalonia.Controls
         }
 
         private long _lastHoverPickTimestamp;
+        private long _hoverPickCount;
+        private long _hoverPickTotalTicks;
+        private long _hoverPickMaxTicks;
+
+        /// <summary>Diagnostics: hover pick count and UI-thread cost (pick plus cursor resolution).</summary>
+        internal object HoverPickDiagnostics => new
+        {
+            count = _hoverPickCount,
+            averageMs = _hoverPickCount == 0 ? 0 : Math.Round(_hoverPickTotalTicks * 1000.0 / Stopwatch.Frequency / _hoverPickCount, 2),
+            maxMs = Math.Round(_hoverPickMaxTicks * 1000.0 / Stopwatch.Frequency, 2),
+            totalMs = Math.Round(_hoverPickTotalTicks * 1000.0 / Stopwatch.Frequency, 1),
+            // Avatar-volume picks answered by the render thread's lock-free snapshot vs the locked fallback.
+            avatarSnapshotHits = Interlocked.Read(ref _avatarPickSnapshotHits),
+            avatarSnapshotFallbacks = Interlocked.Read(ref _avatarPickSnapshotFallbacks),
+        };
         private StandardCursorType _hoverCursor = StandardCursorType.Arrow;
         // Ctrl selects the grab tool even when nothing is under the cursor; LLToolGrab then shows
         // UI_CURSOR_NO until release (handleHoverFailed GRAB_NOOBJECT, lltoolgrab.cpp:933-936).
@@ -727,13 +742,26 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             _lastHoverPickTimestamp = now;
+            var hoverStart = now;
             var kind = StandardCursorType.Arrow;
             var hoverObjectId = Guid.Empty;
             var hoverIsLand = false;
             var hoverPosition = Vector3.Zero;
             var hovered = false;
+            // One world ray with the land included: a pure terrain hit comes back with an empty id, so the
+            // former second (terrain) ray over open ground is gone, and land occludes buried objects like
+            // the official land-inclusive hover pick. HUDs are tested first, as TryPickAt does.
+            var objectId = Guid.Empty;
+            var hit = Vector3.Zero;
+            var isHud = false;
+            var worldPicked = false;
+            if (Scene is not null)
+            {
+                worldPicked = TryPickHoverAt(position, out objectId, out hit, out isHud);
+            }
+
             if (Scene is { } scene
-                && TryPickAt(position, includeTerrain: false, out var objectId, out var hit, out var isHud, out _)
+                && worldPicked
                 && objectId != Guid.Empty)
             {
                 hoverObjectId = objectId;
@@ -761,23 +789,39 @@ namespace LibFopSLop.Avalonia.Controls
                     kind = ResolveHoverCursor(action, pickedObject.Flags, root.Flags, isHud);
                 }
             }
-            else if (Scene is not null
-                && TryPickAt(position, includeTerrain: true, out _, out var landHit, out _)
-                && IsLandPickPosition(landHit))
+            else if (worldPicked && isHud == false && IsLandPickPosition(hit))
             {
-                // includeTerrain:false returns false for a pure terrain hit, so this second ray is only
-                // paid on frames with no object or HUD under the cursor.
                 hoverIsLand = true;
-                hoverPosition = landHit;
+                hoverPosition = hit;
                 hovered = true;
             }
 
+            var hoverTicks = Stopwatch.GetTimestamp() - hoverStart;
+            _hoverPickCount++;
+            _hoverPickTotalTicks += hoverTicks;
+            _hoverPickMaxTicks = Math.Max(_hoverPickMaxTicks, hoverTicks);
             PublishHoverTarget(hovered ? hoverObjectId : Guid.Empty, hovered && hoverIsLand, hoverPosition, position);
             if (_hoverCursor != kind)
             {
                 _hoverCursor = kind;
                 Cursor = new Cursor(kind);
             }
+        }
+
+        private bool TryPickHoverAt(Point position, out Guid objectId, out Vector3 hit, out bool isHud)
+        {
+            var viewportSize = new Vector2((float)Bounds.Width, (float)Bounds.Height);
+            if (viewportSize.X > 0
+                && viewportSize.Y > 0
+                && TryPickHud(position, viewportSize, out var hudPick) == true)
+            {
+                objectId = hudPick.ObjectId;
+                hit = Vector3.Zero;
+                isHud = true;
+                return true;
+            }
+
+            return TryPickAt(position, includeTerrain: true, out objectId, out hit, out isHud);
         }
 
         /// <summary>

@@ -16,10 +16,11 @@ namespace LibFopSLop.Avalonia.World
     public sealed record WorldNameTagTextureData(int Width, int Height, byte[] Rgba);
 
     /// <summary>
-    /// Draws the floating name tag into a bitmap with Avalonia's RenderTargetBitmap: a black
-    /// translucent rounded bubble with a subtle border and top band, the display name centered in
-    /// pale green, and the smaller username line below in the same hue dimmed to 83% (the official
-    /// viewer's <c>username_color = name_tag_color * 0.83f</c>).
+    /// Draws the floating name tag into a bitmap with Avalonia's RenderTargetBitmap: a rounded
+    /// bubble in NameTagBackground (black) at ChatBubbleOpacity 0.5 (llhudnametag.cpp:264-268; the
+    /// faint top band is only drawn behind chat label lines, so a name tag has none), the display
+    /// name centered in pale green, and the smaller username line below in the same hue dimmed to
+    /// 83% (the official viewer's <c>username_color = name_tag_color * 0.83f</c>).
     /// </summary>
     public static class WorldNameTagTextureFactory
     {
@@ -37,13 +38,15 @@ namespace LibFopSLop.Avalonia.World
         private const double VerticalPadding = 6;
         private const double LineGap = 2;
         private const double CornerRadius = 7;
-        private const double MaximumTextWidth = 240;
+        // LLHUDNameTag::NAMETAG_MAX_WIDTH, with ellipses (llvoavatar.cpp addNameTagLine).
+        private const double MaximumTextWidth = 298;
 
         private static readonly IBrush DisplayNameBrush = new ImmutableSolidColorBrush(Color.Parse("#CCE5A0"));
         private static readonly IBrush UsernameBrush = new ImmutableSolidColorBrush(Color.Parse("#AABE8D"));
-        private static readonly IBrush BackgroundBrush = new ImmutableSolidColorBrush(Color.FromArgb(204, 0, 0, 0));
-        private static readonly IBrush TopBandBrush = new ImmutableSolidColorBrush(Color.FromArgb(14, 255, 255, 255));
-        private static readonly IPen BorderPen = new Pen(new ImmutableSolidColorBrush(Color.FromArgb(40, 255, 255, 255)), 1);
+        /// <summary>Bubble alpha: the default ChatBubbleOpacity 0.5 on NameTagBackground (0, 0, 0).</summary>
+        internal const byte BackgroundAlpha = 128;
+
+        private static readonly IBrush BackgroundBrush = new ImmutableSolidColorBrush(Color.FromArgb(BackgroundAlpha, 0, 0, 0));
 
         /// <summary>
         /// Rasterizes a tag for the given lines at <paramref name="pixelScale"/> device pixels per
@@ -86,14 +89,9 @@ namespace LibFopSLop.Avalonia.World
             using var renderTarget = new RenderTargetBitmap(pixelSize, new Vector(96, 96));
             using (var context = renderTarget.CreateDrawingContext())
             {
-                var bounds = new Rect(0.5, 0.5, width - 1, height - 1);
+                var bounds = new Rect(0, 0, width, height);
                 var rounded = new RoundedRect(bounds, CornerRadius * scale, CornerRadius * scale);
-                context.DrawRectangle(BackgroundBrush, BorderPen, rounded);
-                // The official bubble paints a faint rounded "label top" band over the upper half.
-                using (context.PushClip(rounded))
-                {
-                    context.FillRectangle(TopBandBrush, new Rect(0, 0, width, Math.Ceiling(height * 0.45)));
-                }
+                context.DrawRectangle(BackgroundBrush, null, rounded);
 
                 var y = VerticalPadding * scale;
                 if (status is not null)

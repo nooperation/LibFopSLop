@@ -671,6 +671,16 @@ public sealed class WorldMeshPickerTests
         Assert.True(WorldMeshPicker.TryPickSurface(mesh, ray, out var transparent, pickTransparent: true));
         Assert.Equal(nearId, transparent.ObjectId);
         Assert.Equal(2f, transparent.Distance, 0.001f);
+        // The winner is a see-through texel: the visible pick must be asked separately.
+        Assert.True(transparent.Transparent);
+        Assert.False(visible.Transparent);
+
+        // Past the transparent face the transparent pick's winner is opaque, so it equals the visible pick.
+        var behind = new WorldRay(new Vector3(0.5f, 0.5f, 3f), Vector3.UnitZ);
+        Assert.True(WorldMeshPicker.TryPickSurface(mesh, behind, out var behindTransparent, pickTransparent: true));
+        Assert.True(WorldMeshPicker.TryPickSurface(mesh, behind, out var behindVisible));
+        Assert.False(behindTransparent.Transparent);
+        Assert.Equal(behindVisible, behindTransparent);
     }
 
     [Theory]

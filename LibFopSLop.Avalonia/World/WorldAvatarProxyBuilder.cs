@@ -34,7 +34,7 @@ namespace LibFopSLop.Avalonia.World
 
         private static void ReturnVertexList(List<WorldVertex> list)
         {
-            list.Clear();
+            WorldPooledLists.ClearAndTrim(list, 65_536);
             lock (s_poolGate)
             {
                 if (s_vertexListPool.Count < 2)
@@ -61,7 +61,7 @@ namespace LibFopSLop.Avalonia.World
 
         private static void ReturnIndexList(List<uint> list)
         {
-            list.Clear();
+            WorldPooledLists.ClearAndTrim(list, 262_144);
             lock (s_poolGate)
             {
                 if (s_indexListPool.Count < 2)

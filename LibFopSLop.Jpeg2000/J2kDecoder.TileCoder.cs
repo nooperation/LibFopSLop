@@ -315,7 +315,44 @@ internal sealed unsafe partial class J2kDecoder
         }
 
         McDecode();
-        DcLevelShift();
+        if (DeferDcShift && CanDeferDcShift())
+        {
+            for (var compNo = 0; compNo < _numComps; compNo++)
+            {
+                var comp = _comps[compNo];
+                comp.DcShiftPending = true;
+                comp.DcShift = tcp.Tccps[compNo].DcLevelShift;
+                comp.DcShiftFloat = tcp.Tccps[compNo].QmfbId != 1;
+            }
+        }
+        else
+        {
+            DcLevelShift();
+        }
+    }
+
+    /// <summary>
+    /// Port extension: when set, a single-tile image whose first 1–4 components are full-size 8-bit unsigned leaves
+    /// the DC level shift to the caller (<see cref="ImageComponent.DcShiftPending"/>), which fuses it into RGBA interleaving.
+    /// </summary>
+    internal bool DeferDcShift { get; set; }
+
+    private bool CanDeferDcShift()
+    {
+        if (_tw * _th != 1 || _numComps < 1)
+        {
+            return false;
+        }
+        // Components past the fourth are not read by the RGBA output, so their shift is never needed.
+        for (var compNo = 0; compNo < Math.Min(_numComps, 4); compNo++)
+        {
+            var comp = _comps[compNo];
+            if (comp.Prec != 8 || comp.Signed || comp.Dx != 1 || comp.Dy != 1)
+            {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static long MaxTileComponentSamples => MaxComponentSamples;
@@ -525,38 +562,43 @@ internal sealed unsafe partial class J2kDecoder
     {
         for (var compNo = 0; compNo < _numComps; compNo++)
         {
-            var tilec = _tileComps[compNo];
-            var tccp = _tcp.Tccps[compNo];
-            var imageComp = _comps[compNo];
-            var res = tilec.Resolutions[imageComp.ResNoDecoded];
-            var width = (uint)(res.X1 - res.X0);
-            var height = (uint)(res.Y1 - res.Y0);
-            var lowest = tilec.Resolutions[tilec.MinimumNumResolutions - 1];
-            var stride = (int)(lowest.X1 - lowest.X0);
-            int min, max;
-            if (imageComp.Signed)
-            {
-                min = -(1 << (int)(imageComp.Prec - 1));
-                max = (1 << (int)(imageComp.Prec - 1)) - 1;
-            }
-            else
-            {
-                min = 0;
-                max = (int)((1u << (int)imageComp.Prec) - 1);
-            }
-            if (width == 0 || height == 0)
-            {
-                continue;
-            }
-            var data = tilec.Data;
-            if (tccp.QmfbId == 1)
-            {
-                Mct.DcShiftReversible(data, stride, (int)width, (int)height, tccp.DcLevelShift, min, max);
-            }
-            else
-            {
-                Mct.DcShiftIrreversible(data, stride, (int)width, (int)height, tccp.DcLevelShift, min, max);
-            }
+            DcLevelShiftComponent(compNo);
+        }
+    }
+
+    private void DcLevelShiftComponent(int compNo)
+    {
+        var tilec = _tileComps[compNo];
+        var tccp = _tcp.Tccps[compNo];
+        var imageComp = _comps[compNo];
+        var res = tilec.Resolutions[imageComp.ResNoDecoded];
+        var width = (uint)(res.X1 - res.X0);
+        var height = (uint)(res.Y1 - res.Y0);
+        var lowest = tilec.Resolutions[tilec.MinimumNumResolutions - 1];
+        var stride = (int)(lowest.X1 - lowest.X0);
+        int min, max;
+        if (imageComp.Signed)
+        {
+            min = -(1 << (int)(imageComp.Prec - 1));
+            max = (1 << (int)(imageComp.Prec - 1)) - 1;
+        }
+        else
+        {
+            min = 0;
+            max = (int)((1u << (int)imageComp.Prec) - 1);
+        }
+        if (width == 0 || height == 0)
+        {
+            return;
+        }
+        var data = tilec.Data;
+        if (tccp.QmfbId == 1)
+        {
+            Mct.DcShiftReversible(data, stride, (int)width, (int)height, tccp.DcLevelShift, min, max);
+        }
+        else
+        {
+            Mct.DcShiftIrreversible(data, stride, (int)width, (int)height, tccp.DcLevelShift, min, max);
         }
     }
 }

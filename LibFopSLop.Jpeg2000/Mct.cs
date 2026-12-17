@@ -181,7 +181,7 @@ internal static unsafe class Mct
         }
     }
 
-    private static int ShiftOne(float value, int shift, int min, int max)
+    internal static int ShiftOne(float value, int shift, int min, int max)
     {
         if (value > 2147483647f)
         {

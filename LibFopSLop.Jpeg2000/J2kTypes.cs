@@ -249,6 +249,14 @@ internal sealed class ImageComponent
     public uint Factor;
     public int[] Data = [];
     public bool HasData;
+
+    /// <summary>
+    /// Port extension: <see cref="Data"/> still holds pre-shift samples (ints for 5/3, float bits for 9/7) because
+    /// the RGBA output fuses opj_tcd_dc_level_shift_decode into its interleave pass.
+    /// </summary>
+    public bool DcShiftPending;
+    public int DcShift;
+    public bool DcShiftFloat;
 }
 
 /// <summary>opj_tcd_seg_t.</summary>

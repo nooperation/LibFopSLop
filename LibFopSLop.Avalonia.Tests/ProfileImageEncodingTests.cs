@@ -1,6 +1,4 @@
-using CoreJ2K;
-using CoreJ2K.j2k.util;
-using CoreJ2K.Skia;
+using LibFopSLop.Jpeg2000;
 using LibFopSLop.Avalonia.Services;
 using SkiaSharp;
 
@@ -26,7 +24,7 @@ public sealed class ProfileImageEncodingTests
 
         Assert.NotEmpty(jpeg2000);
         Assert.Equal(new byte[] { 0xFF, 0x4F, 0xFF, 0x51 }, jpeg2000[..4]);
-        using var decoded = J2kImage.DecodeToImage<SKBitmap>(new MemoryStream(jpeg2000));
+        var decoded = Jpeg2000Decoder.DecodeRgba(jpeg2000);
         Assert.Equal(32, decoded.Width);
         Assert.Equal(32, decoded.Height);
     }
@@ -40,16 +38,10 @@ public sealed class ProfileImageEncodingTests
             canvas.Clear(SKColors.CornflowerBlue);
         }
 
-        var parameters = new ParameterList
-        {
-            ["rate"] = "2.0",
-            ["file_format"] = "off",
-            ["Mct"] = "on",
-        };
-        var sourceJpeg2000 = J2kImage.ToBytes(bitmap, parameters);
+        var sourceJpeg2000 = TestJpeg2000.Encode(bitmap);
         var resized = ProfileImageEncoding.EncodeToJpeg2000(sourceJpeg2000);
 
-        using var decoded = J2kImage.DecodeToImage<SKBitmap>(new MemoryStream(resized));
+        var decoded = Jpeg2000Decoder.DecodeRgba(resized);
         Assert.Equal(256, decoded.Width);
         Assert.Equal(256, decoded.Height);
     }

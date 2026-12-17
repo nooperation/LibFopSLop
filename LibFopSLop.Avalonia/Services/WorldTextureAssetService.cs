@@ -20,6 +20,14 @@ namespace LibFopSLop.Avalonia.Services
         private const int MaximumSourceBytes = 32 * 1024 * 1024;
         private const int MaximumDimension = 4096;
         private const int MaximumAvatarBakedDimension = 512;
+
+        /// <summary>
+        /// The self avatar's bakes decode up to this size. The official viewer boosts its own bakes
+        /// (BOOST_AVATAR_BAKED_SELF >= BOOST_HIGH skips the resolution clamp, llviewertexture.cpp:1755) and
+        /// sizes remote bakes from the avatar's pixel area; remote bakes stay at 512 here to bound memory
+        /// (a 1024 RGBA bake with mips is ~5.3 MB, eleven slots per avatar).
+        /// </summary>
+        public const int MaximumSelfAvatarBakedDimension = 1024;
         // Output levels at or above this many pixels (e.g. a 1024x1024 downsample) are split across
         // free work-budget slots; smaller levels (including most mip levels) are cheaper inline than
         // the task handoff overhead.
@@ -92,8 +100,8 @@ namespace LibFopSLop.Avalonia.Services
         private long _smallAssetPreviewSkips;
 
         // Below this total asset size a preview decode is a net loss: the whole asset arrives in
-        // roughly the same number of round trips, and CoreJ2K allocates near-full-size working
-        // buffers for every decode (including a 128 px preview of a large codestream).
+        // roughly the same number of round trips, and every preview decode re-parses the codestream
+        // and runs tier-1 on its received packets before the full decode repeats the work.
         private const int SmallAssetWholeDownloadBytes = 48 * 1024;
 
         /// <summary>Worker-thread bytes allocated by JPEG2000 decode, mip generation and BC compression.</summary>
@@ -194,8 +202,8 @@ namespace LibFopSLop.Avalonia.Services
         }
 
         /// <summary>
-        /// Decides whether a Range response is worth a preview decode. CoreJ2K allocates
-        /// near-full-size working buffers even for a reduced preview, so for a small asset that the
+        /// Decides whether a Range response is worth a preview decode. A preview decode is
+        /// thrown away once the full asset arrives, so for a small asset that the
         /// demand pass will refine anyway (one preview decode plus one full decode) the whole asset is
         /// cheaper to fetch directly. Small assets that will not be refined keep their preview: it
         /// saves downloading the whole asset even though it costs the same single decode.
@@ -479,7 +487,8 @@ namespace LibFopSLop.Avalonia.Services
             Guid avatarId,
             string textureName,
             Guid assetId,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            int maximumDimension = MaximumAvatarBakedDimension)
         {
             ArgumentNullException.ThrowIfNull(client);
             if (avatarId == Guid.Empty || assetId == Guid.Empty)
@@ -487,20 +496,81 @@ namespace LibFopSLop.Avalonia.Services
                 return Task.FromResult<WorldTextureAsset?>(null);
             }
 
+            maximumDimension = Math.Clamp(maximumDimension, MaximumAvatarBakedDimension, MaximumSelfAvatarBakedDimension);
+            var bakeKey = new TextureKey(assetId, Bake: true);
+            lock (_gate)
+            {
+                if (_cache.TryGetValue(bakeKey, out var existing) == true
+                    && ShouldRedecodeBake(existing, maximumDimension, _bakeSourceDimensions.TryGetValue(assetId, out var source) ? source : 0))
+                {
+                    // A nearer avatar now wants a sharper level than the cached decode, or a boosted one
+                    // moved away and drops back to the remote cap (V11): drop the entry so this request
+                    // decodes the wanted size (the decoded disk cache is keyed by size).
+                    _cache.Remove(bakeKey);
+                    _completedBytes -= existing.ByteCount;
+                    Interlocked.Increment(ref _bakeUpgrades);
+                    DiagnosticsHub.Record("avatar-texture", "Baked avatar texture re-decoded.", new
+                    {
+                        avatarId,
+                        assetId,
+                        from = existing.FixedDimension,
+                        to = maximumDimension,
+                        source,
+                    });
+                }
+            }
+
             return GetOrCreateAsync(
-                new TextureKey(assetId, Bake: true),
+                bakeKey,
                 _ => DownloadAndDecodeAsync(
                     assetId,
                     token => client.Inventory.GetAvatarBakedTextureAsync(avatarId, textureName, assetId, token),
-                    maximumDimension: MaximumAvatarBakedDimension,
+                    maximumDimension: maximumDimension,
                     retain: true,
                     writeDiskCache: true,
                     bake: true),
-                fixedDimension: MaximumAvatarBakedDimension,
+                fixedDimension: maximumDimension,
                 cancellationToken,
                 BakedDownloadPriority,
                 retainResult: true);
         }
+
+        /// <summary>
+        /// True when a completed bake should be decoded again for <paramref name="requestedDimension"/>:
+        /// upward when it was clamped at a smaller cap and the source is (or may be) larger, downward
+        /// when it holds more texels than the requested cap.
+        /// </summary>
+        internal static bool ShouldRedecodeBake(int? fixedDimension, WorldTextureAsset? current, int requestedDimension, int sourceDimension)
+        {
+            if (fixedDimension is not { } cachedDimension || cachedDimension == requestedDimension || current is null)
+            {
+                return false;
+            }
+
+            var decoded = Math.Max(current.Width, current.Height);
+            if (cachedDimension < requestedDimension)
+            {
+                // A decode smaller than its cap was the whole source; otherwise it was clamped (or
+                // exactly the cap), and the source size recorded at download decides.
+                return decoded >= cachedDimension && (sourceDimension == 0 || sourceDimension > cachedDimension);
+            }
+
+            return decoded > requestedDimension;
+        }
+
+        private static bool ShouldRedecodeBake(CacheEntry existing, int requestedDimension, int sourceDimension)
+        {
+            return existing.Task.IsCompletedSuccessfully
+                && ShouldRedecodeBake(existing.FixedDimension, existing.Task.Result, requestedDimension, sourceDimension);
+        }
+
+        /// <summary>Bakes re-decoded at another size (nearer or farther avatar) since start-up.</summary>
+        public long BakeUpgrades => Interlocked.Read(ref _bakeUpgrades);
+
+        private long _bakeUpgrades;
+
+        // Largest source dimension of each downloaded bake (J2K header), for ShouldUpgradeBake.
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, int> _bakeSourceDimensions = new();
 
         /// <summary>
         /// Test seam: requests one texture through the cache with an arbitrary download, as a world texture or
@@ -904,7 +974,7 @@ namespace LibFopSLop.Avalonia.Services
                 // Version-4 entries drop the RGBA mips of compressed textures. A BC-capable context never
                 // reads them (the scene releases RGBA at apply time), so only rebuild them when the GL
                 // context cannot upload BC (or has not confirmed it yet) and would upload RGBA instead.
-                if (cached.MipLevels is not null || WorldTextureCompressionSupport.BcAvailable == true)
+                if (cached.MipLevels is not null || WorldTextureCompressionSupport.CanUpload(cached.Compressed.Format) == true)
                 {
                     return cached with { Retain = retain };
                 }
@@ -917,8 +987,9 @@ namespace LibFopSLop.Avalonia.Services
                 {
                     Retain = retain,
                     MipLevels = rebuiltMips,
-                    // A host that reported no S3TC never uploads the cached BC chain; do not carry it.
-                    Compressed = WorldTextureCompressionSupport.ShouldCompressBc == true ? cached.Compressed : null,
+                    // A host that reported no S3TC never uploads the cached BC chain, and a chain of the other
+                    // family (an ETC2 entry on a BC host or the reverse) never uploads either; do not carry it.
+                    Compressed = CachedChainStillWanted(cached.Compressed) ? cached.Compressed : null,
                 };
             }
 
@@ -1009,6 +1080,21 @@ namespace LibFopSLop.Avalonia.Services
                     maximum = MaximumSourceBytes,
                 });
                 return null;
+            }
+
+            if (bake == true
+                && strictPrefix == false
+                && LibFopSLop.Jpeg2000.Jpeg2000Decoder.TryReadInfo(bytes, out var bakeInfo) == true)
+            {
+                // What the bake service actually sends, so the bake-resolution cap can be checked live.
+                _bakeSourceDimensions[assetId] = Math.Max(bakeInfo.Width, bakeInfo.Height);
+                DiagnosticsHub.Record("avatar-texture", "Baked avatar texture source.", new
+                {
+                    assetId,
+                    sourceWidth = bakeInfo.Width,
+                    sourceHeight = bakeInfo.Height,
+                    maximumDimension,
+                });
             }
 
             var decodedResult = await WorldWorkBudget.RunAsync(WorldWorkPriority.Normal, token, () =>
@@ -1176,7 +1262,7 @@ namespace LibFopSLop.Avalonia.Services
                             writeDiskCache: false,
                             CancellationToken.None).ConfigureAwait(false);
                     case ProgressiveRangeDecision.DownloadWholeAsset:
-                        // A second CoreJ2K decode costs more than waiting for the small remainder.
+                        // A second decode costs more than waiting for the small remainder.
                         Interlocked.Increment(ref _smallAssetPreviewSkips);
                         return await FullDownloadAsync().ConfigureAwait(false);
                 }
@@ -1503,6 +1589,21 @@ namespace LibFopSLop.Avalonia.Services
             return value > 0 && (value & (value - 1)) == 0;
         }
 
+        /// <summary>
+        /// True when a cached compressed chain is still worth keeping: it belongs to the family this host
+        /// produces, and for BC the host has not reported missing S3TC.
+        /// </summary>
+        internal static bool CachedChainStillWanted(WorldCompressedTexture compressed)
+        {
+            var family = WorldTextureCompressionSupport.FamilyOf(compressed.Format);
+            if (family != WorldTextureCompressionSupport.PreferredFamily)
+            {
+                return false;
+            }
+
+            return family == WorldTextureCompressionFamily.Etc2 || WorldTextureCompressionSupport.ShouldCompressBc;
+        }
+
         private WorldCompressedTexture? CompressForGpu(
             int width,
             int height,
@@ -1527,7 +1628,13 @@ namespace LibFopSLop.Avalonia.Services
             }
 
             var started = Stopwatch.GetTimestamp();
-            var compressed = WorldTextureCompressor.Compress(width, height, rgba, hasAlpha, mipLevels);
+            var compressed = WorldTextureCompressor.Compress(
+                width,
+                height,
+                rgba,
+                hasAlpha,
+                mipLevels,
+                WorldTextureCompressionSupport.PreferredFamily);
             var elapsed = Stopwatch.GetTimestamp() - started;
             Interlocked.Exchange(ref _lastCompressDecodeTicks, elapsed);
             Interlocked.Add(ref _bcCompressTicksTotal, elapsed);

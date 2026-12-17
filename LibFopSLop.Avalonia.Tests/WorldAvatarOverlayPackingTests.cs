@@ -24,6 +24,10 @@ public sealed class WorldAvatarOverlayPackingTests
         {
             Assert.Equal(WorldAlphaMode.Mask, batch.Material.AlphaMode);
             Assert.Equal(WorldSurfaceMaterial.AutoAlphaMaskCutoff, batch.Material.AlphaCutoff);
+            // The viewport's in-place refresh uses this to mask textures that arrive after the build.
+            Assert.True(batch.AllowAutoMask);
+            // Non-rigged attachments are picked by their geometry.
+            Assert.False(batch.AvatarVolumePicked);
         });
     }
 
@@ -36,7 +40,13 @@ public sealed class WorldAvatarOverlayPackingTests
 
         var batches = overlay.Batches.Where(batch => batch.Material.TextureId == textureId).ToArray();
         Assert.NotEmpty(batches);
-        Assert.All(batches, batch => Assert.Equal(WorldAlphaMode.Blend, batch.Material.AlphaMode));
+        Assert.All(batches, batch =>
+        {
+            Assert.Equal(WorldAlphaMode.Blend, batch.Material.AlphaMode);
+            Assert.False(batch.AllowAutoMask);
+            // pick_rigged is false for clicks and hover: rigged meshes resolve to the avatar's volumes.
+            Assert.True(batch.AvatarVolumePicked);
+        });
     }
 
     [Fact]

@@ -1,8 +1,6 @@
 using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Numerics;
-using CoreJ2K;
-using CoreJ2K.j2k.util;
 using LibFopSLop.Avalonia.Character;
 using LibFopSLop.Avalonia.World;
 using LibFopSLop.Protocol;
@@ -271,12 +269,7 @@ public sealed class WorldVolumeMeshBuilderTests
             }
         }
 
-        var texture = J2kImage.ToBytes(bitmap, new ParameterList
-        {
-            ["rate"] = "4.0",
-            ["file_format"] = "off",
-            ["Mct"] = "on",
-        });
+        var texture = TestJpeg2000.Encode(bitmap);
 
         var map = SecondLifeAssetMeshDecoder.DecodeSculptMap(texture, 3).SculptMap!;
         var firstRowGreen = map.Rgba[1];

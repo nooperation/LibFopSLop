@@ -77,6 +77,11 @@ namespace LibFopSLop.Avalonia.Controls
         public const uint PackAlignment = 0x0D05;
         public const uint Extensions = 0x1F03;
         public const uint Renderer = 0x1F01;
+        public const uint Version = 0x1F02;
+        // Program binaries (GLES 3.0 core / OES_get_program_binary): cached linked programs.
+        public const uint ProgramBinaryRetrievableHint = 0x8257;
+        public const uint ProgramBinaryLength = 0x8741;
+        public const uint NumProgramBinaryFormats = 0x87FE;
         // S3TC internal formats exposed through GL_EXT_texture_compression_s3tc (ANGLE/D3D).
         public const int Dxt1Rgb = 0x83F0;
         public const int Dxt5Rgba = 0x83F3;
@@ -178,6 +183,11 @@ namespace LibFopSLop.Avalonia.Controls
             GetQueryObjectuivExt = TryLoad<GlGetQueryObjectuiv>(gl, "glGetQueryObjectuivEXT");
             GetError = TryLoad<GlGetError>(gl, "glGetError");
             GetIntegerv = TryLoad<GlGetIntegerv>(gl, "glGetIntegerv");
+            GetProgramBinary = TryLoad<GlGetProgramBinary>(gl, "glGetProgramBinary")
+                ?? TryLoad<GlGetProgramBinary>(gl, "glGetProgramBinaryOES");
+            ProgramBinary = TryLoad<GlProgramBinary>(gl, "glProgramBinary")
+                ?? TryLoad<GlProgramBinary>(gl, "glProgramBinaryOES");
+            ProgramParameteri = TryLoad<GlProgramParameteri>(gl, "glProgramParameteri");
         }
 
         public GlGenVertexArrays GenVertexArrays { get; }
@@ -261,6 +271,9 @@ namespace LibFopSLop.Avalonia.Controls
         public GlGetQueryObjectuiv? GetQueryObjectuivExt { get; }
         public GlGetError? GetError { get; }
         public GlGetIntegerv? GetIntegerv { get; }
+        public GlGetProgramBinary? GetProgramBinary { get; }
+        public GlProgramBinary? ProgramBinary { get; }
+        public GlProgramParameteri? ProgramParameteri { get; }
 
         /// <summary>Timer-query entry points, preferring the EXT variants used by GLES/ANGLE.</summary>
         public GlGenQueries? QueryGen => GenQueriesExt ?? GenQueries;
@@ -371,5 +384,8 @@ namespace LibFopSLop.Avalonia.Controls
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlGetQueryObjectuiv(uint query, uint parameter, out uint value);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate uint GlGetError();
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlGetIntegerv(uint name, out int value);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlGetProgramBinary(uint program, int bufferSize, out int length, out uint binaryFormat, IntPtr binary);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlProgramBinary(uint program, uint binaryFormat, IntPtr binary, int length);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlProgramParameteri(uint program, uint parameter, int value);
     }
 }

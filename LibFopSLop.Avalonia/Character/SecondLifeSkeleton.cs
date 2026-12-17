@@ -71,10 +71,11 @@ namespace LibFopSLop.Avalonia.Character
 
         private readonly Dictionary<string, int> _indexByName;
 
-        private SecondLifeSkeleton(IReadOnlyList<SecondLifeSkeletonBone> bones, IReadOnlyList<int> topLevelIndexes)
+        private SecondLifeSkeleton(IReadOnlyList<SecondLifeSkeletonBone> bones, IReadOnlyList<int> topLevelIndexes, int collisionVolumeStart)
         {
             Bones = bones;
             TopLevelIndexes = topLevelIndexes;
+            CollisionVolumeStart = collisionVolumeStart;
             _indexByName = new Dictionary<string, int>(StringComparer.Ordinal);
             foreach (var bone in bones)
             {
@@ -89,6 +90,12 @@ namespace LibFopSLop.Avalonia.Character
         public IReadOnlyList<SecondLifeSkeletonBone> Bones { get; }
 
         public IReadOnlyList<int> TopLevelIndexes { get; }
+
+        /// <summary>
+        /// Index of the first collision volume (LLAvatarJointCollisionVolume); volumes run from here to the end of
+        /// <see cref="Bones"/>, in document order like LLVOAvatar::mCollisionVolumes.
+        /// </summary>
+        public int CollisionVolumeStart { get; }
 
         public static SecondLifeSkeleton LoadDefault()
         {
@@ -133,6 +140,7 @@ namespace LibFopSLop.Avalonia.Character
 
             // Fitted meshes also weight collision volumes. Append them to preserve the existing
             // skeletal joint indices used by animation and classic avatar meshes.
+            var collisionVolumeStart = bones.Count;
             var parentIndexes = bones.ToDictionary(bone => bone.Name, bone => bone.Index, StringComparer.Ordinal);
             foreach (var volume in root.Descendants("collision_volume"))
             {
@@ -145,7 +153,7 @@ namespace LibFopSLop.Avalonia.Character
                 ParseBone(volume, parentIndex, bones);
             }
 
-            return new SecondLifeSkeleton(bones.AsReadOnly(), topLevelIndexes.AsReadOnly());
+            return new SecondLifeSkeleton(bones.AsReadOnly(), topLevelIndexes.AsReadOnly(), collisionVolumeStart);
         }
 
         public bool TryGetBone(string name, out SecondLifeSkeletonBone bone)

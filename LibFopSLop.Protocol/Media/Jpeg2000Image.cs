@@ -65,8 +65,8 @@ namespace LibFopSLop.Protocol
         }
 
         /// <summary>
-        /// Reads dimensions plus the codestream's decomposition-level count. CoreJ2K's decoder takes that
-        /// count as its full-resolution level, so subtracting from it selects a reduced-resolution decode.
+        /// Reads dimensions plus the codestream's decomposition-level count. The decoder's reduce
+        /// factor is bounded by that count, so it selects how far a reduced-resolution decode can go.
         /// </summary>
         public static bool TryReadCodestreamInfo(
             ReadOnlySpan<byte> data,

@@ -696,7 +696,14 @@ circle-of-confusion map from the scene depth, a circular bokeh blur and a combin
 the camera focus point. Optional `focus` (metres), `autoFocus` (default true; set false to pin
 `focus`), `fnumber`, `focalLength` (mm), `maxCof` (pixels), `resScale` (0.25–1) and `debug` (show
 the CoC map). Persisted by Preferences > World "Use depth of field" and reported as
-`frameLoop.dof` with the effective focus/lens parameters), `hud` (with `enabled`; hides the worn HUD overlay so world captures are not covered by HUD
+`frameLoop.dof` with the effective focus/lens parameters), `ssr` (with `enabled`, optional
+`occlusionGuard`; the official `RenderScreenSpaceReflections` — glossy surfaces march the previous
+frame's HDR colour and linear depth, packed into one RGBA16F copy taken at the start of the post chain.
+Needs the HDR scene target; persisted by Preferences > World "Use screen-space reflections" and reported
+as `renderer.draw.screenSpaceReflections`. `occlusionGuard:false` traces every forward fragment, including
+ones the previous frame showed hidden), `samplerBenchmark` (no arguments; times zero-area draws after a
+texture change in programs with 1/4/8/14 active samplers and reports `renderer.draw.samplerBenchmark` —
+the per-draw driver cost grows with the active sampler count), `hud` (with `enabled`; hides the worn HUD overlay so world captures are not covered by HUD
 panels — the fixture's checker HUD sits in the top-left corner, and the toggle removes it entirely),
 `hoverText` (with
 `enabled`; A/Bs the llSetText hover-text pass, which draws each object's Text in its TextColor above
@@ -998,8 +1005,12 @@ deltas.
 Camera status includes the rendered `eye`, `focus`, `focusDistance`, and
 `followingAvatar` state; `distance` retains the avatar-follow zoom setting.
 `pickAvatar` tests
-the animated avatar layer alone, which is useful when an attachment or transparent object intercepts
-a normal click. Screenshots are raw framebuffer captures at the viewport's device resolution.
+the avatars alone, which is useful when an attachment or transparent object intercepts a normal click.
+Avatars are picked like LLVOAvatar::lineSegmentIntersect: the ray against each avatar's 26 collision volumes
+(posed skeleton, presented root), never against the body or rigged meshes (pick_rigged is false); only rigid
+attachments are mesh-picked, and they keep the pick when within 0.1 m behind the volume hit
+(ATTACHMENT_OVERRIDE_DIST). In `/pick`, `avatarHull` is the volume hit and `avatarSurface`/`remoteAvatar` are
+rigid-attachment surface hits. Screenshots are raw framebuffer captures at the viewport's device resolution.
 
 ```powershell
 $env:LIBFOPSLOP_DIAGNOSTICS = '1'
@@ -1188,12 +1199,22 @@ the diagnostics URL.
   for effect-by-effect A/Bs, since single samples are dominated by scene streaming. `tools/benchmark-world-fixture.ps1` and
   `tools/benchmark-live.ps1` remain the self-contained single-scene benchmarks (density fixture and
   live region respectively).
-- **Which lights and shadows are active?** `/lights` lists scripted point/spot lights, reflection probes and the
-  point/spot shadow capture state; `pointShadows`, `spotShadows` and `directionalShadows` A/B them
-  (`renderer.shadowsEnabled` reports the active toggles). The world shader's PCF sample count is
-  quality-scaled: a 3×3 (9-tap) kernel on High/Ultra and a 5-tap cross on Balanced/Low
-  (`meshBuilds.shadowDrawStats.tapCount`); `{"action":"shadowTaps","taps":3|2|1|0}` overrides it
-  (0 = quality default) for a GPU-cost A/B. `{"action":"shadowDebug","enabled":true}` paints every
+- **Which lights and shadows are active?** `/lights` lists the scripted point/spot light candidates (up to 256,
+  nearest to the build camera first), reflection probes and the point/spot shadow capture state; its `selection`
+  block is what the renderer uploaded this frame: the eight point lights and two projectors picked per frame by
+  the official calc_light_dist priority (max(distance - radius, 0), moving lights favoured; no colour, no radius or
+  an off-screen radius × 1.5 box excludes), each with its `visibility` (0..1 during the 0.2 s fade in/out) and
+  `wanted` flag. `pointShadows`, `spotShadows` and `directionalShadows` A/B them
+  (`renderer.shadowsEnabled` reports the active toggles). Shadow maps are hardware-compared depth textures
+  sampled with the official PCF taps (directional: centre ×4 plus four rotated taps, /8; spot/point: centre plus
+  four, /5); `{"action":"shadowTaps","taps":1|0}` drops to a single compare (1) or restores the default (0) for
+  a GPU-cost A/B (`meshBuilds.shadowDrawStats.tapCount`). Directional shadows use four cascades on High/Ultra
+  and two below (one depth-only 2×2 atlas, the next cascade blended in over the outer 20% of each, the last
+  faded out over the second half of its split); `{"action":"shadowCascades","cascades":4|2|0}` overrides the
+  layout (0 = quality default) and `renderer.frameLoop.shadowCascades` reports layout, extents, dirty/captured
+  cascades and atlas size. SSAO (`ssao`) darkens only the ambient irradiance in the main pass
+  (softenLight adjustIrradiance) by reprojecting the previous frame's SSAO map; `/status` `ssao.irradianceOnly`
+  reports when that path is active instead of the post-pass multiply. `{"action":"shadowDebug","enabled":true}` paints every
   fragment with its directional-shadow factor (white = lit by the sun, black = shadowed by the cascades), so a
   stale, mis-centred or misaligned shadow map is visible directly. `renderer.frameLoop.spotShadowCaptures`/
   `pointShadowCaptures` are cumulative atlas recapture counters, and `spotShadowSlots`/`spotShadowNeedsCapture`
@@ -1230,9 +1251,9 @@ the diagnostics URL.
   texture decode (444 decodes) and 2.56 GB geometry builds (1.84 GB of it remote avatar overlays).
   `textureDecodeImageAllocatedBytes`, `textureMipAllocatedBytes` and `textureCompressAllocatedBytes` split the
   decode figure, and `texturePreviewDecodeAllocatedBytes`/`textureFullDecodeAllocatedBytes` separate progressive
-  previews from whole downloads. Be aware that CoreJ2K allocates near-full-size working buffers even for a reduced
-  preview (a 512² codestream at 128 px allocated 4.9 MB versus 4.6 MB for a capped full decode), so preview
-  decodes cost about as much as full ones; `smallAssetPreviewSkips` counts the refine-aware shortcut where a
+  previews from whole downloads. Historically (CoreJ2K) a reduced preview allocated near-full-size working buffers;
+  the in-tree OpenJPEG port decodes reduced resolutions with reduced buffers, but a preview is still thrown
+  away once the full asset arrives; `smallAssetPreviewSkips` counts the refine-aware shortcut where a
   ≤48 KB asset the demand pass will refine downloads whole instead of paying two decodes. Both decode paths
   use CoreJ2K's `DecodeToImage<SKBitmap>(byte[], ParameterList)` fast path with the legacy `res` parameter
   (no intermediate `int[]` buffer; output is already Rgba8888/Unpremul, copied straight from pixel memory into
@@ -1365,7 +1386,19 @@ the diagnostics URL.
   `meshBuilds.staticArena` reports its capacity, used vertices/indices, free ranges (fragmentation), GPU growth
   copies, cells that fell back to their own buffers, and `lastSortedOpaqueDraws` (visible opaque static batches
   submitted in the cross-cell texture-sorted order). `{"action":"staticDrawSort","enabled":false}` switches that
-  order off for an A/B. On ANGLE/D3D11 any texture-binding change costs ~10–16 µs inside the next draw versus
+  order off for an A/B. Alpha ordering (`drawStats.transparentOrder`): visible static blend faces are re-sorted
+  far to near per face (official face `mDistance`) and drawn as runs of one material through a separate dynamic
+  index buffer over the arena vertices; consecutive faces of a material share a run unless a different run
+  that overlaps them on screen lies between (`staticRuns`, `staticPulledForward`, last re-sort `staticSortMilliseconds`/
+  `staticUploadMilliseconds`, re-sorts only when the face set changes or the eye moves 0.1 m / turns 1°).
+  Particle runs (one texture/blend key, depth-sorted, `particleEntries`) and these face runs are entries of
+  the same far-to-near list, rigged alpha is a depth-writing pre-pass, the water surface opens the post-water
+  list and groups straddling the water plane draw in both pools clipped at it (`straddlingEntries`). After the
+  glow mask, blended faces in front of glow attenuate it (`glowSuppressionDraws`), and with depth of field on
+  post-water alpha writes depth at a 0.33 cutoff (`depthOfFieldAlphaDraws`). `{"action":"transparentOrder",
+  "faceSort":false}` draws static blend batches whole, `"particleInterleave":false` draws particles last,
+  `"glowSuppression":false` skips the attenuation; `resortDistance`/`resortAngle` tune the re-sort thresholds.
+  On ANGLE/D3D11 any texture-binding change costs ~10–16 µs inside the next draw versus
   ~2–4 µs for a uniform-only change, so `textureBindCalls` is the number to drive down. `/textures` rows carry
   `isAlphaMask` (the official 1-bit alpha verdict that sends legacy faces to the alpha-tested opaque pass).
   Upload stalls: `frameLoop.selfAvatarUpload`/`remoteAvatarUpload`/`flexibleUpload`/`staticCellUpload` report
@@ -1383,12 +1416,14 @@ the diagnostics URL.
   longer than an orphaning full upload) tunes the repack threshold. Cached avatars are block-copied from
   pre-packed bytes (`blockCopiedVertices`, `latePackedVertices`).
   Static assembly buffers are pooled: `meshBuilds.staticAssembly` reports full/patched/shared cells, pool
-  pending/pooled/rented bytes and the released build sequence (released one activation late);
+  pending/pooled/rented bytes, the released build sequence (released one activation late) and
+  `lifetimeViolations` (retires refused because another published cell still references the array; must be 0);
   `{"action":"staticAssemblyPool","enabled":false}` stops new retirements for an A/B.
   Selection: `renderer.selectionTiming` attributes each click's cost (pick, commit, events, JIT, layout,
   first/next frame, GC; `first`, `worst`, last 16 samples) and reports the overlay program warm-up
   (`LIBFOPSLOP_OVERLAY_WARMUP=0` disables it); `renderer.pickStages` splits the last interaction pick into
-  static, self-avatar, remote-avatar and flexible milliseconds plus memo hits.
+  static, self-avatar, remote-avatar and flexible milliseconds plus memo hits; `avatarVolumesMs` is cumulative
+  through the collision-volume pass.
   Memory: `GET /allocations?seconds=10&top=25` samples managed allocations for the window through the runtime's
   GCAllocationTick events (no profiler needed) and returns the top types, threads (`render`, `ui`, `other`) and
   thread/type pairs by sampled bytes, plus the real allocation rate; it shows what produces garbage, not what is
@@ -1432,6 +1467,8 @@ are the last available sample per stage and are not a frame total unless every s
 Asset downloads persist across restarts in `%LOCALAPPDATA%\LibFopSLop\assets\v1` on Windows, with a default 2 GiB least-recently-used budget. Textures (including avatar bakes), meshes, GLTF materials, animations and sounds use the library cache before downloading. A second-tier `decoded-textures-v1` cache stores decoded RGBA, the mip chain and the BC1/BC3 payload, keyed by texture id and decode dimension, so warm starts skip the JPEG2000 decode, mip generation and recompression; it trims to 512 MiB least-recently-used and still reads version-1 RGBA-only entries. An opt-out progressive preview (on by default; `LIBFOPSLOP_PROGRESSIVE_TEXTURES=0` or `false`/`off` disables it) fetches an 8/32/64 KB codestream prefix for demand-capped textures (128/256/512 px), strict-decodes it and returns it, falling back to the whole-asset download for a 200, an undecodable prefix or a transport error; `=2` forces it for every surface as a diagnostics stress mode. Live Moose Beach validation in default mode produced 85 previews, 0 fallbacks and 3 refinements with crisp captures and no renderer warnings. Previews in demand buckets 0–1 are refined in the background by the normal whole-asset download at their demand dimension (one per texture, published through the usual texture-upgrade path); distant/tiny buckets keep their preview. The preview path checks the decoded disk cache first, so warm full assets are never replaced by a prefix. `loadTimeline.progressivePreviews`/`progressiveFallbacks`/`progressiveRefinements` count the outcomes. A texture that already carries a BC payload drops its RGBA and mip copy at apply time (the renderer uploads the compressed levels directly, and alpha-aware picking reads a packed 1-bit-per-texel pick mask built before the release); the BC levels stay resident for re-upload after eviction (terrain PBR swatches and non-S3TC hosts keep their pixels). This keeps a busy region's scene texture bytes near the compressed size instead of pinning decoded pixels for textures referenced by built cells but not yet uploaded. The decoded disk cache is `LFTEX003`; version-2 entries are rejected because a Skia `InstallPixels` conversion experiment silently wrote all-zero RGBA into them (real codestreams rendered black/transparent while synthetic test images still decoded). A texture is opaque when alpha ≥ 254: CoreJ2K round-trips opaque alpha 255 as 254, and the old `!= 255` test classified every decoded texture as alpha-bearing, routing all materials through the blend path. Full and compressed object updates also persist per region in `viewer/object-cache/v1` as gzipped JSON keyed by local id and CRC; RegionHandshakeReply advertises the cache only when rows exist, and matching `ObjectUpdateCached` probes restore objects without a simulator request. In-memory and GPU budgets bound live use. Corrupt entries are fetched again and disk-cache failures appear in diagnostics under `asset-cache`; `/status.objectCache` reports hits, misses and probed rows.
 
 Grid HTTP uses a bounded connection pool (32 per server, HTTP/2 preferred with an HTTP/1.1 fallback) and 10-minute pooled connections; the texture-CDN fallback and map tiles use smaller pools. Texture and mesh downloads start at 12 and 16 requests and adapt between 4–16 and 4–24 with a latency/failure-driven window. Preferences > World sets the total simulator bandwidth (500–10000 Kbps, default 3000), which scales the viewer's default Resend/Land/Wind/Cloud/Task/Texture/Asset shares at login.
+
+Linked shader programs are cached as GL program binaries in `%LOCALAPPDATA%\LibFopSLop\viewer\shader-cache`, keyed by GL_RENDERER + GL_VERSION and the exact shader sources. ANGLE compiles the world shader to HLSL at link time (10-40 s on integrated GPUs); a cached binary links in milliseconds, so only the first start after a shader edit or driver update pays. A binary the driver rejects is deleted and rebuilt. `/status.renderer.frameLoop.shaderProgramCache` reports hits/misses/stores/rejected; `LIBFOPSLOP_SHADER_CACHE=0` disables the cache.
 
 ## Deliberate limits
 
@@ -2218,6 +2255,10 @@ Grid HTTP uses a bounded connection pool (32 per server, HTTP/2 preferred with a
   The "Use depth of field" checkbox enables the official RenderDepthOfField chain (off by default):
   CoC from scene depth with the 50 mm/f9 lens model, a circular bokeh blur and a combine pass
   focused on the camera focus; the `dof` diagnostics action drives it live and can pin the focus.
+  The "Use screen-space reflections" checkbox enables the official RenderScreenSpaceReflections march
+  (off by default, as upstream): previous-frame colour + depth reprojected with the previous
+  view-projection, mixed into the probe reflection before the mirror probe. It costs GPU time on glossy
+  surfaces (fixture: +3–6 ms scene) and needs HDR tone mapping.
   Note for ANGLE/Intel D3D11: allocate the half-float texture
   with `GL_HALF_FLOAT` even when the data pointer is null, or the attachment is incomplete (0x8CD6);
   `glGenerateMipmap` on RGBA16F is also rejected (INVALID_OPERATION), which is why the adaptation uses
@@ -2312,6 +2353,10 @@ Grid HTTP uses a bounded connection pool (32 per server, HTTP/2 preferred with a
   cursor and no `ObjectGrabUpdate`. `/input` responses report `grabCursorKind` and
   `dragCursorLocked`; pair a press at the prim's screen pixel with a real cursor move (or a physical
   mouse) to exercise the raw-delta path.
+  `LIBFOPSLOP_WORLD_FIXTURE_ALPHA=N` (the launcher's `-Alpha N`) adds a stack of six interleaved red/green/
+  blue glass panes at (128..129.5, 116, 24) with a glowing block behind them and soft-alpha and additive
+  particle emitters between the panes (`cameraPose` eye 124,116.3,24.3 focus 131,116,24); N above 1 adds an
+  N×N grid of pane stacks for `transparentOrder` draw-count A/Bs.
   `LIBFOPSLOP_WORLD_FIXTURE_MOVING=1` adds a transform-updated green prim for the per-object
   `uModel` path, and `LIBFOPSLOP_WORLD_FIXTURE_EDIT=1` retints a static prim every five seconds so
   stationary-camera rebuilds exercise the per-cell static geometry cache (see

@@ -13,7 +13,7 @@ namespace LibFopSLop.LiveTests.Features
     /// </summary>
     internal static class InventoryThumbnailChecks
     {
-        // 64×64 checkerboard, generated with CoreJ2K (rate 1.0, MCT on), 243 bytes.
+        // 64×64 checkerboard, lossy (rate 1.0, MCT on) codestream, 243 bytes.
         private const string TinyJpeg2000Base64 =
             "/0//UQAyAAAAAABAAAAAQAAAAAAAAAAAAAAAQAAAAEAAAAAAAAAAAAAEBwEBBwEBBwEBBwEB/1IADAABAAEBBQQEAAD/XAAjQm8Ybupu6m68ZwBnAGbiX0xfTF9kSANIA0hFT9JP0k9h/5AACgAAAAAAhgAB/1IADAABAAEBBQQEAAD/k8H5gwAByXpzr3nAwgiFwD6gMAHVJs/cFAHYS15ngICAgICAgICAgICAgICAgJA+ISART4iv7UIdskiR9o8AE/9IV/ahDtnQnlKAAAAAAAAwkJf+pQIAAAAABhISkPiEgBFPiK/tQh2zoID/2Q==";
 

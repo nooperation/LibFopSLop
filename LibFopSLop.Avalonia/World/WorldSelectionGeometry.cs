@@ -131,7 +131,11 @@ namespace LibFopSLop.Avalonia.World
                 {
                     if (root.ParentLocalId == 0
                         || visited.Add(root.ParentLocalId) == false
-                        || byLocalId.TryGetValue((regionHandle, root.ParentLocalId), out var parent) == false)
+                        || byLocalId.TryGetValue((regionHandle, root.ParentLocalId), out var parent) == false
+                        // An attachment linkset roots at the prim attached to the avatar
+                        // (LLViewerObject::getRootEdit), so the family never grows to the wearer and
+                        // every other attachment.
+                        || parent.Shape == WorldPrimitiveShape.Avatar)
                     {
                         break;
                     }
@@ -597,8 +601,8 @@ namespace LibFopSLop.Avalonia.World
 
                     var first = vertices[(int)firstIndex];
                     if (objectIds.Contains(first.ObjectId) == false
-                        || vertices[(int)secondIndex].ObjectId != first.ObjectId
-                        || vertices[(int)thirdIndex].ObjectId != first.ObjectId)
+                        || vertices[(int)secondIndex].ObjectHandle != first.ObjectHandle
+                        || vertices[(int)thirdIndex].ObjectHandle != first.ObjectHandle)
                     {
                         continue;
                     }
@@ -673,47 +677,105 @@ namespace LibFopSLop.Avalonia.World
                     return;
                 }
 
-                for (var index = 0; index + 2 < cell.LocalIndices.Length; index += 3)
+                // The pick table keeps every object's triangles in one contiguous run, so only the selected
+                // objects' runs are visited instead of every triangle of a dense cell (8–24 ms per
+                // re-extraction in busy regions). The per-vertex tags stay authoritative: when the table
+                // lacks a tagged object, the whole cell is scanned.
+                if (cell.PickTable is { } pickTable && PickTableCoversMatches(pickTable, objects))
                 {
-                    var firstIndex = cell.LocalIndices[index];
-                    var secondIndex = cell.LocalIndices[index + 1];
-                    var thirdIndex = cell.LocalIndices[index + 2];
-                    if (firstIndex >= tags.Length || secondIndex >= tags.Length || thirdIndex >= tags.Length)
+                    var pickIndices = pickTable.Indices;
+                    foreach (var pickObject in pickTable.Objects)
                     {
-                        continue;
-                    }
-
-                    var firstTag = tags[firstIndex];
-                    if (firstTag == 0
-                        || (tags[secondIndex] >> 8) != (firstTag >> 8)
-                        || (tags[thirdIndex] >> 8) != (firstTag >> 8))
-                    {
-                        continue;
-                    }
-
-                    var objectIndex = (int)(firstTag >> 8) - 1;
-                    if (_matchingPickObjectIndices.Contains(objectIndex) == false)
-                    {
-                        continue;
-                    }
-
-                    var objectId = objects[objectIndex].Id;
-                    if (faceSelections is not null)
-                    {
-                        var faceSlot = (int)(firstTag & 0xFF);
-                        if ((int)(tags[secondIndex] & 0xFF) != faceSlot
-                            || (int)(tags[thirdIndex] & 0xFF) != faceSlot
-                            || faceSelections.Contains(new WorldFaceSelection(objectId, faceSlot)) == false)
+                        if (objectIds.Contains(pickObject.ObjectId) == false)
                         {
                             continue;
                         }
+
+                        var start = Math.Max(0, pickObject.IndexStart);
+                        var end = Math.Min(pickIndices.Length, pickObject.IndexStart + pickObject.IndexCount);
+                        for (var index = start; index + 2 < end; index += 3)
+                        {
+                            AppendPackedTriangle(cell, packed, tags, objects, pickIndices[index], pickIndices[index + 1], pickIndices[index + 2]);
+                        }
                     }
 
-                    _modelObjectIds.Add(objectId);
-                    _indices.Add(AppendPackedVertex(cell, packed, (int)firstIndex));
-                    _indices.Add(AppendPackedVertex(cell, packed, (int)secondIndex));
-                    _indices.Add(AppendPackedVertex(cell, packed, (int)thirdIndex));
+                    return;
                 }
+
+                for (var index = 0; index + 2 < cell.LocalIndices.Length; index += 3)
+                {
+                    AppendPackedTriangle(cell, packed, tags, objects, cell.LocalIndices[index], cell.LocalIndices[index + 1], cell.LocalIndices[index + 2]);
+                }
+            }
+
+            private bool PickTableCoversMatches(WorldPickTable pickTable, IReadOnlyList<WorldPickVertexObject> objects)
+            {
+                foreach (var objectIndex in _matchingPickObjectIndices)
+                {
+                    var id = objects[objectIndex].Id;
+                    var found = false;
+                    foreach (var pickObject in pickTable.Objects)
+                    {
+                        if (pickObject.ObjectId == id)
+                        {
+                            found = true;
+                            break;
+                        }
+                    }
+
+                    if (found == false)
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            }
+
+            private void AppendPackedTriangle(
+                WorldStaticCellLayout cell,
+                ReadOnlySpan<byte> packed,
+                uint[] tags,
+                IReadOnlyList<WorldPickVertexObject> objects,
+                uint firstIndex,
+                uint secondIndex,
+                uint thirdIndex)
+            {
+                if (firstIndex >= tags.Length || secondIndex >= tags.Length || thirdIndex >= tags.Length)
+                {
+                    return;
+                }
+
+                var firstTag = tags[firstIndex];
+                if (firstTag == 0
+                    || (tags[secondIndex] >> 8) != (firstTag >> 8)
+                    || (tags[thirdIndex] >> 8) != (firstTag >> 8))
+                {
+                    return;
+                }
+
+                var objectIndex = (int)(firstTag >> 8) - 1;
+                if (_matchingPickObjectIndices.Contains(objectIndex) == false)
+                {
+                    return;
+                }
+
+                var objectId = objects[objectIndex].Id;
+                if (faceSelections is not null)
+                {
+                    var faceSlot = (int)(firstTag & 0xFF);
+                    if ((int)(tags[secondIndex] & 0xFF) != faceSlot
+                        || (int)(tags[thirdIndex] & 0xFF) != faceSlot
+                        || faceSelections.Contains(new WorldFaceSelection(objectId, faceSlot)) == false)
+                    {
+                        return;
+                    }
+                }
+
+                _modelObjectIds.Add(objectId);
+                _indices.Add(AppendPackedVertex(cell, packed, (int)firstIndex));
+                _indices.Add(AppendPackedVertex(cell, packed, (int)secondIndex));
+                _indices.Add(AppendPackedVertex(cell, packed, (int)thirdIndex));
             }
 
             private uint AppendPackedVertex(WorldStaticCellLayout cell, ReadOnlySpan<byte> packed, int sourceIndex)

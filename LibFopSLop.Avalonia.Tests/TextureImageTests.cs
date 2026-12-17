@@ -1,4 +1,3 @@
-using CoreJ2K;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Protocol;
 using SkiaSharp;
@@ -16,7 +15,7 @@ public sealed class TextureImageTests
             canvas.Clear(SKColors.SteelBlue);
         }
 
-        var encoded = J2kImage.ToBytes(source);
+        var encoded = TestJpeg2000.Encode(source);
         Assert.NotEmpty(encoded);
 
         var png = TextureImageService.DecodeTextureToPng(encoded);
@@ -40,13 +39,12 @@ public sealed class TextureImageTests
             canvas.Clear(SKColors.SteelBlue);
         }
 
-        var encoded = J2kImage.ToBytes(source);
+        var encoded = TestJpeg2000.Encode(source);
         var decoded = TextureImageService.DecodeTextureToRgba(encoded);
         Assert.NotNull(decoded);
         Assert.False(decoded.HasAlpha, "An opaque codestream must not report an alpha channel.");
         for (var texel = 0; texel < decoded.Width * decoded.Height; texel++)
         {
-            // CoreJ2K's own encoder round-trips opaque alpha as 254; either value is opaque.
             Assert.True(decoded.Rgba[(texel * 4) + 3] >= 254);
         }
 
@@ -67,7 +65,7 @@ public sealed class TextureImageTests
             canvas.Clear(SKColors.SteelBlue);
         }
 
-        var encoded = J2kImage.ToBytes(source);
+        var encoded = TestJpeg2000.Encode(source);
         Assert.NotEmpty(encoded);
         Assert.True(Jpeg2000Image.TryReadCodestreamInfo(encoded, out var width, out var height, out var levels));
         Assert.Equal(64, width);
@@ -93,7 +91,7 @@ public sealed class TextureImageTests
             canvas.Clear(SKColors.SteelBlue);
         }
 
-        var encoded = J2kImage.ToBytes(source);
+        var encoded = TestJpeg2000.Encode(source);
         var prefix = encoded[..Math.Min(64 * 1024, encoded.Length)];
         Assert.True(
             Jpeg2000Image.TryReadCodestreamInfo(prefix, out _, out _, out var levels),
@@ -102,9 +100,7 @@ public sealed class TextureImageTests
         var preview = TextureImageService.DecodeTextureToRgbaPrefix(prefix, 128);
         Assert.NotNull(preview);
 
-        // The reduced decode limits the output dimensions, but CoreJ2K still allocates near-full-size
-        // working buffers (measured 4.9 MB here versus 4.6 MB for a capped full decode), which is why
-        // the service skips preview decodes for assets small enough to download whole.
+        // The reduced decode limits the output dimensions.
         Assert.True(
             preview.Width <= 128,
             $"Preview decoded {preview.Width}px instead of <=128 (prefix {prefix.Length}, encoded {encoded.Length}, levels {levels}).");
@@ -119,7 +115,7 @@ public sealed class TextureImageTests
             canvas.Clear(SKColors.SteelBlue);
         }
 
-        var encoded = J2kImage.ToBytes(source);
+        var encoded = TestJpeg2000.Encode(source);
         Assert.True(encoded.Length > 64);
 
         var decoded = TextureImageService.DecodeTextureToRgbaPrefix(encoded[..32]);
@@ -129,16 +125,21 @@ public sealed class TextureImageTests
     [Fact]
     public void PrefixDecodeNeverThrowsAndFullDecodeIsExact()
     {
+        // Noise, so the lossless codestream is large enough to cut in half meaningfully.
         using var source = new SKBitmap(128, 128);
-        using (var canvas = new SKCanvas(source))
+        var random = new Random(7);
+        for (var y = 0; y < source.Height; y++)
         {
-            canvas.Clear(SKColors.SteelBlue);
+            for (var x = 0; x < source.Width; x++)
+            {
+                source.SetPixel(x, y, new SKColor((byte)random.Next(256), (byte)random.Next(256), (byte)random.Next(256)));
+            }
         }
 
-        var encoded = J2kImage.ToBytes(source);
+        var encoded = TestJpeg2000.Encode(source);
         Assert.True(encoded.Length > 256);
 
-        // CoreJ2K's own encoder does not guarantee a front-loaded progressive codestream, so a half
+        // A single-layer LRCP codestream is not front-loaded at full quality, so a half
         // codestream may decode to a reduced image or be rejected as incomplete. The strict prefix API must
         // report the latter as null rather than retrying full size or throwing; the caller grows the prefix.
         var partial = TextureImageService.DecodeTextureToRgbaPrefix(encoded[..(encoded.Length / 2)]);

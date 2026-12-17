@@ -25,13 +25,28 @@ namespace LibFopSLop.Avalonia.World
 
         public Vector2 TextureCoordinate3 { get; init; }
 
-        public Guid ObjectId { get; init; }
+        // Interned handles (WorldObjectIdTable) instead of two Guids: 112 → 84 bytes per vertex.
+        private readonly int _objectHandle;
+        private readonly int _modelObjectHandle;
+
+        public Guid ObjectId
+        {
+            get => WorldObjectIdTable.Get(_objectHandle);
+            init => _objectHandle = WorldObjectIdTable.Intern(value);
+        }
 
         /// <summary>
         /// When set, the vertex is in prim-local space and the batch is transformed by the object's current
         /// render transform at draw time (moving prims) instead of being baked into the dynamic mesh.
         /// </summary>
-        public Guid ModelObjectId { get; init; }
+        public Guid ModelObjectId
+        {
+            get => WorldObjectIdTable.Get(_modelObjectHandle);
+            init => _modelObjectHandle = WorldObjectIdTable.Intern(value);
+        }
+
+        /// <summary>The interned <see cref="ObjectId"/>: equal handles mean equal ids (cheap per-vertex comparisons).</summary>
+        internal int ObjectHandle => _objectHandle;
     }
 
     /// <summary>
@@ -54,6 +69,10 @@ namespace LibFopSLop.Avalonia.World
     {
         public IReadOnlyList<WorldParticleEmitter> ParticleEmitters { get; init; } = Array.Empty<WorldParticleEmitter>();
 
+        /// <summary>
+        /// Point-light candidates, nearest to the build camera first (up to 256). The renderer selects the
+        /// eight it uploads every frame (WorldLocalLightSelector), so this is not the drawn set.
+        /// </summary>
         public IReadOnlyList<WorldPointLight> Lights { get; init; } = Array.Empty<WorldPointLight>();
 
         /// <summary>True when the mesh contains flexible prims that need periodic rebuilds for animation.</summary>
@@ -77,6 +96,7 @@ namespace LibFopSLop.Avalonia.World
 
         public IReadOnlyList<WorldReflectionProbe> ReflectionProbes { get; init; } = Array.Empty<WorldReflectionProbe>();
 
+        /// <summary>Projector candidates (up to 256); the renderer selects two per frame.</summary>
         public IReadOnlyList<WorldSpotLight> SpotLights { get; init; } = Array.Empty<WorldSpotLight>();
 
         /// <summary>Per-vertex skinning for a GPU-skinned avatar overlay, parallel to <see cref="Vertices"/>.</summary>
@@ -976,7 +996,7 @@ namespace LibFopSLop.Avalonia.World
 
         private static void ReturnVertexList(List<WorldVertex> list)
         {
-            list.Clear();
+            WorldPooledLists.ClearAndTrim(list, 65_536);
             if (list.Capacity > PooledVertexCapacityLimit)
             {
                 return;
@@ -1008,7 +1028,7 @@ namespace LibFopSLop.Avalonia.World
 
         private static void ReturnIndexList(List<uint> list)
         {
-            list.Clear();
+            WorldPooledLists.ClearAndTrim(list, 262_144);
             if (list.Capacity > PooledIndexCapacityLimit)
             {
                 return;
@@ -1189,7 +1209,7 @@ namespace LibFopSLop.Avalonia.World
             var lastGeneration = 0L;
             while (true)
             {
-                StaticCellBuildContext context;
+                StaticCellBuildContext? context;
                 long generation;
                 lock (s_cellPoolGate)
                 {
@@ -1200,7 +1220,14 @@ namespace LibFopSLop.Avalonia.World
 
                     generation = s_cellPoolGeneration;
                     lastGeneration = generation;
-                    context = s_cellPoolContext!;
+                    context = s_cellPoolContext;
+                }
+
+                // The caller may have built every cell itself and cleared the context before this
+                // helper woke up; that generation is already finished.
+                if (context is null)
+                {
+                    continue;
                 }
 
                 try
@@ -1213,6 +1240,7 @@ namespace LibFopSLop.Avalonia.World
                     {
                         type = exception.GetType().Name,
                         message = exception.Message,
+                        stack = exception.StackTrace,
                     });
                 }
             }
@@ -2036,6 +2064,7 @@ namespace LibFopSLop.Avalonia.World
                         slots.Add(new MaterialSlot(material.ResolveTextureAlpha(scene.Textures, allowAutoMask), false, Array.Empty<Guid>(), Array.Empty<float>(), Array.Empty<float>())
                         {
                             FaceIndex = faceIndex,
+                            AllowAutoMask = allowAutoMask,
                         });
                     }
                 }
@@ -2078,7 +2107,11 @@ namespace LibFopSLop.Avalonia.World
                         // LLLightImageParams::isLightSpotlight: only a light with a projector texture is a
                         // spotlight; without one it stays a point light.
                         spotLights.Add(new WorldSpotLightCandidate(
-                            CreateSpotLight(worldPosition, transform, light, lightImage),
+                            CreateSpotLight(worldPosition, transform, light, lightImage) with
+                            {
+                                ObjectId = worldObject.Id,
+                                IsMoving = isMovingObject,
+                            },
                             lightDistanceSquared));
                     }
                     else
@@ -2089,7 +2122,11 @@ namespace LibFopSLop.Avalonia.World
                                 light.Color,
                                 light.Radius,
                                 light.Cutoff,
-                                light.Falloff),
+                                light.Falloff)
+                            {
+                                ObjectId = worldObject.Id,
+                                IsMoving = isMovingObject,
+                            },
                             lightDistanceSquared));
                     }
                 }
@@ -2138,6 +2175,11 @@ namespace LibFopSLop.Avalonia.World
                                 objectsByLocalId,
                                 rootMatrix);
                             var attachmentTransform = Matrix4x4.CreateScale(worldObject.Scale) * rigidLocal * rootMatrix;
+                            // Bakes-on-Mesh faces show the wearer's bakes here too; animesh keeps the
+                            // sentinel (LLViewerObject::getBakedTextureForMagicId).
+                            var wornFaceMaterials = isAnimeshObject
+                                ? faceMaterials
+                                : WorldAvatarOverlayBuilder.ResolveBakedFaceMaterials(faceMaterials, ownerAvatar);
                             if (worldObject.Geometry is { SculptMap: { } wornSculptMap })
                             {
                                 WorldVolumeMeshBuilder.AddSculpt(
@@ -2175,7 +2217,7 @@ namespace LibFopSLop.Avalonia.World
                                     SelectPrimDetail(worldObject, cameraPosition, avatarRoot.Position, volumeLodFactor));
                             }
 
-                            ApplyPlanarMapping(vertices, firstVertex, worldObject, attachmentTransform, faceMaterials, firstMaterialSlot);
+                            ApplyPlanarMapping(vertices, firstVertex, worldObject, attachmentTransform, wornFaceMaterials, firstMaterialSlot);
                             for (var vertexIndex = firstVertex; vertexIndex < vertices.Count; vertexIndex++)
                             {
                                 var vertex = vertices[vertexIndex];
@@ -2192,7 +2234,7 @@ namespace LibFopSLop.Avalonia.World
                                 };
                             }
 
-                            MaterializeUsedSlots(vertices, firstVertex, slots, firstMaterialSlot, faceMaterials, scene.Textures, allowAutoMask);
+                            MaterializeUsedSlots(vertices, firstVertex, slots, firstMaterialSlot, wornFaceMaterials, scene.Textures, allowAutoMask);
 
                             // Worn volume prims follow the same per-avatar draw path: baking the base
                             // texture transform lets faces of one attachment that differ only by
@@ -2374,9 +2416,11 @@ namespace LibFopSLop.Avalonia.World
             return mesh with
             {
                 ParticleEmitters = emitters,
+                // Light candidates (RenderLocalLightCount 256, nearest first); the viewport picks the
+                // eight point lights and two projectors per frame by the official priority.
                 Lights = lights
                     .OrderBy(candidate => candidate.DistanceSquared)
-                    .Take(8)
+                    .Take(LocalLightCandidateLimit)
                     .Select(candidate => candidate.Light)
                     .ToArray(),
                 HasAnimatedObjects = hasAnimatedObjects,
@@ -2390,7 +2434,7 @@ namespace LibFopSLop.Avalonia.World
                     .ToArray(),
                 SpotLights = spotLights
                     .OrderBy(candidate => candidate.DistanceSquared)
-                    .Take(2)
+                    .Take(LocalLightCandidateLimit)
                     .Select(candidate => candidate.Light)
                     .ToArray(),
             };
@@ -2548,7 +2592,11 @@ namespace LibFopSLop.Avalonia.World
                         // LLLightImageParams::isLightSpotlight: only a light with a projector texture is a
                         // spotlight; without one it stays a point light.
                         spotLights.Add(new WorldSpotLightCandidate(
-                            CreateSpotLight(worldPosition, transform, light, lightImage),
+                            CreateSpotLight(worldPosition, transform, light, lightImage) with
+                            {
+                                ObjectId = worldObject.Id,
+                                IsMoving = isMovingObject,
+                            },
                             lightDistanceSquared));
                     }
                     else
@@ -2559,7 +2607,11 @@ namespace LibFopSLop.Avalonia.World
                                 light.Color,
                                 light.Radius,
                                 light.Cutoff,
-                                light.Falloff),
+                                light.Falloff)
+                            {
+                                ObjectId = worldObject.Id,
+                                IsMoving = isMovingObject,
+                            },
                             lightDistanceSquared));
                     }
                 }
@@ -4707,6 +4759,7 @@ namespace LibFopSLop.Avalonia.World
                     {
                         BoundingRadius = group.BoundingRadius,
                         ModelObjectId = Guid.Empty,
+                        AllowAutoMask = true,
                     };
                     if (group.RunRefs is not null)
                     {
@@ -4972,6 +5025,7 @@ namespace LibFopSLop.Avalonia.World
                         BoundingRadius = group.BoundingRadius,
                         TerrainPbr = group.Slot.TerrainPbr,
                         ModelObjectId = group.ModelObjectId,
+                        AllowAutoMask = group.Slot.AllowAutoMask,
                     };
                     writePosition += group.IndexCount;
                 }
@@ -5214,6 +5268,7 @@ namespace LibFopSLop.Avalonia.World
                 slots.Add(new MaterialSlot(material, false, Array.Empty<Guid>(), Array.Empty<float>(), Array.Empty<float>())
                 {
                     FaceIndex = face,
+                    AllowAutoMask = allowAutoMask,
                 });
                 faceToSlot[face] = baseSlot + added;
                 added++;
@@ -5540,10 +5595,29 @@ namespace LibFopSLop.Avalonia.World
             var minimumY = MathF.Floor((cameraPosition.Y - extent) / 256f) * 256f;
             var maximumX = cameraPosition.X + extent;
             var maximumY = cameraPosition.Y + extent;
+            // Grow the hole box over every connected region so the edge water below never lies
+            // under a region's own water (coplanar at the usual 20 m and would z-fight).
+            foreach (var body in bodies)
+            {
+                if (body.MaximumX <= body.MinimumX || body.MaximumY <= body.MinimumY)
+                {
+                    continue;
+                }
+
+                minimumX = MathF.Min(minimumX, MathF.Floor(body.MinimumX / 256f) * 256f);
+                minimumY = MathF.Min(minimumY, MathF.Floor(body.MinimumY / 256f) * 256f);
+                maximumX = MathF.Max(maximumX, body.MaximumX - 1f);
+                maximumY = MathF.Max(maximumY, body.MaximumY - 1f);
+            }
+
+            var boxMaximumX = minimumX;
+            var boxMaximumY = minimumY;
             for (var x = minimumX; x <= maximumX; x += 256f)
             {
+                boxMaximumX = x + 256f;
                 for (var y = minimumY; y <= maximumY; y += 256f)
                 {
+                    boxMaximumY = y + 256f;
                     var covered = false;
                     foreach (var body in bodies)
                     {
@@ -5559,6 +5633,48 @@ namespace LibFopSLop.Avalonia.World
                     {
                         AddWaterQuad(vertices, indices, x, y, x + 256f, y + 256f, holeWaterHeight, materialSlot);
                     }
+                }
+            }
+
+            AddEdgeWater(vertices, indices, minimumX, minimumY, boxMaximumX, boxMaximumY, range, holeWaterHeight, materialSlot);
+        }
+
+        /// <summary>
+        /// LLWorld::updateWaterObjects' eight edge water objects (llworld.cpp:1007-1037): four sides and
+        /// four corners around the hole-water box, each stretched 2048 m toward the horizon past the
+        /// official <c>512 - range</c> boundary band, at the agent region's water height. Without them
+        /// the sea ends in a square edge seen from altitude.
+        /// </summary>
+        internal static void AddEdgeWater(
+            List<WorldVertex> vertices,
+            List<uint> indices,
+            float boxMinimumX,
+            float boxMinimumY,
+            float boxMaximumX,
+            float boxMaximumY,
+            float range,
+            float height,
+            int materialSlot)
+        {
+            if (boxMaximumX <= boxMinimumX || boxMaximumY <= boxMinimumY)
+            {
+                return;
+            }
+
+            var reach = (512f - range) + 2048f;
+            ReadOnlySpan<float> xs = [boxMinimumX - reach, boxMinimumX, boxMaximumX, boxMaximumX + reach];
+            ReadOnlySpan<float> ys = [boxMinimumY - reach, boxMinimumY, boxMaximumY, boxMaximumY + reach];
+            for (var column = 0; column < 3; column++)
+            {
+                for (var row = 0; row < 3; row++)
+                {
+                    if (column == 1 && row == 1)
+                    {
+                        // The box itself holds region and hole water.
+                        continue;
+                    }
+
+                    AddWaterQuad(vertices, indices, xs[column], ys[row], xs[column + 1], ys[row + 1], height, materialSlot);
                 }
             }
         }
@@ -5786,6 +5902,9 @@ namespace LibFopSLop.Avalonia.World
             indices.Add(first + 3);
         }
 
+        /// <summary>pipeline.cpp RenderLocalLightCount: local lights kept as per-frame selection candidates.</summary>
+        internal const int LocalLightCandidateLimit = 256;
+
         private readonly record struct WorldPointLightCandidate(WorldPointLight Light, float DistanceSquared);
 
         private readonly record struct WorldReflectionProbeCandidate(WorldReflectionProbe Probe, float DistanceSquared);
@@ -5803,6 +5922,9 @@ namespace LibFopSLop.Avalonia.World
 
             /// <summary>Texture-entry index this slot renders, or -1 for terrain/water/synthetic slots.</summary>
             public int FaceIndex { get; init; } = -1;
+
+            /// <summary>The slot's face may auto alpha-mask (see <see cref="WorldDrawBatch.AllowAutoMask"/>).</summary>
+            public bool AllowAutoMask { get; init; }
         }
 
         /// <summary>
@@ -5839,7 +5961,10 @@ namespace LibFopSLop.Avalonia.World
                         ? string.Join(";", slot.TerrainHeightStarts) + "|" + string.Join(";", slot.TerrainHeightRanges)
                         : string.Empty,
                     -1,
-                    Guid.Empty);
+                    Guid.Empty,
+                    // Rigged/animesh faces never auto-mask, so they must not share a batch (and its
+                    // in-place alpha refresh) with otherwise identical static-shaped faces.
+                    slot.AllowAutoMask);
                 if (canonicalLookup.TryGetValue(key, out var canonical) == false)
                 {
                     canonical = slotIndex;
@@ -5861,7 +5986,8 @@ namespace LibFopSLop.Avalonia.World
             string TerrainTextureKey,
             string TerrainHeightKey,
             int TransparentIdentity,
-            Guid ModelObjectId);
+            Guid ModelObjectId,
+            bool AllowAutoMask);
 
         private readonly struct HashedMaterial(int hash, WorldSurfaceMaterial material)
         {

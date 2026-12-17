@@ -465,6 +465,7 @@
                                       Tonemap="{Binding WorldTonemap}"
                                       AntiAliasingMode="{Binding WorldAntiAliasing}"
                                       DepthOfField="{Binding WorldDepthOfField}"
+                                      ScreenSpaceReflections="{Binding WorldScreenSpaceReflections}"
                                       CasSharpness="{Binding WorldCasSharpness}"
                                       JellyAvatars="{Binding JellyAvatarColors}"
                                       HiddenAvatars="{Binding HiddenAvatars}"

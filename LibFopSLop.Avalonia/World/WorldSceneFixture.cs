@@ -34,6 +34,16 @@ namespace LibFopSLop.Avalonia.World
         /// unchanged; the launcher's -Grab switch enables it.
         /// </summary>
         public const string GrabEnvironmentVariable = "LIBFOPSLOP_WORLD_FIXTURE_GRAB";
+
+        /// <summary>
+        /// Alpha-order test content: a stack of six tinted glass panes with interleaved materials
+        /// (red, green, blue, red, green, blue) at (128..129.5, 116, 24), with a soft-alpha and an
+        /// additive particle emitter between the panes, plus N×N such stacks across the region for
+        /// draw-count measurements (1 = the first stack only). View it with cameraPose eye
+        /// (124,116.3,24.3) focus (131,116,24). Off by default so render
+        /// baselines are unchanged; the launcher's -Alpha switch sets it.
+        /// </summary>
+        public const string AlphaEnvironmentVariable = "LIBFOPSLOP_WORLD_FIXTURE_ALPHA";
         /// <summary>The fixture's local avatar; the HUD panel is worn by it and drawn in the screen-space pass.</summary>
         public static readonly Guid SelfAvatarId = new("10101010-2020-3030-4040-505050505050");
 
@@ -450,6 +460,7 @@ namespace LibFopSLop.Avalonia.World
                 scene.ApplyTexture(generation, texture);
             }
 
+            AddAlphaOrderContent(scene);
             if (Environment.GetEnvironmentVariable(FoliageEnvironmentVariable) == "1")
             {
                 var grassMaterial = WorldFoliageSpecies.FaceMaterial(WorldPrimitiveShape.Grass, 0)!;
@@ -524,6 +535,124 @@ namespace LibFopSLop.Avalonia.World
         {
             var value = Environment.GetEnvironmentVariable(CrowdEnvironmentVariable);
             return int.TryParse(value, out var count) == true ? Math.Clamp(count, 0, 64) : 0;
+        }
+
+        /// <summary>
+        /// Interleaved tinted panes and particles for the alpha-order checks (see
+        /// <see cref="AlphaEnvironmentVariable"/>). Pane materials differ only by tint, so the static
+        /// builder merges same-tint panes of one 8 m bucket into one batch; the correct result needs
+        /// per-face ordering (red, green, blue, red, ... far to near).
+        /// </summary>
+        private static void AddAlphaOrderContent(WorldScene scene)
+        {
+            var value = Environment.GetEnvironmentVariable(AlphaEnvironmentVariable);
+            if (int.TryParse(value, out var grid) == false || grid <= 0)
+            {
+                return;
+            }
+
+            grid = Math.Clamp(grid, 1, 64);
+            var localId = 5000u;
+            Vector4[] tints =
+            [
+                new Vector4(0.95f, 0.15f, 0.1f, 0.45f),
+                new Vector4(0.15f, 0.9f, 0.2f, 0.45f),
+                new Vector4(0.15f, 0.3f, 0.95f, 0.45f),
+            ];
+
+            AddStack(new Vector3(128f, 116f, 24f));
+            if (grid > 1)
+            {
+                var spacing = 240f / grid;
+                for (var row = 0; row < grid; row++)
+                {
+                    for (var column = 0; column < grid; column++)
+                    {
+                        var x = 8f + (column + 0.5f) * spacing;
+                        var y = 8f + (row + 0.5f) * spacing;
+                        AddStack(new Vector3(x, y, 24f));
+                    }
+                }
+            }
+
+            // A glowing opaque block behind the first stack: the panes in front must dim its glow
+            // (glow suppression by blended faces, O11) instead of letting it bloom through.
+            var glowId = localId++;
+            scene.AddOrUpdate(new WorldSceneObject(
+                CreateFixtureId(glowId),
+                glowId,
+                0,
+                new Vector3(131.5f, 116f, 24f),
+                Quaternion.Identity,
+                new Vector3(0.3f, 0.8f, 2.4f),
+                WorldPrimitiveShape.Box,
+                new Vector4(1f, 0.85f, 0.3f, 1f))
+            {
+                FaceMaterials = [new WorldSurfaceMaterial { Color = new Vector4(1f, 0.85f, 0.3f, 1f), Glow = 0.9f }],
+            });
+
+            // Two emitters between the spawn stack's panes: soft alpha blend and additive glow, so
+            // particle runs of different keys interleave with each other and with the panes.
+            scene.AddOrUpdate(CreateEmitter(new Vector3(128.75f, 116.3f, 23.4f), blendDest: 9, new Vector4(0.9f, 0.9f, 0.9f, 0.9f), 0x5EEE));
+            scene.AddOrUpdate(CreateEmitter(new Vector3(128.75f, 115.7f, 23.4f), blendDest: 0, new Vector4(1f, 0.55f, 0.15f, 0.9f), 0x5EEF));
+
+            void AddStack(Vector3 origin)
+            {
+                for (var pane = 0; pane < 6; pane++)
+                {
+                    var id = localId++;
+                    var tint = tints[pane % 3];
+                    scene.AddOrUpdate(new WorldSceneObject(
+                        CreateFixtureId(id),
+                        id,
+                        0,
+                        origin + new Vector3(pane * 0.3f, 0, 0),
+                        Quaternion.Identity,
+                        new Vector3(0.04f, 1.6f, 1.6f),
+                        WorldPrimitiveShape.Box,
+                        tint)
+                    {
+                        FaceMaterials = [new WorldSurfaceMaterial { Color = tint, AlphaMode = WorldAlphaMode.Blend }],
+                    });
+                }
+            }
+
+            WorldSceneObject CreateEmitter(Vector3 position, byte blendDest, Vector4 color, uint crc)
+            {
+                var id = localId++;
+                return new WorldSceneObject(
+                    CreateFixtureId(id),
+                    id,
+                    0,
+                    position,
+                    Quaternion.Identity,
+                    new Vector3(0.1f),
+                    WorldPrimitiveShape.Box,
+                    new Vector4(0.2f, 0.2f, 0.2f, 1))
+                {
+                    Particles = new WorldParticleSystem
+                    {
+                        Crc = crc,
+                        Pattern = 0x02,
+                        BurstRate = 0.05f,
+                        BurstRadius = 0.05f,
+                        BurstSpeedMinimum = 0.3f,
+                        BurstSpeedMaximum = 0.6f,
+                        BurstPartCount = 4,
+                        Particle = new WorldParticleData
+                        {
+                            Flags = 0x01 | 0x02 | 0x100,
+                            MaxAge = 2.5f,
+                            StartColor = color,
+                            EndColor = color with { W = 0f },
+                            StartScale = new Vector2(0.35f, 0.35f),
+                            EndScale = new Vector2(0.6f, 0.6f),
+                            BlendDest = blendDest,
+                        },
+                        TextureId = s_particleTexture,
+                    },
+                };
+            }
         }
 
         private static int ReadParticleStressCount()

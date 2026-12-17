@@ -775,7 +775,7 @@ namespace LibFopSLop.Avalonia.World
         /// </summary>
         public int ReleaseCompressedTexturePixels()
         {
-            if (WorldTextureCompressionSupport.BcAvailable == false)
+            if (WorldTextureCompressionSupport.BcAvailable == false && WorldTextureCompressionSupport.Etc2Preferred == false)
             {
                 return 0;
             }
@@ -785,7 +785,8 @@ namespace LibFopSLop.Avalonia.World
             {
                 foreach (var texture in _textures.Values)
                 {
-                    if (texture.Compressed is not null
+                    if (texture.Compressed is { } compressed
+                        && WorldTextureCompressionSupport.CanUpload(compressed.Format)
                         && texture.Rgba.Length > 0
                         && IsTerrainPbrTextureLocked(texture.Id) == false)
                     {
@@ -1275,6 +1276,116 @@ namespace LibFopSLop.Avalonia.World
                 }
             }
 
+            return false;
+        }
+
+        /// <summary>
+        /// The union of the selected objects' linkset families, with the same result as
+        /// <see cref="WorldSelectionGeometry.CollectFamilies"/> over a full capture, but walked through the scene's
+        /// parent/child local-id indexes under the lock. A click used to capture and re-index every object
+        /// (~15k in a busy region) just to find one linkset.
+        /// </summary>
+        public Guid[] CollectSelectionFamilies(IEnumerable<Guid> selectedIds)
+        {
+            ArgumentNullException.ThrowIfNull(selectedIds);
+            var family = new SortedSet<Guid>();
+            foreach (var id in selectedIds)
+            {
+                if (id != Guid.Empty)
+                {
+                    family.Add(id);
+                }
+            }
+
+            if (family.Count == 0)
+            {
+                return [];
+            }
+
+            var selected = family.ToArray();
+            lock (_gate)
+            {
+                var pending = new Queue<uint>();
+                var seen = new HashSet<uint>();
+                foreach (var selectedId in selected)
+                {
+                    if (_objects.TryGetValue(selectedId, out var selectedObject) == false
+                        || selectedObject.Shape == WorldPrimitiveShape.Avatar)
+                    {
+                        continue;
+                    }
+
+                    var regionHandle = selectedObject.RegionHandle;
+                    var root = selectedObject;
+                    var visited = new HashSet<uint> { root.LocalId };
+                    for (var depth = 0; depth < 64; depth++)
+                    {
+                        if (root.ParentLocalId == 0
+                            || visited.Add(root.ParentLocalId) == false
+                            || TryGetObjectInRegionLocked(regionHandle, root.ParentLocalId, out var parent) == false
+                            || parent.Shape == WorldPrimitiveShape.Avatar)
+                        {
+                            break;
+                        }
+
+                        root = parent;
+                    }
+
+                    family.Add(root.Id);
+                    pending.Clear();
+                    seen.Clear();
+                    pending.Enqueue(root.LocalId);
+                    seen.Add(root.LocalId);
+                    while (pending.Count > 0)
+                    {
+                        if (_childIdsByParentLocalId.TryGetValue(pending.Dequeue(), out var childIds) == false)
+                        {
+                            continue;
+                        }
+
+                        foreach (var childId in childIds)
+                        {
+                            if (_objects.TryGetValue(childId, out var child) == false || child.RegionHandle != regionHandle)
+                            {
+                                continue;
+                            }
+
+                            family.Add(child.Id);
+                            if (child.LocalId != 0 && seen.Add(child.LocalId) == true)
+                            {
+                                pending.Enqueue(child.LocalId);
+                            }
+                        }
+                    }
+                }
+            }
+
+            return family.ToArray();
+        }
+
+        /// <summary>
+        /// The object with this local id in this region. The local-id index holds one object per id, so a
+        /// neighbouring region's prim with the same id falls back to a scan (rare).
+        /// </summary>
+        private bool TryGetObjectInRegionLocked(ulong regionHandle, uint localId, out WorldSceneObject worldObject)
+        {
+            if (_objectIdsByLocalId.TryGetValue(localId, out var id)
+                && _objects.TryGetValue(id, out worldObject!)
+                && worldObject.RegionHandle == regionHandle)
+            {
+                return true;
+            }
+
+            foreach (var candidate in _objects.Values)
+            {
+                if (candidate.LocalId == localId && candidate.RegionHandle == regionHandle)
+                {
+                    worldObject = candidate;
+                    return true;
+                }
+            }
+
+            worldObject = null!;
             return false;
         }
 
@@ -3487,8 +3598,8 @@ namespace LibFopSLop.Avalonia.World
                     _textureAlphaRevision++;
                 }
 
-                if (texture.Compressed is not null
-                    && WorldTextureCompressionSupport.BcAvailable
+                if (texture.Compressed is { } appliedCompressed
+                    && WorldTextureCompressionSupport.CanUpload(appliedCompressed.Format)
                     && texture.Rgba.Length > 0
                     && IsTerrainPbrTextureLocked(texture.Id) == false)
                 {

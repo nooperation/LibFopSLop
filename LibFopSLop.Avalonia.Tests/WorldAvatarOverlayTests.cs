@@ -358,7 +358,48 @@ namespace LibFopSLop.Avalonia.Tests
         }
 
         [Fact]
-        public void SkinnedMeshBodyAtAvatarCenterHidesTheClassicAvatar()
+        public void BakesOnMeshFacesHideOnlyTheirClassicParts()
+        {
+            var scene = new WorldScene();
+            var avatarId = Guid.NewGuid();
+            var bodyId = Guid.NewGuid();
+            scene.AddOrUpdate(CreateAvatar(avatarId));
+            // LLVOAvatar::updateMeshVisibility: an upper-body Bakes-on-Mesh face hides only the classic
+            // upper body, whatever the attachment point.
+            scene.AddOrUpdate(CreateAttachment(bodyId, 2) with
+            {
+                Geometry = CreateSkinnedGeometry(),
+                GeometryAssetId = Guid.NewGuid(),
+                GeometryType = 5,
+                FaceMaterials = [new WorldSurfaceMaterial { TextureId = SecondLifeAvatarTextureIds.BakedUpper }],
+            });
+            scene.SetAvatarGeometry(avatarId, CreateGeometry());
+            scene.SetAvatarAttachmentTransforms(new Dictionary<Guid, Matrix4x4>
+            {
+                [bodyId] = Matrix4x4.CreateTranslation(10, 10, 20),
+            });
+
+            var overlay = WorldAvatarOverlayBuilder.Build(scene.Capture(), scene.CaptureAvatarGeometry(), new Vector3(10, 10, 20), 64);
+
+            var body = BodyVertexHeights(overlay, avatarId);
+            Assert.NotEmpty(body);
+            Assert.All(body, height => Assert.True(height > 1.6f, "only the head remains"));
+            Assert.Equal(3, body.Count);
+            Assert.Contains(overlay.Vertices, vertex => vertex.ObjectId == bodyId);
+
+            // A head Bakes-on-Mesh face on another attachment hides the head too: nothing classic is left.
+            var headId = Guid.NewGuid();
+            scene.AddOrUpdate(CreateAttachment(headId, 2) with
+            {
+                LocalId = 44,
+                FaceMaterials = [new WorldSurfaceMaterial { TextureId = SecondLifeAvatarTextureIds.BakedHead }],
+            });
+            var both = WorldAvatarOverlayBuilder.Build(scene.Capture(), scene.CaptureAvatarGeometry(), new Vector3(10, 10, 20), 64);
+            Assert.Empty(BodyVertexHeights(both, avatarId));
+        }
+
+        [Fact]
+        public void RiggedMeshAtAvatarCenterWithoutBakesOnMeshKeepsTheClassicBody()
         {
             var scene = new WorldScene();
             var avatarId = Guid.NewGuid();
@@ -375,37 +416,37 @@ namespace LibFopSLop.Avalonia.Tests
             {
                 [attachmentId] = Matrix4x4.CreateTranslation(10, 10, 20),
             });
-            var snapshot = scene.Capture();
 
-            var overlay = WorldAvatarOverlayBuilder.Build(
-                snapshot,
-                scene.CaptureAvatarGeometry(),
-                new Vector3(10, 10, 20),
-                64);
+            var overlay = WorldAvatarOverlayBuilder.Build(scene.Capture(), scene.CaptureAvatarGeometry(), new Vector3(10, 10, 20), 64);
 
-            Assert.DoesNotContain(overlay.Vertices, vertex => vertex.ObjectId == avatarId);
+            // The official hides nothing for a rigged mesh without Bakes-on-Mesh faces; such a body is
+            // hidden only through its bake (an alpha layer), which the body geometry already reflects.
+            Assert.Equal(6, BodyVertexHeights(overlay, avatarId).Count);
             Assert.Contains(overlay.Vertices, vertex => vertex.ObjectId == attachmentId);
         }
 
         [Fact]
-        public void MeshBodyPieceStillLoadingKeepsTheClassicAvatarVisible()
+        public void MeshBodyPieceStillLoadingKeepsItsClassicPartVisible()
         {
             var scene = new WorldScene();
             var avatarId = Guid.NewGuid();
             var loadedId = Guid.NewGuid();
             var pendingId = Guid.NewGuid();
+            var upper = new WorldSurfaceMaterial[] { new() { TextureId = SecondLifeAvatarTextureIds.BakedUpper } };
             scene.AddOrUpdate(CreateAvatar(avatarId));
             scene.AddOrUpdate(CreateAttachment(loadedId, 40) with
             {
                 Geometry = CreateSkinnedGeometry(),
                 GeometryAssetId = Guid.NewGuid(),
                 GeometryType = 5,
+                FaceMaterials = upper,
             });
             var pending = CreateAttachment(pendingId, 40) with
             {
                 LocalId = 44,
                 GeometryAssetId = Guid.NewGuid(),
                 GeometryType = 5,
+                FaceMaterials = upper,
             };
             scene.AddOrUpdate(pending);
             scene.SetAvatarGeometry(avatarId, CreateGeometry());
@@ -421,9 +462,9 @@ namespace LibFopSLop.Avalonia.Tests
                 new Vector3(10, 10, 20),
                 64);
 
-            // One mesh-body piece arrived while another is still downloading. Hiding the classic
-            // body now would leave the avatar without a head or hands until the rest arrives.
-            Assert.Contains(loading.Vertices, vertex => vertex.ObjectId == avatarId);
+            // One upper-body piece arrived while another (the hands, say) is still downloading. Hiding
+            // the classic upper body now would leave the avatar without hands until the rest arrives.
+            Assert.Equal(6, BodyVertexHeights(loading, avatarId).Count);
             Assert.Contains(loading.Vertices, vertex => vertex.ObjectId == loadedId);
 
             scene.AddOrUpdate(pending with { Geometry = CreateSkinnedGeometry() });
@@ -433,36 +474,71 @@ namespace LibFopSLop.Avalonia.Tests
                 new Vector3(10, 10, 20),
                 64);
 
-            Assert.DoesNotContain(complete.Vertices, vertex => vertex.ObjectId == avatarId);
+            Assert.Equal(3, BodyVertexHeights(complete, avatarId).Count);
             Assert.Contains(complete.Vertices, vertex => vertex.ObjectId == loadedId);
             Assert.Contains(complete.Vertices, vertex => vertex.ObjectId == pendingId);
         }
 
         [Fact]
-        public void UnloadedSculptAtAvatarCenterDoesNotHoldTheClassicBodyOpen()
+        public void BodyAndRiggedBatchesArePickedThroughCollisionVolumes()
         {
             var scene = new WorldScene();
             var avatarId = Guid.NewGuid();
-            var meshBodyId = Guid.NewGuid();
-            var sculptId = Guid.NewGuid();
+            var riggedId = Guid.NewGuid();
+            var rigidId = Guid.NewGuid();
             scene.AddOrUpdate(CreateAvatar(avatarId));
-            scene.AddOrUpdate(CreateAttachment(meshBodyId, 40) with
+            // Rigged on the skull: a rigged body at Avatar Center would hide the classic body.
+            scene.AddOrUpdate(CreateAttachment(riggedId, 2) with
             {
                 Geometry = CreateSkinnedGeometry(),
                 GeometryAssetId = Guid.NewGuid(),
                 GeometryType = 5,
             });
+            scene.AddOrUpdate(CreateAttachment(rigidId, 40) with { LocalId = 45 });
+            scene.SetAvatarGeometry(avatarId, CreateGeometry());
+            scene.SetAvatarAttachmentTransforms(new Dictionary<Guid, Matrix4x4>
+            {
+                [riggedId] = Matrix4x4.CreateTranslation(10, 10, 20),
+                [rigidId] = Matrix4x4.CreateTranslation(10, 10, 21),
+            });
+
+            var overlay = WorldAvatarOverlayBuilder.Build(scene.Capture(), scene.CaptureAvatarGeometry(), new Vector3(10, 10, 20), 64);
+
+            // LLToolPie picks with pick_rigged = false and LLVOAvatar::lineSegmentIntersect tests collision volumes,
+            // so the classic body and rigged meshes are volume-picked and only rigid attachments are mesh-picked.
+            var owners = new Dictionary<Guid, bool>();
+            foreach (var batch in overlay.Batches)
+            {
+                for (var index = batch.StartIndex; index < batch.StartIndex + batch.IndexCount; index++)
+                {
+                    var objectId = overlay.Vertices[(int)overlay.Indices[index]].ObjectId;
+                    Assert.Equal(objectId != rigidId, batch.AvatarVolumePicked);
+                    owners[objectId] = batch.AvatarVolumePicked;
+                }
+            }
+
+            Assert.True(owners[avatarId]);
+            Assert.True(owners[riggedId]);
+            Assert.False(owners[rigidId]);
+        }
+
+        [Fact]
+        public void UnloadedSculptDoesNotHoldItsClassicPartOpen()
+        {
+            var scene = new WorldScene();
+            var avatarId = Guid.NewGuid();
+            var sculptId = Guid.NewGuid();
+            scene.AddOrUpdate(CreateAvatar(avatarId));
             scene.AddOrUpdate(CreateAttachment(sculptId, 40) with
             {
-                LocalId = 44,
                 GeometryAssetId = Guid.NewGuid(),
-                // A legacy sculpt (type 1) never carries skin, so it cannot be a mesh-body piece.
+                // A legacy sculpt (type 1) is not a mesh download; its Bakes-on-Mesh face counts at once.
                 GeometryType = 1,
+                FaceMaterials = [new WorldSurfaceMaterial { TextureId = SecondLifeAvatarTextureIds.BakedHead }],
             });
             scene.SetAvatarGeometry(avatarId, CreateGeometry());
             scene.SetAvatarAttachmentTransforms(new Dictionary<Guid, Matrix4x4>
             {
-                [meshBodyId] = Matrix4x4.CreateTranslation(10, 10, 20),
                 [sculptId] = Matrix4x4.CreateTranslation(10, 10, 20),
             });
 
@@ -472,55 +548,38 @@ namespace LibFopSLop.Avalonia.Tests
                 new Vector3(10, 10, 20),
                 64);
 
-            // The failed sculpt must not keep the classic body alive beside a loaded mesh body.
-            Assert.DoesNotContain(overlay.Vertices, vertex => vertex.ObjectId == avatarId);
-            Assert.Contains(overlay.Vertices, vertex => vertex.ObjectId == meshBodyId);
+            var body = BodyVertexHeights(overlay, avatarId);
+            Assert.Equal(3, body.Count);
+            Assert.All(body, height => Assert.True(height < 1.6f, "the head is hidden"));
         }
 
         [Fact]
-        public void LoadedSkinlessMeshAtAvatarCenterDoesNotHoldTheClassicBodyOpen()
+        public void HudAndHiddenAttachmentFacesStillHideTheirParts()
         {
             var scene = new WorldScene();
             var avatarId = Guid.NewGuid();
-            var bodyId = Guid.NewGuid();
-            var rigidId = Guid.NewGuid();
+            var hudId = Guid.NewGuid();
             scene.AddOrUpdate(CreateAvatar(avatarId));
-            scene.AddOrUpdate(CreateAttachment(bodyId, 40) with
+            // updateMeshVisibility walks every attachment point, HUDs included.
+            scene.AddOrUpdate(CreateAttachment(hudId, 33) with
             {
-                Geometry = CreateSkinnedGeometry(),
-                GeometryAssetId = Guid.NewGuid(),
-                GeometryType = 5,
-            });
-            scene.AddOrUpdate(CreateAttachment(rigidId, 40) with
-            {
-                LocalId = 44,
-                // A rigid mesh accessory inside the same Avatar Center linkset: decoded already, no skin.
-                Geometry = new WorldObjectMesh(
-                    [Vector3.Zero, Vector3.UnitX, Vector3.UnitY],
-                    [Vector3.UnitZ, Vector3.UnitZ, Vector3.UnitZ],
-                    [Vector2.Zero, Vector2.UnitX, Vector2.UnitY],
-                    [0, 1, 2]),
-                GeometryAssetId = Guid.NewGuid(),
-                GeometryType = 5,
+                FaceMaterials = [new WorldSurfaceMaterial { TextureId = SecondLifeAvatarTextureIds.BakedHead }],
             });
             scene.SetAvatarGeometry(avatarId, CreateGeometry());
-            scene.SetAvatarAttachmentTransforms(new Dictionary<Guid, Matrix4x4>
-            {
-                [bodyId] = Matrix4x4.CreateTranslation(10, 10, 20),
-                [rigidId] = Matrix4x4.CreateTranslation(10, 10, 20),
-            });
 
-            var overlay = WorldAvatarOverlayBuilder.Build(
-                scene.Capture(),
-                scene.CaptureAvatarGeometry(),
-                new Vector3(10, 10, 20),
-                64);
+            var overlay = WorldAvatarOverlayBuilder.Build(scene.Capture(), scene.CaptureAvatarGeometry(), new Vector3(10, 10, 20), 64);
 
-            // A decoded mesh that legitimately carries no skin is not "still downloading"; the mesh
-            // body is complete, so the classic body must not stay visible underneath it.
-            Assert.DoesNotContain(overlay.Vertices, vertex => vertex.ObjectId == avatarId);
-            Assert.Contains(overlay.Vertices, vertex => vertex.ObjectId == bodyId);
-            Assert.Contains(overlay.Vertices, vertex => vertex.ObjectId == rigidId);
+            Assert.Equal(3, BodyVertexHeights(overlay, avatarId).Count);
+            Assert.DoesNotContain(overlay.Vertices, vertex => vertex.ObjectId == hudId);
+        }
+
+        /// <summary>The bind-pose heights (render Y = SL Z) of the classic body vertices the overlay emitted.</summary>
+        private static List<float> BodyVertexHeights(WorldMesh overlay, Guid avatarId)
+        {
+            return overlay.Vertices
+                .Where(vertex => vertex.ObjectId == avatarId)
+                .Select(vertex => vertex.Position.Y)
+                .ToList();
         }
 
         [Fact]
@@ -589,6 +648,67 @@ namespace LibFopSLop.Avalonia.Tests
             Build();
             Assert.Equal(3, cache.FragmentsBuilt);
             Assert.Equal(5, cache.FragmentsReused);
+        }
+
+        [Fact]
+        public void ExcludedAvatarFragmentsAreRetainedForAGracePeriodWithinTheBudget()
+        {
+            var scene = new WorldScene();
+            var firstId = new Guid("5c5c5c5c-5c5c-5c5c-5c5c-5c5c5c5c5c5c");
+            var secondId = new Guid("6d6d6d6d-6d6d-6d6d-6d6d-6d6d6d6d6d6d");
+            scene.AddOrUpdate(CreateAvatar(firstId));
+            scene.AddOrUpdate(CreateAvatar(secondId) with { LocalId = 43 });
+            scene.SetAvatarGeometry(firstId, CreateGeometry());
+            scene.SetAvatarGeometry(secondId, CreateGeometry());
+            var cache = new WorldAvatarOverlayBuilder.AvatarFragmentCache();
+            var near = Vector3.Zero;
+            var far = new Vector3(5000, 5000, 25);
+            var second = System.Diagnostics.Stopwatch.Frequency;
+
+            WorldMesh Build(Vector3 camera)
+            {
+                return WorldAvatarOverlayBuilder.Build(
+                    scene.Capture(),
+                    scene.CaptureAvatarGeometry(),
+                    camera,
+                    64,
+                    filter: AvatarOverlayFilter.RemoteOnly,
+                    avatarRevisions: scene.CaptureAvatarRevisions(),
+                    fragmentCache: cache);
+            }
+
+            Assert.NotEmpty(Build(near).Vertices);
+            cache.PruneNotIncluded(0);
+            Assert.Equal(2, cache.FragmentsBuilt);
+
+            // The camera sweeps away: nothing is drawn, but both fragments survive the prune.
+            Assert.Empty(Build(far).Vertices);
+            cache.PruneNotIncluded(second);
+            Assert.Equal(2, cache.CachedFragments);
+            Assert.Equal(2, cache.RetainedExcludedFragments);
+
+            // Back within the grace period: replayed, not re-tessellated.
+            Assert.NotEmpty(Build(near).Vertices);
+            cache.PruneNotIncluded(2 * second);
+            Assert.Equal(2, cache.FragmentsBuilt);
+            Assert.Equal(2, cache.FragmentsReused);
+            Assert.Equal(0, cache.RetainedExcludedFragments);
+
+            // Excluded past the grace period: dropped.
+            Build(far);
+            cache.PruneNotIncluded(3 * second);
+            Assert.Equal(2, cache.CachedFragments);
+            cache.PruneNotIncluded(40 * second);
+            Assert.Equal(0, cache.CachedFragments);
+
+            // A zero budget drops excluded fragments immediately.
+            Build(near);
+            cache.PruneNotIncluded(50 * second);
+            Assert.Equal(2, cache.CachedFragments);
+            cache.RetentionByteBudget = 0;
+            Build(far);
+            cache.PruneNotIncluded(51 * second);
+            Assert.Equal(0, cache.CachedFragments);
         }
 
         [Fact]
@@ -804,6 +924,41 @@ namespace LibFopSLop.Avalonia.Tests
                 overlay.Batches.Where(batch => batch.Material.TextureId == textureId),
                 batch => Assert.Equal(WorldAlphaMode.Blend, batch.Material.AlphaMode));
             Assert.DoesNotContain(overlay.Batches, batch => batch.Material.TextureId == textureId && batch.Material.AlphaMode == WorldAlphaMode.Opaque);
+        }
+
+        [Fact]
+        public void RiggedBlendAttachmentsStayApartInDescendingAttachmentOrder()
+        {
+            // O2: each worn attachment's rigged alpha is its own batch, emitted highest attachment
+            // point first and, within a point, the later (higher local id) attachment first, so the
+            // viewport's build-order rigged pass matches LLSpatialGroup::CompareRenderOrder.
+            var scene = new WorldScene();
+            var avatarId = Guid.NewGuid();
+            var blend = new WorldSurfaceMaterial { AlphaMode = WorldAlphaMode.Blend, AutoDetectAlpha = false };
+            scene.AddOrUpdate(CreateAvatar(avatarId));
+            var first = Guid.NewGuid();
+            var upper = Guid.NewGuid();
+            var later = Guid.NewGuid();
+            foreach (var (id, point, localId) in new[] { (first, (byte)2, 50u), (upper, (byte)5, 51u), (later, (byte)2, 52u) })
+            {
+                scene.AddOrUpdate(CreateAttachment(id, point) with
+                {
+                    LocalId = localId,
+                    Geometry = CreateSkinnedGeometry(),
+                    FaceMaterials = [blend],
+                });
+            }
+
+            var overlay = WorldAvatarOverlayBuilder.Build(scene.Capture(), scene.CaptureAvatarGeometry(), new Vector3(10, 10, 20), 64);
+
+            var order = overlay.Batches
+                .Where(batch => batch.Material.AlphaMode == WorldAlphaMode.Blend)
+                .Select(batch => overlay.Vertices[(int)overlay.Indices[batch.StartIndex]].ObjectId)
+                .ToArray();
+            Assert.Equal(new[] { upper, later, first }, order);
+            Assert.Equal(
+                WorldAvatarOverlayBuilder.AttachmentRenderOrder(5, 51),
+                Math.Max(WorldAvatarOverlayBuilder.AttachmentRenderOrder(2, 52), WorldAvatarOverlayBuilder.AttachmentRenderOrder(5, 51)));
         }
 
         [Fact]
@@ -1057,10 +1212,11 @@ namespace LibFopSLop.Avalonia.Tests
                 jellyAvatars: new Dictionary<Guid, Vector4> { [avatarId] = tint },
                 jellyRevision: 1);
 
-            // The attachment is gone and the system body is drawn flat/unlit in the muted colour.
+            // The attachment is gone and the system body is drawn in the muted colour, lit like the
+            // official impostor (not fullbright).
             Assert.Equal(6, jelly.Indices.Length);
             var batch = Assert.Single(jelly.Batches);
-            Assert.True(batch.Material.Fullbright);
+            Assert.False(batch.Material.Fullbright);
             Assert.Equal(tint.X, batch.Material.Color.X, 4);
             Assert.Equal(tint.Y, batch.Material.Color.Y, 4);
             Assert.Equal(tint.Z, batch.Material.Color.Z, 4);

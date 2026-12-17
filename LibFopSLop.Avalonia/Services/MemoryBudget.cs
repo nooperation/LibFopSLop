@@ -46,7 +46,8 @@ namespace LibFopSLop.Avalonia.Services
         long MemoryLoadBytes,
         long HighMemoryLoadThresholdBytes,
         long ProcessBytes,
-        int Gen2Collections);
+        int Gen2Collections,
+        long LargeObjectFragmentedBytes = 0);
 
     /// <summary>Supplies <see cref="MemoryStatus"/> samples; replaced in tests.</summary>
     public interface IMemoryStatusProvider
@@ -73,7 +74,10 @@ namespace LibFopSLop.Avalonia.Services
                 info.MemoryLoadBytes,
                 info.HighMemoryLoadThresholdBytes,
                 Math.Max(info.TotalCommittedBytes, Environment.WorkingSet),
-                GC.CollectionCount(2));
+                GC.CollectionCount(2),
+                // GenerationInfo[3] is the large object heap: free space left by released mesh/overlay arrays
+                // that only a compacting collection returns.
+                info.GenerationInfo.Length > 3 ? info.GenerationInfo[3].FragmentationAfterBytes : 0);
         }
     }
 
@@ -117,6 +121,21 @@ namespace LibFopSLop.Avalonia.Services
         /// budget; below it the pause would buy too little.
         /// </summary>
         public double RequestedCompactionMinimumRatio { get; init; } = 0.5;
+
+        /// <summary>
+        /// A requested compaction also runs when the large object heap holds at least this much free
+        /// space, whatever the process figure: released crowd/static arrays otherwise keep gigabytes
+        /// committed until a compacting GC (live: 2 GB freed, working set 5.9 → 4.2 GB).
+        /// </summary>
+        public long RequestedCompactionFragmentationBytes { get; init; } = 1024L * 1024 * 1024;
+
+        /// <summary>
+        /// After this long without user input (<see cref="MemoryBudget.NotifyUserActivity"/>), a large object
+        /// heap holding <see cref="RequestedCompactionFragmentationBytes"/> of free space is compacted, once
+        /// per idle period. The ~1 s pause then lands while nobody is steering, instead of as a Critical
+        /// pressure compaction in the middle of a walk. Zero disables it.
+        /// </summary>
+        public TimeSpan IdleCompactionDelay { get; init; } = TimeSpan.FromSeconds(20);
 
         /// <summary>
         /// Environment overrides: <c>LIBFOPSLOP_MEMORY_BUDGET_MB</c> (absolute budget in MB),
@@ -257,6 +276,8 @@ namespace LibFopSLop.Avalonia.Services
         private long _levelChanges;
         private string? _requestedCompactionReason;
         private long _requestedCompactions;
+        private long _lastUserActivity;
+        private long _idleCompactionActivity = long.MinValue;
         private long _requestedCompactionsSkipped;
         private string? _lastCompactionReason;
 
@@ -276,6 +297,7 @@ namespace LibFopSLop.Avalonia.Services
             _options = options;
             _provider = provider;
             _time = time;
+            _lastUserActivity = time.GetTimestamp();
             _compact = compact ?? CompactHeap;
             _compactionInterval = options.CompactionInterval;
         }
@@ -428,6 +450,7 @@ namespace LibFopSLop.Avalonia.Services
             try
             {
                 Evaluate();
+                RequestIdleCompaction();
                 RunRequestedCompaction();
             }
             catch (Exception exception)
@@ -580,6 +603,41 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
+        /// <summary>
+        /// Records user input (pointer, key, wheel). Cheap enough for every pointer move; safe from any thread.
+        /// </summary>
+        public void NotifyUserActivity()
+        {
+            Volatile.Write(ref _lastUserActivity, _time.GetTimestamp());
+        }
+
+        private void RequestIdleCompaction()
+        {
+            if (_options.IdleCompactionDelay <= TimeSpan.Zero)
+            {
+                return;
+            }
+
+            var activity = Volatile.Read(ref _lastUserActivity);
+            lock (_gate)
+            {
+                var now = _time.GetTimestamp();
+                if (_idleCompactionActivity == activity
+                    || _requestedCompactionReason is not null
+                    || _lastStatus.LargeObjectFragmentedBytes < _options.RequestedCompactionFragmentationBytes
+                    || _time.GetElapsedTime(activity, now) < _options.IdleCompactionDelay
+                    || (_hasCompacted == true
+                        && _time.GetElapsedTime(_lastCompactionTimestamp, now) < _options.RequestedCompactionInterval))
+                {
+                    return;
+                }
+
+                // One attempt per idle period: new input is needed before the next one.
+                _idleCompactionActivity = activity;
+                _requestedCompactionReason = "idle";
+            }
+        }
+
         private void RunRequestedCompaction()
         {
             string reason;
@@ -598,8 +656,9 @@ namespace LibFopSLop.Avalonia.Services
                 now = _time.GetTimestamp();
                 var recent = _hasCompacted == true
                     && _time.GetElapsedTime(_lastCompactionTimestamp, now) < _options.RequestedCompactionInterval;
-                var worthwhile = _budgetBytes > 0
-                    && status.ProcessBytes >= _budgetBytes * _options.RequestedCompactionMinimumRatio;
+                var worthwhile = (_budgetBytes > 0
+                        && status.ProcessBytes >= _budgetBytes * _options.RequestedCompactionMinimumRatio)
+                    || status.LargeObjectFragmentedBytes >= _options.RequestedCompactionFragmentationBytes;
                 if (_options.TrimmingEnabled == false || recent == true || worthwhile == false)
                 {
                     _requestedCompactionsSkipped++;

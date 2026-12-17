@@ -114,6 +114,21 @@ public partial class MainWindow : Window
         _hoverTipRefreshTimer.Tick += (_, _) => RefreshHoverTip();
         AddHandler(KeyDownEvent, OnWindowKeyDown, RoutingStrategies.Tunnel);
         AddHandler(KeyUpEvent, OnWindowKeyUp, RoutingStrategies.Tunnel);
+        // Any input defers the memory budget's idle compaction (a ~1 s pause) until the user stops.
+        AddHandler(KeyDownEvent, (_, _) => MemoryBudget.Shared.NotifyUserActivity(), RoutingStrategies.Tunnel, handledEventsToo: true);
+        AddHandler(PointerMovedEvent, (_, _) => MemoryBudget.Shared.NotifyUserActivity(), RoutingStrategies.Tunnel, handledEventsToo: true);
+        AddHandler(PointerPressedEvent, (_, _) => MemoryBudget.Shared.NotifyUserActivity(), RoutingStrategies.Tunnel, handledEventsToo: true);
+        AddHandler(PointerWheelChangedEvent, (_, _) => MemoryBudget.Shared.NotifyUserActivity(), RoutingStrategies.Tunnel, handledEventsToo: true);
+        // A held movement key need not auto-repeat; walking or flying still counts as activity.
+        var heldKeyActivityTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(5) };
+        heldKeyActivityTimer.Tick += (_, _) =>
+        {
+            if (_worldHeldKeys.Count > 0)
+            {
+                MemoryBudget.Shared.NotifyUserActivity();
+            }
+        };
+        heldKeyActivityTimer.Start();
         CenterTabs.SelectionChanged += OnCenterTabsSelectionChanged;
         Activated += (_, _) =>
         {

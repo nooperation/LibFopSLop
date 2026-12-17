@@ -51,6 +51,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private int _casSharpnessIndex;
         private int _antiAliasingIndex;
         private bool _depthOfField;
+        private bool _screenSpaceReflections;
 
         private static readonly double[] ScaleValues = [1.0, 1.25, 1.5, 1.75, 2.0];
         private static readonly int[] NeighborRegionValues = [0, 1, 2, 3, 4, 5, 6, 7, 8];
@@ -98,6 +99,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _casSharpnessIndex = NearestCasSharpnessIndex(settings.WorldCasSharpness);
             _antiAliasingIndex = Math.Clamp(settings.WorldAntiAliasing, 0, 2);
             _depthOfField = settings.WorldDepthOfField;
+            _screenSpaceReflections = settings.WorldScreenSpaceReflections;
 
             var voices = new List<string> { "(System default voice)" };
             voices.AddRange(AnnouncementService.GetInstalledVoices());
@@ -315,6 +317,13 @@ namespace LibFopSLop.Avalonia.ViewModels
             set => SetProperty(ref _depthOfField, value);
         }
 
+        /// <summary>Official RenderScreenSpaceReflections: previous-frame screen-space glossy reflections.</summary>
+        public bool ScreenSpaceReflections
+        {
+            get => _screenSpaceReflections;
+            set => SetProperty(ref _screenSpaceReflections, value);
+        }
+
         public bool AnnounceChat
         {
             get => _announceChat;
@@ -458,6 +467,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             settings.WorldCasSharpness = CasSharpnessValues[CasSharpnessIndex];
             settings.WorldAntiAliasing = AntiAliasingIndex;
             settings.WorldDepthOfField = DepthOfField;
+            settings.WorldScreenSpaceReflections = ScreenSpaceReflections;
             settings.AnnounceChat = AnnounceChat;
             settings.AnnounceInstantMessages = AnnounceInstantMessages;
             settings.AnnounceSystemMessages = AnnounceSystemMessages;

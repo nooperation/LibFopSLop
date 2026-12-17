@@ -22,6 +22,10 @@
 .PARAMETER Particles
   Sets LIBFOPSLOP_WORLD_FIXTURE_PARTICLES (live particle target; 0 omits it).
 
+.PARAMETER Alpha
+  Sets LIBFOPSLOP_WORLD_FIXTURE_ALPHA: interleaved tinted glass panes and two particle emitters in front
+  of the spawn camera for alpha-order checks; values above 1 add an N×N grid of pane stacks.
+
 .PARAMETER Moving
   Sets LIBFOPSLOP_WORLD_FIXTURE_MOVING=1.
 
@@ -45,6 +49,7 @@ param(
     [int]$Density = 0,
     [int]$Avatars = 0,
     [int]$Particles = 0,
+    [int]$Alpha = 0,
     [switch]$Moving,
     [switch]$Edit,
     [switch]$Foliage,
@@ -66,6 +71,7 @@ $env:LIBFOPSLOP_DIAGNOSTICS_PORT = [string]$Port
 if ($Density -gt 0) { $env:LIBFOPSLOP_WORLD_FIXTURE_DENSITY = [string]$Density }
 if ($Avatars -gt 0) { $env:LIBFOPSLOP_WORLD_FIXTURE_AVATARS = [string]$Avatars }
 if ($Particles -gt 0) { $env:LIBFOPSLOP_WORLD_FIXTURE_PARTICLES = [string]$Particles }
+if ($Alpha -gt 0) { $env:LIBFOPSLOP_WORLD_FIXTURE_ALPHA = [string]$Alpha }
 if ($Moving) { $env:LIBFOPSLOP_WORLD_FIXTURE_MOVING = '1' }
 if ($Edit) { $env:LIBFOPSLOP_WORLD_FIXTURE_EDIT = '1' }
 if ($Foliage) { $env:LIBFOPSLOP_WORLD_FIXTURE_FOLIAGE = '1' }

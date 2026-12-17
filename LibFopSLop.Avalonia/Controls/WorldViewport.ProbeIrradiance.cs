@@ -28,6 +28,16 @@ namespace LibFopSLop.Avalonia.Controls
         private bool _probeIrradianceUnavailable;
         private bool _probeIrradianceEnabled = true;
         private long _probeIrradianceUpdates;
+        // R28: each region probe slot and the default probe capture a second, irradiance-pass cube
+        // (uIrradiancePass: ambient off, probe radiance halved) after their six radiance faces; the
+        // cosine convolution reads it instead of the radiance capture.
+        private readonly uint[] _probeIrradianceCaptureCubes = new uint[2];
+        private readonly int[] _probeIrradianceCaptureSizes = new int[2];
+        private uint _defaultProbeIrradianceCube;
+        private int _defaultProbeIrradianceSize;
+        private int _irradiancePassLocation = -1;
+        // Irradiance-pass faces captured since start (diagnostics).
+        private long _probeIrradiancePassFaces;
 
         internal static IReadOnlyList<(string Name, string VertexShader, string FragmentShader)> GetProbeIrradianceShaderSources(GlProfileType profileType)
         {
@@ -59,6 +69,17 @@ namespace LibFopSLop.Avalonia.Controls
                     if (face == 4) { return vec3(s, -t, 1.0); }
                     return vec3(-s, -t, -1.0);
                 }
+                // The official irradiance pass renders the sky with blue_horizon/blue_density replaced by
+                // their HSL lightness (llsettingsvo.cpp draw_color, RenderDesaturateIrradiance) so the
+                // ambient light is not tinted blue. This port has one capture per cube, so sky texels
+                // (written with alpha 0 by the probe sky pass; geometry writes 1) are desaturated to
+                // their HSL lightness here instead.
+                vec3 irradianceSource(vec3 direction)
+                {
+                    vec4 radiance = textureLod(uSourceCube, direction, uSampleLod);
+                    float lightness = (max(radiance.r, max(radiance.g, radiance.b)) + min(radiance.r, min(radiance.g, radiance.b))) * 0.5;
+                    return mix(radiance.rgb, vec3(lightness), clamp(1.0 - radiance.a, 0.0, 1.0));
+                }
                 vec3 irradiance(vec3 normal)
                 {
                     // Cosine-weighted hemisphere sampling: a uniform average over samples drawn with
@@ -78,7 +99,7 @@ namespace LibFopSLop.Avalonia.Controls
                         vec3 direction = tangent * (cos(phi) * sinTheta)
                             + bitangent * (sin(phi) * sinTheta)
                             + normal * cosTheta;
-                        sum += textureLod(uSourceCube, direction, uSampleLod).rgb;
+                        sum += irradianceSource(direction);
                     }
                     return sum / float(sampleCount);
                 }
@@ -88,8 +109,8 @@ namespace LibFopSLop.Avalonia.Controls
                     if (uMode == 0)
                     {
                         // Scratch copy of level 0 so the convolution can sample the cube while
-                        // writing into the same cube's top mip levels.
-                        outputColor = vec4(textureLod(uSourceCube, direction, 0.0).rgb, 1.0);
+                        // writing into the same cube's top mip levels; alpha keeps the sky marker.
+                        outputColor = textureLod(uSourceCube, direction, 0.0);
                     }
                     else
                     {
@@ -208,7 +229,11 @@ namespace LibFopSLop.Avalonia.Controls
         /// levels 4-6 are 16+4+1 texels per face, and larger capture sizes use the same three
         /// relative levels.
         /// </summary>
-        private void UpdateProbeIrradiance(OpenGlApi api, uint cubeTexture, int size)
+        /// <param name="sourceCube">
+        /// The probe's separate irradiance-pass capture (ambient off, probe radiance halved; R28), with a
+        /// mip chain. When 0, the captured radiance cube's level 0 is copied and convolved instead.
+        /// </param>
+        private void UpdateProbeIrradiance(OpenGlApi api, uint cubeTexture, int size, uint sourceCube = 0)
         {
             if (_probeIrradianceEnabled == false || size < 8 || EnsureProbeIrradianceResources(api, size) == false)
             {
@@ -222,7 +247,8 @@ namespace LibFopSLop.Avalonia.Controls
                 return;
             }
 
-            var stageStart = Stopwatch.GetTimestamp();            api.BindVertexArray(_skyVertexArray);
+            var stageStart = Stopwatch.GetTimestamp();
+            api.BindVertexArray(_skyVertexArray);
             api.Disable(OpenGlApi.DepthTest);
             api.Disable(OpenGlApi.Blend);
             api.DepthMask(false);
@@ -236,7 +262,7 @@ namespace LibFopSLop.Avalonia.Controls
             // different texture (the final passes render into the captured cube itself).
             api.BindFramebuffer(OpenGlApi.Framebuffer, _probeIrradianceFramebuffer);
             api.Viewport(0, 0, size, size);
-            for (var face = 0; face < 6; face++)
+            for (var face = 0; sourceCube == 0 && face < 6; face++)
             {
                 api.FramebufferTexture2D!(
                     OpenGlApi.Framebuffer,
@@ -262,7 +288,7 @@ namespace LibFopSLop.Avalonia.Controls
                 var mipSize = Math.Max(1, size >> level);
                 api.Viewport(0, 0, mipSize, mipSize);
                 api.ActiveTexture(OpenGlApi.Texture0);
-                api.BindTexture(OpenGlApi.CubeMap, _probeIrradianceScratchCube);
+                api.BindTexture(OpenGlApi.CubeMap, sourceCube != 0 ? sourceCube : _probeIrradianceScratchCube);
                 api.Uniform1i(_probeIrradianceModeLocation, 1);
                 for (var face = 0; face < 6; face++)
                 {
@@ -292,6 +318,38 @@ namespace LibFopSLop.Avalonia.Controls
 
         private long _probeIrradianceLastMilliseconds;
 
+        /// <summary>
+        /// Creates (or keeps) an RGBA8 cube with a full mip chain for a probe's irradiance-pass capture
+        /// (R28). The convolution samples its blurred mips.
+        /// </summary>
+        private static uint EnsureIrradianceCaptureCube(OpenGlApi api, ref uint cube, ref int cubeSize, int size)
+        {
+            if (cube != 0 && cubeSize == size)
+            {
+                return cube;
+            }
+
+            if (cube != 0)
+            {
+                api.DeleteTextures(1, ref cube);
+            }
+
+            api.GenTextures(1, out cube);
+            api.BindTexture(OpenGlApi.CubeMap, cube);
+            for (var face = 0; face < 6; face++)
+            {
+                api.TexImage2D(OpenGlApi.CubeMapPositiveX + (uint)face, 0, OpenGlApi.Rgba, size, size, 0, OpenGlApi.Rgba, OpenGlApi.UnsignedByte, IntPtr.Zero);
+            }
+
+            api.TexParameteri(OpenGlApi.CubeMap, OpenGlApi.TextureMinFilter, OpenGlApi.LinearMipmapLinear);
+            api.TexParameteri(OpenGlApi.CubeMap, OpenGlApi.TextureMagFilter, OpenGlApi.Linear);
+            api.TexParameteri(OpenGlApi.CubeMap, OpenGlApi.TextureWrapS, (int)OpenGlApi.ClampToEdge);
+            api.TexParameteri(OpenGlApi.CubeMap, OpenGlApi.TextureWrapT, (int)OpenGlApi.ClampToEdge);
+            api.GenerateMipmap?.Invoke(OpenGlApi.CubeMap);
+            cubeSize = size;
+            return cube;
+        }
+
         private void DeleteProbeIrradianceScratch(OpenGlApi api)
         {
             if (_probeIrradianceScratchCube != 0)
@@ -306,6 +364,24 @@ namespace LibFopSLop.Avalonia.Controls
         private void DeleteProbeIrradianceResources(OpenGlApi api)
         {
             DeleteProbeIrradianceScratch(api);
+            for (var slot = 0; slot < _probeIrradianceCaptureCubes.Length; slot++)
+            {
+                if (_probeIrradianceCaptureCubes[slot] != 0)
+                {
+                    api.DeleteTextures(1, ref _probeIrradianceCaptureCubes[slot]);
+                }
+
+                _probeIrradianceCaptureCubes[slot] = 0;
+                _probeIrradianceCaptureSizes[slot] = 0;
+            }
+
+            if (_defaultProbeIrradianceCube != 0)
+            {
+                api.DeleteTextures(1, ref _defaultProbeIrradianceCube);
+            }
+
+            _defaultProbeIrradianceCube = 0;
+            _defaultProbeIrradianceSize = 0;
             if (_probeIrradianceFramebuffer != 0 && api.DeleteFramebuffers is not null)
             {
                 api.DeleteFramebuffers(1, ref _probeIrradianceFramebuffer);
