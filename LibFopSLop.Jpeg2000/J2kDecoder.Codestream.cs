@@ -1,4 +1,4 @@
-// Port of OpenJPEG j2k.c (decoder: header/marker parsing, tile-part collection, image update) (see UPSTREAM.md).
+// Port of OpenJPEG j2k.c (decoder: header/marker parsing, tile-part collection, image update) (see docs/jpeg2000-upstream.md).
 // Copyright (c) 2002-2014, Universite catholique de Louvain (UCL), Belgium, and the OpenJPEG contributors.
 // SPDX-License-Identifier: BSD-2-Clause (see LICENSE-OpenJPEG.txt)
 
@@ -425,7 +425,7 @@ internal sealed unsafe partial class J2kDecoder
         tccp.CblkSty = p[3];
         if ((tccp.CblkSty & (J2k.CblkStyHt | J2k.CblkStyHtMixed)) != 0)
         {
-            // Upstream decodes HT code-blocks with ht_dec.c; that port is out of scope (see UPSTREAM.md).
+            // Upstream decodes HT code-blocks with ht_dec.c; that port is out of scope (see docs/jpeg2000-upstream.md).
             throw Fail("High-throughput code-blocks are not supported.");
         }
         tccp.QmfbId = p[4];

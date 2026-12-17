@@ -7,7 +7,7 @@
     Drives the World viewport through scripted scenarios with the diagnostics input actions and reports,
     for each one, the frame interval p50/p95/max, hitches over the 16.7 ms budget, and the CPU stage
     that dominated the worst frames (from /frames). Run it after login has settled, for example after
-    agent-temp/start-live-viewer.ps1 or tools/start-world-fixture.ps1, so regressions in orbiting,
+    tools/start-live-viewer.ps1 or tools/start-world-fixture.ps1, so regressions in orbiting,
     zooming, clicking, walking or turning show up as numbers rather than impressions.
 
     Scenarios:

@@ -1,6 +1,6 @@
 // Minimal lossless JPEG 2000 encoder. The MQ coder, packet-header bit writer, tag trees, packet header layout,
 // reversible 5/3 forward transform, RCT and marker values follow OpenJPEG's encoder (mqc.c, bio.c, tgt.c, t2.c,
-// dwt.c, mct.c, j2k.c; see UPSTREAM.md); tier-1 implements the same EBCOT passes and contexts as t1.c.
+// dwt.c, mct.c, j2k.c; see docs/jpeg2000-upstream.md); tier-1 implements the same EBCOT passes and contexts as t1.c.
 // Copyright (c) 2002-2014, Universite catholique de Louvain (UCL), Belgium, and the OpenJPEG contributors.
 // SPDX-License-Identifier: BSD-2-Clause (see LICENSE-OpenJPEG.txt)
 

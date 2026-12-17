@@ -24,10 +24,11 @@
     waterfogoff, pointshadowsoff, spotshadowsoff, dirshadowsoff
                 investigation only: the water view with one water/shadow input disabled, for A/Bs
 
-  A view may also have a second accepted baseline named `<view>-alt.png`. The water surface currently
-  has two stable session states whose difference is not yet root-caused (see renderer-todo.md); while
-  that is open, a capture passes when it matches either the primary or the alt baseline within the
-  tolerances, and any third behaviour still fails both with the per-baseline details printed.
+  A view may also have a second accepted baseline named `<view>-alt.png`. It was added for a
+  two-state session bug (a stale directional shadow-map cache, since fixed; see
+  docs/archive/todo/renderer-todo.md); a capture passes when it matches either the primary or the alt
+  baseline within the tolerances, and any third behaviour still fails both with the per-baseline
+  details printed.
 
   The script needs the fixture viewer already running; start it with `tools/start-world-fixture.ps1`, which
   sets LIBFOPSLOP_WORLD_FIXTURE=1, an isolated settings file and the diagnostics port, so captures do not depend on
@@ -126,7 +127,7 @@ $viewDefinitions = @{
             '{"action":"press","x":460,"y":200,"button":"left","modifiers":"Control"}'
         )
     }
-    # Investigation view for the open two-state water bug (renderer-todo.md): the water-surface pixels
+    # Investigation view from the (fixed) two-state water bug (docs/archive/todo/renderer-todo.md): the water-surface pixels
     # show the depth-copy sample (red), shoreline fade (green) and distortion strength (blue). Not part
     # of the default set; compare -Views water,waterdepth across sessions.
     waterdepth = @{
@@ -418,9 +419,9 @@ foreach ($view in $Views) {
     $detail = [RenderRegressionDiff]::Run($baselinePath, $currentPath, [ref]$mean, [ref]$changedFraction, [ref]$maximum)
     $pass = ($detail -notlike 'size-mismatch*') -and ($mean -le $MeanTolerance) -and ($changedFraction -le $ChangedTolerance)
 
-    # A view may have a second accepted baseline (`<view>-alt.png`). The water surface currently has two
-    # stable session states whose difference is not yet root-caused (see renderer-todo.md); until it is
-    # fixed, either known-good render passes, while any third behaviour still fails both.
+    # A view may have a second accepted baseline (`<view>-alt.png`), added for the fixed two-state shadow
+    # cache bug (docs/archive/todo/renderer-todo.md); either known-good render passes, while any third
+    # behaviour still fails both.
     $usedAlt = $false
     if (-not $pass) {
         $altBaselinePath = Join-Path $BaselineDirectory ($view + '-alt.png')

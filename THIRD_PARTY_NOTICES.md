@@ -20,6 +20,30 @@ project's source files remain the canonical reference for their licensed behavio
 
 This project is not affiliated with, sponsored by, or endorsed by Linden Research, Inc.
 
+## Viewer character assets
+
+The files under `LibFopSLop.Avalonia/Character/Assets/` are the Second Life avatar character data from the official
+viewer source tree (`newview/character`):
+
+- `avatar_skeleton.xml` - joint hierarchy, pivots, collision volumes and attachment points
+- `avatar_lad.xml` - visual parameters, skeletal distortions, morph targets, layers and drivers
+- `avatar_*.llm` - Linden Binary Mesh base bodies and LODs
+- `Layers/*.tga` - the monochrome alpha masks referenced by `avatar_lad.xml` layer parameters
+
+They were copied without modification. The viewer source distributes these files with the
+GNU Lesser General Public License, version 2.1. A copy of that license is included at
+`LibFopSLop.Avalonia/Character/Assets/COPYING-LGPL-2.1.txt`.
+
+Copyright (C) 2001-2025 Linden Research, Inc. All rights reserved except as licensed.
+
+These assets are data from the viewer distribution, not code from this project. Code in
+`LibFopSLop.Avalonia/Character` that reads them is a clean-room C# implementation of the documented file
+formats.
+
+Other viewer data files copied unmodified under the same terms: the terrain alpha ramp
+`LibFopSLop.Avalonia/Shaders/alpha_gradient_2d.bin` and the default particle texture (`pixiesmall.j2c`)
+embedded as base64 in `LibFopSLop.Avalonia/World/WorldDefaultParticleTexture.cs`.
+
 ## SMAA anti-aliasing
 
 The SMAA (Subpixel Morphological Anti-Aliasing) shaders and lookup tables in
@@ -53,7 +77,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ## OpenJPEG
 
 `LibFopSLop.Jpeg2000` is a C# port of the OpenJPEG JPEG 2000 decoder
-(https://github.com/uclouvain/openjpeg, pinned commit recorded in `LibFopSLop.Jpeg2000/UPSTREAM.md`),
+(https://github.com/uclouvain/openjpeg, pinned commit recorded in `docs/jpeg2000-upstream.md`),
 distributed under the 2-clause BSD license:
 
 ```

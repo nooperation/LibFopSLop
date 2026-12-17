@@ -32,7 +32,7 @@ public sealed class Jpeg2000Bitmap
 
 /// <summary>
 /// Decoder for raw JPEG 2000 codestreams (J2C, as used by Second Life textures), a C# port of the OpenJPEG
-/// decoder (see UPSTREAM.md). Thread-safe: each thread uses its own decoder state with reusable buffers.
+/// decoder (see docs/jpeg2000-upstream.md). Thread-safe: each thread uses its own decoder state with reusable buffers.
 /// </summary>
 public static class Jpeg2000Decoder
 {

@@ -1,5 +1,5 @@
 // Port of OpenJPEG mct.c (decoder: opj_mct_decode, opj_mct_decode_real) and the DC level shift of
-// tcd.c (opj_tcd_dc_level_shift_decode) (see UPSTREAM.md).
+// tcd.c (opj_tcd_dc_level_shift_decode) (see docs/jpeg2000-upstream.md).
 // Copyright (c) 2002-2014, Universite catholique de Louvain (UCL), Belgium, and the OpenJPEG contributors.
 // SPDX-License-Identifier: BSD-2-Clause (see LICENSE-OpenJPEG.txt)
 

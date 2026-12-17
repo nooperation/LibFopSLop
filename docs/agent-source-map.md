@@ -1,8 +1,8 @@
 # Agent source map
 
-Last checked against the working tree: 2026-12-13. Paths are repo-relative. This is a routing index,
-not a specification. There is no `AGENTS.md` or `CLAUDE.md` map in the repository; use this file with
-the READMEs and TODO logs.
+Last checked against the working tree: 2026-12-16. Paths are repo-relative. This is the agent entry
+point: a routing index, not a specification. All documentation lives in `docs/` except the root
+`README.md` (library overview) and `THIRD_PARTY_NOTICES.md` (licences). Start here, then follow section 4.
 
 ## 1. Top-level projects and directories
 
@@ -14,9 +14,10 @@ the READMEs and TODO logs.
 | `LibFopSLop.Avalonia.Tests/` | xUnit tests for viewer math, scene/geometry, picking, view models, services and shader source assembly. Has `InternalsVisibleTo` from the app. |
 | `LibFopSLop.Tests/` | xUnit tests for protocol/client: `SimulatorFixture` (offline UDP simulator), `GridFixture` (login/HTTP test data), `SessionTests.<Feature>.cs`, codec/wire tests. |
 | `LibFopSLop.LiveTests/` | Console live-grid checks, one `Features/<Name>Checks.cs` per `--feature`; asserts peer-observable outcomes using smoke accounts. |
+| `LibFopSLop.Jpeg2000/` | In-tree C# port of the OpenJPEG decoder plus our lossless encoder; byte-exact against `opj_decompress`. Upstream mapping: `docs/jpeg2000-upstream.md`. Tests in `LibFopSLop.Jpeg2000.Tests/`. |
 | `LibFopSLop.Cli/` | Console smoke/CLI harness for library login, chat, groups, inventory and movement. |
 | `tools/` | PowerShell launchers, diagnostics CLI, render regression/benchmarks and UI Automation smoke tests. |
-| `docs/` | Protocol audits, coverage ledgers, design memos, API references and the accessibility guide. |
+| `docs/` | Agent docs (section 4), generated coverage ledgers, open todo lists, and `docs/archive/` (completed work logs and superseded audits). |
 | `agent-temp/` | Gitignored scratch: captures, JSON probes, logs and render baselines. `session-state/` is likewise gitignored. Never put product source here. |
 
 ## 2. Where to look for X
@@ -40,7 +41,7 @@ Paths beginning `Controls/`, `World/`, `Character/`, `ViewModels/`, `Views/`, `S
 | Other view models | `ViewModels/PreferencesViewModel.cs`, `ObjectsViewModel.cs`, `InventoryViewModel.cs`, `MapViewModel.cs`, `ProfileViewModel.cs`, `GroupWindowViewModel.cs`, `ItemPropertiesViewModel.cs`, `ObjectContentsViewModel.cs` | Settings UI, windows and feature-specific state. Views are in `Views/*.axaml.cs`; shell is `MainWindow.axaml.cs` at the app root. |
 | Diagnostics server | `LibFopSLop.Avalonia/Services/DiagnosticsServer.cs` | `RouteAsync` holds the GET route table; `HandleInputAsync` holds `/input` action dispatch (early-return blocks plus a `switch (action)`). |
 | Diagnostics plumbing | `Services/DiagnosticsHub.cs`, `Services/DiagnosticsTraceListener.cs` | Env enable/port/token/log, 4096-event ring, `Record(category, message, data)`; traces surface under `trace`. |
-| Diagnostics action helpers | `ViewModels/MainViewModel.ContextMenuDiagnostics.cs`, `tools/sl.ps1` | `contextMenu` snapshot; `sl.ps1` is the one-line `status`/`get`/`do`/`wait`/`events`/`shot` CLI. Endpoint catalogue: Avalonia README, "Renderer diagnostics". |
+| Diagnostics action helpers | `ViewModels/MainViewModel.ContextMenuDiagnostics.cs`, `tools/sl.ps1` | `contextMenu` snapshot; `sl.ps1` is the one-line `status`/`get`/`do`/`wait`/`events`/`shot` CLI. Endpoint and action catalogue: `docs/viewer.md`; the source of truth is `DiagnosticsServer.cs`. |
 | Input | `LibFopSLop.Avalonia/Input/WorldKeyboardBindings.cs`, `WorldCameraInput.cs`, `WorldFlycamInput.cs`, `MouselookPointer.cs`, `GestureKeyboard.cs` | World key bindings, held camera/flycam flags, mouselook recentering, gesture key mapping. |
 | Video/preferences settings | `Services/ViewerSettings.cs`, `ViewModels/PreferencesViewModel.cs`, `Views/PreferencesWindow.axaml.cs` | Persisted settings model (quality, draw distance, render scale, HDR, AA, DoF, CAS, tags, impostors, complexity) and its UI. Settings file: `%LOCALAPPDATA%\LibFopSLop\viewer\settings.json`. |
 | Client session core | `LibFopSLop.Client/ClientSession.cs`, `LibFopSLop.Client/SecondLifeClient.cs`, `LibFopSLop.Avalonia/Services/SlSessionService.cs` | Session state/handlers, public client surface, and the viewer's event-marshalling wrapper. |
@@ -50,12 +51,12 @@ Paths beginning `Controls/`, `World/`, `Character/`, `ViewModels/`, `Views/`, `S
 | Protocol wire messages | `LibFopSLop.Protocol/Wire/SimMessages.cs`, `SimMessages.<Area>.cs` | Message structs/codecs grouped by area; `SimMessages.Fields.cs`, `SimTextureEntry.cs`, `SimParticles.cs`, `SimExtraParams.cs`. |
 | Packet layer | `LibFopSLop.Protocol/Wire/Packet.cs`, `PacketCodec.cs`, `MessageEncoding.cs`; `LibFopSLop.Protocol/Udp/ReliableCircuit.cs`, `DatagramHub.cs`, `SocketTransport.cs` | Encode/decode, zerocoding table, reliable circuit and transports. |
 | HTTP/capabilities | `LibFopSLop.Protocol/Http/GridHttp.cs`, `GridHttp.<Area>.cs`, `GridLoginXml*.cs`, `RegionCapabilities.cs`, `SimulatorFeatures.cs` | Grid services, login XML, capability grants, per-region features. |
-| LLSD/media codecs | `LibFopSLop.Protocol/LlsdXml.cs`, `LlsdBinary.cs`, `LlsdNotation.cs`, `LlsdZip.cs`, `Media/Jpeg2000Image.cs` | LLSD forms and JPEG 2000 decoding. |
+| LLSD/media codecs | `LibFopSLop.Protocol/LlsdXml.cs`, `LlsdBinary.cs`, `LlsdNotation.cs`, `LlsdZip.cs`, `Media/Jpeg2000Image.cs` | LLSD forms; `Jpeg2000Image` wraps the `LibFopSLop.Jpeg2000` decoder. |
 | Library tests | `LibFopSLop.Tests/SimulatorFixture.cs`, `GridFixture.cs`, `SessionTests.<Feature>.cs`, `WireTests.cs`, `TestData/` | Offline simulator/HTTP fixtures; feature tests mirror the `ClientSession` partial names. |
 | Viewer tests | `LibFopSLop.Avalonia.Tests/World*Tests.cs`, `WorldViewportShaderTests.cs`, `ViewerSettingsTests.cs` | Geometry/scene/picking/viewport behavior and settings. |
 | Live tests | `LibFopSLop.LiveTests/Program.cs`, `Features/<Name>Checks.cs` | Register a new check in `Program.cs` as a `--feature <name>` case. Smoke accounts: `%LOCALAPPDATA%\LibFopSLop\smoke-test.json`. |
 | Render regression/benchmarks | `tools/start-world-fixture.ps1`, `render-regression.ps1`, `render-view-benchmark.ps1`, `benchmark-world-fixture.ps1`, `benchmark-live.ps1`, `capture-ab.ps1` | Fixture launcher (default port 18766); baseline compare (`agent-temp/render-baseline/`); per-view timing JSON (`agent-temp/render-benchmark.json`); live benchmark; before/after pixel diff. |
-| Live UI smoke | `tools/gui-live-smoke.ps1`, `tools/sl.ps1` | UI Automation end-to-end smoke with focused `-Only*` checks; diagnostics CLI for manual probes. |
+| Live viewer and UI | `tools/start-live-viewer.ps1`, `tools/sl.ps1`, `tools/ui-window.ps1`, `tools/gui-live-smoke.ps1` | Launch a logged-in viewer (port 18767); diagnostics CLI; UI Automation helpers; end-to-end UI smoke with focused `-Only*` checks. |
 | TODO/coverage docs | Section 4 | Entry points for renderer, performance and protocol work. |
 
 `WorldViewport` partials by area:
@@ -100,30 +101,37 @@ Paths beginning `Controls/`, `World/`, `Character/`, `ViewModels/`, `Views/`, `S
   braces on every block, explicit `== true` / `== false`, `var` for locals, guard clauses and blank-line
   separation of logical sections.
 
-## 4. Agent-facing docs
+## 4. Docs
 
-No `AGENTS.md` or `CLAUDE.md` exists (checked 2026-12-13). These are the repository's working docs:
+There is no `AGENTS.md` or `CLAUDE.md`; this file is the hub.
 
 | Doc | Purpose |
 | --- | --- |
-| `README.md` | Library overview: connect, events, feature clients, inventory/objects, errors and safety. |
-| `LibFopSLop.Avalonia/README.md` | Viewer feature list and the authoritative diagnostics endpoint/action catalogue ("Renderer diagnostics"); very long, search it. |
-| `.github/instruction/csharp.instructions.md`, `.editorconfig` | C# style and formatting rules. |
-| `renderer-todo.md` | Chronological renderer implementation log/backlog with code locations, captures and live results. |
-| `performance-todo.md` | Performance backlog ordered by payoff, with measurements and named code paths. |
-| `viewer-todo.md` | Viewer rendering/HUD/input work log, user-reported issues and verification notes. |
-| `appearance-todo.md` | Client-side wearable layer compositing and avatar physics plan/status. |
-| `docs/viewer-todos.md` | Only the currently open, blocked or recurring viewer UI work. |
-| `docs/parity-audit.md` | Behaviour-parity ledger for in-scope headless features, with evidence labels. |
-| `docs/audit/*.md`, `docs/audit/*.json` | Per-area source-to-source protocol audits; the JSON holds per-message deficiency detail. |
-| `docs/coverage-todos.md` | Generated remaining protocol/capability/live-test TODOs; work from it, do not hand-edit. |
+| `README.md` (root) | Library overview: connect, events, feature clients, inventory/objects, errors and safety. |
+| `docs/viewer.md` | Viewer guide for agents: deliberate divergences, build/run/settings, diagnostics endpoints and `/input` actions, fixture and regression tools, performance measuring pitfalls, renderer architecture. |
+| `docs/protocol-notes.md` | Condensed protocol knowledge: wire layouts, official-source pointers, live-grid behaviour and deliberate limits, by topic. |
+| `docs/parity-todo.md` | Open official-viewer rendering parity items. |
+| `docs/renderer-todo.md` | Open renderer and performance work; add new performance findings here. |
+| `docs/viewer-todos.md` | Open, blocked or recurring viewer UI work. |
+| `docs/jpeg2000-port-todo.md` | Open work on `LibFopSLop.Jpeg2000`. |
+| `docs/jpeg2000-upstream.md` | OpenJPEG pinned commit and file mapping; sync with `tools/openjpeg-upstream-diff.ps1`. |
+| `docs/coverage-todos.md` | Generated remaining protocol/capability/live-test TODOs; do not hand-edit. |
+| `docs/udp-message-coverage.md` | Generated LLUDP coverage matrix; edit `tools/Generate-UdpMessageCoverage.ps1` or `docs/coverage-deficiencies.json`, not the table. |
 | `docs/coverage-deficiencies.json` | Machine-readable rows behind the generated coverage docs. |
-| `docs/udp-message-coverage.md` | Generated LLUDP message coverage matrix; edit `tools/Generate-UdpMessageCoverage.ps1`, not the table. |
-| `docs/protocol-notes.md` | Login, startup and protocol implementation notes with source evidence. |
-| `docs/viewer-api-clients.md` | Exact public feature-client API surface for GUI work. |
-| `docs/viewer-api-events.md` | Event, prompt and offer API reference for GUI work. |
-| `docs/viewer-accessibility.md` | Screen-reader/keyboard accessibility guide and known limitations. |
-| `docs/avatar-impostors-design.md` | Impostor/LOD design memo and implementation status. |
-| `docs/progressive-textures-design.md` | HTTP Range texture-preview design memo and implementation status. |
-| `docs/secondlife-reference.md` | Rules for consulting upstream viewer sources as read-only reference; not a build dependency. |
-| `THIRD_PARTY_NOTICES.md` | Attribution, licence and trademark notice. |
+| `THIRD_PARTY_NOTICES.md` (root) | Attribution, licences (OpenJPEG, SMAA, LGPL viewer assets) and trademark notice. |
+| `docs/archive/todo/*.md` | Completed work logs (renderer, performance, viewer, appearance, parity, JPEG 2000, UI verification) with code locations, measurements, rejected approaches and live results. **Search before retrying an idea.** |
+| `docs/archive/protocol-notes.md` | Full original protocol notes with every verification record and dated live run. |
+| `docs/archive/design/` | Implemented design memos (avatar impostors, progressive textures). |
+| `.github/instruction/csharp.instructions.md`, `.editorconfig` | C# style and formatting rules. |
+
+## 5. Reference sources
+
+- The official Second Life viewer at `D:\libs\viewer\indra` is the source of truth for behaviour, UI layout,
+  wording and colours. `D:\libs\Aurora-Viewer` (a Rust/Vulkan re-implementation) is a secondary renderer and
+  performance reference. Other open-source viewer forks are an alternate place to look for Second Life logic.
+- These trees are read-only references: not dependencies, not built by this solution, and nothing is copied
+  into the build except attributed data listed in `THIRD_PARTY_NOTICES.md`.
+- Use LibFopSLop for all grid communication; never add LibreMetaverse/OpenMetaverse. Modify the library when
+  it blocks you.
+- Never put credentials or machine-specific secrets in repository files. Smoke-test credentials live in
+  `%LOCALAPPDATA%\LibFopSLop\smoke-test.json`, outside the repo.

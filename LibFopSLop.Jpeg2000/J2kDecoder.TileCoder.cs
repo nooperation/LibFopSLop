@@ -1,4 +1,4 @@
-// Port of OpenJPEG tcd.c (decoder: tile structure, decode pipeline, DC level shift) (see UPSTREAM.md).
+// Port of OpenJPEG tcd.c (decoder: tile structure, decode pipeline, DC level shift) (see docs/jpeg2000-upstream.md).
 // Copyright (c) 2002-2014, Universite catholique de Louvain (UCL), Belgium, and the OpenJPEG contributors.
 // SPDX-License-Identifier: BSD-2-Clause (see LICENSE-OpenJPEG.txt)
 

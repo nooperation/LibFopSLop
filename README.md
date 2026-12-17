@@ -8,8 +8,9 @@ The library targets `net11.0` and is split into two projects:
 - **LibFopSLop.Client** - the session model and the feature clients described in this document.
 
 The library itself does not render, decode assets for display, or handle voice. A companion desktop
-text client, **FopSLop Viewer**, lives in `LibFopSLop.Avalonia`; see
-[LibFopSLop.Avalonia/README.md](LibFopSLop.Avalonia/README.md).
+3D viewer, **FopSLop Viewer**, lives in `LibFopSLop.Avalonia`; see
+[docs/viewer.md](docs/viewer.md). Agent and developer documentation lives in `docs/`, starting at
+[docs/agent-source-map.md](docs/agent-source-map.md).
 
 ## Attribution
 

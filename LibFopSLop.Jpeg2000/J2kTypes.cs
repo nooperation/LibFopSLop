@@ -1,4 +1,4 @@
-// Port of OpenJPEG j2k.h / tcd.h / opj_intmath.h decoder structures (see UPSTREAM.md).
+// Port of OpenJPEG j2k.h / tcd.h / opj_intmath.h decoder structures (see docs/jpeg2000-upstream.md).
 // Copyright (c) 2002-2014, Universite catholique de Louvain (UCL), Belgium, and the OpenJPEG contributors.
 // SPDX-License-Identifier: BSD-2-Clause (see LICENSE-OpenJPEG.txt)
 

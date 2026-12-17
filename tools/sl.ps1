@@ -20,7 +20,7 @@
     shot <file>           download /screenshot to a PNG
     help                  print usage
 
-  Default port is 18767 (agent-temp/start-live-viewer.ps1); pass -Port 18766 for the fixture.
+  Default port is 18767 (tools/start-live-viewer.ps1); pass -Port 18766 for the fixture.
   Exit codes: 0 success, 1 wait timeout, 2 request/usage failure.
 
 .EXAMPLE

@@ -1,4 +1,4 @@
-// Port of OpenJPEG pi.c (decoder packet iterator) and t2.c (packet decoding) (see UPSTREAM.md).
+// Port of OpenJPEG pi.c (decoder packet iterator) and t2.c (packet decoding) (see docs/jpeg2000-upstream.md).
 // Copyright (c) 2002-2014, Universite catholique de Louvain (UCL), Belgium, and the OpenJPEG contributors.
 // SPDX-License-Identifier: BSD-2-Clause (see LICENSE-OpenJPEG.txt)
 

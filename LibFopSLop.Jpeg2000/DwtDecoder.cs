@@ -1,4 +1,4 @@
-// Port of OpenJPEG dwt.c (decoder: opj_dwt_decode_tile 5/3 and opj_dwt_decode_tile_97 9/7) (see UPSTREAM.md).
+// Port of OpenJPEG dwt.c (decoder: opj_dwt_decode_tile 5/3 and opj_dwt_decode_tile_97 9/7) (see docs/jpeg2000-upstream.md).
 // Copyright (c) 2002-2014, Universite catholique de Louvain (UCL), Belgium, and the OpenJPEG contributors.
 // SPDX-License-Identifier: BSD-2-Clause (see LICENSE-OpenJPEG.txt)
 //

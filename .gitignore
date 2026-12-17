@@ -430,3 +430,7 @@ FodyWeavers.xsd
 # Agent scratch workspace: screenshots, logs, probe scripts and other throwaway
 # debugging artifacts. Never commit anything from this folder.
 agent-temp/
+
+# Claude Code per-user files (CLAUDE.md is shared and committed)
+.claude/settings.local.json
+.claude/worktrees/
