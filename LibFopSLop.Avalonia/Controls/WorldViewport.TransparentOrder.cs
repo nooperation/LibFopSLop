@@ -94,6 +94,192 @@ namespace LibFopSLop.Avalonia.Controls
 
         private int _particleRunEntries;
         private int _glowSuppressionDraws;
+        private int _glowSuppressionScreenSkips;
+
+        // In-pass glow (renderer-todo E7, lldrawpoolalpha.cpp:249-254): opaque glow is written into the scene alpha
+        // before the transparent lists, blended faces suppress it with separate alpha blend factors and glowing ones
+        // add their own glow right after their draw, so the glow mask only adds particle glow. Frames that draw the
+        // water-exclusion alpha mask keep the separate pass. LIBFOPSLOP_SCENE_GLOW=0 or transparentOrder sceneGlow:false.
+        private bool _sceneGlowEnabled = Environment.GetEnvironmentVariable("LIBFOPSLOP_SCENE_GLOW") != "0";
+        private bool _sceneGlowPlanned;
+        private bool _sceneGlowThisFrame;
+        // Main-view frames that planned in-pass glow, and those of them that fell back to the separate glow pass
+        // because the water-exclusion mask borrowed the scene alpha (E8).
+        private long _sceneGlowPlannedFrames;
+        private long _sceneGlowWaterFallbackFrames;
+        private bool _sceneGlowBlendActive;
+        private bool _sceneAlphaHoldsGlow;
+        private int _sceneGlowOpaqueDraws;
+        private int _sceneGlowBlendDraws;
+        // Diagnostics A/B (transparentOrder glowScreenCull:false): suppress against every glowing pixel again.
+        private bool _glowSuppressionScreenCull = true;
+
+        // Screen coverage of this frame's glowing batches on a 32 x 32 grid (one row of bits per uint). A blended
+        // face only changes glow where glow exists, so suppression redraws skip faces whose projected box misses
+        // every covered cell (exact: the glow outside those cells is zero). Null coverage means "everything".
+        private const int GlowCoverageGrid = 32;
+        private readonly uint[] _glowCoverageRows = new uint[GlowCoverageGrid];
+        private bool _glowCoverageValid;
+        private Matrix4x4 _glowCoverageViewProjection;
+
+        private int _glowCoverageFullMarks;
+        private int _glowCoverageMarks;
+
+        private void BeginGlowCoverage()
+        {
+            Array.Clear(_glowCoverageRows);
+            _glowCoverageFullMarks = 0;
+            _glowCoverageMarks = 0;
+            _glowCoverageValid = _glowSuppressionScreenCull && _renderedViewProjection is not null;
+            _glowCoverageViewProjection = _renderedViewProjection ?? Matrix4x4.Identity;
+        }
+
+        private void MarkGlowCoverage(Vector3 center, float radius)
+        {
+            if (_glowCoverageValid == false)
+            {
+                return;
+            }
+
+            var extent = new Vector3(radius);
+            if (ProjectBoxToGrid(_glowCoverageViewProjection, center - extent, center + extent, GlowCoverageGrid, out var x0, out var y0, out var x1, out var y1) == false)
+            {
+                return;
+            }
+
+            _glowCoverageMarks++;
+            if (x0 == 0 && y0 == 0 && x1 == GlowCoverageGrid - 1 && y1 == GlowCoverageGrid - 1)
+            {
+                _glowCoverageFullMarks++;
+            }
+
+            var mask = GridRowMask(x0, x1);
+            for (var row = y0; row <= y1; row++)
+            {
+                _glowCoverageRows[row] |= mask;
+            }
+        }
+
+        private bool BoxOverlapsGlowCoverage(Vector3 min, Vector3 max)
+        {
+            if (_glowCoverageValid == false)
+            {
+                return true;
+            }
+
+            if (ProjectBoxToGrid(_glowCoverageViewProjection, min, max, GlowCoverageGrid, out var x0, out var y0, out var x1, out var y1) == false)
+            {
+                return false;
+            }
+
+            var mask = GridRowMask(x0, x1);
+            for (var row = y0; row <= y1; row++)
+            {
+                if ((_glowCoverageRows[row] & mask) != 0)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        internal static uint GridRowMask(int x0, int x1)
+        {
+            var upper = x1 >= 31 ? uint.MaxValue : (1u << (x1 + 1)) - 1u;
+            var lower = x0 <= 0 ? 0u : (1u << x0) - 1u;
+            return upper & ~lower;
+        }
+
+        /// <summary>
+        /// Conservative screen cells covered by a world-space box: the corners in front of the near plane plus the
+        /// near-plane crossings of the box's edges, projected through the view projection (row-vector convention).
+        /// A box entirely behind the near plane or off screen returns false.
+        /// </summary>
+        internal static bool ProjectBoxToGrid(Matrix4x4 viewProjection, Vector3 min, Vector3 max, int grid, out int x0, out int y0, out int x1, out int y1)
+        {
+            const float Near = 0.05f;
+            Span<Vector4> clip = stackalloc Vector4[8];
+            var front = 0;
+            for (var corner = 0; corner < 8; corner++)
+            {
+                clip[corner] = Vector4.Transform(
+                    new Vector4(
+                        (corner & 1) != 0 ? max.X : min.X,
+                        (corner & 2) != 0 ? max.Y : min.Y,
+                        (corner & 4) != 0 ? max.Z : min.Z,
+                        1f),
+                    viewProjection);
+                if (float.IsFinite(clip[corner].W) == false)
+                {
+                    x0 = y0 = 0;
+                    x1 = y1 = grid - 1;
+                    return true;
+                }
+
+                if (clip[corner].W > Near)
+                {
+                    front++;
+                }
+            }
+
+            x0 = y0 = x1 = y1 = 0;
+            if (front == 0)
+            {
+                return false;
+            }
+
+            var minX = float.PositiveInfinity;
+            var minY = float.PositiveInfinity;
+            var maxX = float.NegativeInfinity;
+            var maxY = float.NegativeInfinity;
+            for (var corner = 0; corner < 8; corner++)
+            {
+                var a = clip[corner];
+                if (a.W > Near)
+                {
+                    Include(a.X / a.W, a.Y / a.W);
+                }
+
+                // The three edges leaving this corner towards higher bit indices (each edge visited once).
+                for (var bit = 1; bit < 8; bit <<= 1)
+                {
+                    if ((corner & bit) != 0)
+                    {
+                        continue;
+                    }
+
+                    var b = clip[corner | bit];
+                    if ((a.W > Near) == (b.W > Near))
+                    {
+                        continue;
+                    }
+
+                    var t = (Near - a.W) / (b.W - a.W);
+                    var crossing = Vector4.Lerp(a, b, t);
+                    Include(crossing.X / Near, crossing.Y / Near);
+                }
+            }
+
+            if (maxX < -1f || minX > 1f || maxY < -1f || minY > 1f)
+            {
+                return false;
+            }
+
+            x0 = Math.Clamp((int)((minX * 0.5f + 0.5f) * grid), 0, grid - 1);
+            x1 = Math.Clamp((int)((maxX * 0.5f + 0.5f) * grid), 0, grid - 1);
+            y0 = Math.Clamp((int)((minY * 0.5f + 0.5f) * grid), 0, grid - 1);
+            y1 = Math.Clamp((int)((maxY * 0.5f + 0.5f) * grid), 0, grid - 1);
+            return true;
+
+            void Include(float x, float y)
+            {
+                minX = MathF.Min(minX, x);
+                maxX = MathF.Max(maxX, x);
+                minY = MathF.Min(minY, y);
+                maxY = MathF.Max(maxY, y);
+            }
+        }
         private int _depthOfFieldAlphaDraws;
 
         /// <summary>One transparent submission: a batch (or a run of one), or a particle batch.</summary>
@@ -120,6 +306,10 @@ namespace LibFopSLop.Avalonia.Controls
             public float MaxY;
             /// <summary>Set on entries that straddle the water plane and therefore draw in both pools.</summary>
             public bool WaterClip;
+            /// <summary>World-space box around the entry's geometry (glow-suppression screen test), when known.</summary>
+            public bool HasBounds;
+            public Vector3 BoundsMin;
+            public Vector3 BoundsMax;
 
             public static TransparentEntry ForBatch(
                 WorldDrawBatch batch,
@@ -152,6 +342,9 @@ namespace LibFopSLop.Avalonia.Controls
                     NearDepth = depth - radius,
                     MinY = center.Y - radius,
                     MaxY = center.Y + radius,
+                    HasBounds = true,
+                    BoundsMin = center - new Vector3(radius),
+                    BoundsMax = center + new Vector3(radius),
                 };
             }
         }
@@ -278,6 +471,8 @@ namespace LibFopSLop.Avalonia.Controls
             public float MinY;
             public float MaxY;
             public Vector3 Center;
+            public Vector3 BoundsMin;
+            public Vector3 BoundsMax;
         }
 
         /// <summary>
@@ -517,6 +712,9 @@ namespace LibFopSLop.Avalonia.Controls
                     NearDepth = run.NearDepth,
                     MinY = run.MinY,
                     MaxY = run.MaxY,
+                    HasBounds = run.IndexCount > 0,
+                    BoundsMin = run.BoundsMin,
+                    BoundsMax = run.BoundsMax,
                 });
             }
         }
@@ -618,6 +816,8 @@ namespace LibFopSLop.Avalonia.Controls
                     NearDepth = float.PositiveInfinity,
                     MinY = float.PositiveInfinity,
                     MaxY = float.NegativeInfinity,
+                    BoundsMin = new Vector3(float.PositiveInfinity),
+                    BoundsMax = new Vector3(float.NegativeInfinity),
                 });
                 _staticBlendRunCursor[run] = 0;
             }
@@ -660,6 +860,8 @@ namespace LibFopSLop.Avalonia.Controls
 
                 run.MinY = MathF.Min(run.MinY, center.Y - half.Y);
                 run.MaxY = MathF.Max(run.MaxY, center.Y + half.Y);
+                run.BoundsMin = Vector3.Min(run.BoundsMin, center - half);
+                run.BoundsMax = Vector3.Max(run.BoundsMax, center + half);
                 run.NearDepth = MathF.Min(run.NearDepth, Vector3.Dot(center - eye, forward) - half.Length());
                 var vertexBase = (uint)candidate.Cell.ArenaVertexStart;
                 var source = table.Indices.AsSpan(table.FaceIndexStart[face.Face], table.FaceIndexCount[face.Face]);
@@ -855,8 +1057,7 @@ namespace LibFopSLop.Avalonia.Controls
         /// </summary>
         private void SetParticleMaterialUniformsCached(OpenGlApi api)
         {
-            SetMaterialUniform2f(api, MaterialUniformSlot.TextureScale, _textureScaleLocation, 1, 1);
-            SetMaterialUniform2f(api, MaterialUniformSlot.TextureOffset, _textureOffsetLocation, 0, 0);
+            SetMaterialUniform4f(api, MaterialUniformSlot.TextureTransform, _textureTransformLocation, 1, 1, 0, 0);
             SetMaterialUniform1f(api, MaterialUniformSlot.TextureRotation, _textureRotationLocation, 0);
             SetMaterialUniform1i(api, MaterialUniformSlot.LegacyTextureTransforms, _legacyTextureTransformsLocation, 1);
             SetMaterialUniform1i(api, MaterialUniformSlot.LinearColorFactors, _linearColorFactorsLocation, 0);
@@ -939,7 +1140,7 @@ namespace LibFopSLop.Avalonia.Controls
             SetMaterialUniform4f(api, MaterialUniformSlot.MaterialFlags, _materialFlagsLocation, 1, 0, 0, batch.Fullbright ? 1 : 0);
             var source = ToOpenGlBlend(batch.BlendSource, destination: false);
             var destination = ToOpenGlBlend(batch.BlendDest, destination: true);
-            SetSceneBlendFunc(api, source, destination);
+            SetSceneBlendFuncSuppressingGlow(api, source, destination);
             // A custom blend that uses no source alpha may need "invisible" fragments, so the
             // minimum-alpha discard is off for it (lldrawpoolalpha.cpp:742-750).
             var minimumAlpha = source == OpenGlApi.SourceAlpha || destination == OpenGlApi.SourceAlpha ? BlendMinimumAlpha : 0f;
@@ -982,6 +1183,7 @@ namespace LibFopSLop.Avalonia.Controls
         private void DrawTransparentGlow(OpenGlApi api, float farthestGlowDepth)
         {
             _glowSuppressionDraws = 0;
+            _glowSuppressionScreenSkips = 0;
             if (_mainTransparentListsValid == false)
             {
                 return;
@@ -1011,8 +1213,21 @@ namespace LibFopSLop.Avalonia.Controls
                         }
                     }
 
+                    var suppress = _glowSuppressionEnabled
+                        && entry.NearDepth <= farthestGlowDepth
+                        && (entry.HasBounds == false || BoxOverlapsGlowCoverage(entry.BoundsMin, entry.BoundsMax));
+                    if (suppress == false && batch.Material.Glow <= 0f)
+                    {
+                        if (_glowSuppressionEnabled && entry.NearDepth <= farthestGlowDepth)
+                        {
+                            _glowSuppressionScreenSkips++;
+                        }
+
+                        continue;
+                    }
+
                     api.BindVertexArray(entry.VertexArray);
-                    if (_glowSuppressionEnabled && entry.NearDepth <= farthestGlowDepth)
+                    if (suppress)
                     {
                         DrawBatch(api, batch, entry.Skin, indexStartOverride: entry.IndexStart, indexCountOverride: entry.IndexCount, glowAttenuate: true);
                         _glowSuppressionDraws++;
@@ -1070,7 +1285,7 @@ namespace LibFopSLop.Avalonia.Controls
 
             _blendDepthWrite = false;
             _blendMinimumAlpha = BlendMinimumAlpha;
-            api.ColorMask(true, true, true, true);
+            RestoreSceneColorMask(api);
             api.Uniform1f(_skinLocations.Enabled, 0);
             _skinLocations.EnabledValue = 0f;
             SetBlendEnabled(api, false);
@@ -1084,9 +1299,22 @@ namespace LibFopSLop.Avalonia.Controls
             bool? particleInterleave,
             bool? glowSuppression,
             float? resortDistance,
-            float? resortAngleDegrees)
+            float? resortAngleDegrees,
+            bool? glowScreenCull = null,
+            bool? sceneGlow = null)
         {
             EnsureUiThread();
+            if (sceneGlow is { } inPassGlow)
+            {
+                _sceneGlowEnabled = inPassGlow;
+            }
+
+
+            if (glowScreenCull is { } screenCull)
+            {
+                _glowSuppressionScreenCull = screenCull;
+            }
+
             if (faceSort is { } sort)
             {
                 _transparentFaceSortEnabled = sort;
@@ -1123,6 +1351,13 @@ namespace LibFopSLop.Avalonia.Controls
                 faceSort = _transparentFaceSortEnabled,
                 particleInterleave = _particleInterleaveEnabled,
                 glowSuppression = _glowSuppressionEnabled,
+                glowScreenCull = _glowSuppressionScreenCull,
+                sceneGlow = _sceneGlowEnabled,
+                sceneGlowLastFrame = _sceneGlowThisFrame,
+                sceneGlowPlannedFrames = _sceneGlowPlannedFrames,
+                sceneGlowWaterFallbackFrames = _sceneGlowWaterFallbackFrames,
+                sceneGlowOpaqueDraws = _sceneGlowOpaqueDraws,
+                sceneGlowBlendDraws = _sceneGlowBlendDraws,
                 resortDistance = _transparentResortDistance,
                 particleRunOverlapTolerance = _particles.LastRunOverlapTolerance,
                 resortAngleDegrees = MathF.Acos(Math.Clamp(_transparentResortCosine, -1f, 1f)) * 180f / MathF.PI,
@@ -1141,6 +1376,11 @@ namespace LibFopSLop.Avalonia.Controls
                 particleEntries = _particleRunEntries,
                 straddlingEntries = _drawTransparentStraddlingEntries,
                 glowSuppressionDraws = _glowSuppressionDraws,
+                // Suppression redraws skipped because the face's projected box misses every glowing batch.
+                glowSuppressionScreenSkips = _glowSuppressionScreenSkips,
+                glowCoverageCells = _glowCoverageRows.Sum(row => System.Numerics.BitOperations.PopCount(row)),
+                glowCoverageMarks = _glowCoverageMarks,
+                glowCoverageFullScreenMarks = _glowCoverageFullMarks,
                 depthOfFieldAlphaDraws = _depthOfFieldAlphaDraws,
             };
         }

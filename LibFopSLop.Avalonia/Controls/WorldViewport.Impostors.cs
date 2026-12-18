@@ -97,6 +97,57 @@ namespace LibFopSLop.Avalonia.Controls
         private readonly HashSet<Guid> _impostorForced = [];
         private readonly HashSet<Guid> _impostorNextForced = [];
         private readonly List<(Guid Id, float Distance)> _impostorRanked = [];
+        private readonly List<ImpostorRank> _impostorRankScratch = [];
+
+        // Last frame: built avatars at full detail that are out of view, and in-view avatars forced to cards.
+        private int _impostorFullOutOfView;
+        private int _impostorForcedInView;
+
+        /// <summary>One built avatar's full-detail rank key: visible first, then larger on screen first.</summary>
+        internal readonly record struct ImpostorRank(Guid Id, float Distance, bool Visible, float PixelArea);
+
+        /// <summary>
+        /// The official full-detail order (llvoavatar.cpp:10830-10840): avatars in view before those out of
+        /// view, then by pixel area, largest first. Ties keep distance order.
+        /// </summary>
+        internal static int CompareImpostorRank(ImpostorRank left, ImpostorRank right)
+        {
+            if (left.Visible != right.Visible)
+            {
+                return left.Visible ? -1 : 1;
+            }
+
+            var area = right.PixelArea.CompareTo(left.PixelArea);
+            return area != 0 ? area : left.Distance.CompareTo(right.Distance);
+        }
+
+        private static readonly Comparison<ImpostorRank> s_compareImpostorRank = CompareImpostorRank;
+
+        /// <summary>
+        /// Screen-coverage proxy and view test for one avatar: (radius / distance)², and whether its bounding
+        /// sphere overlaps the view cone (half-diagonal field of view plus the sphere's angular radius).
+        /// </summary>
+        internal static (bool Visible, float PixelArea) RankImpostorView(
+            Vector3 eye,
+            Vector3 forward,
+            float cosHalfDiagonal,
+            float halfDiagonal,
+            Vector3 center,
+            float radius)
+        {
+            var toAvatar = center - eye;
+            var distance = toAvatar.Length();
+            if (distance <= radius || distance <= 1e-4f)
+            {
+                return (true, float.MaxValue);
+            }
+
+            var ratio = radius / distance;
+            var cosine = Vector3.Dot(toAvatar / distance, forward);
+            var visible = cosine >= cosHalfDiagonal
+                || MathF.Acos(Math.Clamp(cosine, -1f, 1f)) <= halfDiagonal + MathF.Asin(MathF.Min(1f, ratio));
+            return (visible, ratio * ratio);
+        }
         private Vector3 _mainRenderCameraPosition;
         private bool _impostorsEnabled = true;
         private int _impostorLimit = DefaultImpostorLimit;
@@ -216,6 +267,13 @@ namespace LibFopSLop.Avalonia.Controls
             candidates.Clear();
             var ranked = _impostorRanked;
             ranked.Clear();
+            var forward = focus - eye;
+            forward = forward.LengthSquared() > 1e-8f ? Vector3.Normalize(forward) : Vector3.UnitZ;
+            var aspect = restoreWidth / (float)Math.Max(1, restoreHeight);
+            var halfDiagonal = MathF.Atan(MathF.Tan(_currentFieldOfView * 0.5f) * MathF.Sqrt(1f + aspect * aspect));
+            var cosHalfDiagonal = MathF.Cos(halfDiagonal);
+            var rankScratch = _impostorRankScratch;
+            rankScratch.Clear();
             for (var index = 0; index < layout.Roots.Count; index++)
             {
                 var id = layout.Roots[index];
@@ -224,12 +282,27 @@ namespace LibFopSLop.Avalonia.Controls
                     continue;
                 }
 
-                ranked.Add((id, Vector3.Distance(_remoteSkin.State.GetRootRenderPosition(index), eye)));
+                var root = _remoteSkin.State.GetRootRenderPosition(index);
+                var (centerOffset, halfExtent) = ResolveImpostorBounds(remoteMesh, _remoteSkin, index);
+                var (visible, pixelArea) = RankImpostorView(
+                    eye,
+                    forward,
+                    cosHalfDiagonal,
+                    halfDiagonal,
+                    root + new Vector3(0f, centerOffset, 0f),
+                    halfExtent);
+                rankScratch.Add(new ImpostorRank(id, Vector3.Distance(root, eye), visible, pixelArea));
             }
 
             // V5: like shouldImpostor (llvoavatar.cpp:11168-11178), every built avatar ranked past the
-            // full-detail limit is a card unless it is within a couple of metres of the camera.
-            ranked.Sort(static (left, right) => left.Distance.CompareTo(right.Distance));
+            // full-detail limit is a card unless it is within a couple of metres of the camera. The rank is the
+            // official one (visible first, then pixel area), so avatars behind the camera no longer take
+            // full-detail slots from those in view.
+            rankScratch.Sort(s_compareImpostorRank);
+            foreach (var entry in rankScratch)
+            {
+                ranked.Add((entry.Id, entry.Distance));
+            }
             // V10: a jelly doll is always an impostor card (llvoavatar.cpp:4517-4520).
             var nextForced = _impostorNextForced;
             nextForced.Clear();
@@ -237,8 +310,11 @@ namespace LibFopSLop.Avalonia.Controls
             for (var index = 0; index < ranked.Count; index++)
             {
                 var (id, distance) = ranked[index];
-                if ((ShouldForceImpostor(index, MaximumFullRemoteAvatars, _impostorForced.Contains(id), ForcedImpostorRankHysteresis)
-                        || (jellyAvatars is not null && jellyAvatars.ContainsKey(id)))
+                // PF1: avatars over the render-time cap are impostors (isTooSlow, llvoavatar.cpp:4106), and
+                // impostor-by-distance lowers the full-detail count.
+                if ((ShouldForceImpostor(index, EffectiveFullRemoteAvatars, _impostorForced.Contains(id), ForcedImpostorRankHysteresis)
+                        || (jellyAvatars is not null && jellyAvatars.ContainsKey(id))
+                        || IsAvatarTooSlow(id))
                     && distance >= ForcedImpostorMinimumDistance
                     && IsCloudedAvatar(id) == false)
                 {
@@ -248,6 +324,19 @@ namespace LibFopSLop.Avalonia.Controls
 
             _impostorForced.Clear();
             _impostorForced.UnionWith(nextForced);
+            _impostorFullOutOfView = 0;
+            _impostorForcedInView = 0;
+            foreach (var entry in rankScratch)
+            {
+                if (_impostorForced.Contains(entry.Id) == true)
+                {
+                    _impostorForcedInView += entry.Visible ? 1 : 0;
+                }
+                else if (entry.Visible == false)
+                {
+                    _impostorFullOutOfView++;
+                }
+            }
             foreach (var (id, distance) in ranked)
             {
                 if (_impostorForced.Contains(id) == true
@@ -849,6 +938,7 @@ namespace LibFopSLop.Avalonia.Controls
         /// <summary>Releases the card textures, billboard program and shared bake target on GL teardown.</summary>
         private void DeleteImpostorResources(OpenGlApi api)
         {
+            DeleteAvatarProfileQuery(api);
             var pending = Interlocked.Exchange(ref _pendingImpostorBake, null);
             pending?.Completion.TrySetResult(null);
             foreach (var card in _impostorCards.Values)

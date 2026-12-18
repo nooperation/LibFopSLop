@@ -82,10 +82,10 @@ namespace LibFopSLop.Protocol.Http
                     objectId,
                     new ServerObjectCost(
                         objectId,
-                        Real(row, "resource_cost", response.Status),
-                        Real(row, "linked_set_resource_cost", response.Status),
-                        Real(row, "physics_cost", response.Status),
-                        Real(row, "linked_set_physics_cost", response.Status)),
+                        Real(row, "resource_cost"),
+                        Real(row, "linked_set_resource_cost"),
+                        Real(row, "physics_cost"),
+                        Real(row, "linked_set_physics_cost")),
                     null,
                     null));
             }
@@ -127,16 +127,26 @@ namespace LibFopSLop.Protocol.Http
                 throw InvalidCapability(response.Status);
             }
 
-            return new SelectionCost(Real(selected, "physics", response.Status), Real(selected, "streaming", response.Status), Real(selected, "simulation", response.Status));
+            return new SelectionCost(Real(selected, "physics"), Real(selected, "streaming"), Real(selected, "simulation"));
         }
 
-        private static float Real(LlsdXml.Map map, string key, int status)
+        /// <summary>
+        /// LLSD::asReal, as the viewer reads every cost field (llviewerobjectlist.cpp:1128-1131): integers and booleans
+        /// convert, strings parse, and a missing or non-numeric value reads as 0 instead of failing the whole answer.
+        /// </summary>
+        private static float Real(LlsdXml.Map map, string key)
         {
             return Field(map, key) switch
             {
                 LlsdXml.Scalar<double> real => (float)real.Data,
                 LlsdXml.Scalar<int> number => number.Data,
-                _ => throw new GridException(GridErrorCode.InvalidCapabilityResponse, status),
+                LlsdXml.Scalar<bool> flag => flag.Data ? 1f : 0f,
+                LlsdXml.Scalar<string> text when float.TryParse(
+                    text.Data,
+                    System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    out var parsed) => parsed,
+                _ => 0f,
             };
         }
     }

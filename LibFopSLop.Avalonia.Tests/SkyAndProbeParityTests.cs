@@ -206,6 +206,16 @@ public sealed class SkyAndProbeParityTests
         }
     }
 
+    [Fact]
+    public void HighAmbianceIrradiancePassesDarkenLocalLights()
+    {
+        // llreflectionmapmanager.cpp:790-795 with RenderReflectionProbeMaxLocalLightAmbiance 4 (settings.xml).
+        Assert.Equal(1f, WorldViewport.ProbeLocalLightScale(irradiancePass: true, 4f));
+        Assert.Equal(0.5f, WorldViewport.ProbeLocalLightScale(irradiancePass: true, 8f));
+        Assert.Equal(0.04f, WorldViewport.ProbeLocalLightScale(irradiancePass: true, 100f), 5);
+        Assert.Equal(1f, WorldViewport.ProbeLocalLightScale(irradiancePass: false, 100f));
+    }
+
     private static IReadOnlyList<(string Name, string VertexShader, string FragmentShader)> GetSkyShaderSources(GlProfileType profileType)
     {
         return Invoke("GetSkyShaderSources", profileType);

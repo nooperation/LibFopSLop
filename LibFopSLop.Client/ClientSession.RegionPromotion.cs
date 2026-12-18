@@ -52,10 +52,17 @@ namespace LibFopSLop.Client
                     return;
                 }
 
-                // EventQueueGet normally acknowledges a batch on the following poll, but a transition tears this
-                // queue down first. Acknowledge the transition batch explicitly so the simulator does not redeliver
-                // it when the agent next enters the region (which would cause a phantom second crossing).
-                AcknowledgeRegionEventQueue();
+                // A region next to the destination stays a child: its queue keeps being polled from the reopened link
+                // (the viewer's LLEventPoll survives the change, lleventpoll.cpp:200-207), and that first child request
+                // acknowledges the transition batch. Any other region's queue is abandoned here, so acknowledge the
+                // transition batch with a terminating request; otherwise the simulator redelivers it when the agent
+                // next enters the region (a phantom second crossing). Sending done=true to a queue the agent keeps
+                // as a child left the region with no working event queue when the agent came back.
+                var previousStaysChild = _maximumNeighborRegions > 0 && RegionGridDistance(previous.RegionHandle, simulator.RegionHandle) == 1;
+                if (previousStaysChild == false)
+                {
+                    AcknowledgeRegionEventQueue();
+                }
 
                 if (ClientTraceSwitches.Packets)
                 {
@@ -76,7 +83,15 @@ namespace LibFopSLop.Client
                     : null;
 
                 // The old region's capability scope, event queue and neighbour links end here; the new region
-                // seeds its own from its announcement, as LLViewerRegion::setSeedCapability does.
+                // seeds its own from its announcement, as LLViewerRegion::setSeedCapability does. The viewer keeps
+                // those regions alive as children, so their seeds and queue positions are kept for the reopened
+                // links, and a destination that was already a child resumes its queue where the child poll stopped.
+                RememberNeighborSeeds(previous, previousStaysChild ? _regionContext?.Grants : null, _regionContext?.LastBatchId);
+                _resumedEventQueue = _knownNeighborSeeds.TryRemove(simulator.RegionHandle, out var destinationSeed)
+                    && destinationSeed.Grants?.Find("EventQueueGet") is { } resumedQueue
+                    && destinationSeed.Ack is { } resumedAck
+                        ? (resumedQueue, resumedAck)
+                        : null;
                 CloseCapabilities();
                 BeginPromotedRegionCapabilities();
                 CloseAllNeighbors("RegionChanged");

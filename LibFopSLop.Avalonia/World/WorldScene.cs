@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using LibFopSLop.Avalonia.Character;
 using LibFopSLop.Avalonia.Input;
 
@@ -156,6 +157,15 @@ namespace LibFopSLop.Avalonia.World
         }
 
         public WorldPrimitiveParameters Parameters { get; init; } = new();
+
+        /// <summary>
+        /// Set by the scene on a worn, unrigged prim whose script keeps changing what the avatar overlay bakes (colour,
+        /// glow, cut, particles): it then renders from the dynamic prim mesh like a flexible attachment
+        /// (<see cref="WorldAttachmentHierarchy.IsDynamicAttachment"/>), so each change re-tessellates that prim on the
+        /// next dynamic rebuild instead of its owner's whole outfit and the remote overlay upload. Sticky until the
+        /// object is removed.
+        /// </summary>
+        public bool VolatileAttachment { get; init; }
 
         /// <summary>
         /// The simulator's prim flags from the object update (physics, touch handling, move permission).
@@ -408,7 +418,19 @@ namespace LibFopSLop.Avalonia.World
         long StaticCellEpochBumps,
         long StaticCellUnresolvedChildMarks,
         long StaticCellMarks,
-        string LastStaticUpdateDetail);
+        string LastStaticUpdateDetail)
+    {
+        /// <summary>Worn-object updates that rebuilt the owner's overlay fragment, by the first changed field.</summary>
+        public IReadOnlyDictionary<string, long> AvatarGeometryUpdateFields { get; init; } = new Dictionary<string, long>();
+
+        public string LastAvatarGeometryUpdateDetail { get; init; } = string.Empty;
+
+        /// <summary>Worn prims moved to the dynamic mesh because scripts kept changing them (VolatileAttachment).</summary>
+        public long VolatileAttachmentsMarked { get; init; }
+
+        /// <summary>Changes to dynamic-mesh attachments that refreshed the dynamic mesh instead of the owner's overlay.</summary>
+        public long DynamicWornUpdates { get; init; }
+    }
 
     public sealed class WorldScene : LibFopSLop.Avalonia.Services.ITrimmableCache
     {
@@ -435,7 +457,10 @@ namespace LibFopSLop.Avalonia.World
             };
         }
 
-        private const int MaximumTextureCount = 4096;
+        // Records, not bytes: an uploaded texture's record holds no pixels (payload released), and the byte budget
+        // below bounds memory. At 4,096 a crowded region (London City keeps ~7,000 textures referenced) was over the
+        // cap permanently, so every arrival evicted an inactive record whose GPU copy the next update then reloaded.
+        internal const int MaximumTextureCount = 32_768;
         // Mesh bodies, bakes and terrain atlases easily exceed the old 128 MB budget; evicting
         // textures that active materials still reference leaves permanent holes and forces the
         // viewport to re-upload them. Keep enough headroom for a busy region.
@@ -597,6 +622,16 @@ namespace LibFopSLop.Avalonia.World
         }
         private long _avatarVersionChanges;
         private (WorldSceneObject Existing, WorldSceneObject Updated)? _lastStaticUpdate;
+        // The last few overlay-invalidating worn updates per field, described lazily for `/status`.
+        private readonly Dictionary<string, (WorldSceneObject Existing, WorldSceneObject Updated)> _lastAvatarGeometryUpdateByField = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, long> _avatarGeometryUpdateFields = new(StringComparer.Ordinal);
+        // Burst window of overlay-invalidating, script-animatable changes per worn prim (VolatileAttachment).
+        private readonly Dictionary<Guid, (long WindowStart, int Count)> _wornUpdateBursts = [];
+        private const int VolatileAttachmentUpdates = 4;
+        private const int MaximumWornUpdateBursts = 16_384;
+        private static readonly long VolatileAttachmentWindowTicks = Stopwatch.Frequency * 10;
+        private long _volatileAttachmentsMarked;
+        private long _dynamicWornUpdates;
         private long _staticCellEpochBumps;
         private long _staticCellUnresolvedChildMarks;
         private long _staticCellMarks;
@@ -764,6 +799,7 @@ namespace LibFopSLop.Avalonia.World
                 _textureLru.Clear();
                 _textureLruNodes.Clear();
                 _textureBytes = 0;
+                InvalidateTextureArrivalCursorsLocked();
                 _textureRevision++;
                 _textureAlphaRevision++;
                 _textureRevisionChanges++;
@@ -850,6 +886,42 @@ namespace LibFopSLop.Avalonia.World
 
         private readonly HashSet<Guid> _reloadableTextureIds = new();
         private readonly HashSet<Guid> _textureReloadRequests = new();
+
+        // Ids the byte budget or the GPU eviction dropped while no active mesh referenced them. Object updates
+        // for undrawn avatars (proxies, impostors) and off-screen prims referenced them again every few
+        // seconds; each request decoded the texture (disk read and BC compress), the arrival evicted another
+        // inactive texture, and that one came back on the next update: 329 textures reloaded 1,517 times in
+        // 4 minutes at London City. Updates now skip these until the renderer's active set lists them again,
+        // which queues them as reload requests.
+        private readonly HashSet<Guid> _inactiveEvictedTextures = new();
+        private readonly List<Guid> _inactiveEvictedScratch = [];
+        private const int MaximumInactiveEvictedTextures = 65_536;
+        private long _inactiveEvictedReactivated;
+
+        /// <summary>Inactive-evicted textures queued for reload when an active mesh referenced them again.</summary>
+        public long InactiveEvictedTexturesReactivated => Interlocked.Read(ref _inactiveEvictedReactivated);
+
+        /// <summary>
+        /// True when the texture was evicted while inactive and is still not referenced by an active mesh, so an
+        /// object update should not load it (<see cref="SetActiveTextureIds"/> reloads it once it is drawn).
+        /// </summary>
+        public bool IsInactiveEvictedTexture(Guid textureId)
+        {
+            lock (_gate)
+            {
+                return _inactiveEvictedTextures.Contains(textureId) && _activeTextureIds?.Contains(textureId) != true;
+            }
+        }
+
+        private void NoteInactiveEvictionLocked(Guid textureId)
+        {
+            if (_inactiveEvictedTextures.Count >= MaximumInactiveEvictedTextures)
+            {
+                _inactiveEvictedTextures.Clear();
+            }
+
+            _inactiveEvictedTextures.Add(textureId);
+        }
         private long _texturePayloadsReleased;
         private long _texturePayloadBytesReleased;
         private long _textureReloadsRequested;
@@ -984,6 +1056,18 @@ namespace LibFopSLop.Avalonia.World
                 _snapshotContentVersion++;
                 Interlocked.Increment(ref _releasedTexturePixels);
                 return true;
+            }
+        }
+
+        /// <summary>
+        /// True when the scene keeps this texture's RGBA after apply (terrain PBR textures feed the CPU atlas), so
+        /// its load must not be upload-only.
+        /// </summary>
+        public bool NeedsTexturePixels(Guid textureId)
+        {
+            lock (_gate)
+            {
+                return IsTerrainPbrTextureLocked(textureId);
             }
         }
 
@@ -1577,6 +1661,11 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 worldObject = ApplyAccumulatedSpinLocked(existing, worldObject);
+                if (existing is { VolatileAttachment: true } && worldObject.VolatileAttachment == false)
+                {
+                    // Object updates are built from the wire without scene state; keep the prim on the dynamic mesh.
+                    worldObject = worldObject with { VolatileAttachment = true };
+                }
 
                 if (existing == worldObject)
                 {
@@ -1666,9 +1755,23 @@ namespace LibFopSLop.Avalonia.World
                         || existing.ParentLocalId != worldObject.ParentLocalId;
                     if (IsMotionOnlyUpdate(existing, worldObject) == false)
                     {
-                        if (IsAvatarOverlayGeometryUpdate(existing, worldObject) == true)
+                        if (AvatarOverlayGeometryChange(existing, worldObject) is { } changedField)
                         {
-                            BumpAvatarGeometryLocked(ResolveAvatarOwnerLocked(worldObject), AvatarGeometryBumpCause.Update);
+                            if (IsDynamicWornLocked(existing) == true && IsDynamicWornLocked(worldObject) == true)
+                            {
+                                // Drawn by the dynamic prim mesh, which rebuilds on the scene revision; the owner's
+                                // overlay fragment does not contain it.
+                                _dynamicWornUpdates++;
+                                _revision++;
+                                _revisionFromObjects++;
+                            }
+                            else
+                            {
+                                CollectionsMarshal.GetValueRefOrAddDefault(_avatarGeometryUpdateFields, changedField, out _)++;
+                                _lastAvatarGeometryUpdateByField[changedField] = (existing, worldObject);
+                                TryMarkVolatileAttachmentLocked(ref worldObject, changedField);
+                                BumpAvatarGeometryLocked(ResolveAvatarOwnerLocked(worldObject), AvatarGeometryBumpCause.Update);
+                            }
                         }
                         else
                         {
@@ -1824,7 +1927,15 @@ namespace LibFopSLop.Avalonia.World
                     _staticCellMarks,
                     _lastStaticUpdate is { } lastStaticUpdate
                         ? DescribeDifference(lastStaticUpdate.Existing, lastStaticUpdate.Updated)
-                        : string.Empty);
+                        : string.Empty)
+                {
+                    AvatarGeometryUpdateFields = new Dictionary<string, long>(_avatarGeometryUpdateFields, StringComparer.Ordinal),
+                    VolatileAttachmentsMarked = _volatileAttachmentsMarked,
+                    DynamicWornUpdates = _dynamicWornUpdates,
+                    LastAvatarGeometryUpdateDetail = string.Join(
+                        " | ",
+                        _lastAvatarGeometryUpdateByField.Select(pair => $"{pair.Key}: {DescribeOverlayChange(pair.Key, pair.Value.Existing, pair.Value.Updated)}")),
+                };
             }
         }
 
@@ -2008,41 +2119,137 @@ namespace LibFopSLop.Avalonia.World
         /// depends on. Transform/motion, cloud visibility, flags, click action, hover text and owner
         /// metadata do not change the fragment geometry or materials.
         /// </summary>
-        private static bool IsAvatarOverlayGeometryUpdate(WorldSceneObject existing, WorldSceneObject updated)
+        /// <summary>A worn (non-avatar) object drawn by the dynamic prim mesh instead of its owner's overlay.</summary>
+        private static bool IsDynamicWornLocked(WorldSceneObject worldObject)
         {
-            if (existing.Scale != updated.Scale
-                || existing.Shape != updated.Shape
-                || existing.Color != updated.Color
-                || existing.Variant != updated.Variant
-                || existing.LocalId != updated.LocalId
-                || existing.ParentLocalId != updated.ParentLocalId
-                || existing.Parameters != updated.Parameters
-                || existing.Particles != updated.Particles
-                || existing.Light != updated.Light
-                || existing.ReflectionProbe != updated.ReflectionProbe
-                || existing.LightImage != updated.LightImage
-                || existing.GeometryAssetId != updated.GeometryAssetId
-                || existing.GeometryType != updated.GeometryType
-                || existing.SculptType != updated.SculptType
-                || existing.GeometryLod != updated.GeometryLod
-                || ReferenceEquals(existing.Geometry, updated.Geometry) == false
-                || existing.Avatar != updated.Avatar
-                || ReferenceEquals(existing.AvatarGeometry, updated.AvatarGeometry) == false
-                || existing.Flexible != updated.Flexible
-                || existing.AttachmentPoint != updated.AttachmentPoint
-                || existing.OwnerId != updated.OwnerId
-                || existing.RegionHandle != updated.RegionHandle)
+            return worldObject.Shape != WorldPrimitiveShape.Avatar && WorldAttachmentHierarchy.IsDynamicAttachment(worldObject);
+        }
+
+        /// <summary>
+        /// Counts a script-animatable change to a worn prim and, at the fourth within 10 s, marks it
+        /// <see cref="WorldSceneObject.VolatileAttachment"/> so later changes rebuild only the dynamic mesh. London City
+        /// rebuilt and re-uploaded whole outfits ~4 times a second for scripted colour/glow/cut animations. Outfit
+        /// loading (geometry and asset fields) is not counted; rigged meshes and HUDs stay where they are.
+        /// Upstream rebuilds just the changed drawable (`LLVOVolume::setTEColor` REBUILD_COLOR, llvovolume.cpp:2350).
+        /// </summary>
+        private void TryMarkVolatileAttachmentLocked(ref WorldSceneObject worldObject, string changedField)
+        {
+            if (worldObject.VolatileAttachment == true
+                || worldObject.Shape == WorldPrimitiveShape.Avatar
+                || changedField is not ("faceMaterials" or "parameters" or "color" or "scale" or "particles"
+                    or "light" or "lightImage" or "reflectionProbe" or "flexible"))
             {
-                return true;
+                return;
             }
 
+            var now = Stopwatch.GetTimestamp();
+            if (_wornUpdateBursts.Count >= MaximumWornUpdateBursts)
+            {
+                _wornUpdateBursts.Clear();
+            }
+
+            ref var burst = ref CollectionsMarshal.GetValueRefOrAddDefault(_wornUpdateBursts, worldObject.Id, out var exists);
+            if (exists == false || now - burst.WindowStart > VolatileAttachmentWindowTicks)
+            {
+                burst = (now, 1);
+                return;
+            }
+
+            if (++burst.Count < VolatileAttachmentUpdates)
+            {
+                return;
+            }
+
+            _wornUpdateBursts.Remove(worldObject.Id);
+            var attachmentPoint = WornAttachmentPointLocked(worldObject);
+            if (attachmentPoint == 0
+                || attachmentPoint is >= 31 and <= 38
+                || WorldAttachmentHierarchy.IsRiggedMesh(worldObject) == true)
+            {
+                return;
+            }
+
+            var unmarked = worldObject;
+            worldObject = worldObject with { VolatileAttachment = true };
+            _objects[worldObject.Id] = worldObject;
+            UpdateFlexibleObjectCountLocked(unmarked, worldObject);
+            _volatileAttachmentsMarked++;
+        }
+
+        /// <summary>The attachment point of the worn linkset root above this object, or 0 when it is not worn.</summary>
+        private byte WornAttachmentPointLocked(WorldSceneObject worldObject)
+        {
+            var current = worldObject;
+            for (var depth = 0; depth < 64; depth++)
+            {
+                if (current.AttachmentPoint != 0)
+                {
+                    return current.AttachmentPoint;
+                }
+
+                if (current.ParentLocalId == 0
+                    || _objectIdsByLocalId.TryGetValue(current.ParentLocalId, out var parentId) == false
+                    || _objects.TryGetValue(parentId, out current) == false
+                    || current.Shape == WorldPrimitiveShape.Avatar)
+                {
+                    return 0;
+                }
+            }
+
+            return 0;
+        }
+
+        /// <summary>
+        /// Advances the owner's overlay revision for a worn object's geometry/material change, or only the scene
+        /// revision when the dynamic prim mesh draws the object before and after.
+        /// </summary>
+        private void BumpWornGeometryLocked(WorldSceneObject previous, WorldSceneObject updated, AvatarGeometryBumpCause cause)
+        {
+            if (IsDynamicWornLocked(previous) == true && IsDynamicWornLocked(updated) == true)
+            {
+                _dynamicWornUpdates++;
+                _revision++;
+                return;
+            }
+
+            BumpAvatarGeometryLocked(ResolveAvatarOwnerLocked(updated), cause);
+        }
+
+        /// <summary>The first field whose change invalidates the owner's overlay fragment, or null.</summary>
+        private static string? AvatarOverlayGeometryChange(WorldSceneObject existing, WorldSceneObject updated)
+        {
+            if (existing.Scale != updated.Scale) return "scale";
+            if (existing.Shape != updated.Shape) return "shape";
+            if (existing.Color != updated.Color) return "color";
+            if (existing.Variant != updated.Variant) return "variant";
+            if (existing.LocalId != updated.LocalId) return "localId";
+            if (existing.ParentLocalId != updated.ParentLocalId) return "parentLocalId";
+            if (existing.Parameters != updated.Parameters) return "parameters";
+            if (existing.Particles != updated.Particles) return "particles";
+            if (existing.Light != updated.Light) return "light";
+            if (existing.ReflectionProbe != updated.ReflectionProbe) return "reflectionProbe";
+            if (existing.LightImage != updated.LightImage) return "lightImage";
+            if (existing.GeometryAssetId != updated.GeometryAssetId) return "geometryAssetId";
+            if (existing.GeometryType != updated.GeometryType) return "geometryType";
+            if (existing.SculptType != updated.SculptType) return "sculptType";
+            // GeometryLod alone is not compared: a LOD request stores the wanted LOD but keeps the resident
+            // geometry on screen until the new asset lands (QueueRenderGeometry), and the overlay draws Geometry,
+            // so only the arrival (the reference check below) changes the fragment. Counting the request too
+            // rebuilt and re-uploaded the owner's overlay twice per LOD switch (~35/s at London City).
+            if (ReferenceEquals(existing.Geometry, updated.Geometry) == false) return "geometry";
+            if (existing.Avatar != updated.Avatar) return "avatar";
+            if (ReferenceEquals(existing.AvatarGeometry, updated.AvatarGeometry) == false) return "avatarGeometry";
+            if (existing.Flexible != updated.Flexible) return "flexible";
+            if (existing.AttachmentPoint != updated.AttachmentPoint) return "attachmentPoint";
+            if (existing.OwnerId != updated.OwnerId) return "ownerId";
+            if (existing.RegionHandle != updated.RegionHandle) return "regionHandle";
             if (ReferenceEquals(existing.FaceMaterials, updated.FaceMaterials) == false
                 && existing.FaceMaterials.SequenceEqual(updated.FaceMaterials) == false)
             {
-                return true;
+                return "faceMaterials";
             }
 
-            return false;
+            return null;
         }
 
         /// <summary>
@@ -2093,8 +2300,9 @@ namespace LibFopSLop.Avalonia.World
             static bool IsAnimatedWorn(WorldSceneObject? worldObject)
             {
                 return worldObject is not null
-                    && worldObject.AttachmentPoint != 0
-                    && (WorldVolumeMeshBuilder.IsFlexible(worldObject) || worldObject.Geometry?.GltfAnimation is not null);
+                    && (worldObject.VolatileAttachment == true
+                        || (worldObject.AttachmentPoint != 0
+                            && (WorldVolumeMeshBuilder.IsFlexible(worldObject) || worldObject.Geometry?.GltfAnimation is not null)));
             }
         }
 
@@ -2446,6 +2654,64 @@ namespace LibFopSLop.Avalonia.World
         }
 
         /// <summary>Names the record properties that differ, to identify what keeps rebuilding the static mesh.</summary>
+        /// <summary>Diagnostics: the sub-values behind an overlay-invalidating field change (reflection, `/status` only).</summary>
+        private static string DescribeOverlayChange(string field, WorldSceneObject existing, WorldSceneObject updated)
+        {
+            static string Properties(object? before, object? after)
+            {
+                if (before is null || after is null)
+                {
+                    return before is null ? "null->set" : "set->null";
+                }
+
+                var changed = new List<string>();
+                foreach (var property in before.GetType().GetProperties())
+                {
+                    if (property.GetIndexParameters().Length > 0)
+                    {
+                        continue;
+                    }
+
+                    var a = property.GetValue(before);
+                    var b = property.GetValue(after);
+                    if (Equals(a, b) == false)
+                    {
+                        changed.Add($"{property.Name}={a}->{b}");
+                    }
+                }
+
+                return string.Join(",", changed);
+            }
+
+            var id = $"{existing.Id} pt{updated.AttachmentPoint}";
+            switch (field)
+            {
+                case "geometryLod":
+                    return $"{id} lod {existing.GeometryLod}->{updated.GeometryLod} sameGeometry={ReferenceEquals(existing.Geometry, updated.Geometry)}";
+                case "parameters":
+                    return $"{id} {Properties(existing.Parameters, updated.Parameters)}";
+                case "particles":
+                    return $"{id} {Properties(existing.Particles, updated.Particles)}";
+                case "faceMaterials":
+                    if (existing.FaceMaterials.Count != updated.FaceMaterials.Count)
+                    {
+                        return $"{id} faces {existing.FaceMaterials.Count}->{updated.FaceMaterials.Count}";
+                    }
+
+                    for (var face = 0; face < existing.FaceMaterials.Count; face++)
+                    {
+                        if (existing.FaceMaterials[face] != updated.FaceMaterials[face])
+                        {
+                            return $"{id} face {face} {Properties(existing.FaceMaterials[face], updated.FaceMaterials[face])}";
+                        }
+                    }
+
+                    return $"{id} equal";
+                default:
+                    return $"{id} {DescribeDifference(existing, updated)}";
+            }
+        }
+
         private static string DescribeDifference(WorldSceneObject existing, WorldSceneObject updated)
         {
             var parts = new List<string>();
@@ -2556,11 +2822,14 @@ namespace LibFopSLop.Avalonia.World
                 {
                     _flexibleObjectCount = Math.Max(0, _flexibleObjectCount - 1);
                 }
-                if (removed.AttachmentPoint != 0
-                    && (WorldVolumeMeshBuilder.IsFlexible(removed) || removed.Geometry?.GltfAnimation is not null))
+                if (removed.VolatileAttachment == true
+                    || (removed.AttachmentPoint != 0
+                        && (WorldVolumeMeshBuilder.IsFlexible(removed) || removed.Geometry?.GltfAnimation is not null)))
                 {
                     _animatedWornObjectCount = Math.Max(0, _animatedWornObjectCount - 1);
                 }
+
+                _wornUpdateBursts.Remove(id);
                 if (removed.Shape == WorldPrimitiveShape.Avatar)
                 {
                     _avatarCount = Math.Max(0, _avatarCount - 1);
@@ -3086,12 +3355,14 @@ namespace LibFopSLop.Avalonia.World
                 {
                     return false;
                 }
-                _objects[objectId] = current with { Geometry = geometry, FaceMaterials = materials };
+                var withGeometry = current with { Geometry = geometry, FaceMaterials = materials };
+                _objects[objectId] = withGeometry;
                 _objectsVersion++;
                 _revision++;
                 if (IsAvatarOrAttachmentLocked(current) == true)
                 {
-                    BumpAvatarGeometryLocked(ResolveAvatarOwnerLocked(current), AvatarGeometryBumpCause.Geometry);
+                    UpdateFlexibleObjectCountLocked(current, withGeometry);
+                    BumpWornGeometryLocked(current, withGeometry, AvatarGeometryBumpCause.Geometry);
                 }
                 else
                 {
@@ -3666,6 +3937,27 @@ namespace LibFopSLop.Avalonia.World
             lock (_gate)
             {
                 _activeTextureIds = textureIds;
+                _activeTextureVersion++;
+                if (textureIds is not null && _inactiveEvictedTextures.Count > 0)
+                {
+                    _inactiveEvictedScratch.Clear();
+                    foreach (var textureId in _inactiveEvictedTextures)
+                    {
+                        if (textureIds.Contains(textureId) == true)
+                        {
+                            _inactiveEvictedScratch.Add(textureId);
+                        }
+                    }
+
+                    foreach (var textureId in _inactiveEvictedScratch)
+                    {
+                        _inactiveEvictedTextures.Remove(textureId);
+                        if (_textures.ContainsKey(textureId) == false && _textureReloadRequests.Add(textureId) == true)
+                        {
+                            _inactiveEvictedReactivated++;
+                        }
+                    }
+                }
             }
         }
 
@@ -3690,6 +3982,11 @@ namespace LibFopSLop.Avalonia.World
             // Settle the 1-bit alpha verdict outside the lock (a no-op when the decode worker already
             // read it); the release below drops the RGBA it is computed from.
             var isAlphaMask = texture.IsAlphaMask;
+            // Same for the pick mask kept after the RGBA release (cached on the asset, usually built already
+            // by the decode worker).
+            var builtPickAlphaMask = texture.Compressed is not null && texture.Rgba.Length > 0
+                ? texture.PickAlphaMaskOrBuild()
+                : null;
 
             lock (_gate)
             {
@@ -3698,6 +3995,7 @@ namespace LibFopSLop.Avalonia.World
                     return false;
                 }
 
+                _inactiveEvictedTextures.Remove(texture.Id);
                 var previousHadAlpha = false;
                 var previousWasAlphaMask = false;
                 if (_textures.TryGetValue(texture.Id, out var previous) == true)
@@ -3744,6 +4042,10 @@ namespace LibFopSLop.Avalonia.World
                 if (previousHadAlpha != texture.HasAlpha || previousWasAlphaMask != isAlphaMask)
                 {
                     _textureAlphaRevision++;
+                    if (texture.HasAlpha)
+                    {
+                        LogAlphaArrivalLocked(texture.Id);
+                    }
                 }
 
                 if (texture.Compressed is { } appliedCompressed
@@ -3756,9 +4058,7 @@ namespace LibFopSLop.Avalonia.World
                     // time rather than after the upload queue drains: a busy region can hold hundreds
                     // of decoded textures that are referenced by built cells but not yet uploaded,
                     // and each one pinned megabytes of LOH.
-                    var pickAlphaMask = texture.HasAlpha && texture.PickAlphaMask is null
-                        ? WorldTextureAsset.BuildPickAlphaMask(texture.Width, texture.Height, texture.Rgba)
-                        : texture.PickAlphaMask;
+                    var pickAlphaMask = texture.HasAlpha ? builtPickAlphaMask : texture.PickAlphaMask;
                     texture = texture with
                     {
                         Rgba = [],
@@ -3771,7 +4071,8 @@ namespace LibFopSLop.Avalonia.World
                 _textures[texture.Id] = texture;
                 TouchTextureLocked(texture.Id);
                 _textureBytes += texture.RetainedByteCount;
-                while (_textures.Count > MaximumTextureCount || _textureBytes > MaximumTextureBytes)
+                while ((_textures.Count > MaximumTextureCount || _textureBytes > MaximumTextureBytes)
+                    && _evictionBlockedActiveVersion != _activeTextureVersion)
                 {
                     // Only evict textures no active mesh references. Evicting an active texture made the
                     // renderer's missing-texture sweep re-request and re-decode it immediately: a busy
@@ -3804,10 +4105,15 @@ namespace LibFopSLop.Avalonia.World
 
                     if (candidate == Guid.Empty)
                     {
+                        // Every resident texture is active or retained. Rescanning the whole LRU on every
+                        // later arrival found nothing either (a busy region applies hundreds per second), so
+                        // wait for the renderer's next active set.
+                        _evictionBlockedActiveVersion = _activeTextureVersion;
                         break;
                     }
 
                     RemoveTextureLocked(candidate);
+                    NoteInactiveEvictionLocked(candidate);
                     if (_textures.Remove(candidate, out var removed) == true)
                     {
                         _textureBytes -= removed.RetainedByteCount;
@@ -3821,6 +4127,8 @@ namespace LibFopSLop.Avalonia.World
                 // Texture arrivals are coalesced separately; they change materials but not geometry.
                 _textureRevision++;
                 _textureRevisionChanges++;
+                LogTextureArrivalLocked(texture.Id);
+                LibFopSLop.Avalonia.Services.TextureLoadTrace.Applied(texture.Id);
                 return true;
             }
         }
@@ -3891,6 +4199,7 @@ namespace LibFopSLop.Avalonia.World
                         _textureLru.Remove(node);
                         _textureLruNodes.Remove(textureId);
                         _textures.Remove(textureId);
+                        NoteInactiveEvictionLocked(textureId);
                         _textureBytes -= resident.RetainedByteCount;
                         released += resident.RetainedByteCount;
                         evicted++;
@@ -3911,6 +4220,276 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 return released;
+            }
+        }
+
+        /// <summary>
+        /// The renderer deleted these textures from the GPU. A record whose payload was released after upload
+        /// now holds nothing usable (no pixels, no GPU copy), so drop it unless the last frame drew it or it is
+        /// retained; the next sighting loads it again through the texture service and the disk cache. Without
+        /// this the released records grew without bound across teleports. Returns the number dropped.
+        /// </summary>
+        public int ForgetEvictedTextures(IEnumerable<Guid> textureIds)
+        {
+            lock (_gate)
+            {
+                var dropped = 0;
+                var alphaChanged = false;
+                foreach (var textureId in textureIds)
+                {
+                    if (_textures.TryGetValue(textureId, out var resident) == false
+                        || resident.Retain == true
+                        || resident.Compressed is not { IsReleased: true }
+                        || _activeTextureIds?.Contains(textureId) == true)
+                    {
+                        continue;
+                    }
+
+                    _textures.Remove(textureId);
+                    NoteInactiveEvictionLocked(textureId);
+                    if (_textureLruNodes.Remove(textureId, out var node) == true)
+                    {
+                        _textureLru.Remove(node);
+                    }
+
+                    _textureBytes -= resident.RetainedByteCount;
+                    alphaChanged |= resident.HasAlpha;
+                    dropped++;
+                }
+
+                if (dropped > 0)
+                {
+                    _textureRevision++;
+                    _textureRevisionChanges++;
+                    if (alphaChanged == true)
+                    {
+                        _textureAlphaRevision++;
+                    }
+
+                    _releasedTextureRecordsDropped += dropped;
+                }
+
+                return dropped;
+            }
+        }
+
+        private long _releasedTextureRecordsDropped;
+
+        /// <summary>
+        /// Lock-free read of the counter that advances only when a texture's alpha state changes (an arrival
+        /// with alpha, or a mask verdict change); most arrivals are opaque and leave it alone.
+        /// </summary>
+        public long CurrentTextureAlphaRevision => Volatile.Read(ref _textureAlphaRevision);
+
+        // Ids of textures that arrived with alpha (or changed mask verdict), in arrival order, for the renderer's
+        // in-place batch alpha refresh. _alphaArrivalBase is the cursor value of the first logged entry.
+        // Every applied texture, for the renderer's upload refill (CollectTextureArrivals): it checks only what arrived
+        // instead of resolving every active texture each frame.
+        private const int MaximumTextureArrivalLog = 8192;
+        private readonly List<Guid> _textureArrivalLog = [];
+        private long _textureArrivalBase;
+
+        private void LogTextureArrivalLocked(Guid id)
+        {
+            if (_textureArrivalLog.Count >= MaximumTextureArrivalLog)
+            {
+                var drop = MaximumTextureArrivalLog / 2;
+                _textureArrivalLog.RemoveRange(0, drop);
+                _textureArrivalBase += drop;
+            }
+
+            _textureArrivalLog.Add(id);
+        }
+
+        /// <summary>A scene clear: outstanding cursors become invalid, so their owners re-check everything.</summary>
+        private void InvalidateTextureArrivalCursorsLocked()
+        {
+            _textureArrivalBase += _textureArrivalLog.Count + 1;
+            _textureArrivalLog.Clear();
+        }
+
+        /// <summary>
+        /// Adds the ids of textures applied since <paramref name="cursor"/> and returns the new cursor. A negative
+        /// cursor returns the current end without adding anything; -1 means entries after the cursor were trimmed or
+        /// the scene was cleared, so the caller must re-check everything.
+        /// </summary>
+        public long CollectTextureArrivals(long cursor, HashSet<Guid> into)
+        {
+            lock (_gate)
+            {
+                var end = _textureArrivalBase + _textureArrivalLog.Count;
+                if (cursor < _textureArrivalBase)
+                {
+                    return cursor < 0 ? end : -1;
+                }
+
+                for (var index = (int)(cursor - _textureArrivalBase); index < _textureArrivalLog.Count; index++)
+                {
+                    into.Add(_textureArrivalLog[index]);
+                }
+
+                return end;
+            }
+        }
+
+        private const int MaximumAlphaArrivalLog = 4096;
+        private readonly List<Guid> _alphaArrivalLog = [];
+        private long _alphaArrivalBase;
+
+        private void LogAlphaArrivalLocked(Guid id)
+        {
+            if (_alphaArrivalLog.Count >= MaximumAlphaArrivalLog)
+            {
+                var drop = MaximumAlphaArrivalLog / 2;
+                _alphaArrivalLog.RemoveRange(0, drop);
+                _alphaArrivalBase += drop;
+            }
+
+            _alphaArrivalLog.Add(id);
+        }
+
+        /// <summary>
+        /// Adds the ids of textures that arrived with alpha since <paramref name="cursor"/> and returns the new
+        /// cursor. Returns -1 (and adds nothing) when entries after the cursor were already trimmed, in which case
+        /// the caller must re-check everything.
+        /// </summary>
+        public long CollectAlphaArrivals(long cursor, HashSet<Guid> into)
+        {
+            lock (_gate)
+            {
+                var end = _alphaArrivalBase + _alphaArrivalLog.Count;
+                if (cursor < _alphaArrivalBase)
+                {
+                    return cursor < 0 ? end : -1;
+                }
+
+                for (var index = (int)(cursor - _alphaArrivalBase); index < _alphaArrivalLog.Count; index++)
+                {
+                    into.Add(_alphaArrivalLog[index]);
+                }
+
+                return end;
+            }
+        }
+        private long _activeTextureVersion;
+        private long _evictionBlockedActiveVersion = -1;
+
+        /// <summary>Released-payload records dropped after the GPU evicted their texture.</summary>
+        public long ReleasedTextureRecordsDropped => Interlocked.Read(ref _releasedTextureRecordsDropped);
+
+        // Idle inactive eviction: when each held, reloadable, undrawn texture was first seen undrawn (Stopwatch ticks).
+        private readonly Dictionary<Guid, long> _textureInactiveSince = new();
+        private readonly List<Guid> _idleInactiveScratch = [];
+        private long _idleInactiveTexturesEvicted;
+        private long _idleInactiveTextureBytesEvicted;
+
+        /// <summary>Textures dropped by <see cref="EvictIdleInactiveTextures"/>.</summary>
+        public long IdleInactiveTexturesEvicted => Interlocked.Read(ref _idleInactiveTexturesEvicted);
+
+        /// <summary>Bytes released by <see cref="EvictIdleInactiveTextures"/>.</summary>
+        public long IdleInactiveTextureBytesEvicted => Interlocked.Read(ref _idleInactiveTextureBytesEvicted);
+
+        /// <summary>
+        /// Drops the held payload of every reloadable texture that no active mesh has referenced for
+        /// <paramref name="idleSeconds"/> (official parity: <c>LLViewerTextureList::updateImageDecodePriority</c>
+        /// destroys a texture's saved raw image after 20 s without a reference, llviewertexturelist.cpp:1039).
+        /// Texture demand loads anything on screen-sized objects, including avatars drawn as impostor cards and
+        /// culled linksets, and those payloads were never uploaded, so they never hit the post-upload release
+        /// (London City: ~220 MB). The record is evicted like a budget trim: the inactive-evicted gate keeps object
+        /// updates from reloading it until an active mesh references it, then <see cref="SetActiveTextureIds"/>
+        /// queues a reload from the disk cache. The alpha revision is not advanced: no assembled cell draws an
+        /// inactive texture, and its return re-applies the alpha verdict. Called every few seconds; returns the
+        /// bytes released.
+        /// </summary>
+        public long EvictIdleInactiveTextures(long timestamp, double idleSeconds)
+        {
+            lock (_gate)
+            {
+                var active = _activeTextureIds;
+                if (active is null || idleSeconds <= 0)
+                {
+                    return 0;
+                }
+
+                var scratch = _idleInactiveScratch;
+                scratch.Clear();
+                foreach (var pair in _textureInactiveSince)
+                {
+                    if (active.Contains(pair.Key) == true || _textures.ContainsKey(pair.Key) == false)
+                    {
+                        scratch.Add(pair.Key);
+                    }
+                }
+
+                foreach (var textureId in scratch)
+                {
+                    _textureInactiveSince.Remove(textureId);
+                }
+
+                scratch.Clear();
+                var idleTicks = (long)(idleSeconds * Stopwatch.Frequency);
+                foreach (var pair in _textures)
+                {
+                    var texture = pair.Value;
+                    if (texture.Retain == true
+                        || texture.RetainedByteCount == 0
+                        || texture.Compressed is { IsReleased: true }
+                        || active.Contains(pair.Key) == true
+                        || _reloadableTextureIds.Contains(pair.Key) == false
+                        || IsTerrainPbrTextureLocked(pair.Key) == true)
+                    {
+                        continue;
+                    }
+
+                    if (_textureInactiveSince.TryGetValue(pair.Key, out var since) == false)
+                    {
+                        _textureInactiveSince[pair.Key] = timestamp;
+                    }
+                    else if (timestamp - since >= idleTicks)
+                    {
+                        scratch.Add(pair.Key);
+                    }
+                }
+
+                long released = 0;
+                foreach (var textureId in scratch)
+                {
+                    var texture = _textures[textureId];
+                    _textures.Remove(textureId);
+                    _textureInactiveSince.Remove(textureId);
+                    NoteInactiveEvictionLocked(textureId);
+                    if (_textureLruNodes.Remove(textureId, out var node) == true)
+                    {
+                        _textureLru.Remove(node);
+                    }
+
+                    _textureBytes -= texture.RetainedByteCount;
+                    released += texture.RetainedByteCount;
+                }
+
+                if (scratch.Count > 0)
+                {
+                    // Snapshots and the demand scan key on this; the static build reuses every cell by serial.
+                    _textureRevision++;
+                    _textureRevisionChanges++;
+                    _idleInactiveTexturesEvicted += scratch.Count;
+                    _idleInactiveTextureBytesEvicted += released;
+                }
+
+                scratch.Clear();
+                return released;
+            }
+        }
+
+        /// <summary>Texture records currently held (resident payloads and released records).</summary>
+        public int TextureRecordCount
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _textures.Count;
+                }
             }
         }
 
@@ -4018,11 +4597,12 @@ namespace LibFopSLop.Avalonia.World
                     materials[pair.Key] = pair.Value;
                 }
 
-                _objects[objectId] = current with { FaceMaterials = Array.AsReadOnly(materials) };
+                var withOverrides = current with { FaceMaterials = Array.AsReadOnly(materials) };
+                _objects[objectId] = withOverrides;
                 _objectsVersion++;
                 if (IsAvatarOrAttachmentLocked(current))
                 {
-                    BumpAvatarGeometryLocked(ResolveAvatarOwnerLocked(current), AvatarGeometryBumpCause.Materials);
+                    BumpWornGeometryLocked(current, withOverrides, AvatarGeometryBumpCause.Materials);
                 }
                 else
                 {
@@ -4059,11 +4639,12 @@ namespace LibFopSLop.Avalonia.World
                     return false;
                 }
 
-                _objects[objectId] = current with { FaceMaterials = materials };
+                var withMaterials = current with { FaceMaterials = materials };
+                _objects[objectId] = withMaterials;
                 _objectsVersion++;
                 if (IsAvatarOrAttachmentLocked(current))
                 {
-                    BumpAvatarGeometryLocked(ResolveAvatarOwnerLocked(current), AvatarGeometryBumpCause.Materials);
+                    BumpWornGeometryLocked(current, withMaterials, AvatarGeometryBumpCause.Materials);
                 }
                 else
                 {
@@ -4233,6 +4814,7 @@ namespace LibFopSLop.Avalonia.World
                 _textureRevision++;
                 _textureAlphaRevision++;
                 _textureRevisionChanges++;
+                InvalidateTextureArrivalCursorsLocked();
             }
         }
 
@@ -4621,9 +5203,30 @@ namespace LibFopSLop.Avalonia.World
         /// builder. The full Capture() copies every object, texture and avatar skin and was allocating
         /// ~0.5 MB per HUD rebuild in a busy region; the builder only needs these objects.
         /// </summary>
+        // Diagnostics: time waiting for the scene lock and holding it in CaptureHud (meshBuilds.hud).
+        internal static long HudCaptureWaitTicks;
+        internal static long HudCaptureHoldTicks;
+
         public WorldSceneSnapshot? CaptureHud(Guid selfAvatarId)
         {
+            var waitStart = Stopwatch.GetTimestamp();
             lock (_gate)
+            {
+                var holdStart = Stopwatch.GetTimestamp();
+                HudCaptureWaitTicks += holdStart - waitStart;
+                try
+                {
+                    return CaptureHudLocked(selfAvatarId);
+                }
+                finally
+                {
+                    HudCaptureHoldTicks += Stopwatch.GetTimestamp() - holdStart;
+                }
+            }
+        }
+
+        private WorldSceneSnapshot? CaptureHudLocked(Guid selfAvatarId)
+        {
             {
                 if (_objects.TryGetValue(selfAvatarId, out var avatar) == false
                     || avatar.Shape != WorldPrimitiveShape.Avatar)
@@ -4631,45 +5234,48 @@ namespace LibFopSLop.Avalonia.World
                     return null;
                 }
 
+                // Walk down from the avatar's HUD attachment roots through the child index instead of walking every
+                // region object up its parent chain (~5 ms under the scene lock at 4 Hz in a 15k-object region).
+                // Same membership: a descendant within 16 levels of an attachment on a HUD point.
                 var included = new HashSet<Guid> { avatar.Id };
-                var chain = new List<WorldSceneObject>();
-                foreach (var worldObject in _objects.Values)
+                // Walk order (avatar, then attachment roots before their children) replaces the region object order;
+                // a second pass over every object only to restore that arbitrary order cost ~1.6 ms in cache misses.
+                var objects = new List<WorldSceneObject> { avatar };
+                if (_childIdsByParentLocalId.TryGetValue(avatar.LocalId, out var attachmentIds) == true)
                 {
-                    if (worldObject.Shape == WorldPrimitiveShape.Avatar)
+                    var pending = new Queue<(WorldSceneObject Object, int Depth)>();
+                    foreach (var attachmentId in attachmentIds)
                     {
-                        continue;
+                        if (_objects.TryGetValue(attachmentId, out var attachment) == true
+                            && attachment.Shape != WorldPrimitiveShape.Avatar
+                            && WorldHudLayout.IsHudPoint(attachment.AttachmentPoint)
+                            && included.Add(attachment.Id) == true)
+                        {
+                            objects.Add(attachment);
+                            pending.Enqueue((attachment, 1));
+                        }
                     }
 
-                    chain.Clear();
-                    var current = worldObject;
-                    var isHud = false;
-                    for (var depth = 0; depth < 16; depth++)
+                    while (pending.Count > 0)
                     {
-                        chain.Add(current);
-                        if (current.ParentLocalId == avatar.LocalId)
+                        var (parent, depth) = pending.Dequeue();
+                        if (depth >= 16
+                            || parent.LocalId == 0
+                            || _childIdsByParentLocalId.TryGetValue(parent.LocalId, out var childIds) == false)
                         {
-                            isHud = WorldHudLayout.IsHudPoint(current.AttachmentPoint);
-                            break;
+                            continue;
                         }
 
-                        if (current.ParentLocalId == 0
-                            || _objectIdsByLocalId.TryGetValue(current.ParentLocalId, out var parentId) == false
-                            || _objects.TryGetValue(parentId, out var parent) == false)
+                        foreach (var childId in childIds)
                         {
-                            break;
+                            if (_objects.TryGetValue(childId, out var child) == true
+                                && child.Shape != WorldPrimitiveShape.Avatar
+                                && included.Add(child.Id) == true)
+                            {
+                                objects.Add(child);
+                                pending.Enqueue((child, depth + 1));
+                            }
                         }
-
-                        current = parent;
-                    }
-
-                    if (isHud == false)
-                    {
-                        continue;
-                    }
-
-                    foreach (var part in chain)
-                    {
-                        included.Add(part.Id);
                     }
                 }
 
@@ -4689,15 +5295,6 @@ namespace LibFopSLop.Avalonia.World
                         AvatarPoses = _avatarSkinFrame.Poses,
                         AvatarPoseLock = AvatarSkinFrameLock,
                     };
-                }
-
-                var objects = new List<WorldSceneObject>(included.Count);
-                foreach (var worldObject in _objects.Values)
-                {
-                    if (included.Contains(worldObject.Id))
-                    {
-                        objects.Add(worldObject);
-                    }
                 }
 
                 IReadOnlyDictionary<Guid, Matrix4x4[]> skins = WorldSceneSnapshot.EmptySkins;
@@ -4949,6 +5546,43 @@ namespace LibFopSLop.Avalonia.World
         }
 
         /// <summary>
+        /// Objects that carry hover text (avatars excluded), plus every ancestor of them keyed by local id so the
+        /// caller can walk parent chains (HUD and wearer tests) without a full scene snapshot.
+        /// </summary>
+        public void CollectHoverTextObjects(List<WorldSceneObject> withText, Dictionary<uint, WorldSceneObject> ancestorsByLocalId)
+        {
+            ArgumentNullException.ThrowIfNull(withText);
+            ArgumentNullException.ThrowIfNull(ancestorsByLocalId);
+            withText.Clear();
+            ancestorsByLocalId.Clear();
+            lock (_gate)
+            {
+                foreach (var worldObject in _objects.Values)
+                {
+                    if (worldObject.HoverText is not { Length: > 0 } || worldObject.Shape == WorldPrimitiveShape.Avatar)
+                    {
+                        continue;
+                    }
+
+                    withText.Add(worldObject);
+                    var current = worldObject;
+                    for (var depth = 0; depth < 64 && current.ParentLocalId != 0; depth++)
+                    {
+                        if (ancestorsByLocalId.ContainsKey(current.ParentLocalId)
+                            || _objectIdsByLocalId.TryGetValue(current.ParentLocalId, out var parentId) == false
+                            || _objects.TryGetValue(parentId, out var parent) == false)
+                        {
+                            break;
+                        }
+
+                        ancestorsByLocalId[current.ParentLocalId] = parent;
+                        current = parent;
+                    }
+                }
+            }
+        }
+
+        /// <summary>
         /// Shallow snapshot of avatar roots and every object parented below them. The animation tick only needs
         /// avatars, their worn linksets and nested attachment children, so walking the incrementally maintained
         /// parent index avoids copying every region object at 30 Hz in crowded regions. The destination and the
@@ -5049,6 +5683,100 @@ namespace LibFopSLop.Avalonia.World
         public Vector3 Up { get; init; } = new(0f, 0f, 1f);
     }
 
+    /// <summary>
+    /// The official region-restart shake (<c>llfloaterregionrestarting.cpp:draw</c>): every 0.025 s one pan key is set
+    /// for one frame in the order left, up, right, down, so the camera returns home after each cycle. Up/down use the
+    /// magnitude and left/right a quarter of it; it starts at 1.5 and decays quadratically to 0 over 1.8 s. A pan key
+    /// moves the camera PAN_RATE (5 m/s) times the frame time; the frame time here is a fixed 1/60 s so the shake does
+    /// not grow at low frame rates (the official amplitude scales with 1/FPS).
+    /// </summary>
+    public static class WorldCameraShake
+    {
+        public const double IntervalSeconds = 0.025;
+        public const double DurationSeconds = 1.8;
+        private const float InitialMagnitude = 1.5f;
+        private const float HorizontalBias = 0.25f;
+        private const float PanMetresPerKeyFrame = 5f / 60f;
+
+        /// <summary>Offset along the camera's left and up axes at <paramref name="elapsedSeconds"/> since the start.</summary>
+        public static bool TryOffset(double elapsedSeconds, out float left, out float up)
+        {
+            left = 0f;
+            up = 0f;
+            if (double.IsFinite(elapsedSeconds) == false || elapsedSeconds < 0 || elapsedSeconds >= DurationSeconds)
+            {
+                return false;
+            }
+
+            var steps = (int)(elapsedSeconds / IntervalSeconds);
+            if (steps == 0)
+            {
+                return true;
+            }
+
+            var last = steps - 1;
+            var iteration = last / 4;
+            var remaining = (DurationSeconds - iteration * 4 * IntervalSeconds) / DurationSeconds;
+            var magnitude = InitialMagnitude * (float)(remaining * remaining);
+            var horizontal = magnitude * HorizontalBias * PanMetresPerKeyFrame;
+            var vertical = magnitude * PanMetresPerKeyFrame;
+            switch (last % 4)
+            {
+                case 0:
+                    left = horizontal;
+                    break;
+                case 1:
+                    left = horizontal;
+                    up = vertical;
+                    break;
+                case 2:
+                    up = vertical;
+                    break;
+            }
+
+            return true;
+        }
+    }
+
+    /// <summary>Official camera view presets (<c>app_settings/camera/{Rear,Front,Side}.xml</c>).</summary>
+    public enum WorldCameraPreset
+    {
+        Rear = 0,
+        Front = 1,
+        Side = 2,
+    }
+
+    /// <summary>
+    /// Each preset's CameraOffsetRearView and FocusOffsetRearView (agent frame), pre-split into the focus offset, the
+    /// unit horizontal direction of camera-minus-focus, its elevation and its length, so the per-frame pose has no
+    /// trigonometry beyond the orbit itself. Rear's direction is exactly (-1, 0), so its pose is unchanged.
+    /// </summary>
+    public static class WorldCameraPresets
+    {
+        public readonly record struct PresetShape(Vector3 Camera, Vector3 Focus, Vector2 Direction, float Elevation, float Length);
+
+        private static readonly PresetShape[] s_shapes =
+        [
+            Create(new Vector3(-3f, 0f, 0.75f), new Vector3(1f, 0f, 1f)),
+            Create(new Vector3(2.2f, 0f, 0f), Vector3.Zero),
+            Create(new Vector3(-1f, 0.7f, 0.5f), new Vector3(1.5f, 0.7f, 1f)),
+        ];
+
+        public static ref readonly PresetShape Shape(WorldCameraPreset preset)
+        {
+            var index = (int)preset;
+            return ref s_shapes[(uint)index < (uint)s_shapes.Length ? index : 0];
+        }
+
+        private static PresetShape Create(Vector3 camera, Vector3 focus)
+        {
+            var local = camera - focus;
+            var horizontal = MathF.Sqrt(local.X * local.X + local.Y * local.Y);
+            var direction = horizontal > 1e-6f ? new Vector2(local.X / horizontal, local.Y / horizontal) : new Vector2(-1f, 0f);
+            return new PresetShape(camera, focus, direction, MathF.Atan2(local.Z, horizontal), local.Length());
+        }
+    }
+
     public sealed class WorldCamera
     {
         private const float RearViewHorizontalOffset = 3f;
@@ -5064,11 +5792,12 @@ namespace LibFopSLop.Avalonia.World
         // cameraOrbitOver/clamp: keep the orbit elevation just inside the poles (89 degrees).
         private const float MaximumOrbitPitch = 1.5533431f;
         private const float SmoothingHalfLife = 0.04f;
+        private long _shakeStartTimestamp;
+        private WorldCameraPreset _preset;
         private static readonly float s_defaultPitch = MathF.Atan2(RearViewVerticalOffset, RearViewHorizontalOffset);
         private static readonly float s_defaultDistance = MathF.Sqrt(RearViewHorizontalOffset * RearViewHorizontalOffset + RearViewVerticalOffset * RearViewVerticalOffset);
         private static readonly float s_rearViewMinimumDistance = s_defaultDistance * RearViewMinimumFraction;
         private static readonly float s_rearViewMaximumDistance = s_defaultDistance * RearViewMaximumFraction;
-        private static readonly Vector3 s_defaultOffset = new(-RearViewHorizontalOffset - 1, 0, RearViewVerticalOffset - 1);
 
         /// <summary>
         /// DEFAULT_FIELD_OF_VIEW (llcamera.h): the vertical field of view the viewer starts with and
@@ -5158,6 +5887,18 @@ namespace LibFopSLop.Avalonia.World
                     _hasSmoothedOffset = false;
                 }
             }
+        }
+
+        private float _pixelsPerRadian;
+
+        /// <summary>
+        /// LLDrawable::sCurPixelAngle: the output height in pixels over the effective vertical field of view, published
+        /// by the viewport every frame (0 until the first frame). Avatar LOD sizes avatars on screen with it.
+        /// </summary>
+        public float PixelsPerRadian
+        {
+            get => Volatile.Read(ref _pixelsPerRadian);
+            set => Volatile.Write(ref _pixelsPerRadian, value);
         }
 
         /// <summary>
@@ -5494,7 +6235,8 @@ namespace LibFopSLop.Avalonia.World
         }
 
         public static WorldCameraPose CalculateViewPose(
-            (Vector3 Position, Vector3 Heading, float OrbitYaw, float OrbitPitch, float Distance) camera)
+            (Vector3 Position, Vector3 Heading, float OrbitYaw, float OrbitPitch, float Distance) camera,
+            WorldCameraPreset preset = WorldCameraPreset.Rear)
         {
             var heading = new Vector3(camera.Heading.X, camera.Heading.Y, 0);
             if (heading.LengthSquared() < 0.0001f)
@@ -5506,14 +6248,51 @@ namespace LibFopSLop.Avalonia.World
                 heading = Vector3.Normalize(heading);
             }
 
+            // The preset's FocusOffsetRearView/CameraOffsetRearView are in the agent frame (x forward, y left, z up).
+            // Orbit yaw/pitch and the zoom distance act relative to the preset's own camera direction and length.
+            ref readonly var shape = ref WorldCameraPresets.Shape(preset);
+            var left = new Vector3(-heading.Y, heading.X, 0f);
+            var focus = camera.Position + heading * shape.Focus.X + left * shape.Focus.Y + Vector3.UnitZ * shape.Focus.Z;
             var orbitRotation = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, camera.OrbitYaw);
             var viewHeading = Vector3.Transform(heading, orbitRotation);
-            var focus = camera.Position + heading + Vector3.UnitZ;
-            var elevation = MathF.Atan2(s_defaultOffset.Z, -s_defaultOffset.X) + camera.OrbitPitch - s_defaultPitch;
-            var radius = s_defaultOffset.Length() * camera.Distance / s_defaultDistance;
-            var offset = -viewHeading * (MathF.Cos(elevation) * radius) + Vector3.UnitZ * (MathF.Sin(elevation) * radius);
+            var viewLeft = new Vector3(-viewHeading.Y, viewHeading.X, 0f);
+            var horizontal = viewHeading * shape.Direction.X + viewLeft * shape.Direction.Y;
+            var elevation = shape.Elevation + camera.OrbitPitch - s_defaultPitch;
+            var radius = shape.Length * camera.Distance / s_defaultDistance;
+            var offset = horizontal * (MathF.Cos(elevation) * radius) + Vector3.UnitZ * (MathF.Sin(elevation) * radius);
             var eye = focus + offset;
             return new WorldCameraPose(eye, focus);
+        }
+
+        /// <summary>
+        /// The camera view preset (official Rear/Front/Side, <c>app_settings/camera/*.xml</c>). Changing it resets the
+        /// orbit and zoom like the official preset switch.
+        /// </summary>
+        public WorldCameraPreset Preset
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _preset;
+                }
+            }
+            set
+            {
+                lock (_gate)
+                {
+                    if (_preset == value)
+                    {
+                        return;
+                    }
+
+                    _preset = value;
+                    _focus = null;
+                    _orbitYaw = 0;
+                    _orbitPitch = s_defaultPitch;
+                    _distance = s_defaultDistance;
+                }
+            }
         }
 
         public WorldCameraPose CapturePose()
@@ -5760,7 +6539,7 @@ namespace LibFopSLop.Avalonia.World
             {
                 target = _focus is { } focus
                     ? new WorldCameraPose(focus + _focusOffset, focus)
-                    : CalculateViewPose((_position, _heading, _orbitYaw, _orbitPitch, _distance));
+                    : CalculateViewPose((_position, _heading, _orbitYaw, _orbitPitch, _distance), _preset);
                 if (_focus is null && (_focusHeightOffset != 0 || _cameraHeightOffset != 0))
                 {
                     // Shift+wheel raises the focus point and Ctrl+wheel raises the camera, the viewer's
@@ -5940,7 +6719,60 @@ namespace LibFopSLop.Avalonia.World
         private WorldCameraPose CapturePoseCore()
         {
             var target = CaptureTargetPose();
-            return _hasSmoothedOffset ? new WorldCameraPose(target.Focus + _smoothedOffset, target.Focus) : target;
+            var pose = _hasSmoothedOffset ? new WorldCameraPose(target.Focus + _smoothedOffset, target.Focus) : target;
+            if (_shakeStartTimestamp == 0)
+            {
+                return pose;
+            }
+
+            var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(_shakeStartTimestamp).TotalSeconds;
+            if (WorldCameraShake.TryOffset(elapsed, out var left, out var up) == false)
+            {
+                _shakeStartTimestamp = 0;
+                return pose;
+            }
+
+            if (left == 0f && up == 0f)
+            {
+                return pose;
+            }
+
+            // Pan eye and focus together along the camera's left and up axes (cameraPanLeft/cameraPanUp).
+            var forward = pose.Focus - pose.Eye;
+            var leftAxis = Vector3.Cross(Vector3.UnitZ, forward);
+            if (leftAxis.LengthSquared() < 1e-8f)
+            {
+                leftAxis = Vector3.UnitY;
+            }
+
+            leftAxis = Vector3.Normalize(leftAxis);
+            var upAxis = Vector3.Normalize(Vector3.Cross(forward, leftAxis));
+            var offset = leftAxis * left + upAxis * up;
+            return pose with { Eye = pose.Eye + offset, Focus = pose.Focus + offset };
+        }
+
+        /// <summary>
+        /// Starts (or restarts) the region-restart camera shake (<c>LLFloaterRegionRestarting::draw</c>). The offset is
+        /// applied when the pose is captured, so the stored camera state never drifts.
+        /// </summary>
+        public void StartShake()
+        {
+            lock (_gate)
+            {
+                _shakeStartTimestamp = Math.Max(1, System.Diagnostics.Stopwatch.GetTimestamp());
+            }
+        }
+
+        public bool IsShaking
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _shakeStartTimestamp != 0
+                        && System.Diagnostics.Stopwatch.GetElapsedTime(_shakeStartTimestamp).TotalSeconds < WorldCameraShake.DurationSeconds;
+                }
+            }
         }
 
         public void Orbit(float yawDelta, float pitchDelta)

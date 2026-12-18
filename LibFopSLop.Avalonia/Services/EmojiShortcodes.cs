@@ -1,4 +1,4 @@
-using System.Text.RegularExpressions;
+using System.Text;
 
 namespace LibFopSLop.Avalonia.Services
 {
@@ -56,18 +56,102 @@ namespace LibFopSLop.Avalonia.Services
             [":100:"] = "💯",
         };
 
-        private static readonly Regex s_pattern = new(
-            string.Join("|", s_emoji.Keys.OrderByDescending(trigger => trigger.Length).Select(Regex.Escape)),
-            RegexOptions.Compiled | RegexOptions.CultureInvariant,
-            TimeSpan.FromSeconds(1));
+        private static readonly string[] s_emoticons = s_emoji.Keys
+            .Where(trigger => trigger.Length < 3 || trigger[0] != ':' || trigger[^1] != ':')
+            .OrderByDescending(trigger => trigger.Length)
+            .ToArray();
 
-        /// <summary>Expands the known text triggers in one chat line.</summary>
+        /// <summary>
+        /// Expands one chat line in a single pass: a ":name:" token becomes its emoji from the table above or from the
+        /// full viewer dictionary (unknown names stay as typed), then emoticons such as ":)" are matched longest first.
+        /// The line is returned unchanged, without allocating, when nothing expands.
+        /// </summary>
         public static string Replace(string text)
         {
-            return string.IsNullOrEmpty(text)
-                ? text
-                : s_pattern.Replace(text, match => s_emoji[match.Value]);
+            if (string.IsNullOrEmpty(text))
+            {
+                return text;
+            }
+
+            StringBuilder? builder = null;
+            var copied = 0;
+            var index = 0;
+            while (index < text.Length)
+            {
+                var c = text[index];
+                if (c is not (':' or ';' or '<'))
+                {
+                    index++;
+                    continue;
+                }
+
+                string? emoji = null;
+                var length = 0;
+                if (c == ':' && TryShortCode(text, index, out emoji, out length) == false)
+                {
+                    emoji = null;
+                }
+
+                if (emoji is null)
+                {
+                    foreach (var trigger in s_emoticons)
+                    {
+                        if (string.CompareOrdinal(text, index, trigger, 0, trigger.Length) == 0)
+                        {
+                            emoji = s_emoji[trigger];
+                            length = trigger.Length;
+                            break;
+                        }
+                    }
+                }
+
+                if (emoji is null)
+                {
+                    index++;
+                    continue;
+                }
+
+                builder ??= new StringBuilder(text.Length);
+                builder.Append(text, copied, index - copied).Append(emoji);
+                index += length;
+                copied = index;
+            }
+
+            return builder is null ? text : builder.Append(text, copied, text.Length - copied).ToString();
         }
+
+        private static bool TryShortCode(string text, int start, out string? emoji, out int length)
+        {
+            emoji = null;
+            length = 0;
+            var end = start + 1;
+            while (end < text.Length && IsShortCodeChar(text[end]))
+            {
+                end++;
+            }
+
+            if (end == start + 1 || end >= text.Length || text[end] != ':')
+            {
+                return false;
+            }
+
+            var code = text.Substring(start, end - start + 1);
+            if (s_emoji.TryGetValue(code, out emoji) == false)
+            {
+                if (EmojiDictionary.Instance.TryGetByShortCode(code.ToLowerInvariant(), out var entry) == false)
+                {
+                    return false;
+                }
+
+                emoji = entry.Character;
+            }
+
+            length = code.Length;
+            return true;
+        }
+
+        private static bool IsShortCodeChar(char c) =>
+            c is (>= 'a' and <= 'z') or (>= 'A' and <= 'Z') or (>= '0' and <= '9') or '_' or '+' or '-';
 
         /// <summary>The trigger-to-emoji table, exposed for diagnostics and tests.</summary>
         public static IReadOnlyDictionary<string, string> Triggers => s_emoji;

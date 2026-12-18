@@ -96,6 +96,13 @@ namespace LibFopSLop.Tests
                 Assert.False(copying.IsCompleted);
                 if (outcome == "timeout")
                 {
+                    // The 20 s write timeout is armed after the DeRezObject send returns, which can lag the peer
+                    // receiving it under load; advancing before it exists would leave the copy waiting forever.
+                    while (clock.HasOneShotTimer(TimeSpan.FromSeconds(20)) == false)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        await Task.Yield();
+                    }
                     clock.Advance(TimeSpan.FromSeconds(21));
                     Assert.Equal("ObjectInventoryCopyTimeoutInspectDestination", (await Assert.ThrowsAsync<ObjectException>(() => copying)).Code);
                     return;

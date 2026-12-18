@@ -26,6 +26,12 @@ namespace LibFopSLop.Avalonia.Character
         /// </summary>
         public bool BindPose { get; init; }
 
+        /// <summary>
+        /// <see cref="SecondLifeAvatarLod"/> bucket (0 = full detail): each body part draws the first of its avatar_lad.xml
+        /// LOD meshes whose minimum pixel area the bucket reaches (LLAvatarJoint::updateLOD).
+        /// </summary>
+        public int LodBucket { get; init; }
+
         public static SecondLifeAvatarGeometryOptions Default { get; } = new();
     }
 
@@ -173,6 +179,7 @@ namespace LibFopSLop.Avalonia.Character
 
         private const float NormalSoftenFactor = 0.65f;
         private static readonly ConcurrentDictionary<string, Lazy<SecondLifePolyMesh>> s_meshCache = new(StringComparer.Ordinal);
+        private static readonly ConcurrentDictionary<string, Lazy<LodTopology>> s_lodTopologies = new(StringComparer.OrdinalIgnoreCase);
         private static readonly Lazy<SecondLifeAvatarDefinition> s_defaultDefinition = new(SecondLifeAvatarDefinition.LoadDefault);
 
         public static SecondLifeSkeleton Skeleton => s_defaultDefinition.Value.Skeleton;
@@ -354,7 +361,7 @@ namespace LibFopSLop.Avalonia.Character
             var (positionOffsets, scaleOffsets) = BuildSkeletonOffsets(definition, weights, sex);
             var pose = definition.Skeleton.CreatePose(positionOffsets, scaleOffsets, animationSample, jointOverrides: jointOverrides);
 
-            var parts = new PartAccumulator(options.BindPose);
+            var parts = new PartAccumulator(options.BindPose, options.LodBucket);
             if (options.IncludeHead == true)
             {
                 AddPart(definition, pose, weights, sex, parts, "headMesh", HeadMaterialFace, parentJointName: null);
@@ -613,17 +620,31 @@ namespace LibFopSLop.Avalonia.Character
             int materialFace,
             string? parentJointName)
         {
-            var meshDefinition = definition.GetBaseMesh(meshType);
-            if (meshDefinition is null)
+            var selected = parts.LodBucket <= 0
+                ? definition.GetBaseMesh(meshType)
+                : SecondLifeAvatarLod.SelectMesh(definition, meshType, parts.LodBucket);
+            if (selected is null)
             {
+                // No LOD of this part reaches the bucket (eyes below 80 px, eyelashes below 320 px): official enables
+                // none of its meshes, so the part is not drawn.
                 return;
             }
 
+            // A LOD with a reference mesh is a triangle list over the reference's morphed vertices
+            // (llpolymesh.cpp:768-777): morph the reference and emit only the vertices the list uses. A LOD without
+            // one (the 80 px eyes) is a complete mesh with its own morphs.
+            var meshDefinition = selected.ReferenceFileName is null
+                ? selected
+                : FindReferenceMesh(definition, selected) ?? selected;
             var mesh = LoadMesh(meshDefinition.FileName);
             if (mesh.VertexCount == 0 || mesh.Indices.Length == 0)
             {
                 return;
             }
+
+            var topology = ReferenceEquals(meshDefinition, selected)
+                ? new LodTopology(mesh.Indices, null)
+                : GetLodTopology(selected, mesh);
 
             var partPositions = (Vector3[])mesh.BasePositions.Clone();
             var partNormals = (Vector3[])mesh.BaseNormals.Clone();
@@ -633,7 +654,7 @@ namespace LibFopSLop.Avalonia.Character
             ApplyMorphs(definition, mesh, meshDefinition, weights, sex, partPositions, partNormals, scaledNormals, partTextureCoordinates);
             if (parts.BindPose == true)
             {
-                AddBindPoseSkin(definition, mesh, parentJointName, parts);
+                AddBindPoseSkin(definition, mesh, parentJointName, parts, topology.UsedVertices);
             }
             else
             {
@@ -641,8 +662,11 @@ namespace LibFopSLop.Avalonia.Character
             }
 
             var firstVertex = checked((uint)parts.Positions.Count);
-            for (var index = 0; index < partPositions.Length; index++)
+            var usedVertices = topology.UsedVertices;
+            var emittedCount = usedVertices?.Length ?? partPositions.Length;
+            for (var emitted = 0; emitted < emittedCount; emitted++)
             {
+                var index = usedVertices is null ? emitted : usedVertices[emitted];
                 var normal = partNormals[index];
                 if (normal.LengthSquared() < 0.000001f)
                 {
@@ -655,18 +679,82 @@ namespace LibFopSLop.Avalonia.Character
                 parts.MaterialSlots.Add(materialFace);
             }
 
-            foreach (var index in mesh.Indices)
+            foreach (var index in topology.Indices)
             {
                 parts.Indexes.Add(firstVertex + index);
             }
         }
 
         /// <summary>
+        /// The triangle list a part draws at an LOD bucket and, below full detail, the base vertices it references (the
+        /// indices are remapped onto that compacted list). Cached per mesh type and bucket: the LOD files never change.
+        /// </summary>
+        private static SecondLifeMeshDefinition? FindReferenceMesh(SecondLifeAvatarDefinition definition, SecondLifeMeshDefinition lod)
+        {
+            foreach (var mesh in definition.Meshes)
+            {
+                if (mesh.ReferenceFileName is null
+                    && string.Equals(mesh.Type, lod.Type, StringComparison.Ordinal) == true
+                    && string.Equals(mesh.FileName, lod.ReferenceFileName, StringComparison.OrdinalIgnoreCase) == true)
+                {
+                    return mesh;
+                }
+            }
+
+            return null;
+        }
+
+        private static LodTopology GetLodTopology(SecondLifeMeshDefinition lodDefinition, SecondLifePolyMesh baseMesh)
+        {
+            return s_lodTopologies.GetOrAdd(
+                lodDefinition.FileName,
+                _ => new Lazy<LodTopology>(
+                    () => BuildLodTopology(lodDefinition, baseMesh),
+                    LazyThreadSafetyMode.ExecutionAndPublication)).Value;
+        }
+
+        private static LodTopology BuildLodTopology(SecondLifeMeshDefinition lodDefinition, SecondLifePolyMesh baseMesh)
+        {
+            var lodMesh = SecondLifePolyMesh.Load(lodDefinition.FileName, ViewerCharacterAssets.ReadAllBytes(lodDefinition.FileName), baseMesh);
+            var remap = new int[baseMesh.VertexCount];
+            Array.Fill(remap, -1);
+            var used = new List<int>(baseMesh.VertexCount);
+            var indices = new uint[lodMesh.Indices.Length];
+            for (var index = 0; index < indices.Length; index++)
+            {
+                var vertex = (int)lodMesh.Indices[index];
+                if ((uint)vertex >= (uint)remap.Length)
+                {
+                    // A malformed LOD that indexes past the reference mesh falls back to full detail.
+                    return new LodTopology(baseMesh.Indices, null);
+                }
+
+                if (remap[vertex] < 0)
+                {
+                    remap[vertex] = used.Count;
+                    used.Add(vertex);
+                }
+
+                indices[index] = (uint)remap[vertex];
+            }
+
+            return new LodTopology(indices, used.ToArray());
+        }
+
+        private readonly record struct LodTopology(uint[] Indices, int[]? UsedVertices);
+
+        /// <summary>
         /// Records the palette entries one body part needs and each vertex's two palette influences, matching the blend
         /// <see cref="ApplySkinning"/> performs on the CPU (floor(weight) and the next entry, lerped by the fraction).
         /// </summary>
-        private static void AddBindPoseSkin(SecondLifeAvatarDefinition definition, SecondLifePolyMesh mesh, string? parentJointName, PartAccumulator parts)
+        private static void AddBindPoseSkin(
+            SecondLifeAvatarDefinition definition,
+            SecondLifePolyMesh mesh,
+            string? parentJointName,
+            PartAccumulator parts,
+            int[]? usedVertices)
         {
+            var emittedCount = usedVertices?.Length ?? mesh.VertexCount;
             var paletteStart = parts.Palette.Count;
             if (mesh.HasWeights == true && mesh.Weights.Length == mesh.VertexCount && mesh.JointNames.Count > 0)
             {
@@ -674,9 +762,9 @@ namespace LibFopSLop.Avalonia.Character
                 if (entries.Count > 0)
                 {
                     parts.Palette.AddRange(entries);
-                    for (var index = 0; index < mesh.VertexCount; index++)
+                    for (var emitted = 0; emitted < emittedCount; emitted++)
                     {
-                        var weight = mesh.Weights[index];
+                        var weight = mesh.Weights[usedVertices is null ? emitted : usedVertices[emitted]];
                         if (float.IsFinite(weight) == false)
                         {
                             weight = 0;
@@ -706,7 +794,7 @@ namespace LibFopSLop.Avalonia.Character
                 parts.Palette.Add(new WorldAvatarPaletteEntry(-1, null));
             }
 
-            for (var index = 0; index < mesh.VertexCount; index++)
+            for (var emitted = 0; emitted < emittedCount; emitted++)
             {
                 parts.SkinJoints.Add(new Vector4(paletteStart, 0, 0, 0));
                 parts.SkinWeights.Add(new Vector4(1, 0, 0, 0));
@@ -766,9 +854,11 @@ namespace LibFopSLop.Avalonia.Character
             return entries.Take(15).Select(entry => new WorldAvatarPaletteEntry(entry.BoneIndex, null)).ToList();
         }
 
-        private sealed class PartAccumulator(bool bindPose)
+        private sealed class PartAccumulator(bool bindPose, int lodBucket)
         {
             public bool BindPose { get; } = bindPose;
+
+            public int LodBucket { get; } = lodBucket;
 
             public List<Vector3> Positions { get; } = [];
 

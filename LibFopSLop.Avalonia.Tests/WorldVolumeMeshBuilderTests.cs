@@ -242,6 +242,22 @@ public sealed class WorldVolumeMeshBuilderTests
     }
 
     [Fact]
+    public void SculptTypeNoneBuildsTheClampedPlaneGridIncludingTheMirrorFlag()
+    {
+        // LL_SCULPT_TYPE_NONE with a sculpt texture (seen as type 0 and 128 = none + mirror on worn linksets)
+        // still maps the texture; its vertices clamp at every edge exactly like a plane sculpt.
+        var plane = BuildSculpt(GradientMap(64, 3), 4f);
+        var none = BuildSculpt(GradientMap(64, 0), 4f);
+        var mirroredNone = BuildSculpt(GradientMap(64, 0x80), 4f);
+        var mirroredPlane = BuildSculpt(GradientMap(64, 3 | 0x80), 4f);
+
+        Assert.Equal(33 * 33, none.Count);
+        Assert.Equal(plane.Select(vertex => vertex.Position), none.Select(vertex => vertex.Position));
+        Assert.Equal(mirroredPlane.Select(vertex => vertex.Position), mirroredNone.Select(vertex => vertex.Position));
+        Assert.NotEqual(none.Select(vertex => vertex.Position), mirroredNone.Select(vertex => vertex.Position));
+    }
+
+    [Fact]
     public void DegenerateSculptBecomesTheSpherePlaceholder()
     {
         var pixels = Enumerable.Repeat((byte)128, 32 * 32 * 4).ToArray();

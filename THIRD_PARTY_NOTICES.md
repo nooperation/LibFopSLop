@@ -42,7 +42,12 @@ formats.
 
 Other viewer data files copied unmodified under the same terms: the terrain alpha ramp
 `LibFopSLop.Avalonia/Shaders/alpha_gradient_2d.bin` and the default particle texture (`pixiesmall.j2c`)
-embedded as base64 in `LibFopSLop.Avalonia/World/WorldDefaultParticleTexture.cs`.
+embedded as base64 in `LibFopSLop.Avalonia/World/WorldDefaultParticleTexture.cs`, and the script error icon
+`LibFopSLop.Avalonia/World/Assets/script_error.j2c` (from `newview/skins/default/textures`, an embedded resource).
+The `ATTACH_*` attachment location display strings in `LibFopSLop.Avalonia/Services/AttachmentLocationNames.cs`
+are copied from `newview/skins/default/xui/en/strings.xml` under the same terms. The default chat auto-replace
+lists `LibFopSLop.Avalonia/Services/Assets/autoreplace.xml` are `newview/app_settings/autoreplace.xml`, copied
+unmodified under the same terms (an embedded resource).
 
 ## SMAA anti-aliasing
 
@@ -121,6 +126,18 @@ distributed under the 2-clause BSD license:
  * POSSIBILITY OF SUCH DAMAGE.
  */
 ```
+
+## Emoji shortcodes
+
+`LibFopSLop.Avalonia/Services/Assets/emoji.tsv` is a reformatted subset of the official viewer's emoji data
+(`newview/skins/default/xui/en/emoji_characters.xml`, `emoji_categories.xml` and `app_settings/emoji_groups.xml`):
+characters, shortcodes, categories and picker groups, single code points only. The characters and shortcodes come from
+the viewer's `emoji_shortcodes` package (https://github.com/secondlife/3p-emoji-shortcodes), built from Emojibase data.
+
+- **Copyright:** Copyright 2017-2019 Miles Johnson.
+- **License:** MIT (the package's `LICENSES/emojibase-license.txt`).
+
+The groups and category names are viewer data under the LGPL-2.1 terms above.
 
 ## Trademarks
 

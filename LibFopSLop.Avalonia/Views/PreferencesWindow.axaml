@@ -110,6 +110,14 @@
             <CheckBox Content="Automatically scroll to new messages"
                       IsChecked="{Binding AutoScroll}"
                       AutomationProperties.Name="Automatically scroll transcripts" />
+            <TextBlock Text="Script errors" Classes="subheading" />
+            <CheckBox Content="Show errors from my scripts"
+                      IsChecked="{Binding ShowScriptErrors}"
+                      AutomationProperties.Name="Show errors from my scripts" />
+            <CheckBox Content="Show script errors in the Script Debug window instead of nearby chat"
+                      IsChecked="{Binding ScriptErrorsInWindow}"
+                      IsEnabled="{Binding ShowScriptErrors}"
+                      AutomationProperties.Name="Show script errors in the Script Debug window" />
           </StackPanel>
         </ScrollViewer>
       </TabItem>
@@ -229,10 +237,18 @@
                       IsChecked="{Binding QualityAuto}"
                       AutomationProperties.Name="Automatic 3D quality"
                       AutomationProperties.HelpText="Picks Low, Balanced or High from the GPU name when the 3D view starts. Ultra is manual only. Turn off to keep a manual preset." />
-            <CheckBox Content="Show name tags above other residents"
-                      IsChecked="{Binding ShowNameTags}"
-                      AutomationProperties.Name="Show name tags"
-                      AutomationProperties.HelpText="Draws the display name and username above every resident except your own avatar in the 3D view." />
+            <StackPanel Orientation="Horizontal" Spacing="8">
+                <TextBlock Text="Name tags" VerticalAlignment="Center" />
+                <ComboBox ItemsSource="{Binding NameTagModeOptions}"
+                          SelectedIndex="{Binding NameTagModeIndex}"
+                          MinWidth="140"
+                          AutomationProperties.Name="Name tags"
+                          AutomationProperties.HelpText="Off hides name tags. On shows the display name and username above residents in the 3D view. Show briefly fades each tag out ten seconds after the resident comes into view; chat brings it back." />
+            </StackPanel>
+            <CheckBox Content="Show nearby chat in bubbles under name tags"
+                      IsChecked="{Binding UseChatBubbles}"
+                      AutomationProperties.Name="Show chat bubbles"
+                      AutomationProperties.HelpText="Off by default, as in the official viewer. Shows each resident's recent nearby chat and typing indicator below their name tag." />
             <TextBlock Text="Double click on land" FontWeight="SemiBold" />
             <TextBlock Text="The official walk_to/teleport_to mouse bindings. No action leaves the second click behaving like a normal click; Move starts the walking autopilot to the clicked point; Teleport moves you there within the region."
                        Classes="muted"
@@ -326,12 +342,89 @@
         </ScrollViewer>
       </TabItem>
 
+      <TabItem Header="Sound" AutomationProperties.Name="Sound preferences">
+        <ScrollViewer>
+          <StackPanel Margin="8" Spacing="10">
+            <TextBlock Text="The official Sound &amp; Media levels. Each category is multiplied by the master volume."
+                       Classes="muted"
+                       TextWrapping="Wrap" />
+            <Grid ColumnDefinitions="Auto,*,Auto,Auto" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="6">
+              <TextBlock Grid.Row="0" Grid.Column="0" Text="Master volume" VerticalAlignment="Center" />
+              <Slider Grid.Row="0" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding MasterVolume}" Margin="8,0"
+                      AutomationProperties.Name="Master volume volume"
+                      AutomationProperties.HelpText="All sound in this viewer: every category below is scaled by it." />
+              <TextBlock Grid.Row="0" Grid.Column="2" Text="{Binding MasterVolume, StringFormat='{}{0:0}'}" VerticalAlignment="Center" MinWidth="28" />
+              <CheckBox Grid.Row="0" Grid.Column="3" Content="Mute all" IsChecked="{Binding MuteAudio}" Margin="8,0,0,0"
+                        AutomationProperties.Name="Mute master volume" />
+              <TextBlock Grid.Row="1" Grid.Column="0" Text="Buttons" VerticalAlignment="Center" />
+              <Slider Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding UiVolume}" Margin="8,0"
+                      AutomationProperties.Name="Buttons volume"
+                      AutomationProperties.HelpText="Interface sounds: alerts, teleports, new conversations, money and health changes." />
+              <TextBlock Grid.Row="1" Grid.Column="2" Text="{Binding UiVolume, StringFormat='{}{0:0}'}" VerticalAlignment="Center" MinWidth="28" />
+              <CheckBox Grid.Row="1" Grid.Column="3" Content="Mute" IsChecked="{Binding MuteUi}" Margin="8,0,0,0"
+                        AutomationProperties.Name="Mute buttons" />
+              <TextBlock Grid.Row="2" Grid.Column="0" Text="Ambient" VerticalAlignment="Center" />
+              <Slider Grid.Row="2" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding AmbientVolume}" Margin="8,0"
+                      AutomationProperties.Name="Ambient volume"
+                      AutomationProperties.HelpText="Wind while flying and footsteps." />
+              <TextBlock Grid.Row="2" Grid.Column="2" Text="{Binding AmbientVolume, StringFormat='{}{0:0}'}" VerticalAlignment="Center" MinWidth="28" />
+              <CheckBox Grid.Row="2" Grid.Column="3" Content="Mute" IsChecked="{Binding MuteAmbient}" Margin="8,0,0,0"
+                        AutomationProperties.Name="Mute ambient" />
+              <TextBlock Grid.Row="3" Grid.Column="0" Text="Sound effects" VerticalAlignment="Center" />
+              <Slider Grid.Row="3" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding SfxVolume}" Margin="8,0"
+                      AutomationProperties.Name="Sound effects volume"
+                      AutomationProperties.HelpText="In-world object, gesture, collision and typing sounds." />
+              <TextBlock Grid.Row="3" Grid.Column="2" Text="{Binding SfxVolume, StringFormat='{}{0:0}'}" VerticalAlignment="Center" MinWidth="28" />
+              <CheckBox Grid.Row="3" Grid.Column="3" Content="Mute" IsChecked="{Binding MuteSounds}" Margin="8,0,0,0"
+                        AutomationProperties.Name="Mute sound effects" />
+              <TextBlock Grid.Row="4" Grid.Column="0" Text="Streaming music" VerticalAlignment="Center" />
+              <Slider Grid.Row="4" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding MusicVolume}" Margin="8,0"
+                      AutomationProperties.Name="Streaming music volume"
+                      AutomationProperties.HelpText="The parcel music stream." />
+              <TextBlock Grid.Row="4" Grid.Column="2" Text="{Binding MusicVolume, StringFormat='{}{0:0}'}" VerticalAlignment="Center" MinWidth="28" />
+              <CheckBox Grid.Row="4" Grid.Column="3" Content="Mute" IsChecked="{Binding MuteMusic}" Margin="8,0,0,0"
+                        AutomationProperties.Name="Mute streaming music" />
+              <TextBlock Grid.Row="5" Grid.Column="0" Text="Media" VerticalAlignment="Center" />
+              <Slider Grid.Row="5" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding MediaVolume}" Margin="8,0"
+                      AutomationProperties.Name="Media volume"
+                      AutomationProperties.HelpText="Parcel and shared media audio." />
+              <TextBlock Grid.Row="5" Grid.Column="2" Text="{Binding MediaVolume, StringFormat='{}{0:0}'}" VerticalAlignment="Center" MinWidth="28" />
+              <CheckBox Grid.Row="5" Grid.Column="3" Content="Mute" IsChecked="{Binding MuteMedia}" Margin="8,0,0,0"
+                        AutomationProperties.Name="Mute media" />
+            </Grid>
+            <CheckBox Content="Mute when minimized" IsChecked="{Binding MuteWhenMinimized}"
+                      AutomationProperties.Name="Mute when minimized"
+                      AutomationProperties.HelpText="Silences all sound while the viewer window is not active." />
+            <CheckBox Content="Play gesture sounds from other residents" IsChecked="{Binding EnableGestureSounds}"
+                      AutomationProperties.Name="Gesture sounds"
+                      AutomationProperties.HelpText="Plays the sounds other residents' gestures trigger." />
+            <CheckBox Content="Play collision sounds" IsChecked="{Binding EnableCollisionSounds}"
+                      AutomationProperties.Name="Collision sounds"
+                      AutomationProperties.HelpText="Plays the material sounds of objects bumping into each other." />
+            <CheckBox Content="Play a sound when a new conversation starts" IsChecked="{Binding PlaySoundNewConversation}"
+                      AutomationProperties.Name="New conversation sound"
+                      AutomationProperties.HelpText="Plays a chime when someone starts an instant message or group chat with you, except in Do Not Disturb." />
+            <TextBlock Text="Hear sounds from" FontWeight="SemiBold" />
+            <ComboBox ItemsSource="{Binding EarLocationOptions}"
+                      SelectedIndex="{Binding EarLocationIndex}"
+                      AutomationProperties.Name="Hear sounds from"
+                      AutomationProperties.HelpText="Places your ears at the camera (the official default) or at your avatar." />
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
       <TabItem Header="Chat" AutomationProperties.Name="Chat preferences">
         <ScrollViewer>
           <StackPanel Margin="8" Spacing="10">
             <CheckBox Content="Send typing indicators" IsChecked="{Binding SendTypingIndicators}"
                       AutomationProperties.Name="Send typing indicators"
                       AutomationProperties.HelpText="Tells the other resident when you are typing." />
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <CheckBox Content="Auto-replace while typing" IsChecked="{Binding AutoReplace}"
+                        AutomationProperties.Name="Auto-replace while typing"
+                        AutomationProperties.HelpText="Typing a space after a keyword such as brb replaces it with its phrase." />
+              <Button Classes="compact" Content="Lists..." Click="OnAutoReplaceLists"
+                      AutomationProperties.Name="Edit auto-replace lists" />
+            </StackPanel>
             <CheckBox Content="Log conversations to disk" IsChecked="{Binding LogChat}"
                       AutomationProperties.Name="Log conversations" />
             <TextBlock Text="Log folder" FontWeight="SemiBold" />

@@ -157,9 +157,7 @@ namespace LibFopSLop.Avalonia.World
                         material,
                         center,
                         false,
-                        Array.Empty<Guid>(),
-                        Array.Empty<float>(),
-                        Array.Empty<float>())
+                        Array.Empty<Guid>())
                     {
                         BoundingRadius = 1.2f,
                     });

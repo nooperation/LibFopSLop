@@ -81,6 +81,111 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// </summary>
         public WorldViewerEffectStore ViewerEffects { get; } = new();
 
+        /// <summary>
+        /// LLToolPie::showVisualContextMenuEffect (lltoolpie.cpp:2014-2021): a 0.25 s SPHERE at the pick point when
+        /// walk_to/teleport_to fires or the land/object pie opens. <paramref name="regionPosition"/> is SL region-local.
+        /// </summary>
+        public void ShowVisualContextMenuEffect(Vector3 regionPosition)
+        {
+            BroadcastSpiralEffect(SimMessages.ViewerEffectSphere, Guid.Empty, Guid.Empty, regionPosition, 0.25f, "show-pie");
+        }
+
+        /// <summary>
+        /// One of the official user-action effects (VEFFECT sites: give inventory, delete, take, rez, teleport, pie).
+        /// Like LLHUDManager::createViewerEffect(type, send_to_sim=true) it is drawn locally at once and sent to the
+        /// simulator for nearby residents, both under one effect id so a relayed copy replaces the local one. The
+        /// colour is the White EffectColor. <paramref name="regionPosition"/> is SL region-local (agent region) or null
+        /// for a source-to-target beam. Sending is fire-and-forget: effects are cosmetic.
+        /// </summary>
+        internal void BroadcastSpiralEffect(byte type, Guid sourceId, Guid targetId, Vector3? regionPosition, float duration, string reason)
+        {
+            if (Client is not { } client || client.Avatar.Location is not { } location)
+            {
+                return;
+            }
+
+            var effectId = Guid.NewGuid();
+            var position = regionPosition ?? Vector3.Zero;
+            ViewerEffects.Add(new WorldViewerEffect
+            {
+                EffectId = effectId,
+                Type = type,
+                Duration = duration,
+                Color = Vector4.One,
+                SourceId = sourceId,
+                TargetId = targetId,
+                Position = position,
+                HasPosition = regionPosition.HasValue,
+            });
+            var globalPosition = regionPosition is { } local
+                ? new Vector3((location.RegionHandle >> 32) + local.X, (location.RegionHandle & 0xFFFF_FFFF) + local.Y, local.Z)
+                : Vector3.Zero;
+            DiagnosticsHub.Record("viewer-effect", "User-action effect sent.", new
+            {
+                reason,
+                type,
+                effectId,
+                sourceId,
+                targetId,
+                position = regionPosition is { } p ? new[] { p.X, p.Y, p.Z } : null,
+                duration,
+            });
+            _ = SendSpiralEffectAsync(client, type, effectId, sourceId, targetId, globalPosition, duration);
+        }
+
+        /// <summary>
+        /// The derez effects: take, take copy and return send a POINT at each object (derez_objects,
+        /// llviewermenu.cpp:5164-5168, default 1 s); delete sends one POINT at the selection centre lasting
+        /// 0.5 s + prims/64 (llselectmgr.cpp:4278-4290). Attachments and HUD objects send none.
+        /// </summary>
+        internal void EmitDeRezEffects(IReadOnlyList<Guid> objectIds, ObjectDeRezDestination destination)
+        {
+            if (Client is not { } client || objectIds.Count == 0)
+            {
+                return;
+            }
+
+            var wanted = new HashSet<Guid>(objectIds);
+            var sum = Vector3.Zero;
+            var roots = 0;
+            var prims = 0;
+            foreach (var snapshot in client.Objects.GetObserved())
+            {
+                if (wanted.Contains(snapshot.Id) == false || snapshot.ParentLocalId != 0 || snapshot.Position is not { } position)
+                {
+                    continue;
+                }
+
+                if (destination == ObjectDeRezDestination.Trash)
+                {
+                    sum += position;
+                    roots++;
+                    prims += Math.Max(1, snapshot.LinksetPrimCount ?? 1);
+                }
+                else
+                {
+                    BroadcastSpiralEffect(SimMessages.ViewerEffectPoint, Guid.Empty, Guid.Empty, position, 1f, "derez");
+                }
+            }
+
+            if (roots > 0)
+            {
+                BroadcastSpiralEffect(SimMessages.ViewerEffectPoint, Guid.Empty, Guid.Empty, sum / roots, 0.5f + prims / 64f, "delete");
+            }
+        }
+
+        private async Task SendSpiralEffectAsync(SecondLifeClient client, byte type, Guid effectId, Guid sourceId, Guid targetId, Vector3 globalPosition, float duration)
+        {
+            try
+            {
+                await client.Effects.SendSpiralAsync(type, effectId, sourceId, targetId, globalPosition, duration, cancellationToken: _sessionLifetime.Token).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is OperationCanceledException or InvalidOperationException or ObjectDisposedException)
+            {
+                // Cosmetic: a closing or reconnecting session drops the effect.
+            }
+        }
+
         private void HandleViewerEffect(ViewerEffectReceivedEvent received)
         {
             var effect = received.Effect;
@@ -188,10 +293,26 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// </summary>
         private void HandleLookAtEffect(ViewerEffectReceivedEvent received)
         {
-            lock (_avatarStateLock)
+            if (TryEnterAvatarState() == false)
+            {
+                DeferLookAtEffect(received);
+                return;
+            }
+
+            try
             {
                 HandleLookAtEffectCore(received);
             }
+            finally
+            {
+                ExitAvatarState();
+            }
+        }
+
+        // Separate method so the closure is only allocated when the animation worker holds the lock.
+        private void DeferLookAtEffect(ViewerEffectReceivedEvent received)
+        {
+            DeferAvatarState(() => HandleLookAtEffectCore(received));
         }
 
         private void HandleLookAtEffectCore(ViewerEffectReceivedEvent received)

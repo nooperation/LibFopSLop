@@ -1,0 +1,126 @@
+using System.Numerics;
+using LibFopSLop.Client;
+
+namespace LibFopSLop.Avalonia.ViewModels
+{
+    /// <summary>
+    /// The live half of the Sound &amp; Media preferences: the status bar's master volume, mute-all and music level, the
+    /// parcel music gain (<c>audio_update_volume</c>'s internet stream gain, llvieweraudio.cpp:466-479), and the
+    /// listener velocity while seated (<c>get_listener_velocity</c>, :513-524).
+    /// </summary>
+    public sealed partial class MainViewModel
+    {
+        private float _parcelMusicGain = -1f;
+
+        /// <summary>Raised when the effective parcel music gain changes; the window applies it to the stream.</summary>
+        public event EventHandler<float>? ParcelMusicGainChanged;
+
+        public float ParcelMusicGain => Math.Max(_parcelMusicGain, 0f);
+
+        /// <summary>AudioLevelMaster as 0-100, applied at once (the status bar volume control).</summary>
+        public double MasterVolumePercent
+        {
+            get => Math.Round(Math.Clamp(_settings.AudioLevelMaster, 0d, 1d) * 100d);
+            set
+            {
+                var level = Math.Clamp(value, 0d, 100d) / 100d;
+                if (Math.Abs(level - _settings.AudioLevelMaster) < 0.0005)
+                {
+                    return;
+                }
+
+                _settings.AudioLevelMaster = level;
+                OnPropertyChanged();
+            }
+        }
+
+        /// <summary>MuteAudio, applied at once (the status bar mute toggle).</summary>
+        public bool MuteAllAudio
+        {
+            get => _settings.MuteAudio;
+            set
+            {
+                if (_settings.MuteAudio == value)
+                {
+                    return;
+                }
+
+                _settings.MuteAudio = value;
+                OnPropertyChanged();
+            }
+        }
+
+        /// <summary>AudioLevelMusic as 0-100, applied at once (the parcel music volume next to the stream controls).</summary>
+        public double MusicVolumePercent
+        {
+            get => Math.Round(Math.Clamp(_settings.AudioLevelMusic, 0d, 1d) * 100d);
+            set
+            {
+                var level = Math.Clamp(value, 0d, 100d) / 100d;
+                if (Math.Abs(level - _settings.AudioLevelMusic) < 0.0005)
+                {
+                    return;
+                }
+
+                _settings.AudioLevelMusic = level;
+                OnPropertyChanged();
+            }
+        }
+
+        private void NotifySoundPreferences()
+        {
+            OnPropertyChanged(nameof(MasterVolumePercent));
+            OnPropertyChanged(nameof(MuteAllAudio));
+            OnPropertyChanged(nameof(MusicVolumePercent));
+        }
+
+        /// <summary>
+        /// mute x master x music x teleport fade, or 0 when music is muted. The progress (teleport/login) screen fades
+        /// the stream out, as <c>LLViewerAudio</c>'s forced teleport fade does.
+        /// </summary>
+        private void UpdateParcelMusicGain(AudioMuteState mute)
+        {
+            var settings = _settings;
+            var gain = mute.Muted || settings.MuteMusic || IsWorldSettling
+                ? 0f
+                : (float)(Math.Clamp(settings.AudioLevelMaster, 0d, 1d) * Math.Clamp(settings.AudioLevelMusic, 0d, 1d));
+            if (Math.Abs(gain - _parcelMusicGain) < 0.001f)
+            {
+                return;
+            }
+
+            _parcelMusicGain = gain;
+            ParcelMusicGainChanged?.Invoke(this, gain);
+        }
+
+        /// <summary>
+        /// The listener velocity: the agent's, or while seated the velocity of the seat's root object, so a vehicle's
+        /// own sounds get no false Doppler shift.
+        /// </summary>
+        private Vector3 ListenerVelocity(SecondLifeClient client)
+        {
+            if (client.Objects.FindObserved(SelfId) is { ParentLocalId: not 0 } self)
+            {
+                var current = self;
+                for (var depth = 0; depth < 16 && current.ParentLocalId != 0; depth++)
+                {
+                    if (client.Objects.TryGetObservedByLocalId(current.RegionHandle, current.ParentLocalId, out var parent) == false)
+                    {
+                        break;
+                    }
+
+                    current = parent;
+                }
+
+                if (current.LocalId != self.LocalId)
+                {
+                    return current.Velocity ?? Vector3.Zero;
+                }
+            }
+
+            return client.Avatar.Motion?.Velocity ?? Vector3.Zero;
+        }
+
+        private readonly record struct AudioMuteState(bool Muted);
+    }
+}

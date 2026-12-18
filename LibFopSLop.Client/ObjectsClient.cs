@@ -1208,6 +1208,18 @@ namespace LibFopSLop.Client
             return _client.GetConnectedSession().Objects.SetSurfaceTextureAsync(objectId, face, textureId, cancellationToken);
         }
 
+        /// <summary>
+        /// Replaces one texture id with another on every face of an owned modifiable object in one update (local texture
+        /// refresh/removal). Returns the number of faces changed; 0 sends nothing.
+        /// </summary>
+        public Task<int> ReplaceSurfaceTextureAsync(Guid objectId, Guid oldTextureId, Guid newTextureId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(oldTextureId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(newTextureId, Guid.Empty);
+            return _client.GetConnectedSession().Objects.ReplaceSurfaceTextureAsync(objectId, oldTextureId, newTextureId, cancellationToken);
+        }
+
         /// <summary>Reads one face's full texture-entry fields from the observed object (selecting it for the face count).</summary>
         public Task<ObjectSurfaceFace> GetSurfaceFaceAsync(Guid objectId, int face, CancellationToken cancellationToken = default)
         {
@@ -1989,6 +2001,17 @@ namespace LibFopSLop.Client
                 }
             }
             return _client.GetConnectedSession().UpdateObjectInventoryMetadataAsync(objectId, itemId, name, description, cancellationToken);
+        }
+
+        /// <summary>
+        /// Bulk permissions: sets next-owner/everyone/group masks on every task-inventory item of
+        /// <paramref name="assetTypes"/> (null for all) the agent owns with modify rights, then confirms the stored
+        /// masks with one readback loop (llfloaterbulkpermission.cpp:303-425).
+        /// </summary>
+        public Task<ObjectInventoryPermissionResult> UpdateInventoryPermissionsAsync(Guid objectId, IReadOnlyCollection<int>? assetTypes, uint nextOwnerMask, uint everyoneMask, uint groupMask, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            return _client.GetConnectedSession().UpdateObjectInventoryPermissionsAsync(objectId, assetTypes, nextOwnerMask, everyoneMask, groupMask, cancellationToken);
         }
 
         /// <summary>

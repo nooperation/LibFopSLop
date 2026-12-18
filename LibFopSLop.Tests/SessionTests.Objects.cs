@@ -243,8 +243,8 @@ namespace LibFopSLop.Tests
                 await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);
                 grid.Simulator.Send(MessageId.ObjectUpdate, 122, ObjectFull(60, activeId, new Vector3(10, 20, 25), ObjectFlags.CanModify));
                 grid.Neighbor.Send(MessageId.ObjectUpdate, 123, ObjectFull(61, neighbourId, new Vector3(10, 20, 25), ObjectFlags.CanModify, regionHandle: NeighborHandle), PacketFlags.Reliable);
-                await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == activeId);
-                await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == neighbourId);
+                // The two circuits are processed independently, so either update may surface first.
+                await ExpectObjectChangesAsync(reader, activeId, neighbourId);
 
                 var selecting = client.Objects.SelectAsync([activeId, neighbourId], token);
                 var activeSelect = await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
@@ -365,8 +365,8 @@ namespace LibFopSLop.Tests
                 var flags = ObjectFlags.CanModify | ObjectFlags.CanMove | ObjectFlags.OwnedByYou;
                 grid.Simulator.Send(MessageId.ObjectUpdate, 122, ObjectFull(60, activeId, new Vector3(10, 20, 25), flags));
                 grid.Neighbor.Send(MessageId.ObjectUpdate, 123, ObjectFull(61, neighbourId, new Vector3(10, 20, 25), flags, regionHandle: NeighborHandle), PacketFlags.Reliable);
-                await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == activeId);
-                await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == neighbourId);
+                // The two circuits are processed independently, so either update may surface first.
+                await ExpectObjectChangesAsync(reader, activeId, neighbourId);
 
                 var moving = client.Objects.SetTransformsAsync(new[]
                 {

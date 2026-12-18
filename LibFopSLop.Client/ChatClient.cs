@@ -138,6 +138,16 @@ namespace LibFopSLop.Client
             _muted.TryRemove(id, out _);
         }
 
+        /// <summary>
+        /// <c>LLMuteList::isMuted(id, LLMute::flagObjectSounds)</c>: true when sounds from this avatar or object (its
+        /// linkset root) are muted, honouring a mute's object-sound exemption.
+        /// </summary>
+        public bool IsSoundMuted(Guid id)
+        {
+            _client.ThrowIfDisposed();
+            return GetConnectedSession().IsSoundMuted(id);
+        }
+
         public bool IsMuted(Guid id)
         {
             _client.ThrowIfDisposed();

@@ -80,15 +80,31 @@ namespace LibFopSLop.Avalonia.World
         /// </summary>
         public static AvatarBakeMask CollectUsedBakes(WorldSceneObject worldObject)
         {
-            var used = AvatarBakeMask.None;
             var materials = worldObject.FaceMaterials;
+            if (materials.Count == 0)
+            {
+                return AvatarBakeMask.None;
+            }
+
+            // The 4 Hz avatar load-state pass asks this of every worn object; in a crowd that was 14% of the UI
+            // thread while streaming (one hash lookup per face). Face lists are immutable and replaced on any
+            // material change, so the mask is cached per list instance.
+            if (s_usedBakes.TryGetValue(materials, out var cached) == true)
+            {
+                return cached.Value;
+            }
+
+            var used = AvatarBakeMask.None;
             for (var index = 0; index < materials.Count; index++)
             {
                 used |= BakeOf(materials[index].TextureId);
             }
 
+            s_usedBakes.AddOrUpdate(materials, new System.Runtime.CompilerServices.StrongBox<AvatarBakeMask>(used));
             return used;
         }
+
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IReadOnlyList<WorldSurfaceMaterial>, System.Runtime.CompilerServices.StrongBox<AvatarBakeMask>> s_usedBakes = new();
 
         /// <summary>
         /// True while a worn piece is a mesh whose asset has not decoded yet (check_object_for_mesh_loading).

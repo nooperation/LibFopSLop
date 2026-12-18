@@ -39,7 +39,10 @@ namespace LibFopSLop.Avalonia.Controls
         // still resolved per frame from the current palette.
         private readonly List<WorldSceneObject> _nameTagForest = [];
         private long _nameTagForestCapturedAt;
-        private const double NameTagForestRefreshSeconds = 0.1;
+        // The forest (avatars and every worn object) only feeds the head-height anchors; per-frame avatar
+        // positions come from CaptureAvatarRoots. At crowded-region frame rates 0.1 s meant every frame.
+        private const double NameTagForestRefreshSeconds = 0.5;
+        private readonly List<WorldSceneObject> _hoverTextCandidates = [];
         private readonly List<NameTagDrawItem> _nameTagDrawItems = [];
         private readonly Dictionary<Guid, int> _nameTagRigidSlots = [];
         private readonly Dictionary<Guid, float> _nameTagHeadHeights = [];
@@ -123,6 +126,79 @@ namespace LibFopSLop.Avalonia.Controls
             set => SetValue(ShowNameTagsProperty, value);
         }
 
+        /// <summary>
+        /// AvatarNameTagMode "Show briefly": a tag shows for RenderNameShowTime after its avatar becomes visible,
+        /// then fades out. The timer restarts while the avatar is out of view and when its tag text changes
+        /// (llvoavatar.cpp:3921, 4970-4974).
+        /// </summary>
+        public static readonly StyledProperty<bool> BriefNameTagsProperty =
+            AvaloniaProperty.Register<WorldViewport, bool>(nameof(BriefNameTags));
+
+        public bool BriefNameTags
+        {
+            get => GetValue(BriefNameTagsProperty);
+            set => SetValue(BriefNameTagsProperty, value);
+        }
+
+        // "Show briefly" timers: when each avatar's tag became visible, the frame it was last visible in, and the
+        // tag it showed (a new tag instance means a renamed or retitled avatar, which restarts the timer).
+        private readonly Dictionary<Guid, (long Start, long Frame, WorldAvatarNameTag Tag)> _nameTagVisibleSince = [];
+        private readonly List<Guid> _nameTagVisibleStale = [];
+        private long _nameTagVisibleFrame;
+
+        /// <summary>Diagnostics: avatars with a running "Show briefly" timer.</summary>
+        internal int BriefNameTagTimers => _nameTagVisibleSince.Count;
+
+        /// <summary>Diagnostics: avatar name tags laid out in the last tag pass (alpha above the draw cutoff).</summary>
+        internal int NameTagsDrawn { get; private set; }
+
+        private double NameTagSecondsVisible(Guid avatarId, WorldAvatarNameTag tag, long now)
+        {
+            if (_snapshotFrame)
+            {
+                // A snapshot shows the tags as they are on screen; it neither starts nor ends a timer.
+                return _nameTagVisibleSince.TryGetValue(avatarId, out var shown) && shown.Tag.Equals(tag)
+                    ? Stopwatch.GetElapsedTime(shown.Start, now).TotalSeconds
+                    : 0;
+            }
+
+            if (_nameTagVisibleSince.TryGetValue(avatarId, out var entry) == false
+                || entry.Frame < _nameTagVisibleFrame - 1
+                || entry.Tag.Equals(tag) == false)
+            {
+                entry = (now, _nameTagVisibleFrame, tag);
+            }
+
+            _nameTagVisibleSince[avatarId] = (entry.Start, _nameTagVisibleFrame, tag);
+            return Stopwatch.GetElapsedTime(entry.Start, now).TotalSeconds;
+        }
+
+        /// <summary>Drops the timers of avatars not visible this frame, so they restart when seen again.</summary>
+        private void SweepNameTagTimers()
+        {
+            if (_nameTagVisibleSince.Count == 0 || _snapshotFrame)
+            {
+                return;
+            }
+
+            var stale = _nameTagVisibleStale;
+            stale.Clear();
+            foreach (var (avatarId, entry) in _nameTagVisibleSince)
+            {
+                if (entry.Frame != _nameTagVisibleFrame)
+                {
+                    stale.Add(avatarId);
+                }
+            }
+
+            foreach (var avatarId in stale)
+            {
+                _nameTagVisibleSince.Remove(avatarId);
+            }
+
+            stale.Clear();
+        }
+
         public WorldAvatarNameTagDirectory? NameTagDirectory
         {
             get => GetValue(NameTagDirectoryProperty);
@@ -199,6 +275,8 @@ namespace LibFopSLop.Avalonia.Controls
         // Hover text: the wearing avatar of each scanned object (Guid.Empty when not worn), parallel
         // to _hoverTextObjectIds, and the local-id index the scan builds to find it.
         private readonly List<Guid> _hoverTextWearerIds = [];
+        // Own HUD attachments with hover text and their HUD attachment point (LLHUDText::renderAllHUD).
+        private readonly List<(Guid ObjectId, byte Point)> _hoverTextHudIds = [];
         private readonly Dictionary<uint, WorldSceneObject> _hoverTextObjectsByLocalId = [];
 
         /// <summary>GLSL for the screen-space name-tag pass, with the same dialect fallbacks as the sky pass.</summary>
@@ -326,10 +404,13 @@ namespace LibFopSLop.Avalonia.Controls
         /// </summary>
         private void DrawNameTags(OpenGlApi api, int framebuffer, int pixelWidth, int pixelHeight, bool sceneDepthAvailable)
         {
-            if (((ShowNameTags == false && ShowHoverText == false) && _debugBeacons.Count == 0)
+            var iconsLive = HasLiveScriptErrorIcons(Stopwatch.GetTimestamp());
+            var drawInfoLive = HasAvatarDrawInfo;
+            if (((ShowNameTags == false && ShowHoverText == false) && _debugBeacons.Count == 0 && iconsLive == false && drawInfoLive == false)
                 || pixelWidth <= 0
                 || pixelHeight <= 0)
             {
+                _scriptErrorIconRects.Clear();
                 return;
             }
 
@@ -344,7 +425,8 @@ namespace LibFopSLop.Avalonia.Controls
                 return;
             }
 
-            var cameraRender = SecondLifeCoordinates.ToRenderPosition(camera.CapturePose().Eye);
+            var cameraPose = camera.CapturePose();
+            var cameraRender = SecondLifeCoordinates.ToRenderPosition(cameraPose.Eye);
             var selfId = scene.CaptureSelfAvatarPresentation().AvatarId;
             // Fresh avatar records every frame (the self tag uses the raw position); the attachment forest
             // is refreshed on a short cadence or when the skin layout changes.
@@ -390,6 +472,12 @@ namespace LibFopSLop.Avalonia.Controls
             items.Clear();
             var tagLayouts = _nameTagLayouts;
             tagLayouts.Clear();
+            var briefNameTags = BriefNameTags;
+            if (_snapshotFrame == false)
+            {
+                _nameTagVisibleFrame++;
+            }
+
             if (ShowNameTags && directory is { Count: > 0 } tags)
             {
                 foreach (var avatar in avatars)
@@ -445,6 +533,29 @@ namespace LibFopSLop.Avalonia.Controls
                     var distance = Vector3.Distance(tagPosition, cameraRender);
                     var alpha = WorldAvatarNameTagLayout.FadeAlpha(distance, bubble is not null)
                         * WorldAvatarNameTagLayout.ApparentAngleAlpha(avatarRadius, Vector3.Distance(headPosition, cameraRender));
+                    var projected = WorldAvatarNameTagLayout.TryProjectToScreen(
+                        tagPosition,
+                        viewProjection,
+                        pixelWidth,
+                        pixelHeight,
+                        out var screen,
+                        out var windowDepth);
+                    // "Show briefly": the timer runs while the avatar is in view (its tag anchor on screen), even
+                    // after the tag has faded or while distance hides it. Out of view the timer is swept, so the
+                    // tag shows again when the avatar comes back, like mTimeVisible resetting for an invisible
+                    // drawable (llvoavatar.cpp:4970-4974).
+                    if (briefNameTags == true
+                        && projected == true
+                        && screen.X >= 0f && screen.X <= pixelWidth
+                        && screen.Y >= 0f && screen.Y <= pixelHeight)
+                    {
+                        var secondsVisible = NameTagSecondsVisible(avatar.Id, tag, now);
+                        if (bubble is null)
+                        {
+                            alpha *= WorldAvatarNameTagLayout.BriefAlpha(secondsVisible);
+                        }
+                    }
+
                     // The official tag pass draws through the water for a resident below the water
                     // height while the camera is above water and transparent water is enabled
                     // (NametagOverWater, llhudnametag.cpp:294-308).
@@ -452,14 +563,7 @@ namespace LibFopSLop.Avalonia.Controls
                         && _underwater == false
                         && WaterHeight is { } waterHeight
                         && avatar.Position.Z < waterHeight;
-                    if (alpha <= 0.01f
-                        || WorldAvatarNameTagLayout.TryProjectToScreen(
-                            tagPosition,
-                            viewProjection,
-                            pixelWidth,
-                            pixelHeight,
-                            out var screen,
-                            out var windowDepth) == false)
+                    if (alpha <= 0.01f || projected == false)
                     {
                         continue;
                     }
@@ -520,14 +624,40 @@ namespace LibFopSLop.Avalonia.Controls
                 AddSeparatedNameTags(tagLayouts, items, cameraRender, pixelWidth, pixelHeight, now);
             }
 
+            NameTagsDrawn = tagLayouts.Count;
+            if (briefNameTags == true)
+            {
+                SweepNameTagTimers();
+            }
+            else if (_nameTagVisibleSince.Count > 0)
+            {
+                _nameTagVisibleSince.Clear();
+            }
+
             if (ShowHoverText)
             {
                 CollectHoverTextItems(api, scene, cameraRender, viewProjection, pixelWidth, pixelHeight, pixelScale, now, items);
             }
 
+            if (drawInfoLive)
+            {
+                CollectAvatarDrawInfoItems(api, avatars, hiddenAvatars, selfId, cameraRender, viewProjection, pixelWidth, pixelHeight, pixelScale, now, items);
+            }
+
             if (_debugBeacons.Count > 0)
             {
                 CollectDebugBeaconLabels(api, cameraRender, viewProjection, pixelWidth, pixelHeight, pixelScale, now, items);
+            }
+
+            if (iconsLive)
+            {
+                CollectScriptErrorIcons(api, scene, cameraPose, cameraRender, viewProjection, pixelWidth, pixelHeight, pixelScale, now, items);
+                // The bounce-in and the fades animate without any other change.
+                RequestNextFrameRendering();
+            }
+            else
+            {
+                _scriptErrorIconRects.Clear();
             }
 
             if (items.Count == 0)
@@ -866,7 +996,8 @@ namespace LibFopSLop.Avalonia.Controls
         /// render position (linked children and worn objects resolved through the scene's transform
         /// chain) + scale.z * 0.6 (LLViewerObject::updateText), pushed toward the camera by the object's
         /// radius (LLHUDText::updateVisibility) before LLHUDText's 8 m fade distance with a 4 m range.
-        /// HUD attachments draw in the HUD pass instead, and text worn by a muted resident is hidden.
+        /// Text on the agent's HUD attachments is drawn over the HUD at its HUD-space anchor, unoccluded and
+        /// unfaded (<see cref="AddHudHoverTextItems"/>), and text worn by a muted resident is hidden.
         /// The id set is rescanned at most once per second (and immediately on a region generation
         /// change); each frame resolves current objects by id, because a busy region's revision changes
         /// almost every frame and a full Capture() each time allocated hundreds of kilobytes per frame.
@@ -895,41 +1026,31 @@ namespace LibFopSLop.Avalonia.Controls
                 _hoverTextScanTimestamp = now;
                 _hoverTextObjectIds.Clear();
                 _hoverTextWearerIds.Clear();
-                var snapshot = scene.Capture(includeAttachmentState: false);
-                var hasHoverText = false;
-                foreach (var worldObject in snapshot.Objects)
+                _hoverTextHudIds.Clear();
+                // Only hover-text objects and their parent chains: a full scene snapshot here cost ~11 ms a
+                // second in a 15k-object region.
+                var withText = _hoverTextCandidates;
+                var byLocalId = _hoverTextObjectsByLocalId;
+                scene.CollectHoverTextObjects(withText, byLocalId);
+                foreach (var worldObject in withText)
                 {
-                    if (worldObject.HoverText is { Length: > 0 } && worldObject.Shape != WorldPrimitiveShape.Avatar)
+                    if (WorldAttachmentHierarchy.IsHudAttachment(worldObject, byLocalId))
                     {
-                        hasHoverText = true;
-                        break;
-                    }
-                }
-
-                if (hasHoverText)
-                {
-                    var byLocalId = _hoverTextObjectsByLocalId;
-                    byLocalId.Clear();
-                    foreach (var worldObject in snapshot.Objects)
-                    {
-                        byLocalId[worldObject.LocalId] = worldObject;
-                    }
-
-                    foreach (var worldObject in snapshot.Objects)
-                    {
-                        if (worldObject.HoverText is not { Length: > 0 }
-                            || worldObject.Shape == WorldPrimitiveShape.Avatar
-                            || WorldAttachmentHierarchy.IsHudAttachment(worldObject, byLocalId))
+                        if (WorldAttachmentHierarchy.TryFindAttachmentRoot(worldObject, byLocalId, out var hudRoot)
+                            && WorldHudLayout.IsHudPoint(hudRoot.AttachmentPoint))
                         {
-                            continue;
+                            _hoverTextHudIds.Add((worldObject.Id, hudRoot.AttachmentPoint));
                         }
 
-                        _hoverTextObjectIds.Add(worldObject.Id);
-                        _hoverTextWearerIds.Add(FindWearer(worldObject, byLocalId));
+                        continue;
                     }
 
-                    byLocalId.Clear();
+                    _hoverTextObjectIds.Add(worldObject.Id);
+                    _hoverTextWearerIds.Add(FindWearer(worldObject, byLocalId));
                 }
+
+                withText.Clear();
+                byLocalId.Clear();
             }
 
             var hiddenAvatars = HiddenAvatars;
@@ -1028,6 +1149,108 @@ namespace LibFopSLop.Avalonia.Controls
                     windowDepth,
                     true));
             }
+
+            if (_hoverTextHudIds.Count > 0 && HudVisible)
+            {
+                AddHudHoverTextItems(api, scene, pixelWidth, pixelHeight, pixelScale, now, items);
+            }
+        }
+
+        /// <summary>
+        /// llSetText on the agent's own HUD attachments. LLViewerObject::updateText anchors it at the HUD-space
+        /// render position + scale.z * 0.6 (llviewerobject.cpp:6351-6356); LLHUDText::updateVisibility keeps HUD
+        /// text always visible (llhudtext.cpp:353-359) and renderAllHUD draws it after the HUD with the depth test
+        /// off (llhudtext.cpp:571-584), one text pixel per screen pixel (llhudrender.cpp:76-80). The anchor maps
+        /// through the same orthographic HUD camera as <see cref="DrawHud"/>: HUD +y is screen left, +z up, one
+        /// unit is the viewport height, and only the attachment point is spread by the aspect. The local offset
+        /// is resolved each frame from the object's short parent chain, so scripted HUD moves do not wait for
+        /// the once-a-second rescan.
+        /// </summary>
+        private void AddHudHoverTextItems(
+            OpenGlApi api,
+            WorldScene scene,
+            int pixelWidth,
+            int pixelHeight,
+            float pixelScale,
+            long now,
+            List<NameTagDrawItem> items)
+        {
+            var aspect = pixelWidth / (float)Math.Max(1, pixelHeight);
+            foreach (var (objectId, point) in _hoverTextHudIds)
+            {
+                if (scene.TryGetObject(objectId, out var worldObject) == false
+                    || worldObject is null
+                    || string.IsNullOrEmpty(worldObject.HoverText)
+                    || TryResolveAvatarLocalPosition(scene, worldObject, out var local) == false)
+                {
+                    continue;
+                }
+
+                var hudPoint = WorldHudLayout.GetPointPosition(point);
+                var screenX = pixelWidth * 0.5f - (aspect * hudPoint.Y + local.Y) * pixelHeight;
+                var screenY = (0.5f - (hudPoint.Z + local.Z + worldObject.Scale.Z * 0.6f)) * pixelHeight;
+                var color = worldObject.HoverTextColor;
+                var colorKey = (PackColorByte(color.X) << 24)
+                    | (PackColorByte(color.Y) << 16)
+                    | (PackColorByte(color.Z) << 8)
+                    | PackColorByte(color.W);
+                if (GetOrCreateHoverTextTexture(api, worldObject.HoverText, color, colorKey, pixelScale, now) is not { } texture)
+                {
+                    continue;
+                }
+
+                var height = (float)Math.Max(1, texture.Height);
+                var width = height * texture.Width / Math.Max(1, texture.Height);
+                if (screenX + width * 0.5f < 0
+                    || screenX - width * 0.5f > pixelWidth
+                    || screenY < 0
+                    || screenY - height > pixelHeight)
+                {
+                    continue;
+                }
+
+                // Distance -1 sorts HUD text after all world text (drawn last, on top); no depth test.
+                items.Add(new NameTagDrawItem(
+                    worldObject.Id,
+                    texture.Handle,
+                    screenX - width * 0.5f,
+                    screenY - height,
+                    width,
+                    height,
+                    1f,
+                    -1f,
+                    0f,
+                    false));
+            }
+        }
+
+        /// <summary>
+        /// The object's position relative to its avatar: the rigid parent chain (rotation then translation per
+        /// link) composed up to, not including, the avatar. HUD attachment chains are one or two links long.
+        /// </summary>
+        private static bool TryResolveAvatarLocalPosition(WorldScene scene, WorldSceneObject worldObject, out Vector3 position)
+        {
+            position = worldObject.Position;
+            var current = worldObject;
+            for (var depth = 0; depth < 64; depth++)
+            {
+                if (current.ParentLocalId == 0
+                    || scene.TryGetObjectByLocalId(current.ParentLocalId, out var parent) == false
+                    || parent is null)
+                {
+                    return false;
+                }
+
+                if (parent.Shape == WorldPrimitiveShape.Avatar)
+                {
+                    return true;
+                }
+
+                position = Vector3.Transform(position, parent.Rotation) + parent.Position;
+                current = parent;
+            }
+
+            return false;
         }
 
         /// <summary>The avatar wearing <paramref name="worldObject"/>'s linkset, or <see cref="Guid.Empty"/>.</summary>
@@ -1232,6 +1455,7 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             _hoverTextTextures.Clear();
+            DeleteScriptErrorIconResources(api);
             if (_nameTagVertexBuffer != 0)
             {
                 api.DeleteBuffers(1, ref _nameTagVertexBuffer);
@@ -1284,6 +1508,7 @@ namespace LibFopSLop.Avalonia.Controls
             _hoverTextRevision = -1;
             _hoverTextGeneration = -1;
             _hoverTextScanTimestamp = 0;
+            ResetScriptErrorIconHandles();
         }
     }
 }

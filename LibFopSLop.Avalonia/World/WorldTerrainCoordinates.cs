@@ -46,6 +46,38 @@ namespace LibFopSLop.Avalonia.World
             return true;
         }
 
+        /// <summary>
+        /// The inverse of <see cref="TryGetSceneOffset"/>: the region containing a scene position (relative to
+        /// <paramref name="currentRegionHandle"/>) and the position local to it. False off the grid's positive quadrant.
+        /// </summary>
+        public static bool TrySceneToRegion(ulong currentRegionHandle, Vector3 scene, out ulong regionHandle, out Vector3 local)
+        {
+            regionHandle = currentRegionHandle;
+            local = scene;
+            if (currentRegionHandle == 0 || float.IsFinite(scene.X) == false || float.IsFinite(scene.Y) == false)
+            {
+                return false;
+            }
+
+            var stepX = (long)MathF.Floor(scene.X / RegionSize);
+            var stepY = (long)MathF.Floor(scene.Y / RegionSize);
+            if (stepX == 0 && stepY == 0)
+            {
+                return true;
+            }
+
+            var globalX = (long)(currentRegionHandle >> 32) + stepX * RegionSize;
+            var globalY = (long)(currentRegionHandle & 0xFFFF_FFFF) + stepY * RegionSize;
+            if (globalX < 0 || globalY < 0 || globalX > uint.MaxValue || globalY > uint.MaxValue)
+            {
+                return false;
+            }
+
+            regionHandle = ((ulong)globalX << 32) | (ulong)globalY;
+            local = new Vector3(scene.X - stepX * RegionSize, scene.Y - stepY * RegionSize, scene.Z);
+            return true;
+        }
+
         public static bool TryGetPatchOffset(
             ulong currentRegionHandle,
             ulong sourceRegionHandle,

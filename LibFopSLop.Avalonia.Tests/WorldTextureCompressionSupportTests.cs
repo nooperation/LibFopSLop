@@ -120,10 +120,8 @@ public sealed class WorldTextureCompressionSupportTests
     [InlineData(1024, 1024, true)]
     [InlineData(4, 4, false)]
     [InlineData(4, 4, true)]
-    [InlineData(2, 2, false)]
-    [InlineData(4, 1, false)]
-    [InlineData(4, 2, true)]
-    [InlineData(517, 513, true)]
+    [InlineData(516, 512, true)]
+    [InlineData(8, 256, false)]
     public void CompressesWhenBcIsSmallerOnBcCapableOrUnknownHost(int width, int height, bool hasAlpha)
     {
         Assert.Equal(
@@ -144,6 +142,36 @@ public sealed class WorldTextureCompressionSupportTests
         Assert.Equal(
             WorldBcCompressionDecision.SkipNotSmaller,
             WorldTextureCompressionSupport.Decide(width, height, hasAlpha, hostWantsBc: true));
+    }
+
+    [Theory]
+    [InlineData(2, 2, false)]
+    [InlineData(4, 1, false)]
+    [InlineData(4, 2, true)]
+    [InlineData(128, 1, false)]
+    [InlineData(128, 2, false)]
+    [InlineData(517, 513, true)]
+    public void SkipsBaseLevelsThatAreNotBlockAligned(int width, int height, bool hasAlpha)
+    {
+        // ANGLE rejects an unaligned compressed level 0 with INVALID_OPERATION (live 128x1/128x2 gradients).
+        Assert.Equal(
+            WorldBcCompressionDecision.SkipNotBlockAligned,
+            WorldTextureCompressionSupport.Decide(width, height, hasAlpha, hostWantsBc: true));
+    }
+
+    [Fact]
+    public void FirstUploadLevelStopsBeforeAnUnalignedLevel()
+    {
+        // 128x8 -> 64x4 is aligned, 32x2 is not: a 16 px limit must stop at level 1.
+        var levels = new List<byte[]>();
+        for (var level = 0; level < 8; level++)
+        {
+            levels.Add(new byte[8]);
+        }
+
+        var compressed = new WorldCompressedTexture(WorldTextureCompression.Bc1, 128, 8, levels);
+        Assert.Equal(1, compressed.SelectFirstLevel(16));
+        Assert.Equal(0, compressed.SelectFirstLevel(1024));
     }
 
     [Fact]
@@ -179,7 +207,8 @@ public sealed class WorldTextureCompressionSupportTests
             Assert.NotNull(compressed);
             var smaller = compressed.Levels[0].Length < rgba.Length;
             var decision = WorldTextureCompressionSupport.Decide(width, height, hasAlpha, hostWantsBc: true);
-            Assert.Equal(smaller, decision == WorldBcCompressionDecision.Compress);
+            // A smaller but unaligned payload is still skipped, for the upload rule rather than size.
+            Assert.Equal(smaller, decision is WorldBcCompressionDecision.Compress or WorldBcCompressionDecision.SkipNotBlockAligned);
         }
     }
 }

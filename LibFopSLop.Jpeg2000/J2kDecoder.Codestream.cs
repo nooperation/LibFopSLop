@@ -1348,17 +1348,66 @@ internal sealed unsafe partial class J2kDecoder
     internal const int RetainedBytes = 4 * 1024 * 1024;
 
     /// <summary>
+    /// Sample buffers shared by every thread's decoder. A bounded pool rather than <c>ArrayPool.Shared</c>: the
+    /// shared pool keeps one array per size per thread plus per-core stacks, so a viewer with many pool threads
+    /// decoding 1024² textures retained 55 four-megabyte component buffers (231 MB). Sixteen per size covers four
+    /// concurrent full-size RGBA decodes; arrays above a million samples (2048² components) are not pooled.
+    /// </summary>
+    internal static System.Buffers.ArrayPool<int> SamplePool => Volatile.Read(ref s_samplePool);
+
+    private static System.Buffers.ArrayPool<int> s_samplePool = CreateSamplePool();
+
+    private static System.Buffers.ArrayPool<int> CreateSamplePool() =>
+        System.Buffers.ArrayPool<int>.Create(maxArrayLength: 1 << 20, maxArraysPerBucket: 16);
+
+    /// <summary>
+    /// Drops every pooled sample buffer (up to ~130 MB once 1024² textures have been decoded concurrently) by
+    /// swapping in an empty pool. Buffers rented from the old pool are returned to the new one, which has the same
+    /// bucket sizes. For memory-pressure trims; decoding simply refills the pool.
+    /// </summary>
+    internal static void TrimSamplePool()
+    {
+        Volatile.Write(ref s_samplePool, CreateSamplePool());
+        Interlocked.Exchange(ref s_rentsSinceTrim, 0);
+    }
+
+    // Idle trim bookkeeping: the last rent (Environment.TickCount64) and whether anything was rented since the last
+    // swap, so an idle pool is dropped once and an empty one is never replaced.
+    private static long s_lastRentTicks;
+    private static long s_rentsSinceTrim;
+
+    /// <summary>
+    /// Drops the pool when no decode has rented a buffer for <paramref name="idleMilliseconds"/> and something was
+    /// rented since the last trim. Returns true when it trimmed.
+    /// </summary>
+    internal static bool TrimSamplePoolIfIdle(long idleMilliseconds)
+    {
+        if (Interlocked.Read(ref s_rentsSinceTrim) == 0
+            || Environment.TickCount64 - Interlocked.Read(ref s_lastRentTicks) < idleMilliseconds)
+        {
+            return false;
+        }
+
+        TrimSamplePool();
+        return true;
+    }
+
+    /// <summary>
     /// Replaces <paramref name="data"/> with a pooled array of at least <paramref name="length"/> samples (contents
-    /// undefined), returning the old one. Sample buffers live in the shared pool so threads share them and the
-    /// runtime trims them under memory pressure, instead of every thread's decoder pinning its largest image.
+    /// undefined), returning the old one to <see cref="SamplePool"/>.
     /// </summary>
     internal static void RentSamples(ref int[] data, int length)
     {
         if (data.Length != 0)
         {
-            System.Buffers.ArrayPool<int>.Shared.Return(data);
+            SamplePool.Return(data);
         }
-        data = System.Buffers.ArrayPool<int>.Shared.Rent(length);
+        data = SamplePool.Rent(length);
+        Volatile.Write(ref s_lastRentTicks, Environment.TickCount64);
+        if (Volatile.Read(ref s_rentsSinceTrim) == 0)
+        {
+            Interlocked.Exchange(ref s_rentsSinceTrim, 1);
+        }
     }
 
     /// <summary>
@@ -1371,7 +1420,7 @@ internal sealed unsafe partial class J2kDecoder
         {
             if (_comps[i].Data.Length != 0)
             {
-                System.Buffers.ArrayPool<int>.Shared.Return(_comps[i].Data);
+                SamplePool.Return(_comps[i].Data);
                 _comps[i].Data = [];
             }
         }
@@ -1379,7 +1428,7 @@ internal sealed unsafe partial class J2kDecoder
         {
             if (_tileComps[i].Data.Length != 0)
             {
-                System.Buffers.ArrayPool<int>.Shared.Return(_tileComps[i].Data);
+                SamplePool.Return(_tileComps[i].Data);
                 _tileComps[i].Data = [];
             }
         }

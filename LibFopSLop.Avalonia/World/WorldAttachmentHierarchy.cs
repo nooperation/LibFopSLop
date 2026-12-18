@@ -135,8 +135,9 @@ namespace LibFopSLop.Avalonia.World
         }
 
         /// <summary>
-        /// True when a worn object animates on its own — a flexible volume prim or a glTF-animated mesh that
-        /// is not GPU-skinned — and therefore belongs in the dynamic prim mesh rather than the bind-pose
+        /// True when a worn object animates on its own — a flexible volume prim, a glTF-animated mesh or a
+        /// script-animated prim (<see cref="WorldSceneObject.VolatileAttachment"/>) that is not GPU-skinned —
+        /// and therefore belongs in the dynamic prim mesh rather than the bind-pose
         /// avatar overlay. Rebuilding the overlay for these objects re-tessellated and re-uploaded every
         /// body and garment in the linkset at their animation cadence.
         /// </summary>
@@ -144,7 +145,8 @@ namespace LibFopSLop.Avalonia.World
         {
             ArgumentNullException.ThrowIfNull(worldObject);
             return WorldVolumeMeshBuilder.IsFlexible(worldObject)
-                || (worldObject.Geometry?.GltfAnimation is not null && IsRiggedMesh(worldObject) == false);
+                || ((worldObject.Geometry?.GltfAnimation is not null || worldObject.VolatileAttachment == true)
+                    && IsRiggedMesh(worldObject) == false);
         }
 
         /// <summary>

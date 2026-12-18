@@ -46,10 +46,26 @@ public sealed class WorldStaticCellAssemblyTests
         var fresh = Build(snapshot, new WorldStaticCellCache(), reuse: false);
         var freshCell = Assert.Single(fresh.StaticCells, layout => layout.CellIndex == 0);
         AssertCellsIdentical(freshCell, patchedCell);
-        // Colour lives in the material, not the packed vertex data, so the change shows up there.
-        Assert.NotNull(coldCell.Materials);
-        Assert.NotNull(patchedCell.Materials);
-        Assert.False(coldCell.Materials.SequenceEqual(patchedCell.Materials));
+        // Static cells bake the RGB tint into vertex colours (BakeStaticTint), so the change shows up there.
+        Assert.NotNull(patchedCell.PackedVertices);
+        Assert.False(coldPackedCopy.AsSpan().SequenceEqual(patchedCell.PackedVertices));
+
+        // The patched cell names the cold content as its base, and writing only its dirty ranges over the cold
+        // bytes reproduces it exactly (the renderer's in-place arena patch).
+        Assert.NotEqual(0, coldCell.VertexContentSerial);
+        Assert.Equal(coldCell.VertexContentSerial, patchedCell.VertexBaseSerial);
+        Assert.NotEqual(coldCell.VertexContentSerial, patchedCell.VertexContentSerial);
+        var ranges = Assert.IsType<int[]>(patchedCell.DirtyVertexRanges);
+        Assert.NotEmpty(ranges);
+        var stride = WorldVertexPacker.Stride;
+        var rebuilt = coldPackedCopy.ToArray();
+        for (var index = 0; index < ranges.Length; index += 2)
+        {
+            patchedCell.PackedVertices.AsSpan(ranges[index] * stride, ranges[index + 1] * stride)
+                .CopyTo(rebuilt.AsSpan(ranges[index] * stride));
+        }
+
+        Assert.Equal(patchedCell.PackedVertices.AsSpan(0, rebuilt.Length).ToArray(), rebuilt);
     }
 
     [Fact]
@@ -75,6 +91,10 @@ public sealed class WorldStaticCellAssemblyTests
 
         Assert.Equal(1, cache.AssembledSharedCells);
         Assert.Same(coldCell.PackedVertices, alphaCell.PackedVertices);
+        // Identical vertex bytes keep the serial: the renderer rewrites only the indices.
+        Assert.Equal(coldCell.VertexContentSerial, alphaCell.VertexContentSerial);
+        Assert.Equal(coldCell.VertexContentSerial, alphaCell.VertexBaseSerial);
+        Assert.Empty(Assert.IsType<int[]>(alphaCell.DirtyVertexRanges));
         Assert.Same(coldCell.PickTags, alphaCell.PickTags);
         Assert.Same(coldCell.PickTable, alphaCell.PickTable);
         Assert.NotSame(coldCell.LocalIndices, alphaCell.LocalIndices);

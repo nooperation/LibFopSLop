@@ -27,11 +27,17 @@ Keep these unless the user changes them.
   - Pointer pitch is inverted in mouselook, flycam and drag-orbit (by request); yaw and dolly are not.
   - The World tab's nearby-chat bar is hidden until Enter; a send or Escape folds it away.
   - Middle-drag pan is a non-official convenience.
+  - The region-restart camera shake uses a fixed 1/60 s pan step, so its amplitude does not grow at low frame
+    rates (the official pan keys move 5 m/s divided by the current FPS).
   - Default sky clouds use the authored `cloud_id`/procedural smoothstep; the official `cloudsF.glsl`
     density model is `cloudModel` mode 1 (A/B only). The authored sky palette is the default; the full
     per-pixel atmosphere is the `atmosphereGradient` A/B.
   - Off by default (as upstream or by choice): HDR tone mapping, CAS, depth of field, SSR. FXAA is the
     default AA; SMAA is selectable; MSAA is not upstream.
+  - Performance structure, not visible behaviour: peer rigged-mesh LODs switch with a 10% distance band
+    (upstream swaps resident LODs with none; ours refetches and re-uploads), and a worn unrigged prim that
+    scripts change four times within 10 s (colour, glow, cut, particles, light) draws from the dynamic prim mesh
+    for the rest of its life (`VolatileAttachment`) instead of the owner's baked overlay.
 - **Known limits:** no voice; no MFA/terms-acceptance flow (reported with an explanation); uploads take
   caller-encoded assets only (JPEG2000, Ogg Vorbis, `.anim`), apart from profile pictures, which are
   resized to ≤256 px power-of-two and encoded losslessly in-tree; no chat history from before connect;
@@ -82,11 +88,13 @@ Opt-in and loopback-only (`127.0.0.1`); normal clients never open it.
 | `/events` (`/logs`) | Event ring (`?after=&category=&count=`). Categories include `trace` (Trace warnings/GL problems), `frame-hitch`, `pointer`, `context-menu`, `neighbor`, `environment`, `gesture`, `manipulator`, `asset-cache`, `avatar-texture`, `renderer`. |
 | `/world`, `/objects`, `/object?id=\|localId=` | Scene summary; region object list (`owned=1`, `worn=1`, `observed=1`); one object's full wire + scene state (volume params, TextureEntry faces, glTF overrides, composed `faceMaterials`, skin). |
 | `/avatars` | Render tier per avatar (`self/full/impostor/proxy/none`), `clouded`, `jelly`, `hidden`, `renderMode`, hover/`renderRoot`; `worn=1` lists worn objects with composed face slots; `complexity=1` adds ARC-style costs and surface area. |
-| `/animations`, `/animation?id=`, `/pose`, `/skeleton?id=`, `/overrides`, `/lookat`, `/animesh`, `/gestures` | Signaled vs played animation sets, `.anm` header/constraints, blended sample, composed skeleton, joint overrides, LOOK_AT rows, animesh states, active gestures. |
-| `/batches`, `/cells`, `/frames?count=`, `/lights`, `/textures`, `/materials?feature=`, `/material?id=`, `/pbr?object=` | Built draw batches (`sort`, `kind`); static cell storage; per-frame timeline with every CPU stage; light/probe/shadow selection; texture residency and demand buckets; region-wide material discovery (pbr, normal, bump, blend, mask, exclusion, ...); raw glTF; per-face PBR base + override (`codec=1` gives the merged document). |
-| `/pick?x=&y=`, `/hover`, `/hudpick`, `/hudmesh`, `/camera`, `/ui?name=\|id=`, `/chat` | Pick without selecting (per-mesh candidates, `pickStats`; x/y are viewport DIPs); tooltip target; HUD picks/mesh; camera state; Avalonia visual tree with bounds/text/focus; open conversations and drafts. |
+| `/animations`, `/animation?id=`, `/pose`, `/skeleton?id=`, `/overrides`, `/lookat`, `/animesh`, `/gestures` | Signaled vs played animation sets (`walkAdjust`: LLWalkAdjustMotion active/`walkSpeed`/`adjustedSpeed`; `idle`: procedural motion `flags`, `pixelArea`, `flyRoll`, `targetingDegrees`, torso/chest priorities claimed; `stand`: LLKeyframeStandMotion `standId`/`frame`/`solved`, per-foot `leftDrop`/`rightDrop` below the keyframe ankle, scene-frame `footPlane`; `fall`: standup `easeIn`/`tiltDegrees`), `.anm` header/constraints, blended sample, composed skeleton, joint overrides, LOOK_AT rows, animesh states, active gestures. |
+| `/nativememory?top=` | Process commit attribution without external tools: committed private/mapped/image bytes, GC committed, Win32 heaps (`HeapSummary`), the remaining VirtualAlloc commit (on integrated GPUs mostly D3D resources), size buckets, the largest allocations, and a GL buffer census (`glBuffers`: every live buffer object sized on the render thread; null when no frame renders within 5 s). |
+| `/batches`, `/cells`, `/frames?count=`, `/lights`, `/textures`, `/materials?feature=`, `/material?id=`, `/pbr?object=` | Built draw batches (`sort`, `kind`; `kind=terrain` keeps the terrain batches, whose rows add `terrainTextures` with each layer id's state `empty` (draws the fallback checker), `pending` (grey placeholder), `bound` or `arrayed`, and `terrainPbr`); static cell storage; per-frame timeline with every CPU stage; light/probe/shadow selection; texture residency and demand buckets (from the last completed LOD/demand pass; filters `preview=1`, `resident=1`, `bucket=N`, `inactive=1` for textures no active mesh draws, `users=1` adds up to three objects/faces using each returned texture; `totals` splits held scene bytes into GPU-resident, not-resident-but-drawn and not-resident-undrawn, the last by demand bucket); region-wide material discovery (pbr, normal, bump, blend, mask, exclusion, ...); raw glTF; per-face PBR base + override (`codec=1` gives the merged document). |
+| `/pick?x=&y=`, `/hover`, `/hudpick`, `/hudmesh`, `/camera`, `/ui?name=\|id=`, `/chat` | Pick without selecting (per-mesh candidates, `pickStats`; x/y are viewport DIPs); tooltip target; HUD picks/mesh; camera state; Avalonia visual tree with bounds/text/focus (main window and its owned tool windows); open conversations and drafts. |
 | `/screenshot`, `/texture?id=`, `/sculptmap?localId=`, `/impostor?id=` | PNG framebuffer (physical pixels); decoded texture; sculpt position map; one-avatar 256² impostor bake. |
-| `/environment`, `/parcel`, `/pathfinding`, `/inventory`, `/objectinventory?id=`, `/offers`, `/scriptprompts`, `/avatarxml`, `/effects` | Active EEP document and resolved sky (`?position=`); current parcel and `canBuild`; pathfinding rows; inventory folders; task inventory with `canOpen`; pending offers; pending script dialogs/permissions; appearance XML dump; ViewerEffect rows. |
+| `/snapshot?width=&height=&ui=&hud=&format=&quality=` | File > Snapshot path: one offscreen frame at the given size (default window, max 7680 a side or the GL texture limit; GPU out-of-memory is an error), interface/HUD left out unless `ui=1`/`hud=1`, returned as png, jpeg or bmp; `snapshot` events carry `renderMs`/`encodeMs`. |
+| `/environment`, `/parcel`, `/pathfinding`, `/inventory`, `/objectinventory?id=`, `/offers`, `/scriptprompts`, `/avatarxml`, `/effects` | Active EEP document and resolved sky (`?position=`); current parcel and `canBuild`; pathfinding rows; inventory folders; task inventory with `canOpen` and each item's base/owner/group/everyone/next-owner masks; pending offers; pending script dialogs/permissions; appearance XML dump; ViewerEffect rows. |
 | `/memory`, `/allocations?seconds=&top=`, `/config` | Heap/working set; sampled allocation types/threads over a window; server config. |
 
 ### Input actions (`POST /input`)
@@ -95,7 +103,9 @@ Toggles take `{"enabled":bool}` and report their state under `/status.renderer.*
 their value. Main groups:
 
 - **Navigation/UI:** `selectWorld`, `selectChat`, `activateWindow`, `key` (raises a real Avalonia key event;
-  `sourceId`/`sourceName` retarget), `uiFocus`, `composer`, `worldChat`, `sendChat`, `say`, `hitTest`.
+  `sourceId`/`sourceName` retarget), `uiFocus`, `composer`, `worldChat`, `sendChat`, `say`, `hitTest`,
+  `gamepad` (`lx`/`ly`/`rx`/`ry` in [-1, 1] with +y pushed up, `lt`/`rt` in [0, 1], `buttons` comma list, `durationMs`, `release`; injects through the real translation; `gamepad` events), `localTexture` (`add` file path, `remove` world/tracking id, `check` runs one heartbeat, `probe:true` self-cleaning live check; `local-texture`/`local-texture-probe` events), `emojiComplete` (`target` chat|world, `text` sets the box with the caret at the end, `key` down/up/left/right/home/end/pageup/pagedown/enter/escape; `emoji-complete` events), `emojiPicker` (`target` chat|world opens the picker for that composer, `search`, `pick:"first"`, `keepOpen`,
+  `close`; `emoji-picker` events carry the filter, match/row/tab counts, usage counts and both composer texts).
 - **Pointer/camera:** `press`/`move`/`release`/`wheel` (with `modifiers`, `clickCount:2`), `rectSelect`,
   `orbit`, `zoom`, `resetCamera`, `focusCamera`, `cameraPose`, `look`, `zoomObject`, `fieldOfView`,
   `mouselook`, `pickAvatar`, `doubleClickAction`, `navigateMarker`.
@@ -103,27 +113,125 @@ their value. Main groups:
   `contextMenu`, `scripts`, `derender`, `touchObject`, `touchHud`, `createObject`, `buildPrimitive`,
   `setObjectPermission`, `setObjectSale`, `shapeParams`, `pbrOverride`, `objectMotion`, `objectState`,
   `objectFlags`, `textureEntry`, `showObjectProperties`, `openObjects`.
-- **Movement/teleport:** `walk`, `turn`, `stopWalking`, `stand`, `sitGround`, `teleport`, `teleportLocal`,
-  `teleportRegion`, `teleportRegionByName`, `hoverHeight`, `away`.
+- **Movement/teleport:** `walk`, `turn`, `playAnimation` (`id`, `playing`; signals a self animation such as a
+  built-in gun aim through AgentAnimation), `stopWalking`, `stand`, `sitGround`, `teleport`, `teleportLocal`,
+  `teleportRegion`, `teleportRegionByName`, `hoverHeight` (`height`; `ui: true` drives the View panel slider:
+  local preview, then one AgentPreferences send 400 ms after the last change; records `hover-height` events),
+  `away`.
 - **Social/prompts:** `scriptDialog`, `scriptPermission`, `friendOffer`/`friendRespond`/`friendRemove`,
-  `inventoryOffer`/`inventoryRespond`/`inventoryTrash`, `teleportOffer`/`teleportRespond`, `blockAvatar`,
+  `inventoryOffer`/`inventoryRespond`/`inventoryTrash`, `bulkPermissions` (`object` UUID with optional `typeMask`,
+  `nextModify`/`nextCopy`/`nextTransfer`, `everyoneCopy`, `groupShare`; or `probe:true`, a self-cleaning two-pass check on
+  a Library object worn on a HUD point; `bulk-permissions`/`bulk-permissions-probe` events), `linkReplace` (`source`/`target` item UUIDs, `scan`; or
+  `probe:true` for a self-cleaning server-readback check; `link-replace`/`link-replace-probe` events),
+  `teleportOffer`/`teleportRespond`, `blockAvatar`,
   `gesture`, `gestureKey`, `gestureRefresh`, `playAnimation`/`stopAnimation`/`stopAllAnimations`.
 - **Avatars:** `impostors`, `avatarComplexity`, `avatarSurfaceArea`, `avatarComplexityMode`,
   `avatarRenderMode`, `jellyColorize`, `avatarCloud`, `avatarDebug` (filters incl. `uvChecker`),
   `avatarAnimation`, `avatarParallel`, `constraintsEnabled`, `attachmentBones`, `physicsTest`, `lookAt`,
-  `pointAt`, `resetSkeleton`, `reloadAvatar`, `dumpAvatarXml`, `remoteAvatarArena`.
+  `pointAt`, `resetSkeleton`, `reloadAvatar`, `dumpAvatarXml`, `remoteAvatarArena`, `avatarLod` (`enabled`; false
+  pins every system body to full-detail meshes. `/status` `scene.lod` reports the bucket histogram (index 0 = full
+  detail), `builtBuckets`, `changes`, `pending` rebuilds, the crowd count, `pixelsPerRadian` and
+  `bodyTriangles`/`bodyVertices` over all built system bodies), `idleMotions` (`enabled`; false stops the torso
+  body noise on every avatar, the self chest breathe and fly banking; `stand` separately toggles stand foot
+  planting, either field may be omitted).
 - **Render A/B toggles:** `bloom`, `tonemap`, `cas`, `antiAliasing`, `antiAliasingDebug`, `dof`, `ssr`,
   `ssao`, `ssaoDebug`, `debugView` (1 normals, 2 unlit albedo, 3 plain albedo), `materialChannels`,
   `materialDebug`, `legacyBump`, `pointShadows`, `spotShadows`, `directionalShadows`, `shadowTaps`,
-  `shadowCascades`, `shadowDebug`, `defaultProbe`, `probeIrradiance`, `recaptureProbes`, `water*`
+  `shadowCascades`, `shadowDebug`, `defaultProbe`, `probeIrradiance`, `probeLightScale` (high-ambiance irradiance light scale A/B),
+  `flexiblePatch` (`enabled`: per-flexie refresh between dynamic builds; optional `uploadMode` `orphan` (default),
+  `union` or `range`; status `renderer.meshBuilds.flexiblePatch`: patches, refreshes, upload calls/bytes, not-due,
+  mismatches, busy skips, `coversAnimation` (timed rebuild slowed to 2 s), split ms),
+  `recaptureProbes`, `water*`
   (refraction, shoreline, blur, fog, fresnel, reflection, exclusion and their debug views), `atmosFog`,
   `atmosphereGradient`, `atmosphereOverrides`, `cloudModel`, `sunTextureOverride`, `environmentPosition`,
-  `environmentPush`, `experiencePermission`, `transparentOrder`, `staticDrawSort`, `hud`, `hoverText`,
-  `chatBubbles`, `chatBubble`, `nameTagDepth`, `particles`, `spawnEffect`, `freezeTime`, `renderScale`, `workBudget` (`capacity`, `lowPriority`),
+  `environmentPush`, `experiencePermission`, `transparentOrder` (`faceSort`, `particleInterleave`, `glowSuppression`,
+  `glowScreenCull`, `sceneGlow`, `resortDistance`, `resortAngle`), `staticDrawSort`, `wind` (`x`, `y` m/s:
+  uniform agent-region wind; a live simulator wind layer overwrites it), `shadowCadence` (`frames` 1–8: directional
+  cascade capture cadence, default 3), `shadowNearFlexible` (`enabled`: near-tile refresh that follows loose
+  flexible prims, G6), `shadowMultiDraw` (`enabled`: opaque static shadow casters as
+  coalesced arena multi-draws, E3), `shadowAvatarRuns` (`enabled`: merge adjacent opaque remote-avatar
+  shadow casters of one palette into one draw; `shadowDrawStats.avatarRunMerges`), `shadowAvatarSmallCull` (`enabled`: sub-texel
+  remote-avatar shadow casters skipped, `shadowDrawStats.skippedSmallAvatar`), `glStateTrace` (`enabled`: main-pass
+  GL state trace, see "One-frame flicker"), `shadowStaticRefill` (`ms`: minimum time between applying bounded static caster
+  changes to the cached shadow tiles, default 2000, 0 = every capture; `staticCache.refillIntervalMs`/`deferredApplies`/
+  `pendingBounds`), `staticMultiDraw`, `staticLayerMerge` (`enabled`: draw-side switch for layer-merged static
+  draws; `meshBuilds.staticArena.layerMerge`, `lastLayerMergedDraws`/`lastLayerMergedMembers`), `staticCellPatch`
+  (`enabled`: rebuilt arena cells write only the vertex blocks that differ from their GPU copy, plus indices;
+  `staticArena.cellPatch`, `cellPatches`, `cellPatchVertexBytes`, `cellPatchSkippedBytes`), `verifyStaticArena`
+  (next frame, reads every arena cell back with `glMapBufferRange` and compares vertices and indices with the CPU
+  copy; forces a GPU sync; `staticArena.verify` and the event log), `textureWriteBench` (next frame, times
+  synthetic BC1 chains of 1024/256/64 a side: array first write, rewrite, level 0 alone, tail levels, plain 2D
+  first write and rewrite, glFinish after each; stalls the frame; `textureCache.textureArrays.writeBench`; the
+  same object also carries `freshWrites`/`freshWriteMsAverage` and `reusedWrites`/`reusedWriteMsAverage` for real
+  uploads into never-written versus freed layers, and `plainCensus`: resident textures outside the array pages by
+  reason, with bytes and the largest shapes; with `LIBFOPSLOP_PLAIN_DRAW_CENSUS=1`, `plainCensus.drawnReasons` also
+  weights them by material draws that bound a plain 2D base since the previous status request, with each key's
+  most-drawn texture),
+  `dynamicOpaqueSort`, `opaqueOrder` (`mode` 0 state sort, 1 strict front-to-back), `depthPrepass` (`enabled`; static
+  opaque depth pre-pass), `opaqueStaticExperiment` (`mode` 1 redraw, 2 depth-rejected redraw, 3 skip the static
+  opaque list: overdraw bounds), `shaderVariants` (`enabled`, `sticky`), `whiteMaps` (`enabled`; false binds
+  opaque-white base/specular/emissive/occlusion maps like any texture instead of leaving them unbound), `textureStorage`, `shadowStaticCache`,
+  `uiThreadPriority` (`priority`: normal, aboveNormal, highest), `hud`, `hoverText`,
+  `audio` (in-world audio engine state: output open/error, triggered/dropped counts, the output peak since the
+  previous call, mixer voices, clip cache and each source's sound/category/gain/distance/priority/channel;
+  `play` with a sound id plays it at `position` [x,y,z] (scene) or 3 m ahead of the listener, `ui` as a UI sound;
+  `ignoreParcel` true/false hears emitters in sound-local parcels for checks; sources also report mute reason,
+  cutoff radius and position, plus the agent parcel's sound-local state; `footsteps`/`typingSounds` count avatar
+  sounds played, `uiSounds` counts UI sounds (each records a "UI sound." event with its reason), and `wind` reports
+  the wind noise fade, target and current gain, centre frequency and pan; `master`/`music` (0-100) and `mute`
+  drive the status bar's master volume, music level and mute all, reported under `levels` with the music
+  stream gain and mixer master),
+  `typeText` (`text`, optional `sourceId`/`sourceName` (default `MessageComposer`) and `clear`; one real
+  TextInput event per character, so the TextBox and its bubble handlers such as auto-replace run; records
+  `type-text` with the resulting text and caret),
+  `autoReplace` (`enabled` sets the preference, `open` shows the lists window, `keyword` with `replacement` adds
+  to (without, removes from) the window's `list` (default "Diagnostics"), `removeList`, `save` commits; records
+  `auto-replace` with the enabled flag and list sizes),
+  `lagMeter` (`open` shows the lag meter; records the client/network/server rows with the frame time and the
+  circuit's ping/loss counters as a `lag-meter` event),
+  `personalLighting` (`open` shows the window, which captures; `begin` captures without it; `values` maps
+  `WorldPersonalSky.Fields` ids such as `sun_elevation`, `ambient.0`, `glow_size` to values and reports their total
+  `editMs`; `reset` returns to the shared environment; records `personal-lighting` events with every field value),
+  `renderExceptions` (`open` shows Avatar display exceptions; `search` runs the Add someone resident search; `set`
+  takes a resident id with `mode` never/always/default; records the override rows as `render-exceptions` events),
+  `scriptInfo` (`open` shows Script info; `load` runs the Parcel and My avatar loaders and records header lines and
+  up to 8 rows each as a `script-info` event),
+  `bumps` (`open` shows Bumps, pushes and hits; `inject` takes a resident id with optional `type` 1-5 and
+  `magnitude` and feeds a synthetic MeanCollisionAlert through the normal path; records the rows as `bumps` events),
+  `landmark` (`create` makes a landmark for the agent's position; `teleport` takes an inventory item id and teleports
+  with its asset; records `landmark` events),
+  `teleportHistory` (`open` shows the window; `region` with `x`, `y`, `z` teleports there; `teleport` takes a row
+  index and uses the history teleport; records the rows as a `teleport-history` event with title, region, date,
+  global position and SLurl),
+  `objectInspect` (`ids`: root object ids; opens Object details and records the loaded rows as an
+  `object-inspect` event), `cameraPreset` (`preset` 0 Rear, 1 Front, 2 Side; records the pose as a `camera` event, which lags one frame
+  of camera smoothing), `regionRestart` (`seconds`, optional `name`: show the countdown, shake and UISndRestart as a
+  RegionRestartSeconds alert would; `cancel`: close it; records `region-restart` events), `conversationLog`
+  (`logging` sets LogChat, `open` shows the window, `save` writes now; records the rows as a
+  `conversation-log` event), `avatarDrawInfo` (`enabled`; Develop avatar draw info text over remote avatars; `/status`
+  `renderer.avatarDrawInfo` `{enabled, avatars, drawnLines, maxComplexity}`),
+  `chatBubbles` (`enabled` A/B of the pass; optional `setting` flips the persisted UseChatBubbles preference, official
+  default off; `/status` `renderer.useChatBubbles`/`chatBubbles`), `chatBubble`, `setHoverText` (`object`, `text`; replaces
+  one scene object's llSetText until its next update, e.g. on the fixture HUD prims), `debugChat` (`object`, `text`, optional `name`, `owner`: one chat-type-6 message through
+  the nearby-chat path, owned by the agent or the fixture's self avatar by default; `/status` `renderer.scriptDebug`
+  lists Script Debug tabs, live icons and the DIP rectangles drawn last frame, `script-debug` events record each
+  drop/route), `nameTagDepth`, `particles`, `spawnEffect`, `freezeTime`, `renderScale`, `workBudget` (`capacity`, `lowPriority`),
   `dynamicResolution`, `frameCap`, `renderPump`, `jpeg2000Decoder`.
 - **Overlays:** `beacon`, `showBeacons`, `beaconCategories`, `skyBeacons`, `banLines`, `propertyLines`,
   `parcelOwners`, `parcelOverlay`, `hiddenSelection`, `highlightTransparent`, `lightRadius`,
-  `probeVolumes`, `selectionOutlines`, `selectionBeam`, `hoverTips`, `performanceOverlay`.
+  `probeVolumes`, `selectionOutlines`, `selectionBeam`, `hoverTips`, `performanceOverlay`, `wireframe` (`enabled`;
+  Ctrl+Shift+R: main-view scene batches drawn through mirrored GL_LINES index twins over a grey clear, sky and
+  occlusion off; impostor cards and particles stay filled; twins exist only while on, reported in `/status`
+  renderer `wireframeBuffers`/`wireframeLineBytes`), `attachedLights`/`attachedParticles` (`enabled`; Advanced
+  Rendering Attached Lights/Particles; `/status` `renderer.attachedEffects`), `nameTags` (`mode` 0 Off, 1 On, 2 Show
+  briefly; `/status` renderer `nameTagMode`/`nameTagsDrawn`/`briefNameTagTimers`), `physicsShapes` (`enabled`; Develop physics shapes view: nearby
+  prims' physics representations coloured by object cost; shape types, costs and mesh decompositions are fetched
+  only while on; `/status` renderer `physicsShape*` counts, `physics-shapes` events per rebuild and per failed
+  request), `perfTune` (World > Performance, all fields optional: `enabled` (AutoTuneFPS), `targetFps`,
+  `strategy` 0 avatars/1 both/2 scene, `lock`, `minDrawDistance`/`targetDrawDistance`, `impostorByDistance`/
+  `impostorDistance`, `maxRenderTimeMs` (RenderAvatarMaxART, 0 unlimited), `profiling`, `drawDistance`, `open`;
+  `/status` `renderer.autoTune` has the tuner state, avatar totals, profile counters and the eight slowest
+  avatars, and `perfTune` events log every change the tuner makes).
 - **Measurement/maintenance:** `resetPerformance`, `benchmark`, `gpuTiming`, `samplerBenchmark`,
   `invalidateStaticCells`, `staticArenaUploads`, `staticAssemblyPool`, `collectGarbage`, `traceProbe`.
 
@@ -150,8 +258,11 @@ their value. Main groups:
   accounts; focused `-Only*` checks (ScriptDialog, InventoryCreate, PickTeleport, GroupLeave, GroupInfo,
   GroupModeration, GroupNotice, AboutLand, Map, LibraryActions, LandmarkTeleport, StaleLandmark, ProfileLeave,
   ProfileImage, Disconnect, GroupChat, Presence, PictureInfo). Fixtures live in `LibFopSLop.LiveTests`
-  (`gui-script-fixture`, `gui-group-notice-fixture`, `gui-peer-walk`, `gui-peer-away`, `gui-peer-pointat`,
-  `gui-peer-reset`). If incoming checks fail, check the first account has not muted the second.
+  (`gui-script-fixture`, `gui-group-notice-fixture`, `gui-debug-chat-fixture`, `gui-peer-walk`, `gui-peer-away`,
+  `gui-peer-pointat`, `gui-peer-reset`, `gui-peer-effects`). `gui-peer-effects` prints every BEAM/POINT/SPHERE/SPIRAL
+  row it receives for 150 s and passes once a SPHERE arrives; the GUI records each sent effect as a `viewer-effect`
+  event. `gui-debug-chat-fixture` rezzes a self-deleting DEBUG_CHANNEL talker and so
+  needs build-enabled land (Ahern and Dore are protected). If incoming checks fail, check the first account has not muted the second.
 
 ## Measuring performance
 
@@ -167,21 +278,165 @@ their value. Main groups:
   (`animationFrameIntervalMilliseconds` > 20); `renderPump` is only a manual probe; `frameCap` 57/58 makes it
   worse.
 - ANGLE cost model: a texture-binding change costs ~10–16 µs inside the next draw vs ~2–4 µs for uniforms only,
-  and each active sampler adds ≈0.35–0.9 µs per texture-changing draw. Drive down `drawStats.textureBindCalls`.
+  and each active sampler adds ≈0.35–0.9 µs per texture-changing draw. Drive down `drawStats.textureBindCalls`
+  and active samplers: `renderer.frameLoop.shaderVariants.group` lists each variant's active samplers, draws,
+  and program switches per pass (`switchesByPass`; its `keyBits` count, per variant-key bit, the switches where
+  that bit differed, `renderMode`, and `uber` for switches to or from the uber program). A sampler is only dropped
+  when its reference folds away completely (a lone constant `if` or a preprocessor block; `CONST && uniform` keeps it).
+- `/frames` splits every frame into stages; `otherMs` is the render time no timed stage covers (its parts:
+  `preMs` frame start to the sky stage, `setupMs` camera/light setup, `overlayMs` the post-scene overlay block
+  including `glowMaskMs`), `probeMs` and `mirrorMs` the reflection-probe and mirror/water-reflection captures.
+  `shadowMs` includes `spotShadowMs`; `shadowTiles` counts directional tiles captured that frame and
+  `shadowFills` those that redrew their static layer (`frameLoop.shadowCascades.staticCache` has the lifetime
+  fill/restore costs, draw counts and invalidation sources).
+  `frame` is the rendered-frame number (the `screenshot` event records the same number for its pixels),
+  `kindBatches` the main-view draws per category (static, self avatar, remote avatars, dynamic/flexible,
+  transparent) and `kindTriangles` the first four's triangles; `occludedCells`, `cellReplacements`,
+  `textureUploads` and `textureEvictions` count those events in the frame. `meshUploadSplitMs` splits `meshUploadMs`
+  into static builds/cell installs, self avatar, remote avatars (with the arena frame advance and idle texture
+  eviction), flexible, skin palettes, alpha-mode refresh and HUD; `meshBuilds.hud` has the HUD rescan totals
+  (`scans`, `rebuilds`, `captureMs`, `signatureMs`, `buildMs`, scene-lock `captureLockWaitMs`/`captureLockHoldMs`).
+  `meshBuilds.flexibleSchedule` counts flexible simulator requests since login under the official `doIdleUpdate`
+  schedule: `stepped`, `skipped` (update period not reached, last path reused) and `frozen` (256 px or less).
+  `/status` `renderer.frameLoop` totals since start: `flexibleUploadSplitMs` (buffer writes, texture-id
+  collection, missing-texture enqueue), `textureRefill` (`sweeps`, `arrivalChecks`, `activeIdRebuilds`),
+  `alphaRefresh` (`full`/`arrivals` walks, `pendingSkips`, `versionMs`, `collectMs`, `fullWalkMs`,
+  `pendingWalkMs`, `arrivalWalkMs`) and `textureUploadSplitMs` (idle trim, bias update, refill sweeps, arrival
+  refills, upload loop, active-id rebuilds) and `staticStageSplitMs` (static build apply, whole-mesh streaming,
+  cell uploads, buffer release) with `staticStageApplies`, and `staticApplySplitMs` (particle sync, selection
+  prune, texture ids, texture enqueue, cell cleanup).
+  `frame - ceil(render / refresh)` is the real non-render time; the rest of the interval is vsync wait.
+- One-frame flicker: take screenshots in a loop (`/screenshot.png`, ~4/s), diff consecutive images (the
+  `RenderRegressionDiff` helper in `tools/render-regression.ps1`) and keep images that differ from both
+  neighbours. Map them to frames with `/events?category=screenshot` (`frame`) and read those frames in `/frames`.
+  If the draw counts match the neighbours, run the `glStateTrace` action: it records the real GL state
+  (blend, depth, cull, colour mask, program, framebuffer) at the start of the main static pass and before
+  each alpha list, under `renderer.frameLoop.glStateTrace` with the frames each distinct state was seen on.
+- CPU profile of the UI thread: `dotnet-trace collect -p <pid> --profile dotnet-sampled-thread-time --duration
+  00:00:00:20`, then `dotnet-trace convert --format speedscope <file>.nettrace` and sum sample weights per
+  stack for the UI thread (the thread with the most samples). Native ANGLE time is charged to the managed
+  caller (for example `DrawBatch` self time is mostly `glDrawElements`). `--profile cpu-sampling` is Linux-only.
 - `renderScale 0.5` barely changing FPS means CPU-submission/upload bound, not raster bound.
 - Crowd/streaming performance is measured in **London City (128,128,25)**: ~60 avatars, 7,500+ objects
   (`teleportRegionByName {name, positionX, positionY, positionZ}`). A fresh arrival keeps streaming for
   minutes; compare the same seconds-after-arrival window. Check `% Processor Performance` first.
 - Environment switches for A/B: `LIBFOPSLOP_KEEP_TEXTURE_PAYLOADS=1` (keep CPU texture payloads after upload),
   `LIBFOPSLOP_IDLE_TEXTURE_SECONDS` (idle GPU texture eviction, 0 off), `LIBFOPSLOP_AUX_PASS_SHARE=1` (no
-  probe/spot-shadow duty cycle), `LIBFOPSLOP_WORK_PRIORITY=low` (background jobs below normal priority).
+  probe/spot-shadow duty cycle), `LIBFOPSLOP_WORK_PRIORITY=low` (background jobs below normal priority),
+  `LIBFOPSLOP_SHADER_VARIANTS=0` (uber shader only), `LIBFOPSLOP_SHADER_VARIANT_POLICY=sticky`,
+  `LIBFOPSLOP_STATIC_MULTI_DRAW=0`, `LIBFOPSLOP_TEXTURE_STORAGE=1` (immutable compressed storage),
+  `LIBFOPSLOP_STATIC_LAYER_MERGE=0` (no layer-merge groups or vertex slots), `LIBFOPSLOP_STATIC_CELL_PATCH=0`
+  (whole-cell uploads), `LIBFOPSLOP_TEXTURE_ARRAY_COMPACTION=0` (no texture-array page drains;
+  `textureCache.textureArrays.allocator` `drainsStarted`/`drainsCompleted`/`drainsAbandoned`/`drainReclaimedBytes`,
+  per-shape `pageUse`), `LIBFOPSLOP_GPU_TEXTURE_MB=<n>` (fixed GPU texture budget for budget, bias and compaction
+  tests; `textureCache.gpuTextureBiasHeldForDrain` counts bias steps held while a drain runs), `LIBFOPSLOP_STATIC_TINT_BAKE=0` (static
+  face tints stay on the material instead of the vertex colour), `LIBFOPSLOP_MERGE_CENSUS=1`
+  (`meshBuilds.drawStats.mergeCensus`: opaque arena draws and how many would remain if same-page batches that
+  differ only in base texture and tint merged; `memberRunDraws`/`groupPages`/`groupShapes`/`groups` count layer-merge
+  runs, distinct (group, page), (group, texture shape) and groups; `gapOtherShape`/`gapSameShape`/`gapUnarrayed`/
+  `gapOther` say why runs broke at an index gap: a member of another texture shape, the same shape in another page,
+  a texture without an array layer, or the bridge's distance limit),
+  `DOTNET_gcServer=0` (workstation GC; the viewer runs server GC). `/status.runtime` has the GC counts and
+  `pauseTimePercent`. `LIBFOPSLOP_UI_PRIORITY` (render thread priority, default aboveNormal),
+  `LIBFOPSLOP_SHADOW_STATIC_CACHE=0`, `LIBFOPSLOP_NORMAL_BYTES3=1`, `LIBFOPSLOP_REMOTE_OVERLAY_PARTS=0` (merge the
+  remote overlay's vertices into one array again instead of referencing the cached avatar fragments;
+  `activeRemoteAvatarParted` in `meshBuilds` says which is active), `LIBFOPSLOP_SECONDARY_PASS_CULL=0` (probe,
+  mirror and water-reflection passes cull small batches against the window height instead of their own
+  64–512 px target), `LIBFOPSLOP_REMOTE_DIRECT_SOURCES=0` (copy cached fragments' packed bytes into one
+  mesh-sized staging array before the remote upload instead of writing each avatar from its fragment;
+  `meshBuilds.remoteAvatarArena.packBufferBytes` shows the retained staging array),
+  `LIBFOPSLOP_DEPTH_PREPASS=0` (no static opaque depth pre-pass; `meshBuilds.staticArena.lastDepthPrepassRanges`),
+  `LIBFOPSLOP_SHADOW_MULTIDRAW=0` (per-cell opaque shadow caster runs instead of arena multi-draws),
+  `LIBFOPSLOP_SHADOW_STATIC_REFILL_MS` (static shadow tile refill pacing, default 2000),
+  `LIBFOPSLOP_SHADOW_AVATAR_SMALL_CULL=0` (draw sub-texel remote-avatar shadow casters),
+  `LIBFOPSLOP_STATIC_ARENA_VERTICES=<n>` (initial static arena vertex capacity, A/B for arena write cost),
+  `LIBFOPSLOP_IDLE_TEXTURE_SECONDS=<s>` (seconds an undrawn texture keeps its held payload, default 20, 0 keeps
+  them; `/memory` `scene.idleInactiveEvicted`/`idleInactiveBytesEvicted`/`inactiveEvictedReactivated`; the JPEG2000 sample
+  pool also drops after 15 s without a decode, `scene.decoderPoolIdleTrims`),
+  `LIBFOPSLOP_SCENE_GLOW=0` (glow suppression as a separate redraw pass instead of in the alpha blend;
+  `meshBuilds.drawStats.transparentOrder.sceneGlowLastFrame`; `sceneGlowPlannedFrames`/`sceneGlowWaterFallbackFrames`
+  count main-view frames that planned in-pass glow and those that kept the separate pass because the water-exclusion
+  mask borrowed the scene alpha),
+  `LIBFOPSLOP_COMPOSITION=lowlatency|dcomp|winui|redirection|swapchain` (Win32 composition mode; unset keeps
+  Avalonia's default; `Program.ApplyCompositionOverride`). Cached avatar fragments
+  settled for 5 s keep only their packed GPU bytes plus a 12-byte tag per vertex: `/status` memory
+  `avatarFragmentsCompacted` and `avatarFragmentCompactedBytes`.
+- Heap ownership: `dotnet run -c Release --project tools/heapwalk -- <pid> [depth] [top] [types...]` attaches
+  ClrMD (Microsoft.Diagnostics.Runtime) to a live viewer, marks live objects from the GC roots and sums each
+  array type by its owner chain; `dotnet-gcdump report` only gives per-type totals. The viewer is suspended
+  during the walk (about 20 s for 2 M objects). It is not part of `LibFopSLop.slnx`.
+- Allocation and CPU stacks: capture with `dotnet-trace collect -p <pid> --providers
+  'Microsoft-DotNETCore-SampleProfiler,Microsoft-Windows-DotNETRuntime:0x1:5' --duration 00:00:00:15 -o x.nettrace`
+  (GC allocation ticks with stacks plus CPU samples), then `dotnet run -c Release --project tools/tracewalk --
+  alloc|cpu x.nettrace [top] [frameFilter]`. It charges each allocation or sample to the innermost LibFopSLop
+  frames, so pooled-list growth and the thread pool's anonymous workers show who caused them (`/allocations`
+  only knows types and named threads). CPU samples include idle waits (`LowLevelLifoSemaphore.Block`,
+  `WaitForMultipleObjects`); read the LibFopSLop inclusive list. Uses Microsoft.Diagnostics.Tracing.TraceEvent;
+  not part of `LibFopSLop.slnx`.
+- Churn counters (`/status`): `meshBuilds.remoteAvatarBuildReasons` and `lastRemoteAvatarReason` (what triggered
+  each remote overlay rebuild); `scene.updates.AvatarGeometryUpdateFields` (worn-object updates that invalidated
+  their owner's fragment, by first changed field) with `LastAvatarGeometryUpdateDetail` (the sub-values of the
+  last change per field); `drawStats.textureBindCallsByUnit` (binds per sampler unit; unit 0 is base colour);
+  `textureCache.uploadFailures` (textures whose GL upload raised an error, with their shape);
+  `textureCache.gpuTextureBias` with `gpuTextureBiasIncreases`/`Decreases`, `gpuTexturesOverCapDetail` (active textures
+  still above their bias cap: unresolved, payload released, present, RGBA-only, queued, deferred) and
+  `gpuTextureResolutionReductions` (the last-resort global halving);
+  `loadTimeline.textureRepeatedLoads` (assets read from the disk cache or decoded more than once),
+  `loadTimeline.textureLoadTrace` (first load of each world texture from request to first GPU upload, last 4,096
+  arrivals, p50/p90/mean ms per stage, split into `network` and `cache` loads: `queue` waiting for a download slot,
+  `probe` disk-cache reads before the fetch or the whole cache load, `fetch`, `decodeWait`, `decode`, `handoff` to
+  the scene, `referenced` until a drawn mesh queues it for upload, `upload` queue to GPU, `total`),
+  `textureCacheLaneStarts`/`textureCacheLaneNetworkFetches` (loads routed to the disk-cache lane because the decoded
+  cache index lists the asset, and lane loads that missed and went back to the network queue),
+  `textureDiskCacheIndexedAssets`, `textureDiskCacheReads` (`hits`, `notFound`, `skipped` by the per-dimension index,
+  `rejected`, `slimRejected`, `failed`, `indexReady`) and `textureLowerCacheHits` (first loads served from a smaller
+  cached decode and refined later), `textureDownloadWindow`/`textureActiveDownloads` (adaptive network fetch window,
+  4-32, and fetches in flight; a slot is released when its fetch completes) and `textureAwaitingDecode` (fetched
+  codestreams waiting for or in a decode; new fetches wait above 48). `LIBFOPSLOP_TEXTURE_FETCH_SLOTS=legacy` holds
+  slots through the decode with a 4-16 window (the behaviour before 2026-12-17, for A/B runs).
+  `LIBFOPSLOP_DECODED_TEXTURE_CACHE_MB` sets the decoded texture cache size (default
+  4096); `LIBFOPSLOP_DECODED_TEXTURE_CACHE_DIR` and `LIBFOPSLOP_ASSET_CACHE_DIR` point the caches elsewhere (a fresh
+  directory gives a cold-cache run),
+  `textureInactiveLoadsSkipped` and `textureInactiveReactivated` (object updates that skipped a texture evicted
+  while undrawn, and those reloaded once drawn); `scene.updates.VolatileAttachmentsMarked` and
+  `DynamicWornUpdates` (worn prims moved to the dynamic mesh, and the changes that then refreshed only it). `timers.animationStatesDeferred` counts UI-thread work on avatar animation state (animation sets, look-at effects, animation asset results, name-tag flushes) parked because the animation worker held `_avatarStateLock` for its tick; the pump applies it once the worker is idle. `LIBFOPSLOP_BIND_CENSUS=1` adds `drawStats.baseTextureCensus`:
+  the distinct base-colour textures of the last main pass grouped by upload shape (format, width × height).
+- Base-colour textures that upload compressed with power-of-two sides of 4–1024 texels live in
+  `GL_TEXTURE_2D_ARRAY` pages (one shape per page: format, width, height, mip count). Square 128–1024 shapes start
+  with a 4 MB page doubling to 64 MB; other shapes start at 1 MB / 32 layers and double; layers are capped by
+  `GL_MAX_ARRAY_TEXTURE_LAYERS` (2048 on D3D11). The world and
+  shadow programs sample them on unit 5 through `sampleBaseTexture`; `uMaterialFlags.x` (shadow `uTextureFlags.x`)
+  is 0 untextured, 1 plain 2D, 2 + layer arrayed, and the shader variants fold that test into a constant (key bit
+  25) so each variant keeps one base sampler. Data textures, environment images and ids any pass samples as plain
+  2D (terrain layers, emissive maps, particles, projectors) stay 2D; a 2D-only bind that still meets an arrayed
+  texture demotes it to 2D for the session. A page counts its full size against the GPU budget when created.
+  `renderer.textureCache.textureArrays` in `/status` reports pages, layers, unused bytes, uploads, `pageCreateMs`, `layerWriteMsAverage`, demotions and
+  page binds (`drawStats.textureBindCallsByUnit[5]`; `opaqueTextureBindCallsByUnit` is the main pass's share
+  before its blend list; `textureChangeDraws` / `textureChangeDrawsWithoutBase` count material draws that
+  changed any binding, the unit ANGLE pays per draw); `LIBFOPSLOP_TEXTURE_ARRAYS=0` turns the arrays off for an
+  A/B. GLSL ES 1.00 / 1.20 fallbacks never use them. `drawStats.materialUniformCalls`/`materialUniformSkips` count
+  material glUniform calls issued and skipped as redundant since the last main pass began, and
+  `materialUniformCallsBySlot` splits the issued calls by uniform (merge-layer slots summed as `MergeLayers`).
+- `tools/start-live-viewer.ps1` and `tools/start-world-fixture.ps1` launch the **Release** build: rebuild with
+  `dotnet build LibFopSLop.slnx -c Release` before a live or fixture check, or it measures stale code.
+- Static cell occlusion culling (`occludedStaticCells`) follows the official `earlyFail`
+  (`llvieweroctree.cpp:1058`): a cell whose proxy cube, grown by 0.6 m, contains the camera is never culled or
+  queried, a replaced cell drops its old result, and reflection, probe and mirror renders never use the
+  main-camera results.
+- Random slow draws with an idle GPU (`\GPU Engine(pid_*engtype_3D)\Utilization Percentage` low) mean the
+  render thread is not running: check `\Processor(_Total)\% Processor Time` (contention) and
+  `\Memory\Pages Input/sec` with free RAM (paging) before blaming ANGLE. `shadowDrawStats.slowDraws` and the
+  "Slow shadow draw." events count them in the shadow passes.
 - GPU-bound check that works under vsync: GPU ms per frame ≈ `\GPU Engine(pid_<pid>_*engtype_3D)\Utilization Percentage` × frame
-  interval. On the Iris Xe laptop the fixture is fill-bound (scene pass ~20 ms GPU): uniform branches in the uber
-  fragment shader do not skip work under ANGLE/D3D11, so feature toggles barely change GPU cost (`docs/renderer-todo.md`, A1).
+  interval. Uniform branches in the world fragment shader do not skip work under ANGLE/D3D11; the shader
+  variants (archive performance-todo section 12, A1) compile unused paths out, so feature toggles only change
+  GPU cost when they change the variant key.
 - `start-world-fixture.ps1`, `start-live-viewer.ps1` and `benchmark-world-fixture.ps1` launch the Release build
   (`-Configuration Debug` to override); rebuild Release before measuring. A running viewer locks its exe, so
   stop it before building.
-- Memory: `/memory` for the budget and cache sizes, `dotnet-gcdump collect -p <pid>` + `dotnet-gcdump report`
+- Memory: `/memory` for the budget and cache sizes (`meshAssets` counts each shared mesh, sculpt map and
+  interned face material once: `uniqueMeshes`/`meshBytes`, `uniqueSculptMaps`/`sculptBytes`,
+  `uniqueMaterials`/`estimatedMaterialBytes`), `dotnet-gcdump collect -p <pid>` + `dotnet-gcdump report`
   for a type census (first column is one object's size; multiply by the count), `/allocations?seconds=&top=`
   for allocation rate by type.
 - Pitfalls: the status-line FPS is a 600-frame mean; `drawStats` covers the last main-view pass only;
@@ -193,8 +448,26 @@ their value. Main groups:
   (RGBA16F when HDR), opaque → pre-water alpha → water copy/surface → post-water alpha (particles interleaved
   far-to-near with face runs) → glow → post (bloom, tone map, CAS, DoF, FXAA/SMAA, SSAO multiply). The main
   shader is at the ES 3.0 16-sampler limit; new samplers need a measured reason (`samplerBenchmark`).
+- **Terrain composition is per vertex.** `BuildTerrainPatch` writes UV1 = (composition 0..3, alpha-ramp row) from
+  the official Perlin noise (`AV/World/SecondLifeTerrainNoise.cs`, the MSVC `rand()` table) on global grid
+  coordinates, the region's bands and the neighbour edge rule; UV0 adds the agent region's detail phase
+  (`fmod(origin, 12) / 12`). The shader only interpolates, so bands are not uniforms and regions with the same
+  detail assets share a terrain batch. Height-independent noise is cached per region origin
+  (`WorldTerrainNoiseField`); null handshake detail ids resolve to the official default textures.
+- **System avatar bodies use the official mesh LODs.** `SecondLifeAvatarLod` turns the avatar's on-screen area
+  (`calcPixelArea` + `updateJointLODs` crowd/self scaling) into one of six buckets; the geometry builder draws each
+  part's finest LOD the bucket reaches, as an index list over the morphed base vertices, compacted. A bucket change
+  is a full CPU body rebuild here (official only switches index ranges), so buckets have a 1.25x hysteresis band and
+  at most 8 LOD rebuilds start per avatar tick.
 - **Program binary cache** (`GlProgramBinaryCache`) speeds start-up; shader-compile fallbacks surface as
   `trace` events.
+- **Opaque-white maps are not bound.** Uploads of at most 256x256 whose texels all decode to (255, 255, 255, 255)
+  (`WorldGpuTexture.OpaqueWhite`; the blank IMG_WHITE `5748decc-...` is the common case, often set as both diffuse
+  and specular map) are left unbound as a prim base, specular/ORM, emissive or occlusion map, since the shader's
+  "no map" value is that same 1.0. A white normal map is not flat, so it still binds. Untextured draws keep the bound
+  variant's base-array choice (`uMaterialFlags.x` is read only behind `x > 0.5`). The official viewer binds them;
+  the image is the same (`whiteMaps` capture A/B within the control's noise), with fewer texture changes and
+  program switches.
 - **Static geometry:** 32 m cells assembled from per-object cached fragments (44-byte packed vertices + 4-byte
   pick tags, no `WorldVertex` array retained); cells share one arena VBO/IBO/VAO; opaque draws are texture-sorted
   across cells; legacy texture transforms are baked into UV0 (authored ST in UV1 for picking). The static
@@ -208,7 +481,9 @@ their value. Main groups:
   priority blending, hand poses, blinks, constraint solver, head/eye/editing motions. Tiers
   (`World/WorldAvatarOverlayBuilder.cs`, `Controls/WorldViewport.Impostors.cs`): 12 full-detail remote
   avatars (`RenderAvatarMaxNonImpostors`); ranks 13–24 are forced impostor cards (256² bakes of their real
-  overlay, ±2-rank hysteresis); distant full avatars may also be carded (preferred-card limit); jelly dolls are
+  overlay, ±2-rank hysteresis). The build keeps the 24 nearest; the render-time rank is the official one
+  (avatars in view first, then pixel area, `llvoavatar.cpp:10830`), and `/status`
+  `renderer.meshBuilds.impostors.fullOutOfView`/`forcedInView` count the leftovers; distant full avatars may also be carded (preferred-card limit); jelly dolls are
   always cards; past the 24 built avatars, merged proxies. Card bakes are duty-capped to ~5% of wall time (the next
   bake waits 20× the last bake's duration) and skip avatars without uploaded batches. Loading cloud until shape + head/upper/lower
   bakes decode (60 s cap). Bakes decode at 512 (remote), 1024 for self and the 3 nearest within 8 m (released
@@ -241,8 +516,16 @@ their value. Main groups:
 ## Caches and networking
 
 - Asset disk cache: `%LOCALAPPDATA%\LibFopSLop\assets\v1` (2 GiB LRU) for textures, bakes, meshes, glTF,
-  animations, sounds. Decoded-texture cache `decoded-textures-v1` (`LFTEX003`, 512 MiB; v2 rejected because
-  a Skia `InstallPixels` experiment wrote zero RGBA). Object cache: `viewer/object-cache/v1` (gzipped JSON per
+  animations, sounds. Decoded-texture cache `decoded-textures-v1` (1 GiB, trimmed LRU once a minute; v3
+  entries migrate on read; v2 rejected because a Skia `InstallPixels` experiment wrote zero RGBA). Upload-only
+  loads write slim `LFTEX005` entries (BC chain, alpha-mask verdict, 1-bit pick mask, no RGBA; ~5× smaller);
+  pixel loads write `LFTEX004` entries with the RGBA base level, and a pixel reader treats a v5 entry as a miss.
+  World texture loads and avatar bakes are upload-only (`GetAsync` / `GetAvatarBakedAsync` with
+  `pixelsRequired: false`): a compressed result the context can upload carries no RGBA, only the alpha-mask
+  verdict and pick mask (v4 cache reads stream the pixels through a pooled buffer; decodes drop them after the
+  cache write). Terrain PBR ids and other callers (standard bump sources, wearables,
+  diagnostics) keep pixels; a pixel caller that meets an upload-only entry reloads it
+  (`/status` `texturePixelReloads`). Object cache: `viewer/object-cache/v1` (gzipped JSON per
   region keyed by local id + CRC, with persisted material overrides); `ObjectUpdateCached` hits restore objects
   without a simulator request. Overrides: `LIBFOPSLOP_ASSET_CACHE_DIR`, `_OBJECT_CACHE_DIR`,
   `_MESH_BLOCK_CACHE_DIR`, `_DECODED_TEXTURE_CACHE_DIR`.

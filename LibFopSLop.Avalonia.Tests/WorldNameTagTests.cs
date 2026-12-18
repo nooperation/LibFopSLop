@@ -13,6 +13,17 @@ namespace LibFopSLop.Avalonia.Tests;
 public sealed class WorldNameTagTests
 {
     [Fact]
+    public void ShowBrieflyHoldsForNineSecondsThenFadesOverOne()
+    {
+        // RenderNameShowTime 10 s, RenderNameFadeDuration 1 s (llvoavatar.cpp:3570-3628).
+        Assert.Equal(1f, WorldAvatarNameTagLayout.BriefAlpha(0));
+        Assert.Equal(1f, WorldAvatarNameTagLayout.BriefAlpha(9));
+        Assert.Equal(0.5f, WorldAvatarNameTagLayout.BriefAlpha(9.5), 3);
+        Assert.Equal(0f, WorldAvatarNameTagLayout.BriefAlpha(10));
+        Assert.Equal(0f, WorldAvatarNameTagLayout.BriefAlpha(60));
+    }
+
+    [Fact]
     public void DisplayNameAndUsernameBecomeTheTwoTagLines()
     {
         var tag = WorldAvatarNameTag.Create("Nop", "kyomuno.tsuki", "Kyomuno Tsuki");

@@ -38,6 +38,7 @@ namespace LibFopSLop.Avalonia.Views
             _viewModel.OpenEditorRequested += OnOpenEditorRequested;
             _viewModel.ItemPropertiesRequested += OnItemPropertiesRequested;
             _viewModel.ItemOpenRequested += OnItemOpenRequested;
+            _viewModel.ReplaceLinksRequested += (_, node) => new LinkReplaceWindow(owner, _viewModel, node).Show(this);
             DataContext = _viewModel;
             Closed += (_, _) => _viewModel.Dispose();
             Opened += (_, _) =>
@@ -415,6 +416,11 @@ namespace LibFopSLop.Avalonia.Views
                 CreateActionItem("Copy", () => _viewModel.CopyNodeToClipboard(node)),
                 CreateActionItem("Find all links", () => _ = _viewModel.FindAllLinksAsync(node)),
             };
+            if (node.Source == InventorySource.Personal && node.IsItem && node.IsFolderLink == false)
+            {
+                linkItems.Add(CreateActionItem("Replace links…", () => _viewModel.RequestReplaceLinks(node)));
+            }
+
             if (node.IsLink)
             {
                 AddIfCanExecute(linkItems, "Find original", _viewModel.FindOriginalCommand);

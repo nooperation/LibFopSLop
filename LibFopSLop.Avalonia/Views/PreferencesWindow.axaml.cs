@@ -7,6 +7,7 @@ namespace LibFopSLop.Avalonia.Views
     public partial class PreferencesWindow : Window
     {
         private PreferencesViewModel? _viewModel;
+        private MainViewModel? _owner;
 
         public PreferencesWindow()
         {
@@ -16,6 +17,7 @@ namespace LibFopSLop.Avalonia.Views
         public PreferencesWindow(MainViewModel owner)
             : this()
         {
+            _owner = owner;
             _viewModel = new PreferencesViewModel(owner);
             DataContext = _viewModel;
         }
@@ -26,6 +28,19 @@ namespace LibFopSLop.Avalonia.Views
             {
                 Close(true);
             }
+        }
+
+        private async void OnAutoReplaceLists(object? sender, RoutedEventArgs e)
+        {
+            if (_owner is null || _viewModel is null)
+            {
+                return;
+            }
+
+            // The lists window saves the enabled flag itself; carry this page's unsaved choice in and its result out.
+            _owner.AutoReplaceEnabled = _viewModel.AutoReplace;
+            await new AutoReplaceWindow(_owner).ShowDialog(this);
+            _viewModel.AutoReplace = _owner.AutoReplaceEnabled;
         }
 
         private void OnCancelClick(object? sender, RoutedEventArgs e)

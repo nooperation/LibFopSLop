@@ -244,6 +244,7 @@ public sealed class WorldObjectContextMenuTests
                 WorldContextMenuAction.MuteObject,
                 WorldContextMenuAction.Separator,
                 WorldContextMenuAction.Properties,
+                WorldContextMenuAction.InspectObject,
                 WorldContextMenuAction.ZoomIn,
             },
             items.Select(item => item.Action));
@@ -297,6 +298,30 @@ public sealed class WorldObjectContextMenuTests
 
         var disabled = WorldObjectContextMenu.Build(Info(canDerender: false));
         Assert.DoesNotContain(disabled, item => item.Action == WorldContextMenuAction.Derender);
+    }
+
+    [Fact]
+    public void WorldObjectsOfferObjectDetails()
+    {
+        var details = Assert.Single(WorldObjectContextMenu.Build(Info()), item => item.Action == WorldContextMenuAction.InspectObject);
+        Assert.Equal("Object details…", details.Label);
+        Assert.True(details.IsEnabled);
+    }
+
+    [Theory]
+    [InlineData(0UL, "Unknown")]
+    [InlineData(ulong.MaxValue, "Unknown")]
+    public void CreationDatesWithoutDataShowUnknown(ulong microseconds, string expected)
+    {
+        Assert.Equal(expected, LibFopSLop.Avalonia.ViewModels.MainViewModel.FormatCreationDate(microseconds));
+    }
+
+    [Fact]
+    public void CreationDatesAreMicrosecondsSinceTheEpoch()
+    {
+        var expected = DateTimeOffset.FromUnixTimeSeconds(1_700_000_000).ToLocalTime()
+            .ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+        Assert.Equal(expected, LibFopSLop.Avalonia.ViewModels.MainViewModel.FormatCreationDate(1_700_000_000_123_456UL));
     }
 
     [Fact]
@@ -389,6 +414,7 @@ public sealed class WorldObjectContextMenuTests
                 WorldContextMenuAction.MuteObject,
                 WorldContextMenuAction.Separator,
                 WorldContextMenuAction.Properties,
+                WorldContextMenuAction.InspectObject,
                 WorldContextMenuAction.ZoomIn,
             },
             items.Select(item => item.Action));
@@ -654,10 +680,11 @@ public sealed class WorldObjectContextMenuTests
                 WorldContextMenuAction.MuteObject,
                 WorldContextMenuAction.Separator,
                 WorldContextMenuAction.Properties,
+                WorldContextMenuAction.InspectObject,
                 WorldContextMenuAction.ZoomIn,
             },
             items.Select(item => item.Action));
-        Assert.True(items[7].IsEnabled);
+        Assert.True(items[8].IsEnabled);
     }
 
     [Fact]

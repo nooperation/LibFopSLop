@@ -25,6 +25,24 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public void AvatarTerseRowsCarryTheFootPlane()
+        {
+            // LLViewerObject::processUpdateMessage reads an avatar row's CollisionPlane and calls setFootPlane.
+            var plane = new Vector4(0f, 0f, 1f, 22.5f);
+            Assert.True(SimMessages.TryReadSceneDeltas(
+                ObjectTerse(41, new Vector3(1, 2, 3), Quaternion.Identity, footPlane: plane),
+                GridFixture.RegionHandle,
+                out var deltas));
+            var delta = Assert.Single(deltas);
+            Assert.True(delta.IsAvatar);
+            Assert.Equal(plane, delta.FootPlane);
+            Assert.Equal(new Vector3(1, 2, 3), delta.Position);
+
+            Assert.True(SimMessages.TryReadSceneDeltas(ObjectTerse(42, new Vector3(1, 2, 3), Quaternion.Identity), GridFixture.RegionHandle, out var objects));
+            Assert.Null(Assert.Single(objects).FootPlane);
+        }
+
+        [Fact]
         public void QuantizedZeroDecodesToExactlyZero()
         {
             // 32768 is the nearest code to zero in [-64, 64]; without U16_to_F32's snap it decodes to about 0.00098.

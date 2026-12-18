@@ -27,6 +27,7 @@ public partial class App : Application
         {
             DiagnosticsHub.ConfigureFromEnvironment();
             DiagnosticsTraceListener.Attach();
+            UiThreadPriority.ApplyStartup();
             var settings = ViewerSettings.Load();
             if (ViewerTestHooks.Enabled == true)
             {
@@ -121,6 +122,7 @@ public partial class App : Application
         budget.Register(viewModel.WorldTextureAssets);
         budget.Register(viewModel.WorldGeometryAssets);
         budget.Register(viewModel.RenderScene);
+        budget.Register(DecoderBufferTrim.Instance);
         budget.Start();
     }
 

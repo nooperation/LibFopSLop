@@ -21,8 +21,113 @@ namespace LibFopSLop.Client
         public int? SalePrice { get; init; }
     }
 
+    /// <summary>Outcome of a bulk task-inventory permission change on one object.</summary>
+    /// <param name="Matched">Items of the selected asset types.</param>
+    /// <param name="Sent">Items an UpdateTaskInventory was sent for.</param>
+    /// <param name="Confirmed">Sent items whose stored masks matched the expected values on readback.</param>
+    /// <param name="Unchanged">Items that already had the requested masks.</param>
+    /// <param name="Skipped">Items this agent cannot change (not owned, group-owned or no modify).</param>
+    public sealed record ObjectInventoryPermissionResult(Guid ObjectId, int Matched, int Sent, int Confirmed, int Unchanged, int Skipped);
+
     internal sealed partial class ClientSession
     {
+        /// <summary>
+        /// Bulk permissions (LLFloaterBulkPermission::handleInventory, llfloaterbulkpermission.cpp:303-425): sets the
+        /// next-owner, everyone and group masks on every task-inventory item of the given asset types with one
+        /// inventory read, one UpdateTaskInventory per changed item and one readback loop for all of them. Settings
+        /// items always keep next-owner copy, as the official does.
+        /// </summary>
+        public Task<ObjectInventoryPermissionResult> UpdateObjectInventoryPermissionsAsync(Guid objectId, IReadOnlyCollection<int>? assetTypes, uint nextOwnerMask, uint everyoneMask, uint groupMask, CancellationToken token)
+        {
+            return Objects.RunInventoryMutationAsync(objectId, "BulkPermissions", ct => UpdateObjectInventoryPermissionsCoreAsync(objectId, assetTypes, nextOwnerMask, everyoneMask, groupMask, ct), token);
+        }
+
+        private async Task<ObjectInventoryPermissionResult> UpdateObjectInventoryPermissionsCoreAsync(Guid objectId, IReadOnlyCollection<int>? assetTypes, uint nextOwnerMask, uint everyoneMask, uint groupMask, CancellationToken token)
+        {
+            const int SettingsAssetType = 56;
+            const uint Copy = 1u << 15;
+            await Objects.EnsureCanModifyAsync(objectId, token).ConfigureAwait(false);
+            var inventory = await ReadObjectInventoryAsync(objectId, token).ConfigureAwait(false);
+            var state = await Objects.GetStateAsync(objectId, token).ConfigureAwait(false);
+            var login = _login!;
+            var pending = new Dictionary<Guid, (SimInventoryItem Accepted, ObjectInventoryItemEdit Edit)>();
+            int matched = 0, unchanged = 0, skipped = 0;
+            foreach (var entry in inventory.Items)
+            {
+                var details = entry.Details;
+                if (details.Item.AssetType is not { } assetType || assetType is 24 or 25
+                    || (assetTypes is not null && assetTypes.Contains(assetType) == false))
+                {
+                    continue;
+                }
+
+                matched++;
+                if (details.OwnerId != AgentId || details.IsGroupOwned == true || details.OwnerMask is not { } owner
+                    || (owner & (uint)ObjectPermissionBits.Modify) == 0)
+                {
+                    skipped++;
+                    continue;
+                }
+
+                var edit = new ObjectInventoryItemEdit
+                {
+                    NextOwnerMask = assetType == SettingsAssetType ? nextOwnerMask | Copy : nextOwnerMask,
+                    EveryoneMask = everyoneMask,
+                    GroupMask = groupMask,
+                };
+                var baseWire = ToWireInventoryItem(details, "TaskInventoryPermissions");
+                var expected = baseWire with { NextOwnerMask = edit.NextOwnerMask.Value, EveryoneMask = everyoneMask, GroupMask = groupMask };
+                var accepted = ApplyInventoryPermissionFixes(expected, edit);
+                if (EditedTaskInventoryFieldsMatch(baseWire, accepted, edit))
+                {
+                    unchanged++;
+                    continue;
+                }
+
+                await QueueObjectPacketToRegionAsync(objectId, MessageId.UpdateTaskInventory, SimMessages.UpdateTaskInventory(login.Agent, login.Session, state.LocalId, expected), token).ConfigureAwait(false);
+                pending[details.Item.Id] = (accepted, edit);
+            }
+
+            var sent = pending.Count;
+            if (sent == 0)
+            {
+                return new ObjectInventoryPermissionResult(objectId, matched, 0, 0, unchanged, skipped);
+            }
+
+            var confirmed = 0;
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20 + sent / 2), _services.Time);
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, deadline.Token);
+            try
+            {
+                while (true)
+                {
+                    var readback = await ReadObjectInventoryAsync(objectId, stop.Token).ConfigureAwait(false);
+                    foreach (var entry in readback.Items)
+                    {
+                        if (pending.TryGetValue(entry.Details.Item.Id, out var want)
+                            && EditedTaskInventoryFieldsMatch(ToWireInventoryItem(entry.Details, "TaskInventoryPermissions"), want.Accepted, want.Edit))
+                        {
+                            pending.Remove(entry.Details.Item.Id);
+                            confirmed++;
+                        }
+                    }
+
+                    if (pending.Count == 0)
+                    {
+                        break;
+                    }
+
+                    await Task.Delay(TimeSpan.FromMilliseconds(250), _services.Time, stop.Token).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested == true && token.IsCancellationRequested == false)
+            {
+                // Unconfirmed items are reported as Sent - Confirmed; the simulator remains the authority.
+            }
+
+            return new ObjectInventoryPermissionResult(objectId, matched, sent, confirmed, unchanged, skipped);
+        }
+
         public Task<ObjectInventoryItem> UpdateObjectInventoryMetadataAsync(Guid objectId, Guid itemId, string? name, string? description, CancellationToken token)
         {
             return UpdateObjectInventoryItemAsync(objectId, itemId, new ObjectInventoryItemEdit { Name = name, Description = description }, token);

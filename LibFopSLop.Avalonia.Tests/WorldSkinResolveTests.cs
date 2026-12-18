@@ -94,21 +94,26 @@ namespace LibFopSLop.Avalonia.Tests
             Assert.Equal(0, near.Batches[0].StartIndex);
             Assert.Equal(nearBatchVertices, near.Indices.Length);
             Assert.Null(near.Skinning);
-            foreach (var index in near.Indices)
+            // The result is compact: compare each index position with the source mesh's vertex at the same position.
+            var nearSource = mesh.Batches[0].StartIndex;
+            for (var position = 0; position < near.Indices.Length; position++)
             {
-                AssertClose(full.Vertices[index].Position, near.Vertices[index].Position, 0f);
-                AssertClose(full.Vertices[index].Normal, near.Vertices[index].Normal, 0f);
+                var source = mesh.Indices[nearSource + position];
+                AssertClose(full.Vertices[source].Position, near.Vertices[near.Indices[position]].Position, 0f);
+                AssertClose(full.Vertices[source].Normal, near.Vertices[near.Indices[position]].Normal, 0f);
             }
+
+            Assert.True(near.Vertices.Length < mesh.Vertices.Length);
 
             // A ray through both spheres keeps both batches, rebased contiguously, every vertex as Resolve().
             var bothRay = new WorldRay(new Vector3(-50, 0, 0), Vector3.UnitX);
             var both = WorldSkinPalette.ResolveAlongRay(mesh, palette, bothRay, index => roots[index], scratch);
             Assert.Equal(2, both.Batches.Count);
-            Assert.Equal(mesh.Indices, both.Indices);
+            Assert.Equal(mesh.Indices.Length, both.Indices.Length);
             Assert.Equal(both.Batches[0].IndexCount, both.Batches[1].StartIndex);
-            for (var index = 0; index < mesh.Vertices.Length; index++)
+            for (var position = 0; position < mesh.Indices.Length; position++)
             {
-                AssertClose(full.Vertices[index].Position, both.Vertices[index].Position, 0f);
+                AssertClose(full.Vertices[mesh.Indices[position]].Position, both.Vertices[both.Indices[position]].Position, 0f);
             }
 
             // Missing everything yields an empty, pickable-nothing mesh.
@@ -133,9 +138,10 @@ namespace LibFopSLop.Avalonia.Tests
             var limited = WorldSkinPalette.ResolveAlongRay(mesh, palette, ray, index => roots[index], scratch, maxDistance: 60f);
             Assert.Single(limited.Batches);
             Assert.Equal(nearBatchVertices, limited.Indices.Length);
-            foreach (var index in limited.Indices)
+            var limitedSource = mesh.Batches[0].StartIndex;
+            for (var position = 0; position < limited.Indices.Length; position++)
             {
-                AssertClose(full.Vertices[index].Position, limited.Vertices[index].Position, 0f);
+                AssertClose(full.Vertices[mesh.Indices[limitedSource + position]].Position, limited.Vertices[limited.Indices[position]].Position, 0f);
             }
 
             // A hit nearer than every sphere skins nothing.
@@ -183,6 +189,130 @@ namespace LibFopSLop.Avalonia.Tests
             }
         }
 
+        [Fact]
+        public void PartedMeshResolvesAndPacksLikeTheMergedMesh()
+        {
+            var random = new Random(25);
+            var palette = CreatePalette(random);
+            var mesh = CreateTwoAvatarMesh(random, out _);
+            var parted = Split(mesh, 5, 13);
+            var roots = new Dictionary<int, Vector3> { [1] = Vector3.Zero, [2] = new Vector3(100, 0, 0) };
+            var ray = new WorldRay(new Vector3(-50, 0, 0), Vector3.UnitX);
+
+            var merged = WorldSkinPalette.ResolveAlongRay(mesh, palette, ray, index => roots[index], new WorldSkinResolveScratch());
+            var fromParts = WorldSkinPalette.ResolveAlongRay(parted, palette, ray, index => roots[index], new WorldSkinResolveScratch());
+            Assert.Null(fromParts.VertexParts);
+            Assert.Equal(merged.Indices, fromParts.Indices);
+            foreach (var index in merged.Indices)
+            {
+                AssertClose(merged.Vertices[index].Position, fromParts.Vertices[index].Position, 0f);
+                AssertClose(merged.Vertices[index].Normal, fromParts.Vertices[index].Normal, 0f);
+            }
+
+            // Copies and the GPU packing cross part boundaries exactly as a merged range does.
+            var parts = parted.VertexParts!;
+            var copied = new WorldVertex[mesh.Vertices.Length - 3];
+            parts.CopyVertices(3, copied.Length, copied);
+            Assert.Equal(mesh.Vertices.AsSpan(3).ToArray(), copied);
+            var copiedSkins = new WorldVertexSkin[copied.Length];
+            parts.CopySkins(3, copiedSkins.Length, copiedSkins);
+            Assert.Equal(mesh.Skinning!.AsSpan(3).ToArray(), copiedSkins);
+            var expected = new byte[(mesh.Vertices.Length - 3) * WorldSkinnedVertexPacking.Stride];
+            WorldSkinnedVertexPacking.Pack(mesh.Vertices.AsSpan(3), mesh.Skinning.AsSpan(3), expected);
+            var packed = new byte[expected.Length];
+            parts.PackSkinned(3, mesh.Vertices.Length - 3, packed);
+            Assert.Equal(expected, packed);
+        }
+
+        [Fact]
+        public void ParallelResolveAlongRayReadsVertexParts()
+        {
+            var random = new Random(26);
+            var palette = CreatePalette(random);
+            var single = CreateMesh(random, vertexCount: 40000);
+            var mesh = single with { Batches = [single.Batches[0] with { BoundingRadius = 1000f }] };
+            var parted = Split(mesh, 7000, 23000, 31000);
+            var ray = new WorldRay(new Vector3(-50, 0, 0), Vector3.UnitX);
+
+            var merged = WorldSkinPalette.ResolveAlongRay(mesh, palette, ray, _ => Vector3.Zero, new WorldSkinResolveScratch(), paletteArray: palette);
+            var fromParts = WorldSkinPalette.ResolveAlongRay(parted, palette, ray, _ => Vector3.Zero, new WorldSkinResolveScratch(), paletteArray: palette);
+            Assert.Equal(merged.Indices, fromParts.Indices);
+            foreach (var index in merged.Indices)
+            {
+                AssertClose(merged.Vertices[index].Position, fromParts.Vertices[index].Position, 0f);
+            }
+        }
+
+        [Fact]
+        public void PackedPartsResolveLikeTheirUnpackedVertices()
+        {
+            var random = new Random(27);
+            var palette = CreatePalette(random);
+            var mesh = CreateTwoAvatarMesh(random, out _);
+            var packed = new byte[mesh.Vertices.Length * WorldSkinnedVertexPacking.Stride];
+            WorldSkinnedVertexPacking.Pack(mesh.Vertices, mesh.Skinning, packed);
+            var tags = mesh.Vertices.Select(vertex => WorldVertexTag.From(in vertex)).ToArray();
+
+            // What a compacted fragment reads back: quantized normals/colours, clamped weights, exact positions.
+            var unpacked = new WorldVertex[mesh.Vertices.Length];
+            var unpackedSkins = new WorldVertexSkin[mesh.Vertices.Length];
+            for (var index = 0; index < unpacked.Length; index++)
+            {
+                unpacked[index] = WorldSkinnedVertexPacking.UnpackVertex(packed, index, in tags[index]);
+                unpackedSkins[index] = WorldSkinnedVertexPacking.UnpackSkin(packed, index);
+                Assert.Equal(mesh.Vertices[index].Position, unpacked[index].Position);
+                Assert.Equal(mesh.Vertices[index].ObjectId, unpacked[index].ObjectId);
+                Assert.Equal(mesh.Vertices[index].MaterialSlot, unpacked[index].MaterialSlot);
+            }
+
+            var flat = mesh with { Vertices = unpacked, Skinning = unpackedSkins };
+            var parted = mesh with
+            {
+                Vertices = [],
+                Skinning = null,
+                VertexParts = new WorldMeshVertexParts(
+                [
+                    WorldMeshVertexPart.FromPacked(0, 9, packed, tags, 0),
+                    WorldMeshVertexPart.FromPacked(9, mesh.Vertices.Length - 9, packed, tags, 9),
+                ]),
+            };
+            var roots = new Dictionary<int, Vector3> { [1] = Vector3.Zero, [2] = new Vector3(100, 0, 0) };
+            var ray = new WorldRay(new Vector3(-50, 0, 0), Vector3.UnitX);
+            var expected = WorldSkinPalette.ResolveAlongRay(flat, palette, ray, index => roots[index], new WorldSkinResolveScratch());
+            var actual = WorldSkinPalette.ResolveAlongRay(parted, palette, ray, index => roots[index], new WorldSkinResolveScratch());
+            Assert.Equal(expected.Indices, actual.Indices);
+            foreach (var index in expected.Indices)
+            {
+                AssertClose(expected.Vertices[index].Position, actual.Vertices[index].Position, 0f);
+                AssertClose(expected.Vertices[index].Normal, actual.Vertices[index].Normal, 0f);
+            }
+
+            // Packed parts block-copy their bytes.
+            var copied = new byte[packed.Length - (4 * WorldSkinnedVertexPacking.Stride)];
+            parted.VertexParts!.PackSkinned(4, mesh.Vertices.Length - 4, copied);
+            Assert.Equal(packed.AsSpan(4 * WorldSkinnedVertexPacking.Stride).ToArray(), copied);
+        }
+
+        /// <summary>The same mesh with its vertices held in separate part arrays (each padded at the front).</summary>
+        private static WorldMesh Split(WorldMesh mesh, params int[] cuts)
+        {
+            var bounds = cuts.Prepend(0).Append(mesh.Vertices.Length).ToArray();
+            var parts = new WorldMeshVertexPart[bounds.Length - 1];
+            for (var index = 0; index < parts.Length; index++)
+            {
+                var start = bounds[index];
+                var count = bounds[index + 1] - start;
+                const int pad = 2;
+                var vertices = new WorldVertex[count + pad];
+                var skins = new WorldVertexSkin[count + pad];
+                mesh.Vertices.AsSpan(start, count).CopyTo(vertices.AsSpan(pad));
+                mesh.Skinning.AsSpan(start, count).CopyTo(skins.AsSpan(pad));
+                parts[index] = new WorldMeshVertexPart(start, count, vertices, skins, pad);
+            }
+
+            return mesh with { Vertices = [], Skinning = null, VertexParts = new WorldMeshVertexParts(parts) };
+        }
+
         private static WorldMesh CreateTwoAvatarMesh(Random random, out int firstBatchIndexCount)
         {
             const int perAvatar = 12;
@@ -193,9 +323,7 @@ namespace LibFopSLop.Avalonia.Tests
                 new WorldSurfaceMaterial(),
                 Vector3.Zero,
                 false,
-                Array.Empty<Guid>(),
-                Array.Empty<float>(),
-                Array.Empty<float>())
+                Array.Empty<Guid>())
             {
                 SkinRoot = root,
                 SkinBase = 3,
@@ -246,9 +374,7 @@ namespace LibFopSLop.Avalonia.Tests
                 new WorldSurfaceMaterial(),
                 Vector3.Zero,
                 false,
-                Array.Empty<Guid>(),
-                Array.Empty<float>(),
-                Array.Empty<float>())
+                Array.Empty<Guid>())
             {
                 SkinRoot = 0,
                 SkinBase = 1,

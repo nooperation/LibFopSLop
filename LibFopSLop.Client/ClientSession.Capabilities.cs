@@ -394,6 +394,9 @@ namespace LibFopSLop.Client
             Interlocked.Exchange(ref _regionContextChanged, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
         }
 
+        /// <summary>The child queue position a promoted region resumes from, consumed by its first capability context.</summary>
+        private (Uri Queue, LlsdXml.Value Ack)? _resumedEventQueue;
+
         private void StartCapabilities(Movement movement)
         {
             if (_services.CapabilitiesHttp is not { } http || _capabilities is not { } grants)
@@ -408,7 +411,19 @@ namespace LibFopSLop.Client
             }
 
             _capabilityStop = CancellationTokenSource.CreateLinkedTokenSource(_stopToken);
-            var context = new RegionContext(movement, grants, _capabilityStop.Token);
+            var context = new RegionContext(movement, grants, _capabilityStop.Token)
+            {
+                // The same queue URL means the child poll's position carries over (one LLEventPoll per region).
+                LastBatchId = _resumedEventQueue is { } resumed && Equals(grants.Find("EventQueueGet"), resumed.Queue)
+                    ? resumed.Ack
+                    : null,
+            };
+            if (ClientTraceSwitches.EventQueue)
+            {
+                Console.Error.WriteLine($"[caps start] queue={grants.Find("EventQueueGet")?.AbsolutePath} resumed={_resumedEventQueue?.Queue.AbsolutePath}");
+            }
+
+            _resumedEventQueue = null;
             _regionContext = context;
             SignalRegionContextChanged();
             if (_defaultObjectPermissions is { } defaults && _defaultObjectPermissionsSent == false && grants.Contains("AgentPreferences") == true)
@@ -452,16 +467,26 @@ namespace LibFopSLop.Client
         private async Task PollEventQueueAsync(GridHttp http, RegionContext context)
         {
             var token = context.Token;
-            LlsdXml.Value ack = new LlsdXml.Undefined();
+            LlsdXml.Value ack = context.LastBatchId ?? new LlsdXml.Undefined();
             var failures = 0;
             try
             {
                 while (!token.IsCancellationRequested)
                 {
                     var started = _services.Time.GetTimestamp();
+                    if (ClientTraceSwitches.EventQueue)
+                    {
+                        Console.Error.WriteLine($"[eq poll {context.GetHashCode():x}] request ack={LlsdNotation.Write(ack, includeHeader: false)} at={DateTime.UtcNow:HH:mm:ss.fff}");
+                    }
+
                     try
                     {
                         var batch = await http.PollEventQueueAsync(context.Grants, ack, token).ConfigureAwait(false);
+                        if (ClientTraceSwitches.EventQueue)
+                        {
+                            Console.Error.WriteLine($"[eq poll {context.GetHashCode():x}] id={LlsdNotation.Write(batch.Id, includeHeader: false)} ack={LlsdNotation.Write(ack, includeHeader: false)} messages={batch.Messages.Count} ms={_services.Time.GetElapsedTime(started).TotalMilliseconds:0}");
+                        }
+
                         failures = 0;
                         var duplicate = ack is not LlsdXml.Undefined && ack.Equals(batch.Id);
                         var consumed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -479,6 +504,11 @@ namespace LibFopSLop.Client
                     }
                     catch (GridException error)
                     {
+                        if (ClientTraceSwitches.EventQueue)
+                        {
+                            Console.Error.WriteLine($"[eq poll {context.GetHashCode():x}] error status={error.HttpStatus} code={error.Code} request={error.RequestError} ms={_services.Time.GetElapsedTime(started).TotalMilliseconds:0}");
+                        }
+
                         var normalTimeout = _services.Time.GetElapsedTime(started) >= TimeSpan.FromSeconds(10)
                             && (error.HttpStatus is 499 or 500 or 502 or 503 or 504 || error is { Code: GridErrorCode.TransportFailure, HttpStatus: null, RequestError: null });
                         if (normalTimeout)
@@ -512,6 +542,18 @@ namespace LibFopSLop.Client
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
+            }
+            catch (Exception error) when (ClientTraceSwitches.EventQueue)
+            {
+                Console.Error.WriteLine($"[eq poll {context.GetHashCode():x}] exited {error.GetType().Name}: {error.Message}");
+                throw;
+            }
+            finally
+            {
+                if (ClientTraceSwitches.EventQueue)
+                {
+                    Console.Error.WriteLine($"[eq poll {context.GetHashCode():x}] loop ended cancelled={token.IsCancellationRequested}");
+                }
             }
         }
 

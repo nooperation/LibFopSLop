@@ -31,6 +31,9 @@ namespace LibFopSLop.Avalonia.World
         /// <summary>LLWind::init fills both components with 0.5 until the simulator sends a wind layer.</summary>
         public static WorldWindField Default { get; } = new(Filled(0.5f), Filled(0.5f));
 
+        /// <summary>The same velocity everywhere in the region (diagnostics and fixture tests).</summary>
+        public static WorldWindField Uniform(float velocityX, float velocityY) => new(Filled(velocityX), Filled(velocityY));
+
         /// <summary>LLWind::getVelocity for a position relative to the region's south-west corner.</summary>
         public Vector3 VelocityAt(Vector3 regionPosition)
         {

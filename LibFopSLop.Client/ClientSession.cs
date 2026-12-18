@@ -116,6 +116,12 @@ namespace LibFopSLop.Client
         private LogoutOutcome? _outcome;
         private TimeSpan _logoutDeadline;
         private TimeSpan _nextPing;
+        private static readonly TimeSpan s_circuitHealthInterval = TimeSpan.FromMilliseconds(250);
+        private TimeSpan? _circuitHealthPublishedAt;
+        private CircuitHealth _circuitHealth = new(null, 0, 0, 0);
+
+        /// <summary>The latest circuit health snapshot (refreshed at 4 Hz by the session tick).</summary>
+        internal CircuitHealth GetCircuitHealth() => Volatile.Read(ref _circuitHealth);
         private TimeSpan _lastPingReply;
         private byte _pingId;
 
@@ -420,8 +426,22 @@ namespace LibFopSLop.Client
                 {
                     var input = await _inbox.Reader.ReadAsync().ConfigureAwait(false);
                     Interlocked.Decrement(ref _inboxPending);
-                    Handle(input);
-                    DrainOutput();
+                    try
+                    {
+                        Handle(input);
+                        DrainOutput();
+                    }
+                    catch (Exception error) when (error is not OperationCanceledException && _outcome is null)
+                    {
+                        // A bug in one handler must end the session visibly (connect callers get a
+                        // ConnectionException) instead of unwinding the loop and leaving them waiting forever.
+                        if (Environment.GetEnvironmentVariable("LIBFOPSLOP_TRACE_EXCEPTIONS") == "1")
+                        {
+                            Console.Error.WriteLine($"[session fault] {input.GetType().Name}: {error}");
+                        }
+
+                        Fail("SessionFault", canLogout: false);
+                    }
                 }
             }
             finally
@@ -886,6 +906,7 @@ namespace LibFopSLop.Client
                     if (_pingsInFlight.Remove(packet.Body[0]))
                     {
                         _lastPingReply = Now;
+                        _circuit.CompletePing(packet.Body[0], Now);
                     }
 
                     break;
@@ -1129,7 +1150,7 @@ namespace LibFopSLop.Client
                     if (SimMessages.TryReadAlert(packet, login.Agent, out var alert) == true)
                     {
                         _events.TryWrite(new SimulatorAlertEvent(alert.Message, alert.Modal, alert.AgentOnly,
-                            Array.AsReadOnly(alert.Information.Select(info => new SimulatorAlertInfo(info.Name, info.ExtraParameters)).ToArray())));
+                            Array.AsReadOnly(alert.Information.Select(info => new SimulatorAlertInfo(info.Name, info.ExtraParameters) { Parameters = info.Parameters }).ToArray())));
                     }
 
                     break;
@@ -1471,6 +1492,18 @@ namespace LibFopSLop.Client
             }
 
             _circuit.Tick(now);
+            if (_circuitHealthPublishedAt is not { } publishedAt || now - publishedAt >= s_circuitHealthInterval)
+            {
+                // Published as one immutable snapshot (4 Hz) so callers on other threads never read torn values.
+                _circuitHealthPublishedAt = now;
+                var ping = _circuit.PingDelay(now);
+                Volatile.Write(ref _circuitHealth, new CircuitHealth(
+                    ping?.TotalMilliseconds,
+                    _circuit.PingDelayAveraged(now).TotalMilliseconds,
+                    _circuit.PacketsIn,
+                    _circuit.PacketsLost));
+            }
+
             while (_circuit.TryGetExpired(out var sequence))
             {
                 HandleExpired(sequence);

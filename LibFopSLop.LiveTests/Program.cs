@@ -99,6 +99,8 @@ namespace LibFopSLop.LiveTests
                 ["--feature", "neighbor-observation"] or ["--bots", "2", "--feature", "neighbor-observation"] => (2, "neighbor-observation"),
                 ["--feature", "cross-region-walk"] or ["--bots", "2", "--feature", "cross-region-walk"] => (2, "cross-region-walk"),
                 ["--feature", "gui-peer-chat"] => (1, "gui-peer-chat"),
+                ["--feature", "gui-peer-bump"] => (1, "gui-peer-bump"),
+                ["--feature", "gui-peer-sound"] => (1, "gui-peer-sound"),
                 ["--feature", "inventory-skeleton"] => (1, "inventory-skeleton"),
                 ["--feature", "library-skirt"] => (1, "library-skirt"),
                 ["--feature", "gui-peer-watch"] => (1, "gui-peer-watch"),
@@ -107,12 +109,14 @@ namespace LibFopSLop.LiveTests
                 ["--feature", "gui-peer-title"] => (1, "gui-peer-title"),
                 ["--feature", "gui-peer-pointat"] => (1, "gui-peer-pointat"),
                 ["--feature", "gui-peer-pointat-send"] => (1, "gui-peer-pointat-send"),
+                ["--feature", "gui-peer-effects"] => (1, "gui-peer-effects"),
                 ["--feature", "gui-peer-reset"] => (1, "gui-peer-reset"),
                 ["--feature", "gui-peer-neighbor"] => (1, "gui-peer-neighbor"),
                 ["--feature", "gui-peer-teleport-request"] => (1, "gui-peer-teleport-request"),
                 ["--feature", "gui-peer-friend-offer"] => (1, "gui-peer-friend-offer"),
                 ["--feature", "gui-group-chat"] => (1, "gui-group-chat"),
                 ["--feature", "gui-script-fixture"] => (1, "gui-script-fixture"),
+                ["--feature", "gui-debug-chat-fixture"] => (1, "gui-debug-chat-fixture"),
                 ["--feature", "gui-group-notice-fixture"] => (1, "gui-group-notice-fixture"),
                 ["--feature", "cleanup-gui-fixtures"] => (2, "cleanup-gui-fixtures"),
                 ["--feature", "notecard-recovery"] => (1, "notecard-recovery"),
@@ -164,6 +168,7 @@ namespace LibFopSLop.LiveTests
                 ["--feature", "use-cached-mute-list"] => (1, "use-cached-mute-list"),
                 ["--feature", "xfer-abort"] => (1, "xfer-abort"),
                 ["--feature", "parcel-object-owners"] => (1, "parcel-object-owners"),
+                ["--feature", "parcel-after-teleport"] => (1, "parcel-after-teleport"),
                 ["--feature", "camera-constraint"] or ["--bots", "2", "--feature", "camera-constraint"] => (2, "camera-constraint"),
                 ["--feature", "capability-audit"] or ["--bots", "2", "--feature", "capability-audit"] => (2, "capability-audit"),
                 ["--feature", "capability-extras"] or ["--bots", "2", "--feature", "capability-extras"] => (2, "capability-extras"),
@@ -227,7 +232,7 @@ namespace LibFopSLop.LiveTests
             {
                 Console.Error.WriteLine("Usage: LibFopSLop.LiveTests [--bots 1|2] | --feature objects|object-editing|object-linking|object-inventory|object-scripts|object-script-upload|object-script-control"
                     + "|object-inventory-removal|object-touch|object-seating|parity-audit|object-seat-approach|resident-search|resident-profile|resident-profile-edit|resident-firstlife-edit|resident-notes"
-                    + "|resident-hide-age|resident-search-visibility|animations|object-script-source|map-region|map-layers|outfit-links|outfit-update|inventory-links|inventory-flags-folders|inventory-detach-inv|active-group|group-chat|neighbor-observation|script-permissions|script-dialogs|script-permission-revoke|money-balance|inventory-notecards|inventory-scripts|inventory-offers|object-take-copy|object-rez-inventory|inventory-attach|task-inventory-insert|object-inventory-metadata|object-sale-info|object-drag|object-surface|object-shape-parameters|object-extra-params|object-duplicate|object-derez-reject|render-materials|script-metadata|attachment-resources|interest-list|object-detach|object-group|object-duplicate-ray|agent-pause|object-ownership|object-properties-family|sound-observation|object-attach-drop|simulator-features|profile-image|profile-picks-classifieds|environment-eep|group-account|object-media|pbr-material|teleport-remote|object-buy|object-pay-price|object-camera|object-undo|smoke-simulators|coarse-location|region-diagnostics|region-extras|avatar-legacy-profile|directory-search|money-gift|calling-card|friendship|friend-tracking|friend-offline|set-always-run|teleport-failed|teleport-cancel|teleport-landmark|teleport-lure|object-metrics|persistent-chat|viewer-effects|viewer-asset|agent-profile|region-reads|task-notecard-save|gesture-save|gesture-inspect|gesture-trigger|agent-settings|agent-preferences|pathfinding-reads|inventory-thumbnail|library-copy|environment-legacy|notecard-copy|group-reads|group-mutations|group-role-changes|experiences|group-invite-offline|offline-friendship|offline-friendship-live|offline-friendship-decline|use-cached-mute-list|xfer-abort|parcel-object-owners|camera-constraint|capability-audit|capability-extras|mute-list|parcel-read|parcel-info|offline-messages|asset-upload|asset-upload-sound|object-physics|object-click-action|task-inventory-copy|personal-script-upload|personal-task-script|personal-task-notecard|script-controls|teleport-local|self-appearance|chat-conference|gui-peer-chat|gui-peer-watch|gui-peer-walk|gui-peer-away|gui-peer-title|gui-peer-pointat|gui-peer-pointat-send|gui-peer-reset|gui-peer-neighbor|gui-peer-teleport-request|gui-peer-friend-offer|gui-group-chat|flight-movement|walk-to|cross-region-walk|inventory-skeleton"
+                    + "|resident-hide-age|resident-search-visibility|animations|object-script-source|map-region|map-layers|outfit-links|outfit-update|inventory-links|inventory-flags-folders|inventory-detach-inv|active-group|group-chat|neighbor-observation|script-permissions|script-dialogs|script-permission-revoke|money-balance|inventory-notecards|inventory-scripts|inventory-offers|object-take-copy|object-rez-inventory|inventory-attach|task-inventory-insert|object-inventory-metadata|object-sale-info|object-drag|object-surface|object-shape-parameters|object-extra-params|object-duplicate|object-derez-reject|render-materials|script-metadata|attachment-resources|interest-list|object-detach|object-group|object-duplicate-ray|agent-pause|object-ownership|object-properties-family|sound-observation|object-attach-drop|simulator-features|profile-image|profile-picks-classifieds|environment-eep|group-account|object-media|pbr-material|teleport-remote|object-buy|object-pay-price|object-camera|object-undo|smoke-simulators|coarse-location|region-diagnostics|region-extras|avatar-legacy-profile|directory-search|money-gift|calling-card|friendship|friend-tracking|friend-offline|set-always-run|teleport-failed|teleport-cancel|teleport-landmark|teleport-lure|object-metrics|persistent-chat|viewer-effects|viewer-asset|agent-profile|region-reads|task-notecard-save|gesture-save|gesture-inspect|gesture-trigger|agent-settings|agent-preferences|pathfinding-reads|inventory-thumbnail|library-copy|environment-legacy|notecard-copy|group-reads|group-mutations|group-role-changes|experiences|group-invite-offline|offline-friendship|offline-friendship-live|offline-friendship-decline|use-cached-mute-list|xfer-abort|parcel-object-owners|camera-constraint|capability-audit|capability-extras|mute-list|parcel-read|parcel-info|offline-messages|asset-upload|asset-upload-sound|object-physics|object-click-action|task-inventory-copy|personal-script-upload|personal-task-script|personal-task-notecard|script-controls|teleport-local|self-appearance|chat-conference|gui-peer-chat|gui-peer-bump|gui-peer-sound|gui-peer-watch|gui-peer-walk|gui-peer-away|gui-peer-title|gui-peer-pointat|gui-peer-pointat-send|gui-peer-reset|gui-peer-effects|gui-peer-neighbor|gui-peer-teleport-request|gui-peer-friend-offer|gui-group-chat|flight-movement|walk-to|cross-region-walk|inventory-skeleton"
                     + " [--location REGION/X/Y/Z] [--start-profile first|second] [--mute UUID]");
                 return 2;
             }
@@ -268,7 +273,7 @@ namespace LibFopSLop.LiveTests
         [SupportedOSPlatform("windows")]
         private static async Task<int> RunAsync(int botCount, string feature, Guid? mutedId, Guid? targetId, bool useSecondStart, string? locationOverride, CancellationToken token)
         {
-            var needsSecondProfile = botCount == 2 || feature is "gui-peer-chat" or "gui-peer-watch" or "gui-peer-walk" or "gui-peer-away" or "gui-peer-title" or "gui-peer-pointat" or "gui-peer-pointat-send" or "gui-peer-reset" or "gui-peer-neighbor" or "gui-peer-teleport-request" or "gui-peer-friend-offer" or "gui-group-chat" or "gui-script-fixture";
+            var needsSecondProfile = botCount == 2 || feature is "gui-peer-chat" or "gui-peer-bump" or "gui-peer-sound" or "gui-peer-watch" or "gui-peer-walk" or "gui-peer-away" or "gui-peer-title" or "gui-peer-pointat" or "gui-peer-pointat-send" or "gui-peer-reset" or "gui-peer-effects" or "gui-peer-neighbor" or "gui-peer-teleport-request" or "gui-peer-friend-offer" or "gui-group-chat" or "gui-script-fixture";
             var settings = await SmokeCredentials.ReadSmokeProfilesAsync(needsSecondProfile, false, token);
             var simulators = settings.Simulators ?? Array.Empty<SmokeSimulatorProfile>();
             if (settings.Error is not null)
@@ -297,7 +302,7 @@ namespace LibFopSLop.LiveTests
             }
 
             SmokeClientProfile[] profiles = second is null ? [first] : [first, second];
-            if (feature is "gui-peer-chat" or "gui-peer-watch" or "gui-peer-walk" or "gui-peer-away" or "gui-peer-title" or "gui-peer-pointat" or "gui-peer-pointat-send" or "gui-peer-reset" or "gui-peer-neighbor" or "gui-peer-teleport-request" or "gui-peer-friend-offer" or "gui-group-chat")
+            if (feature is "gui-peer-chat" or "gui-peer-bump" or "gui-peer-sound" or "gui-peer-watch" or "gui-peer-walk" or "gui-peer-away" or "gui-peer-title" or "gui-peer-pointat" or "gui-peer-pointat-send" or "gui-peer-reset" or "gui-peer-effects" or "gui-peer-neighbor" or "gui-peer-teleport-request" or "gui-peer-friend-offer" or "gui-group-chat")
             {
                 // The GUI window owns the first account; this mode is only the peer that talks to it.
                 profiles = [second!];
@@ -439,6 +444,10 @@ namespace LibFopSLop.LiveTests
                 {
                     await GuiScriptFixtureChecks.RunAsync(clients[0], second!.Username, token);
                 }
+                else if (feature == "gui-debug-chat-fixture")
+                {
+                    await GuiDebugChatFixtureChecks.RunAsync(clients[0], token);
+                }
                 else if (feature == "gui-group-notice-fixture")
                 {
                     await GuiGroupNoticeFixtureChecks.RunAsync(clients[0], token);
@@ -462,6 +471,10 @@ namespace LibFopSLop.LiveTests
                 else if (feature == "parcel-read")
                 {
                     await ParcelReadChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "parcel-after-teleport")
+                {
+                    await ParcelAfterTeleportChecks.RunAsync(clients[0], token);
                 }
                 else if (feature == "land-query")
                 {
@@ -688,6 +701,108 @@ namespace LibFopSLop.LiveTests
                     if (received == false)
                     {
                         throw new LiveCheckException("OutboundGUI chat was not received by the peer.");
+                    }
+                }
+                else if (feature == "gui-peer-bump")
+                {
+                    // BU1: walk into the GUI session's avatar (--target) a few times so its simulator sends a
+                    // MeanCollisionAlert (MEAN_BUMP) to the viewer.
+                    if (targetId is not { } bumpTarget)
+                    {
+                        throw new LiveCheckException("PeerBumpTargetMissing");
+                    }
+
+                    var peer = clients[0];
+                    // Coarse locations carry whole-metre X/Y for every avatar in the region; the height comes from
+                    // the peer itself (both stand on the same ground).
+                    Vector3? Locate()
+                    {
+                        foreach (var row in peer.Map.CoarseLocations.Avatars)
+                        {
+                            if (row.AgentId == bumpTarget)
+                            {
+                                return new Vector3(row.X + 0.5f, row.Y + 0.5f, peer.Avatar.Location?.Position.Z ?? row.Z);
+                            }
+                        }
+
+                        return null;
+                    }
+
+                    var findDeadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(30);
+                    Vector3? located;
+                    while ((located = Locate()) is null && DateTimeOffset.UtcNow < findDeadline)
+                    {
+                        await Task.Delay(500, token).ConfigureAwait(false);
+                    }
+
+                    if (located is not { } targetPosition || peer.Avatar.Location is not { } peerLocation)
+                    {
+                        throw new LiveCheckException("PeerBumpTargetNotObserved");
+                    }
+
+                    var originX = (float)(peerLocation.RegionHandle >> 32);
+                    var originY = (float)(peerLocation.RegionHandle & 0xFFFF_FFFF);
+                    await peer.Movement.SetRunningAsync(true, token).ConfigureAwait(false);
+                    for (var attempt = 0; attempt < 6; attempt++)
+                    {
+                        var current = Locate() ?? targetPosition;
+                        // Back off 6 m on alternating sides, face the target and run into it.
+                        var side = attempt % 2 == 0 ? 6f : -6f;
+                        using var walkStop = CancellationTokenSource.CreateLinkedTokenSource(token);
+                        walkStop.CancelAfter(TimeSpan.FromSeconds(8));
+                        try
+                        {
+                            await peer.Movement.WalkToAsync(new Vector3(originX + current.X + side, originY + current.Y, current.Z), walkStop.Token).ConfigureAwait(false);
+                        }
+                        catch (Exception error) when (error is OperationCanceledException or InvalidOperationException && token.IsCancellationRequested == false)
+                        {
+                        }
+
+                        if (peer.Avatar.Location is { } here)
+                        {
+                            await peer.Movement.TurnTowardAsync(current - here.Position, token).ConfigureAwait(false);
+                        }
+
+                        await peer.Movement.PulseAsync(MovementControls.Forward, TimeSpan.FromSeconds(3), token).ConfigureAwait(false);
+                        Console.WriteLine(JsonSerializer.Serialize(new
+                        {
+                            kind = "gui-peer-bump",
+                            code = "Attempt",
+                            attempt,
+                            target = FormattableString.Invariant($"{current.X:0.0},{current.Y:0.0},{current.Z:0.0}"),
+                            peer = FormattableString.Invariant($"{peer.Avatar.Location?.Position.X:0.0},{peer.Avatar.Location?.Position.Y:0.0}"),
+                        }));
+                    }
+                }
+                else if (feature == "gui-peer-sound")
+                {
+                    // AU2: the peer plays the official typing sound (UISndTyping) at itself three times, 2 s apart,
+                    // so the GUI session receives SoundTrigger and its audio engine plays it.
+                    var typingSound = new Guid("5e191c7b-8996-9ced-a177-b2ac32bfea06");
+                    for (var attempt = 0; attempt < 3; attempt++)
+                    {
+                        await clients[0].Sounds.TriggerAsync(typingSound, 1f, token).ConfigureAwait(false);
+                        Console.WriteLine(JsonSerializer.Serialize(new
+                        {
+                            kind = "gui-peer-sound",
+                            code = "Triggered",
+                            attempt,
+                            position = clients[0].Avatar.Location is { } here
+                                ? FormattableString.Invariant($"{here.Position.X:0.0},{here.Position.Y:0.0},{here.Position.Z:0.0}")
+                                : null,
+                        }));
+                        await Task.Delay(2000, token).ConfigureAwait(false);
+                    }
+
+                    // AU5: the peer starts and stops nearby typing twice (CHAT_TYPE_START plus ANIM_AGENT_TYPE), so the
+                    // GUI session plays UISndTyping from the animation start.
+                    for (var attempt = 0; attempt < 2; attempt++)
+                    {
+                        await clients[0].Chat.SendTypingAsync(true, token).ConfigureAwait(false);
+                        Console.WriteLine(JsonSerializer.Serialize(new { kind = "gui-peer-sound", code = "TypingStarted", attempt }));
+                        await Task.Delay(3000, token).ConfigureAwait(false);
+                        await clients[0].Chat.SendTypingAsync(false, token).ConfigureAwait(false);
+                        await Task.Delay(2000, token).ConfigureAwait(false);
                     }
                 }
                 else if (feature == "gui-peer-walk")
@@ -996,6 +1111,63 @@ namespace LibFopSLop.LiveTests
                     Console.WriteLine("{\"kind\":\"gui-peer-pointat-send\",\"code\":\"Cleared\"}");
                     // Stay online briefly so the GUI can observe the clear while the source avatar exists.
                     await Task.Delay(TimeSpan.FromSeconds(3), token).ConfigureAwait(false);
+                }
+                else if (feature == "gui-peer-effects")
+                {
+                    // Prints every spiral-family ViewerEffect row (BEAM/POINT/SPHERE/SPIRAL) other agents send for
+                    // 150 s, so the GUI's user-action effects (pie sphere, derez points, give/rez beams) are peer-observed.
+                    using var effects = clients[0].Subscribe<ViewerEffectReceivedEvent>();
+                    using var watchDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(150));
+                    using var watchStop = CancellationTokenSource.CreateLinkedTokenSource(token, watchDeadline.Token);
+                    await using var effectReader = effects.ReadAllAsync(watchStop.Token).GetAsyncEnumerator(watchStop.Token);
+                    Console.WriteLine(JsonSerializer.Serialize(new
+                    {
+                        kind = "gui-peer-effects",
+                        code = "Watching",
+                        position = clients[0].Avatar.Location is { } watchLocation
+                            ? FormattableString.Invariant($"{watchLocation.Position.X:0.0},{watchLocation.Position.Y:0.0},{watchLocation.Position.Z:0.0}")
+                            : null,
+                    }));
+                    var spheres = 0;
+                    var rows = 0;
+                    try
+                    {
+                        while (await effectReader.MoveNextAsync() == true)
+                        {
+                            var received = effectReader.Current;
+                            var effect = received.Effect;
+                            if (effect.Type is not (SimMessages.ViewerEffectBeam or SimMessages.ViewerEffectPoint or SimMessages.ViewerEffectSphere or SimMessages.ViewerEffectSpiral))
+                            {
+                                continue;
+                            }
+
+                            rows++;
+                            spheres += effect.Type == SimMessages.ViewerEffectSphere ? 1 : 0;
+                            Console.WriteLine(JsonSerializer.Serialize(new
+                            {
+                                kind = "gui-peer-effects",
+                                code = "Effect",
+                                type = effect.Type,
+                                effectId = effect.EffectId,
+                                agentId = effect.AgentId,
+                                sourceId = effect.SourceId,
+                                targetId = effect.TargetId,
+                                duration = effect.Duration,
+                                color = new[] { effect.Color.X, effect.Color.Y, effect.Color.Z, effect.Color.W },
+                                position = FormattableString.Invariant($"{received.RegionPosition.X:0.00},{received.RegionPosition.Y:0.00},{received.RegionPosition.Z:0.00}"),
+                            }));
+                        }
+                    }
+                    catch (OperationCanceledException) when (watchDeadline.IsCancellationRequested && token.IsCancellationRequested == false)
+                    {
+                    }
+
+                    if (spheres == 0)
+                    {
+                        throw new LiveCheckException("PeerSphereEffectMissing");
+                    }
+
+                    Console.WriteLine(JsonSerializer.Serialize(new { kind = "gui-peer-effects", code = "Done", rows, spheres }));
                 }
                 else if (feature == "gui-peer-reset")
                 {
@@ -1488,7 +1660,12 @@ namespace LibFopSLop.LiveTests
             catch (Exception error)
             {
                 // Keep an unexpected harness exception bounded: report its safe type, then run the logout path.
+                // LIBFOPSLOP_TRACE_EXCEPTIONS=1 adds the full exception on stderr for local debugging.
                 WriteStatus("failure", "LiveTest" + error.GetType().Name, activeBot);
+                if (Environment.GetEnvironmentVariable("LIBFOPSLOP_TRACE_EXCEPTIONS") == "1")
+                {
+                    Console.Error.WriteLine(error);
+                }
             }
             finally
             {

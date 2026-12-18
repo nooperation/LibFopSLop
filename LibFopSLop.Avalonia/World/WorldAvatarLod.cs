@@ -132,6 +132,30 @@ namespace LibFopSLop.Avalonia.World
             return 3;
         }
 
+        /// <summary>Distance band (10%, like the world-mesh selector) a rigged LOD switch must clear.</summary>
+        internal const float RiggedLodHysteresis = 0.1f;
+
+        /// <summary>
+        /// <see cref="SelectRiggedAttachmentLod(float, float, float)"/> with a 10% distance band around the
+        /// avatar's current LOD. Upstream switches a rigged volume's LOD in memory (all LODs are resident), but
+        /// here a switch fetches the other LOD and rebuilds and re-uploads the owner's whole overlay fragment, so
+        /// an avatar idling on a threshold must not flip back and forth. A deliberate divergence.
+        /// </summary>
+        public static int SelectRiggedAttachmentLod(float distance, float avatarExtentDiagonal, float lodFactor, int currentLod)
+        {
+            var candidate = SelectRiggedAttachmentLod(distance, avatarExtentDiagonal, lodFactor);
+            if (currentLod is < 0 or > 3 || candidate == currentLod)
+            {
+                return candidate;
+            }
+
+            // Falling detail (farther): still lower 10% closer. Rising (nearer): still higher 10% farther.
+            var confirmed = candidate < currentLod
+                ? SelectRiggedAttachmentLod(distance * (1f - RiggedLodHysteresis), avatarExtentDiagonal, lodFactor) < currentLod
+                : SelectRiggedAttachmentLod(distance * (1f + RiggedLodHysteresis), avatarExtentDiagonal, lodFactor) > currentLod;
+            return confirmed ? candidate : currentLod;
+        }
+
         /// <summary>
         /// An avatar's animated-extents diagonal estimated from its height (the official grows the box from
         /// the posed joints and worn geometry): a standing body about 0.6 m deep and 0.9 m wide.

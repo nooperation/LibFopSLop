@@ -328,6 +328,9 @@ namespace LibFopSLop.Avalonia.World
         /// <summary>Queued waiters not yet granted a slot (diagnostics / tests).</summary>
         public static int Waiting => s_core.Waiting;
 
+        /// <summary>True when no job waits for a slot and at least one slot is free (a hint, not a reservation).</summary>
+        public static bool HasIdleSlot => s_core.Waiting == 0 && s_core.InUse < s_core.Capacity;
+
         public static ValueTask<WorldWorkLease> AcquireAsync(
             WorldWorkPriority priority,
             CancellationToken cancellationToken = default)

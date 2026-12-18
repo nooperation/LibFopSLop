@@ -461,6 +461,16 @@ namespace LibFopSLop.Client
             return _client.GetConnectedSession().GetParcelIdAsync(regionLocalPosition, cancellationToken);
         }
 
+        /// <summary>
+        /// Reads a parcel's script memory/URL totals and per-object rows (LandResources, then its summary and details
+        /// documents), the data behind the official Script info floater.
+        /// </summary>
+        public Task<LandScriptResources> GetLandScriptResourcesAsync(Guid parcelId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(parcelId, Guid.Empty);
+            return _client.GetConnectedSession().GetLandScriptResourcesAsync(parcelId, cancellationToken);
+        }
+
         /// <summary>Reads the LandResources answer (script resource summary/details URLs) for a parcel.</summary>
         public Task<Protocol.Http.LandResourceDocuments> GetLandResourcesAsync(Guid parcelId, CancellationToken cancellationToken = default)
         {
@@ -876,6 +886,22 @@ namespace LibFopSLop.Client
         {
             return _client.GetConnectedSession().GetParcelOverlay(regionHandle);
         }
+
+        /// <summary>
+        /// <c>LLViewerParcelMgr::canHearSound</c> for a sound at a region-local position (the viewer's attached-sound
+        /// mute, <c>LLAudioSourceVO::updateMute</c>). Does not allocate; true when not connected.
+        /// </summary>
+        public bool CanHearSound(ulong regionHandle, Vector3 position)
+        {
+            return _client.GetConnectedSessionOrNull()?.CanHearSound(regionHandle, position) ?? true;
+        }
+
+        /// <summary>
+        /// <c>LLAgent::canFly</c>: whether the agent may start flying here (not in a block-fly region, and the agent
+        /// parcel allows flight or is owned by the agent or a group granting the fly bypass). Already flying is allowed
+        /// by the caller, as upstream.
+        /// </summary>
+        public bool CanFly => _client.GetConnectedSessionOrNull()?.CanFly() ?? false;
     }
 
     internal sealed partial class ClientSession
@@ -1311,6 +1337,12 @@ namespace LibFopSLop.Client
                 }
             }
         }
+        /// <summary>The overlay cell's PF_SOUND_LOCAL bit without copying the overlay; null before its first chunk.</summary>
+        internal bool? IsParcelSoundLocal(ulong regionHandle, Vector3 position)
+        {
+            return _parcelOverlays.TryGetValue(regionHandle, out var overlay) ? overlay.IsSoundLocal(position) : null;
+        }
+
         internal ParcelOverlaySnapshot? GetParcelOverlay(ulong regionHandle)
         {
             return _parcelOverlays.TryGetValue(regionHandle, out var overlay) ? overlay.Snapshot(regionHandle) : null;
@@ -1404,6 +1436,21 @@ namespace LibFopSLop.Client
                     _chunks[sequenceId] = true;
                     _revision++;
                     return true;
+                }
+            }
+
+            public bool? IsSoundLocal(Vector3 position)
+            {
+                lock (_gate)
+                {
+                    if (_chunks[0] == false && _chunks[1] == false && _chunks[2] == false && _chunks[3] == false)
+                    {
+                        return null;
+                    }
+
+                    var column = Math.Clamp((int)(position.X / 4f), 0, 63);
+                    var row = Math.Clamp((int)(position.Y / 4f), 0, 63);
+                    return (_cells[row * 64 + column] & 0x20) != 0;
                 }
             }
 

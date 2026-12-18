@@ -949,7 +949,7 @@ namespace LibFopSLop.Avalonia.World
             return first + (second - first) * blend;
         }
 
-        private static (EnvironmentKeyframe First, EnvironmentKeyframe Second, float Blend) BoundingKeyframes(
+        internal static (EnvironmentKeyframe First, EnvironmentKeyframe Second, float Blend) BoundingKeyframes(
             EnvironmentKeyframe[] keyframes,
             double position)
         {

@@ -7,6 +7,26 @@ namespace LibFopSLop.Tests
     public sealed class LlsdEventAdapterTests
     {
         [Fact]
+        public void ParcelPropertiesLlsdReadsBinaryU32Fields()
+        {
+            // The grid sends U32 message fields as 4-byte big-endian binary (ll_U32_from_sd): 0x00008001 is
+            // PF_ALLOW_FLY | PF_SOUND_LOCAL. Reading it as 0 made every parcel no-fly and never sound-local.
+            var body = LlsdXml.Read(System.Xml.Linq.XDocument.Parse("""
+                <llsd><map><key>ParcelData</key><array><map>
+                <key>RequestResult</key><integer>0</integer><key>SequenceID</key><integer>0</integer>
+                <key>LocalID</key><integer>3</integer><key>ParcelFlags</key><binary>AACAAQ==</binary>
+                <key>AuctionID</key><binary>AAAAEA==</binary><key>Name</key><string>Binary parcel</string>
+                </map></array></map></llsd>
+                """));
+
+            Assert.True(SimMessages.TryReadParcelPropertiesLlsd(body, out var parcel));
+            Assert.Equal(0x8001u, parcel.ParcelFlags);
+            Assert.True(parcel.AllowsFly);
+            Assert.True(parcel.SoundLocal);
+            Assert.Equal(16u, parcel.AuctionId);
+        }
+
+        [Fact]
         public void ParcelPropertiesLlsdReadsTemplateBlocksAndEqExtras()
         {
             var body = LlsdXml.Read(System.Xml.Linq.XDocument.Parse("""

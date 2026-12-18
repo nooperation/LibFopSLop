@@ -268,6 +268,39 @@ public sealed class WorldParticleTests
     }
 
     [Fact]
+    public void LightsAndParticleSourcesOnAttachmentsAreFlagged()
+    {
+        // RenderAttachedLights/RenderAttachedParticles test the source prim's own attachment state
+        // (LLVOVolume::isAttachment), so the flag must reach the light and emitter candidates.
+        var scene = new WorldScene();
+        var avatarId = Guid.NewGuid();
+        var groundId = Guid.NewGuid();
+        var wornId = Guid.NewGuid();
+        scene.AddOrUpdate(new WorldSceneObject(avatarId, 50, 0, new Vector3(10, 10, 20), Quaternion.Identity, Vector3.One, WorldPrimitiveShape.Avatar, Vector4.One));
+        scene.AddOrUpdate(CreateObject(groundId, new Vector3(12, 10, 20)) with
+        {
+            LocalId = 51,
+            Light = new WorldLocalLight(Vector3.One, 10, 0, 0.5f),
+            Particles = CreateSystem(),
+        });
+        scene.AddOrUpdate(CreateObject(wornId, Vector3.Zero) with
+        {
+            LocalId = 52,
+            ParentLocalId = 50,
+            AttachmentPoint = 2,
+            Light = new WorldLocalLight(Vector3.One, 10, 0, 0.5f),
+            Particles = CreateSystem(),
+        });
+
+        var mesh = WorldMeshBuilder.Build(scene.Capture(), new Vector3(10, 10, 22), 64);
+
+        Assert.False(Assert.Single(mesh.Lights, light => light.ObjectId == groundId).IsAttachment);
+        Assert.True(Assert.Single(mesh.Lights, light => light.ObjectId == wornId).IsAttachment);
+        Assert.False(Assert.Single(mesh.ParticleEmitters, emitter => emitter.ObjectId == groundId).IsAttachment);
+        Assert.True(Assert.Single(mesh.ParticleEmitters, emitter => emitter.ObjectId == wornId).IsAttachment);
+    }
+
+    [Fact]
     public void VelocityOrientedParticlesStretchAlongTheirMotion()
     {
         var system = CreateSystem() with

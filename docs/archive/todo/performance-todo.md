@@ -1908,3 +1908,1110 @@ Xe) the GPU texture budget (1 GB) and ANGLE's staging copies also come out of sy
   (`LIBFOPSLOP_WORK_PRIORITY=low`). Measured back to back in London City with all six slots decoding:
   2.6 vs 2.5 and 4.0 vs 4.1 FPS with and without low priority, 4.1/3.5/2.8 FPS at 4/3/6 slots (noise). Left
   off; do not retry without a different hypothesis.
+- [x] **A1. World shader variants.** `GlProgramVariantGroup` (`Controls/GlProgramVariants.cs`) serves the one
+  logical world program with linked variants that share the uber program's uniform locations through
+  `GL_CHROMIUM_bind_uniform_location`. Every uniform call is mirrored; `PrepareDraw` picks the variant from the
+  mirrored key uniforms and replays only the uniforms that changed since that variant was last bound. Links run
+  in the background with `GL_KHR_parallel_shader_compile` (`Pump` once per frame, at most 128 variants) and go
+  through the program binary cache. A variant specializes `uniform T name;` into `const T name = 0;` for zero
+  counts and switches (lights, projectors, mirror, probes, SSR, debug views, irradiance, terrain PBR, water
+  reflection/refraction/fog, point shadows), sets the render mode, the mask pass (scene, water-exclusion mask,
+  glow, glow suppression), the light/projector/probe/cube slot counts (`WORLD_*_SLOTS`), and in render mode 0
+  compiles out absent normal, specular, emissive and occlusion maps; unskinned draws also get a vertex stage
+  without the palette.
+  - **The cost driver is active samplers, not the program.** ANGLE re-applies every active sampler on each
+    texture change, and a sampler stays active while any reference survives its constant folding. ANGLE folds
+    an `if` only when the whole condition is constant: `CONST > 1 && uCount > 1` keeps the sampler, so slot
+    and map tests are written as preprocessor blocks or as a lone outer `if`, and `skinPosition` is an
+    if/else. `shaderVariants.group.keys[].samplers` lists each variant's active samplers: the hot static
+    variant went from 15 (uber) to 6.
+  - **Measured.** Fixture density 24 / 16 avatars: GPU scene 7.4–9.2 → 6.6 ms, CPU render 5.6–6.5 → 4.2 ms.
+    Live London City (same session, `shaderVariants` toggled, two rounds): scene 77/65 → 54/39 ms, submit
+    64/48 → 40/28 ms, render 165/145 → 122/94 ms, GPU scene 63/52 → 46/41 ms. The exact policy beat the
+    sticky one (reuse a compatible bound variant, half the switches but more samplers): scene 53/42 vs 68/49 ms.
+  - **Switches.** `switchesByPass` counts program switches per pass. The glow pass (tag `glow` covers glow
+    and glow suppression) switched on every 3.6th draw in London City. Its keys now keep only the skin and
+    emissive bits and always take the no-normal-map program (both passes write alpha only and return before
+    the lighting), opaque glow is sorted by vertex array, skin and map class, and glow and suppression share
+    one alpha-only program: the mask pass stays a uniform there and the suppression test is rewritten to
+    `if (true)`, so blend glow drawn in alpha order no longer switches twice per glowing face (guarded by
+    `GlProgramVariantGroup.SuppressionPassTest` and a test). Static opaque draws sort by optional-map class
+    ahead of the texture; avatar/dynamic opaque batches are drawn grouped by map class and texture instead
+    of mesh order (`dynamicOpaqueSort` A/B; live A/B within throttling noise, switches 119–127 → 96–110 per
+    frame).
+  - Switches: `LIBFOPSLOP_SHADER_VARIANTS=0`, `LIBFOPSLOP_SHADER_VARIANT_POLICY=sticky`, diagnostics action
+    `shaderVariants {enabled, sticky}`; status under `renderer.frameLoop.shaderVariants`. First use of a new
+    variant can stall one frame while ANGLE compiles its vertex executable (two frames of 0.3–2.3 s in the first
+    minute of a fresh cache); later launches load binaries.
+- [x] **UI-thread work found by `dotnet-trace` in London City.** Method: `dotnet-trace collect -p <pid> --profile
+  dotnet-sampled-thread-time --duration 00:00:00:20`, `dotnet-trace convert --format speedscope`, then a
+  per-thread callee breakdown (native GL time is charged to the calling managed frame). Before: render 76% of
+  the UI thread, `HandleRenderObjectChanged` 15%; after: render 87%, object-change flushing 6%.
+  - Texture and mesh requests ran their synchronous prefix (decoded disk-cache probe, `FileStream` open) on
+    the UI thread, the mesh one inside the service lock: `StartQueuedDownloads` and
+    `WorldGeometryAssetService.GetAsync` now start them with `Task.Run`.
+  - `WorldScene.ApplyTextureCore` built the 1-bit pick mask under the scene lock; the decode worker now builds
+    it (`WorldTextureAsset.PickAlphaMaskOrBuild`, cached on the asset). Over the count/byte budget with every
+    texture active, each apply walked the whole LRU and found nothing; the failed scan is now remembered until
+    the renderer publishes a new active set.
+  - `RefreshActiveBatchAlphaModes` re-walked ~13k batches with a locked lookup per batch on every texture
+    revision (2.5–6%). The scene logs textures that arrive with alpha (`CollectAlphaArrivals`); per frame only
+    batches using those are checked, with a full walk at most once a second.
+  - Hover text took a full `scene.Capture()` once a second (~11 ms); `WorldScene.CollectHoverTextObjects`
+    returns only hover-text objects and their parent chains. The name-tag attachment forest refreshes every
+    0.5 s instead of 0.1 s (every frame at crowded-region frame rates).
+  - `LIBFOPSLOP_PROGRESSIVE_TEXTURES` was read per texture request; it is read once.
+- [x] **G7. Mesh block cache misses.** `MeshBlockDiskCache.TryReadAsync` returns null when the file does not
+  exist instead of throwing `FileNotFoundException`.
+- [x] **403/404/410 textures get a negative cache.** `WorldTextureAssetService.MarkRefused`: a refused asset is
+  not retried for 10 minutes and does not count toward the bake retry budget. Counter
+  `loadTimeline.textureRefusedDownloads`. Test `RefusedTextureBacksOffForTenMinutes`.
+- [x] **G1.6. Released texture records are dropped.** `EvictIdleGpuTextures` calls
+  `WorldScene.ForgetEvictedTextures`, which removes scene records whose payload was released, that are not
+  retained and that no active mesh uses (`textureCache.releasedTextureRecordsDropped`, `sceneTextureRecords`).
+  Test `GpuEvictionDropsReleasedRecordsOnly`.
+- [x] **Shadow caster submission.** Within a static cell, world-space opaque batches now come first and
+  contiguous (`CompareBatches`), so the depth-only pass merges them into one index run; masked and blend
+  casters are collected across cells and drawn sorted by texture.
+- [x] **Rejected or blocked this round (do not retry without new information).**
+  - *Multi-draw of same-material arena runs.* Only 9% of sorted static draws share an interned material with
+    their neighbour (1,849 → 1,675 calls in London City), and this ANGLE build exposes neither
+    `GL_ANGLE_multi_draw` (not requestable) nor `GL_EXT_multi_draw_arrays`; runs fall back to a loop
+    (`staticMultiDraw` A/B, `meshBuilds.staticArena.multiDrawExtension`). Draw-count reduction needs texture
+    arrays (renderer-todo G1.3).
+  - *Immutable compressed texture storage.* `glTexStorage2D` + `glCompressedTexSubImage2D` instead of per-level
+    `glCompressedTexImage2D`: 5.1–5.9 ms per upload against 3.6–5.7 ms in back-to-back 45 s London City windows.
+    Off by default (`LIBFOPSLOP_TEXTURE_STORAGE=1`, `textureStorage` action). Counters
+    `textureCache.compressedUploads`, `compressedUploadMsTotal`, `compressedUploadMsAverage`.
+- [x] **Server GC.** `LibFopSLop.Avalonia.csproj` sets `ServerGarbageCollection` (DATAS adapts the heap
+  count). London City, Release, sampled five minutes after arrival in back-to-back launches: workstation GC
+  paused 11.3% of wall time (2,345 gen0 / 990 gen1), render median 164–187 ms at 62–74% CPU performance;
+  server GC paused 3.9% (190 gen0 / 113 gen1), render 77–182 ms at 38–89%, working set 7.1 vs 9.2 GB. A fixed
+  `DOTNET_GCHeapCount=4` paused 4.2% but grew to 10 GB; `DOTNET_GCgen0size` 64/256 MB under workstation GC
+  paused 6.4–6.9%. `DOTNET_gcServer=0` restores workstation GC for an A/B.
+- [x] **UI thread priority.** London City saturated all eight logical CPUs (97–100% total, the viewer 3–6.5 cores:
+  JPEG2000 decoding ~55% of background CPU, work-budget jobs 12%, mesh/avatar helpers), and the render thread at
+  normal priority was preempted mid-frame: single shadow draws took 30–180 ms while the GPU 3D engine sat at
+  13–17%. `Services/UiThreadPriority` raises the UI (render) thread to AboveNormal at startup
+  (`LIBFOPSLOP_UI_PRIORITY`, `uiThreadPriority {priority}`). Same session, 20 s windows, two rounds: render mean
+  normal 277/239 ms → aboveNormal 171/111 → highest 141/106; render max 1,377/1,457 → 837/438 → 519/575.
+  AboveNormal is the default (highest was within noise of it). The earlier work-budget below-normal A/B only
+  lowered budget jobs, not the decoders and helpers.
+- [x] **Shadow-pass diagnostics.** `shadowDrawStats.slowDraws`/`slowDrawMs`/`slowDrawsWithGc` count shadow
+  draws over 5 ms and log a "Slow shadow draw." event (over 30 ms, at most once a second) with the batch,
+  texture and pass. In London City these were not ANGLE work (not texture staging: an immutable-storage A/B
+  did not change them; not GC: 2 of 253) but preemption and, under memory pressure, hard page faults.
+- [x] **Static shadow cache.** A second depth atlas holds each directional cascade's static casters
+  (world-space cell batches); when only avatars, flexi or moving prims changed, the tile is restored by a depth
+  blit and only the dynamic layer is drawn. Static invalidation: centre moved 0.25 m, light moved, cascade
+  layout, a static cell upload/replacement/removal or a static alpha-mode change (`_shadowStaticVersion`);
+  object updates and motion are dynamic-only. Fixture capture identical (particles aside), regression passed.
+  London City while streaming: fills and restores about equal (cells upload continuously), so the A/B was
+  within noise (shadow mean 31/55 vs 35/39 ms); expected to pay off once a region settles. Toggle
+  `shadowStaticCache {enabled}`, `LIBFOPSLOP_SHADOW_STATIC_CACHE=0`; counters in
+  `renderer.frameLoop.shadowCascades.staticCache`.
+- [x] **Four-byte normals.** The world vertex normal attribute is read as four signed bytes (the packer's
+  zero pad); Direct3D 11 has no three-channel 8-bit vertex format, so ANGLE converted three-byte normals on the
+  CPU. No measurable change in London City (the stalls had other causes); kept because it removes a
+  conversion path. `LIBFOPSLOP_NORMAL_BYTES3=1` restores the old layout.
+- [x] **Pick scratch is compact.** `WorldSkinPalette.ResolveAlongRay` numbers the vertices of the kept batches
+  densely, so its scratch is proportional to the avatars under the ray instead of a full copy of the crowd
+  overlay (~200 MB at 2.36 M overlay vertices); two ints per overlay vertex remain for the remap.
+- [x] **Memory pressure is the remaining stall source.** With a crowd, London City pushed the laptop to
+  13–19 GB committed on 16 GB: 7,000–10,000 pages read per second and the viewer's working set trimmed from
+  10 GB to 4.8 GB, while slow draws continued at AboveNormal priority. Heap census (2.64 GB live, 4.9 GB
+  committed): overlay `WorldVertex[]` 821 MB (build list, active mesh and retired reuse copy of 2.36 M
+  vertices, plus fragments), `WorldVertexSkin[]` 374 MB, overlay index arrays ~320 MB, and 55 pooled
+  1024² `int[]` decoder component buffers (231 MB in `ArrayPool<int>.Shared`). See renderer-todo G1.1.
+- [x] **G1.1 Remote overlay references avatar fragments.** The remote overlay is built *virtual*: each
+  avatar's cached `AvatarFragment` arrays become a `WorldMesh.VertexParts` part (`WorldMeshVertexParts`,
+  virtual vertex numbering, binary-searched `Locate`), so a rebuild no longer copies every fragment vertex into
+  build lists and then into merged `Vertices`/`Skinning` arrays. Packing (`PackRemoteAvatarSegments`), the
+  compact pick resolve and bounds read the parts directly. `AvatarFragmentCache.DeferRecycling` parks a
+  replaced fragment and only hands its arrays back for reuse once `MarkActive` reports an uploaded overlay
+  built after the one that retired it (parked entries older than three builds are dropped). London City,
+  Release, back to back at 0.45–0.55 M overlay vertices: the overlay mesh's own arrays
+  (`activeRemoteAvatarBytes`) 3–8 MB with parts against 47–53 MB without; process totals were within crowd
+  noise. `LIBFOPSLOP_REMOTE_OVERLAY_PARTS=0` restores the merged build; `/status`
+  `meshBuilds.activeRemoteAvatarParted`. Tests in `WorldAvatarOverlayTests` and `WorldSkinResolveTests`.
+- [x] **Decoder component buffers.** `J2kDecoder.SamplePool` is a dedicated `ArrayPool<int>.Create(1 << 20,
+  16)` instead of `ArrayPool<int>.Shared`, which had kept 55 1024² component buffers (231 MB). Later heap
+  walks showed the dedicated pool still retains 124–130 MB once a region has streamed (16 arrays per size
+  bucket), so it is now trimmable: `Jpeg2000Decoder.TrimPooledBuffers()` swaps in an empty pool, called by
+  the memory budget at Elevated pressure or above (`DecoderBufferTrim`, cache name `jpeg2000SamplePool`).
+  Test `ApiTests.DecodingIsUnchangedAcrossAPoolTrim`; JPEG2000 suite 1,051/1,051.
+- [x] **Static cell occlusion flicker.** Cells near the camera vanished for a few frames while a scene loaded:
+  a cell proxy cube that contains the camera is clipped by the near plane and reports zero samples, and a
+  replaced cell kept the previous geometry's "occluded" result. As upstream (`LLOcclusionCullingGroup::earlyFail`,
+  `llvieweroctree.cpp:1058`, camera inside bounds + 0.5 m is never culled; occlusion is not used for reflection
+  renders, `llvieweroctree.cpp:1041`): no query is issued and nothing is skipped while the camera is within the
+  proxy + 0.6 m, a replaced cell's occlusion state is reset, and only the main view skips occluded cells. Test
+  `StaticCellOcclusionTests`.
+- [x] **Heap ownership walker.** `tools/heapwalk` (Microsoft.Diagnostics.Runtime, Microsoft-published; not in
+  the solution) attaches to a running viewer, marks live objects from the roots keeping the first parent, and
+  sums each array type by its owner chain, so pooled and thread-static holders show up by name instead of as
+  anonymous `T[]` totals. Usage in `docs/viewer.md`. Walks below are London City, Release, ~4 min after arrival.
+- [x] **Overlay group indices are virtual.** Walk 1 found `UInt32[]` 526 MB, 416 MB of it in 17,132 pooled
+  `List<uint>` in `OverlayBuild._indexListPool`: each avatar group's index list was copied into the merged
+  group's list and grew to the largest crowd ever seen. A group now holds a `GroupIndexes` list of segments
+  (a fragment's `uint[]` or a build list, each with its vertex base); merging appends segments and `ToMesh` /
+  `CaptureFragment` write each index once through the SIMD `OffsetIndices`. Walk 2: `UInt32[]` 170 MB,
+  pooled index lists 24 MB. Pooled top-level builds now trim their lists to 262,144 vertices on return.
+- [x] **Static-cell object scratch is trimmed.** Walk 2 found a 168 MB `List<WorldVertex>` and a 32 MB
+  `List<uint>` held by the thread-static per-object scratch of the static cell builder after one very large
+  object. Lists above 262,144 vertices (×3 for indices) are dropped after the cell. Walk 3: gone. `/status`
+  `meshBuilds.largestStaticObject` reports the largest object tessellated (vertices, indices, id, kind) to find
+  the source.
+- [x] **A2. Secondary scene passes.** Probe faces, mirror and water reflection already ran with the cheap
+  settings upstream uses for cube snapshots: no SSAO or SSR (`pipeline.cpp:8524`, `8553`, `7343`), sun shadow
+  kept, avatars/animesh/particles left out of non-dynamic probes (`llviewerwindow.cpp:5766`), 64 m far clip
+  (`RenderReflectionProbeDrawDistance`), local lights kept (`pipeline.cpp:8658`). New: small-batch culling now
+  uses the pass's own target height and field of view (upstream sets the view rect to the probe resolution,
+  `llviewerwindow.cpp` cubeSnapshot `mWorldViewRectRaw`) instead of the window's. Per-face cost is now
+  reported (`auxiliaryPasses.probes.totalMs/averageMs`, `regionProbeFaces`) because the 10% duty cycle pins
+  the per-frame probe average whatever a face costs. London City, Release, back to back: 11.5–11.9 ms per face
+  with target culling against 11.8–12.0 ms without (`LIBFOPSLOP_SECONDARY_PASS_CULL=0`), about 2%. A face is
+  a static-scene submission within 64 m; upstream also renders one face per frame (`doProbeUpdate`,
+  `llreflectionmapmanager.cpp:746`). The remaining lever is the per-draw submission cost (renderer-todo G1.3).
+- [x] **C3. Settled avatar fragments keep only packed bytes.** A cached `AvatarFragment` kept its `WorldVertex`
+  (84 B) and skin (32 B) arrays after its skinned GPU copy (60 B) was made. Once a fragment has been stored for
+  5 s unchanged and packed, `AvatarFragmentCache.Prepare` compacts it in place (`CompactInPlace`): the unpacked
+  arrays go, a 12-byte `WorldVertexTag` per vertex (object handle, model object handle, material slot) stays,
+  and the instance is kept because the remote arena keys resident avatars by reference. Overlays then read the
+  fragment through a packed `WorldMeshVertexPart` (`FromPacked`): `PackSkinned` block-copies, picking unpacks
+  per vertex (`WorldSkinnedVertexPacking.UnpackVertex/UnpackSkin`; positions exact, normals and colours as the
+  GPU sees them, weights clamped as the shader reads them). A changed avatar rebuilds into fresh arrays (a
+  compact fragment has none to lend). Only with `DeferRecycling` (parts on). London City, Release
+  (walk 3 → walk 4, similar crowd at 91k → 94k fragment vertices): fragment bytes per vertex 210 → 125, used
+  191 → 107; 107 fragments compacted releasing 108 MB over the run (`/memory` `avatarFragmentsCompacted`,
+  `avatarFragmentCompactedBytes`). Tests `CompactedFragmentsReplayTheSamePackedVerticesFromPackedBytesOnly`,
+  `PackedPartsResolveLikeTheirUnpackedVertices`.
+- [x] **C1 part: remote uploads read fragment bytes directly.** Every remote overlay upload copied each cached
+  avatar's packed bytes into one mesh-sized staging array first; with a crowd that array exceeded the shared
+  pool cap and was retained (`LargePackBuffer`, 104 MB in walk 3). `PackRemoteAvatarSegments` now records each
+  fragment-backed segment's packed bytes as its source and packs only the rest (animated avatars, region-space
+  attachments, uncached builds) into a residual array; whole-buffer, CPU repack, incremental and GPU-copy uploads
+  write each segment from its own source (`WriteRemoteVerticesBySegment`, `RemoteSegmentVertexBytes`) into fresh
+  storage. London City, Release, back to back with 60–105k remote vertices: repack 1.71–1.76 ms average (max
+  29.7) against 2.04–2.82 ms (max 46.7) with the staging copy (`LIBFOPSLOP_REMOTE_DIRECT_SOURCES=0`); the crowd
+  was too small that day to show the staging array, which no longer exists when every avatar is cached. Test
+  `RemoteUploadReadsFragmentBytesDirectlyWithoutAStagingCopy`.
+- [x] **D6 and part of D1: shared build lists were pre-sized for work they never received.** `BuildCore` reserved
+  the whole-scene vertex estimate in the pooled `vertices`/`indices` lists before every build, and the return
+  trim (`ClearAndTrim`, used + 25%) dropped it again, so each build allocated a fresh array. The static cell
+  path writes objects to per-cell scratch (the shared lists get terrain and water only), yet reserved up to the
+  2M-vertex clamp: 168 MB of `WorldVertex` plus 32 MB of indices per static build. The 5 Hz dynamic build
+  counted 725 worn flexible prims at 384 vertices each (~345k) against ~35k emitted: ~29 MB per build. Only the
+  flat static path pre-sizes now (`presizeForObjects`). London City, Release, settled (`/allocations`, same
+  window length): 565 → 180 MB/s; last static build 221 → 15 MB; last flexible build 36.5 → 3.2 MB.
+- [x] **Legacy material ping-pong.** An object update re-decoded its TextureEntry without the legacy (normal/
+  specular) material applied, which differed from the resolved faces the scene held: one revision bump for
+  the update and a second when `LoadRenderMaterialAsync` put the same material back, so scripted prims and
+  attachments rebuilt their static cell or avatar fragment twice per update. The legacy material cache also
+  held only 128 entries and thrashed at busy regions, while `LLMaterialMgr` keeps every material for the
+  session (`llmaterialmgr.cpp:364,379`). The decode now applies finished materials synchronously
+  (`ApplyCompletedLegacyMaterials`, like cached PBR documents; a cache entry remembers pending ones and
+  resolves them on a later hit), finished requests are not refetched, and the cache holds 16,384 entries.
+  London City: static face-material revisions 51 → 10 per 15 s window.
+- [x] **Mesh LOD requests no longer rebuild avatar overlays; rigged LOD hysteresis.** A worn mesh LOD switch stores
+  the wanted `GeometryLod` while keeping the old geometry until the new LOD lands, and that request alone
+  invalidated the owner's fragment (then the arrival did again). The overlay draws `Geometry`, so
+  `AvatarOverlayGeometryChange` no longer compares `GeometryLod`. Peer rigged LODs also get a 10% distance band
+  around each avatar's last choice (`SelectRiggedAttachmentLod(..., currentLod)`, one anchor per avatar so
+  every worn part switches together); upstream swaps resident LODs in memory, here a switch refetches and
+  re-uploads, a deliberate divergence. London City, settled 15 s windows: `geometryLod` fragment
+  invalidations 527 → 0, remote overlay builds 32–55 → 23, remote arena uploads ~400 → 239 MB.
+- [x] **BC textures with an unaligned base level never uploaded.** ANGLE validates a compressed image with
+  `level > 0 || size % 4 == 0`, so BC1 gradients of 128x1 and 128x2 failed every upload with
+  INVALID_OPERATION and retried every 2 s forever (63 failures in 15 s, `textureCache.uploadFailures` lists
+  them now). The compressor skips unaligned base levels (`SkipNotBlockAligned`), the first upload level stops
+  before an unaligned level, and cached unaligned chains fall back to their RGBA. Live: 0 failures. Tests
+  `SkipsBaseLevelsThatAreNotBlockAligned`, `FirstUploadLevelStopsBeforeAnUnalignedLevel`.
+- [x] **Allocation and CPU stacks: `tools/tracewalk`.** Reads a `dotnet-trace` capture (GC allocation ticks with
+  stacks plus SampleProfiler) through TraceEvent and charges allocations and samples to the innermost
+  LibFopSLop frames, which `/allocations` cannot do for thread-pool workers. Usage in `docs/viewer.md`.
+- [x] **Texture evict/reload loop.** `QueueRenderAssets` requested every texture of an updated object, drawn or
+  not (worn items on proxy/impostor avatars, culled prims), and `ApplyTexture`'s budget then evicted an inactive
+  record to make room, which the next update requested again. The scene record cap (4,096) was below the ~7,000
+  textures a crowded region references, so it evicted on every arrival. Now the scene remembers ids it evicted
+  while inactive (`IsInactiveEvictedTexture`, bounded set cleared on arrival), object updates skip them, and
+  `SetActiveTextureIds` queues them as reload requests once an active mesh references them; the record cap is
+  32,768 (records hold no pixels after upload; the 1 GB byte budget still bounds memory). London City, settled
+  15 s windows (before / skip / skip + cap): textures decoded 488 / 341 / 74, J2K decode time 49.9 / 6.1 /
+  5.0 s, GPU uploads 137 / 49 / 6, repeated loads 1,517 / 1,334 / 280. Test
+  `InactiveEvictedTexturesAreSkippedUntilDrawnThenQueuedForReload`.
+- [x] **G9. Script-animated worn prims rebuilt whole outfits.** Worn-object updates invalidated their owner's
+  overlay fragment ~1,370 times per 15 s at London City: scripted colour/glow (`faceMaterials`, 434), prim-cut
+  animation (`parameters` 840) and particles (99). Each rebuilt the owner's body and outfit and repacked the
+  whole remote arena (22 MB). Upstream marks only the drawable (`LLVOVolume::setTEColor` REBUILD_COLOR,
+  `llvovolume.cpp:2350`). Now the scene marks a worn, unrigged, non-HUD prim `VolatileAttachment` at its fourth
+  script-animatable change within 10 s (geometry/asset fields from outfit loading are not counted); the flag
+  carries across wire updates and routes it through `IsDynamicAttachment`, so it draws from the dynamic prim
+  mesh in avatar space like a flexible attachment, and further changes advance only the scene revision.
+  Geometry and material arrivals for dynamic attachments no longer bump the owner either
+  (`BumpWornGeometryLocked`). The dynamic build's early filter now also admits worn glTF-animated meshes,
+  which the overlay already skipped, so they had not been drawn at all. London City, settled 15 s windows,
+  before → after: remote overlay builds 70 → 3, remote upload time 470 → 10 ms, mean mesh-upload stage
+  8.8 → 4.7 ms, render 47.7 → 40.7 ms; 36 prims marked, 1,154 changes absorbed by the dynamic mesh (30k → 33k
+  vertices, last build 24 → 15 ms). Test `ScriptAnimatedWornPrimMovesToTheDynamicMeshAndStopsRebuildingTheOverlay`.
+- [x] **G2. The static mesh never stops rebuilding.** Impact **very high** (verified). In the same 30 s the
+  static revision advanced by 2,560 and three full static builds ran: 2.1–2.8 s each, 263 MB allocated, pack
+  2.3 s, 6 cells rebuilt, 288,831 materials assembled. 236 static cell uploads averaged 44 ms on the render
+  thread (max 338 ms; vertex `BufferSubData` average 30 ms). Find what bumps the static revision ~85 times a
+  second in a settled scene (texture re-applications from G1 explain only ~5/s; suspect texture-animation,
+  moving or flexible objects, or avatar attachments counted as static) and make texture-only changes patch
+  batches instead of re-tessellating (D2).
+  *Closed 2026-12-17:* London City, settled 15 s window (Release): static revision +328, 7 static builds at
+  ~109 ms and 14 MB each, 1–5 objects tessellated and 5–10 cells rebuilt per build, 52 cell uploads totalling
+  173 ms. The rest of the churn is genuine scripted content (lights, texture animation, colour). The fixes
+  were the per-object static fragments and content reuse, the presize fix and the legacy-material fix above.
+- [x] **D2. A texture arrival rebuilt 2,666 objects.** Impact **high** (verified, cause to trace). Last static
+  build: 889 ms, 255 MB allocated, `lastStaticReason = texture`, one cell rebuilt, `objectsTessellatedLastBuild`
+  2,666, pack 362 ms, object loop 542 ms, material assembly 85 ms for 114,822 materials. A texture that only
+  changes an alpha classification should re-run batching for the affected faces, not re-tessellate and repack
+  the cell's objects. Also check why one 32 m cell holds 2,666 objects (worn objects or a missing cull?).
+  *Closed 2026-12-17:* texture arrivals advance `TextureAlphaRevision` only when the alpha classification
+  changes, and static cells rebuild from per-object fragments, so only invalidated objects re-tessellate
+  (London City: 1–5 objects per build, ~109 ms). No texture-reason build stood out in the settled windows.
+- [x] **Next submission lever, option (1): base-colour texture arrays.** Compressed square base textures of
+  128–1024 texels upload into `GL_TEXTURE_2D_ARRAY` pages per shape (format, size, mip count; 4 MB first page
+  doubling to 64 MB, up to `GL_MAX_ARRAY_TEXTURE_LAYERS`, 2,048 on ANGLE/D3D11) with `TexStorage3D` and
+  `CompressedTexSubImage3D` (`Controls/WorldTextureArrays.cs`, `WorldViewport.TextureArrays.cs`). The world and
+  shadow programs sample pages on unit 5 through `sampleBaseTexture`; `uMaterialFlags.x` (shadow `uTextureFlags.x`)
+  carries 2 + layer; shader variant key bit 25 folds the test so each variant keeps one base sampler. Opaque
+  static and dynamic draws sort by map class, then page, so draws in one page change only a uniform. Ids sampled
+  as plain 2D (terrain, emissive, particles, projectors, sky, water normal) stay 2D or are demoted once.
+  London City, Release, settled 8 s windows, three rounds each, normal vs one-texture `uvChecker` bound:
+  before (bindab1) scene 16.1–18.0 ms, render 29.7–31.0 ms, ~1,640 binds (unit 0 ~1,620); arrays unsorted
+  (arrays1, 256 layers, 39 pages) binds unchanged (unit 0 335 + unit 5 ~1,040); arrays sorted (arrays2, 2,048
+  layers, 28 pages for 4,855 layers) scene 10.9–11.9 ms, render 21.5–24.4 ms, 881–892 binds (unit 0 ~330,
+  unit 5 ~313), against the checker bound of 8.0–9.2 / 17.1–19.5 ms. Pages held 381 MB with 111 MB unused
+  (open follow-up in `docs/renderer-todo.md`). Arrays-on and arrays-off captures of the same view match
+  (`agent-temp/survey/arrays3`); fixture regression passed. Tests `WorldTextureArrayTests`,
+  `BaseArrayVariantsServeOnlyDrawsWithTheSameBaseSampler`, `WorldAndShadowShadersSampleArraysOnlyInTheModernDialects`.
+- [x] **G5. 1,244 textures stay at preview resolution indefinitely.** Two causes. (1) The texture service kept
+  only 256 completed cache entries, so in a region with 7,000+ textures a preview was evicted right after it
+  completed and `UpdateDemand` never found it to refine (`progressiveRefinements` 0, `textureUpgrades` 0 at
+  London City, with 40 near and 161 large-bucket previews). Entries now outlive their pixels: over the 96 MB
+  byte budget the oldest drop their payload but stay as released entries (decode dimension, preview state,
+  delegates), and entries go only beyond 32,768; each trim works down to 75% so one sort serves many
+  completions (it was a LINQ sort per completion). (2) The "unknown" bucket was a diagnostics artifact: the
+  demand map was cleared at the start of each ~1 s sliced pass, so `/textures` read a half-built pass; it is now
+  double-buffered and swapped on completion ("unknown" 1,613 → 31–66). London City after the fix:
+  `progressiveRefinements` 244, `textureUpgrades` 326, near/large-bucket previews 0, working set 4.1 GB, repeated
+  loads 202. Test `PreviewsCompletedAmongThousandsOfTexturesStillRefineOnDemand`.
+- [x] **E1. Event handling cost.** Impact **medium** (partly fixed). `timers.eventMs` was 18,811 ms for 21,039
+  events in ~160 s (Ahern, Debug). London City profile (Release): object-change handling fell from 15% to 6% of
+  the UI thread after texture/mesh disk-cache work moved to the pool (archive section 12). What remains is
+  `SlSessionService.FlushObjectChanges` → `QueueRenderAssets`: per-object texture/material queueing and
+  `ApplyTexture` when a texture request completes synchronously. Profile again with `dotnet-trace` before
+  changing it.
+  *Closed 2026-12-17:* London City streaming phase (Release, dotnet-trace 20 s from 30 s after world select,
+  ~25 UI-thread samples per second). `FlushObjectChanges` was 12 samples (~2% of the UI thread). Two other costs
+  dominated: (1) `RefreshCloudAppearanceStates` at 13.9% of the UI thread: the 4 Hz universal-bake scan read
+  every face of every worn object for avatars whose universal bakes no worn face uses, which never clears.
+  `WorldAvatarBakeVisibility.CollectUsedBakes` now caches the mask per face-list instance (a
+  `ConditionalWeakTable`; lists are replaced on any material change): 74 → 3 samples. (2) The UI thread blocked
+  ~10% of its time on `_avatarStateLock`, which the animation worker holds for its whole tick: animation-state
+  events, look-at effects, animation asset results, name-tag flushes and sim attachment counts now try the lock
+  and otherwise park their work (`TryEnterAvatarState`/`DeferAvatarState`, latest animation set per avatar),
+  applied by the UI pump once the worker is idle (`timers.animationStatesDeferred`). Wait samples ~10% → 0;
+  `timers.eventMs` grew 1,214–1,257 ms per 20 s window before and 318 ms after. Test
+  `UsedBakesFollowAReplacedFaceList`.
+- [x] **E2. Periodic world ticks on the UI thread.** Impact **medium** (verified). `worldTickMs` 14,
+  `worldLodMs` 22 (`worldMeshLodMs` 17), `worldMissingTextureMs` 14, 636 KB allocated per tick; 25 animation
+  ticks dropped. Each is a visible hitch at 60 FPS. Move the scans to a worker over a snapshot or time-slice
+  them to ≤2 ms per frame.
+  *Closed 2026-12-17:* London City streaming phase (Release): `worldTickMs` 4–6, `worldMissingTextureMs` 4,
+  the LOD/demand pass runs in ≤4 ms slices every 100 ms and drew 3 of 482 UI-thread samples (0.6%) in a 20 s
+  trace while rendering drew 75%. `worldLodMs` (307 ms while streaming) is the sum of a whole pass's per-object
+  steps across its slices, not a per-frame cost.
+- [x] **G8. Animation tick 82 ms.** Impact **medium** (verified, Debug). `animationAvatarMs` 77 for 14 avatars,
+  27 dropped ticks; `worldLodMs` 48. Re-measure on Release; if still high, profile per-avatar posing with
+  2,623 worn objects (attachment transform updates are the likely cost).
+  *Closed 2026-12-17:* Release, London City while streaming: `animationTickMs` 14 on the animation worker
+  (`animationAvatarMs` 4, `animationPublishMs` 6, 34 KB allocated per tick), 62 of 475 pumps dropped because a
+  tick was still running. The UI thread no longer waits on the worker's lock (E1).
+- [x] **E5. Scene submission.** Impact **medium** (verified, Debug). Scene stage 18.7 ms for 394 visible
+  batches: draw 6.3 ms, submit 4.8 ms, setup 1.4 ms, 654 texture binds, 1,156 material-uniform calls. Re-measure
+  on Release (B1) before working on it; the existing "fewer texture-change events" and "instanced/merged
+  submission" items below remain the levers.
+  *Closed 2026-12-17 (superseded):* Release, London City, ~2,150 batches per main pass: scene 10.9–11.9 ms,
+  ~885 texture binds (base-colour texture arrays, this section). Further submission work is tracked in
+  `docs/renderer-todo.md` under "Next submission lever" and "Instanced/merged batch submission".
+- [x] **G3. Scene submission at 2,600 batches.** Impact **high** (verified, Debug). 107 ms per frame, 2,275
+  texture binds and 11,223 material-uniform calls. 655 fullbright, 273 glow and 454 transparent batches
+  (388 static runs from 219 material keys). Re-measure on Release (B1), then apply the texture-change and
+  merged-submission items below; 1,808 sorted opaque static draws for 26 cells suggests many small prims with
+  unique textures, where texture arrays or atlasing of small textures would pay.
+  *Closed 2026-12-17 (superseded):* Release, London City, ~2,150 batches per main pass: scene 10.9–11.9 ms,
+  ~885 texture binds (base-colour texture arrays, this section). Further submission work is tracked in
+  `docs/renderer-todo.md` under "Next submission lever" and "Instanced/merged batch submission".
+- [x] **G4. Shadow, reflection and HUD cost scale with the scene.** Impact **high** (verified). 16.5 + 17.7 +
+  12.7 ms per frame for directional shadows, spot/point shadows and the mirror/water reflection; the point
+  pass drew 647k triangles. HUD 7.2 ms. Cap these by time budget (skip or stagger captures when the frame is
+  already over budget) and drop to cheaper settings automatically.
+  *Closed 2026-12-17 (superseded):* those figures were Lusk on Debug. Release, London City, settled: directional
+  shadows 1.2 ms, spot/point shadows 0.7 ms, probe capture 1.1 ms, mirror 0, HUD 0.5 ms CPU per frame. The
+  remaining cascade-refresh policy work stays in E3.
+- [x] **C4. Impostor bake stalls.** Impact **medium** (verified). `impostors.maxBakeMs` 954 ms, 46 slow bakes;
+  the last slow bake spent 13.8 ms in a single draw nine frames after an arena upload, i.e. the driver
+  finishing the 143 MB buffer copy. C1 should remove most of it; otherwise defer bakes until the arena has
+  been drawn once.
+  *Closed 2026-12-17:* London City (Release): 352 bakes, worst 39 ms (was 954), 74 over the 10 ms slow mark;
+  175 bakes were deferred while uploads ran (`impostors.deferredForUpload`), and the remote arena now rebuilds
+  ~3 times per 15 s (G9, C1).
+- [x] **B3. Live GPU-bound check not done.** The live A/B (render scale, debug view, shadows, impostors with the
+  GPU counter) ran with the Chat tab selected and captured nothing. Re-run `agent-temp/perf-audit/live-gpu.ps1`
+  after `selectWorld`. Live Ahern showed a 83 ms frame interval with 36.5 ms CPU render (Debug) and a 43.6 ms
+  gap between render callbacks; whether that gap is GPU or UI-thread work decides between sections A and E.
+  *Closed 2026-12-17:* CPU-bound. London City (Release, 200 s after login, `agent-temp/survey/gpu-bound.ps1`):
+  baseline 21.2 fps, p50 49.3 ms, CPU render 38.2 ms, GPU 3D engine 42.9% (~20 ms/frame); render scale 0.5 cut
+  GPU to 31.4% (~15.5 ms) and left the interval at 49.3 ms. Later windows of the same run (debug view 3 onward)
+  collapsed to 1–11 fps with CPU render 80–490 ms and are not usable; repeat them separately if needed. Section
+  E (CPU) stays the priority.
+- [x] **D1. Stop tessellating through `WorldVertex[]`.** Impact **high** (verified by `/allocations`; the
+  shared-list pre-size share is fixed, archive section 12: London City settled 565 → 180 MB/s). During
+  streaming the top allocations were LOH `WorldVertex[]` 108 MB/s, `byte[]` 52 MB/s, `uint[]` 23 MB/s and
+  `WorldVertexSkin[]` 11 MB/s, all on worker threads. Every LOH allocation counts toward gen2. Tessellate
+  straight into pooled or arena-backed packed buffers (44 B static, skinned layout for avatars), or at least
+  rent the intermediate arrays. This is the same root as the two existing items below ("fragment arrays
+  contend", "cell reassembly allocates").
+  *Closed 2026-12-17 (superseded):* London City streaming trace (`agent-temp/survey/trace8`): `WorldVertex[]`
+  34 MB in 21 s (1.6 MB/s), `uint[]` 35 MB, `WorldVertexSkin[]` 9 MB; `byte[]` (texture decode, cache reads,
+  mips, BC output) is 78% of 1,575 MB. Packed static-cell assembly rents (`RentOrAllocatePacked`). Texture-side
+  allocation is tracked in D8/D9.
+
+### Fused mip chain for compressed textures (2026-12-17)
+
+`WorldTextureAssetService.CompressWithMipChain` box-filters each mip into one of two pooled buffers and
+compresses it immediately, so a texture that gets a BC/ETC2 chain no longer allocates (or carries) its RGBA mip
+levels. Before, `BuildMipLevels` allocated 153 MB in 21 s of London City streaming (9.7% of all bytes) for mips
+the scene dropped at apply time. Output is byte-identical to the separate path
+(`FusedMipChainMatchesSeparateMipsThenCompression`). Textures that do not compress keep `BuildMipLevels`; data
+textures that upload as RGBA from a compressed asset regenerate mips with `glGenerateMipmap`, as warm
+disk-cache loads (version-4 entries have no RGBA mips) already did.
+- [x] **B2. Decide the shipping runtime configuration.** Impact **medium** (investigate). No
+  `runtimeconfig` options are set: workstation concurrent GC, default tiering. Try and measure on Release:
+  `TieredPGO` (default on) with `TieredCompilation` quick-jit-for-loops/OSR settings for load-time loops,
+  ReadyToRun for start-up, `System.GC.Concurrent`, and a larger gen0 budget (`GCgen0size`) so 100–400 MB/s
+  build churn causes fewer gen0/gen1 collections. Server GC is probably wrong on 4 cores with 16 GB; measure
+  before rejecting. Document how the user launches the viewer (a Debug `dotnet run` pays all of B1 every day).
+  *Closed 2026-12-17: keep the runtime defaults.* London City (Release, `agent-temp/survey/gc-ab.ps1`, 150 s
+  settle, 30 s window, one launch per config): default 21.6 fps, p95 69 ms, CPU render 37 ms, gen0/1/2 14/9/7;
+  `DOTNET_GCgen0size=0x4000000` 9.4 fps, gen0/1/2 9/6/6; `DOTNET_gcConcurrent=0` 7.9 fps, 7/7/7. CPU render
+  rose 2.5–3× in the later launches (throttling suspected), but no setting showed a benefit: a larger gen0
+  budget only cut gen0 collections 14 → 9. The lever is the 7 gen2 collections per 30 s, triggered by LOH
+  allocation (texture decode output, D9). Tools and `tools/start-live-viewer.ps1` launch the Release build (B1).
+- [x] **D8. Cached BC textures read RGBA only to drop it.** Impact **medium** (measured 2026-12-17, London City
+  streaming, `trace8` allocation ticks): `DecodedTextureDiskCache.ReadLayeredAsync` allocated 280 MB in 21 s
+  (18% of all bytes), almost all of it the full RGBA of entries that also carry a BC/ETC2 chain. For those the
+  scene keeps only the chain, `HasAlpha`, the alpha-mask verdict and the 1-bit pick mask (`WorldScene.cs:4037`),
+  so the RGBA (about 6× the BC1 bytes) is read from disk, sent to the LOH and dropped at apply. Fix: a version-5
+  entry that stores the verdict and pick mask after the chain, and a read mode that seeks past the RGBA when the
+  host can upload the format. It must be opt-in per request: sculpts (`WorldVolumeMeshBuilder.cs:737`), standard
+  bump maps (`MainViewModel.StandardBump.cs:40`), the wearable compositor and terrain PBR read `.Rgba` from
+  service results, and the service shares one task between callers.
+- [x] **D9. Decoded RGBA output is the largest allocator.** Impact **medium** (same trace):
+  `Jpeg2000Decoder.DecodeRgba` output arrays were 467 MB in 21 s (30%). The RGBA lives until the scene applies
+  the texture (alpha verdict, pick mask, disk-cache write), then is dropped for BC textures. Renting it from a
+  pool needs an owner that returns it after the disk write and apply; the decode-to-BC path could also write the
+  cache entry and build the pick mask on the worker and return the RGBA there.
+  *Closed 2026-12-17 (D8 and D9):* world texture loads are upload-only (`GetAsync(pixelsRequired: false)` from
+  `LoadRenderTextureAsync`, except terrain PBR ids). A compressed version-4 cache entry the context can upload is
+  read without RGBA: the pixels stream through a pooled buffer for the alpha-mask verdict and pick mask, and
+  opaque entries seek past them. JPEG2000 decodes for upload-only loads write into a bounded pool
+  (`TextureImageService` 4 MB × 4 per size, power-of-two byte lengths so rented arrays are exact), which is
+  returned once the BC chain, verdict, pick mask and cache entries (full and preview, the preview write moved into
+  the decode) exist. A pixel caller that meets an upload-only entry reloads it (`texturePixelReloads`). The asset
+  cache's file streams are unbuffered and the decoded cache's use 4 KB (the 64 KB buffers were 133 MB + 63 MB of
+  churn). London City streaming, 21 s traces: `byte[]` 1,230 MB (78% of 1,575 MB, trace8) → 361 MB (31% of
+  1,171 MB, trace10); decode output ~715 MB → 49 MB (pool misses and non-power-of-two sizes); gen2 collections
+  during the window 6 (trace9) → 2. Tests: `UploadOnlyReadsKeepTheChainVerdictAndPickMaskWithoutRgba`,
+  `PixelReadersReloadAnUploadOnlyEntry`, `UploadOnlyDecodesMatchPixelDecodesAndReuseTheirBuffers`.
+- [x] **C2. Full-detail avatar count against screen coverage.** Impact **medium** (investigate). The LOD part
+  is done: worn rigged meshes take one LOD per avatar from `WorldAvatarLodSelector.SelectRiggedAttachmentLod`,
+  which matches `LLVOVolume::calcLOD` (RIGGED branch, `llvovolume.cpp:1517`), `computeLODDetail` and
+  `LLVolumeLODGroup::getDetailFromTan` (checked 2026-12-17). Remaining: the 12 nearest remote avatars stay
+  full detail whatever their size on screen; a full avatar covering a few hundred pixels should be a card.
+  Compare with upstream impostor selection (`RenderAvatarMaxNonImpostors`, `LLVOAvatar::isImpostor`).
+  *Closed 2026-12-17:* upstream does not card small avatars while fewer than `RenderAvatarMaxNonImpostors` are
+  visible: it sorts avatars visible-first, then by pixel area (`llvoavatar.cpp:10830-10866`), and impostors only
+  rank > 12 (`shouldImpostor`, 11168) unless within `1 + half size` of the camera (4521). Ours ranked the built
+  avatars by distance, so avatars behind the camera held full-detail slots while ones in view were cards. The
+  render-time rank (`UpdateImpostorBakes`) now uses `CompareImpostorRank`/`RankImpostorView` (bounding sphere
+  against the view cone, `(halfExtent / distance)²`); the build selection stays distance-based so turning the
+  camera does not rebuild geometry. Live London City, 45° orbit steps: facing the crowd 0 in-view cards with 2
+  out-of-view full avatars; facing away 13 full avatars out of view, 0 in-view cards
+  (`agent-temp/survey/rank2`). Test: `FullDetailRankPutsVisibleAvatarsFirstThenLargerOnScreen`.
+
+### Texture arrays for every power-of-two shape (2026-12-17)
+
+`WorldTextureArrayAllocator.IsEligibleShape` now takes any power-of-two shape from 4 to 1024 texels a side; the
+square 128–1024 shapes keep their 4 MB → 64 MB pages and the rest start at 1 MB / 32 layers, doubling
+(`IsCommonShape`, `RareFirstPageBytes`, `RareFirstPageLayers`). London City census (Release, 200 s settle,
+`agent-temp/survey/census1` → `census2`): unit-0 binds 334 → 69, base-array page binds 362 → 501 (pages 31 → 99),
+total binds per pass 1,070 → 942; last-frame submit 15.8 → 8.6 ms (single frames, different launches). Page
+bytes 539 → 515 MB, unused 165 → 143 MB. Fixture render regression passed; a live screenshot matches the
+earlier arrays-off capture of the same view. The bind census (`LIBFOPSLOP_BIND_CENSUS=1`) now reports base,
+normal and specular shapes and tags arrayed ones. Tests: `PowerOfTwoShapesUpTo1024UseArrays`,
+`RareShapesStartWithSmallPagesAndGrow`.
+
+### D10. Per-snapshot lookup tables off the LOH (2026-12-17)
+
+Every published snapshot built a `Dictionary<uint, WorldSceneObject>` over ~15k objects (~420 KB of entries on
+the large object heap) and a `TransformCache` whose `ConcurrentDictionary` nodes were ~100 bytes per resolved
+object. `WorldSnapshotIndex.ObjectsByLocalId` now returns a `WorldLocalIdIndex`: an open-addressed table of
+source positions (Fibonacci hash, linear probing, 64 KB chunks, last duplicate wins like the indexer), read-only
+after construction and implementing `IReadOnlyDictionary`. The transform memo keeps a position-to-slot map
+(4 bytes per object, allocated on the first store) into densely appended 256-matrix chunks (16 KB); a slot is
+published after its matrix is written, and racing writers waste a slot but store the same value. (A first
+version indexed chunks by position, which allocated every 1024-entry chunk a sparse build touched: 103 MB of
+chunks against 22 MB of index tables in trace12.) An object from another snapshot resolves against this
+snapshot's ancestors without being memoized (the old cache overwrote the shared entry). London City streaming
+traces, 21 s: trace10 index ~46 MB on the LOH + ~64 MB of memo nodes; trace13 index 13 MB + memo ~11.5 MB, all
+gen0 (snapshot counts differ between runs, so compare the memo:index ratio: ~1.4 nodes → 0.9). Not done:
+coalescing snapshot publication (trace12 rebuilt the index ~8 times a second while a crowd arrived). Tests:
+`WorldLocalIdIndexTests`.
+
+Same day: avatar bakes load upload-only too (`GetAvatarBakedAsync(pixelsRequired: false)` from
+`LoadAvatarBakedTextureAsync`; the scene already released bake pixels after apply). Direct (unpooled) JPEG2000
+output fell 75 → 36 MB per 21 s; live: 250 bakes applied, 0 `texturePixelReloads`, self-avatar 1024 bakes
+render correctly.
+
+### Slim decoded-texture cache entries (2026-12-17)
+
+The decoded cache (1 GiB) thrashed in London City: every compressed `LFTEX004` entry kept the RGBA base level
+(4 B/px) next to a BC chain under 1 B/px, so the region's working set did not fit, and each visit re-decoded
+and rewrote ~190 textures a second (trace14: `DecodeAssetBytesAsync` 9.8% and `DecodedTextureDiskCache.WriteAsync`
+5.7% of all CPU samples, 26k textures still pending after 80 s). Upload-only loads now write `LFTEX005`
+entries: header with the alpha-mask verdict and pick-mask length, the packed 1-bit pick mask, then the
+length-prefixed BC levels (~5× smaller). Pixel loads keep writing v4, and a v5 entry reads as a miss for a pixel
+caller or a context that cannot upload its format. Second warm run (trace16): textures done at 60 s 2,728 →
+9,083, `texturesPending` 0 at 80 s, decode 9.8% → 2.0% and cache writes 5.7% → 1.0% of samples in the 20 s
+window. Tests: `SlimEntriesKeepTheChainVerdictAndPickMaskAndMissForPixelReaders`; the classes that set
+`WorldTextureCompressionSupport.BcAvailable` now share a non-parallel xUnit collection (a pre-existing race that
+the new test exposed).
+
+Rejected the same day: writing entries in place with the magic as a commit marker instead of a temporary file
+plus rename. Opening an existing entry with `CREATE_ALWAYS` cost more than it saved (write-side opens ~1.9k →
+9.5k samples against ~3.9k saved on rename and exists checks). Kept: the directory is created once and a
+successful rename skips the cleanup `File.Exists`.
+
+### Worn objects without geometry (2026-12-17)
+
+`wornWithoutGeometry` was 40 in London City: every one used sculpt type 0 or 128 (LL_SCULPT_TYPE_NONE, plus
+the mirror flag) with a sculpt texture, which our decoder rejected as `SculptTopologyUnsupported`. The official
+viewer accepts it (`LLSculptParams::setSculptTexture`, `llprimitive.cpp:2173`) and builds it through the normal
+sculpt path with clamped edges and the non-sculpt normal rules (`llvolume.cpp:3172-3240, 7308`), which
+`WorldVolumeMeshBuilder` already implements for stitching 0; only the topology gates in
+`SecondLifeAssetMeshDecoder.DecodeSculpt/DecodeSculptMap` and `WorldVolumeMeshBuilder.AddSculpt` refused it.
+Live: `wornWithoutGeometry` 40 → 0 and `meshObjectsWithoutGeometry` 41 → 0, no geometry load failures. Tests:
+`SculptTypeNoneBuildsTheClampedPlaneGridIncludingTheMirrorFlag`, decoder assertions in
+`SculptTextureDecodesTopologyAndHonorsInvertAndMirrorFlags`.
+
+### A5. Composition mode re-test after A1 (2026-12-17)
+
+- [x] **A5. Correct the "bistable compositor cadence" diagnosis.** The 16.7/33 ms flip recorded in the archive
+  was read as an Avalonia timer problem because GPU utilisation was "only" 55–64% — but 60% of a 33 ms frame is
+  ~20 ms of GPU work, which cannot fit in 16.7 ms. The flip is a vsync-locked renderer whose GPU cost straddles
+  one refresh. `Win32CompositionMode` A/B (fixture, Release): default 27 FPS, `LowLatencyDxgiSwapChain` 37 FPS
+  (half the frames under 20 ms), `DirectComposition` 23 FPS. Re-test composition modes after A1; consider
+  `LowLatencyDxgiSwapChain` only if nothing in the UI needs window transparency.
+  *Closed 2026-12-17.* `LIBFOPSLOP_COMPOSITION` (`Program.ApplyCompositionOverride`) now switches modes without a
+  code change. Fixture (Release): default, `lowlatency`, `dcomp` and `swapchain` all hold 16.7 ms (59.8–59.9
+  FPS, render ~2.2 ms) and `redirection` 17.0 ms (p95 22.2), so the 27-vs-37 FPS split was the pre-A1 GPU cost
+  straddling a refresh. London City back to back (`agent-temp/a5/composition-live.ps1`): default 22.4 / 17.8
+  FPS vs `lowlatency` 24.9 / 14.9 FPS, following the CPU performance level (60–71% vs 50–64%), not the mode; the
+  frame interval is render time plus ~9–11 ms in every mode. Default composition kept (window transparency
+  stays available).
+
+  A5 addendum (same day, `agent-temp/a5/gap-probe.ps1`, 240 frames): the ~11 ms between render time and frame
+  interval is vsync wait, not UI-thread work. 187 frames took exactly two refreshes and 40 three; the
+  vsync-rounded render time averages 33.8 ms against a 35.8 ms measured interval, so real non-render time is ~2
+  ms per frame. Render-time cuts only show up in FPS when they cross a refresh boundary (24 ms → under 16.7 ms).
+
+### D7. Compact decoded mesh storage: measured, not worth it (2026-12-17)
+
+- [x] **D7. Compact decoded mesh storage.** Impact **low–medium for memory** (by reading). `WorldObjectMesh`
+  keeps `Vector3[]` positions and normals, `Vector2[]` UVs and `uint[]` indices (72 MB for 1,873 meshes).
+  The asset format is 16-bit; keep `ushort` indices for sub-meshes under 65,536 vertices and consider
+  quantised normals.
+  *Closed 2026-12-17 without a change.* London City (Release, 150 s, `agent-temp/a5/gap/memory.json`): 9,186
+  unique decoded meshes hold 35 MB (`meshAssets.meshBytes`) plus 21 MB of sculpt maps. 16-bit indices save ~2
+  bytes per index and oct-encoded normals 8 bytes per vertex, about 10 MB in total, against touching every
+  `WorldObjectMesh` consumer (builders, picking, physics shapes, flexi, static cells). The managed memory that
+  matters is texture payloads and heap fragmentation (D4/D5).
+
+### A3. Overdraw: static depth pre-pass (2026-12-17)
+
+- [x] **A3. Reduce overdraw: sky after opaque, front-to-back or depth pre-pass.** Impact **high until A1
+  lands, medium after** (investigate). The sky draws first (0.94 ms GPU) and is then mostly overdrawn; draw it
+  after opaque geometry with depth test at the far plane. Opaque static draws are texture-sorted across cells,
+  which defeats early-Z. Measure overdraw first (additive debug view), then try (a) coarse front-to-back by cell
+  with texture sort inside a cell, or (b) a depth-only pre-pass with `GL_EQUAL` colour pass (the shadow program
+  is a ready depth-only shader). With an expensive pixel shader a pre-pass usually wins; re-measure after A1.
+  *Done 2026-12-17.* London City (Release, `agent-temp/a3/`): the GPU scene stage was 12–19 ms; at
+  `renderScale` 0.5 it fell to 6.5–8.9 ms, so ~7 ms is per-pixel work. Bounding experiments
+  (`opaqueStaticExperiment`): the static opaque list cost 9–17 ms GPU, redrawing it after a perfect depth pass
+  6.4–7.2 ms, a depth-rejected redraw 1.2–2.8 ms. Strict front-to-back (`opaqueOrder` 1) was worse on both sides
+  (GPU +1.4–2.2 ms, CPU scene +5–11 ms from 3.6x the texture changes). Sky-after-opaque was not pursued: the sky
+  is 0.57 ms GPU and upstream also draws it first (`lldrawpool.h:57-60`).
+
+  Landed: `DrawStaticDepthPrepass` (main view only) lays down depth for the visible opaque arena batches with
+  one depth-only multi-draw before the state-sorted colour pass. Only alpha-mode-opaque, multi-drawable batches
+  (no terrain, water or per-batch model transform, so the fragment shader cannot discard) take part; ranges are
+  back-face culled (the colour pass culls the same faces or fewer); the world and pre-pass vertex shaders share
+  `invariant gl_Position` and the same `uViewProjection * (uModel * p)` chain, and a 1/1 polygon offset keeps
+  pre-pass depth just behind, so LEQUAL accepts the same surface. Index ranges are sorted and coalesced
+  (`CoalesceIndexRanges`): 1,807 batches → ~315 ranges, which took the CPU cost from +5 ms to neutral.
+  Results, four alternating live runs: GPU scene −1 to −5 ms (about −3 ms on average; order-reversed run −1.9,
+  −3.4, −5.1), CPU scene equal or lower, London City pacing unchanged (frames are CPU-limited at two
+  refreshes). Fixture regression passed (mean 0.007); live screenshots with and without match apart from the
+  avatar's idle pose. Switches: `LIBFOPSLOP_DEPTH_PREPASS=0`, `depthPrepass` action;
+  `meshBuilds.staticArena.lastDepthPrepassBatches/Ranges`. Tests: `StaticDepthPrepassTests`.
+
+### A4. Dynamic resolution default: closed, stays opt-in (2026-12-17)
+
+- [x] **A4. Turn dynamic resolution on by default, GPU-driven, until A1 lands.** Impact **medium** (verified
+  that scale 0.5 gives 44 FPS). It is off by default (`worldDynamicRenderResolution`), so the default
+  experience on integrated GPUs is 23–30 FPS. Drive it from the GPU-utilisation estimate or the whole-frame
+  timer query, not CPU render time (CPU render was 3.5 ms while the GPU needed 26 ms).
+  *Closed 2026-12-17 without a change.* The item was conditional on A1, which has landed (and A3 since). The
+  fixture now holds 16.7 ms frames at ~2 ms render in every composition mode; in London City frames are
+  CPU-limited at two refreshes (`agent-temp/a5/gap-probe.ps1`: 187 of 240 frames exactly 33.3 ms), so a lower
+  render scale rarely crosses a refresh boundary while costing sharpness. The official viewer has no dynamic
+  resolution, only the fixed `RenderResolutionDivisor` (default 1, `settings.xml:9596`). The GPU-driven
+  controller stays available through `worldDynamicRenderResolution` and the `dynamicResolution` action.
+
+### E6. Dedicated render thread: measured, not worth it now (2026-12-17)
+
+- [x] **E6. Consider a dedicated render thread.** Impact **high, large change** (investigate after B1 and B3).
+  A render thread with its own GL context would decouple frames from UI work (E1, E2). Measure first how much
+  of the live 43.6 ms render gap is UI work rather than GPU wait.
+  *Closed 2026-12-17.* The "render gap" is vsync wait, not UI work (A5 addendum above): over 240 London City
+  frames the vsync-rounded render time was 33.8 ms against a 35.8 ms interval, so UI-thread work outside the
+  render callback is ~2 ms per frame, the most a render thread could hand back. It would cost a second GL
+  context sharing every resource, cross-thread hand-off of every scene/upload structure and Avalonia's
+  composition integration. Revisit only if `/frames` shows interval − ceil(render / refresh) rising well
+  above ~2 ms.
+
+### E7. Glow mask redraws every blended face: done (2026-12-17)
+
+- [x] **E7. Glow mask redraws every blended face.** Impact **medium**. London City (Release): `DrawGlowMask`
+  cost 3.2–4.8 ms CPU per frame for 74 glow draws plus ~230 suppression redraws, 65% of it inside ANGLE's draw
+  call (~7 µs each).
+  *Rejected on the way:* binding fewer maps in the glow passes (no change; kept because it also cuts variant
+  switches); a 32x32 screen-coverage cull of suppression against projected glow bounds (exact, near-plane
+  clipped, kept as `glowScreenCull`, but it skips only 2–5 draws there because three glow batches enclose the
+  view); sorting and merging the suppression redraws by state (calls 236 → 196, time unchanged 2.9 vs 2.8 ms;
+  reverted, the per-call cost does not depend on texture changes).
+  *Done:* the upstream design (`lldrawpoolalpha.cpp:249-254`, emissives `:757-833`). After the opaque phase the
+  main view clears the scene alpha and adds opaque glow (`DrawOpaqueSceneGlow`); blended faces then draw with
+  `glBlendFuncSeparate(SRC_ALPHA, 1-SRC_ALPHA, ZERO, 1-SRC_ALPHA)`, so suppression is free, and glowing blended
+  faces add their own glow right after their draw. Other blends in the window (water, particles, avatar joint
+  passes) keep the alpha with `ZERO, ONE`, which matches what the old pass suppressed. Once the transparent lists
+  finish, overlays restore colour masks without alpha (`RestoreSceneColorMask`) until the glow mask, which now
+  only adds particle glow. Frames that draw the water-exclusion alpha mask keep the separate pass (open as E8).
+  *Measured* (alternating 10 s windows, `agent-temp/glow/sceneglow-ab.ps1`): `glowMaskMs` 2.23/2.16/2.76 →
+  0.24/0.57/0.15 ms with suppression draws 225 → 0; `sceneMs` unchanged within throttling (11.59/11.14/15.12
+  vs 11.65/14.48/15.11). Screenshots with the clock frozen differ between modes less than between two shots in
+  the same mode (mean abs 0.67 vs 2.29 from animation). Fixture regression passed (the fixture always takes the
+  fallback path because it shows the exclusion mask). Switches: `LIBFOPSLOP_SCENE_GLOW=0`, `transparentOrder`
+  `sceneGlow`; `drawStats.transparentOrder.sceneGlow*` counters.
+
+### G6. Flexible flag brightness jumps between frames: done (2026-12-17)
+
+- [x] **G6. Flexible flag brightness jumps between frames.** Impact **low–medium, rendering bug**. The waving flag
+  at the Lusk entrance was evenly lit in some frames and much darker in others.
+  *Cause:* the directional cascades are cached and refreshed on one frame in three (outer tiles in rotation),
+  while the flexible mesh swaps on nearly every frame. A flag drawn against a tile captured with its earlier pose
+  shadows itself wherever it has swung away from the light. Official renders every cascade each frame.
+  *Reproduced offline:* new `wind` diagnostics action (uniform region wind) alternating ±4 m/s on the fixture's
+  flexible prim (local id 104), camera at (132,122.5,24.2) → (132,126,22.6), `agent-temp/g6/fixture-gust.ps1`.
+  The large brightness swing between gust directions is the flag curling away from the sun and is identical with
+  `directionalShadows` off; the bug is the extra 22% dark frames at the same gust direction: 3 of 12 at the default
+  cadence, 0 of 12 with `shadowCadence` 1.
+  *Fix:* the dynamic mesh build reports `NearestLooseFlexibleDistance` (loose, not worn, flexible prims). While one
+  is within the near tile (`_shadowSplit` + 4 m) and a flexible swap is pending, off-cadence frames refresh only
+  the near tile from its cached static depth. Fixture with the fix: 0 of 12 dark frames (87 near-flex captures of
+  178); without it, 3 of 12. Live London City has no loose flexible prims in range, so the refresh never fired there
+  and shadow time was unchanged (2.95/3.18/4.73 vs 3.71/3.12/3.40 ms in alternating windows). Switches:
+  `shadowNearFlexible`, `shadowCadence`; `frameLoop.shadowCascades.nearFlexibleCaptures/nearestLooseFlexible`.
+  Not yet seen live on a waving flag (Luskwood is off limits for testing); worn flexible attachments still use
+  the cadence.
+
+### D4. Attribute the native memory: done (2026-12-17)
+
+Original item: **Attribute the ~3 GB of native memory.** Impact **high for memory** (investigate). Working set minus
+  committed managed heap is about 3 GB while GPU textures are 137 MB. Suspects: ANGLE keeping system-memory
+  copies of large buffers (arena `BufferData` of 143 MB, static arena 1 M vertices / 4 M indices), render
+  targets (2048² shadow atlas, HDR scene, half-res copies, probe cubes, impostor bakes), Skia, and staging
+  copies on shared-memory iGPUs. Use VMMap (Microsoft Sysinternals) and the `\GPU Process Memory` counters.
+  Measured 2026-12-17 (London City, Release, 200 s, `agent-temp/survey/native-mem.ps1`, `mem1`): working set
+  4,208 MB, private 4,155 MB, GC committed 2,468 MB (heap 2,219, fragmented 878), so ~1.7 GB is native. GPU
+  Process Memory shared usage is 901 MB, which matches GPU textures (315 MB 2D) plus array pages (~515 MB) plus
+  buffers and targets, so most of the native remainder is D3D allocations; ~0.8 GB is still unattributed (ANGLE
+  CPU shadows, Skia, stacks). Managed: the census accounts ~0.7 GB of 1.77 GB live (scene textures 315 of
+  which 278 MB are compressed payloads of textures never uploaded: 10,538 demanded vs 1,286 drawn; static cell
+  cache 104, avatar fragments 99; scene objects ~125: decoded meshes 35, sculpt maps 21, 117k distinct interned
+  materials ~47 for 1.08M face slots, object records ~21. The earlier "mesh assets 406" figure charged every
+  face slot a full material record; `/memory` `meshAssets.uniqueMaterials` now counts each record once).
+  *Inactive payloads done 2026-12-17*: the "never uploaded" payloads were textures that object demand loads but no
+  active mesh draws (worn attachments of avatars shown as impostor cards, culled linksets; `/textures?inactive=1&users=1`),
+  so they never reached the post-upload release. The scene now evicts a reloadable undrawn texture after 20 s
+  (official `max_inactive_time`, llviewertexturelist.cpp:1039) behind the existing inactive-evicted gate. London City
+  A/B, 180 s each, back to back: undrawn held bytes 210 → 53 MB, 3,696 evicted (176 MB), 11 reloaded on return, GPU
+  texture count unchanged (6,905 vs 6,720). Remaining lever: the gen2 fragmentation (D5) and the ~0.8 GB of
+  unattributed native memory (needs VMMap).
+
+Result (London City, Release, 180 s, `/nativememory`, no external tool: `VirtualQuery` over the address space,
+`HeapSummary` per Win32 heap, GC committed from `GC.GetGCMemoryInfo`):
+
+| Run | Private | GC committed | Win32 heaps | Other private (VirtualAlloc) | GPU Process Memory shared |
+|---|---|---|---|---|---|
+| A | 4,088 MB | 2,495 MB | 542 MB | 1,027 MB | 887 MB |
+| B | 4,112 MB | 1,485 MB | 569 MB | 2,021 MB | 1,711 MB |
+
+- "Other private" tracks the GPU Process Memory shared usage: on the integrated GPU, D3D11 resources are process
+  commit (a run of fully committed 73.5 MB private allocations, read-write). It is mostly GPU textures (253 MB to
+  1 GB in these runs) plus render targets, so the lever is the GPU texture footprint, not a hidden native leak.
+- Win32 heaps: one heap holds ~540 MB; ~270 MB of it already exists at the login screen. GL buffer objects total
+  75 MB (static arena 44 + 16 MB), so ANGLE system-memory copies of our buffers are not the cause. Follow-up D6.
+- Undrawn texture payloads (278 MB in the original census) were evicted on a 20 s idle timer, the official
+  `max_inactive_time` (llviewertexturelist.cpp:1039): held undrawn bytes 210 → 53 MB, 11 reloads in 3 minutes.
+  `/textures?inactive=1&users=1` shows which objects use them (worn attachments on impostor-card avatars and
+  culled linksets).
+
+### D5. What holds the rest of the LOH: done (2026-12-17)
+
+Original item: **Find what holds the rest of the LOH.** Impact **medium** (investigate). The `/memory` census
+  accounts for roughly 1.1 GB of a 2.6 GB LOH. Add pool sizes to the census (overlay build pools, static
+  assembly pool, thread-static scratch) and cap or trim them when the scene is idle.
+
+Result: the unaccounted LOH is mostly free space, not live data. `/memory` `managed.gc` in London City (Release,
+server GC, budget level Normal throughout): LOH 900–990 MB after 2 minutes with 300–390 MB fragmentation (33–40%);
+the ClrMD heap walk (`agent-temp/heapwalk`, approved tool) found ~720 MB of live arrays in the whole heap, led by the
+JPEG2000 sample pool (118 MB, 108 component arrays), compressed texture levels (84 MB), texture loads in flight
+(80 MB), static object/cell caches (~90 MB) and Avalonia font tables (36 MB, ten typefaces with fallbacks). Pool
+sizes are visible there; no further census field was needed.
+- The sample pool now also drops after 15 s without a decode (`/memory` `scene.decoderPoolIdleTrims`;
+  `Jpeg2000Decoder.TrimPooledBuffersIfIdle`). London City decodes continuously for at least 4 minutes, so it did not
+  fire there; it releases the pool once a quieter region settles. Shrinking the pool itself would trade the memory
+  for a 4 MB LOH allocation per component decode.
+- LOH compaction stays pressure-driven (`MemoryBudget`): a blocking LOH compaction measured 700–790 ms, too long to
+  run on a timer in a renderer. `System.GC.ConserveMemory` was evaluated earlier and rejected (csproj note).
+
+### E4. Static arena upload spikes: measured, paging not worth it now (2026-12-17)
+
+Original item: **Static arena upload spikes.** Impact **medium** (re-measured 2026-12-17). London City (Release):
+  vertex `BufferSubData` into the arena averaged 1.4 ms over 2,187 cell uploads, worst 44.5 ms, none over 50 ms
+  (`staticArena.uploadSplit`; `vertexSubDataMaxOrdinal`/`MaxBytes`/`Over50Ms` added). One earlier throttled run
+  hit 631 ms once. The stall is not size-bound (150 KB and 740 KB writes both took ~43 ms) and the first write
+  into the fresh 48 MB buffer was cheap (2.6 ms), so it is ANGLE/D3D11 waiting for in-flight frames that read the
+  arena; the arena never grew. A staging buffer + `CopyBufferSubData` only moved the stall into the next draws
+  (2026-12-15). Remaining options: two arena buffers alternated per rebuild generation so writes go to the one
+  the last frames did not read, or defer cell writes while `gpuStagesAverage` shows the GPU is the bottleneck.
+
+Result: tested whether the write cost follows the arena size (the G1 item 2 hypothesis that ANGLE re-synchronises the
+whole buffer after a sub-range write). London City, Release, 150 s each, back to back, new
+`LIBFOPSLOP_STATIC_ARENA_VERTICES` initial-capacity override:
+
+| Arena | Cell writes | Vertex `BufferSubData` average | Max | Over 50 ms |
+|---|---|---|---|---|
+| 1 M vertices (48 MB, default) | 1,371 | 1.01 ms | 37.7 ms | 0 |
+| 8 M vertices (384 MB) | 1,329 | 2.56 ms | 60.4 ms | 2 |
+| 1 M vertices (48 MB, default) | 1,008 | 1.15 ms | 56.4 ms | 1 |
+
+The cost does grow with the buffer, but by 2.4x for 8x the size, and at the default size it is ~1 ms per write
+(about 8 ms per second of render thread while cells stream, ~1% of frame time). Paging the arena into a few-MB
+buffers would save under 1 ms per write and add a VAO key to the opaque sort, so it is deferred until a region's
+arena grows past ~100 MB (G1 item 2). The 38–60 ms maxima do not follow write size (140 KB writes among them) and
+are frame-sync waits.
+
+### F1a. GPU texture budget cliff: done (2026-12-17)
+
+Found while attributing texture reloads (`loadTimeline.textureReloadsRequested`). At quality 1 (auto-selected on
+this iGPU, 1 GB GPU texture budget) London City passed the budget at ~90–120 s, and `TryReduceGpuTextureResolution`
+halved the dimension limit for every texture. Payloads are released after upload, so each halving needed a reload
+per texture, and the new-texture path (a texture that does not fit) halved again before those replacements
+landed: 3 reductions in ~30 s, 1024 → 128 px everywhere, 5,264 reloads, GPU textures 1,015 → 94 MB.
+
+Now (official `LLViewerTexture::updateClass` bias ramp, llviewertexture.cpp:526-585, applied to off-screen faces
+first in `LLViewerTextureList::updateImageDecodePriority`, llviewertexturelist.cpp:969-973):
+- `WorldViewport.SelectGpuTextureCap`: bias 1 caps off-screen textures at limit/8; bias 2 also caps medium/small
+  on-screen ones at limit/4; bias 3 halves near/large ones. Textures without demand (bakes, HUD, sky) count as near.
+- The view model hands its demand buckets to the viewport each frame (`TextureDemandBuckets`, UI thread only).
+- A step waits until the previous one is applied (no active texture above its cap) or 45 s; at bias 3 the old global
+  halving is the last resort. The bias drops one step after 60 s under half the budget. GL out-of-memory forces a step.
+
+London City, Release, back to back: before, 3 global reductions (and 2 in another run); after, 0 reductions in 240 s
+and 320 s runs, bias 1 → 3 over ~80 s, relaxing to 2, GPU textures 500–1,024 MB, ~1,800–2,200 reloads (most from the
+off-screen downscale and its later upgrades). Near pavement stays sharp in screenshots at bias 3.
+
+### F1b. Texture load failures and repeated fetches: done (2026-12-17)
+
+Found from `loadTimeline.textureRepeatedLoads` (assets fetched from the network up to 5–10 times in one London City
+session) and the `texture` events:
+- **Decode buffer pool returned wrong-sized arrays.** `ArrayPool.Create` pools fall back to the next larger buckets when
+  the requested one is empty, so `TextureImageService.RentDecodeBuffer` could hand the JPEG2000 decoder a 2 or 4 MB array
+  for a 1 MB image, and the decoder threw "The output allocator returned an array of the wrong length": 272 failed
+  decodes in 150 s, each retried later with a fresh network fetch and decode while the texture stayed missing. The rent
+  now returns a larger array to its bucket and allocates the exact size. Live: 0 such failures after the fix.
+- **403s were not negative-cached.** The texture fetch raises `HttpRequestException` (with `StatusCode`), not
+  `GridException`, so `MarkRefused` never ran and 28 refused assets were retried on the 5/15/60 s failure backoff
+  (84 failures in 150 s). `WorldTextureAssetService.IsRefusal` accepts both; live: 28 failures, one per asset.
+- **Whole-asset demand decodes were not disk-cached.** When a range "prefix" already covers a small asset, or the server
+  ignores Range, the asset was decoded at the demand size without a cache entry, so every reload went back to the
+  network. Entries are keyed by dimension, so these now write `{id}-{dimension}.rgba`.
+- `textureRepeatedLoads.repeatedNetworkLoads` counts network fetches beyond the first per asset.
+
+### Idle flicker: probe irradiance left depth test off: done (2026-12-17)
+
+User report: standing still, every few seconds a lot of the scene vanished for one frame. Rapid screenshots in
+London City caught 5–13 single-frame events per 90 s, all the same picture: near trees, cut-out facades, lamp posts
+and the worn mesh hair gone, farther buildings showing through. `/frames` draw counts on those frames matched
+their neighbours, every event frame had a probe capture, and turning off impostors or the default probe did not
+help. The new `glStateTrace` showed the main static pass starting with `GL_DEPTH_TEST` off on exactly the frames
+before each captured event. Cause: `UpdateProbeIrradiance` (the cosine irradiance convolution after a probe's last
+face) disabled depth test, blending and depth writes and only restored culling through the cache; the main pass
+never sets depth test itself and inherited it whenever no impostor bake ran in between (a bake's cleanup
+re-enabled it, which hid the bug on most frames). Static opaque geometry then drew in material order without depth
+testing. Fix: the convolution restores depth state, and every scene pass starts from an explicit baseline
+(`ResetScenePassState`: depth test LEQUAL with writes, blend off, back-face culling, caches resynchronised; five
+GL calls per pass). Live: 0 events in 257 screenshots, every traced scene start has depth test on. The earlier
+occlusion-proxy fix (section 12) addressed a different, load-time flicker.
+New diagnostics: `/frames` `frame`, `kindBatches`, `kindTriangles`, `occludedCells`, `cellReplacements`,
+`textureUploads`, `textureEvictions`; `screenshot` events carry `frame`; `glStateTrace`.
+
+### Static layer merging and tint baking: done (2026-12-17)
+
+Renderer-todo "next submission lever" (3). The scene stage was the largest CPU cost in London City (submit ~25 of
+~70 ms render, throttled), and a census (`LIBFOPSLOP_MERGE_CENSUS=1`) showed 1,890 opaque arena draws would drop to
+~1,030 if batches that share an array page and differ only in base texture and tint merged.
+- Tint: static cells move a legacy face's RGB tint into its vertex colours (`BakeStaticTint`); the material keeps
+  white RGB and its alpha, so tint-only differences share one canonical material. Linear PBR factors and water keep
+  the uniform. Static draws 2,105 → 1,980; timing within noise. `LIBFOPSLOP_STATIC_TINT_BAKE=0` turns it off.
+- Layers: assembly orders a cell's opaque batches so materials equal except the base texture sit together, gives
+  them a merge group and slots 0–31, and writes each vertex's slot into the spare fourth normal byte. The world
+  vertex shader reads the slot's layer from `uMergeLayers0-7` (eight vec4 uniforms, so the variant mirroring needs
+  no array support) and the fragment adds it to `uMaterialFlags.x`. The renderer draws a run of one group in one
+  page with consecutive index ranges as one `glDrawElements`; in the main view a gap of culled members whose
+  textures are in the same page is drawn along. `staticLayerMerge` toggles the draw side,
+  `LIBFOPSLOP_STATIC_LAYER_MERGE=0` the assembly side.
+- London City: sorted opaque calls 1,766 → 1,377, 1,281 with gap bridging (6 bridged batches joined ~90 runs).
+  Twelve interleaved 6 s pairs: median saving 1.1 ms submit, 2.0 ms scene, 1.6 ms render per frame (8/12 pairs
+  positive; laptop throttling swung CPU performance 43–103 % during the run). Static geometry is pixel-identical
+  on/off (difference maps show only the animated avatar, sky and an animated neon sign); fixture regression passes.
+- Rejected: a uniform array per merged draw (the variant group mirrors scalar/vector uniforms only and binds them by
+  name), a new vertex attribute (GLES2 contexts stop at index 7) and baking layers into vertices (layers change
+  with texture residency, which would force cell re-uploads).
+
+### HUD capture walked every region object: done (2026-12-17)
+
+G1 item 5. The new `/frames` `meshUploadSplitMs` showed the HUD part of the settled London City mesh-upload stage
+at 4–8 ms (p95) on ~15% of frames. `meshBuilds.hud`: 506 rescans and 3 real rebuilds per window, 1,034 ms of
+capture, 11 ms of signature. While the scene changes (always, in a busy region) the HUD rescans at 4 Hz, and
+`WorldScene.CaptureHud` walked every one of ~15k objects up its parent chain, then made a second full pass to keep
+region order, all under the scene lock (no contention: wait 0.1 ms, hold 915 ms). It now walks down from the
+avatar's HUD attachment roots through the existing child index and returns the subtree in walk order (avatar,
+roots before children). Capture 1,034 → 18 ms per window (~2 → 0.03 ms each); HUD stage per frame 0.71 → 0.00 ms
+average; HUD icons render as before.
+
+### Texture refill and alpha refresh scanned every active texture and batch: done (2026-12-17)
+
+G1 item 5, London City, Release, settled. `frameLoop.flexibleUploadSplitMs` showed each flexible upload at
+5–10 ms, of which ~9 ms was `EnqueueMissingActiveTextures`: every mesh upload (flexible ~3/s, remote overlay,
+self, HUD, static) and every frame with an empty upload queue resolved every active texture (thousands, one
+scene lock and LRU touch each) to find the few that needed uploading. Now:
+- The scene logs every applied texture (`CollectTextureArrivals`, a cursor log like the alpha-arrival log); the
+  idle refill checks only arrivals against the active set, plus a full sweep once a second, when the log was
+  trimmed or cleared, or after a check stopped at the 32-upload cap.
+- Mesh uploads check only the texture ids that mesh did not reference before (`CollectMeshTextureIds`).
+Flexible upload 5–10 → 0.25–0.4 ms average; enqueue time 2,771 → 0.3–0.8 ms per ~200 s window.
+
+`RefreshActiveBatchAlphaModes` then showed as the next cost (0.2–3.2 ms per frame, 4.5–7 ms per walk): every
+alpha arrival walked every batch of every static cell plus the static mesh's union batch list (~20k entries, not
+drawn in cell mode), and a full walk with scene lookups ran every second. Now arrival walks visit only cells whose
+lazily built auto-alpha texture set overlaps the arrivals, the union list is skipped in cell mode, newly installed
+meshes and cells get a one-time check (skipped when their build-time `TextureAlphaRevision`, now carried on
+`WorldMesh` and `WorldStaticCellLayout`, still matches the scene), and the full walk is a 10 s safety sweep.
+Total walk time 2,780 → ~640 ms per window, `alphaModes` 0.04–0.11 ms average per frame; 1,320 of 1,347
+install checks skipped.
+
+Diagnostics added: `/frames` `meshUploadSplitMs`; `frameLoop.flexibleUploadSplitMs`, `textureRefill`,
+`alphaRefresh`, `textureUploadSplitMs`. After this, the upload loop (real ANGLE texture writes) is ~95% of
+`textureUploadMs`.
+
+### In-place static cell patches: done (2026-12-17)
+
+G1 item 5. `frameLoop.staticStageSplitMs` (build apply, whole-mesh streaming, cell uploads, release) put the
+settled London City static slot almost entirely in cell uploads: ~6 rebuilt cells a second at ~2 ms each, with
+the vertex `BufferSubData` 1.15 of 1.41 ms. Of 1,712 assemblies, 608 were Shared (vertex bytes identical to the
+previous assembly) and 539 Patched (same fragment layout, a few objects changed: scripted colour, light and
+texture-animation content), yet every one rewrote its whole vertex buffer (up to 5.4 MB).
+
+Each assembly now carries a `VertexContentSerial` (equal serial means equal bytes) and, for Patched/Shared, the
+base serial it derived from plus `DirtyVertexRanges` from a 1,024-vertex block compare on the build worker
+(which also catches layer-merge slot rewrites; more than 3/4 dirty means a whole write). When the GPU cell's
+serial equals the base and the vertex/index counts match, `TryPatchStaticCellInArena` writes only the dirty
+blocks and the re-sorted indices into the cell's existing arena range and hands the range to the successor.
+Settled 60 s, A/B (`LIBFOPSLOP_STATIC_CELL_PATCH=0`): cell uploads 1,244 → 200 ms, 2.61 → 0.55 ms each, vertex
+bytes written ~175 → 5.4 MB, 320 of 362 uploads patched. `verifyStaticArena` (GPU readback through
+`glMapBufferRange`) found all 64 arena cells (41 MB) byte-identical to their CPU copies after 610 and 822 patches.
+
+Same day, `frameLoop.staticApplySplitMs` (particle sync, selection prune, texture ids, texture enqueue, cell
+cleanup) showed each applied static build spending 5.3 of 5.5 ms collecting texture ids from the static mesh's
+union batch list on the render thread. The build thread now collects them into `PreparedStaticBuild.TextureIds`
+(plus the data/plain subsets) and the render thread only diffs and swaps: apply 5.5 → 1.1 ms, texture ids 0.85 ms.
+
+### Texture array page compaction: done (2026-12-17)
+
+Formerly "Texture array page slack" (deprioritised as low impact). New upload-kind counters
+(`frameLoop.textureUploadKinds`: new, larger, smaller, same-size) showed it is not a memory footnote: once the
+1 GB budget filled (~150 s into London City), each discard-bias step re-uploaded hundreds of textures smaller
+(664 downscales against 671 new uploads in one settled minute). A downscale moves a texture from a 1024 page to a
+512 page and leaves a hole, but page bytes are only freed when a page empties, so the budget stayed full and the
+bias climbed again (0 → 1 → 2 with page bytes 949 MB, 452 MB of them unused layers).
+
+`WorldTextureArrayAllocator.SelectDrainCandidate` picks the page that frees the most bytes among pages at most
+half used, at least 8 MB, whose used layers fit in the free layers of the other pages of their shape. The
+renderer (`UpdateTextureArrayCompaction`, once a second) marks it draining (no new layers), drops its inactive
+textures and re-uploads the active ones into other pages (payloads reload from the disk cache; until then they
+draw from the old layer); the page is deleted with its last layer. Drains start past half the budget when no
+streaming backlog is queued, or regardless past 90%; a bias step waits while a drain runs; a drain is abandoned
+after 60 s or when the other pages fill first. Paired London City runs at `LIBFOPSLOP_GPU_TEXTURE_MB=600`, 270 s:
+compaction on bias 1, 319 downscale re-uploads, 104 MB unused page bytes; off bias 2, 854 downscales, 221 MB
+unused. At the default budget one run reclaimed 126 MB (page bytes 556 → 430 MB) with no bias step.
+Not possible on this ANGLE build: GPU-side moves (no `EXT_copy_image`; `ANGLE_copy_texture_3d` and
+`CHROMIUM_copy_compressed_texture` cannot address compressed array layers).
+
+### Texture upload cost per array layer: investigated, rewrite path avoided (2026-12-17)
+
+Live array uploads averaged ~2 ms per texture (`textureArrays.layerWriteMsAverage`). A render-thread benchmark
+(`textureWriteBench`, synthetic BC1, 8 textures per case, fixture) shows the cost is per GL call, not per byte, and
+depends on whether the mip level was written before:
+
+| chain | array first write | array rewrite | plain 2D new texture | plain 2D rewrite |
+|---|---|---|---|---|
+| 1024 (699 KB, 11 levels) | 0.69–0.81 ms | 3.6–3.9 ms | 0.55–0.56 ms | 2.6–3.1 ms |
+| 256 (44 KB, 9 levels) | 0.38–0.40 ms | 1.9–2.2 ms | 0.38–0.47 ms | 1.9–2.2 ms |
+| 64 (2.7 KB, 7 levels) | 0.26–0.27 ms | 1.5–1.7 ms | 0.30–0.33 ms | 1.5–1.6 ms |
+
+A rewrite costs ~0.2–0.3 ms per level regardless of size: ANGLE's D3D11 backend copies a previously written
+level back from GPU storage into its staging texture before applying any sub-image update, even a full one.
+`WorldTextureArrayPage.TryTake` handed out freed layers before never-written ones; it now takes never-written
+layers first (`FindFresh` prefers pages that still have them). Live London City, 240 s: reused writes cost
+6–13 ms each against ~1.4–1.9 ms for first writes (`reusedWriteMsAverage`/`freshWriteMsAverage`), but only 29–122
+of ~6,800 uploads hit a reused layer under either order, so the live average did not move measurably. Opening a
+new page instead of reusing freed layers while under 75% of the budget was tried and dropped for the same reason.
+The same synthetic bench run inside the live viewer costs 1.5–3x the fixture figures (1024 first write 1.5–2.8 ms)
+with large run-to-run spread, so what remains is ANGLE's CPU-side per-call staging work inflated by contention
+with decode workers and laptop throttling, not a GPU sync. Remaining levers, not pursued: fewer calls per texture
+(the 1x1–4x4 tail levels are 2–3 of 11 calls) at a small parity cost, or less decode contention while streaming.
+No `EXT_copy_image` on this ANGLE build, so resident textures cannot be moved or downscaled on the GPU the way
+`LLImageGL::scaleDown` does (`llrender/llimagegl.cpp:2605`).
+
+### Plain 2D textures in the texture budget: attributed (2026-12-17)
+
+`textureCache.textureArrays.plainCensus` classifies every resident texture outside the array pages by why it is
+plain (data map, environment, plain-only caller, demoted, uncompressed, non-power-of-two, over 1024). London City
+at 200 s: 813 MB of `gpuTextureBytes`, 572 MB in array pages, 241 MB plain, of which 232 MB are 635 normal and
+specular maps (all block-compressed; 325 at 1024 a side hold 213 MB), 6.7 MB uncompressed, 1.4 MB plain-only
+callers and 0.4 MB environment textures. Plain textures have no page slack, so nothing is wasted there; data maps
+shrink only with a per-texture desired resolution (F1), and arraying them is the bind-count lever (samplers), not
+a memory one.
+
+### Texture arrival latency (F1 "attribute a cold-cache arrival"): done (2026-12-17)
+
+`loadTimeline.textureLoadTrace` stamps each world texture's first load from request to first GPU upload. London
+City, Release, 150 s after selecting the world, fresh cache directories for the cold run (p50 ms):
+
+| | queue | fetch | decode wait | decode | referenced | upload | total |
+|---|---|---|---|---|---|---|---|
+| cold, network | 68,049 | 81 | 112 | 30 | — | 1,640 (apply to GPU) | 70,983 |
+| warm before, cache | 43,703 | — | — | — | — | 43,576 (apply to GPU) | 89,396 |
+| warm after, cache | 8 | — | — | — | 70,680 | 196 | 70,984 |
+
+Findings and fixes:
+- Cache hits waited behind network loads. A download slot was held through the decode-slot wait, the adaptive
+  window shrank as decodes queued, and a 7 ms disk read sat 43 s in the queue. `DecodedTextureDiskCache` now keeps
+  an index of cached world assets (built from the directory listing in the background, updated on writes and
+  trims) and `WorldTextureAssetService` routes listed assets to a 4-slot disk-cache lane. A lane load that would
+  fetch throws `CacheLaneMissException` before any network work and goes back to the network queue. Without that
+  requeue, 329 misses decoding inside the lane held it for most of the run.
+- The cache holds one file per dimension, and demand moves textures between dimensions between visits. ~10,000
+  warm first loads found only a smaller decode (2,057 entries were 128 px previews) and fetched and decoded the
+  asset again. `TryReadLowerCachedAsync` now returns the largest smaller cached decode as a preview, which the
+  existing refine path upgrades (refinement and demand upgrades never accept a smaller decode). The official
+  viewer likewise shows a cached discard level before fetching more.
+- The 1 GB decoded cache held ~4,500 of the 10-15k textures London City demands. The default is now 4 GB
+  (`LIBFOPSLOP_DECODED_TEXTURE_CACHE_MB`), against the official viewer's ~4 GB texture share of `CacheSize` 6144 MB
+  (`app_settings/settings.xml`).
+- Dimension probes opened ~67k missing files per warm login. The index now records which dimensions and kinds
+  exist per asset (`IndexBit`), so reads skip absent files: 64-70k skipped, 32-36 not found.
+- Slim (BC-only) entries were refused until the World view's GL context confirmed BC, so ~1,000 early warm reads
+  went to the network. They are now read before confirmation on hosts that have not reported "no S3TC"
+  (`CanUploadOrUnconfirmed`, the same assumption the decode workers make).
+
+Result, warm London City at 150 s: 6,958-6,993 textures resident (3,377 with the first lane version and no
+requeue), 386 decodes (548 before the BC fix), 1 lane miss of 10,900.
+
+Fetch window: a download slot used to cover probe, fetch and decode, with a 4-16 window adapting on end-to-end time.
+The official viewer keeps fetch concurrency separate from decode, with up to 40 texture requests in flight without
+pipelining and 100 with it (`lltexturefetch.cpp:231-234`). A slot now ends when its fetch completes
+(`ReleaseSlotAfterFetch`), the window (4-32) adapts on fetch time, and new fetches wait while 48 fetched codestreams
+await decode.
+
+A cold CPU trace taken under the old scheme (`dotnet-trace`, 20 s at 40 s in) put the JPEG2000 pipeline at ~15% of
+samples and BC compression at ~4%, with idle pool threads at 32%. Under the new scheme the window runs at 32 and the
+decode backlog stays full (decode-slot wait p50 1.5 s), so decode CPU is the limit. Three back-to-back cold A/B
+pairs (`LIBFOPSLOP_TEXTURE_FETCH_SLOTS=legacy`) were dominated by thermal drift: the first run of each pair won
+whatever the mode (1,907/1,649 resident at 120 s for legacy-first/new-first, then 576-1,039). The CPU reported 55%
+`% Processor Performance` while idle, so the throughput gain is unmeasured on this machine.
+
+Still open:
+- Cold arrivals are decode-bound (~6 shared work-budget workers; F2 below). The fetch-window change still needs a
+  cool-machine A/B.
+- Every arrival then waits for its geometry (`referenced`), which is object and static-cell streaming.
+
+### Static cell reassembly allocations: closed (2026-12-17)
+
+The item expected ~35 MB of large-object-heap arrays per reassembly. London City, settled (120-200 s), one sample
+every 10 s (`meshBuilds.staticAssembly`): reassemblies are Patched or Shared (0 Full, 2-7 Patched and 0-5 Shared
+cells per build, ~1 build/s), and each build allocates 0.5-5.3 MB (`lastAllocBytes`), with 0.2-9.4 MB served from the
+retired-buffer pool (`lastPooledBytes`). In-place GPU patches (above) also stopped those cells re-uploading. What is
+left is a few MB/s against the 100+ MB/s allocation rates of earlier rounds; full initial builds are dominated by
+tessellation and fragment packing (`lastStaticPackMs`).
+
+### F2. Decode, mesh, protocol and start-up audit: done (2026-12-17)
+
+Cold-cache London City CPU profile (Release, `dotnet-trace` SampleProfiler, 20 s at 40 s after selecting the world,
+`tools/tracewalk cpu`). The texture decode job (`DecodeAssetBytesAsync`) was the largest CPU consumer: JPEG2000
+decode 72% of it (tier-1 code-blocks 62%, DWT 24%), BC compression 28%. Mesh and sculpt decode, UDP receive,
+LLSD and terrain decompression were each at most 0.1% of samples.
+
+Fixed:
+- **BC1 encoder 1.8x faster, bit-identical.** The SIMD path de-interleaved each row with two shuffles and two
+  widenings, re-broadcast the palette per row and pulled indices out lane by lane, and the endpoint search was
+  scalar. One 32-bit lane per pixel now gives channels by mask and shift, the endpoint pixels are the first lanes
+  holding the min/max luma (the scalar loop's strict comparisons keep the first), the palette is broadcast once
+  per block and each row's indices pack with one multiply-and-sum. 600 London City textures (1.5 GB RGBA): 1.69-1.86
+  s → 0.95 s, same output hash; the scalar-vs-SIMD tests still match. In the live profile BC compression went from
+  28% to 8% of the decode job.
+- **No decoder helper threads when the budget is saturated.** `Parallel.For` in tier-1 and the DWT runs on the
+  thread pool outside the world work budget, so during a streaming backlog two threads per large image only
+  spun and oversubscribed: a 6-worker run over 2,627 cached codestreams (cap 1024) used 286-398 s CPU with two
+  threads per large image against 234-288 s with one, for the same wall time. `TextureImageService` now passes
+  one thread unless the budget has an idle slot and nothing waiting (`WorldWorkBudget.HasIdleSlot`); the spin and
+  wait samples under `DecodeCodeBlocks`/`ForRanges` (~9% of the decode job) are gone.
+- **Persistent avatar overlay helpers.** `RunAvatarWorkUnits` started up to three new threads per avatar overlay
+  build (`Thread.StartCore`, 434 samples in 20 s). `WorldHelperThreads` keeps parked helpers that concurrent
+  batches take separately; the caller cancels the helpers' budget waits and waits for them in a `finally`.
+
+Not changed:
+- `Tier1Decoder.AllocateBuffers` clears the code-block data and flags (5% of decode), and the DWT copies each row
+  and column strip before lifting (the memmove under `Decode97`, mostly tile reads from memory). Both follow
+  OpenJPEG (`opj_t1_allocate_buffers`, `opj_v8dwt_interleave_h/v`) and stay for upstream parity.
+- Start-up is 2.8-2.9 s warm (5.1 s on a cold disk) to diagnostics ready. Our code is ~0.4 s of it (XAML, theme);
+  D3D11 device creation is ~0.6 s and the rest is runtime start and JIT. ReadyToRun would need a publish step
+  instead of the `dotnet build` output the tools launch.
+
+### E8. In-pass glow on water-exclusion frames: measured, not needed (2026-12-17)
+
+Frames that draw the water-exclusion alpha mask before the refraction copy keep the separate glow pass (E7), and
+that fallback lacks the particle and classic hair/skirt glow suppression of the in-pass path (parity O15). New
+counters `transparentOrder.sceneGlowPlannedFrames`/`sceneGlowWaterFallbackFrames` (under
+`renderer.meshBuilds.drawStats`), live, Release, 10 s per camera direction after settling: Ahern (coastal)
+981 planned frames, 0 fallbacks; London City 379 planned, 0 fallbacks. The fallback needs a water-exclusion
+surface in view (invisiprims hiding water, e.g. inside boats). Not worth the extra pass ordering until content
+shows it; the counters say when. The idea if it is needed: write opaque glow after `RestoreSceneAlpha`, redraw
+suppression only for the pre-water list and run the post-water list in-pass.
+
+### Merge-group page affinity: tried and reverted (2026-12-17)
+
+Static layer merging draws a merge group's members that share an array page and a contiguous index range as one
+call. London City (Release, settled, `LIBFOPSLOP_MERGE_CENSUS=1`, three 10 s rounds): 1,772-1,784 opaque arena
+draws, 1,178-1,216 merge runs, 957-976 distinct (group, page), 860-870 distinct (group, texture shape), 690-699
+groups. New census fields attribute each run broken at an index gap: `gapOtherShape` 142-145 (a member of another
+texture shape between them), `gapSameShape` 55-63 (same shape, other page), `gapUnarrayed` 1-2, `gapOther` 20-21.
+
+Tried: placement that sends a texture to the page holding a group mate of the same shape (group ids collected on
+the build thread with the static build, pages noted at upload and at apply time for resident members, falling back
+to fresh-first placement). It was used for 2,795 placements, but runs (1,194-1,198 vs 1,178-1,179 without) and
+(group, page) pairs (972-976 vs 959) did not drop. Why: reassembly renumbers groups about once a second, so the map
+churned past a 65k bound within minutes; a texture appears in groups of many cells but has one page; and the
+mates that matter were often resident already in other pages, which only a re-upload could fix. Reverted.
+
+Also tried: ordering members by (size, alpha) instead of size alone, since BC1 and BC3 pages differ. Kept (free and
+correct), but `gapOtherShape` did not move: the shapes that interleave come from uploads at another size than the
+asset (per-texture demand cap and discard bias), which the build does not know.
+
+The remaining lever is to make the uploaded shape predictable at assembly (e.g. one demand cap per merge group) or
+to reassemble a cell when its members' uploaded shapes settle; neither is cheap, against ~200 calls (~2-3 ms).
+
+Material table census: if fullbright, emissive mask, glow, shiny, specular colour/strength/glossiness, environment
+intensity, alpha cutoff and the legacy material id came from a per-slot table instead of the merge key, the
+1,568 mergeable draws would form 749 (cell, page, key) groups instead of 821 (`relaxedGroups`; 747 with opaque and
+masked together, `relaxedAlphaGroups`). Not worth a uniform-table rework: a cell's draw floor is set by how many
+array pages its textures span.
+
+### Material uniform calls (2026-12-17)
+
+London City (Release, settled) issued ~9,200 material glUniform calls per frame for ~2,150 visible batches
+(`drawStats.materialUniformCalls`), with sceneSetup ~3 ms and sceneSubmit ~11 ms. The new per-slot split
+(`materialUniformCallsBySlot`) showed the four secondary UV transforms and their rotations (normal,
+metallic-roughness/specular, emissive, occlusion) at ~4,500 calls: legacy materials mirror the base transform into
+them, so every base-transform change between draws cost ten more calls, though the fragment shader reads each only
+under its map's flag (`uMaterialFlags.y`/`.z`, `uEmissiveTextureEnabled`, `uOcclusionTextureEnabled`).
+
+Changes: those transforms (and `uNormalScale`, `uOcclusionStrength`) are set only when their map is bound
+(terrain's occlusion-unit ramp samples at its own coordinates); `uBaseTexel` only for the emboss bump branch,
+which also skips a texture lookup per draw; and `uTextureScale` + `uTextureOffset` became one `vec4
+uTextureTransform`. Calls per frame 9,171 → 4,818 → 3,528. Two back-to-back A/B pairs swung with throttling (51-88%
+`% Processor Performance`); scaled by it, sceneSetup fell ~40% and sceneSubmit ~25%. The fixture render regression
+passed (the `beam`/`reflection` views vary run to run with or without the change).
+
+Left: `MaterialFlags` (~870, carries the array layer per unmerged draw), the base transform and rotation (~760 and
+~470: unbaked batches interleaved with baked identity ones), then colour/specular/glow (~140-210 each).
+
+### Program switches from 2D base textures (2026-12-17)
+
+`switchesByPass[].keyBits` (new: per variant-key bit, how often it differed across a switch) showed London City's
+transparent pass switching program on ~40% of its draws, glow ~20%, and bit 25 (base texture in an array page
+versus plain 2D) in 59% of transparent switches and most opaque ones. `LIBFOPSLOP_PLAIN_DRAW_CENSUS=1` (new
+`plainCensus.drawnReasons`) put ~64 of ~85 plain-2D base draws per frame on one texture: the blank IMG_WHITE
+(`indra_constants.cpp:53`), which content also sets as the specular map, so it is a data texture and never enters
+an array page. The rest were other data maps used as a base (~22 per frame) and a few uncompressed textures.
+
+Changes: (1) the variant key treats the base-array bit as don't-care for untextured draws (it keeps the bound
+variant's), since `uMaterialFlags.x` is read only behind `x > 0.5`; alone this changed nothing measurable. (2)
+Uploads whose texels are all opaque white (`WorldTextureCompressor.IsOpaqueWhite` on BC1/BC3 blocks, or the RGBA, up to
+256x256) are flagged, and `BindTexture` leaves them unbound as a prim base, specular/ORM, emissive or occlusion
+map; the shader's no-map value is 1.0, so the image is unchanged (live `whiteMaps` capture A/B mean 0.91 against a
+no-op control's 1.07). (3) The opaque state sort's map class (`DrawMapClass`) counts such maps as absent;
+without it static opaque bit-23 switches doubled.
+
+Result, transparent switches per draw 40% → 24.5%, glow ~20% → 14%, static opaque ~0.8% → 0.7%. Back-to-back A/B
+of (1)+(2) (two pairs; `% Processor Performance` 53-63%): render 36.3/43.2 → 27.9/30.5 ms, submit 14.5/15.3 →
+10.7/12.1 ms, about 13-15% after scaling by processor performance. Remaining switch drivers in the transparent
+pass: the in-order emissive (alpha-only mask pass) draws, ~45% of its switches and matching the official
+per-group `renderEmissives` (`lldrawpoolalpha.cpp:843-847`), and map-class changes between depth-sorted neighbours.
+
+### C1. Remote-avatar arena re-uploads: done (2026-12-18)
+
+Original item (renderer-todo C1): each change repacked the whole remote arena, 143 MB per upload and a fresh
+122 MB pack array per build in Ahern. By this round the pack allocation was already gone (direct fragment
+sources plus the retained `LargePackBuffer`: 0.5 MB per build in London City), and always-repack stays the
+default (an orphaning repack averages 1.6 ms, max 8 ms, against 15 ms for one in-place `BufferSubData` on ANGLE).
+The remaining churn was the trigger: London City, settled, 18-20 remote rebuilds per 15 s, all with reason
+`animesh`. Any animesh in the region starting or stopping an animation bumped `AnimeshPaletteRevision`, the remote
+and self overlays rebuilt on it, and the builder folded that revision into the fragment cache's filter key, so
+every cached avatar fragment was dropped and the whole crowd rebuilt. Only worn animesh affects the overlays (they
+leave a worn animesh to the dynamic mesh). Now the builder folds a per-wearer hash of worn animesh ids into that
+avatar's fragment revision, and the self/remote triggers compare `WornAnimeshSignature` (the worn subset of the
+palette keys, recomputed only when the revision moves); the static and dynamic meshes still follow the full
+revision. London City back to back, settled 15 s windows, before -> after: animesh rebuilds 18-20 -> 0, repacks
+18-20 -> 0-1, uploaded ~490 MB -> 0-8 MB, remote build allocation ~250 MB -> 3-26 MB. Test
+`AnimeshPalettesInvalidateOnlyTheWearersFragment`. Per-avatar buffers stay rejected (VAO switch cost, header of
+`WorldViewport.RemoteAvatars.cs`).

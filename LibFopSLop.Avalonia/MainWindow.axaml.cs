@@ -43,7 +43,30 @@ public partial class MainWindow : Window
     private SearchWindow? _searchWindow;
     private UploadWindow? _uploadWindow;
     private MutesWindow? _mutesWindow;
+    private ConversationLogWindow? _conversationLogWindow;
+    private RegionRestartWindow? _regionRestartWindow;
+    private ObjectInspectWindow? _objectInspectWindow;
+    private TeleportHistoryWindow? _teleportHistoryWindow;
+    private BumpsWindow? _bumpsWindow;
+    private ScriptInfoWindow? _scriptInfoWindow;
+    private AvatarRenderSettingsWindow? _avatarRenderSettingsWindow;
+    private PersonalLightingWindow? _personalLightingWindow;
+    private LagMeterWindow? _lagMeterWindow;
+    private PerformanceWindow? _performanceWindow;
+    private EmojiPickerWindow? _emojiPickerWindow;
+    private AutoReplaceWindow? _autoReplaceWindow;
+
+    /// <summary>The open auto-replace settings window, if any (diagnostics).</summary>
+    public AutoReplaceWindow? OpenAutoReplaceWindow => _autoReplaceWindow;
+
+    /// <summary>The open lag meter, if any (diagnostics).</summary>
+    public LagMeterWindow? OpenLagMeterWindow => _lagMeterWindow;
+
+    /// <summary>The open bumps window, if any (diagnostics).</summary>
+    public BumpsWindow? OpenBumpsWindow => _bumpsWindow;
+    private ScriptDebugWindow? _scriptDebugWindow;
     private BeaconsWindow? _beaconsWindow;
+    private SnapshotWindow? _snapshotWindow;
     private ViewerPanelsWindow? _viewerPanelsWindow;
     private AboutLandWindow? _aboutLandWindow;
     private readonly SoundPreviewService _parcelMusic = new();
@@ -114,6 +137,14 @@ public partial class MainWindow : Window
         _hoverTipRefreshTimer.Tick += (_, _) => RefreshHoverTip();
         AddHandler(KeyDownEvent, OnWindowKeyDown, RoutingStrategies.Tunnel);
         AddHandler(KeyUpEvent, OnWindowKeyUp, RoutingStrategies.Tunnel);
+        // Auto-replace runs after the TextBox has inserted the typed text, like LLTextEditor::addChar (:1246).
+        Composer.AddHandler(TextInputEvent, OnChatTextInput, RoutingStrategies.Bubble, handledEventsToo: true);
+        WorldChatComposer.AddHandler(TextInputEvent, OnChatTextInput, RoutingStrategies.Bubble, handledEventsToo: true);
+        ComposerEmojiCompletion = new EmojiCompletionController(Composer, "chat");
+        WorldChatEmojiCompletion = new EmojiCompletionController(WorldChatComposer, "world");
+        ComposerEmojiCompletion.Committed += OnEmojiCompleted;
+        WorldChatEmojiCompletion.Committed += OnEmojiCompleted;
+        StartGamepadPolling();
         // Any input defers the memory budget's idle compaction (a ~1 s pause) until the user stops.
         AddHandler(KeyDownEvent, (_, _) => MemoryBudget.Shared.NotifyUserActivity(), RoutingStrategies.Tunnel, handledEventsToo: true);
         AddHandler(PointerMovedEvent, (_, _) => MemoryBudget.Shared.NotifyUserActivity(), RoutingStrategies.Tunnel, handledEventsToo: true);
@@ -153,6 +184,7 @@ public partial class MainWindow : Window
         Closed += (_, _) =>
         {
             ChatLogService.Flush();
+            (DataContext as MainViewModel)?.SaveConversationLogNow();
             // Inventory cache saves are debounced (5 s quiet / 30 s max); write any pending changes on exit.
             (DataContext as MainViewModel)?.InventoryCache.Dispose();
         };
@@ -169,9 +201,12 @@ public partial class MainWindow : Window
             {
                 WorldViewport.AnimeshPalettes = frameViewModel.AnimeshPalettes;
                 WorldViewport.AnimeshPaletteRevision = frameViewModel.AnimeshPaletteRevision;
+                WorldViewport.TextureDemandBuckets = frameViewModel.TextureDemandBuckets;
             }
         };
         WorldViewport.ObjectContextRequested += OnWorldObjectContextRequested;
+        WorldViewport.PerformanceTuningChanged += (_, update) => _viewModel?.ApplyPerformanceTunerChanges(update);
+        WorldViewport.ScriptErrorIconClicked += (_, objectId) => _viewModel?.OpenScriptDebugFor(objectId);
         WorldViewport.ObjectTouchRequested += OnWorldObjectTouchRequested;
         WorldViewport.ObjectGrabStarted += OnWorldObjectGrabStarted;
         WorldViewport.ObjectGrabMoved += (_, move) => _viewModel?.MoveObjectGrab(move.GrabPosition);
@@ -327,7 +362,22 @@ public partial class MainWindow : Window
         viewModel.AttachmentsRequested += OnAttachmentsRequested;
         viewModel.SearchRequested += OnSearchRequested;
         viewModel.MutesRequested += OnMutesRequested;
+        viewModel.ConversationLogRequested += OnConversationLogRequested;
+        viewModel.RegionRestartWarned += OnRegionRestartWarned;
+        viewModel.ParcelMusicGainChanged += (_, gain) => _parcelMusic.Volume = gain;
+        viewModel.ObjectInspectRequested += OnObjectInspectRequested;
+        viewModel.TeleportHistoryRequested += OnTeleportHistoryRequested;
+        viewModel.BumpsRequested += OnBumpsRequested;
+        viewModel.ScriptInfoRequested += OnScriptInfoRequested;
+        viewModel.AvatarRenderSettingsRequested += OnAvatarRenderSettingsRequested;
+        viewModel.PersonalLightingRequested += OnPersonalLightingRequested;
+        viewModel.LagMeterRequested += OnLagMeterRequested;
+        viewModel.PerformanceRequested += OnPerformanceRequested;
+        viewModel.EmojiPickerRequested += OnEmojiPickerRequested;
+        viewModel.AutoReplaceRequested += OnAutoReplaceRequested;
+        viewModel.ScriptDebugRequested += OnScriptDebugRequested;
         viewModel.BeaconsRequested += OnBeaconsRequested;
+        viewModel.SnapshotRequested += OnSnapshotRequested;
         viewModel.UploadRequested += OnUploadRequested;
         viewModel.AddFriendRequested += OnAddFriendRequested;
         viewModel.GroupInfoRequested += OnGroupInfoRequested;
@@ -748,7 +798,7 @@ public partial class MainWindow : Window
             senderEnd = position;
             AddText($"{message.SenderSuffix[objectMarker.Length..]} ", messageTextBrush, messageBackground);
         }
-        else
+        else if (message.SenderLabel.Length > 0 || message.SenderSuffix.Length > 0)
         {
             AddText($"{message.SenderSuffix} ", messageTextBrush, messageBackground);
         }
@@ -2001,8 +2051,24 @@ public partial class MainWindow : Window
         }, DispatcherPriority.Background);
     }
 
+    /// <summary>Emoji autocomplete on the conversation composer (EP2).</summary>
+    public EmojiCompletionController ComposerEmojiCompletion { get; }
+
+    /// <summary>Emoji autocomplete on the nearby chat bar (EP2).</summary>
+    public EmojiCompletionController WorldChatEmojiCompletion { get; }
+
+    private static void OnEmojiCompleted(EmojiEntry emoji, bool fullCode) =>
+        DiagnosticsHub.Record("emoji-complete", "Emoji shortcode completed.", new { emoji.Character, emoji.Name, fullCode });
+
     private void OnWindowKeyDown(object? sender, KeyEventArgs e)
     {
+        // An open emoji completion list takes its navigation keys before the send/escape handling below.
+        if (ComposerEmojiCompletion.HandleKey(e) || WorldChatEmojiCompletion.HandleKey(e))
+        {
+            e.Handled = true;
+            return;
+        }
+
         if (IsModifierKey(e.Key))
         {
             ApplyModifierTransition(e, pressed: true);
@@ -2127,6 +2193,16 @@ public partial class MainWindow : Window
                     e.Handled = true;
                     return;
                 }
+            }
+
+            if (e.Key == Key.R
+                && e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Shift)
+                && _viewModel is not null)
+            {
+                // menu_viewer.xml Develop > Render Tests > Wireframe: Ctrl+Shift+R, session-only.
+                _viewModel.WorldWireframe = !_viewModel.WorldWireframe;
+                e.Handled = true;
+                return;
             }
 
             if (e.Key == Key.T
@@ -2811,7 +2887,7 @@ public partial class MainWindow : Window
 
         try
         {
-            _parcelMusic.Volume = (float)(ParcelVolumeSlider.Value / 100.0);
+            _parcelMusic.Volume = _viewModel.ParcelMusicGain;
             _parcelMusic.PlayStream(url);
             _viewModel.Announcer.Announce("Parcel music started.", AnnouncementPriority.Polite);
         }
@@ -2827,11 +2903,6 @@ public partial class MainWindow : Window
     {
         _parcelMusic.Stop();
         _viewModel?.Announcer.Announce("Parcel music stopped.", AnnouncementPriority.Polite);
-    }
-
-    private void OnParcelVolumeChanged(object? sender, global::Avalonia.Controls.Primitives.RangeBaseValueChangedEventArgs e)
-    {
-        _parcelMusic.Volume = (float)(e.NewValue / 100.0);
     }
 
     private void OnSignInAgainClick(object? sender, RoutedEventArgs e)
@@ -3088,6 +3159,12 @@ public partial class MainWindow : Window
 
         var isAvatar = request.IsAvatar;
         var hasObject = request.ObjectId != Guid.Empty;
+        // The land and object pies show the pick sphere; avatar, attachment and HUD menus do not (lltoolpie.cpp:1919,1992).
+        if (request.FocusPosition is { } piePosition && isAvatar == false && request.IsAttachment == false)
+        {
+            _viewModel.ShowVisualContextMenuEffect(piePosition);
+        }
+
         var objectName = hasObject
             ? isAvatar
                 ? _viewModel.DisplayNameFor(request.ObjectId, "Resident")
@@ -3358,6 +3435,9 @@ public partial class MainWindow : Window
                         objectName));
                 }
 
+                break;
+            case WorldContextMenuAction.InspectObject:
+                _viewModel.RequestObjectInspect(ResolveSelectedRootIds(request));
                 break;
             case WorldContextMenuAction.EditObject:
             {
@@ -3938,6 +4018,8 @@ public partial class MainWindow : Window
             return;
         }
 
+        // walkToClickedLocation and teleportToClickedLocation both show the pie sphere (lltoolpie.cpp:636,685).
+        _viewModel.ShowVisualContextMenuEffect(request.Position);
         if (request.Teleport)
         {
             RunInBackground(() => _viewModel.TeleportToWorldPointAsync(request.Position));
@@ -4084,6 +4166,278 @@ public partial class MainWindow : Window
         }
     }
 
+    private void OnConversationLogRequested(object? sender, EventArgs e)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        if (_conversationLogWindow is not null)
+        {
+            _conversationLogWindow.Activate();
+            return;
+        }
+
+        _conversationLogWindow = new ConversationLogWindow(_viewModel);
+        _conversationLogWindow.Closed += (_, _) => _conversationLogWindow = null;
+        _conversationLogWindow.Show(this);
+    }
+
+    private void OnTeleportHistoryRequested(object? sender, EventArgs e)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        if (_teleportHistoryWindow is not null)
+        {
+            _teleportHistoryWindow.Activate();
+            return;
+        }
+
+        _teleportHistoryWindow = new TeleportHistoryWindow(_viewModel);
+        _teleportHistoryWindow.Closed += (_, _) => _teleportHistoryWindow = null;
+        _teleportHistoryWindow.Show(this);
+    }
+
+    /// <summary>Applies auto-replace to a chat input after a typed space (only typed text, never paste, as upstream).</summary>
+    private void OnChatTextInput(object? sender, TextInputEventArgs e)
+    {
+        if (_viewModel is null || sender is not TextBox box || e.Text is not { Length: > 0 } typed || typed[^1] != ' ')
+        {
+            return;
+        }
+
+        var text = box.Text ?? string.Empty;
+        var caret = box.CaretIndex;
+        if (_viewModel.TryAutoReplace(text, caret, out var start, out var length, out var replacement) == false)
+        {
+            return;
+        }
+
+        box.Text = string.Concat(text.AsSpan(0, start), replacement, text.AsSpan(start + length));
+        box.CaretIndex = caret + replacement.Length - length;
+    }
+
+    private void OnAutoReplaceRequested(object? sender, EventArgs e)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        if (_autoReplaceWindow is not null)
+        {
+            _autoReplaceWindow.Activate();
+            return;
+        }
+
+        _autoReplaceWindow = new AutoReplaceWindow(_viewModel);
+        _autoReplaceWindow.Closed += (_, _) => _autoReplaceWindow = null;
+        _autoReplaceWindow.Show(this);
+    }
+
+    /// <summary>The open emoji picker, for diagnostics.</summary>
+    public EmojiPickerWindow? EmojiPicker => _emojiPickerWindow;
+
+    private void OnChatEmojiClick(object? sender, RoutedEventArgs e) => _viewModel?.RequestEmojiPicker("chat");
+
+    private void OnWorldChatEmojiClick(object? sender, RoutedEventArgs e) => _viewModel?.RequestEmojiPicker("world");
+
+    private void OnEmojiPickerRequested(object? sender, string target)
+    {
+        if (_viewModel is not { } viewModel)
+        {
+            return;
+        }
+
+        _emojiPickerWindow?.Close();
+        var box = target == "world" ? WorldChatComposer : Composer;
+        var picker = new EmojiPickerWindow(text => InsertAtCaret(box, text), viewModel.EmojiUsage, viewModel.SaveEmojiUsage);
+        picker.Closed += (_, _) =>
+        {
+            if (_emojiPickerWindow == picker)
+            {
+                _emojiPickerWindow = null;
+            }
+
+            box.Focus();
+        };
+        _emojiPickerWindow = picker;
+        picker.Show(this);
+    }
+
+    /// <summary>Replaces the selection (or inserts at the caret) with <paramref name="text"/>.</summary>
+    private static void InsertAtCaret(TextBox box, string text)
+    {
+        var current = box.Text ?? string.Empty;
+        var start = Math.Clamp(Math.Min(box.SelectionStart, box.SelectionEnd), 0, current.Length);
+        var end = Math.Clamp(Math.Max(box.SelectionStart, box.SelectionEnd), start, current.Length);
+        if (box.CaretIndex == 0 && start == 0 && end == 0)
+        {
+            // A composer never focused has its caret at 0; append instead.
+            start = end = current.Length;
+        }
+
+        box.Text = string.Concat(current.AsSpan(0, start), text, current.AsSpan(end));
+        box.CaretIndex = start + text.Length;
+        box.SelectionStart = box.SelectionEnd = box.CaretIndex;
+    }
+
+    private void OnPerformanceRequested(object? sender, EventArgs e)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        if (_performanceWindow is not null)
+        {
+            _performanceWindow.Activate();
+            return;
+        }
+
+        _performanceWindow = new PerformanceWindow(_viewModel, () => Viewport);
+        _performanceWindow.Closed += (_, _) => _performanceWindow = null;
+        _performanceWindow.Show(this);
+    }
+
+    private void OnLagMeterRequested(object? sender, EventArgs e)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        if (_lagMeterWindow is not null)
+        {
+            _lagMeterWindow.Activate();
+            return;
+        }
+
+        _lagMeterWindow = new LagMeterWindow(_viewModel, () => Viewport, () => IsActive || OwnedWindows.Any(window => window.IsActive));
+        _lagMeterWindow.Closed += (_, _) => _lagMeterWindow = null;
+        _lagMeterWindow.Show(this);
+    }
+
+    private void OnPersonalLightingRequested(object? sender, EventArgs e)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        if (_personalLightingWindow is not null)
+        {
+            _personalLightingWindow.Activate();
+            return;
+        }
+
+        _personalLightingWindow = new PersonalLightingWindow(_viewModel);
+        _personalLightingWindow.Closed += (_, _) => _personalLightingWindow = null;
+        _personalLightingWindow.Show(this);
+    }
+
+    private void OnAvatarRenderSettingsRequested(object? sender, EventArgs e)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        if (_avatarRenderSettingsWindow is not null)
+        {
+            _avatarRenderSettingsWindow.Activate();
+            return;
+        }
+
+        _avatarRenderSettingsWindow = new AvatarRenderSettingsWindow(_viewModel);
+        _avatarRenderSettingsWindow.Closed += (_, _) => _avatarRenderSettingsWindow = null;
+        _avatarRenderSettingsWindow.Show(this);
+    }
+
+    private void OnScriptInfoRequested(object? sender, EventArgs e)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        if (_scriptInfoWindow is not null)
+        {
+            _scriptInfoWindow.Activate();
+            return;
+        }
+
+        _scriptInfoWindow = new ScriptInfoWindow(_viewModel);
+        _scriptInfoWindow.Closed += (_, _) => _scriptInfoWindow = null;
+        _scriptInfoWindow.Show(this);
+    }
+
+    private void OnBumpsRequested(object? sender, EventArgs e)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        if (_bumpsWindow is not null)
+        {
+            _bumpsWindow.Activate();
+            return;
+        }
+
+        _bumpsWindow = new BumpsWindow(_viewModel);
+        _bumpsWindow.Closed += (_, _) => _bumpsWindow = null;
+        _bumpsWindow.Show(this);
+    }
+
+    private void OnObjectInspectRequested(object? sender, IReadOnlyList<Guid> rootIds)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        // One details window, retargeted like the build floater.
+        if (_objectInspectWindow is { } existing)
+        {
+            existing.Retarget(rootIds);
+            existing.Activate();
+            return;
+        }
+
+        _objectInspectWindow = new ObjectInspectWindow(_viewModel, rootIds);
+        _objectInspectWindow.Closed += (_, _) => _objectInspectWindow = null;
+        _objectInspectWindow.Show(this);
+    }
+
+    private void OnRegionRestartWarned(object? sender, RegionRestartWarning warning)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        if (_regionRestartWindow is not null)
+        {
+            _regionRestartWindow.Refresh();
+        }
+        else
+        {
+            _regionRestartWindow = new RegionRestartWindow(_viewModel);
+            _regionRestartWindow.Closed += (_, _) =>
+            {
+                _regionRestartWindow = null;
+                DiagnosticsHub.Record("region-restart", "Region restart window closed.", null);
+            };
+            _regionRestartWindow.Show(this);
+            DiagnosticsHub.Record("region-restart", "Region restart window opened.", new { active = IsActive });
+        }
+    }
+
     private void OnMutesRequested(object? sender, EventArgs e)
     {
         if (_viewModel is null)
@@ -4100,6 +4454,47 @@ public partial class MainWindow : Window
         _mutesWindow = new MutesWindow(_viewModel);
         _mutesWindow.Closed += (_, _) => _mutesWindow = null;
         _mutesWindow.Show(this);
+    }
+
+    private void OnScriptDebugRequested(object? sender, ScriptDebugRequest request)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        if (request.Activate)
+        {
+            _viewModel.ScriptDebug.Select(request.ObjectId);
+        }
+
+        if (_scriptDebugWindow is not null)
+        {
+            if (request.Activate)
+            {
+                _scriptDebugWindow.Activate();
+            }
+
+            return;
+        }
+
+        // A new error opens the window without stealing focus (LLFloaterScriptDebug::addOutputWindow, EXT-8040).
+        _scriptDebugWindow = new ScriptDebugWindow(_viewModel.ScriptDebug) { ShowActivated = request.Activate };
+        _scriptDebugWindow.Closed += (_, _) => _scriptDebugWindow = null;
+        _scriptDebugWindow.Show(this);
+    }
+
+    private void OnSnapshotRequested(object? sender, EventArgs e)
+    {
+        if (_snapshotWindow is not null)
+        {
+            _snapshotWindow.Activate();
+            return;
+        }
+
+        _snapshotWindow = new SnapshotWindow(() => Viewport);
+        _snapshotWindow.Closed += (_, _) => _snapshotWindow = null;
+        _snapshotWindow.Show(this);
     }
 
     private void OnBeaconsRequested(object? sender, EventArgs e)

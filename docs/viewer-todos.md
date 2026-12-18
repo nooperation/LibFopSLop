@@ -6,9 +6,59 @@ in the generated `coverage-todos.md`.
 
 ## Current UI work
 
-No open UI work items.
+Official-source scan round 7 (2026-12-18): chat transcripts. Official paths are under
+`D:\libs\viewer\indra\newview`.
+
+- [ ] **CL1. Transcripts are off by default and never shown again.** Official per-account defaults keep a
+  conversation log and transcripts (`KeepConversationLogTranscripts` 2, `LogNearbyChat` 1) and show recent history
+  when nearby chat or an IM session opens (`LogShowHistory` 1; `llfloaterimnearbychat.cpp:206-212,280-290`,
+  `llfloaterimsession.cpp:918,1126`). The loader reads only the last 20 KiB of the file (`LOG_RECALL_SIZE`,
+  `lllogchat.cpp:59,497-530`) and shows it greyed above the new session. Ours: direct IMs already prepend the
+  server's persistent history and group/conference sessions the server's session history (`LoadDirectHistoryAsync`,
+  `HandleChatHistory`). Done 2026-12-18: with logging on, login prepends the last 20 KiB of the newest nearby log
+  as greyed history rows (`ChatLogService.ReadRecentHistory` on the thread pool, `ChatMessage.CreateLogged`,
+  `chat-history` events; `ChatLogWriterTests` cover the newest-file pick, the 20 KiB cut and CRLF lines). Not
+  live-checked, because that needs logging switched on in the user's settings. **Open: the default.** `LogChat`
+  is still off; ask the user before turning logging on by default, since it writes chat to disk.
+
+Official-source scan round 11 (2026-12-18): official floaters and tools with no counterpart here. Rendering
+items from the same scan (PF1, SN1, AL1, NT1) are in `parity-todo.md`.
+
+- [ ] **LT2. Local textures on the remaining channels.** LT1 serves local ids to every texture fetch and swaps them
+  on diffuse faces. Still missing from `LLLocalBitmap::replaceIDs` (`lllocalbitmaps.cpp:393-440`):
+  - legacy normal and specular maps (`updateUserPrims` NORMAL_MAP/SPECULAR_MAP);
+  - light and sculpt textures (`updateUserVolumes`, `:560`); sculpt maps load through `WorldGeometryAssetService`,
+    which does not read local files yet;
+  - wearable layers with a local rebake (`updateUserLayers` `:596`, `doRebake`);
+  - GLTF material textures (`updateGLTFMaterials` `:635`, `LLGLTFMaterial::addLocalTextureTracking`), including
+    the PBR picker's Local mode.
+  Also: the official refuses local ids in uploads and when saving materials to inventory.
+
+- [ ] **JS2. Gamepad: analog turn/look rates and the remaining modes.** JS1 ported LLGameControl's avatar mode over
+  XInput. Still missing (`llgamecontrol.cpp`, `LLAgent::applyExternalActions` `llagent.cpp:5075-5370`):
+  - turn/look speed scaled by `mYawAmplitude`/`mPitchAmplitude` and the per-mode speed factor; ours uses the
+    keyboard rate;
+  - flycam mode: truck/dolly/pan/tilt/boom axes, zoom, orbit;
+  - mouselook mode: shoulder buttons as mouse clicks;
+  - cursor mode (`CONTROL_MODE_CURSOR`, left stick moves the pointer at 1200 px/s);
+  - captive mode, Toggle speak, ESC;
+  - the `GameControlInput` message for scripts (High 32, `message_template.msg:9269`), sent unreliably with
+    growing resends;
+  - the Game Control preferences panel (`llpanelpreferencegamecontrol.cpp`): rebinding, inversion, device
+    options.
+- [ ] **JS3. 3D mice.** The official `LLViewerJoystick` now accepts only 3Dconnexion devices (`acceptInitializedDevice`,
+  `llviewerjoystick.cpp:618-638`) through DirectInput/ndof, for avatar, build and flycam movement. Needs a
+  DirectInput (COM) or raw HID reader; low priority.
+
+- [ ] **SP1. Spell check.** `llspellcheck.cpp` uses Hunspell with downloadable dictionaries. A port needs a
+  Hunspell implementation (a NuGet package such as a managed Hunspell port) and dictionary files. **Ask the user
+  before adding either.**
 
 ## Open verification
+
+- [ ] Live-check script debug routing (SD1-SD3, archived 2026-12-18) on real DEBUG_CHANNEL chat: run
+  `gui-debug-chat-fixture` on build-enabled land, then log the viewer in as the second account (message dropped)
+  and as the owner (Script Debug tab, icon). Blocked: Ahern and Dore are protected land.
 
 - [ ] Verify the exact reported notecard "~Furry~ Sim Info Feb 2019"
       (`3c75a4d6-bdf1-265b-fa88-7b35812f3c75`) once its asset or an account that owns it is accessible.

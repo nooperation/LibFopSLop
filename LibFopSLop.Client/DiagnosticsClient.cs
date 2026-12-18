@@ -8,6 +8,17 @@ namespace LibFopSLop.Client
 
     public sealed record RegionInfoReceivedEvent(SimRegionInfo Info) : ClientEvent;
 
+    /// <summary>
+    /// The agent circuit's health: ping round trip (the official SIM_PING sample, LLCircuitData::getPingDelay), its
+    /// running average, and inbound packets received and counted lost since the circuit opened (a region change
+    /// starts a new circuit).
+    /// </summary>
+    public sealed record CircuitHealth(double? PingMilliseconds, double AveragedPingMilliseconds, long PacketsIn, long PacketsLost)
+    {
+        /// <summary>Lost as a percentage of received, the lag meter's packet-loss figure (llworld.cpp:807-814).</summary>
+        public double PacketLossPercent => PacketsIn == 0 ? 0 : 100.0 * PacketsLost / PacketsIn;
+    }
+
     /// <summary>Read-only region diagnostics: region/estate settings, simulator performance counters and sun time.</summary>
     public sealed class DiagnosticsClient
     {
@@ -19,6 +30,12 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Requests the region/estate information document; anyone may ask, and the reply is matched to the request.</summary>
+        /// <summary>Reads the agent circuit's ping and packet-loss counters; cheap enough to call every frame.</summary>
+        public CircuitHealth GetCircuitHealth()
+        {
+            return _client.GetConnectedSession().GetCircuitHealth();
+        }
+
         /// <summary>Reads the abuse-report categories the simulator offers (AbuseCategories capability).</summary>
         public Task<IReadOnlyList<AbuseCategory>> GetAbuseCategoriesAsync(string? language = null, CancellationToken cancellationToken = default)
         {

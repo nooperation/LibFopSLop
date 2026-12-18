@@ -37,6 +37,13 @@ namespace LibFopSLop.Avalonia.Services
             }
 
             var path = GetPath(assetId);
+            // A miss is the common case on a cold visit: test for the file instead of letting the open throw,
+            // since an exception per uncached mesh is slow on the load path.
+            if (File.Exists(path) == false)
+            {
+                return null;
+            }
+
             try
             {
                 using var stream = new FileStream(

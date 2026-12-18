@@ -511,7 +511,8 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
-        private bool IsCurrent(InventoryFolder folder, InventorySource source)
+        /// <summary>True when the cached copy of the folder matches the folder version given.</summary>
+        public bool IsCurrent(InventoryFolder folder, InventorySource source)
         {
             if (folder.Version is not { } version)
             {

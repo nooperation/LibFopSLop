@@ -177,14 +177,21 @@ public sealed class WorldMeshSkinPaletteTests
     {
         var pose = SecondLifeAvatarGeometryBuilder.CreateDefaultPose();
         SecondLifeAvatarGeometryBuilder.BuildPoseDefaultInto(pose, ReadOnlySpan<byte>.Empty, null);
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < 100; i++)
+        // A per-call allocation shows in every window; a one-off runtime cost (tier-up of the method while the
+        // parallel suite loads the machine, seen once as 4328 bytes) shows in one window only.
+        var allocated = long.MaxValue;
+        for (var window = 0; window < 3 && allocated != 0; window++)
         {
-            SecondLifeAvatarGeometryBuilder.BuildPoseDefaultInto(pose, ReadOnlySpan<byte>.Empty, null);
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            for (var i = 0; i < 100; i++)
+            {
+                SecondLifeAvatarGeometryBuilder.BuildPoseDefaultInto(pose, ReadOnlySpan<byte>.Empty, null);
+            }
+
+            allocated = GC.GetAllocatedBytesForCurrentThread() - before;
         }
 
-        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-        Assert.True(allocated == 0, $"BuildPoseDefaultInto allocated {allocated} bytes over 100 calls.");
+        Assert.True(allocated == 0, $"BuildPoseDefaultInto allocated {allocated} bytes over 100 calls in each of three windows.");
     }
 
     private static Matrix4x4 Invert(Matrix4x4 matrix)

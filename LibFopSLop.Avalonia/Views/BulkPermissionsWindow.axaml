@@ -1,0 +1,44 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="LibFopSLop.Avalonia.Views.BulkPermissionsWindow"
+        Title="Adjust content permissions"
+        Width="460"
+        SizeToContent="Height"
+        WindowStartupLocation="CenterOwner"
+        CanResize="False"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Adjust content permissions">
+  <StackPanel Margin="20" Spacing="10">
+    <TextBlock x:Name="HeadingText" Text="Adjust content permissions" FontSize="19" FontWeight="SemiBold"
+               TextWrapping="Wrap" AutomationProperties.HeadingLevel="1" />
+    <TextBlock Text="Change permissions on these kinds of items inside the selected objects:" TextWrapping="Wrap" />
+    <WrapPanel x:Name="TypePanel" AutomationProperties.Name="Item types" />
+    <StackPanel Orientation="Horizontal" Spacing="8">
+      <Button Content="All" Click="OnAllClick" AutomationProperties.Name="Select every item type" />
+      <Button Content="Clear" Click="OnClearClick" AutomationProperties.Name="Clear every item type" />
+    </StackPanel>
+    <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="12" RowSpacing="4">
+      <TextBlock Text="Group" FontWeight="SemiBold" VerticalAlignment="Center" />
+      <CheckBox x:Name="GroupShareCheck" Grid.Column="1" Content="Share"
+                ToolTip.Tip="Allow all members of the set group to share your modify permissions for this object. You must Deed to enable role restrictions." />
+      <TextBlock Grid.Row="1" Text="Everyone" FontWeight="SemiBold" VerticalAlignment="Center" />
+      <CheckBox x:Name="EveryoneCopyCheck" Grid.Row="1" Grid.Column="1" Content="Copy"
+                ToolTip.Tip="Anyone can take a copy of the object. Object and all of its contents must be copy and transfer permissive" />
+      <TextBlock Grid.Row="2" Text="Next owner" FontWeight="SemiBold" VerticalAlignment="Center" />
+      <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" Spacing="12">
+        <CheckBox x:Name="NextModifyCheck" Content="Modify"
+                  ToolTip.Tip="Next owner can edit properties like item name or scale of this object." />
+        <CheckBox x:Name="NextCopyCheck" Content="Copy" Click="OnNextCopyClick"
+                  ToolTip.Tip="Next owner can make unlimited copies of this object. Copies maintain creator information, and can never be more permissive than the item being copied." />
+        <CheckBox x:Name="NextTransferCheck" Content="Transfer"
+                  ToolTip.Tip="Next owner can give away or resell this object." />
+      </StackPanel>
+    </Grid>
+    <ListBox x:Name="OutputList" Height="120" AutomationProperties.Name="Permission change progress" />
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+      <Button x:Name="OkButton" Content="OK" IsDefault="True" Click="OnOkClick" MinWidth="80" />
+      <Button x:Name="ApplyButton" Content="Apply" Click="OnApplyClick" MinWidth="80" />
+      <Button Content="Cancel" IsCancel="True" Click="OnCancelClick" MinWidth="80" />
+    </StackPanel>
+  </StackPanel>
+</Window>

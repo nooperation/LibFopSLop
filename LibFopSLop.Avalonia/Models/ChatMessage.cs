@@ -182,6 +182,33 @@ namespace LibFopSLop.Avalonia.Models
                 display);
         }
 
+        /// <summary>
+        /// A transcript line read back from a local chat log (CL1): the text exactly as it was displayed when logged,
+        /// with no sender link, drawn in the history colour like the official greyed history block.
+        /// </summary>
+        public static ChatMessage CreateLogged(DateTimeOffset timestamp, string loggedText)
+        {
+            var text = (loggedText ?? string.Empty).TrimEnd();
+            return new ChatMessage(
+                timestamp,
+                Guid.Empty,
+                Guid.Empty,
+                ChatSenderKind.System,
+                string.Empty,
+                string.Empty,
+                text,
+                ChatMessageKind.Nearby,
+                false,
+                true,
+                null,
+                string.Empty,
+                string.Empty,
+                string.Empty,
+                text,
+                "Historic message. " + text,
+                text);
+        }
+
         private static string BuildContextPrefix(ChatMessageKind kind, string? contextName)
         {
             return kind switch

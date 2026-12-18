@@ -24,6 +24,14 @@ with a clear error.
   `CleanPass` (JIT-constant width/height/vsc): corpus best-of-3 37.5 s before vs 38.0 s after (noise), so it
   was reverted. The JIT already folds the per-call `vsc` constants after inlining; remaining ideas need a
   profiler (e.g. PerfView/ETW) on the cleanup loop rather than more source-level variants.
+  *2026-12-18:* `dotnet-trace` (EventPipe, `dotnet-sampled-thread-time`, no elevation) is not usable for this:
+  on the corpus (baseline best 36.5 s) it put 31.8% in `SigPassMqc`, 20.1% `RefPassMqc`, 13.8% `CleanPass` but
+  also 13.7% in `ZeroMemoryNative` under `DecodeCodeBlock` (the per-block `AllocateBuffers` clears). Removing
+  the data clear outright only moved the corpus to 35.9 s (≤1.6%), so EventPipe samples land on the native
+  helper transitions, not where tight managed loops spend time. Real attribution needs ETW kernel CPU sampling
+  (PerfView or WPR, elevated); ask the user first (same approval as D6). Upstream also clears per block
+  (`t1.c:1480,1506`); our whole-tile clear in `DecodeTile` is not upstream (`tcd.c:1287` "no memset") but is
+  worth <1%.
 
 ## Notes
 

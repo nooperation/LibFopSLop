@@ -18,6 +18,18 @@ namespace LibFopSLop.Client
         /// <summary>Region-frame acceleration from the last update that carried it.</summary>
         public Vector3? Acceleration { get; init; }
 
+        /// <summary>
+        /// Angular velocity (rad/s) from the last update that carried it; for avatars this is what
+        /// LLVOAvatar::getCharacterAngularVelocity feeds the fly banking motion.
+        /// </summary>
+        public Vector3? AngularVelocity { get; init; }
+
+        /// <summary>
+        /// An avatar's last CollisionPlane (normal xyz, distance w, region frame; all zero when the simulator reports no
+        /// contact): the surface LLWorld::resolveStepHeightGlobal grounds the standing feet against.
+        /// </summary>
+        public Vector4? FootPlane { get; init; }
+
         /// <summary>Script name-value pairs from NameValuePair or a full ObjectUpdate; avatars use the same store.</summary>
         public IReadOnlyDictionary<string, string>? NameValues { get; init; }
         public IReadOnlyCollection<string>? ReadOnlyNameValues { get; init; }
@@ -83,6 +95,8 @@ namespace LibFopSLop.Client
                                     Rotation = delta.Rotation ?? prior.Entity.Rotation,
                                     Velocity = delta.Velocity ?? prior.Entity.Velocity,
                                     Acceleration = delta.Acceleration ?? prior.Entity.Acceleration,
+                                    AngularVelocity = delta.AngularVelocity ?? prior.Entity.AngularVelocity,
+                                    FootPlane = delta.FootPlane ?? prior.Entity.FootPlane,
                                 }, delta.IsAvatar, packet.Sequence, full: false);
                             }
                         }
@@ -145,6 +159,8 @@ namespace LibFopSLop.Client
                 Rotation = rotation,
                 Velocity = entry.Velocity ?? previous?.Entity.Velocity,
                 Acceleration = entry.Acceleration ?? previous?.Entity.Acceleration,
+                AngularVelocity = entry.AngularVelocity ?? previous?.Entity.AngularVelocity,
+                FootPlane = entry.FootPlane ?? previous?.Entity.FootPlane,
                 NameValues = entry.NameValues ?? previous?.Entity.NameValues,
                 ReadOnlyNameValues = entry.ReadOnlyNameValues ?? previous?.Entity.ReadOnlyNameValues,
             }, entry.IsAvatar, sequence, full: true);

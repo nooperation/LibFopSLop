@@ -433,17 +433,26 @@ namespace LibFopSLop.Tests
 
         private static byte[] ObjectTerse(uint localId, Vector3 position, Quaternion rotation,
             Vector3? velocity = null, Vector3? acceleration = null, Vector3? angularVelocity = null,
-            ulong regionHandle = GridFixture.RegionHandle, byte[]? textureEntry = null, byte state = 0)
+            ulong regionHandle = GridFixture.RegionHandle, byte[]? textureEntry = null, byte state = 0, Vector4? footPlane = null)
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
             writer.Write(regionHandle);
             writer.Write((ushort)0);
             writer.Write((byte)1);
-            writer.Write((byte)44);
+            // Avatar rows add the 16-byte CollisionPlane after the IsAvatar byte.
+            writer.Write((byte)(footPlane is null ? 44 : 60));
             writer.Write(localId);
             writer.Write(state);
-            writer.Write(false);
+            writer.Write(footPlane is not null);
+            if (footPlane is { } plane)
+            {
+                writer.Write(plane.X);
+                writer.Write(plane.Y);
+                writer.Write(plane.Z);
+                writer.Write(plane.W);
+            }
+
             writer.Write(position.X);
             writer.Write(position.Y);
             writer.Write(position.Z);

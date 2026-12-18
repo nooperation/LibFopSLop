@@ -61,6 +61,19 @@ public sealed class AvatarBakeParityTests
     }
 
     [Fact]
+    public void UsedBakesFollowAReplacedFaceList()
+    {
+        // The mask is cached per face list instance; a material change replaces the list, so the cache must
+        // never return the previous object's bakes.
+        var head = Attachment(SecondLifeAvatarTextureIds.BakedHead);
+        Assert.Equal(AvatarBakeMask.Head, WorldAvatarBakeVisibility.CollectUsedBakes(head));
+        Assert.Equal(AvatarBakeMask.Head, WorldAvatarBakeVisibility.CollectUsedBakes(head with { Geometry = Triangle() }));
+        var upper = head with { FaceMaterials = Attachment(SecondLifeAvatarTextureIds.BakedUpper).FaceMaterials };
+        Assert.Equal(AvatarBakeMask.Upper, WorldAvatarBakeVisibility.CollectUsedBakes(upper));
+        Assert.Equal(AvatarBakeMask.None, WorldAvatarBakeVisibility.CollectUsedBakes(head with { FaceMaterials = [] }));
+    }
+
+    [Fact]
     public void BakesOnMeshFacesShowTheOwnersBakes()
     {
         var bake = Guid.NewGuid();

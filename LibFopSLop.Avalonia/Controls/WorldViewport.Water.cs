@@ -119,7 +119,7 @@ namespace LibFopSLop.Avalonia.Controls
             }
             finally
             {
-                api.ColorMask(true, true, true, true);
+                RestoreSceneColorMask(api);
                 api.DepthMask(true);
             }
 
@@ -184,7 +184,7 @@ namespace LibFopSLop.Avalonia.Controls
             api.ColorMask(false, false, false, true);
             api.ClearColor(0f, 0f, 0f, 1f);
             api.Clear(OpenGlApi.ColorBufferBit);
-            api.ColorMask(true, true, true, true);
+            RestoreSceneColorMask(api);
         }
 
         /// <summary>
@@ -302,7 +302,14 @@ namespace LibFopSLop.Avalonia.Controls
             _capturingWaterReflection = true;
             try
             {
-                _waterReflectionBatches = DrawSceneBatches(api, reflectedEye, viewDirection, viewProjection, frustum);
+                _waterReflectionBatches = DrawSceneBatches(
+                    api,
+                    reflectedEye,
+                    viewDirection,
+                    viewProjection,
+                    frustum,
+                    passPixelHeight: WaterReflectionMapSize,
+                    passFieldOfView: _currentFieldOfView);
             }
             finally
             {

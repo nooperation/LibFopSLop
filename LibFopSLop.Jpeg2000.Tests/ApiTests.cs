@@ -18,6 +18,18 @@ public sealed class ApiTests
     }
 
     [Fact]
+    public void DecodingIsUnchangedAcrossAPoolTrim()
+    {
+        var bytes = Load("m001.j2k");
+        var before = Jpeg2000Decoder.DecodeRgba(bytes).Rgba;
+        Jpeg2000Decoder.TrimPooledBuffers();
+        var after = Jpeg2000Decoder.DecodeRgba(bytes).Rgba;
+        Jpeg2000Decoder.TrimPooledBuffers();
+        Assert.Equal(before, after);
+        Assert.Equal(before, Jpeg2000Decoder.DecodeRgba(bytes).Rgba);
+    }
+
+    [Fact]
     public void RgbaMatchesComponentsForEightBitRgb()
     {
         var bytes = Load("m001.j2k");

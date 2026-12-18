@@ -44,6 +44,7 @@
         <MenuItem Header="_Simulate disconnect (test)" Command="{Binding SimulateDisconnectCommand}"
                   IsVisible="{Binding ShowTestDisconnect}" />
         <MenuItem Header="_Upload asset…" Command="{Binding ShowUploadCommand}" />
+        <MenuItem Header="_Snapshot…" Command="{Binding ShowSnapshotCommand}" InputGesture="Ctrl+Shift+S" />
         <Separator />
         <MenuItem Header="E_xit" Command="{Binding ExitCommand}" InputGesture="Ctrl+Q" />
       </MenuItem>
@@ -58,6 +59,7 @@
         <MenuItem Header="Find in _transcript" Command="{Binding ShowTranscriptFindCommand}" InputGesture="Ctrl+F" />
         <MenuItem Header="_Search directory" Command="{Binding ShowSearchCommand}" InputGesture="Ctrl+Shift+F" />
         <MenuItem Header="Mute _list" Command="{Binding ShowMutesCommand}" />
+        <MenuItem Header="Script _debug" Command="{Binding ShowScriptDebugCommand}" />
         <MenuItem Header="B_eacons…" Command="{Binding ShowBeaconsCommand}" InputGesture="Ctrl+Alt+Shift+N" />
         <Separator />
         <MenuItem Header="Close conversation" Command="{Binding CloseConversationCommand}" />
@@ -112,16 +114,29 @@
                     IsEnabled="{Binding HasParcelMusic}"
                     ToolTip.Tip="Stop parcel music"
                     AutomationProperties.Name="Stop parcel music" />
-            <TextBlock Text="Volume" Classes="muted" VerticalAlignment="Center" Margin="4,0,0,0" />
+            <TextBlock Text="Music" Classes="muted" VerticalAlignment="Center" Margin="4,0,0,0" />
             <Slider x:Name="ParcelVolumeSlider"
-                    IsEnabled="{Binding HasParcelMusic}"
                     Width="80"
                     Minimum="0"
                     Maximum="100"
-                    Value="70"
+                    Value="{Binding MusicVolumePercent}"
                     VerticalAlignment="Center"
-                    ValueChanged="OnParcelVolumeChanged"
-                    AutomationProperties.Name="Parcel music volume" />
+                    AutomationProperties.Name="Streaming music volume"
+                    AutomationProperties.HelpText="The official AudioLevelMusic: parcel music plays at master volume times this level." />
+          </StackPanel>
+          <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
+                      AutomationProperties.Name="Master volume controls">
+            <TextBlock Text="Sound" Classes="muted" VerticalAlignment="Center" />
+            <Slider Width="80"
+                    Minimum="0"
+                    Maximum="100"
+                    Value="{Binding MasterVolumePercent}"
+                    VerticalAlignment="Center"
+                    AutomationProperties.Name="Master volume"
+                    AutomationProperties.HelpText="All sound in the viewer. More levels are under Preferences, Sound." />
+            <ToggleButton Classes="compact" Content="Mute" IsChecked="{Binding MuteAllAudio}"
+                          AutomationProperties.Name="Mute all sound"
+                          AutomationProperties.HelpText="The official status bar mute: silences every sound until turned off." />
           </StackPanel>
           <Button Classes="compact" Content="Find" Command="{Binding ShowTranscriptFindCommand}"
                   AutomationProperties.Name="Find in transcript"
@@ -222,7 +237,7 @@
             </StackPanel>
             <StackPanel DockPanel.Dock="Bottom" Spacing="6" Margin="0,8,0,0">
               <TextBlock Text="People and world" Classes="subheading" />
-              <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto">
+              <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
                 <Button Classes="compact" Content="Friends" Click="OnFriendsClick" Margin="0,0,4,4"
                         AutomationProperties.Name="Open friends" />
                 <Button Grid.Column="1" Classes="compact" Content="Groups" Click="OnGroupsClick" Margin="0,0,0,4"
@@ -241,6 +256,28 @@
                         Command="{Binding ShowAttachmentsCommand}" Margin="0,0,0,4" />
                 <Button Grid.Row="4" Classes="compact" Content="Mute list"
                         Command="{Binding ShowMutesCommand}" Margin="0,0,4,4" />
+                <Button Grid.Row="4" Grid.Column="1" Classes="compact" Content="Conversation log"
+                        Command="{Binding ShowConversationLogCommand}" Margin="0,0,0,4"
+                        AutomationProperties.Name="Open conversation log" />
+                <Button Grid.Row="5" Classes="compact" Content="Teleport history"
+                        Command="{Binding ShowTeleportHistoryCommand}" Margin="0,0,4,4"
+                        AutomationProperties.Name="Open teleport history" />
+                <Button Grid.Row="5" Grid.Column="1" Classes="compact" Content="Landmark here"
+                        Command="{Binding CreateLandmarkCommand}" Margin="0,0,0,4"
+                        ToolTip.Tip="Create a landmark for this location in the Landmarks folder"
+                        AutomationProperties.Name="Create landmark here" />
+                <Button Grid.Row="6" Classes="compact" Content="Bumps"
+                        Command="{Binding ShowBumpsCommand}" Margin="0,0,4,4"
+                        ToolTip.Tip="Bumps, pushes and hits from other residents this session"
+                        AutomationProperties.Name="Open bumps, pushes and hits" />
+                <Button Grid.Row="6" Grid.Column="1" Classes="compact" Content="Script info"
+                        Command="{Binding ShowScriptInfoCommand}" Margin="4,0,0,4"
+                        ToolTip.Tip="Script memory and URLs on this parcel and in your attachments"
+                        AutomationProperties.Name="Open script info" />
+                <Button Grid.Row="7" Classes="compact" Content="Display exceptions"
+                        Command="{Binding ShowAvatarRenderSettingsCommand}" Margin="0,0,4,4"
+                        ToolTip.Tip="Residents you always or never show in full detail"
+                        AutomationProperties.Name="Open avatar display exceptions" />
               </Grid>
             </StackPanel>
             <ListBox ItemsSource="{Binding Conversations}"
@@ -417,7 +454,7 @@
               </Grid>
 
               <Border Grid.Row="4" Classes="panel" Padding="6" CornerRadius="0,0,8,8">
-                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
                   <TextBox x:Name="Composer"
                            Text="{Binding InputText, Mode=TwoWay}"
                            AcceptsReturn="True"
@@ -431,6 +468,15 @@
                            AutomationProperties.HelpText="Type a message and press Enter to send. Ctrl+Enter starts a new line (up to five lines visible). Start with /number to speak on a chat channel; emoji shortcodes such as :smile: are expanded."
                            KeyDown="OnComposerKeyDown" />
                   <Button Grid.Column="1"
+                          Content="😊"
+                          FontSize="16"
+                          MinWidth="38"
+                          VerticalAlignment="Stretch"
+                          Click="OnChatEmojiClick"
+                          ToolTip.Tip="Emoji"
+                          AutomationProperties.Name="Emoji picker"
+                          AutomationProperties.HelpText="Opens the emoji picker; the chosen emoji is inserted at the cursor." />
+                  <Button Grid.Column="2"
                           Content="Send"
                           Command="{Binding SendCommand}"
                           IsDefault="True"
@@ -460,6 +506,7 @@
                                       RenderResolutionScale="{Binding WorldRenderScale}"
                                       DynamicRenderResolution="{Binding WorldDynamicRenderResolution}"
                                       ShowNameTags="{Binding WorldShowNameTags}"
+                                      BriefNameTags="{Binding WorldBriefNameTags}"
                                       DoubleClickAction="{Binding WorldDoubleClickAction}"
                                       AvatarImpostors="{Binding WorldAvatarImpostors}"
                                       Tonemap="{Binding WorldTonemap}"
@@ -468,6 +515,8 @@
                                       ScreenSpaceReflections="{Binding WorldScreenSpaceReflections}"
                                       CasSharpness="{Binding WorldCasSharpness}"
                                       JellyAvatars="{Binding JellyAvatarColors}"
+                                      PerformanceTuning="{Binding WorldPerformanceTuning}"
+                                      TuningExemptAvatars="{Binding WorldTuningExemptAvatars}"
                                       HiddenAvatars="{Binding HiddenAvatars}"
                                       HiddenObjects="{Binding DerenderedObjects}"
                                       NameTagDirectory="{Binding NameTagDirectory}"
@@ -478,11 +527,17 @@
                                       ShowSunBeacon="{Binding WorldSunBeacon}"
                                       ShowMoonBeacon="{Binding WorldMoonBeacon}"
                                       HighlightTransparent="{Binding WorldHighlightTransparent}"
+                                      Wireframe="{Binding WorldWireframe}"
+                                      RenderAttachedLights="{Binding WorldRenderAttachedLights}"
+                                      RenderAttachedParticles="{Binding WorldRenderAttachedParticles}"
+                                      PhysicsShapes="{Binding WorldPhysicsShapeOverlay}"
                                       ShowLightRadius="{Binding WorldShowLightRadius}"
                                       ShowReflectionProbeVolumes="{Binding WorldShowReflectionProbeVolumes}"
                                       ShowSelectionOutlines="{Binding WorldShowSelectionOutlines}"
                                       ShowSelectionBeam="{Binding WorldShowSelectionBeam}"
                                       ChatBubbleDirectory="{Binding ChatBubbleDirectory}"
+                                      ScriptErrorIcons="{Binding ScriptErrorIcons}"
+                                      AvatarDrawInfo="{Binding AvatarDrawInfo}"
                                       IsSettling="{Binding IsWorldSettling}"
                                       HorizontalAlignment="Stretch"
                                       VerticalAlignment="Stretch"
@@ -604,6 +659,40 @@
                       AutomationProperties.Name="World view options panel">
                 <ScrollViewer MaxHeight="520" VerticalScrollBarVisibility="Auto">
                   <StackPanel Spacing="3">
+                    <TextBlock Text="Camera view"
+                               Foreground="#9FB3C8"
+                               FontSize="11"
+                               FontWeight="SemiBold"
+                               Margin="0,0,0,2" />
+                    <ComboBox SelectedIndex="{Binding CameraPresetIndex, Mode=TwoWay}"
+                              HorizontalAlignment="Stretch"
+                              Margin="0,0,0,6"
+                              AutomationProperties.Name="Camera view"
+                              ToolTip.Tip="Rear view follows behind your avatar; Front view looks back at you from the front; Side view looks over your shoulder. Changing views resets the orbit and zoom.">
+                      <ComboBoxItem Content="Rear view" />
+                      <ComboBoxItem Content="Front view" />
+                      <ComboBoxItem Content="Side view" />
+                    </ComboBox>
+                    <TextBlock Foreground="#9FB3C8" FontSize="11" FontWeight="SemiBold" Margin="0,0,0,2"
+                               Text="{Binding HoverHeight, StringFormat='Hover height {0:0.00} m'}" />
+                    <Slider Minimum="-3" Maximum="3" SmallChange="0.01" LargeChange="0.1"
+                            Value="{Binding HoverHeight, Mode=TwoWay}"
+                            IsEnabled="{Binding CanEditHoverHeight}"
+                            Margin="0,0,0,6"
+                            AutomationProperties.Name="Hover height"
+                            ToolTip.Tip="Raises or lowers your avatar (-3 to 3 m). Saved when you stop dragging; disabled in regions that do not allow hover height." />
+                    <Button Classes="compact" Content="Personal lighting" Command="{Binding ShowPersonalLightingCommand}"
+                            HorizontalAlignment="Stretch" Margin="0,0,0,6"
+                            ToolTip.Tip="Adjust the sky only you see; Reset returns to the shared environment"
+                            AutomationProperties.Name="Open personal lighting" />
+                    <Button Classes="compact" Content="Performance" Command="{Binding ShowPerformanceCommand}"
+                            HorizontalAlignment="Stretch" Margin="0,0,0,6"
+                            ToolTip.Tip="Frame rate, auto-tune and avatar render times"
+                            AutomationProperties.Name="Open performance" />
+                    <Button Classes="compact" Content="Lag meter" Command="{Binding ShowLagMeterCommand}"
+                            HorizontalAlignment="Stretch" Margin="0,0,0,6"
+                            ToolTip.Tip="Client, network and server lag lights"
+                            AutomationProperties.Name="Open lag meter" />
                     <TextBlock Text="Build"
                                Foreground="#9FB3C8"
                                FontSize="11"
@@ -654,6 +743,26 @@
                               IsChecked="{Binding WorldHighlightTransparent, Mode=TwoWay}"
                               AutomationProperties.Name="Highlight transparent"
                               ToolTip.Tip="Paints alpha-blended faces red and invisiprim/water-exclusion faces green so they can be seen and selected, like the official Highlight Transparent view option (Ctrl+Alt+T)." />
+                    <CheckBox Content="Attached lights"
+                              Foreground="#DDE7F0"
+                              IsChecked="{Binding WorldRenderAttachedLights, Mode=TwoWay}"
+                              AutomationProperties.Name="Attached lights"
+                              ToolTip.Tip="Lets lights on worn attachments light the scene, like the official Advanced, Rendering, Attached Lights option (on by default)." />
+                    <CheckBox Content="Attached particles"
+                              Foreground="#DDE7F0"
+                              IsChecked="{Binding WorldRenderAttachedParticles, Mode=TwoWay}"
+                              AutomationProperties.Name="Attached particles"
+                              ToolTip.Tip="Lets particle sources on worn attachments emit, like the official Advanced, Rendering, Attached Particles option (on by default). Turning it off lets existing particles finish." />
+                    <CheckBox Content="Wireframe"
+                              Foreground="#DDE7F0"
+                              IsChecked="{Binding WorldWireframe, Mode=TwoWay}"
+                              AutomationProperties.Name="Wireframe"
+                              ToolTip.Tip="Draws the world's triangle edges over a grey background, like the official Develop wireframe view (Ctrl+Shift+R). Uses extra memory only while on." />
+                    <CheckBox Content="Physics shapes"
+                              Foreground="#DDE7F0"
+                              IsChecked="{Binding WorldShowPhysicsShapes, Mode=TwoWay}"
+                              AutomationProperties.Name="Physics shapes"
+                              ToolTip.Tip="Draws each nearby prim's physics representation (box, sphere, cylinder, prim, convex hull or mesh decomposition) coloured from blue to red by object cost, like the official Develop physics shapes view." />
                     <CheckBox Content="Selection outlines"
                               Foreground="#DDE7F0"
                               IsChecked="{Binding WorldShowSelectionOutlines, Mode=TwoWay}"
@@ -691,6 +800,11 @@
                               AutomationProperties.Name="Show land owners"
                               ToolTip.Tip="Tints the terrain with the parcel ownership overlay: green yours, cyan group, red other, orange for sale, purple auction (ShowParcelOwners)." />
                     <Separator Margin="0,6" />
+                    <CheckBox Content="Avatar draw info"
+                              Foreground="#DDE7F0"
+                              IsChecked="{Binding ShowAvatarDrawInfo, Mode=TwoWay}"
+                              AutomationProperties.Name="Show avatar draw info"
+                              ToolTip.Tip="Shows each nearby resident's complexity, visibility rank, visible triangles and attachment surface area above them, coloured against your limits (Develop &gt; Avatar &gt; Show avatar draw info)." />
                     <CheckBox Content="Performance overlay"
                               Foreground="#DDE7F0"
                               IsChecked="{Binding ShowPerformanceDetails, ElementName=WorldViewport, Mode=TwoWay}"
@@ -803,7 +917,7 @@
                       Padding="8,6"
                       CornerRadius="8"
                       AutomationProperties.Name="Nearby chat bar">
-                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="8">
                   <TextBlock Text="Nearby chat"
                              Classes="muted"
                              FontSize="11"
@@ -820,6 +934,13 @@
                            AutomationProperties.Name="Nearby chat message"
                            AutomationProperties.HelpText="Type a message and press Enter to send nearby chat. Escape returns focus to the 3D view." />
                   <Button Grid.Column="2"
+                          Classes="compact"
+                          Content="😊"
+                          Click="OnWorldChatEmojiClick"
+                          ToolTip.Tip="Emoji"
+                          AutomationProperties.Name="Nearby chat emoji picker"
+                          AutomationProperties.HelpText="Opens the emoji picker; the chosen emoji is inserted at the cursor." />
+                  <Button Grid.Column="3"
                           Classes="compact"
                           Content="Send"
                           IsEnabled="{Binding CanSendWorldChat}"

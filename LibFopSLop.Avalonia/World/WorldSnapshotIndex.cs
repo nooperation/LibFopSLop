@@ -1,6 +1,4 @@
-using System.Collections.Concurrent;
 using System.Numerics;
-using System.Runtime.CompilerServices;
 
 namespace LibFopSLop.Avalonia.World
 {
@@ -14,7 +12,7 @@ namespace LibFopSLop.Avalonia.World
     /// </summary>
     internal static class WorldSnapshotIndex
     {
-        private sealed record LocalIdIndex(IReadOnlyList<WorldSceneObject> Source, Dictionary<uint, WorldSceneObject> Index);
+        private sealed record LocalIdIndex(IReadOnlyList<WorldSceneObject> Source, WorldLocalIdIndex Index);
 
         private sealed record IdIndex(IReadOnlyList<WorldSceneObject> Source, Dictionary<Guid, WorldSceneObject> Index);
 
@@ -24,24 +22,33 @@ namespace LibFopSLop.Avalonia.World
         private static LocalIdIndex? s_localIdIndex;
         private static IdIndex? s_idIndex;
         private static TerrainIndex? s_terrainIndex;
-        private static readonly ConditionalWeakTable<Dictionary<uint, WorldSceneObject>, TransformCache> s_transformCaches = new();
 
         /// <summary>
-        /// Memoized parent-chain rigid transforms for one snapshot's shared local-id dictionary. The
-        /// dictionary keeps its entries small (only queried objects), so overlay builders touching a
-        /// few objects do not pay for the whole scene while static cell workers reuse the same chains.
+        /// Memoized parent-chain rigid transforms for one snapshot. A position-to-slot map (4 bytes per
+        /// object, allocated on the first store) points into densely appended 256-matrix chunks (16 KB), so a
+        /// build that resolves a few scattered objects stays small and a full static build costs ~68 bytes per
+        /// object, all below the large object heap. A per-entry <c>ConcurrentDictionary</c> node was ~100 bytes
+        /// (48 MB per 21 s of streaming); chunks indexed by position allocated every chunk a sparse build
+        /// touched. A slot is published only after its matrix is written; racing writers of one position
+        /// waste a slot but store the same value.
         /// </summary>
-        private sealed class TransformCache(Dictionary<uint, WorldSceneObject> objectsByLocalId)
+        internal sealed class TransformCache(WorldLocalIdIndex index)
         {
             // Linksets nest one level and attachments a few more; anything deeper is a parent cycle.
             private const int MaximumChainDepth = 64;
+            private const int ChunkShift = 8;
+            private const int ChunkMask = (1 << ChunkShift) - 1;
 
-            // Per-thread chain scratch: a fresh List/HashSet per resolve was ~2.5 MB/s of garbage, because
-            // every new snapshot starts an empty cache and re-resolves the whole scene.
+            // Per-thread chain scratch: a fresh List per resolve was ~2.5 MB/s of garbage, because every new
+            // snapshot starts an empty cache and re-resolves the whole scene. Position -1 is an object that is
+            // not this snapshot's (never memoized).
             [ThreadStatic]
-            private static List<(WorldSceneObject Object, Matrix4x4 Local)>? t_chain;
+            private static List<(int Position, WorldSceneObject Object, Matrix4x4 Local)>? t_chain;
 
-            private readonly ConcurrentDictionary<uint, (WorldSceneObject Object, Matrix4x4 Rigid)> _rigid = new();
+            // One spare chunk absorbs slots wasted by racing writers; past it a result is simply not memoized.
+            private readonly Matrix4x4[]?[] _chunks = new Matrix4x4[]?[((index.Source.Count + ChunkMask) >> ChunkShift) + 1];
+            private int[]? _slotByPosition;
+            private int _lastSlot = -1;
 
             /// <summary>
             /// Local ids of children, attachments and seated avatars whose parent chain does not reach a
@@ -52,42 +59,85 @@ namespace LibFopSLop.Avalonia.World
 
             public bool TryResolve(WorldSceneObject worldObject, out Matrix4x4 transform)
             {
-                if (_rigid.TryGetValue(worldObject.LocalId, out var cached) == false
-                    || ReferenceEquals(cached.Object, worldObject) == false)
+                if (TryComputeRigid(worldObject, out var rigid) == false)
                 {
-                    if (TryComputeRigid(worldObject, out cached) == false)
-                    {
-                        transform = default;
-                        return false;
-                    }
+                    transform = default;
+                    return false;
                 }
 
-                transform = Matrix4x4.CreateScale(worldObject.Scale) * cached.Rigid;
+                transform = Matrix4x4.CreateScale(worldObject.Scale) * rigid;
                 return true;
             }
 
-            private bool TryComputeRigid(
-                WorldSceneObject worldObject,
-                out (WorldSceneObject Object, Matrix4x4 Rigid) resolved)
+            private bool TryGetRigid(int position, out Matrix4x4 rigid)
+            {
+                var map = Volatile.Read(ref _slotByPosition);
+                var slot = map is null ? -1 : Volatile.Read(ref map[position]) - 1;
+                if (slot >= 0)
+                {
+                    rigid = _chunks[slot >> ChunkShift]![slot & ChunkMask];
+                    return true;
+                }
+
+                rigid = default;
+                return false;
+            }
+
+            private void StoreRigid(int position, in Matrix4x4 rigid)
+            {
+                var map = Volatile.Read(ref _slotByPosition);
+                if (map is null)
+                {
+                    var createdMap = new int[index.Source.Count];
+                    map = Interlocked.CompareExchange(ref _slotByPosition, createdMap, null) ?? createdMap;
+                }
+
+                if (Volatile.Read(ref map[position]) != 0)
+                {
+                    return;
+                }
+
+                var slot = Interlocked.Increment(ref _lastSlot);
+                if ((slot >> ChunkShift) >= _chunks.Length)
+                {
+                    return;
+                }
+
+                ref var chunkSlot = ref _chunks[slot >> ChunkShift];
+                var chunk = Volatile.Read(ref chunkSlot);
+                if (chunk is null)
+                {
+                    var created = new Matrix4x4[1 << ChunkShift];
+                    chunk = Interlocked.CompareExchange(ref chunkSlot, created, null) ?? created;
+                }
+
+                chunk[slot & ChunkMask] = rigid;
+                Volatile.Write(ref map[position], slot + 1);
+            }
+
+            private bool TryComputeRigid(WorldSceneObject worldObject, out Matrix4x4 resolved)
             {
                 // Walk up to a memoized ancestor (or a root/missing parent), then compose back down in
-                // the same association as SecondLifeCoordinates.ResolveRigidTransform's recursion.
-                var chain = t_chain ??= new List<(WorldSceneObject Object, Matrix4x4 Local)>(8);
+                // the same association as SecondLifeCoordinates.ResolveRigidTransform's recursion. An object
+                // from another snapshot resolves against this one's ancestors without being memoized.
+                var position = index.TryGetPosition(worldObject.LocalId, out var found)
+                    && ReferenceEquals(index.ObjectAt(found), worldObject)
+                    ? found
+                    : -1;
+                if (position >= 0 && TryGetRigid(position, out resolved) == true)
+                {
+                    return true;
+                }
+
+                var chain = t_chain ??= new List<(int, WorldSceneObject, Matrix4x4)>(8);
                 chain.Clear();
                 var current = worldObject;
                 var hasParentRigid = false;
                 var parentRigid = Matrix4x4.Identity;
                 while (true)
                 {
-                    if (_rigid.TryGetValue(current.LocalId, out var cached) == true)
+                    if (chain.Count > 0 && TryGetRigid(position, out parentRigid) == true)
                     {
-                        if (ReferenceEquals(cached.Object, current) == false)
-                        {
-                            resolved = default;
-                            return false;
-                        }
-
-                        parentRigid = cached.Rigid;
                         hasParentRigid = true;
                         break;
                     }
@@ -101,33 +151,31 @@ namespace LibFopSLop.Avalonia.World
 
                     var local = Matrix4x4.CreateFromQuaternion(current.Rotation)
                         * Matrix4x4.CreateTranslation(current.Position);
-                    chain.Add((current, local));
+                    chain.Add((position, current, local));
                     if (current.ParentLocalId == 0
-                        || objectsByLocalId.TryGetValue(current.ParentLocalId, out current) == false)
+                        || index.TryGetPosition(current.ParentLocalId, out position) == false)
                     {
                         break;
                     }
+
+                    current = index.ObjectAt(position);
                 }
 
                 var rigid = parentRigid;
-                for (var index = chain.Count - 1; index >= 0; index--)
+                for (var entryIndex = chain.Count - 1; entryIndex >= 0; entryIndex--)
                 {
-                    var (entryObject, entryLocal) = chain[index];
-                    if (index == chain.Count - 1 && hasParentRigid == false)
+                    var (entryPosition, _, entryLocal) = chain[entryIndex];
+                    rigid = entryIndex == chain.Count - 1 && hasParentRigid == false
+                        ? entryLocal
+                        : entryLocal * rigid;
+                    if (entryPosition >= 0)
                     {
-                        rigid = entryLocal;
+                        StoreRigid(entryPosition, rigid);
                     }
-                    else
-                    {
-                        rigid = entryLocal * rigid;
-                    }
-
-                    _rigid[entryObject.LocalId] = (entryObject, rigid);
                 }
 
                 chain.Clear();
-
-                resolved = (worldObject, rigid);
+                resolved = rigid;
                 return true;
             }
         }
@@ -137,8 +185,7 @@ namespace LibFopSLop.Avalonia.World
             IReadOnlyDictionary<uint, WorldSceneObject> byLocalId,
             out Matrix4x4 transform)
         {
-            if (byLocalId is Dictionary<uint, WorldSceneObject> shared
-                && s_transformCaches.TryGetValue(shared, out var cache) == true)
+            if (byLocalId is WorldLocalIdIndex { Transforms: { } cache })
             {
                 return cache.TryResolve(worldObject, out transform);
             }
@@ -162,8 +209,7 @@ namespace LibFopSLop.Avalonia.World
                 return false;
             }
 
-            if (byLocalId is Dictionary<uint, WorldSceneObject> shared
-                && s_transformCaches.TryGetValue(shared, out var cache) == true)
+            if (byLocalId is WorldLocalIdIndex { Transforms: { } cache })
             {
                 return cache.OrphanLocalIds is { } orphans && orphans.Contains(worldObject.LocalId);
             }
@@ -193,7 +239,7 @@ namespace LibFopSLop.Avalonia.World
             return false;
         }
 
-        private static HashSet<uint>? FindOrphans(IReadOnlyList<WorldSceneObject> source, Dictionary<uint, WorldSceneObject> index)
+        private static HashSet<uint>? FindOrphans(IReadOnlyList<WorldSceneObject> source, WorldLocalIdIndex index)
         {
             HashSet<uint>? orphans = null;
             foreach (var worldObject in source)
@@ -207,7 +253,7 @@ namespace LibFopSLop.Avalonia.World
             return orphans;
         }
 
-        public static Dictionary<uint, WorldSceneObject> ObjectsByLocalId(WorldSceneSnapshot scene)
+        public static WorldLocalIdIndex ObjectsByLocalId(WorldSceneSnapshot scene)
         {
             ArgumentNullException.ThrowIfNull(scene);
             var source = scene.Objects;
@@ -225,13 +271,8 @@ namespace LibFopSLop.Avalonia.World
                     return cached.Index;
                 }
 
-                var index = new Dictionary<uint, WorldSceneObject>(source.Count);
-                foreach (var worldObject in source)
-                {
-                    index[worldObject.LocalId] = worldObject;
-                }
-
-                s_transformCaches.Add(index, new TransformCache(index) { OrphanLocalIds = FindOrphans(source, index) });
+                var index = new WorldLocalIdIndex(source);
+                index.Transforms = new TransformCache(index) { OrphanLocalIds = FindOrphans(source, index) };
                 Volatile.Write(ref s_localIdIndex, new LocalIdIndex(source, index));
                 return index;
             }

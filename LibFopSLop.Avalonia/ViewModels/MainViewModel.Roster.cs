@@ -1,3 +1,4 @@
+using LibFopSLop.Avalonia.Audio;
 using System.Collections.ObjectModel;
 using System.Numerics;
 using Avalonia.Threading;
@@ -172,11 +173,28 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void FlushNameTagDirectory()
         {
-            lock (_avatarStateLock)
+            if (TryEnterAvatarState() == false)
             {
-                _nameTagDirectoryFlushPosted = false;
-                RefreshNameTagDirectoryCore();
+                DeferAvatarState(_flushNameTagDirectoryLocked ??= FlushNameTagDirectoryLocked);
+                return;
             }
+
+            try
+            {
+                FlushNameTagDirectoryLocked();
+            }
+            finally
+            {
+                ExitAvatarState();
+            }
+        }
+
+        private Action? _flushNameTagDirectoryLocked;
+
+        private void FlushNameTagDirectoryLocked()
+        {
+            _nameTagDirectoryFlushPosted = false;
+            RefreshNameTagDirectoryCore();
         }
 
         private void RefreshNameTagDirectoryCore()
@@ -1357,6 +1375,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             var conversation = GetOrCreateDirectConversation(agentId, name, select: true);
+            // LLAvatarActions::startIM.
+            PlayUiSoundEvent(SoundIds.UiStartIm, "startIm");
             FocusComposerRequested?.Invoke(this, EventArgs.Empty);
             Announcer.Announce($"Instant messages with {conversation.Title}.", AnnouncementPriority.Polite);
         }
@@ -1814,6 +1834,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             var conversation = GetOrCreateGroupConversation(groupId, select: true, groupName: groupName);
+            // LLGroupActions::startIM.
+            PlayUiSoundEvent(SoundIds.UiStartIm, "startGroupIm");
             FocusComposerRequested?.Invoke(this, EventArgs.Empty);
             Announcer.Announce($"Group chat for {conversation.Title}.", AnnouncementPriority.Polite);
             try
@@ -2146,6 +2168,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             try
             {
+                EmitDeRezEffects([objectId], ObjectDeRezDestination.ReturnToOwner);
                 await client.Objects.DeRezAsync(
                     [objectId],
                     ObjectDeRezDestination.ReturnToOwner,
@@ -2211,6 +2234,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return null;
             }
 
+            // VEFFECT AddObject (lltoolplacer.cpp:431-436): a 1 s beam from us to the placement point as ObjectAdd goes out.
+            BroadcastSpiralEffect(SimMessages.ViewerEffectBeam, _selfId, Guid.Empty, surface, 1f, "add-object");
             try
             {
                 var created = await client.Objects.CreateAsync(
@@ -2523,6 +2548,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             try
             {
+                EmitDeRezEffects([objectId], ObjectDeRezDestination.TakeIntoAgentInventory);
                 await client.Objects.DeRezAsync(
                     [objectId],
                     ObjectDeRezDestination.TakeIntoAgentInventory,
@@ -2553,6 +2579,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             try
             {
+                EmitDeRezEffects([objectId], ObjectDeRezDestination.SaveIntoAgentInventory);
                 await client.Objects.DeRezAsync(
                     [objectId],
                     ObjectDeRezDestination.SaveIntoAgentInventory,
@@ -2583,6 +2610,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             try
             {
+                EmitDeRezEffects([objectId], ObjectDeRezDestination.Trash);
                 await client.Objects.DeRezAsync(
                     [objectId],
                     ObjectDeRezDestination.Trash,
@@ -2646,6 +2674,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     {
                         try
                         {
+                            EmitDeRezEffects([id], destination);
                             await client.Objects.DeRezAsync(
                                 [id],
                                 destination,
@@ -2674,6 +2703,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
                 else
                 {
+                    EmitDeRezEffects(ids, destination);
                     await client.Objects.DeRezAsync(
                         ids,
                         destination,
@@ -2716,6 +2746,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             try
             {
+                EmitDeRezEffects(ids, ObjectDeRezDestination.Trash);
                 await client.Objects.DeRezAsync(
                     ids,
                     ObjectDeRezDestination.Trash,
@@ -2753,6 +2784,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             try
             {
+                EmitDeRezEffects(ids, ObjectDeRezDestination.ReturnToOwner);
                 await client.Objects.DeRezAsync(
                     ids,
                     ObjectDeRezDestination.ReturnToOwner,

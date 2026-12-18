@@ -5,7 +5,10 @@ namespace LibFopSLop.Avalonia.Services
 {
     public sealed class WorldMaterialAssetService
     {
-        private const int MaximumCacheEntries = 128;
+        // LLMaterialMgr keeps every material for the session (mMaterials is never erased,
+        // llmaterialmgr.cpp:364,379). A 128-entry cap thrashed at busy regions, and each update of an object
+        // whose material had been evicted fetched and re-applied it (a revision bump per update).
+        private const int MaximumCacheEntries = 16_384;
         private readonly Lock _gate = new();
         private readonly Dictionary<Guid, CacheEntry> _cache = [];
         private readonly SemaphoreSlim _requestSlots = new(2, 2);
@@ -36,6 +39,27 @@ namespace LibFopSLop.Avalonia.Services
             }
 
             return await task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// True when the material's request has finished; <paramref name="material"/> is null if it failed. Lets
+        /// the object decode apply a known material synchronously, the way cached PBR documents are, so a
+        /// re-decoded TextureEntry already equals the resolved faces the scene holds.
+        /// </summary>
+        public bool TryGetCompleted(Guid materialId, out LegacyMaterial? material)
+        {
+            lock (_gate)
+            {
+                if (_cache.TryGetValue(materialId, out var entry) == true && entry.Task.IsCompleted == true)
+                {
+                    entry.LastAccess = ++_accessSequence;
+                    material = entry.Task.IsCompletedSuccessfully == true ? entry.Task.Result : null;
+                    return true;
+                }
+            }
+
+            material = null;
+            return false;
         }
 
         private async Task<LegacyMaterial?> DownloadAsync(SecondLifeClient client, Guid materialId)

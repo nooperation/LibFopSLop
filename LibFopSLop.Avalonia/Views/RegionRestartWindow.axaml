@@ -1,0 +1,20 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="LibFopSLop.Avalonia.Views.RegionRestartWindow"
+        Title="Region restarting"
+        Width="320"
+        SizeToContent="Height"
+        WindowStartupLocation="CenterOwner"
+        CanResize="False"
+        ShowActivated="False"
+        Background="Orange"
+        AutomationProperties.Name="Region restarting">
+  <StackPanel Margin="16" Spacing="12">
+    <TextBlock x:Name="RegionText" Foreground="Black" FontWeight="Bold" TextWrapping="Wrap"
+               AutomationProperties.HeadingLevel="1" />
+    <TextBlock Text="Seconds until restart" Foreground="Black" HorizontalAlignment="Center" />
+    <TextBlock x:Name="SecondsText" Foreground="Black" FontSize="28" FontWeight="Bold" HorizontalAlignment="Center"
+               AutomationProperties.LiveSetting="Polite" />
+    <Button Content="Close" HorizontalAlignment="Right" MinWidth="90" Click="OnCloseClick" IsCancel="True" />
+  </StackPanel>
+</Window>

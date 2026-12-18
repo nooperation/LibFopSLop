@@ -244,6 +244,60 @@ namespace LibFopSLop.Tests
             }
         }
 
+        [Fact]
+        public async Task BulkTaskInventoryPermissionsSendOncePerItemAndConfirmWithOneReadback()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var item = TaskMetadataItemXml();
+            var readback = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var awaitingReadback = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var reads = 0;
+            grid.TaskInventoryHandler = (_, ct) =>
+            {
+                if (++reads == 1)
+                {
+                    return Task.FromResult(GridFixture.Ok($"<llsd><map><key>inventory_serial</key><integer>1</integer><key>contents</key><array>{item}</array></map></llsd>"));
+                }
+
+                awaitingReadback.TrySetResult();
+                return readback.Task.WaitAsync(ct);
+            };
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var objects = client.Subscribe<ObjectChangedEvent>();
+            await using var objectReader = objects.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.None));
+                await ExpectEventAsync<ObjectChangedEvent>(objectReader, _ => true);
+
+                const uint Move = 1u << 19;
+                var next = (uint)ObjectPermissionBits.Transfer | Move;
+                var running = client.Objects.UpdateInventoryPermissionsAsync(s_objectId, [10], next, 0, 0, token);
+                await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
+                grid.Simulator.Send(MessageId.ObjectProperties, 105, ObjectPropertiesBody(s_objectId, GridFixture.Agent, "Object"));
+                await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 106, ObjectFull(47, s_objectId, new Vector3(120, 130, 25), ObjectFlags.None));
+                var packet = await grid.Simulator.ExpectAsync(MessageId.UpdateTaskInventory, token);
+                const int ItemStart = 2 * 16 + sizeof(uint) + sizeof(byte);
+                Assert.Equal(next, BinaryPrimitives.ReadUInt32LittleEndian(packet.Body.AsSpan(ItemStart + 5 * 16 + 4 * sizeof(uint))));
+                grid.Simulator.Ack(107, packet.Sequence);
+
+                await awaitingReadback.Task.WaitAsync(token);
+                var updated = item.Replace("<key>next_owner_mask</key><integer>57344</integer>", $"<key>next_owner_mask</key><integer>{next}</integer>");
+                readback.SetResult(GridFixture.Ok($"<llsd><map><key>inventory_serial</key><integer>2</integer><key>contents</key><array>{updated}</array></map></llsd>"));
+
+                var result = await running.WaitAsync(token);
+                Assert.Equal((1, 1, 1, 0, 0), (result.Matched, result.Sent, result.Confirmed, result.Unchanged, result.Skipped));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
         [Theory]
         [InlineData("\u20ac", false)]
         [InlineData("pipe|", false)]

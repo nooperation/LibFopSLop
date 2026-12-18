@@ -177,6 +177,9 @@ public sealed class WorldAssetMeshDecoderTests
         Assert.Equal(32, mapMesh.SculptMap.Width);
         Assert.Equal(32, mapMesh.SculptMap.Height);
         Assert.Equal(3, mapMesh.SculptMap.SculptType);
+        // Type none (with or without flags) is a valid sculpt, not a decode failure.
+        Assert.Equal(0x80, SecondLifeAssetMeshDecoder.DecodeSculptMap(texture, 0x80).SculptMap!.SculptType);
+        Assert.Equal(1024, SecondLifeAssetMeshDecoder.DecodeSculpt(texture, 0).Positions.Length);
 
         Assert.Equal(1024, regular.Positions.Length);
         Assert.Equal(5766, regular.Indices.Length);

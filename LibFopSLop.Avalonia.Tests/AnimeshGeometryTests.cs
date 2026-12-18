@@ -129,8 +129,7 @@ public sealed class AnimeshGeometryTests
             100,
             selfAvatarId: avatarId,
             filter: AvatarOverlayFilter.SelfOnly,
-            animeshPalettes: palettes,
-            animeshRevision: 1);
+            animeshPalettes: palettes);
         Assert.DoesNotContain(animatedOverlay.Vertices, vertex => vertex.ObjectId == attachmentId);
 
         // The dynamic prim mesh skins it with its own palette, placed in avatar space. The overlay's

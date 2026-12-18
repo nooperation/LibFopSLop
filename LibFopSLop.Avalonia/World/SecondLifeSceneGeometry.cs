@@ -46,7 +46,18 @@ namespace LibFopSLop.Avalonia.World
         }
 
         /// <summary>The interned <see cref="ObjectId"/>: equal handles mean equal ids (cheap per-vertex comparisons).</summary>
-        internal int ObjectHandle => _objectHandle;
+        internal int ObjectHandle
+        {
+            get => _objectHandle;
+            init => _objectHandle = value;
+        }
+
+        /// <summary>The interned <see cref="ModelObjectId"/>.</summary>
+        internal int ModelObjectHandle
+        {
+            get => _modelObjectHandle;
+            init => _modelObjectHandle = value;
+        }
     }
 
     /// <summary>
@@ -60,6 +71,32 @@ namespace LibFopSLop.Avalonia.World
         public float CenterY => (MinY + MaxY) * 0.5f;
     }
 
+    /// <summary>
+    /// One loose flexible-path prim in a dynamic build: the vertex range it emitted and the inputs needed to
+    /// re-tessellate it alone when its simulation steps (WorldVolumeMeshBuilder.RebuildFlexible).
+    /// </summary>
+    public sealed record WorldFlexiblePatch(
+        WorldSceneObject Object,
+        Matrix4x4 Transform,
+        IReadOnlyList<WorldSurfaceMaterial> Materials,
+        float Detail,
+        int FirstVertex,
+        int VertexCount)
+    {
+        /// <summary>
+        /// For a worn flexie: the wearer, whose presented root replaces the build-time one. The prim's transform is
+        /// then <see cref="AttachmentLocal"/> times that root, and its vertices are stored relative to the root
+        /// (they draw with the avatar as model object), with baked texture coordinates left untouched.
+        /// </summary>
+        public Guid OwnerAvatarId { get; init; }
+
+        /// <summary>Scale times the joint-following avatar-local transform (Second Life frame) of a worn flexie.</summary>
+        public Matrix4x4 AttachmentLocal { get; init; } = Matrix4x4.Identity;
+
+        /// <summary>The wearer's root (Second Life frame) at build time, used when no presented root is available.</summary>
+        public Matrix4x4 BuildRoot { get; init; } = Matrix4x4.Identity;
+    }
+
     public sealed record WorldMesh(
         WorldVertex[] Vertices,
         uint[] Indices,
@@ -67,7 +104,23 @@ namespace LibFopSLop.Avalonia.World
         IReadOnlyDictionary<Guid, WorldTextureAsset> Textures,
         long Generation)
     {
+        /// <summary>Flexies of a dynamic build that the renderer can re-tessellate in place between builds.</summary>
+        public IReadOnlyList<WorldFlexiblePatch> FlexiblePatches { get; init; } = [];
+
+        /// <summary>
+        /// True when every animated object of this dynamic build is a loose (unworn) flexie with a patch, so per-flexie
+        /// refreshes alone keep its animation current and the timed full rebuild can slow to a safety period. Worn
+        /// flexies (anchored at the build-time joint pose) and glTF-animated prims still need it.
+        /// </summary>
+        public bool AnimationCoveredByFlexiblePatches { get; init; }
+
         public IReadOnlyList<WorldParticleEmitter> ParticleEmitters { get; init; } = Array.Empty<WorldParticleEmitter>();
+
+        /// <summary>
+        /// The scene texture-alpha revision the batches were resolved against, or -1 when unknown. The renderer
+        /// skips the post-install alpha re-check when the scene has not changed any texture's alpha since.
+        /// </summary>
+        public long TextureAlphaRevision { get; init; } = -1;
 
         /// <summary>
         /// Point-light candidates, nearest to the build camera first (up to 256). The renderer selects the
@@ -90,6 +143,13 @@ namespace LibFopSLop.Avalonia.World
         /// is present, without speeding up loose flexible scenery.
         /// </summary>
         public float NearestAvatarAnimatedDistance { get; init; } = float.PositiveInfinity;
+
+        /// <summary>
+        /// Distance from the build camera to the nearest loose (not worn) flexible prim. The directional shadow
+        /// refreshes its near cascade every frame while one is inside it, so a waving flag does not self-shadow
+        /// from a stale captured pose (renderer-todo G6). Positive infinity when there is none.
+        /// </summary>
+        public float NearestLooseFlexibleDistance { get; init; } = float.PositiveInfinity;
 
         /// <summary>True when the scene contains flexible-path prims, which render from the dynamic prim mesh.</summary>
         public bool HasDynamicPrims { get; init; }
@@ -132,9 +192,25 @@ namespace LibFopSLop.Avalonia.World
         /// </summary>
         public IReadOnlyList<int> MaterialFaceIndices { get; init; } = Array.Empty<int>();
 
-        /// <summary>Vertices across <see cref="StaticCells"/>, or <see cref="Vertices"/> for a flat mesh.</summary>
+        /// <summary>
+        /// Remote avatar overlays only: the vertices and skins kept in their fragments' arrays instead of merged.
+        /// When set, <see cref="Vertices"/> and <see cref="Skinning"/> are empty and <see cref="Indices"/> address
+        /// <see cref="WorldMeshVertexParts.VertexCount"/> output vertices.
+        /// </summary>
+        public WorldMeshVertexParts? VertexParts { get; init; }
+
+        /// <summary>
+        /// Avatar overlays built with a fragment cache: the cache's build serial, reported back through
+        /// <see cref="WorldAvatarOverlayBuilder.AvatarFragmentCache.MarkActive"/> when the overlay is activated.
+        /// </summary>
+        public long OverlayBuildSerial { get; init; }
+
+        /// <summary>Output vertices of a flat or parted mesh (not static cells).</summary>
+        public int VertexCount => VertexParts?.VertexCount ?? Vertices.Length;
+
+        /// <summary>Vertices across <see cref="StaticCells"/>, or <see cref="VertexCount"/> for a flat mesh.</summary>
         public int EffectiveVertexCount => StaticCells.Count == 0
-            ? Vertices.Length
+            ? VertexCount
             : StaticCells.Sum(cell => cell.VertexCount);
 
         /// <summary>Indices across <see cref="StaticCells"/>, or <see cref="Indices"/> for a flat mesh.</summary>
@@ -208,6 +284,21 @@ namespace LibFopSLop.Avalonia.World
         bool Reused)
     {
         public int IndexCount => LocalIndices.Length;
+
+        /// <summary>Texture-alpha revision the cell's materials were resolved against; -1 when unknown (reused).</summary>
+        public long TextureAlphaRevision { get; init; } = -1;
+
+        /// <summary>Serial of <see cref="PackedVertices"/>' content (see WorldStaticCellGeometry.VertexContentSerial).</summary>
+        public long VertexContentSerial { get; init; }
+
+        /// <summary>Content serial the packed vertices were diffed against; 0 when the cell has no base.</summary>
+        public long VertexBaseSerial { get; init; }
+
+        /// <summary>
+        /// (first vertex, vertex count) pairs that differ from <see cref="VertexBaseSerial"/>'s content; empty when
+        /// nothing differs, null when the whole buffer must be written.
+        /// </summary>
+        public int[]? DirtyVertexRanges { get; init; }
 
         /// <summary>Per-object bounds and pre-batch index runs for fast picking; null on older meshes.</summary>
         public WorldPickTable? PickTable { get; init; }
@@ -778,7 +869,7 @@ namespace LibFopSLop.Avalonia.World
                 worldObject.Scale,
                 worldObject.Variant,
                 Vector3.Distance(cameraPosition, worldObject.Position),
-                WorldFoliageMeshBuilder.DefaultTreeLodFactor,
+                WorldFoliageMeshBuilder.RenderTreeLodFactor,
                 RenderVolumeLodFactor);
         }
 
@@ -1078,6 +1169,8 @@ namespace LibFopSLop.Avalonia.World
         private static long s_lastCellObjectLoopMilliseconds;
         private static long s_lastCellBatchMilliseconds;
         private static long s_lastCellPackMilliseconds;
+        private static long s_lastCellPackAllocBytes;
+        private static long s_lastCellPackGcPauseMilliseconds;
         // Fragment cell assembly sub-phases (concatenation copies, material canonicalization,
         // run grouping, batch sort/index copy, pick tables) across the last static build.
         private static long s_lastAssembleCopyTicks;
@@ -1118,6 +1211,9 @@ namespace LibFopSLop.Avalonia.World
         internal static int LastWornFlexiblePrimitiveCount => Volatile.Read(ref s_lastWornFlexiblePrimitiveCount);
         internal static int LastOtherDynamicObjectCount => Volatile.Read(ref s_lastOtherDynamicObjectCount);
 
+        /// <summary>Per-thread object scratch above this many vertices (21 MB) is dropped after each cell.</summary>
+        private const int MaximumRetainedObjectScratchVertices = 262_144;
+
         [ThreadStatic]
         private static List<WorldVertex>? t_cellObjectVertices;
         [ThreadStatic]
@@ -1137,6 +1233,8 @@ namespace LibFopSLop.Avalonia.World
             public long ObjectLoopTicks;
             public long BatchTicks;
             public long PackTicks;
+            public long PackAllocBytes;
+            public long PackGcPauseTicks;
             public long ObjectsReused;
             public long ObjectsTessellated;
             public int ContentReuseKind;
@@ -1155,7 +1253,7 @@ namespace LibFopSLop.Avalonia.World
             public required Vector3 RenderCameraPosition;
             public required float TimeSeconds;
             public required float VolumeLodFactor;
-            public required Dictionary<uint, WorldSceneObject> ObjectsByLocalId;
+            public required WorldLocalIdIndex ObjectsByLocalId;
             public required Dictionary<DuplicatePrimKey, int> DuplicateCounts;
             public required List<WorldSceneObject>?[] CellObjects;
             public required bool[] CellUncacheable;
@@ -1431,6 +1529,12 @@ namespace LibFopSLop.Avalonia.World
         /// <summary>Wall time building pick tables, bounds and packed cell vertices in the last build.</summary>
         public static long LastCellPackMilliseconds => Interlocked.Read(ref s_lastCellPackMilliseconds);
 
+        /// <summary>Bytes the pack step allocated in the last static build (summed over workers).</summary>
+        public static long LastCellPackAllocBytes => Interlocked.Read(ref s_lastCellPackAllocBytes);
+
+        /// <summary>GC pause time overlapping pack steps in the last static build (summed over workers).</summary>
+        public static long LastCellPackGcPauseMilliseconds => Interlocked.Read(ref s_lastCellPackGcPauseMilliseconds);
+
         public static long LastAssembleCopyMilliseconds => Interlocked.Read(ref s_lastAssembleCopyTicks) * 1000 / Stopwatch.Frequency;
 
         public static long LastAssembleMaterialMilliseconds => Interlocked.Read(ref s_lastAssembleMaterialTicks) * 1000 / Stopwatch.Frequency;
@@ -1455,6 +1559,51 @@ namespace LibFopSLop.Avalonia.World
 
         /// <summary>Grass blades emitted by the objects tessellated in the last static build.</summary>
         public static long LastGrassBladeCount => Interlocked.Read(ref s_lastGrassBladeCount);
+
+        private static readonly Lock s_largestStaticObjectGate = new();
+        private static (int Vertices, int Indices, Guid Id, uint LocalId, string Kind) s_largestStaticObject;
+
+        /// <summary>
+        /// The largest single object static cell tessellation has produced since start (vertices, indices, id,
+        /// geometry kind). Diagnostics for per-object scratch growth: one object of ~2 M vertices was seen live.
+        /// </summary>
+        public static (int Vertices, int Indices, Guid Id, uint LocalId, string Kind) LargestStaticObject
+        {
+            get
+            {
+                lock (s_largestStaticObjectGate)
+                {
+                    return s_largestStaticObject;
+                }
+            }
+        }
+
+        private static void NoteStaticObjectSize(int vertices, int indices, WorldSceneObject worldObject)
+        {
+            if (vertices <= Volatile.Read(ref s_largestStaticObjectVertices))
+            {
+                return;
+            }
+
+            lock (s_largestStaticObjectGate)
+            {
+                if (vertices <= s_largestStaticObject.Vertices)
+                {
+                    return;
+                }
+
+                var kind = worldObject.Geometry switch
+                {
+                    { SculptMap: not null } => "sculpt",
+                    not null => "mesh",
+                    _ => worldObject.Shape.ToString(),
+                };
+                s_largestStaticObject = (vertices, indices, worldObject.Id, worldObject.LocalId, kind);
+                Volatile.Write(ref s_largestStaticObjectVertices, vertices);
+            }
+        }
+
+        private static int s_largestStaticObjectVertices;
 
         public static WorldMesh Build(
             WorldSceneSnapshot scene,
@@ -1555,9 +1704,14 @@ namespace LibFopSLop.Avalonia.World
             }
 
             var slots = new List<MaterialSlot>();
+            List<WorldFlexiblePatch>? flexiblePatches = null;
+            var looseFlexibleCount = 0;
+            var looseFlexiblePatchCount = 0;
+            var animatedOutsidePatches = false;
             var hasAnimatedObjects = false;
             var hasDynamicPrims = false;
             var nearestAnimatedDistance = float.PositiveInfinity;
+            var nearestLooseFlexibleDistance = float.PositiveInfinity;
             var nearestAvatarAnimatedDistance = float.PositiveInfinity;
             var flexibleFrame = flexibleSimulator is null
                 ? null
@@ -1575,6 +1729,16 @@ namespace LibFopSLop.Avalonia.World
             var flexiblePrimitiveCount = 0;
             var wornFlexiblePrimitiveCount = 0;
             var otherDynamicObjectCount = 0;
+            var useStaticCells = geometryFilter == WorldGeometryFilter.Static
+                && staticCellCache is not null
+                && scene.StaticCellSerials.Count == WorldScene.StaticCellCount;
+            // Only the flat static path tessellates objects into the shared lists. The cell path writes objects
+            // to per-cell scratch (the shared lists get terrain and water only), and dynamic builds emit a small,
+            // stable amount, so the pooled list's retained capacity already fits. Reserving the whole-scene estimate
+            // there allocated a fresh array every build that the return trim then discarded: 168 MB of vertices
+            // plus 32 MB of indices per static build at the 2M clamp, and ~29 MB per 5 Hz dynamic build (London
+            // City, 725 worn flexible prims counted at 384 vertices each against ~35k emitted).
+            var presizeForObjects = dynamicOnly == false && useStaticCells == false;
             foreach (var worldObject in scene.Objects)
             {
                 var worn = WorldAttachmentHierarchy.IsWorn(worldObject, objectsByLocalId);
@@ -1630,9 +1794,12 @@ namespace LibFopSLop.Avalonia.World
                     }
                 }
 
-                estimatedVertices += worldObject.Geometry is { Positions.Length: > 0 } geometry
-                    ? geometry.Positions.Length
-                    : 384;
+                if (presizeForObjects == true)
+                {
+                    estimatedVertices += worldObject.Geometry is { Positions.Length: > 0 } geometry
+                        ? geometry.Positions.Length
+                        : 384;
+                }
             }
 
             if (dynamicOnly == true)
@@ -1644,15 +1811,19 @@ namespace LibFopSLop.Avalonia.World
                 Volatile.Write(ref s_lastOtherDynamicObjectCount, otherDynamicObjectCount);
             }
 
-            var vertexCapacity = (int)Math.Clamp(estimatedVertices, 4096, 2_000_000);
-            if (vertices.Capacity < vertexCapacity)
+            if (presizeForObjects == true)
             {
-                vertices.Capacity = vertexCapacity;
-            }
-            var indexCapacity = Math.Min(vertexCapacity * 4, 8_000_000);
-            if (indices.Capacity < indexCapacity)
-            {
-                indices.Capacity = indexCapacity;
+                var vertexCapacity = (int)Math.Clamp(estimatedVertices, 4096, 2_000_000);
+                if (vertices.Capacity < vertexCapacity)
+                {
+                    vertices.Capacity = vertexCapacity;
+                }
+
+                var indexCapacity = Math.Min(vertexCapacity * 4, 8_000_000);
+                if (indices.Capacity < indexCapacity)
+                {
+                    indices.Capacity = indexCapacity;
+                }
             }
             var emitters = new List<WorldParticleEmitter>();
             var lights = new List<WorldPointLightCandidate>();
@@ -1660,9 +1831,6 @@ namespace LibFopSLop.Avalonia.World
             var reflectionProbes = new List<WorldReflectionProbeCandidate>();
             var terrainSlot = -1;
             IReadOnlyDictionary<Guid, WorldTextureAsset> terrainTextures = scene.Textures;
-            var useStaticCells = geometryFilter == WorldGeometryFilter.Static
-                && staticCellCache is not null
-                && scene.StaticCellSerials.Count == WorldScene.StaticCellCount;
             var baseCacheKey = useStaticCells == true
                 ? WorldStaticBaseKey.Create(
                     scene.Generation,
@@ -1744,6 +1912,7 @@ namespace LibFopSLop.Avalonia.World
                 else
                 {
                     var terrainByCoordinate = WorldSnapshotIndex.TerrainByCoordinate(scene);
+                    var terrainComposition = new WorldTerrainCompositionResolver(scene);
                     if (terrainCache is null)
                     {
                         foreach (var patch in scene.Terrain)
@@ -1767,7 +1936,8 @@ namespace LibFopSLop.Avalonia.World
                                     patch,
                                     terrainByCoordinate,
                                     patchStep,
-                                    terrainSlots[patch.RegionHandle]);
+                                    terrainSlots[patch.RegionHandle],
+                                    terrainComposition.For(patch));
                                 AddTerrainPickObject(vertices, indices, patchFirstVertex, patchFirstIndex, basePickObjects);
                             }
                         }
@@ -1789,7 +1959,8 @@ namespace LibFopSLop.Avalonia.World
                                     patch,
                                     terrainByCoordinate,
                                     patchStep,
-                                    terrainSlots[patch.RegionHandle]));
+                                    terrainSlots[patch.RegionHandle],
+                                    terrainComposition.For(patch)));
                             }
                         }
 
@@ -1819,9 +1990,7 @@ namespace LibFopSLop.Avalonia.World
                                 IsWater = true,
                             },
                             false,
-                            Array.Empty<Guid>(),
-                            Array.Empty<float>(),
-                            Array.Empty<float>()));
+                            Array.Empty<Guid>()));
                         var waterFirstVertex = vertices.Count;
                         var waterFirstIndex = indices.Count;
                         AddWaterBodies(vertices, indices, scene.WaterBodies, scene.WaterHeight, cameraPosition, drawDistance, waterSlot);
@@ -1972,11 +2141,28 @@ namespace LibFopSLop.Avalonia.World
                 {
                     hasDynamicPrims = true;
                 }
+                // Worn glTF-animated meshes and script-animated prims (VolatileAttachment) are left out of the
+                // avatar overlay and drawn here (WorldAttachmentHierarchy.IsDynamicAttachment); the cheap fields
+                // are checked first so the static majority never reaches the hierarchy walk.
+                var isDynamicWornCandidate = geometryFilter == WorldGeometryFilter.Flexible
+                    && isFlexibleObject == false
+                    && (worldObject.VolatileAttachment == true || worldObject.Geometry?.GltfAnimation is not null)
+                    && WorldAttachmentHierarchy.IsDynamicAttachment(worldObject) == true;
                 if (geometryFilter == WorldGeometryFilter.Flexible
                     && isFlexibleObject == false
                     && movingInDynamicBuild == false
-                    && isAnimeshObject == false)
+                    && isAnimeshObject == false
+                    && isDynamicWornCandidate == false)
                 {
+                    continue;
+                }
+
+                if (isDynamicWornCandidate == true
+                    && movingInDynamicBuild == false
+                    && isAnimeshObject == false
+                    && WorldAttachmentHierarchy.IsWorn(worldObject, objectsByLocalId) == false)
+                {
+                    // A region glTF-animated mesh stays in the static build.
                     continue;
                 }
 
@@ -2015,7 +2201,10 @@ namespace LibFopSLop.Avalonia.World
                     hasAnimatedObjects = true;
                     if (WorldAttachmentHierarchy.IsWorn(worldObject, objectsByLocalId) == false)
                     {
-                        nearestAnimatedDistance = MathF.Min(nearestAnimatedDistance, Vector3.Distance(cameraPosition, worldPosition));
+                        looseFlexibleCount++;
+                        var looseDistance = Vector3.Distance(cameraPosition, worldPosition);
+                        nearestAnimatedDistance = MathF.Min(nearestAnimatedDistance, looseDistance);
+                        nearestLooseFlexibleDistance = MathF.Min(nearestLooseFlexibleDistance, looseDistance);
                     }
                 }
 
@@ -2072,7 +2261,7 @@ namespace LibFopSLop.Avalonia.World
                     for (var faceIndex = 0; faceIndex < faceMaterials.Count; faceIndex++)
                     {
                         var material = faceMaterials[faceIndex];
-                        slots.Add(new MaterialSlot(material.ResolveTextureAlpha(scene.Textures, allowAutoMask), false, Array.Empty<Guid>(), Array.Empty<float>(), Array.Empty<float>())
+                        slots.Add(new MaterialSlot(material.ResolveTextureAlpha(scene.Textures, allowAutoMask), false, Array.Empty<Guid>())
                         {
                             FaceIndex = faceIndex,
                             AllowAutoMask = allowAutoMask,
@@ -2108,6 +2297,7 @@ namespace LibFopSLop.Avalonia.World
                     {
                         RegionHandle = worldObject.RegionHandle,
                         OwnerId = worldObject.OwnerId,
+                        IsAttachment = worldObject.AttachmentPoint != 0,
                     });
                 }
                 if (worldObject.Light is { } light)
@@ -2122,6 +2312,7 @@ namespace LibFopSLop.Avalonia.World
                             {
                                 ObjectId = worldObject.Id,
                                 IsMoving = isMovingObject,
+                                IsAttachment = worldObject.AttachmentPoint != 0,
                             },
                             lightDistanceSquared));
                     }
@@ -2137,6 +2328,7 @@ namespace LibFopSLop.Avalonia.World
                             {
                                 ObjectId = worldObject.Id,
                                 IsMoving = isMovingObject,
+                                IsAttachment = worldObject.AttachmentPoint != 0,
                             },
                             lightDistanceSquared));
                     }
@@ -2217,6 +2409,7 @@ namespace LibFopSLop.Avalonia.World
                             }
                             else
                             {
+                                var wornDetail = SelectPrimDetail(worldObject, cameraPosition, avatarRoot.Position, volumeLodFactor);
                                 WorldVolumeMeshBuilder.Add(
                                     vertices,
                                     indices,
@@ -2225,21 +2418,36 @@ namespace LibFopSLop.Avalonia.World
                                     firstMaterialSlot,
                                     faceMaterials.Count,
                                     flexibleFrame,
-                                    SelectPrimDetail(worldObject, cameraPosition, avatarRoot.Position, volumeLodFactor));
+                                    wornDetail);
+                                if (isFlexibleObject == true
+                                    && flexibleFrame is not null
+                                    && vertices.Count > firstVertex
+                                    && WorldVolumeMeshBuilder.IsFlexiblePathObject(worldObject))
+                                {
+                                    (flexiblePatches ??= []).Add(new WorldFlexiblePatch(
+                                        worldObject,
+                                        attachmentTransform,
+                                        wornFaceMaterials,
+                                        wornDetail,
+                                        firstVertex,
+                                        vertices.Count - firstVertex)
+                                    {
+                                        OwnerAvatarId = ownerAvatar.Id,
+                                        AttachmentLocal = Matrix4x4.CreateScale(worldObject.Scale) * rigidLocal,
+                                        BuildRoot = rootMatrix,
+                                    });
+                                }
                             }
 
                             ApplyPlanarMapping(vertices, firstVertex, worldObject, attachmentTransform, wornFaceMaterials, firstMaterialSlot);
                             for (var vertexIndex = firstVertex; vertexIndex < vertices.Count; vertexIndex++)
                             {
                                 var vertex = vertices[vertexIndex];
-                                var local = Vector3.Transform(WorldSkinPalette.ToSecondLife(vertex.Position), inverseRoot);
-                                var localNormal = Vector3.TransformNormal(WorldSkinPalette.ToSecondLife(vertex.Normal), inverseRoot);
+                                var (localPosition, localNormal) = ToAvatarLocal(vertex.Position, vertex.Normal, inverseRoot);
                                 vertices[vertexIndex] = vertex with
                                 {
-                                    Position = SecondLifeCoordinates.ToRenderPosition(local),
-                                    Normal = localNormal.LengthSquared() > 0.000001f
-                                        ? Vector3.Normalize(SecondLifeCoordinates.ToRenderDirection(localNormal))
-                                        : vertex.Normal,
+                                    Position = localPosition,
+                                    Normal = localNormal,
                                     ObjectId = worldObject.Id,
                                     ModelObjectId = ownerAvatar.Id,
                                 };
@@ -2253,6 +2461,7 @@ namespace LibFopSLop.Avalonia.World
                             BakeLegacyTextureTransform(vertices, slots, firstVertex, firstMaterialSlot, slots.Count - firstMaterialSlot);
 
                             hasAnimatedObjects = true;
+                            animatedOutsidePatches = true;
                             var avatarDistance = Vector3.Distance(cameraPosition, avatarRoot.Position);
                             nearestAnimatedDistance = MathF.Min(nearestAnimatedDistance, avatarDistance);
                             nearestAvatarAnimatedDistance = MathF.Min(nearestAvatarAnimatedDistance, avatarDistance);
@@ -2290,6 +2499,7 @@ namespace LibFopSLop.Avalonia.World
                     if (worldObject.Geometry.GltfAnimation is not null)
                     {
                         hasAnimatedObjects = true;
+                        animatedOutsidePatches = true;
                         nearestAnimatedDistance = MathF.Min(nearestAnimatedDistance, Vector3.Distance(cameraPosition, worldPosition));
                     }
 
@@ -2323,6 +2533,7 @@ namespace LibFopSLop.Avalonia.World
                 }
                 else
                 {
+                    var primDetail = SelectPrimDetail(worldObject, cameraPosition, worldPosition, volumeLodFactor);
                     WorldVolumeMeshBuilder.Add(
                         vertices,
                         indices,
@@ -2331,8 +2542,25 @@ namespace LibFopSLop.Avalonia.World
                         firstMaterialSlot,
                         faceMaterials.Count,
                         flexibleFrame,
-                        SelectPrimDetail(worldObject, cameraPosition, worldPosition, volumeLodFactor));
+                        primDetail);
                     bakeLegacyTransform = true;
+                    if (geometryFilter == WorldGeometryFilter.Flexible
+                        && isFlexibleObject == true
+                        && flexibleFrame is not null
+                        && modelSpace == false
+                        && vertices.Count > firstVertex
+                        && WorldVolumeMeshBuilder.IsFlexiblePathObject(worldObject))
+                    {
+                        // Contiguous through BuildBatches, the dynamic merge (flexible first) and packing.
+                        looseFlexiblePatchCount++;
+                        (flexiblePatches ??= []).Add(new WorldFlexiblePatch(
+                            worldObject,
+                            geometryTransform,
+                            faceMaterials,
+                            primDetail,
+                            firstVertex,
+                            vertices.Count - firstVertex));
+                    }
                 }
 
                 if (modelSpace == false)
@@ -2397,11 +2625,11 @@ namespace LibFopSLop.Avalonia.World
                 AddCheckerboard(vertices, indices, cameraPosition);
                 if (slots.Count == 0)
                 {
-                    slots.Add(new MaterialSlot(new WorldSurfaceMaterial(), false, Array.Empty<Guid>(), Array.Empty<float>(), Array.Empty<float>()));
+                    slots.Add(new MaterialSlot(new WorldSurfaceMaterial(), false, Array.Empty<Guid>()));
                 }
                 else if (terrainSlot >= 0)
                 {
-                    slots[terrainSlot] = new MaterialSlot(new WorldSurfaceMaterial(), false, Array.Empty<Guid>(), Array.Empty<float>(), Array.Empty<float>());
+                    slots[terrainSlot] = new MaterialSlot(new WorldSurfaceMaterial(), false, Array.Empty<Guid>());
                 }
             }
 
@@ -2428,6 +2656,11 @@ namespace LibFopSLop.Avalonia.World
             }
             return mesh with
             {
+                FlexiblePatches = flexiblePatches ?? (IReadOnlyList<WorldFlexiblePatch>)[],
+                AnimationCoveredByFlexiblePatches = hasAnimatedObjects
+                    && animatedOutsidePatches == false
+                    && looseFlexibleCount > 0
+                    && looseFlexiblePatchCount == looseFlexibleCount,
                 ParticleEmitters = emitters,
                 // Light candidates (RenderLocalLightCount 256, nearest first); the viewport picks the
                 // eight point lights and two projectors per frame by the official priority.
@@ -2439,6 +2672,7 @@ namespace LibFopSLop.Avalonia.World
                 HasAnimatedObjects = hasAnimatedObjects,
                 NearestAnimatedDistance = nearestAnimatedDistance,
                 NearestAvatarAnimatedDistance = nearestAvatarAnimatedDistance,
+                NearestLooseFlexibleDistance = nearestLooseFlexibleDistance,
                 HasDynamicPrims = hasDynamicPrims,
                 ReflectionProbes = reflectionProbes
                     .OrderBy(candidate => candidate.DistanceSquared)
@@ -2465,7 +2699,7 @@ namespace LibFopSLop.Avalonia.World
             float timeSeconds,
             bool includeAvatars,
             float maximumDistanceSquared,
-            Dictionary<uint, WorldSceneObject> objectsByLocalId,
+            WorldLocalIdIndex objectsByLocalId,
             Dictionary<DuplicatePrimKey, int> duplicateCounts,
             List<MaterialSlot> slots,
             List<WorldVertex> vertices,
@@ -2592,6 +2826,7 @@ namespace LibFopSLop.Avalonia.World
                     {
                         RegionHandle = worldObject.RegionHandle,
                         OwnerId = worldObject.OwnerId,
+                        IsAttachment = worldObject.AttachmentPoint != 0,
                     });
                 }
                 if (worldObject.Light is { } light)
@@ -2609,6 +2844,7 @@ namespace LibFopSLop.Avalonia.World
                             {
                                 ObjectId = worldObject.Id,
                                 IsMoving = isMovingObject,
+                                IsAttachment = worldObject.AttachmentPoint != 0,
                             },
                             lightDistanceSquared));
                     }
@@ -2624,6 +2860,7 @@ namespace LibFopSLop.Avalonia.World
                             {
                                 ObjectId = worldObject.Id,
                                 IsMoving = isMovingObject,
+                                IsAttachment = worldObject.AttachmentPoint != 0,
                             },
                             lightDistanceSquared));
                     }
@@ -2742,6 +2979,8 @@ namespace LibFopSLop.Avalonia.World
             long cellObjectLoopTicks = 0;
             long cellBatchTicks = 0;
             long cellPackTicks = 0;
+            long cellPackAllocBytes = 0;
+            long cellPackGcPauseTicks = 0;
             long contentReuseNoPrevious = 0;
             long contentReuseAlphaMismatch = 0;
             long contentReuseCameraMismatch = 0;
@@ -2922,6 +3161,8 @@ namespace LibFopSLop.Avalonia.World
                     cellObjectLoopTicks += outcome.ObjectLoopTicks;
                     cellBatchTicks += outcome.BatchTicks;
                     cellPackTicks += outcome.PackTicks;
+                    cellPackAllocBytes += outcome.PackAllocBytes;
+                    cellPackGcPauseTicks += outcome.PackGcPauseTicks;
                     switch (outcome.ContentReuseKind)
                     {
                         case 0:
@@ -2959,7 +3200,7 @@ namespace LibFopSLop.Avalonia.World
                 AddCheckerboard(vertices, indices, cameraPosition);
                 if (slots.Count > 0)
                 {
-                    slots[0] = new MaterialSlot(new WorldSurfaceMaterial(), false, Array.Empty<Guid>(), Array.Empty<float>(), Array.Empty<float>());
+                    slots[0] = new MaterialSlot(new WorldSurfaceMaterial(), false, Array.Empty<Guid>());
                 }
 
                 baseVertices = vertices.ToArray();
@@ -3000,6 +3241,8 @@ namespace LibFopSLop.Avalonia.World
             Interlocked.Exchange(
                 ref s_lastCellPackMilliseconds,
                 (long)(cellPackTicks * 1000.0 / Stopwatch.Frequency));
+            Interlocked.Exchange(ref s_lastCellPackAllocBytes, cellPackAllocBytes);
+            Interlocked.Exchange(ref s_lastCellPackGcPauseMilliseconds, cellPackGcPauseTicks / TimeSpan.TicksPerMillisecond);
             return new StaticCellBatchResult(baseCell, cellEntries);
         }
 
@@ -3026,6 +3269,8 @@ namespace LibFopSLop.Avalonia.World
             long cellObjectLoopTicks = 0;
             long cellBatchTicks = 0;
             long cellPackTicks = 0;
+            long cellPackAllocBytes = 0;
+            long cellPackGcPauseTicks = 0;
                 var objectCache = context.CellObjectCaches[cell];
                 var rebuiltObjectCache = new Dictionary<Guid, StaticObjectGeometry>();
                 long rebuiltObjectCacheBytes = 0;
@@ -3201,7 +3446,14 @@ namespace LibFopSLop.Avalonia.World
                                 BakeLegacyTextureTransform(objectVertices, objectMaterials, 0, 0, faceMaterials.Count);
                             }
 
+                            if (StaticTintBakeEnabled == true)
+                            {
+                                BakeStaticTint(objectVertices, objectMaterials);
+                            }
+
                             var packStarted = Stopwatch.GetTimestamp();
+                            var packAllocStart = GC.GetAllocatedBytesForCurrentThread();
+                            var packPauseStart = GC.GetTotalPauseDuration();
                             geometry = CreateStaticObjectGeometry(
                                 objectVertices,
                                 objectIndices,
@@ -3213,6 +3465,10 @@ namespace LibFopSLop.Avalonia.World
                                 bucketY,
                                 bucketZ);
                             cellPackTicks += Stopwatch.GetTimestamp() - packStarted;
+                            cellPackAllocBytes += GC.GetAllocatedBytesForCurrentThread() - packAllocStart;
+                            // Process-wide: a pause that stops several workers mid-pack is counted by each of them.
+                            cellPackGcPauseTicks += (GC.GetTotalPauseDuration() - packPauseStart).Ticks;
+                            NoteStaticObjectSize(objectVertices.Count, objectIndices.Count, worldObject);
                             if (canCacheObject == true
                                 && rebuiltObjectCacheBytes + geometry.Bytes <= WorldStaticCellCache.MaximumObjectCacheBytes)
                             {
@@ -3226,6 +3482,19 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 cellObjectLoopTicks += Stopwatch.GetTimestamp() - objectLoopStarted;
+                // The per-thread object scratch grows to the largest single object this worker tessellated
+                // and was never shrunk: a London City heap walk found one 2 M-vertex list (168 MB) plus its
+                // 32 MB index list pinned on a worker. Drop oversized scratch once the cell is done.
+                if (objectVertices.Capacity > MaximumRetainedObjectScratchVertices)
+                {
+                    t_cellObjectVertices = null;
+                }
+
+                if (objectIndices.Capacity > MaximumRetainedObjectScratchVertices * 3)
+                {
+                    t_cellObjectIndices = null;
+                }
+
                 tessellationAllocBytes += GC.GetAllocatedBytesForCurrentThread() - tessellationAllocStarted;
                 var batchAllocStarted = GC.GetAllocatedBytesForCurrentThread();
                 // A scene revision can invalidate a cell serial without changing any object's fragment
@@ -3290,6 +3559,7 @@ namespace LibFopSLop.Avalonia.World
                         renderCameraPosition,
                         previousGeometry.PickTable)
                     {
+                        VertexContentSerial = previousGeometry.VertexContentSerial,
                         PackedVertices = previousGeometry.PackedVertices,
                         PickTags = previousGeometry.PickTags,
                         PickVertexObjects = previousGeometry.PickVertexObjects,
@@ -3327,6 +3597,8 @@ namespace LibFopSLop.Avalonia.World
                         ObjectLoopTicks = cellObjectLoopTicks,
                         BatchTicks = cellBatchTicks,
                         PackTicks = cellPackTicks,
+                        PackAllocBytes = cellPackAllocBytes,
+                        PackGcPauseTicks = cellPackGcPauseTicks,
                         ObjectsReused = objectsReused,
                         ObjectsTessellated = objectsTessellated,
                         ContentReuseKind = 0,
@@ -3365,6 +3637,7 @@ namespace LibFopSLop.Avalonia.World
                         renderCameraPosition,
                         cellPickTable)
                     {
+                        VertexContentSerial = assembled.VertexContentSerial,
                         PackedVertices = packedVertices,
                         PickTags = pickTags,
                         PickVertexObjects = pickVertexObjects,
@@ -3401,7 +3674,12 @@ namespace LibFopSLop.Avalonia.World
                     cellMaterialsArray,
                     packedVertices,
                     pickTags,
-                    pickVertexObjects);
+                    pickVertexObjects)
+                {
+                    VertexContentSerial = assembled.VertexContentSerial,
+                    VertexBaseSerial = assembled.VertexBaseSerial,
+                    DirtyVertexRanges = assembled.DirtyVertexRanges,
+                };
                 batchAllocBytes += GC.GetAllocatedBytesForCurrentThread() - batchAllocStarted;
                 return new StaticCellBuildOutcome
                 {
@@ -3415,6 +3693,8 @@ namespace LibFopSLop.Avalonia.World
                     ObjectLoopTicks = cellObjectLoopTicks,
                     BatchTicks = cellBatchTicks,
                     PackTicks = cellPackTicks,
+                    PackAllocBytes = cellPackAllocBytes,
+                    PackGcPauseTicks = cellPackGcPauseTicks,
                     ObjectsReused = objectsReused,
                     ObjectsTessellated = objectsTessellated,
                     ContentReuseKind = contentReuseKind,
@@ -3697,9 +3977,10 @@ namespace LibFopSLop.Avalonia.World
             WorldTerrainPatch patch,
             IReadOnlyDictionary<(int X, int Y), WorldTerrainPatch> terrain,
             int detailStep,
-            int materialSlot)
+            int materialSlot,
+            WorldTerrainComposition composition)
         {
-            AppendTerrainGeometry(vertices, indices, BuildTerrainPatch(patch, terrain, detailStep, materialSlot));
+            AppendTerrainGeometry(vertices, indices, BuildTerrainPatch(patch, terrain, detailStep, materialSlot, composition));
         }
 
         private static void AddTerrainPickObject(
@@ -3744,7 +4025,8 @@ namespace LibFopSLop.Avalonia.World
             WorldTerrainPatch patch,
             IReadOnlyDictionary<(int X, int Y), WorldTerrainPatch> terrain,
             int detailStep,
-            int materialSlot)
+            int materialSlot,
+            WorldTerrainComposition composition)
         {
             var size = patch.Size;
             var hasEast = HasCompatibleTerrainPatch(terrain, patch.PatchX + 1, patch.PatchY, size);
@@ -3792,6 +4074,7 @@ namespace LibFopSLop.Avalonia.World
             }
 
             var vertexIndex = 0;
+            var compositionSampler = composition.Prepare();
             var useSimd = Vector128.IsHardwareAccelerated && rowWidth >= 4 && rowWidth <= 256;
             if (useSimd == true)
             {
@@ -3810,6 +4093,7 @@ namespace LibFopSLop.Avalonia.World
                 var originXVector = Vector128.Create((float)patchOriginX);
                 var cellSizeVector = Vector128.Create(TerrainCellSize);
                 var detailScaleVector = Vector128.Create(TerrainDetailScale);
+                var detailOffsetX = composition.DetailOffset.X;
                 var heightStepVector = Vector128.Create(2f * detailStep);
                 for (var rowIndex = 0; rowIndex < rowCount; rowIndex++)
                 {
@@ -3827,7 +4111,7 @@ namespace LibFopSLop.Avalonia.World
                     var globalYFloat = globalY * TerrainCellSize;
                     var renderYPosition = Vector128.Create(globalYFloat);
                     var negativeRenderZ = Vector128.Negate(renderYPosition);
-                    var uvY = Vector128.Create(globalY * TerrainDetailScale);
+                    var uvY = Vector128.Create((globalY * TerrainDetailScale) + composition.DetailOffset.Y);
                     var column = 0;
                     for (; column + 3 < rowWidth; column += 4)
                     {
@@ -3850,9 +4134,10 @@ namespace LibFopSLop.Avalonia.World
                         var normalX = Vector128.Divide(deltaX, length);
                         var normalY = Vector128.Divide(deltaY, length);
                         var normalZ = Vector128.Divide(heightStepVector, length);
-                        var uvX = Vector128.Multiply(globalXs, detailScaleVector);
+                        var uvX = Vector128.Add(Vector128.Multiply(globalXs, detailScaleVector), Vector128.Create(detailOffsetX));
                         for (var lane = 0; lane < 4; lane++)
                         {
+                            var laneX = patchOriginX + localXCoordinates[column + lane];
                             patchVertices[vertexIndex++] = new WorldVertex(
                                 new Vector3(
                                     globalXsCells.GetElement(lane),
@@ -3866,6 +4151,7 @@ namespace LibFopSLop.Avalonia.World
                                 color)
                             {
                                 MaterialSlot = materialSlot,
+                                TextureCoordinate1 = TerrainCompositionCoordinate(compositionSampler, laneX, globalY, center.GetElement(lane), ref sampler),
                             };
                         }
                     }
@@ -3883,10 +4169,11 @@ namespace LibFopSLop.Avalonia.World
                                 globalYFloat,
                                 centerSpan[column])),
                             SecondLifeCoordinates.ToRenderDirection(normal),
-                            new Vector2(globalX * TerrainDetailScale, globalY * TerrainDetailScale),
+                            new Vector2(globalX * TerrainDetailScale, globalY * TerrainDetailScale) + composition.DetailOffset,
                             color)
                         {
                             MaterialSlot = materialSlot,
+                            TextureCoordinate1 = TerrainCompositionCoordinate(compositionSampler, globalX, globalY, centerSpan[column], ref sampler),
                         };
                     }
                 }
@@ -3911,10 +4198,11 @@ namespace LibFopSLop.Avalonia.World
                         patchVertices[vertexIndex++] = new WorldVertex(
                             SecondLifeCoordinates.ToRenderPosition(position),
                             SecondLifeCoordinates.ToRenderDirection(normal),
-                            new Vector2(globalX * TerrainDetailScale, globalY * TerrainDetailScale),
+                            new Vector2(globalX * TerrainDetailScale, globalY * TerrainDetailScale) + composition.DetailOffset,
                             color)
                         {
                             MaterialSlot = materialSlot,
+                            TextureCoordinate1 = TerrainCompositionCoordinate(compositionSampler, globalX, globalY, position.Z, ref sampler),
                         };
                     }
                 }
@@ -3941,7 +4229,24 @@ namespace LibFopSLop.Avalonia.World
             return new TerrainPatchGeometry(patchVertices, patchIndices);
         }
 
-        private ref struct TerrainPatchSampler
+        /// <summary>
+        /// Terrain UV1: (composition 0..3, alpha-ramp row 0..1), the official per-vertex texcoord1
+        /// (LLSurfacePatch::eval). The fragment only interpolates them.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector2 TerrainCompositionCoordinate(
+            in WorldTerrainCompositionSampler composition,
+            int sceneX,
+            int sceneY,
+            float height,
+            ref TerrainPatchSampler sampler)
+        {
+            return new Vector2(
+                composition.CompositionAt(sceneX, sceneY, height, ref sampler),
+                composition.RampNoiseAt(sceneX, sceneY));
+        }
+
+        private ref struct TerrainPatchSampler : ITerrainHeightSampler
         {
             private readonly WorldTerrainPatch _fallback;
             private readonly TerrainPatchGrid3x3 _neighbors;
@@ -4046,6 +4351,12 @@ namespace LibFopSLop.Avalonia.World
             public int VertexCount => PackedVertices is { Length: > 0 } packed
                 ? packed.Length / WorldVertexPacker.Stride
                 : Vertices.Length;
+
+            public long VertexContentSerial { get; init; }
+
+            public long VertexBaseSerial { get; init; }
+
+            public int[]? DirtyVertexRanges { get; init; }
         }
 
         private sealed record StaticCellBatchResult(StaticCellEntry BaseCell, StaticCellEntry?[] Cells);
@@ -4067,7 +4378,10 @@ namespace LibFopSLop.Avalonia.World
             Vector3 Center,
             float Radius,
             int Mode = StaticAssemblyFull,
-            long PooledBytes = 0);
+            long PooledBytes = 0,
+            long VertexContentSerial = 0,
+            long VertexBaseSerial = 0,
+            int[]? DirtyVertexRanges = null);
 
         /// <summary>
         /// Converts one object's object-local tessellation into a cell-ready fragment: GPU-packed
@@ -4162,17 +4476,10 @@ namespace LibFopSLop.Avalonia.World
             var materialMaskHashes = new int[materialArray.Length];
             for (var materialIndex = 0; materialIndex < materialArray.Length; materialIndex++)
             {
-                var material = materialArray[materialIndex];
-                var hash = material.GetHashCode();
+                var (hash, blendHash, maskHash) = materialArray[materialIndex].StaticPackHashes;
                 materialHashes[materialIndex] = hash;
-                materialBlendHashes[materialIndex] = material.AutoDetectAlpha && material.AlphaMode == WorldAlphaMode.Opaque
-                    ? material.WithAutoAlphaBlend().GetHashCode()
-                    : hash;
-                // Static cells hold no rigged or HUD faces (animesh and worn meshes build elsewhere),
-                // so the face-side gates are the whole canRenderAsMask test here.
-                materialMaskHashes[materialIndex] = material.CanAutoAlphaMask
-                    ? material.WithAutoAlphaMask().GetHashCode()
-                    : hash;
+                materialBlendHashes[materialIndex] = blendHash;
+                materialMaskHashes[materialIndex] = maskHash;
             }
 
             var bytes = packed.LongLength
@@ -4243,6 +4550,7 @@ namespace LibFopSLop.Avalonia.World
             public readonly List<BatchAccumulator> Groups = new(64);
             public readonly Dictionary<(int Canonical, int BucketX, int BucketY, int BucketZ, Guid ModelObjectId), BatchAccumulator> GroupLookup = [];
             public readonly List<BatchAccumulator> Ordered = new(64);
+            public readonly Dictionary<WorldSurfaceMaterial, int> MergeKeys = new(64, WorldSurfaceMaterial.CachedHashComparer.Instance);
 
             public static AssemblyScratch Take()
             {
@@ -4259,7 +4567,8 @@ namespace LibFopSLop.Avalonia.World
                     || CanonicalLookup.EnsureCapacity(0) > AssemblyScratchTrimEntries
                     || Groups.Capacity > AssemblyScratchTrimEntries
                     || GroupLookup.EnsureCapacity(0) > AssemblyScratchTrimEntries
-                    || Ordered.Capacity > AssemblyScratchTrimEntries;
+                    || Ordered.Capacity > AssemblyScratchTrimEntries
+                    || MergeKeys.EnsureCapacity(0) > AssemblyScratchTrimEntries;
                 PickVertexObjects.Clear();
                 PickObjects.Clear();
                 CanonicalMaterials.Clear();
@@ -4267,6 +4576,7 @@ namespace LibFopSLop.Avalonia.World
                 Groups.Clear();
                 GroupLookup.Clear();
                 Ordered.Clear();
+                MergeKeys.Clear();
                 if (oversized == false)
                 {
                     t_assemblyScratch = this;
@@ -4716,8 +5026,11 @@ namespace LibFopSLop.Avalonia.World
                         if (groupLookup.TryGetValue(key, out var accumulator) == false)
                         {
                             accumulator = new BatchAccumulator(
-                                new MaterialSlot(canonicalMaterial, false, Array.Empty<Guid>(), Array.Empty<float>(), Array.Empty<float>()),
-                                Guid.Empty);
+                                new MaterialSlot(canonicalMaterial, false, Array.Empty<Guid>()),
+                                Guid.Empty)
+                            {
+                                Canonical = canonical,
+                            };
                             groupLookup[key] = accumulator;
                             groups.Add(accumulator);
                         }
@@ -4740,6 +5053,32 @@ namespace LibFopSLop.Avalonia.World
                     }
                 }
 
+                if (StaticLayerMergeEnabled == true)
+                {
+                    var mergeKeys = scratch.MergeKeys;
+                    foreach (var group in ordered)
+                    {
+                        var material = group.Slot.Material;
+                        if (CanLayerMerge(material) == false)
+                        {
+                            continue;
+                        }
+
+                        var mergeKey = material.WithoutBaseTexture();
+                        if (mergeKeys.TryGetValue(mergeKey, out var ordinal) == false)
+                        {
+                            ordinal = mergeKeys.Count;
+                            mergeKeys[mergeKey] = ordinal;
+                        }
+
+                        group.MergeKey = ordinal;
+                        // Array pages hold one shape (size and BC1/BC3 format), so same-shape members sit together.
+                        group.MergeShape = textures.TryGetValue(material.TextureId, out var mergeTexture) == true
+                            ? (Math.Max(mergeTexture.Width, mergeTexture.Height) * 2) + (mergeTexture.HasAlpha ? 1 : 0)
+                            : 0;
+                    }
+                }
+
                 ordered.Sort((left, right) => CompareBatches(left, right, cameraRenderPosition));
                 uint[] storedIndices;
                 var storedIndicesRented = false;
@@ -4756,23 +5095,52 @@ namespace LibFopSLop.Avalonia.World
 
                 var storedBatches = new WorldDrawBatch[ordered.Count];
                 var writePosition = 0;
+                // Layer-merge slots: consecutive groups with one merge key get one id and slots 0..31; the slot goes
+                // into every vertex (normal byte 3) so one draw can pick each member's array layer.
+                var slotByCanonical = ArrayPool<byte>.Shared.Rent(Math.Max(1, canonicalMaterials.Count));
+                Array.Clear(slotByCanonical, 0, Math.Max(1, canonicalMaterials.Count));
+                var mergeGroupId = 0;
+                var mergeSlot = 0;
+                var previousMergeKey = int.MaxValue;
+                var anyMergeSlot = false;
                 for (var batchIndex = 0; batchIndex < ordered.Count; batchIndex++)
                 {
                     var group = ordered[batchIndex];
                     group.WriteStart = writePosition;
+                    var batchMergeGroup = 0;
+                    var batchMergeSlot = 0;
+                    if (group.MergeKey != int.MaxValue && group.Canonical >= 0)
+                    {
+                        if (group.MergeKey != previousMergeKey || mergeSlot >= StaticLayerMergeSlots)
+                        {
+                            mergeGroupId = Interlocked.Increment(ref s_nextLayerMergeGroup);
+                            mergeSlot = 0;
+                            previousMergeKey = group.MergeKey;
+                        }
+
+                        batchMergeGroup = mergeGroupId;
+                        batchMergeSlot = mergeSlot++;
+                        slotByCanonical[group.Canonical] = (byte)batchMergeSlot;
+                        anyMergeSlot |= batchMergeSlot != 0;
+                    }
+                    else
+                    {
+                        previousMergeKey = int.MaxValue;
+                    }
+
                     storedBatches[batchIndex] = new WorldDrawBatch(
                         writePosition,
                         group.IndexCount,
                         group.Slot.Material,
                         group.Center,
                         false,
-                        Array.Empty<Guid>(),
-                        Array.Empty<float>(),
-                        Array.Empty<float>())
+                        Array.Empty<Guid>())
                     {
                         BoundingRadius = group.BoundingRadius,
                         ModelObjectId = Guid.Empty,
                         AllowAutoMask = true,
+                        MergeGroup = batchMergeGroup,
+                        MergeSlot = batchMergeSlot,
                     };
                     if (group.RunRefs is not null)
                     {
@@ -4796,6 +5164,22 @@ namespace LibFopSLop.Avalonia.World
                     Array.Clear(storedIndices, writePosition, indexTotal - writePosition);
                 }
 
+                packed = WriteLayerMergeSlots(
+                    packed,
+                    previousPacked,
+                    shared,
+                    mode == StaticAssemblyFull,
+                    anyMergeSlot,
+                    fragments,
+                    bases,
+                    materialBaseOffset,
+                    canonicalSlotSpan,
+                    slotByCanonical,
+                    materialTotal,
+                    pool,
+                    vertexTotal,
+                    ref pooledBytes);
+                ArrayPool<byte>.Shared.Return(slotByCanonical);
                 Interlocked.Add(ref s_lastAssembleSortTicks, Stopwatch.GetTimestamp() - assembleSortStarted);
                 var assemblePickStarted = Stopwatch.GetTimestamp();
                 WorldPickTable? pickTable = null;
@@ -4830,6 +5214,29 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 Interlocked.Add(ref s_lastAssemblePickTicks, Stopwatch.GetTimestamp() - assemblePickStarted);
+                // Patched and shared cells differ from the previous assembly in few bytes; the renderer writes only the
+                // differing ranges when its GPU cell still holds that content (London City: ~2/3 of settled uploads).
+                var previousSerial = previous?.Geometry.VertexContentSerial ?? 0;
+                var byteTotal = (long)vertexTotal * WorldVertexPacker.Stride;
+                long contentSerial;
+                long baseSerial = 0;
+                int[]? dirtyRanges = null;
+                if (mode != StaticAssemblyFull
+                    && previousSerial != 0
+                    && previousPacked.LongLength >= byteTotal
+                    && packed.LongLength >= byteTotal)
+                {
+                    baseSerial = previousSerial;
+                    dirtyRanges = ReferenceEquals(packed, previousPacked) == true
+                        ? Array.Empty<int>()
+                        : DiffPackedVertexBlocks(previousPacked, packed, vertexTotal);
+                    contentSerial = dirtyRanges is { Length: 0 } ? previousSerial : NextVertexContentSerial();
+                }
+                else
+                {
+                    contentSerial = NextVertexContentSerial();
+                }
+
                 return new AssembledStaticCell(
                     storedIndices,
                     storedBatches,
@@ -4841,7 +5248,10 @@ namespace LibFopSLop.Avalonia.World
                     center,
                     radius,
                     mode,
-                    pooledBytes);
+                    pooledBytes,
+                    contentSerial,
+                    baseSerial,
+                    dirtyRanges);
             }
             finally
             {
@@ -5031,9 +5441,7 @@ namespace LibFopSLop.Avalonia.World
                         group.Slot.Material,
                         group.Center,
                         group.Slot.IsTerrain,
-                        group.Slot.TerrainTextureIds,
-                        group.Slot.TerrainHeightStarts,
-                        group.Slot.TerrainHeightRanges)
+                        group.Slot.TerrainTextureIds)
                     {
                         BoundingRadius = group.BoundingRadius,
                         TerrainPbr = group.Slot.TerrainPbr,
@@ -5115,6 +5523,10 @@ namespace LibFopSLop.Avalonia.World
                     entry.Reused)
                 {
                     PickTable = entry.PickTable,
+                    TextureAlphaRevision = entry.Reused ? -1 : scene.TextureAlphaRevision,
+                    VertexContentSerial = entry.VertexContentSerial,
+                    VertexBaseSerial = entry.VertexBaseSerial,
+                    DirtyVertexRanges = entry.DirtyVertexRanges,
                     Materials = entry.Materials,
                     PackedVertices = entry.PackedVertices,
                     PickTags = entry.PickTags,
@@ -5188,15 +5600,42 @@ namespace LibFopSLop.Avalonia.World
                 return leftBlend ? 1 : -1;
             }
 
-            return leftBlend
-                ? Vector3.DistanceSquared(right.Center, cameraRenderPosition)
-                    .CompareTo(Vector3.DistanceSquared(left.Center, cameraRenderPosition))
-                : CompareOpaqueBatches(left, right);
+            if (leftBlend)
+            {
+                return Vector3.DistanceSquared(right.Center, cameraRenderPosition)
+                    .CompareTo(Vector3.DistanceSquared(left.Center, cameraRenderPosition));
+            }
+
+            // World-space opaque batches first and contiguous: the depth-only shadow pass submits them as one
+            // merged index run per cell, and a masked or model-space batch in between splits that run.
+            var leftSplitsRun = IsShadowRunBreaker(left);
+            var rightSplitsRun = IsShadowRunBreaker(right);
+            if (leftSplitsRun != rightSplitsRun)
+            {
+                return leftSplitsRun ? 1 : -1;
+            }
+
+            return CompareOpaqueBatches(left, right);
+        }
+
+        private static bool IsShadowRunBreaker(BatchAccumulator batch)
+        {
+            return batch.Slot.Material.AlphaMode != WorldAlphaMode.Opaque || batch.ModelObjectId != Guid.Empty;
         }
 
         private static int CompareOpaqueBatches(BatchAccumulator left, BatchAccumulator right)
         {
-            var result = left.Slot.Material.TextureId.CompareTo(right.Slot.Material.TextureId);
+            // Layer-merge groups stay contiguous in the index buffer (only consecutive ranges can merge into one draw),
+            // same-shape textures (size, then opaque before alpha) together inside them.
+            var result = left.MergeKey.CompareTo(right.MergeKey);
+            if (result == 0)
+            {
+                result = left.MergeShape.CompareTo(right.MergeShape);
+            }
+            if (result == 0)
+            {
+                result = left.Slot.Material.TextureId.CompareTo(right.Slot.Material.TextureId);
+            }
             if (result == 0)
             {
                 result = left.Slot.Material.NormalTextureId.CompareTo(right.Slot.Material.NormalTextureId);
@@ -5278,7 +5717,7 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 var material = faceMaterials[face].ResolveTextureAlpha(textures, allowAutoMask);
-                slots.Add(new MaterialSlot(material, false, Array.Empty<Guid>(), Array.Empty<float>(), Array.Empty<float>())
+                slots.Add(new MaterialSlot(material, false, Array.Empty<Guid>())
                 {
                     FaceIndex = face,
                     AllowAutoMask = allowAutoMask,
@@ -5371,6 +5810,196 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
+        /// <summary>
+        /// A/B switch for layer merging (LIBFOPSLOP_STATIC_LAYER_MERGE=0 turns it off): static cell batches whose
+        /// materials differ only in the base texture carry per-vertex slots so the renderer can draw a contiguous run
+        /// of them that shares a texture array page as one draw, with each member's layer in a uniform.
+        /// </summary>
+        internal static bool StaticLayerMergeEnabled { get; set; } = Environment.GetEnvironmentVariable("LIBFOPSLOP_STATIC_LAYER_MERGE") != "0";
+
+        /// <summary>Members per merge group: the world vertex shader holds eight vec4 layer uniforms.</summary>
+        internal const int StaticLayerMergeSlots = 32;
+
+        private static int s_nextLayerMergeGroup;
+        private static long s_nextVertexContentSerial;
+
+        /// <summary>Vertices per compared block when diffing a cell's packed vertices (1024 × 44 B = 44 KB).</summary>
+        internal const int DirtyVertexBlock = 1024;
+
+        private static long NextVertexContentSerial() => Interlocked.Increment(ref s_nextVertexContentSerial);
+
+        /// <summary>
+        /// Compares two packed vertex buffers in <see cref="DirtyVertexBlock"/>-vertex blocks and returns coalesced
+        /// (first vertex, count) pairs of differing blocks; empty when equal, null when most of the buffer differs.
+        /// </summary>
+        internal static int[]? DiffPackedVertexBlocks(byte[] previous, byte[] current, int vertexCount)
+        {
+            var stride = WorldVertexPacker.Stride;
+            List<int>? ranges = null;
+            var dirtyVertices = 0;
+            var runStart = -1;
+            for (var start = 0; start < vertexCount; start += DirtyVertexBlock)
+            {
+                var count = Math.Min(DirtyVertexBlock, vertexCount - start);
+                var equal = previous.AsSpan(start * stride, count * stride).SequenceEqual(current.AsSpan(start * stride, count * stride));
+                if (equal == false)
+                {
+                    dirtyVertices += count;
+                    if (runStart < 0)
+                    {
+                        runStart = start;
+                    }
+                }
+                else if (runStart >= 0)
+                {
+                    (ranges ??= []).Add(runStart);
+                    ranges.Add(start - runStart);
+                    runStart = -1;
+                }
+            }
+
+            if (runStart >= 0)
+            {
+                (ranges ??= []).Add(runStart);
+                ranges.Add(vertexCount - runStart);
+            }
+
+            if (dirtyVertices * 4L > vertexCount * 3L)
+            {
+                return null;
+            }
+
+            return ranges?.ToArray() ?? Array.Empty<int>();
+        }
+
+        /// <summary>Opaque and alpha-tested faces with a base texture; water and blend faces never merge.</summary>
+        internal static bool CanLayerMerge(WorldSurfaceMaterial material)
+        {
+            return material.AlphaMode != WorldAlphaMode.Blend
+                && material.TextureId != Guid.Empty
+                && material.IsWater == false
+                && material.WaterExclusion == false;
+        }
+
+        /// <summary>
+        /// Writes each vertex's layer-merge slot into the spare fourth normal byte (read as aNormal.w). Full and
+        /// patched assemblies own <paramref name="packed"/> and are rewritten in place (patched copies carry the
+        /// previous slots); a shared assembly reuses the previous array, which other threads may be uploading, so a
+        /// differing slot (texture alpha changed the canonical set) moves it to a fresh copy instead.
+        /// </summary>
+        private static byte[] WriteLayerMergeSlots(
+            byte[] packed,
+            byte[] previousPacked,
+            bool shared,
+            bool fresh,
+            bool anyMergeSlot,
+            List<(Guid ObjectId, StaticObjectGeometry Geometry)> fragments,
+            int[] bases,
+            int materialBaseOffset,
+            ReadOnlySpan<int> canonicalSlots,
+            byte[] slotByCanonical,
+            int materialTotal,
+            StaticCellBufferPool? pool,
+            int vertexTotal,
+            ref long pooledBytes)
+        {
+            const int SlotByte = WorldVertexPacker.NormalByteOffset + 3;
+            if (fresh == true && anyMergeSlot == false)
+            {
+                // The packer wrote zero, which is slot 0 for every vertex.
+                return packed;
+            }
+
+            var copied = false;
+            for (var fragmentIndex = 0; fragmentIndex < fragments.Count; fragmentIndex++)
+            {
+                var geometry = fragments[fragmentIndex].Geometry;
+                var faceSlots = geometry.FaceSlots;
+                var vertexBase = bases[fragmentIndex];
+                var materialBase = bases[materialBaseOffset + fragmentIndex];
+                var lastLocal = Math.Max(geometry.Materials.Length - 1, 0);
+                for (var vertex = 0; vertex < faceSlots.Length; vertex++)
+                {
+                    var cellSlot = materialBase + Math.Min((int)faceSlots[vertex], lastLocal);
+                    var slot = (uint)cellSlot < (uint)materialTotal ? slotByCanonical[canonicalSlots[cellSlot]] : (byte)0;
+                    var offset = ((vertexBase + vertex) * WorldVertexPacker.Stride) + SlotByte;
+                    if (packed[offset] == slot)
+                    {
+                        continue;
+                    }
+
+                    if (shared == true && copied == false)
+                    {
+                        var copy = RentOrAllocatePacked(pool, vertexTotal, ref pooledBytes);
+                        Buffer.BlockCopy(previousPacked, 0, copy, 0, previousPacked.Length);
+                        packed = copy;
+                        copied = true;
+                    }
+
+                    packed[offset] = slot;
+                }
+            }
+
+            return packed;
+        }
+
+        /// <summary>A/B switch for <see cref="BakeStaticTint"/> (LIBFOPSLOP_STATIC_TINT_BAKE=0 turns it off).</summary>
+        internal static bool StaticTintBakeEnabled { get; set; } = Environment.GetEnvironmentVariable("LIBFOPSLOP_STATIC_TINT_BAKE") != "0";
+
+        /// <summary>
+        /// Static cells only: moves a legacy face's RGB tint into its vertex colours and leaves the material white.
+        /// The world shader multiplies uMaterialColor by vColor in every colour path, so the product is unchanged,
+        /// and faces that differ only in tint then share one canonical material, one batch and one draw. Alpha
+        /// stays on the material: alpha mode, the transparent lists and the auto-mask gates read it. Linear PBR
+        /// factors and water keep their uniform (8-bit vertex colour would band linear factors).
+        /// </summary>
+        internal static void BakeStaticTint(List<WorldVertex> vertices, List<WorldSurfaceMaterial> materials)
+        {
+            // W = 1 marks a baked slot, so a black tint is not mistaken for an untouched one.
+            Vector4[]? tints = null;
+            for (var slot = 0; slot < materials.Count; slot++)
+            {
+                var material = materials[slot];
+                if (CanBakeStaticTint(material) == false)
+                {
+                    continue;
+                }
+
+                tints ??= new Vector4[materials.Count];
+                tints[slot] = new Vector4(material.Color.X, material.Color.Y, material.Color.Z, 1f);
+                materials[slot] = material.WithBakedTint();
+            }
+
+            if (tints is null)
+            {
+                return;
+            }
+
+            foreach (ref var vertex in CollectionsMarshal.AsSpan(vertices))
+            {
+                var slot = vertex.MaterialSlot;
+                if ((uint)slot >= (uint)tints.Length || tints[slot].W == 0f)
+                {
+                    continue;
+                }
+
+                var tint = tints[slot];
+                vertex = vertex with { Color = new Vector4(vertex.Color.X * tint.X, vertex.Color.Y * tint.Y, vertex.Color.Z * tint.Z, vertex.Color.W) };
+            }
+        }
+
+        internal static bool CanBakeStaticTint(WorldSurfaceMaterial material)
+        {
+            var color = material.Color;
+            return (color.X != 1f || color.Y != 1f || color.Z != 1f)
+                && float.IsFinite(color.X) && float.IsFinite(color.Y) && float.IsFinite(color.Z)
+                && color.X >= 0f && color.Y >= 0f && color.Z >= 0f
+                && color.X <= 1f && color.Y <= 1f && color.Z <= 1f
+                && material.ColorFactorsAreLinear == false
+                && material.IsWater == false
+                && material.WaterExclusion == false;
+        }
+
         private static bool CanBakeLegacyTextureTransform(WorldSurfaceMaterial material, bool isTerrain)
         {
             return material.TextureTransformBaked == false
@@ -5409,6 +6038,21 @@ namespace LibFopSLop.Avalonia.World
                     TextureCoordinate1 = vertex.TextureCoordinate,
                 };
             }
+        }
+
+        /// <summary>
+        /// A worn dynamic vertex (render axes, region space) brought into its wearer's root frame, as the dynamic mesh
+        /// stores worn flexible/glTF-animated prims; a degenerate normal is kept.
+        /// </summary>
+        internal static (Vector3 Position, Vector3 Normal) ToAvatarLocal(Vector3 position, Vector3 normal, Matrix4x4 inverseRoot)
+        {
+            var local = Vector3.Transform(WorldSkinPalette.ToSecondLife(position), inverseRoot);
+            var localNormal = Vector3.TransformNormal(WorldSkinPalette.ToSecondLife(normal), inverseRoot);
+            return (
+                SecondLifeCoordinates.ToRenderPosition(local),
+                localNormal.LengthSquared() > 0.000001f
+                    ? Vector3.Normalize(SecondLifeCoordinates.ToRenderDirection(localNormal))
+                    : normal);
         }
 
         internal static void ApplyPlanarMapping(List<WorldVertex> vertices, int firstVertex, WorldSceneObject worldObject, Matrix4x4 transform, IReadOnlyList<WorldSurfaceMaterial> materials, int firstMaterialSlot)
@@ -5528,9 +6172,9 @@ namespace LibFopSLop.Avalonia.World
         /// <summary>Value comparison for terrain materials; record equality compares their arrays by reference.</summary>
         private static bool TerrainMaterialsEqual(WorldTerrainMaterial left, WorldTerrainMaterial right)
         {
+            // Height bands are baked into each vertex's composition (WorldTerrainComposition), so regions that share
+            // detail assets share one slot and one draw whatever their bands.
             return left.LegacyTextureIds.SequenceEqual(right.LegacyTextureIds)
-                && left.HeightStarts.SequenceEqual(right.HeightStarts)
-                && left.HeightRanges.SequenceEqual(right.HeightRanges)
                 && left.PbrMaterials.SequenceEqual(right.PbrMaterials);
         }
 
@@ -5561,9 +6205,7 @@ namespace LibFopSLop.Avalonia.World
                 true,
                 pbr is null
                     ? legacyTextureIds
-                    : [pbr.BaseColorAtlasId, pbr.NormalAtlasId, pbr.MetallicRoughnessAtlasId, pbr.EmissiveAtlasId],
-                material.HeightStarts,
-                material.HeightRanges)
+                    : [pbr.BaseColorAtlasId, pbr.NormalAtlasId, pbr.MetallicRoughnessAtlasId, pbr.EmissiveAtlasId])
             {
                 TerrainPbr = pbr,
             };
@@ -5927,9 +6569,7 @@ namespace LibFopSLop.Avalonia.World
         private sealed record MaterialSlot(
             WorldSurfaceMaterial Material,
             bool IsTerrain,
-            IReadOnlyList<Guid> TerrainTextureIds,
-            IReadOnlyList<float> TerrainHeightStarts,
-            IReadOnlyList<float> TerrainHeightRanges)
+            IReadOnlyList<Guid> TerrainTextureIds)
         {
             public WorldTerrainPbrLayers? TerrainPbr { get; init; }
 
@@ -5967,12 +6607,9 @@ namespace LibFopSLop.Avalonia.World
                 var key = new BatchKey(
                     slot.Material,
                     slot.IsTerrain,
+                    // Height bands live in each terrain vertex's composition, so regions that share detail
+                    // textures share a batch.
                     string.Join(";", slot.TerrainTextureIds),
-                    // Regions can share textures but use different height bands; those must stay in
-                    // separate terrain batches so each region's blend bands remain its own.
-                    slot.IsTerrain
-                        ? string.Join(";", slot.TerrainHeightStarts) + "|" + string.Join(";", slot.TerrainHeightRanges)
-                        : string.Empty,
                     -1,
                     Guid.Empty,
                     // Rigged/animesh faces never auto-mask, so they must not share a batch (and its
@@ -5997,7 +6634,6 @@ namespace LibFopSLop.Avalonia.World
             WorldSurfaceMaterial Material,
             bool IsTerrain,
             string TerrainTextureKey,
-            string TerrainHeightKey,
             int TransparentIdentity,
             Guid ModelObjectId,
             bool AllowAutoMask);
@@ -6042,6 +6678,18 @@ namespace LibFopSLop.Avalonia.World
 
             /// <summary>Static cell this group belongs to (-1 for terrain/water/non-cell builds).</summary>
             public int Cell { get; init; } = -1;
+
+            /// <summary>Canonical material index (static cell assembly only).</summary>
+            public int Canonical { get; set; } = -1;
+
+            /// <summary>
+            /// Layer-merge key ordinal (static cell assembly): groups whose canonical materials differ only in the base
+            /// texture share it and are ordered next to each other; <see cref="int.MaxValue"/> when not mergeable.
+            /// </summary>
+            public int MergeKey { get; set; } = int.MaxValue;
+
+            /// <summary>Base texture edge length × 2 + 1 for alpha (BC3) when known, 0 when not; one array page shape each.</summary>
+            public int MergeShape { get; set; }
 
             /// <summary>Number of indices in this batch, counted by the batching first pass.</summary>
             public int IndexCount { get; set; }

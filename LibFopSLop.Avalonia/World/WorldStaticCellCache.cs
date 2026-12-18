@@ -40,6 +40,12 @@ namespace LibFopSLop.Avalonia.World
         /// <summary>Per-vertex pick tags matching <see cref="PackedVertices"/>.</summary>
         public uint[]? PickTags { get; init; }
 
+        /// <summary>
+        /// Identifies the exact bytes of <see cref="PackedVertices"/> (equal serial, equal content); 0 when unknown.
+        /// The renderer patches a GPU cell in place only when it holds the content a new assembly was diffed against.
+        /// </summary>
+        public long VertexContentSerial { get; init; }
+
         /// <summary>The object table <see cref="PickTags"/> indexes.</summary>
         public IReadOnlyList<WorldPickVertexObject>? PickVertexObjects { get; init; }
 

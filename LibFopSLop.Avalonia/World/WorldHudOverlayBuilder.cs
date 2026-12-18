@@ -171,9 +171,7 @@ namespace LibFopSLop.Avalonia.World
                     pair.Key,
                     center,
                     false,
-                    Array.Empty<Guid>(),
-                    Array.Empty<float>(),
-                    Array.Empty<float>())
+                    Array.Empty<Guid>())
                 {
                     BoundingRadius = MathF.Max(0.01f, MathF.Sqrt(radius)),
                 });

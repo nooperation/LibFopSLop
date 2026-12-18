@@ -17,7 +17,9 @@ namespace LibFopSLop.Avalonia.Controls
         // The official reduces a 32x32 luminance buffer through a mip chain. ANGLE rejects
         // glGenerateMipmap on RGBA16F (INVALID_OPERATION), so the same centre-60% window is averaged
         // with an 8x8 grid into one 1x1 texel in a single pass; the exposure pass samples that texel.
-        private const float AutoExposureCoefficient = 0.175f; // RenderDynamicExposureCoefficient
+        // RenderDynamicExposureCoefficient: settings.xml ships 0.5 (Persist 0); the 0.175 in pipeline.cpp:7184 is only
+        // the LLCachedControl fallback for a missing key, so the running viewer divides luminance by 0.5.
+        private const float AutoExposureCoefficient = 0.5f;
         private const float AutoExposureSpeedError = 0.1f; // RenderDynamicExposureSpeedError
         private const float AutoExposureSpeedTarget = 2f; // RenderDynamicExposureSpeedTarget
         // The dynamic exposure range is [1/sky_hdr_scale, sky_hdr_scale] (pipeline.cpp:7214);

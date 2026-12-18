@@ -2,6 +2,7 @@ using Avalonia.Threading;
 using LibFopSLop.Avalonia.Models;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.World;
+using LibFopSLop.Protocol.Wire;
 using LibFopSLop.Client;
 using LibFopSLop.Protocol.Http;
 
@@ -141,9 +142,14 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void RefreshChatBubbleDirectory()
         {
             var now = DateTimeOffset.UtcNow;
-            var entries = new List<KeyValuePair<Guid, WorldAvatarChatBubble>>(_chatBubbles.Count);
+            var entries = new List<KeyValuePair<Guid, WorldAvatarChatBubble>>(_settings.WorldUseChatBubbles ? _chatBubbles.Count : 0);
             foreach (var pair in _chatBubbles)
             {
+                if (_settings.WorldUseChatBubbles == false)
+                {
+                    break;
+                }
+
                 var typing = pair.Value.TypingUntil > now;
                 var text = pair.Value.Text;
                 if (typing)
@@ -197,6 +203,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 if (SetProperty(ref _worldChatText, value))
                 {
                     OnPropertyChanged(nameof(CanSendWorldChat));
+                    QueueTypingSignal(value, _nearbyConversation);
                 }
             }
         }
@@ -210,7 +217,14 @@ namespace LibFopSLop.Avalonia.ViewModels
         public bool WorldChatOpen
         {
             get => _worldChatOpen;
-            set => SetProperty(ref _worldChatOpen, value);
+            set
+            {
+                // onChatBoxFocusLost / stopChat: closing the bar ends the typing animation.
+                if (SetProperty(ref _worldChatOpen, value) && value == false && ReferenceEquals(_typingConversation, _nearbyConversation))
+                {
+                    _ = StopTypingAsync();
+                }
+            }
         }
 
         /// <summary>
@@ -371,6 +385,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 if (text.Length > 0)
                 {
                     AddOwnMessage(conversation, text, kind);
+                    RecordUsedEmojis(text);
                 }
 
                 conversation.Draft = string.Empty;
@@ -398,6 +413,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 conversation.Title);
             conversation.AddMessage(message, markUnread: false, isActive: true);
             ChatLogService.Append(_settings, conversation.Title, message);
+            TouchConversationLog(conversation);
             if (_settings.SpeakSentMessages == true)
             {
                 Announcer.Announce(message.AccessibleText, AnnouncementPriority.Polite);
@@ -431,6 +447,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             var isActive = ReferenceEquals(conversation, SelectedConversation);
             conversation.AddMessage(message, markUnread && !isActive, isActive, updateTitleFromSender);
             ChatLogService.Append(_settings, conversation.Title, message);
+            TouchConversationLog(conversation);
             ScrollToLatest?.Invoke(this, conversation);
             return message;
         }
@@ -665,6 +682,39 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        /// <summary>
+        /// CL1: with chat logging on, nearby chat starts with the tail of its newest local log, as the official nearby
+        /// chat floater does when LogShowHistory is set (llfloaterimnearbychat.cpp:206-212,280-290). The file is
+        /// read on the thread pool; rows land through <see cref="ConversationViewModel.PrependHistory"/>.
+        /// </summary>
+        private async Task LoadNearbyLogHistoryAsync()
+        {
+            var conversation = _nearbyConversation;
+            if (_settings.LogChat == false || conversation.TryBeginHistoryLoad() == false)
+            {
+                return;
+            }
+
+            try
+            {
+                var title = conversation.Title;
+                var lines = await Task.Run(() => ChatLogService.ReadRecentHistory(_settings, title)).ConfigureAwait(true);
+                var messages = new ChatMessage[lines.Count];
+                for (var index = 0; index < lines.Count; index++)
+                {
+                    messages[index] = ChatMessage.CreateLogged(new DateTimeOffset(lines[index].Timestamp), lines[index].Text);
+                }
+
+                conversation.PrependHistory(messages);
+                DiagnosticsHub.Record("chat-history", "Nearby chat log history loaded.", new { lines = messages.Length });
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                conversation.MarkHistoryLoaded();
+                DiagnosticsHub.Record("chat-history", "Nearby chat log history unavailable.", new { error = exception.Message });
+            }
+        }
+
         private ChatMessage CreatePersistentHistoryMessage(ConversationViewModel conversation, PersistentChatMessage entry)
         {
             var timestamp = DateTimeOffset.TryParse(
@@ -862,6 +912,11 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 ownerId = chatObject.OwnerId;
             }
+
+            if (HandleScriptDebugChat(chat, ownerId))
+            {
+                return;
+            }
             var kind = isSystem
                 ? ChatMessageKind.Server
                 : chat.Kind switch
@@ -967,7 +1022,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             var senderName = DisplayNameFor(message.SenderId, message.SenderName);
+            var isNewConversation = HasConversation(ConversationKind.Direct, message.SenderId) == false;
             var conversation = GetOrCreateDirectConversation(message.SenderId, senderName, select: false);
+            PlayNewConversationSound(isNewConversation && message.IsOffline == false);
             var sender = message.IsOffline ? $"{senderName} (offline)" : senderName;
             AddMessageTo(
                 conversation,
@@ -1007,10 +1064,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             var senderName = DisplayNameFor(message.SenderId, message.SenderName);
+            var isNewConversation = HasConversation(ConversationKind.Group, message.GroupId) == false;
             var conversation = GetOrCreateGroupConversation(
                 message.GroupId,
                 select: false,
                 groupName: _groupMap.GetValueOrDefault(message.GroupId)?.Name);
+            PlayNewConversationSound(isNewConversation);
             if (conversation.ContainsRecentMessage(message.SenderId, message.Text, TimeSpan.FromSeconds(15)))
             {
                 return;
@@ -1114,27 +1173,44 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        private void QueueTypingSignal(string text)
+        private void QueueTypingSignal(string text) => QueueTypingSignal(text, SelectedConversation);
+
+        /// <summary>
+        /// Typing state for one composer. Nearby chat follows <c>LLFloaterIMNearbyChat::onChatBoxKeystroke</c>
+        /// (llfloaterimnearbychat.cpp:536-549): text whose first non-blank character is '/' (a command or channel)
+        /// stops typing, and <c>LLAgent::TYPING_TIMEOUT_SECS</c> (5 s, llagent.cpp:259) without a keystroke ends it.
+        /// </summary>
+        private void QueueTypingSignal(string text, ConversationViewModel? conversation)
         {
-            if (IsConnected == false || _settings.SendTypingIndicators == false || SelectedConversation is null)
+            if (IsConnected == false || _settings.SendTypingIndicators == false || conversation is null)
             {
                 return;
             }
 
-            var conversation = SelectedConversation;
             if (conversation.Kind is ConversationKind.Group or ConversationKind.Conference)
             {
                 return;
             }
 
             var now = DateTimeOffset.UtcNow;
-            if (string.IsNullOrEmpty(text))
+            var nearby = conversation.Kind == ConversationKind.Nearby;
+            if (string.IsNullOrEmpty(text) || (nearby && StopsNearbyTyping(text)))
             {
-                _ = StopTypingAsync();
+                if (ReferenceEquals(_typingConversation, conversation))
+                {
+                    _ = StopTypingAsync();
+                }
+
                 return;
             }
 
-            _typingStopAt = now.AddSeconds(6);
+            if (_typingSent && ReferenceEquals(_typingConversation, conversation) == false)
+            {
+                // Typing moved to another composer: end the previous indicator before starting this one.
+                _ = StopTypingAsync();
+            }
+
+            _typingStopAt = now.AddSeconds(nearby ? 5 : 6);
             if (now < _nextTypingSignal)
             {
                 return;
@@ -1144,6 +1220,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             _typingSent = true;
             _typingConversation = conversation;
             _ = SendTypingAsync(conversation, typing: true);
+        }
+
+        private static bool StopsNearbyTyping(string text)
+        {
+            var head = text.AsSpan().TrimStart();
+            return head.IsEmpty || head[0] == '/';
         }
 
         private async Task SendTypingAsync(ConversationViewModel conversation, bool typing)
@@ -1753,6 +1835,13 @@ namespace LibFopSLop.Avalonia.ViewModels
             try
             {
                 await client.Inventory.OfferItemAsync(target.Id, itemId, _sessionLifetime.Token).ConfigureAwait(true);
+                // VEFFECT giveInventory (llgiveinventory.cpp:411-416): a 1 s beam from us to the recipient's avatar,
+                // when the recipient is in view (findObject(to_agent)).
+                if (RenderScene.TryGetObject(target.Id, out var recipient) && recipient is not null)
+                {
+                    BroadcastSpiralEffect(SimMessages.ViewerEffectBeam, _selfId, target.Id, null, 1f, "give-inventory");
+                }
+
                 AddSystemMessage($"Inventory offer sent to {target.Name}.", ChatMessageKind.Notice);
                 Announcer.Announce($"Inventory offer sent to {target.Name}.", AnnouncementPriority.Polite);
             }

@@ -76,7 +76,9 @@ namespace LibFopSLop.Client
             var path = Path.Combine(_directory, key);
             try
             {
-                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 65536, FileOptions.Asynchronous | FileOptions.SequentialScan);
+                // Unbuffered: the header and the body are each read once into exact arrays, so a 64 KB stream buffer
+                // per read only added allocation (63 MB in 21 s of streaming).
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 1, FileOptions.Asynchronous | FileOptions.SequentialScan);
                 if (stream.Length <= HeaderSize || stream.Length - HeaderSize > Options.MaximumAssetBytes || stream.Length > Options.MaximumBytes)
                 {
                     throw new InvalidDataException("Cached asset size is invalid.");
@@ -179,7 +181,7 @@ namespace LibFopSLop.Client
                 var header = new byte[HeaderSize];
                 "LFASSET1"u8.CopyTo(header);
                 SHA256.HashData(bytes).CopyTo(header, 8);
-                using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, FileOptions.Asynchronous))
+                using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.Asynchronous))
                 {
                     await stream.WriteAsync(header, token).ConfigureAwait(false);
                     await stream.WriteAsync(bytes, token).ConfigureAwait(false);

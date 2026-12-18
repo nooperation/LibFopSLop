@@ -790,6 +790,24 @@ namespace LibFopSLop.Avalonia.ViewModels
             try
             {
                 var fly = !IsFlying;
+
+                // LLAgent::setFlying: starting to fly needs canFly (region block-fly, parcel allow-fly, owner bypass);
+                // already flying is always allowed to continue or stop. Upstream refuses silently.
+                if (fly == true && client.Parcels.CanFly == false)
+                {
+                    MovementStatus = "Flying is not allowed here.";
+                    var flyParcel = client.Parcels.Current;
+                    DiagnosticsHub.Record("input", "Fly refused by canFly.", new
+                    {
+                        regionFlags = client.Regions.Current?.Flags,
+                        parcel = flyParcel?.Name,
+                        parcelFlags = flyParcel?.ParcelFlags,
+                        allowsFly = flyParcel?.AllowsFly,
+                        owner = flyParcel?.OwnerId,
+                    });
+                    return;
+                }
+
                 await client.Movement.SetFlyingAsync(fly, _sessionLifetime.Token).ConfigureAwait(true);
                 IsFlying = fly;
                 if (fly)
@@ -968,8 +986,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            // The official sender caps hint targets at 2 m from the head (LimitLookAtTarget,
-            // llhudeffectlookat.cpp:428-449); the eye is at the head in mouselook.
+            // Official sends the self avatar plus the camera at-axis (llagentcamera.cpp:1210-1230); LimitLookAtTarget
+            // is off by default and never applies to the self avatar. A point 2 m along the heading from the eye
+            // gives peers the same head direction.
             var target = RenderCamera.CapturePose().Eye + (MouselookHeading * 2f);
             var selfId = _selfId;
             if (selfId != Guid.Empty)

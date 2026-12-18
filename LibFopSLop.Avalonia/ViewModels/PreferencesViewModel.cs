@@ -33,14 +33,35 @@ namespace LibFopSLop.Avalonia.ViewModels
         private bool _use24HourClock;
         private bool _showSeconds;
         private bool _autoScroll;
+        private bool _showScriptErrors;
+        private bool _scriptErrorsInWindow;
         private bool _sendTypingIndicators;
+        private bool _autoReplace;
         private bool _logChat;
+        private double _masterVolume;
+        private double _uiVolume;
+        private double _ambientVolume;
+        private double _sfxVolume;
+        private double _musicVolume;
+        private double _mediaVolume;
+        private bool _muteAudio;
+        private bool _muteUi;
+        private bool _muteAmbient;
+        private bool _muteSounds;
+        private bool _muteMusic;
+        private bool _muteMedia;
+        private bool _muteWhenMinimized;
+        private bool _enableGestureSounds;
+        private bool _enableCollisionSounds;
+        private bool _playSoundNewConversation;
+        private int _earLocationIndex;
         private string _chatLogDirectory;
         private bool _speakSentMessages;
         private int _neighborRegionIndex;
         private int _networkBandwidthIndex;
         private bool _qualityAuto;
-        private bool _showNameTags;
+        private int _nameTagModeIndex;
+        private bool _useChatBubbles;
         private int _doubleClickActionIndex;
         private bool _avatarImpostors;
         private int _avatarComplexityIndex;
@@ -81,14 +102,35 @@ namespace LibFopSLop.Avalonia.ViewModels
             _use24HourClock = settings.Use24HourClock;
             _showSeconds = settings.ShowSeconds;
             _autoScroll = settings.AutoScrollTranscript;
+            _showScriptErrors = settings.ShowScriptErrors;
+            _scriptErrorsInWindow = settings.ScriptErrorsInWindow;
             _sendTypingIndicators = settings.SendTypingIndicators;
+            _autoReplace = settings.AutoReplace;
             _logChat = settings.LogChat;
+            _masterVolume = Percent(settings.AudioLevelMaster);
+            _uiVolume = Percent(settings.AudioLevelUi);
+            _ambientVolume = Percent(settings.AudioLevelAmbient);
+            _sfxVolume = Percent(settings.AudioLevelSfx);
+            _musicVolume = Percent(settings.AudioLevelMusic);
+            _mediaVolume = Percent(settings.AudioLevelMedia);
+            _muteAudio = settings.MuteAudio;
+            _muteUi = settings.MuteUi;
+            _muteAmbient = settings.MuteAmbient;
+            _muteSounds = settings.MuteSounds;
+            _muteMusic = settings.MuteMusic;
+            _muteMedia = settings.MuteMedia;
+            _muteWhenMinimized = settings.MuteWhenMinimized;
+            _enableGestureSounds = settings.EnableGestureSounds;
+            _enableCollisionSounds = settings.EnableCollisionSounds;
+            _playSoundNewConversation = settings.PlaySoundNewConversation;
+            _earLocationIndex = Math.Clamp(settings.MediaSoundsEarLocation, 0, 1);
             _chatLogDirectory = settings.ResolvedChatLogDirectory;
             _speakSentMessages = settings.SpeakSentMessages;
             _neighborRegionIndex = Math.Clamp(settings.NeighborRegionLimit, 0, NeighborRegionValues.Length - 1);
             _networkBandwidthIndex = NearestBandwidthIndex(settings.NetworkBandwidthKbps);
             _qualityAuto = settings.WorldQualityAuto;
-            _showNameTags = settings.WorldShowNameTags;
+            _nameTagModeIndex = settings.WorldShowNameTags ? (settings.WorldBriefNameTags ? 2 : 1) : 0;
+            _useChatBubbles = settings.WorldUseChatBubbles;
             _doubleClickActionIndex = Math.Clamp(settings.WorldDoubleClickAction, 0, 2);
             _avatarImpostors = settings.WorldAvatarImpostors;
             _avatarComplexityIndex = NearestAvatarComplexityIndex(settings.WorldAvatarMaxComplexity);
@@ -239,11 +281,19 @@ namespace LibFopSLop.Avalonia.ViewModels
             set => SetProperty(ref _qualityAuto, value);
         }
 
-        /// <summary>Draw display-name and username tags above other residents in the 3D view.</summary>
-        public bool ShowNameTags
+        /// <summary>AvatarNameTagMode: 0 Off, 1 On, 2 Show briefly (panel_preferences_general.xml:244-269).</summary>
+        public int NameTagModeIndex
         {
-            get => _showNameTags;
-            set => SetProperty(ref _showNameTags, value);
+            get => _nameTagModeIndex;
+            set => SetProperty(ref _nameTagModeIndex, Math.Clamp(value, 0, 2));
+        }
+
+        public IReadOnlyList<string> NameTagModeOptions { get; } = ["Off", "On", "Show briefly"];
+
+        public bool UseChatBubbles
+        {
+            get => _useChatBubbles;
+            set => SetProperty(ref _useChatBubbles, value);
         }
 
         /// <summary>0 no action (official default), 1 walk to the clicked point, 2 teleport to it.</summary>
@@ -414,11 +464,56 @@ namespace LibFopSLop.Avalonia.ViewModels
             set => SetProperty(ref _autoScroll, value);
         }
 
+        public bool ShowScriptErrors
+        {
+            get => _showScriptErrors;
+            set => SetProperty(ref _showScriptErrors, value);
+        }
+
+        public bool ScriptErrorsInWindow
+        {
+            get => _scriptErrorsInWindow;
+            set => SetProperty(ref _scriptErrorsInWindow, value);
+        }
+
         public bool SendTypingIndicators
         {
             get => _sendTypingIndicators;
             set => SetProperty(ref _sendTypingIndicators, value);
         }
+
+        public bool AutoReplace
+        {
+            get => _autoReplace;
+            set => SetProperty(ref _autoReplace, value);
+        }
+
+        // Sound & Media (panel_preferences_sound.xml): levels are shown as 0-100.
+        public double MasterVolume { get => _masterVolume; set => SetProperty(ref _masterVolume, value); }
+        public double UiVolume { get => _uiVolume; set => SetProperty(ref _uiVolume, value); }
+        public double AmbientVolume { get => _ambientVolume; set => SetProperty(ref _ambientVolume, value); }
+        public double SfxVolume { get => _sfxVolume; set => SetProperty(ref _sfxVolume, value); }
+        public double MusicVolume { get => _musicVolume; set => SetProperty(ref _musicVolume, value); }
+        public double MediaVolume { get => _mediaVolume; set => SetProperty(ref _mediaVolume, value); }
+        public bool MuteAudio { get => _muteAudio; set => SetProperty(ref _muteAudio, value); }
+        public bool MuteUi { get => _muteUi; set => SetProperty(ref _muteUi, value); }
+        public bool MuteAmbient { get => _muteAmbient; set => SetProperty(ref _muteAmbient, value); }
+        public bool MuteSounds { get => _muteSounds; set => SetProperty(ref _muteSounds, value); }
+        public bool MuteMusic { get => _muteMusic; set => SetProperty(ref _muteMusic, value); }
+        public bool MuteMedia { get => _muteMedia; set => SetProperty(ref _muteMedia, value); }
+        public bool MuteWhenMinimized { get => _muteWhenMinimized; set => SetProperty(ref _muteWhenMinimized, value); }
+        public bool EnableGestureSounds { get => _enableGestureSounds; set => SetProperty(ref _enableGestureSounds, value); }
+        public bool EnableCollisionSounds { get => _enableCollisionSounds; set => SetProperty(ref _enableCollisionSounds, value); }
+        public bool PlaySoundNewConversation { get => _playSoundNewConversation; set => SetProperty(ref _playSoundNewConversation, value); }
+
+        /// <summary>MediaSoundsEarLocation: hear sounds from the camera (0) or the avatar (1).</summary>
+        public int EarLocationIndex { get => _earLocationIndex; set => SetProperty(ref _earLocationIndex, value); }
+
+        public IReadOnlyList<string> EarLocationOptions { get; } = ["Camera position", "Avatar position"];
+
+        private static double Percent(double level) => Math.Round(Math.Clamp(level, 0d, 1d) * 100d);
+
+        private static double Level(double percent) => Math.Clamp(percent, 0d, 100d) / 100d;
 
         public bool LogChat
         {
@@ -456,7 +551,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             settings.NeighborRegionLimit = NeighborRegionValues[NeighborRegionIndex];
             settings.NetworkBandwidthKbps = NetworkBandwidthValues[NetworkBandwidthIndex];
             settings.WorldQualityAuto = QualityAuto;
-            settings.WorldShowNameTags = ShowNameTags;
+            settings.WorldShowNameTags = NameTagModeIndex != 0;
+            settings.WorldBriefNameTags = NameTagModeIndex == 2;
+            settings.WorldUseChatBubbles = UseChatBubbles;
             settings.WorldDoubleClickAction = DoubleClickActionIndex;
             settings.WorldAvatarImpostors = AvatarImpostors;
             settings.WorldAvatarMaxComplexity = AvatarComplexityValues[Math.Clamp(AvatarComplexityIndex, 0, AvatarComplexityValues.Length - 1)];
@@ -484,8 +581,28 @@ namespace LibFopSLop.Avalonia.ViewModels
             settings.Use24HourClock = Use24HourClock;
             settings.ShowSeconds = ShowSeconds;
             settings.AutoScrollTranscript = AutoScroll;
+            settings.ShowScriptErrors = ShowScriptErrors;
+            settings.ScriptErrorsInWindow = ScriptErrorsInWindow;
             settings.SendTypingIndicators = SendTypingIndicators;
+            settings.AutoReplace = AutoReplace;
             settings.LogChat = LogChat;
+            settings.AudioLevelMaster = Level(MasterVolume);
+            settings.AudioLevelUi = Level(UiVolume);
+            settings.AudioLevelAmbient = Level(AmbientVolume);
+            settings.AudioLevelSfx = Level(SfxVolume);
+            settings.AudioLevelMusic = Level(MusicVolume);
+            settings.AudioLevelMedia = Level(MediaVolume);
+            settings.MuteAudio = MuteAudio;
+            settings.MuteUi = MuteUi;
+            settings.MuteAmbient = MuteAmbient;
+            settings.MuteSounds = MuteSounds;
+            settings.MuteMusic = MuteMusic;
+            settings.MuteMedia = MuteMedia;
+            settings.MuteWhenMinimized = MuteWhenMinimized;
+            settings.EnableGestureSounds = EnableGestureSounds;
+            settings.EnableCollisionSounds = EnableCollisionSounds;
+            settings.PlaySoundNewConversation = PlaySoundNewConversation;
+            settings.MediaSoundsEarLocation = Math.Clamp(EarLocationIndex, 0, 1);
             var accountDefault = ViewerPaths.LogsDirectory(settings.PathAccountName);
             settings.ChatLogDirectory = string.Equals(ChatLogDirectory.Trim(), accountDefault, StringComparison.OrdinalIgnoreCase)
                 ? string.Empty

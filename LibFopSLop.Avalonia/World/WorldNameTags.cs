@@ -404,6 +404,33 @@ namespace LibFopSLop.Avalonia.World
             return Math.Clamp((fadeEnd - distanceMeters) / FadeRangeMeters, 0, 1);
         }
 
+        /// <summary>RenderNameShowTime (official default 10 s): how long a "Show briefly" tag stays up.</summary>
+        public const float BriefShowSeconds = 10f;
+
+        /// <summary>RenderNameFadeDuration (official default 1 s): the fade at the end of <see cref="BriefShowSeconds"/>.</summary>
+        public const float BriefFadeSeconds = 1f;
+
+        /// <summary>
+        /// AvatarNameTagMode "Show briefly" (RENDER_NAME_FADE, llvoavatar.cpp:3570-3628): full alpha until
+        /// RenderNameShowTime - RenderNameFadeDuration seconds after the avatar became visible, then a linear fade to
+        /// zero at RenderNameShowTime. Visible chat keeps the tag, so callers skip this while a bubble shows.
+        /// </summary>
+        public static float BriefAlpha(double secondsVisible, float showSeconds = BriefShowSeconds, float fadeSeconds = BriefFadeSeconds)
+        {
+            if (secondsVisible >= showSeconds)
+            {
+                return 0f;
+            }
+
+            var startFade = showSeconds - fadeSeconds;
+            if (secondsVisible <= startFade || fadeSeconds <= 0f)
+            {
+                return 1f;
+            }
+
+            return Math.Clamp(1f - (float)((secondsVisible - startFade) / fadeSeconds), 0f, 1f);
+        }
+
         /// <summary>
         /// The apparent-angle alpha from LLVOAvatar::idleUpdateNameTagText: the angle is
         /// atan2(avatar bounding radius, distance) in degrees, full above 5 degrees and zero below 2.

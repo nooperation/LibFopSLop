@@ -473,6 +473,84 @@ public sealed class MemoryBudgetTests
     }
 
     [Fact]
+    public void InactiveEvictedTexturesAreSkippedUntilDrawnThenQueuedForReload()
+    {
+        var scene = new WorldScene();
+        var offscreen = Guid.NewGuid();
+        var visible = Guid.NewGuid();
+        scene.ApplyTexture(new WorldTextureAsset(offscreen, 4, 4, new byte[64], false));
+        scene.ApplyTexture(new WorldTextureAsset(visible, 4, 4, new byte[64], false));
+        scene.SetActiveTextureIds(new HashSet<Guid> { visible });
+
+        scene.TrimInactiveTextures(0);
+        Assert.False(scene.TryGetTexture(offscreen, out _));
+        // An object update must not load it again while nothing draws it.
+        Assert.True(scene.IsInactiveEvictedTexture(offscreen));
+        Assert.False(scene.IsInactiveEvictedTexture(visible));
+
+        // Once an active mesh references it, the scene queues the reload itself.
+        scene.SetActiveTextureIds(new HashSet<Guid> { visible, offscreen });
+        Assert.False(scene.IsInactiveEvictedTexture(offscreen));
+        var reloads = new List<Guid>();
+        scene.DrainTextureReloadRequests(reloads);
+        Assert.Equal([offscreen], reloads);
+        Assert.Equal(1, scene.InactiveEvictedTexturesReactivated);
+
+        // An arrival clears the mark, so a later re-reference does not queue a second reload.
+        scene.ApplyTexture(new WorldTextureAsset(offscreen, 4, 4, new byte[64], false));
+        scene.SetActiveTextureIds(new HashSet<Guid> { visible });
+        scene.SetActiveTextureIds(new HashSet<Guid> { visible, offscreen });
+        reloads.Clear();
+        scene.DrainTextureReloadRequests(reloads);
+        Assert.Empty(reloads);
+    }
+
+    [Fact]
+    public void IdleInactiveTexturesAreEvictedAfterTheTimeoutAndReloadWhenDrawn()
+    {
+        var scene = new WorldScene();
+        var offscreen = Guid.NewGuid();
+        var visible = Guid.NewGuid();
+        var flicker = Guid.NewGuid();
+        var bake = Guid.NewGuid();
+        foreach (var id in (Guid[])[offscreen, visible, flicker, bake])
+        {
+            scene.ApplyTexture(new WorldTextureAsset(id, 4, 4, new byte[64], false));
+        }
+
+        scene.MarkTextureReloadable(offscreen);
+        scene.MarkTextureReloadable(visible);
+        scene.MarkTextureReloadable(flicker);
+        // bake is not reloadable by id, so it must never be evicted here.
+        var second = System.Diagnostics.Stopwatch.Frequency;
+        scene.SetActiveTextureIds(new HashSet<Guid> { visible });
+        Assert.Equal(0, scene.EvictIdleInactiveTextures(0, 20));
+        Assert.Equal(0, scene.EvictIdleInactiveTextures(10 * second, 20));
+
+        // Drawn for one sweep: its idle clock restarts.
+        scene.SetActiveTextureIds(new HashSet<Guid> { visible, flicker });
+        Assert.Equal(0, scene.EvictIdleInactiveTextures(15 * second, 20));
+        scene.SetActiveTextureIds(new HashSet<Guid> { visible });
+
+        Assert.Equal(64, scene.EvictIdleInactiveTextures(20 * second, 20));
+        Assert.False(scene.TryGetTexture(offscreen, out _));
+        Assert.True(scene.TryGetTexture(visible, out _));
+        Assert.True(scene.TryGetTexture(flicker, out _));
+        Assert.True(scene.TryGetTexture(bake, out _));
+        Assert.True(scene.IsInactiveEvictedTexture(offscreen));
+        Assert.Equal(1, scene.IdleInactiveTexturesEvicted);
+
+        Assert.Equal(64, scene.EvictIdleInactiveTextures(40 * second, 20));
+        Assert.False(scene.TryGetTexture(flicker, out _));
+
+        // Drawn again: the scene queues the reload itself.
+        scene.SetActiveTextureIds(new HashSet<Guid> { visible, offscreen });
+        var reloads = new List<Guid>();
+        scene.DrainTextureReloadRequests(reloads);
+        Assert.Equal([offscreen], reloads);
+    }
+
+    [Fact]
     public void SceneTrimKeepsActiveAndRetainedTextures()
     {
         var scene = new WorldScene();
@@ -607,6 +685,32 @@ public sealed class MemoryBudgetTests
         Assert.False(scene.IsTextureUploaded(id));
         Assert.True(scene.TryGetTexture(id, out resident));
         Assert.Same(reloaded, resident!.Compressed);
+    }
+
+    [Fact]
+    public void GpuEvictionDropsReleasedRecordsOnly()
+    {
+        var scene = new WorldScene();
+        var released = Guid.NewGuid();
+        var resident = Guid.NewGuid();
+        foreach (var id in new[] { released, resident })
+        {
+            scene.ApplyTexture(new WorldTextureAsset(id, 8, 8, [], false)
+            {
+                Compressed = new WorldCompressedTexture(WorldTextureCompression.Bc1, 8, 8, [new byte[32], new byte[8]]),
+            });
+            scene.MarkTextureReloadable(id);
+        }
+
+        Assert.True(scene.ReleaseTexturePayload(released));
+        var before = scene.TextureRecordCount;
+
+        // A record that still holds its payload is kept; a released one has nothing left once the GPU copy is gone.
+        Assert.Equal(1, scene.ForgetEvictedTextures([released, resident]));
+        Assert.Equal(before - 1, scene.TextureRecordCount);
+        Assert.False(scene.TryGetTexture(released, out _));
+        Assert.True(scene.TryGetTexture(resident, out _));
+        Assert.Equal(0, scene.ForgetEvictedTextures([released]));
     }
 
     [Fact]

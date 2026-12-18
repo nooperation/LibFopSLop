@@ -18,6 +18,8 @@ namespace LibFopSLop.Client
         private const ulong GroupPowerLandChangeMedia = 1UL << 20;
         private const ulong GroupPowerLandOptions = 1UL << 22;
         private const ulong GroupPowerLandAllowEditLand = 1UL << 23;
+        private const ulong GroupPowerLandAllowFly = 1UL << 24;
+        private const ulong RegionFlagBlockFly = 1UL << 19;
         private const ulong GroupPowerLandManageAllowed = 1UL << 29;
         private const ulong GroupPowerLandManageBanned = 1UL << 30;
         private const ulong GroupPowerLandManagePasses = 1UL << 31;
@@ -49,6 +51,25 @@ namespace LibFopSLop.Client
         /// directly, or the parcel's owner id is a group where the agent's cached membership holds the power.
         /// Public land is never owned; the viewer's god branch has no headless equivalent.
         /// </summary>
+        /// <summary>
+        /// <c>LLAgent::canFly</c> (llagent.cpp:865-882): false in a block-fly region; otherwise the agent parcel's
+        /// allow-fly flag, which owners (and groups with GP_LAND_ALLOW_FLY) bypass. Unknown parcel: false, as upstream.
+        /// </summary>
+        internal bool CanFly()
+        {
+            if ((_regionFlags & RegionFlagBlockFly) != 0)
+            {
+                return false;
+            }
+
+            if (CurrentParcel is not { } parcel)
+            {
+                return false;
+            }
+
+            return IsParcelOwnedByAgent(parcel, GroupPowerLandAllowFly) || parcel.AllowsFly;
+        }
+
         private bool IsParcelOwnedByAgent(SimParcelProperties parcel, ulong groupPower)
         {
             if (_login is not { } login)

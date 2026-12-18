@@ -608,10 +608,15 @@ namespace LibFopSLop.Protocol.Wire
             };
         }
 
+        /// <summary>
+        /// A U32 message field. The simulator's LLSD messages carry U32 as 4-byte big-endian binary
+        /// (<c>ll_U32_from_sd</c>, llsdutil.cpp; read by <c>LLSDMessageReader::getU32</c>, llsdmessagereader.cpp:169).
+        /// </summary>
         private static uint UInt(LlsdXml.Map map, string key, uint fallback = 0)
         {
             return map.Entries.GetValueOrDefault(key) switch
             {
+                LlsdXml.Scalar<ReadOnlyMemory<byte>> { Data.Length: >= 4 } binary => BinaryPrimitives.ReadUInt32BigEndian(binary.Data.Span[..4]),
                 LlsdXml.Scalar<uint> number => number.Data,
                 LlsdXml.Scalar<int> { Data: >= 0 } number => (uint)number.Data,
                 LlsdXml.Scalar<double> number when number.Data is >= 0 and <= uint.MaxValue => (uint)number.Data,

@@ -711,6 +711,19 @@ light size `radius*1.5` and falloff `*0.5`, terrain detail scale 1/12 and noise 
   and the R19 light data texture each need one; that leaves one spare. Do not spend it without a
   measurement (`renderer.samplerBenchmark`).
 
+- [x] **O15. Particles and classic hair/skirt do not suppress glow behind them.** Official blends particles
+  with their custom colour factors plus the alpha-pool suppression factors `ZERO, ONE_MINUS_SRC_ALPHA`
+  (`OFF/newview/lldrawpoolalpha.cpp:774`), and avatar alpha goes through the same pool, so both dim the glow
+  behind them. Ours skip particles and `TransparentPhaseAvatarJoint` entries in both glow paths (the in-pass
+  path keeps alpha with `ZERO, ONE` for them). Adding it to the in-pass path is free, but the separate
+  water-exclusion fallback would need matching redraws so glow does not change when the mask toggles (see
+  renderer-todo E8).
+  *Done 2026-12-17 for the in-pass glow path:* particle draws and the classic hair/skirt joint colour passes now use
+  `SetSceneBlendFuncSuppressingGlow` (their own colour factors plus alpha `ZERO, ONE_MINUS_SRC_ALPHA`), at no extra
+  draw cost. Verified live in London City: in-pass glow active, in-pass vs fallback screenshots differ by mean
+  1.0/0.46 (inside the animation noise of 2.29 measured for E7). Water-exclusion frames still use the separate
+  glow pass without particle/hair suppression; that is folded into renderer-todo E8.
+
 ### Suggested order
 
 1. R1 (brightness), R3 (colour multiply), R2 (0.9), R4 (fullbright haze): four small shader edits
@@ -1402,6 +1415,569 @@ viewer any more (sky shader only).
 
 Suggested order: P2 and P8 and P12 (small particle fixes), P1, P3, P4 + P5 + P6 + P10 (text and
 tags together), P11, P9, then P7 with O7.
+
+## TR. Terrain audit round 5 (2026-12-17)
+
+Official: `OFF/newview/llvlcomposition.cpp:461-556`, `llsurfacepatch.cpp:203-242`, `noise.cpp` + `noise.h`,
+`lldrawpoolterrain.cpp:236-260`.
+
+- [x] **TR1. Composition noise is not the official noise, so texture layout differs everywhere.** Impact **high
+  (visible on every region)**. Official terrain uses `noise2`/`turbulence2` from `newview/noise.cpp`: classic 2D
+  Perlin gradient noise over a 256-entry permutation and `g2` gradient table filled by `rand()` after `srand(42)`
+  (`noise.h:216-245`), lattice offset `NF32` 4096 with `U8` wrap (`fast_setup`, `noise.h:131-141`). Windows builds
+  get the MSVC CRT LCG (`state = state * 214013 + 2531011`, `(state >> 16) & 0x7FFF`). Ours is a sin-hash value
+  noise (`terrainHash`), so which detail texture appears where never matches the official viewer. Port the table
+  and `noise2` exactly (C#, unit-tested against values computed from the C source) and use it for both the
+  composition twiddle (`noise2(g * 0.2222/4.9215) * 6.5 + turbulence2(g / 4.9215, 2) * 2.25`, times 2) and the
+  ramp row (`noise2(g * 0.2222/34.45) * 0.75 + 0.5`, clamped).
+  Done: `AV/World/SecondLifeTerrainNoise.cs` ports `init`/`noise2`/`turbulence2` with the MSVC LCG. Verified by
+  `WorldTerrainCompositionTests.NoiseMatchesTheOfficialMsvcBuild`: ten points against the official C code built with
+  the installed MSVC (`agent-temp/terrainnoise/noise_ref.cpp`, its CRT `rand()`), equal to 6 decimals.
+- [x] **TR2. Composition is evaluated per fragment in render space; official evaluates it per vertex in global
+  space.** Impact **high** (with TR1). Official computes the composition value on the 1 m region grid from *global*
+  coordinates (`origin_global + location`) and the start-height/range corners bilinear over the grid
+  (`llvlcomposition.cpp:520-554`), stores it per vertex in texcoord1.x and the ramp noise (global, per vertex) in
+  texcoord1.y (`llsurfacepatch.cpp:229-240`); the fragment only interpolates. Ours evaluates four noise octaves
+  per fragment from `vPosition` (render space, so not global) and maps corners with `vPosition / 256` clamped,
+  which is wrong for neighbour regions drawn outside 0..256. Fix with TR1: compute (composition, ramp noise) per
+  terrain vertex in `BuildTerrainPatch` (vectorised, cached with the patch geometry), carry them in a spare vertex
+  attribute (UV1 is free for terrain), and drop the per-fragment noise and `uTerrainHeightStarts/Ranges` uniforms.
+  This also removes four noise evaluations per terrain fragment. Note: official samples composition at the patch's
+  LOD stride (coarse far patches interpolate composition linearly between their vertices); match it with the same
+  per-vertex value. Region-edge vertices take the neighbour's value with the fractional-match rule of
+  `LLViewerRegion::getCompositionXY` (`llviewerregion.cpp:1985-2060`).
+  Done: `BuildTerrainPatch` writes UV1 = (composition, ramp row) per vertex; the shader reads `vTextureCoordinate1`
+  (legacy and PBR terrain both, matching `pbrterrainV.glsl:197-200`); `terrainNoise2`/`terrainHash` and the
+  `uTerrainHeightStarts/Ranges` uniforms are gone. `WorldTerrainCompositionResolver` derives each region's global
+  origin (handle), scene frame, bands (missing bands take `TerrainColorStartHeight`/`HeightRange` 20/60 m) and
+  east/north/north-east neighbours; the patch cache key includes the composition. The corner weighting follows the
+  official `bilinear` (wire index 2 "10" at x=1,y=0; ours had 1 and 2 swapped). Height-independent noise
+  (twiddle 256x256, ramp 257x257) is filled once per region origin into `WorldTerrainNoiseField` (bounded at 32
+  regions, ~0.5 MB each), so per-vertex work is two table reads: composition for a 66k-vertex region 14-24 ms ->
+  0.7-1.8 ms, region build 31-40 ms -> 13-19 ms after the first fill (scratch benchmark, Release). Because bands
+  no longer reach the GPU, regions with the same detail assets now share one terrain slot and draw
+  (`TerrainMaterialsEqual`, `BatchKey` lost the height key; `WorldDrawBatch`/`MaterialSlot` lost the band fields).
+  Verified: edge rule, corner order, resolver and reference-builder equality tests; live Ahern `terrainDebug`
+  captures show Perlin-shaped layer regions with no patch seams and continuous composition across the east border.
+- [x] **TR3. Detail texture phase ignores the global origin.** Impact **medium (visible shift, possible region-edge
+  seams)**. Official texgen is `uv = pos_agent * (1 / RenderTerrainScale) + fmod(agent_region_origin_global,
+  RenderTerrainScale) / RenderTerrainScale` (`lldrawpoolterrain.cpp:241-248`), i.e. global metres / 12. Ours uses
+  region-local metres / 12 (`BuildTerrainPatch` `uvX = globalX * TerrainDetailScale`); 256 is not a multiple of 12,
+  so the pattern is shifted against the official viewer and, if neighbour regions build their own local UVs, seams
+  at region borders. Verify on a region border, then add the region origin modulo 12 m when building UVs.
+  Done: `WorldTerrainComposition.DetailOffset` = `fmod(agent region global origin, 12) / 12`, added to UV0 in both
+  vertex loops. Verified by `ResolverDerivesFramesOriginsAndTheDetailPhase` and the reference-builder tests.
+- [x] **TR5. Null detail ids drew the fallback checker.** Found live 2026-12-17: the region east of Ahern sends four
+  null `TerrainDetail` ids; our slot kept `Guid.Empty`, so units 0-3 bound the missing-texture checker. Official
+  `LLVLComposition::setDetailAssetID` returns on a null id (`llvlcomposition.cpp:578-583`), keeping the constructor's
+  dirt/grass/mountain/rock defaults (`:416-437`, `indra_constants.cpp:68-71`). Done:
+  `WorldTerrainMaterial.ResolveDetailTextureIds` substitutes them on the agent and neighbour handshake paths; the
+  defaults are skipped by the terrain PBR material fetch. Verified live with the new `/batches?kind=terrain`
+  `terrainTextures` states (the east slot went from four `empty` to the default ids, then `bound`) and a screenshot,
+  plus `NullDetailIdsKeepTheDefaultTextures`.
+- [x] **TR4. Check the remaining terrain inputs once TR1-TR3 land.** Compare against the official viewer on the same
+  region (screenshot from the same camera): the alpha-ramp formulation (`terrainF.glsl` samples the ramp at x, x-1
+  and x-2 with clamp; ours selects two layers and samples once), `RenderTerrainScale` (12) and PBR
+  `RenderTerrainPBRScale` handling (`lldrawpoolterrain.cpp:446-476`). The fixture baselines did not change with TR1
+  (its views show almost no terrain); a terrain-facing regression view would guard this work.
+  Done as a code comparison (2026-12-17): the official ramp reads `A(x)`, `A(x-2)`, `A(x-1)` with clamping and
+  `mix(mix(c3, c2, A(x-2)), mix(c1, c0, A(x)), A(x-1))`; inside each band interval two of those reads saturate, so
+  it reduces to blending the two adjacent layers by `A(fract(band))`, which is our two-layer select (the only extra
+  term is `A(1) * A(0)` at whole-number boundaries, from the ramp's end texels). `RenderTerrainScale` 12 m and the
+  PBR `RenderTerrainPBRScale` 8 m folded into the swatch scale (offsets unscaled) match ours
+  (`WorldTerrainPbrAtlas.DetailScaleMeters`). Not done: a same-camera screenshot against the official viewer (not
+  installed here; installing it needs the user's approval).
+
+## AL. Avatar mesh LOD audit (2026-12-17)
+
+- [x] **AL1. System avatar meshes always draw LOD 0.** Impact **medium (crowd CPU/GPU) + parity**. Official picks
+  each body part's LOD by the avatar's pixel area: `LLAvatarJoint::updateLOD` enables the first child mesh whose
+  `min_pixel_area` (from `avatar_lad.xml` `min_pixel_width`^2) the area reaches, and the rest as alternatives
+  (`OFF/llappearance/llavatarjoint.cpp:170-198`, `LLViewerJointMesh::updateLOD` `llviewerjointmesh.cpp:418`,
+  driven from `LLVOAvatar::updateLOD` with `mAdjustedPixelArea`, `llvoavatar.cpp` ~3460/7497). We parsed every
+  `<mesh>` entry but only built the `Lod == 0` mesh.
+  *Done 2026-12-17.* `AV/Character/SecondLifeAvatarLod.cs` ports the area maths: `calcPixelArea`
+  (`OFF/newview/pipeline.cpp:2209`, `d^2/16` near ramp, `atan(|halfsize| / d) * pixels-per-radian`, `pi r^2`; the
+  half size is the 0.25 m padded joint box, about 1.3 m scaled by avatar height) and `updateJointLODs`
+  (`area * 0.16 * lod_factor^2 * crowd^2`, `lod_factor = 0.65` at `RenderAvatarLODFactor` 0.5, crowd factor
+  `clamp_rescale(visible, 8, 25, 1, 0.425)`; self `area * 0.16`, mouselook full detail). The area picks one of six
+  buckets (the `min_pixel_width` levels 320/160/80/40/20/0 px); each part draws its finest mesh the bucket reaches.
+  Official draws that mesh plus every coarser LOD as alternates over the same vertices, which looks the same as
+  drawing the chosen one. Parts with no mesh at the bucket are not drawn (eyes below 80 px, eyelashes below
+  320 px), as official enables none of their meshes. LOD `.llm` files with a `reference` are index lists over the
+  reference mesh's morphed vertices (`llpolymesh.cpp:768-777`): the builder morphs the base mesh as before and emits
+  only the vertices the LOD uses (cached per LOD file, skin weights compacted to match). The 80 px eyes have no
+  reference and build as complete meshes. Deliberate divergence: a 1.25x area hysteresis band, because each bucket
+  change is a CPU body rebuild here, where official switches index ranges on already-built buffers. The view model
+  resolves buckets every avatar tick, before the stride and view-cone gates, from the viewport's pixels-per-radian
+  and last tick's in-front avatar count. A changed bucket stores new options and queues a body rebuild outside
+  the physics distance tiers, at most 8 per tick.
+  Verified: `SecondLifeAvatarLodTests` (area formula, self/crowd scaling, hysteresis, per-part selection, compacted
+  LOD topology, hidden eyes/lashes); render regression passed; live Ahern with `/status` `scene.lod` and the
+  `avatarLod` A/B: 16 avatars resolved to buckets `[1,1,1,1,4,8]`, system body triangles 35,304 (LOD on) vs 72,639
+  (off) vs 42,471 (on again, avatars moved), with no visible difference in screenshots at 3, 15 and 25 m. Total
+  remote-avatar triangles there are about 3.3M, almost all worn rigged mesh (already on the G18 rigged-volume
+  LOD), so the system-body share of the crowd cost is small where mesh bodies dominate.
+
+## FX. Flexible prim audit (2026-12-17)
+
+- [x] **FX1. World flexibles all update together at 5 Hz; official schedules each by pixel area.**
+  Official `doIdleUpdate` (`OFF/newview/llflexibleobject.cpp:345-415`) gives each flexible an update period of
+  `screen_pixel_area * 0.01 / (pixel_area * (sUpdateFactor + 1))` virtual frames (`SEC_PER_FLEXI_FRAME` 1/60,
+  `RenderFlexTimeFactor` 1), clamped to 1..32, staggers objects by root id (`(virtual_frame + id) % period`), and
+  does not update flexies at or under 256 px.
+  *Done 2026-12-17.* `WorldFlexibleSimulator` keeps each object's last frame-local path and a `LastFlexiFrame`.
+  Per request it computes the `LLFace::calcPixelArea` circle (`OFF/newview/llface.cpp:2370-2392`, half size from the
+  scale, distance from the near side) and freezes the object at or under 256 px. Otherwise it applies the official
+  period, stagger (linkset root local id) and missed-frame/overflow rules (`IsUpdateDue`). A skipped object
+  returns its cached path, so it follows its frame rigidly like an official drawable that was not rebuilt. When
+  it next steps, the elapsed time is clamped to 0.2 s as official `secondsThisFrame` is. The viewport publishes
+  pixels per radian and the window area each frame (`SetViewport`); with no viewport (tests, headless) every
+  request steps as before.
+  Measured live in Ahern before: 58 flexible prims (54 worn), 4-9 ms per whole-mesh build at ~8 builds/s, of
+  which the simulation is 0.1-0.2 ms. The schedule therefore does not change build cost. After: about a third
+  of simulator requests are frozen (small hair on distant avatars), and skipped is 0 because our whole-mesh
+  rebuild already calls less often than any visible flexie's period. The higher-rate update of large near flexies
+  is FX2 (open).
+  Verified: `WorldFlexibleScheduleTests` (pixel area, period, stagger/missed/overflow, freeze vs near motion,
+  unscheduled without a viewport); render regression passed; `/status` `renderer.meshBuilds.flexibleSchedule`
+  live: stepped 22,727 / frozen 11,941 / skipped 0 after ~2 minutes.
+- [x] **FX2. Near flexies updated at the whole dynamic-mesh cadence (~8 Hz); official reaches 60 Hz.**
+  Official `doIdleUpdate` marks only the due flexie for `REBUILD_POSITION` (`OFF/newview/llflexibleobject.cpp:345-415`).
+  *Done 2026-12-17*, as a CPU per-flexie refresh rather than the proposed GPU path palette: measured live, one
+  flexie's re-tessellation costs 0.012 ms (0.018 ms with packing), so a vertex-shader deformer was not needed.
+  The dynamic (Flexible filter) build records a `WorldFlexiblePatch` per flexible-path prim (loose ones in region
+  space; worn ones with the wearer id, `Scale * rigidLocal` and the build root). The ranges stay contiguous through
+  batching, the proxy merge (flexible first) and packing. The packed bytes of the uploaded mesh are kept as a mirror
+  while it has patches. Each frame, on the render thread after the mesh upload stage and only while no dynamic build
+  is in flight or pending (builds reuse the active CPU arrays), `PatchFlexibleVertices` asks
+  `WorldFlexibleSimulator.IsStepDue` (state-free period test; most flexies are not due on a given frame), and for a
+  due one `WorldVolumeMeshBuilder.RebuildFlexible` re-tessellates it alone. Position, normal and texture coordinate
+  are copied into the CPU mesh (worn prims are taken into the wearer's presented root frame, texture coordinates
+  left baked) and packed into the mirror. The buffer is then orphaned and refilled once for the frame. A changed
+  vertex count (section count moved with distance) requests a full build. 2 ms frame budget with a round-robin
+  cursor; frozen time, skinned dynamic meshes and missing mirrors skip.
+  Upload strategy, live Ahern (54 worn flexies, 522 KB buffer, refreshes landing in 7-10 frames/s), upload CPU per
+  frame: orphan 0.02 ms, one union `glBufferSubData` 0.52-0.61 ms, per-range `glBufferSubData` 0.50-0.79 ms. Scene
+  time showed no orphan cost once run order was reversed. ANGLE turns sub-data into a still-referenced buffer into a
+  staging copy (same finding as the remote avatar arena); orphan is the default, the others stay as A/B modes.
+  When every animated object of the dynamic build is a patched loose flexie (`AnimationCoveredByFlexiblePatches`),
+  the timed full rebuild slows from 0.2 s to a 2 s safety period. Worn flexies, glTF-animated prims, animesh and
+  proxy avatars keep their cadence. Worn flexies still need it to follow their joints (FX3).
+  Measured: fixture (one loose flexie, wind 6,2), full dynamic builds 4.75-4.88/s off vs 0.50/s on, while the
+  flexie refreshes 60/s (was ~5 Hz); render 2.07-2.23 ms both ways. Live Ahern: 72-84 worn flexie refreshes/s
+  between 20 Hz builds, patch CPU 0.08 ms/frame with orphan, 0 mismatches; render differences stayed within
+  throttling noise.
+  Verified: `WorldFlexiblePatchTests` (loose and worn refresh equal a full build at the same time, not-due left
+  alone, coverage flag true for loose and false for worn); full suites and render regression passed; fixture
+  screenshots show the flexie bending with an intact shadow. Diagnostics: `flexiblePatch` action (`enabled`,
+  `uploadMode`), `/status` `renderer.meshBuilds.flexiblePatch`.
+
+## QS. Settings defaults and graphics tiers, round 6 (2026-12-17)
+
+Method: every `LLCachedControl` in `OFF/newview/*.cpp` whose code fallback differs from its `settings.xml` value
+(the fallback only applies to a missing key, so the running viewer uses settings.xml), and `featuretable.txt`
+per-tier values against ours. Our quality levels map to official tiers as Low = Low, Balanced = Mid, High = High,
+Ultra = Ultra.
+
+- [x] **QS1. Auto exposure divided luminance by 0.175; the running viewer uses 0.5.** `pipeline.cpp:7184` passes
+  0.175 as the `LLCachedControl` fallback, but `settings.xml` ships `RenderDynamicExposureCoefficient` 0.5 with
+  `Persist 0`. The coefficient is `max_L` in `exposureF.glsl` (`L = clamp(L, 0, max_L) / max_L`), so at 0.175 any
+  daylight scene saturated to the minimum exposure. *Fixed 2026-12-17* (`WorldViewport.AutoExposure.cs`). Live
+  London City with a pushed EEP sky (`environmentPush` partial, `reflection_probe_ambiance` 1): exposure settles at
+  1.98 (scene luminance ~0.31), where 0.175 gives the 0.337 minimum, about 6x darker. Classic skies have no eye
+  adaptation (unchanged), so the fixture baselines did not move. The other fallback/settings mismatches were
+  already right here (`RenderDiffuseLuminanceScale` 0.5, SSAO irradiance 0.6/0.18, sky sunlight/ambient scales 1,
+  `RenderTonemapMix` 0.7) or do not apply (sky auto-adjust is off by default; our occlusion queries are a
+  different design from `RenderOcclusionTimeout`). The mouselook look-at comment wrongly cited `LimitLookAtTarget`
+  (off by default, never for the self avatar); corrected, behaviour unchanged.
+- [x] **QS2. Avatar and tree LOD factors ignored the graphics tier.** `featuretable.txt` sets
+  `RenderAvatarLODFactor` Low 0, Mid and above 1.0, and `RenderTreeLODFactor` Low 0, Mid-High 0.5, Ultra 1.0; AL1 used
+  the settings.xml 0.5 and trees a fixed 0.5. *Fixed 2026-12-17:* `SecondLifeAvatarLod.RenderLodFactor` and
+  `WorldFoliageMeshBuilder.RenderTreeLodFactor` follow the viewport's quality level (a tree factor change
+  invalidates the static cells). Live Ahern at High: system bodies 66,556 triangles (LOD on) vs 82,618 (off), buckets
+  `[3,1,1,2,9,0]`. Tested by `GraphicsTiersSetTheFeatureTableFactors`.
+- [x] **QS4. Probe irradiance captures darken local lights for high-ambiance probes (done 2026-12-17).**
+  `LLReflectionMapManager::updateProbeFace` (`llreflectionmapmanager.cpp:790-795`) sets `mLightScale =
+  RenderReflectionProbeMaxLocalLightAmbiance / ambiance` for irradiance (non-radiance) passes of probes above the
+  maximum. Both local light setups multiply light colours by it under `gCubeSnapshot` (`pipeline.cpp:5770-5773`,
+  `8487-8490`). The maximum is 4.0 in settings.xml; the code fallback of 8 never applies.
+  - `WorldViewport.ProbeLocalLightScale` drives `_localLightScale`, which `SetLightUniforms`/`SetSpotLightUniforms`
+    multiply into the point and spot colours. It is set per region-probe irradiance face (R28 steps 6-11) and
+    restored to 1 after each face. The upload happens only when the scale changes, so normal frames cost nothing.
+    The default probe has ambiance 0 upstream (no viewer object), so it never scales.
+  - Diagnostics: the `probeLightScale` action (`enabled`, forces a recapture) and
+    `frameLoop.probeIrradiance.localLightScale {enabled, scaledFaces, lastScale}`.
+  - Verified: unit test `HighAmbianceIrradiancePassesDarkenLocalLights`. On the fixture, with a temporary edit
+    raising its lit probe to ambiance 40, 6 irradiance faces were captured at scale 0.1. With the A/B off, the
+    recapture ran unscaled. The fixture view did not frame the lit probe's surroundings, so no visual difference
+    was captured.
+
+## AM. Procedural avatar motions (2026-12-17)
+
+- [x] **AM1. Walk cycles matched to ground speed (done 2026-12-17).** `Character/SecondLifeWalkAdjust.cs` ports
+  `LLWalkAdjustMotion` + `LLKeyframeWalkMotion` (`OFF/llcharacter/llkeyframewalkmotion.cpp:104-311`): planted-foot slip
+  against the horizontal velocity, `speed / foot_speed` clamped to [`clamp_rescale(speed,0,1,0,0.1)`, 1.5], 0.1 s
+  smoothing (`1 - 2^(-dt/tc)`, `llcriticaldamp.cpp:117`), 2.0/s rate limit, times the velocity's forward component in
+  avatar space (backwards plays in reverse); standing eases to 1 (0.2). Activation starts at 0 like `onActivate`.
+  - Active while a generic `AGENT_WALK_ANIMS` id is signalled; peers drop it like `updateTimeStep`
+    (`llvoavatar.cpp:4729-4756`: more than ten avatars and under 5000 px). Inactive means Walk Speed 1.
+  - Each `LLKeyframeWalkMotion` id (`llvoavatar.cpp:1238-1280`) carries a `SecondLifeWalkMotionClock` on its playback
+    entry, kept across playback reloads; negative time wraps as `duration + fmod`. Ease weights stay on real time.
+  - Ankles come from the pose just built (avatar-local, turned by the avatar rotation); the root's movement over
+    the step is `velocity * dt`, which equals the dead-reckoned root upstream and ignores network position steps.
+    The self scene object has no velocity, so self reads `Avatar.Motion.Velocity`. The update runs after the pose
+    is built (one tick behind, like upstream's previous-frame ankles), so the prepass gets the speed via
+    `AvatarParallelWork.WalkSpeed`; no extra pose rebuild.
+  - Found on the way: we never applied `LLVOAvatar::remapMotionID` (`llvoavatar.cpp:6384-6433`, `UseNewWalkRun` on).
+    `Character/SecondLifeMotionRemap.cs` now maps walk/run to the new cycles (female variants for female shapes)
+    and sit to `sit_female`; sex is the "male" parameter (id 80) from the worn shape for self, else the transmitted
+    byte. An appearance change that flips the sex re-requests the animations.
+  - Diagnostics: `/animations` `walkAdjust {active, walkSpeed, adjustedSpeed}`; event `avatar-animation` rows now
+    carry ids.
+  - Verified: 9 + 2 unit tests; render regression passed; live Ahern self walk plays `d60c41d2` (female walk new),
+    servo 0 → 1.13 → 1.15–1.48 at ~3.2 m/s, back to inactive/1 when stopped.
+
+- [x] **AM3. Idle body noise and self breathe (done 2026-12-17).** `Character/SecondLifeIdleMotions.cs`.
+  - `LLBodyNoiseMotion` (`llvoavatar.cpp:169-175, 277-379`): HIGH priority ADDITIVE torso `setQuat(rx, ry, 0)` with
+    `rx/ry = 1 deg * noise2(t*0.2 on one axis) / 0.42` (newview noise.h, ported as `SecondLifeTerrainNoise.Noise2`).
+    Every avatar runs it unless an `AGENT_GUN_AIM_ANIMS` id is signalled (`llvoavatar.cpp:6198-6213`).
+  - `LLBreatheMotionRot` (`llvoavatar.cpp:385-480`): MEDIUM priority NORMAL chest rotation `0.05 * sin(t)` about Y,
+    self only (camera reset starts it, `llagentcamera.cpp:2417/2460`; mouselook stops it, `:2326`).
+  - Both need 10,000 px (`getMinPixelArea`); our area is last tick's LOD pixel area (`_avatarPixelAreas`), about
+    16.6 m at default FOV.
+  - Blending follows `LLJointStateBlender` (`llpose.cpp:255-390`). Additive states take the weight left over by
+    normal states sorted ahead of them; newer motions sort first within a priority and additive motions update last,
+    so the noise weight is `1 - min(1, sum of torso weights at priority >= 2)`, and the joint ends at
+    `added * blended` (row order). Breathe is an order-0 chest-only sample, so newer motions at MEDIUM win ties.
+  - Motion time is one shared clock plus a per-avatar phase from the id (upstream starts the motion at avatar
+    creation), so there is no per-avatar state. No extra pose rebuild: noise is folded into the blended sample on
+    both the serial and the parallel prepass paths.
+  - Diagnostics: action `idleMotions` (`enabled`); `/animations` per avatar `idle {flags, pixelArea,
+    torsoPriorities, chestPriorities}`.
+  - Verified: 4 unit tests (Euler = Hamilton qx·qy·qz, sway bounded and continuous, breathe axis, additive weight).
+    Live Ahern self on the default stand (priority 0): torso varies about 0.5 deg and the chest is pure-Y within
+    ±0.025 half-angle; off returns the stand's static values. Avatar stage 0.8 → 1.0 ms. In London City the self
+    avatar had a priority-3 torso/chest animation, which hides both, as upstream would.
+
+- [x] **AM2. Fly banking (done 2026-12-17).** `SecondLifeWalkAdjust.FlyTargetRoll/NextFlyRoll` port
+  `LLFlyAdjustMotion` (`OFF/llcharacter/llkeyframewalkmotion.cpp`, `llkeyframewalkmotion.h:38,150-162`): roll toward
+  `clamp(yaw rate, -4, 4) * clamp_rescale(|velocity|, 7, 15, 0, -0.6)` through a 100 ms interpolant, applied as a
+  HIGHER-priority additive pelvis rotation about its own Z (`added * blended`, so it banks around the flight axis
+  once a fly pose pitches the pelvis forward).
+  - Active while in the air, not sitting and no `AGENT_WALK_ANIMS` signalled (`llvoavatar.cpp:6177-6190`). In the air
+    means the feet more than 0.25 m over the land under the avatar (`FOOT_GROUND_COLLISION_TOLERANCE`; object ground
+    is not sampled). Area gate 20 px. Activation starts at roll 0.
+  - Library: `SceneEntity.AngularVelocity` now carries the full/terse angular velocity. The view model keeps avatar
+    angular velocity in a side table so the renderer does not dead-reckon avatar root rotation from it.
+  - Verified: unit tests (speed ramp, clamp, 100 ms halving, convergence). Live Ahern: flying with W+A gives
+    `flyRoll` −0.7 to −1.5 rad, back to 0 within about 0.5 s of releasing the turn. The account's simulator
+    signals a priority-3 fly override (`cafe6921`, no source object) that claims the pelvis at full weight, so the
+    bank is hidden on screen, exactly as upstream's blender would hide it (`/animations` `idle.flyRoll`).
+
+- [x] **AM4. Gun-aim torso targeting (done 2026-12-17).** `Character/SecondLifeTargetingMotion.cs` ports
+  `LLTargetingMotion` (`OFF/llcharacter/lltargetingmotion.cpp:100-160`, `.h:37-86`): aim and right-wrist (−Y)
+  basis rotations with sky up, `(torso * ~hand) * aim * ~torso` in row order, nlerp from the previous additive at a
+  0.25 s half-life, torso total constrained to 72 deg (`SecondLifeHeadMotion.Constrain`). It is a HIGH additive on
+  mTorso, from 1000 px.
+  - Active while an `AGENT_GUN_AIM_ANIMS` id is signalled; it replaces body noise there, and they share the
+    leftover-weight rule. It runs in mouselook (only body noise and breathe stop there).
+  - `LookAtPoint` is our resolved LOOK_AT direction (`TryResolveLookAtDirection`, head to target, avatar frame);
+    without a row the rotation holds, like upstream's early return.
+  - The update measures the pose just built (the torso world rotation includes the applied additive, as upstream's
+    joint world rotation does), so it settles at half the aim angle, as upstream does.
+  - Built-in aim animations (e.g. `aim_r_rifle`) claim the torso at HIGH themselves. Upstream inserts additive
+    states after equal-priority normal ones, so the targeting has zero leftover weight outside their ease-in/out.
+    Ours matches: the rotation is computed (`/animations` `idle.targetingDegrees`) but invisible with those
+    animations.
+  - New diagnostics action `playAnimation` (`id`, `playing`).
+  - Verified: 4 unit tests (aim basis, half-angle settling, cone limit, hold without look-at). Live Ahern:
+    `aim_r_rifle` played, flags `Targeting` without `BodyNoise`, state about 15 deg for a target 45 deg left and
+    about 48 deg for 45 deg right (the rifle's hand offset); cleared when the aim stopped.
+
+- [x] **AM5. Standing feet planted (done 2026-12-17).** `Character/SecondLifeStandMotion.cs` ports
+  `LLKeyframeStandMotion` (`OFF/llcharacter/llkeyframestandmotion.cpp:40-335`) for stand, stand_1-4 and crouch
+  (`llvoavatar.cpp:1237-1267`), with `LLJointSolverRP3::solve` (`lljointsolverrp3.cpp:141-330`, b-axis mode, pole
+  +X, b-axes (±0.05, 1, 0), no twist) and `LLQuaternion::shortestArc` (`llquaternion.cpp:452-492`).
+  - `GO_TO_KEY_POSE` is 1 (`llkeyframestandmotion.cpp:38`): the chain uses the stand motion's own keyframe
+    hip/knee/ankle rotations, not the final joints. Frames 0-1 are skipped; frame 2 captures the hip and knee base
+    rotations every later solve restarts from (`setupJoints`).
+  - `mTrackAnkles` is only ever set true, so the ankles are regrounded every frame. The target is
+    `LLVOAvatar::getGround` (`llvoavatar.cpp:7215`) over `LLWorld::resolveStepHeightGlobal` (`llworld.cpp:532-590`):
+    the land under the ankle with its normal, unless the avatar's simulator foot plane is hit first. In that case
+    the hit is at the plane's distance measured as if vertical, plus 0.05 m (Havok allowance), with the plane
+    normal. The ankle is then turned so its up is the ground normal and it keeps its heading.
+  - The foot plane is the avatar's CollisionPlane, which we previously skipped. It is now decoded from terse rows
+    and from 76/140-byte full updates (`SimSceneDelta`/`SimSceneObject.FootPlane`, `SceneEntity.FootPlane`) and
+    shifted into the scene frame by the region offset.
+  - Integration costs no extra pose rebuild. The sampling pass (possibly an animation worker) records the stand
+    keyframe leg rotations and substitutes the last solve into the stand motion's own sample before
+    `BlendInto`, so priorities and fades blend the planted legs exactly as upstream's joint states do. The solve
+    runs on the main thread after the pose is built (ground lookups stay off workers), using that pose's pelvis
+    and hips, and is consumed on the next tick.
+  - Diagnostics: `/animations` per avatar `stand {standId, frame, solved, leftDrop, rightDrop, footPlane}`;
+    `idleMotions` `stand` toggles it.
+  - Verified: 7 unit tests (exact reach with a perpendicular b-axis, within 3 cm with upstream's skewed b-axes,
+    unreachable goals straighten toward the goal, ankle up = ground normal with its forward on the ground plane,
+    shortestArc cases, land vs foot plane), plus a protocol terse foot-plane decode test.
+  - Live Ahern: self and 7 others solved. Ankles sat 1-7 cm above their ground targets on the plaza (plane
+    z 38.9-39.6). One avatar on a planter rim reported a steep contact plane (normal 0.10, 0.96, 0.26), so the
+    target rose 0.27/0.60 m and its knees bent visibly. Upstream's vertical plane-distance math gives the same.
+  - Cost: avatar stage 0.75 ms off vs 0.80-1.05 ms on (noise-level, 8 standing avatars).
+
+- [x] **AM6. Standup rises out of the ground tilt (done 2026-12-17).** `Character/SecondLifeFallMotion.cs` ports
+  `LLKeyframeFallMotion` (`OFF/llcharacter/llkeyframefallmotion.cpp:60-148`), registered for standup only
+  (`llvoavatar.cpp:1268`). The audit's description ("blends out of the fall orientation") was imprecise.
+  - On activation it captures the rotation from upright to the ground normal under the character position
+    (getGround, so the foot plane counts), in the avatar frame, with forward = +X projected onto the slope.
+  - Each update post-multiplies the standup's pelvis state by `slerp(clamp_rescale(t/d, 0.5, 0.75, 0, 1), tilt,
+    identity)`, so the avatar starts aligned to the slope and is upright by 75% of the motion.
+  - Ease-in is `getPreferredPelvisHeight() / -velocity.z`. `mPreferredPelvisHeight` is never assigned
+    (`llcharacter.cpp:50`), so it is 0.4 s when the vertical velocity is exactly 0 and 0 otherwise
+    (`SecondLifeAnimation.GetBlendWeight(elapsed, easeIn)` overload).
+  - The main thread prepares the state when a standup entry first appears (ground lookup and velocity); samplers
+    only apply it. No extra pose rebuild.
+  - Diagnostics: `/animations` `fall {easeIn, tiltDegrees}`.
+  - Verified: 3 unit tests (basis up = normal with forward on the slope, slerp window and end pose, ease-in rule).
+    Live Ahern: flew up about 20 m and dropped. On landing the server swapped falldown (666307d9) for standup
+    (3da1d753) and the state captured ease-in 0.4 s and 0 deg tilt on the flat plaza. The slope tilt itself is
+    covered by the unit tests only.
+
+## R7. Official-source scan round 7 (2026-12-18)
+
+Script debug output (SD1-SD3) is archived in `docs/archive/todo/viewer-ui-verification.md`; the extra tier keys went
+into QS3 (open).
+
+- [x] **CB1. Chat bubbles were always on; official `UseChatBubbles` defaults to off.** With it off the official
+  viewer shows neither nearby-chat bubbles nor the typing "..." under name tags (`OFF/newview/llvoavatar.cpp:3574-3576`,
+  `app_settings/settings.xml` UseChatBubbles 0). Done: persisted `WorldUseChatBubbles` (default off, Preferences >
+  World), and the view model publishes an empty bubble directory while it is off, so no bubble text is rasterized.
+  Verified on the fixture: an injected bubble gave 0 directory entries by default, 1 with the setting on, 0 after
+  turning it off again (`chatBubbles` action `setting`, `/status` `renderer.chatBubbles`).
+- [x] **HT1. llSetText on the agent's HUD attachments was never drawn.** The official viewer keeps HUD text always
+  visible and draws it after the HUD with the depth test off (`llhudtext.cpp:353-359,571-584`, `pipeline.cpp:3892-3895`),
+  anchored at the HUD-space render position + scale.z * 0.6 (`llviewerobject.cpp:6351-6356`), one text pixel per
+  screen pixel (`llhudrender.cpp:76-80`). Done: the hover-text scan keeps own HUD objects with their attachment point;
+  `AddHudHoverTextItems` maps the anchor through the HUD pass's orthographic camera each frame (parent chain resolved
+  through the local-id index, so scripted HUD moves do not wait for the 1 s rescan) and adds unoccluded quads sorted
+  after world text, in the existing tag pass. Verified on the fixture with the new `setHoverText` action: the HUD
+  child's label is drawn above it at the computed position; the root's anchor lands on the top edge, off screen, as
+  the official geometry puts it.
+- [x] **LI1. The Edit window had no land impact.** The build floater shows "[OBJ_COUNT] objects selected, land impact
+  [LAND_IMPACT]" (`llfloatertools.cpp:484-544`, `floater_tools.xml` status_selectcount): the sum of each selected
+  non-attachment root's GetObjectCost `linked_set_resource_cost`, truncated (`llselectmgr.cpp:8069-8096`), re-requested
+  when an object's cost goes stale on a full update (`llviewerobject.cpp:1336,1775,4022-4030`). Done: `ObjectEditWindow`
+  shows the same line under the header, requesting in chunks of 16 roots; the answer is reused while the roots'
+  prim count, size and shape are unchanged, and an identical request in flight is not repeated. `object-edit` events
+  record each load. Live Ahern: one root read land impact 1, three selected roots read 3, one request each.
+- [x] **VE1. User-action viewer effects were never sent.** The official viewer broadcasts (and draws locally) a
+  spiral-family ViewerEffect for user actions (`VEFFECT` sites): SPHERE 0.25 s at the pick point when the land or
+  object pie opens and on walk_to/teleport_to (`lltoolpie.cpp:636,685,1919,1992,2014-2021`); POINT 1 s at each taken,
+  copied or returned object (`llviewermenu.cpp:5164-5168`); POINT at the selection centre for delete, 0.5 s +
+  prims/64 (`llselectmgr.cpp:4278-4290`); BEAM 1 s from self to an inventory recipient (`llgiveinventory.cpp:411-416`)
+  and to the rez point (`lltoolplacer.cpp:431-436`). Colour is `EffectColor`, which `colors.xml` maps to White
+  (`llagent.cpp:500`); the default duration is 1 s (`llhudeffect.cpp:42`). Done: `client.Effects.SendSpiralAsync`
+  takes a caller-chosen effect id; `MainViewModel.BroadcastSpiralEffect` adds the local copy and sends under that id
+  (the simulator echoes a sender's own rows, and the store dedupes by id); `EmitDeRezEffects` runs before every
+  derez. The library's teleport/login spirals were cyan and 0.5 s and are now White and 1 s (pinned in the
+  remote-teleport test). Live Ahern with the new `gui-peer-effects` watcher: the peer received the GUI's pie SPHERE
+  (same effect id, 0.25 s, white, at the picked point) and its own login POINT echo (1 s, white). Not peer-checked:
+  derez/give/rez beams (Ahern objects are not ours to take; no build rights), drag-and-drop beams (no drag-drop
+  onto objects here yet), and getSelectionCenterGlobal is approximated by the mean root position.
+- [x] **DV1. Avatar draw info text** (`llvoavatar.cpp:11319-11397`). View menu "Avatar draw info" (session-only like
+  the official debug mask) shows complexity, visibility rank, VisTris and attachment m^2 over each remote avatar.
+  Complexity and area run green-to-red against `RenderAvatarMaxComplexity`/`RenderAutoMuteSurfaceAreaLimit` (grey
+  with no limit); rank/VisTris are grey for impostor cards; fade 20 m over 5 m; anchor is the LLHUDText one (root +
+  scale.z * 0.6, pushed toward the camera). Each line is its own cached hover-text quad, so no per-run colour
+  bitmap was needed. `MainViewModel.RefreshAvatarDrawInfo` rescans at most once a second, only when the scene,
+  avatar geometry or limits changed, and only while the toggle is on; the viewport pass is skipped while the set
+  is empty. Left out: EstMaxTris (we have loaded geometry, not per-LOD mesh triangle estimates), the bold weight
+  and the yellow animesh rank (control avatars are not in the remote avatar set). `WorldAvatarDrawInfoTests` pin
+  the colours, `getReadableNumber` format, fade and line order. Live Ahern: 17 avatars, 48 lines drawn, 0 after
+  toggling off (`agent-temp/standik/drawinfo.ps1`).
+
+- [x] **DV2. Wireframe (Ctrl+Shift+R)** (`gUseWireframe`, `llviewermenu.cpp:1350-1365`; `glPolygonMode(GL_LINE)` in
+  `pipeline.cpp:4015,4138,4151,4282`; grey clear in `llviewerdisplay.cpp:917-920,971-975,1238-1241`; occlusion off in
+  `pipeline.cpp:1078`).
+  - GLES has no polygon mode, so `OpenGlApi.Wireframe.cs` routes `BufferData`, `BufferSubData`, `CopyBufferSubData`
+    and `DeleteBuffers`. While the view is on, each element buffer gets a CPU shadow and a GL_LINES twin in which
+    triangle t's edges are indices 6t..6t+5. A triangle draw (s, c) becomes the line draw (2s, 2c) on the twin, so
+    every path (static arena multi-draws, avatars, flexies, sorted alpha) needs no changes.
+  - Buffers filled before the toggle are read back once (`MapBufferRange`) at their first draw. Later uploads are
+    mirrored range by range. Turning the view off deletes every twin and shadow; while it is off, each route is one
+    null check.
+  - `WorldViewport.Wireframe.cs`: grey clear, sky skipped, scope set around the main-view `DrawSceneBatches`, cell
+    occlusion queries and skips off. HUD, shadows, probes and post effects are untouched.
+  - View menu checkbox, Ctrl+Shift+R, `wireframe` diagnostics action; `/status` renderer reports `wireframe`,
+    `wireframeActive`, `wireframeBuffers` and `wireframeLineBytes`. `WireframeLineExpansionTests` pin the edge
+    layout and the 2x range mapping.
+  - Fixture: edges over grey with the HUD intact; 2 buffers, 33.6 MB; off restores the frame and frees everything;
+    render regression passed.
+  - Live Ahern: 5 buffers, 192 MB of line indices; render about 39 ms vs about 20 ms off (dense line
+    rasterization; debug only).
+  - Divergence: avatar impostor cards (`DrawArrays` billboards) keep their picture instead of a quad outline, and
+    particles stay filled.
+- [x] **DV3. Physics shapes render view** (`RENDER_DEBUG_PHYSICS_SHAPES`; `renderPhysicsDisplay`,
+  `pipeline.cpp:4368-4420`; `renderPhysicsShape(s)`, `llspatialpartition.cpp:2151-2560`).
+  - `SecondLifePhysicsShapes` ports `determinePhysicsShape` (llphysicsshapebuilderutil.cpp), `LLVolumeParams::isConvex`
+    (llvolume.cpp:4784-4860), `get_physics_detail` and the ObjectCost Low/Mid/High colour ramp
+    (`1 - exp(-cost / 50)`).
+  - `ConvexHull3D` stands in for the closed-source decomposition library's single-hull builder. It is used for prim
+    convex hulls, mesh decomposition hulls and the mesh base hull.
+  - `SecondLifeAssetMeshDecoder.DecodeDecomposition`/`DecodePhysicsMesh` port `Decomposition::fromLLSD`
+    (llmodel.cpp:1842-1940) and the `physics_mesh` faces. `WorldGeometryAssetService.LoadMeshPhysicsAsync`
+    range-fetches `physics_convex`, plus `physics_mesh` when there are no hulls.
+  - `WorldPhysicsShapeBuilder` emits each kind as the official does:
+    - box from the spec, keeping the official centre-in-metres quirk;
+    - unit sphere/cylinder at detail 3;
+    - prim volume at physics detail;
+    - hulls, physics mesh or base hull;
+    - yellow, magenta or cyan 0.25 box outlines when data is missing;
+    - sculpts not drawn (official TODO);
+    - implicit shapes left out of the wireframe pass.
+    Unit shapes are cached per shape, detail and asset.
+  - `MainViewModel.PhysicsShapes.cs` runs only while the view is on. It takes non-attachment, non-flexible prims
+    within draw distance (nearest 4096) and fetches shape types (GetObjectPhysicsData, agent region, 256 per
+    request), costs (GetObjectCost, 4x16 per tick) and mesh physics (4 in flight). It rebuilds on a background
+    thread only when the static revision, the fetched data or the agent's 8 m cell changes.
+  - `WorldViewport.PhysicsShapes.cs` re-uploads only when a new overlay arrives and draws the official three passes:
+    depth fill, alpha colour fill, then half-colour lines. Divergences: a small fill polygon offset against
+    coplanar z-fighting, and 1 px lines (GLES has no wide lines or line polygon offset).
+  - Library fix found live: GetObjectCost rows are now read like `asReal()` (strings parse, missing reads 0).
+    Before, whole 16-id batches failed as `InvalidCapabilityResponse`.
+  - View menu checkbox; `physicsShapes` diagnostics action; `/status` renderer counts; `physics-shapes` events.
+    `PhysicsShapeTests` cover hull, classification, decomposition and builder; `ObjectMetricsTests` cover lenient
+    costs.
+  - Live Ahern: 3,580 prims; 785k fill and 617k line vertices; 1,022 shape types and 1,022 costs fetched; 3 mesh
+    decompositions; up to about 700 colour runs. A rebuild takes 33-65 ms on the background thread; frame time on
+    vs off is within noise. Turning the view off clears every cache.
+- [x] **AL1. Attached Lights / Attached Particles toggles** (round-11 scan; `RenderAttachedLights` and
+  `RenderAttachedParticles`, both default on and persisted, `llviewermenu.cpp:8521-8546`; skips at
+  `pipeline.cpp:5620` and `llviewerpartsim.cpp:756`).
+  - `WorldPointLight`, `WorldSpotLight` and `WorldParticleEmitter` carry `IsAttachment`, the source prim's own
+    attachment state like `LLVOVolume::isAttachment` (`llvovolume.cpp:4033`). It is set where scene lights and
+    emitters are collected, on worn-overlay emitters, and through the cached fragment emitters. The avatar's
+    loading-cloud source is not an attachment.
+  - With lights off, an attachment light gets a negative selection priority and fades out of its slot: one branch
+    per candidate per frame. With particles off, the emitter merge drops attachment sources. A toggle resyncs on
+    the render thread with the last generation, so surviving sources keep their particles and dropped sources'
+    particles expire, as officially.
+  - View menu checkboxes; persisted `WorldRenderAttachedLights`/`WorldRenderAttachedParticles`; diagnostics
+    actions `attachedLights`/`attachedParticles`; `/status` `renderer.attachedEffects`; `/lights` rows carry
+    `objectId`/`isAttachment`. `WorldParticleTests.LightsAndParticleSourcesOnAttachmentsAreFlagged`.
+  - Live Ahern: 4 attachment light candidates. Eligible point lights went 32 -> 28 with lights off and back to 32
+    on. Live particle sources went 2 -> 0 with particles off (live particles 116 -> 9 as they expired) and back to 2.
+    None of the 4 attachment lights (radius 0.6 m) won one of the 8 point slots in this scene, so the slot-level
+    fade was not observed live.
+- [x] **NT1. Name tag "Show briefly" mode** (round-11 scan; `AvatarNameTagMode` Off/On/Show briefly,
+  `panel_preferences_general.xml:244-269`; `RENDER_NAME_FADE` with `RenderNameShowTime` 10 s and
+  `RenderNameFadeDuration` 1 s, `llvoavatar.cpp:3570-3628`; timer resets `:3921`, `:4970-4974`).
+  - Preferences replace the name-tag checkbox with an Off/On/Show briefly box (`WorldShowNameTags` plus the new
+    `WorldBriefNameTags`); the viewport has `BriefNameTags`.
+  - The tag pass keeps one timestamp per avatar. It runs while the tag anchor projects on screen (even after the
+    tag has faded or while distance hides it) and restarts when the avatar leaves view or its tag text changes
+    (record equality, so rebuilt directory snapshots do not restart it). Visible chat keeps the tag, as officially.
+    Cost: one dictionary update per tag in view and a sweep of stale entries, with no per-frame allocation.
+  - `WorldAvatarNameTagLayout.BriefAlpha` holds full alpha to 9 s and fades to 0 at 10 s
+    (`WorldNameTagTests.ShowBrieflyHoldsForNineSecondsThenFadesOverOne`). Diagnostics action `nameTags` (`mode`
+    0/1/2); `/status` renderer `nameTagMode`, `nameTagsDrawn`, `briefNameTagTimers`.
+  - Live Ahern: 7 tags with mode On. In Show briefly, 7 at ~3 s and ~8 s and 0 at ~12 s. After turning the camera
+    away (timers 14 -> 1) and back, 6 tags showed again; back to On, 7.
+- [x] **SN1. Snapshot to disk (round 11, 2026-12-18).** Official `llfloatersnapshot.cpp` and
+  `LLViewerWindow::rawSnapshot` (`llviewerwindow.cpp:5274`).
+  Done:
+  - `WorldViewport.Snapshot.cs`: `CaptureSnapshotAsync(WorldSnapshotOptions)` makes `OnOpenGlRender` run one extra
+    pass of the normal frame code into a temporary RGBA8 + DEPTH24 FBO at the requested size, before the presented
+    frame. It reads the pixels back and deletes the target, so nothing is held or rendered while no snapshot is pending.
+  - The snapshot frame renders at scale 1.0 whatever the dynamic or fixed render scale, keeps the vertical FOV, and
+    skips GPU timer queries, dynamic resolution and the frame timeline, so interactive timing stays clean.
+  - Interface overlays (name tags, rectangle selection) and HUD attachments are left out unless asked, matching
+    RenderUIInSnapshot and RenderHUDInSnapshot 0. Snapshot frames read brief name-tag timers without starting or
+    ending them.
+  - `SnapshotEncoder` writes PNG and JPEG through SkiaSharp (already a dependency) and its own 24-bit BMP; alpha
+    is forced opaque because the scene alpha holds render masks.
+  - File > Snapshot (Ctrl+Shift+S) opens `SnapshotWindow`: a size preset or custom size, format, JPEG quality,
+    interface/HUD toggles and a preview. Encoding runs off the UI thread; Save asks for a file.
+  - The diagnostics route `GET /snapshot?width=&height=&ui=&hud=&format=&quality=` records `renderMs`/`encodeMs`
+    in the `snapshot` category. Tests: `SnapshotEncoderTests` (row order, opaque alpha, BMP layout).
+  - Measured. Fixture: window-size render 10 ms, 3840x2160 115 ms, 4K PNG encode 600 ms off-thread; the presented
+    frame afterwards is unchanged.
+  - Live Ahern: window 17-25 ms, 4K JPEG 127 ms render + 227 ms encode; `ui=1` adds the name tags; brief tags still
+    faded on schedule after two snapshots.
+  - Divergences:
+    - Sizes are capped at 4096 a side in one pass; tiling up to 7680 is open as SN2.
+    - Saving to inventory or the profile feed is left out (it costs L$ or posts publicly).
+
+- [x] **PF1. FPS auto-tune and avatar render-time cap (round 11, 2026-12-18).** Official
+  `LLPerfStats::StatsRecorder::updateAvatarParams` (`llperfstats.cpp:329-530`, constants `llperfstats.h:50-60`),
+  `LLVOAvatar::updateTooSlow` (`llvoavatar.cpp:8878-8945`), `LLPipeline::profileAvatar` (`pipeline.cpp:10728`)
+  and `llfloaterperformance.cpp`.
+  Done:
+  - `World/WorldPerformanceTuner.cs` ports `updateAvatarParams` allocation-free:
+    - RENDER_FRAME smoothed over 50 periods, and the median of the last 50 as the mean frame time;
+    - slept frames, and the `target*5` frame wait after them;
+    - 10% hysteresis; draw distance steps of 10 m at most once per `max(fps,50)` frames;
+    - the ART cap stepping down (≥0.01 ms, 0.1 ms floor) and up (0.005/0.01 ms);
+    - switching off after 3x the change interval unless locked;
+    - strategies 0/1/2 and impostor-by-distance (`NON_IMPOSTORS_MAX_SLIDER` 66).
+    10 tests (`WorldPerformanceTunerTests`).
+  - `Controls/WorldViewport.AutoTune.cs` measures per-avatar render time, but only while tuning, a manual cap or
+    the Performance window is active:
+    - CPU: a `DrawBatch` wrapper attributes remote-avatar draw ticks to their skin root in every pass (bakes
+      excluded), as a 10% moving average over the frames the avatar was drawn.
+    - GPU: one avatar is drawn alone into the impostor bake target under GL_TIME_ELAPSED, only when no other
+      timer query is open. It is re-profiled every 5 s scaled by its cost, up to 60 s, at most one per 100 ms.
+  - ART is max(CPU, GPU). Avatars at or over the cap (with at least 10 samples, not Always-render) join the forced
+    impostor set. Impostor-by-distance lowers the full-detail rank limit.
+  - The tuner runs at frame end. Draw-distance steps and switching off go to the view model on the UI thread,
+    persisted and sent to the simulator like RenderFarClip; the tuned cap is echoed at most 2 Hz like
+    `updateSettingsFromRenderCostLimit`.
+  - Settings: TargetFPS 15, TuningFPSStrategy 1, AutoTuneLock (auto-tune starts only when locked),
+    AutoTuneImpostorByDistEnabled off and AutoTuneImpostorFarAwayDistance 64 persist. Session only: AutoTuneFPS,
+    draw-distance range 32-256 and RenderAvatarMaxART.
+  - World > Performance window: FPS, tuner state, controls and avatars by render time; 1 s timer only while open.
+    `perfTune` diagnostics action, `/status renderer.autoTune`, `perfTune` events. `/ui` now walks owned tool
+    windows.
+  Measured, live London City (`agent-temp/pf1/live.ps1`):
+  - With profiling only, CPU-attribution builds had no measurable cost (37.2 → 37.6/37.1 FPS at a similar CPU
+    clock). The first build timed the whole profile bake on the CPU: an avatar with 573 blend batches cost 10-27 ms
+    per bake and frames fell 35 → 24 FPS (renderer-todo C2).
+  - Auto-tune runs:
+
+    | Target | Start FPS | Draw distance | Cap | Cards | Result |
+    |---|---|---|---|---|---|
+    | 51 | 34 | 96 → 32 m | 0.38 ms | 5 | Switched off; held 54-59 FPS, no oscillation |
+    | 50 | 32.7 | 96 → 32 m | not needed | 0 | Reached 57-59 FPS. Before the restore-test fix below it never switched off |
+    | 50 | (CPU clock at 39%) | 96 → 32 m | 0.26 ms | 7 | Switched off; held 53-59 FPS |
+
+  - Setting back draw distance 96 and cap 0 returned 40-43 FPS.
+  - The Performance window was checked on the fixture through `/ui`.
+  Divergences:
+  - ART includes the CPU submit time, not just GPU time: our frames are bound by draw submission on ANGLE.
+  - Enabling auto-tune seeds an unlimited cap at 49.999 ms. `handleAutoTuneFPSChanged` means to, but its setting
+    write mixes ns and us and leaves the cap at 0, which makes the first step jump to the 0.1 ms floor.
+  - The restore test treats that untouched seed as 0, as the official 0 cap does; otherwise reaching the target by
+    draw distance alone never switches tuning off.
+  - The display rate is assumed to be 60 Hz (or the frame cap) where the official reads the monitor refresh rate.
+  - The self avatar is not profiled; it counts as scene time.
+  - Tuned settings stay after tuning stops, as in the official.
+
+- [x] **SN2. Snapshots larger than 4096 px (round 11, 2026-12-18).** The official renders one pass whenever
+  the image fits `GL_MAX_TEXTURE_SIZE`: it reallocates its screen buffers at the image size after a memory check
+  (`LLViewerWindow::rawSnapshot`, `llviewerwindow.cpp:5281-5375`), up to `MAX_SNAPSHOT_IMAGE_SIZE` 7680
+  (`llviewerwindow.h:152`). Sub-frustum tiling (`:5452-5530`) only runs above the texture limit, which modern GPUs
+  never reach at 7680, so the tiling plan in the todo was dropped as not parity.
+  - `WorldViewport.SnapshotSizeLimit` is now 7680, still capped by `GL_MAX_TEXTURE_SIZE`.
+  - The GL error queue is drained before allocating. `GL_OUT_OF_MEMORY` after allocation or after the frame
+    fails the request with a clear message instead of returning a partial image.
+  - The Snapshot window gains a 7680 × 4320 preset; custom sizes go up to 7680.
+  - Fixture, frozen clock:
+    - 3840 × 2160: render 133 ms, PNG 609 ms.
+    - 7680 × 4320: render 372 ms, PNG 2.1 s, no render errors.
+    - The 7680 image downscaled 2× against the native 3840 one: mean difference 1.7/255, 2.3% of pixels changed
+      (resampling and anti-aliasing at edges).
+    - The presented frame was back to 16.67 ms average (p95 17.06) right afterwards, so the enlarged scene
+      targets are freed.
 
 ## Notes for agents
 

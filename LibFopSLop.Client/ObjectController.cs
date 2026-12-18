@@ -1827,6 +1827,84 @@ namespace LibFopSLop.Client
             }
         }
 
+        /// <summary>
+        /// Swaps <paramref name="oldTextureId"/> for <paramref name="newTextureId"/> on every face of one object in a single
+        /// ObjectImage (LLLocalBitmap::updateUserPrims sets each matching face, then sends one TE update). Returns the number
+        /// of faces changed; nothing is sent when no face uses the old texture.
+        /// </summary>
+        public async Task<int> ReplaceSurfaceTextureAsync(Guid id, Guid oldTextureId, Guid newTextureId, CancellationToken token)
+        {
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, sessionToken);
+            await _mutations.WaitAsync(linked.Token).ConfigureAwait(false);
+            try
+            {
+                var (_, cachedProperties) = await EnsureCanModifyWithPropertiesAsync(id, linked.Token).ConfigureAwait(false);
+                var properties = cachedProperties ?? await GetPropertiesAsync(id, linked.Token).ConfigureAwait(false);
+                if (properties.TextureIds.Count == 0)
+                {
+                    throw new ObjectException("SurfaceTextureFacesUnavailable", id);
+                }
+
+                var state = await GetStateAsync(id, linked.Token).ConfigureAwait(false);
+                SimTextureFace[] faces;
+                string mediaUrl;
+                lock (_gate)
+                {
+                    if (_textureEntries.TryGetValue(id, out var entry) == false)
+                    {
+                        throw new ObjectException("SurfaceTextureEntryUnavailable", id);
+                    }
+
+                    mediaUrl = _mediaUrls.TryGetValue(id, out var url) == true ? url : "";
+                    try
+                    {
+                        faces = SimTextureEntries.Decode(entry, properties.TextureIds.Count);
+                    }
+                    catch (SimTextureEntryException error)
+                    {
+                        throw new ObjectException(error.Code, id);
+                    }
+                }
+
+                var changed = 0;
+                var firstFace = -1;
+                for (var face = 0; face < faces.Length; face++)
+                {
+                    if (faces[face].TextureId == oldTextureId)
+                    {
+                        faces[face] = faces[face] with { TextureId = newTextureId };
+                        firstFace = firstFace < 0 ? face : firstFace;
+                        changed++;
+                    }
+                }
+
+                if (changed == 0)
+                {
+                    return 0;
+                }
+
+                byte[] encoded;
+                try
+                {
+                    encoded = SimTextureEntries.Encode(faces);
+                }
+                catch (SimTextureEntryException error)
+                {
+                    throw new ObjectException(error.Code, id);
+                }
+
+                var agent = login();
+                await SendObjectAsync(id, MessageId.ObjectImage, SimMessages.ObjectImage(agent.Agent, agent.Session, state.LocalId, mediaUrl, encoded), linked.Token).ConfigureAwait(false);
+                await ConfirmSurfaceAsync(id, firstFace, newTextureId, faces, linked.Token).ConfigureAwait(false);
+                publish(new ObjectSurfaceUpdatedEvent(new ObjectSurface(id, firstFace, newTextureId, faces.Length)));
+                return changed;
+            }
+            finally
+            {
+                _mutations.Release();
+            }
+        }
+
         public async Task<ObjectSurfaceFace> GetSurfaceFaceAsync(Guid id, int face, CancellationToken token)
         {
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, sessionToken);

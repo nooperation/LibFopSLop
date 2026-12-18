@@ -1,3 +1,4 @@
+using System.Numerics;
 using LibFopSLop.Avalonia.Controls;
 using LibFopSLop.Avalonia.World;
 
@@ -91,5 +92,38 @@ public sealed class WorldImpostorTests
             WorldAvatarOverlayBuilder.DefaultMaximumRemoteAvatars + WorldAvatarOverlayBuilder.DefaultMaximumCardAvatars,
             WorldAvatarOverlayBuilder.DefaultMaximumBuiltRemoteAvatars);
         Assert.True(WorldViewport.ForcedImpostorMinimumDistance < WorldViewport.DefaultImpostorMinimumDistance);
+    }
+
+    [Fact]
+    public void FullDetailRankPutsVisibleAvatarsFirstThenLargerOnScreen()
+    {
+        var eye = Vector3.Zero;
+        var forward = Vector3.UnitZ;
+        var halfDiagonal = 0.7f;
+        var cosHalfDiagonal = MathF.Cos(halfDiagonal);
+
+        // Behind the camera at 3 m, ahead at 20 m, a giant ahead at 30 m, a small avatar ahead at 10 m.
+        var behind = WorldViewport.RankImpostorView(eye, forward, cosHalfDiagonal, halfDiagonal, new Vector3(0, 0, -3), 1f);
+        var ahead = WorldViewport.RankImpostorView(eye, forward, cosHalfDiagonal, halfDiagonal, new Vector3(0, 0, 20), 1f);
+        var giant = WorldViewport.RankImpostorView(eye, forward, cosHalfDiagonal, halfDiagonal, new Vector3(0, 0, 30), 3f);
+        var near = WorldViewport.RankImpostorView(eye, forward, cosHalfDiagonal, halfDiagonal, new Vector3(0, 0, 10), 1f);
+        Assert.False(behind.Visible);
+        Assert.True(ahead.Visible);
+        Assert.True(giant.Visible);
+
+        // Just outside the cone, but the bounding sphere reaches into it.
+        var edge = WorldViewport.RankImpostorView(eye, forward, cosHalfDiagonal, halfDiagonal, new Vector3(MathF.Sin(0.75f) * 5, 0, MathF.Cos(0.75f) * 5), 1f);
+        Assert.True(edge.Visible);
+
+        var ranks = new List<WorldViewport.ImpostorRank>
+        {
+            new(Guid.NewGuid(), 3f, behind.Visible, behind.PixelArea),
+            new(Guid.NewGuid(), 20f, ahead.Visible, ahead.PixelArea),
+            new(Guid.NewGuid(), 30f, giant.Visible, giant.PixelArea),
+            new(Guid.NewGuid(), 10f, near.Visible, near.PixelArea),
+        };
+        ranks.Sort(WorldViewport.CompareImpostorRank);
+
+        Assert.Equal([10f, 30f, 20f, 3f], ranks.Select(rank => rank.Distance));
     }
 }

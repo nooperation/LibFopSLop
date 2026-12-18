@@ -366,9 +366,7 @@ public sealed class WorldSelectionGeometryTests
                     new WorldSurfaceMaterial(),
                     Vector3.Zero,
                     false,
-                    Array.Empty<Guid>(),
-                    Array.Empty<float>(),
-                    Array.Empty<float>())
+                    Array.Empty<Guid>())
                 {
                     ModelObjectId = objectId,
                 },
@@ -412,7 +410,7 @@ public sealed class WorldSelectionGeometryTests
             [.. vertices],
             [.. Enumerable.Range(0, vertices.Count).Select(index => (uint)index)],
             [
-                new WorldDrawBatch(0, vertices.Count, new WorldSurfaceMaterial(), Vector3.Zero, false, Array.Empty<Guid>(), Array.Empty<float>(), Array.Empty<float>())
+                new WorldDrawBatch(0, vertices.Count, new WorldSurfaceMaterial(), Vector3.Zero, false, Array.Empty<Guid>())
                 {
                     ModelObjectId = firstId,
                 },

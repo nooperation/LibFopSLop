@@ -8,6 +8,9 @@ namespace LibFopSLop.Protocol.Wire
     {
         public Vector3? Scale { get; init; }
         public Quaternion? Rotation { get; init; }
+
+        /// <summary>An avatar's CollisionPlane from the 76/140/48-byte ObjectData (llviewerobject.cpp:1383-1391).</summary>
+        public Vector4? FootPlane { get; init; }
         public uint UpdateFlags { get; init; }
         public Guid OwnerId { get; init; }
         public byte? Material { get; init; }
@@ -201,6 +204,7 @@ namespace LibFopSLop.Protocol.Wire
                     Velocity = velocity,
                     Acceleration = acceleration,
                     AngularVelocity = angularVelocity,
+                    FootPlane = pcode == 47 && motionOffset == 16 ? ReadFootPlane(transform[..16]) : null,
                     AttachmentState = state,
                     NameValues = ParseNameValueList(nameValues, out var fullReadOnly),
                     ReadOnlyNameValues = fullReadOnly,
@@ -342,6 +346,19 @@ namespace LibFopSLop.Protocol.Wire
             return IsFinitePosition(vector) ? vector : null;
         }
 
+        /// <summary>An avatar CollisionPlane: four little-endian floats (normal, then distance); null unless all are finite.</summary>
+        private static Vector4? ReadFootPlane(ReadOnlySpan<byte> bytes)
+        {
+            var plane = new Vector4(
+                BinaryPrimitives.ReadSingleLittleEndian(bytes),
+                BinaryPrimitives.ReadSingleLittleEndian(bytes[4..]),
+                BinaryPrimitives.ReadSingleLittleEndian(bytes[8..]),
+                BinaryPrimitives.ReadSingleLittleEndian(bytes[12..]));
+            return float.IsFinite(plane.X) && float.IsFinite(plane.Y) && float.IsFinite(plane.Z) && float.IsFinite(plane.W)
+                ? plane
+                : null;
+        }
+
         /// <summary>One ImprovedTerseObjectUpdate row. Velocity, acceleration and angular velocity are in region units per second.</summary>
         internal readonly record struct SimSceneDelta(uint Id, bool IsAvatar, Vector3 Position, Quaternion? Rotation, Vector3? Velocity, Vector3? Acceleration, Vector3? AngularVelocity)
         {
@@ -353,6 +370,12 @@ namespace LibFopSLop.Protocol.Wire
 
             /// <summary>The row's State byte; the viewer stores it as the attachment state on every terse update.</summary>
             public byte AttachmentState { get; init; }
+
+            /// <summary>
+            /// An avatar row's CollisionPlane (normal xyz, distance w; region frame): LLVOAvatar::setFootPlane
+            /// (llviewerobject.cpp:1733-1735). Null for objects and for non-finite planes.
+            /// </summary>
+            public Vector4? FootPlane { get; init; }
         }
 
         internal static bool TryReadSceneDeltas(ReadOnlySpan<byte> body, ulong region, out SimSceneDelta[] deltas)
@@ -377,11 +400,26 @@ namespace LibFopSLop.Protocol.Wire
                 }
 
                 var fields = new FieldReader(transform);
+                Vector4? footPlane = null;
                 if (fields.TryUInt32(out var localId) == false
                     || fields.TryUInt8(out var state) == false
-                    || fields.TryBool(out var avatar) == false
-                    || (avatar == true && fields.TrySkip(CollisionPlaneSize) == false)
-                    || fields.TryVector(out var position) == false)
+                    || fields.TryBool(out var avatar) == false)
+                {
+                    return false;
+                }
+
+                if (avatar == true)
+                {
+                    if (transform.Length < 6 + CollisionPlaneSize)
+                    {
+                        return false;
+                    }
+
+                    footPlane = ReadFootPlane(transform.Slice(6, CollisionPlaneSize));
+                    fields.TrySkip(CollisionPlaneSize);
+                }
+
+                if (fields.TryVector(out var position) == false)
                 {
                     return false;
                 }
@@ -409,6 +447,7 @@ namespace LibFopSLop.Protocol.Wire
                     {
                         TextureEntry = entry.IsEmpty ? default : entry.ToArray(),
                         AttachmentState = state,
+                        FootPlane = footPlane,
                     });
                 }
             }

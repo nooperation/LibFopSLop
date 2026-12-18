@@ -5,6 +5,9 @@ namespace LibFopSLop.Avalonia.Tests;
 
 public sealed class WorldTerrainFoliageOptimizationTests
 {
+    private static readonly WorldTerrainComposition s_composition =
+        WorldTerrainComposition.ForRegion(new Vector4(5f, 10f, 15f, 20f), new Vector4(20f, 25f, 30f, 35f)) with { DetailOffset = new Vector2(0.25f, 0.5f) };
+
     [Theory]
     [InlineData(1)]
     [InlineData(2)]
@@ -15,7 +18,7 @@ public sealed class WorldTerrainFoliageOptimizationTests
         foreach (var patch in terrain.Values)
         {
             var expected = BuildTerrainPatchReference(patch, terrain, detailStep, 3);
-            var actual = WorldMeshBuilder.BuildTerrainPatch(patch, terrain, detailStep, 3);
+            var actual = WorldMeshBuilder.BuildTerrainPatch(patch, terrain, detailStep, 3, s_composition);
 
             Assert.Equal(expected.Vertices, actual.Vertices);
             Assert.Equal(expected.Indices, actual.Indices);
@@ -30,7 +33,7 @@ public sealed class WorldTerrainFoliageOptimizationTests
         foreach (var step in new[] { 1, 5, 9 })
         {
             var expected = BuildTerrainPatchReference(patch, terrain, step, 1);
-            var actual = WorldMeshBuilder.BuildTerrainPatch(patch, terrain, step, 1);
+            var actual = WorldMeshBuilder.BuildTerrainPatch(patch, terrain, step, 1, s_composition);
             Assert.Equal(expected.Vertices, actual.Vertices);
             Assert.Equal(expected.Indices, actual.Indices);
         }
@@ -47,7 +50,7 @@ public sealed class WorldTerrainFoliageOptimizationTests
         };
         var patch = terrain[(0, 0)];
         var expected = BuildTerrainPatchReference(patch, terrain, 2, 0);
-        var actual = WorldMeshBuilder.BuildTerrainPatch(patch, terrain, 2, 0);
+        var actual = WorldMeshBuilder.BuildTerrainPatch(patch, terrain, 2, 0, s_composition);
         Assert.Equal(expected.Vertices, actual.Vertices);
         Assert.Equal(expected.Indices, actual.Indices);
     }
@@ -63,7 +66,8 @@ public sealed class WorldTerrainFoliageOptimizationTests
                 patch,
                 terrain,
                 DetailStep: patch.PatchX == 1 ? 2 : 1,
-                MaterialSlot: patch.PatchY));
+                MaterialSlot: patch.PatchY,
+                Composition: s_composition));
         }
 
         var batchCache = new WorldTerrainGeometryCache();
@@ -86,7 +90,8 @@ public sealed class WorldTerrainFoliageOptimizationTests
                 request.Patch,
                 request.Terrain,
                 request.DetailStep,
-                request.MaterialSlot);
+                request.MaterialSlot,
+                request.Composition);
         }
 
         Assert.Equal(sequentialVertices, batchVertices);
@@ -494,13 +499,17 @@ public sealed class WorldTerrainFoliageOptimizationTests
                 var up = SampleReference(terrain, patch, globalX, globalY + detailStep);
                 var normal = Vector3.Normalize(new Vector3(left - right, down - up, 2f * detailStep));
                 var position = new Vector3(globalX, globalY, SampleReference(terrain, patch, globalX, globalY));
+                var sampler = new ReferenceSampler(terrain, patch);
                 vertices.Add(new WorldVertex(
                     SecondLifeCoordinates.ToRenderPosition(position),
                     SecondLifeCoordinates.ToRenderDirection(normal),
-                    new Vector2(globalX * detailScale, globalY * detailScale),
+                    new Vector2(globalX * detailScale, globalY * detailScale) + s_composition.DetailOffset,
                     Vector4.One)
                 {
                     MaterialSlot = materialSlot,
+                    TextureCoordinate1 = new Vector2(
+                        s_composition.CompositionAt(globalX, globalY, position.Z, ref sampler),
+                        s_composition.RampNoiseAt(globalX, globalY)),
                 });
             }
         }
@@ -523,6 +532,12 @@ public sealed class WorldTerrainFoliageOptimizationTests
         }
 
         return new TerrainPatchGeometry(vertices.ToArray(), indices.ToArray());
+    }
+
+    private readonly struct ReferenceSampler(IReadOnlyDictionary<(int X, int Y), WorldTerrainPatch> terrain, WorldTerrainPatch fallback)
+        : ITerrainHeightSampler
+    {
+        public float Sample(int sceneX, int sceneY) => SampleReference(terrain, fallback, sceneX, sceneY);
     }
 
     private static float SampleReference(

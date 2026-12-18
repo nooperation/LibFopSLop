@@ -55,6 +55,15 @@ namespace LibFopSLop.Avalonia.Services
         public bool Use24HourClock { get; set; }
         public bool ShowSeconds { get; set; }
         public bool AutoScrollTranscript { get; set; } = true;
+
+        /// <summary>Official ShowScriptErrors: show your own objects' debug-channel messages at all (default on).</summary>
+        public bool ShowScriptErrors { get; set; } = true;
+
+        /// <summary>
+        /// Official ShowScriptErrorsLocation 1 (the default): your script errors go to the Script Debug window with an icon over
+        /// the object; false (location 0) shows them in nearby chat.
+        /// </summary>
+        public bool ScriptErrorsInWindow { get; set; } = true;
         public double WindowWidth { get; set; } = 1180;
         public double WindowHeight { get; set; } = 760;
 
@@ -146,6 +155,15 @@ namespace LibFopSLop.Avalonia.Services
         public bool WorldShowNameTags { get; set; } = true;
 
         /// <summary>
+        /// AvatarNameTagMode "Show briefly" (with <see cref="WorldShowNameTags"/> on): tags fade out 10 s after their
+        /// avatar comes into view.
+        /// </summary>
+        public bool WorldBriefNameTags { get; set; }
+
+        /// <summary>Official UseChatBubbles (default off): nearby chat and the typing "..." under name tags.</summary>
+        public bool WorldUseChatBubbles { get; set; }
+
+        /// <summary>
         /// The official ShowPropertyLines preference (default off): draws ownership-coloured parcel
         /// boundary ribbons that follow the terrain (LLViewerParcelOverlay::renderPropertyLines).
         /// </summary>
@@ -164,6 +182,48 @@ namespace LibFopSLop.Avalonia.Services
         /// visible (LLSelectMgr::renderOneSilhouette's hidden-selection branch).
         /// </summary>
         public bool WorldShowHiddenSelection { get; set; }
+
+        /// <summary>TargetFPS for auto-tune (official default 15).</summary>
+        public int WorldTargetFps { get; set; } = 15;
+
+        /// <summary>TuningFPSStrategy: 0 avatars only, 1 scene and avatars (default), 2 scene only.</summary>
+        public int WorldTuningStrategy { get; set; } = 1;
+
+        /// <summary>AutoTuneLock: keep tuning after the target is reached; a locked tuner starts with the viewer (KeepAutoTuneLock).</summary>
+        public bool WorldAutoTuneLock { get; set; }
+
+        /// <summary>AutoTuneImpostorByDistEnabled (default off).</summary>
+        public bool WorldAutoTuneImpostorByDistance { get; set; }
+
+        /// <summary>AutoTuneImpostorFarAwayDistance (64 m).</summary>
+        public int WorldAutoTuneImpostorDistance { get; set; } = 64;
+
+        /// <summary>
+        /// Bulk content permissions (floater_bulk_perms.xml / BulkChange* settings): asset types to change, as a
+        /// bit per <see cref="BulkPermissionTypes"/> entry (official default: every type).
+        /// </summary>
+        public int BulkChangeTypes { get; set; } = -1;
+
+        /// <summary>BulkChangeShareWithGroup (default off).</summary>
+        public bool BulkChangeShareWithGroup { get; set; }
+
+        /// <summary>BulkChangeEveryoneCopy (default off).</summary>
+        public bool BulkChangeEveryoneCopy { get; set; }
+
+        /// <summary>BulkChangeNextOwnerModify (default off).</summary>
+        public bool BulkChangeNextOwnerModify { get; set; }
+
+        /// <summary>BulkChangeNextOwnerCopy (default off).</summary>
+        public bool BulkChangeNextOwnerCopy { get; set; }
+
+        /// <summary>BulkChangeNextOwnerTransfer (default on).</summary>
+        public bool BulkChangeNextOwnerTransfer { get; set; } = true;
+
+        /// <summary>The official RenderAttachedLights preference (default on): lights on attachments light the scene.</summary>
+        public bool WorldRenderAttachedLights { get; set; } = true;
+
+        /// <summary>The official RenderAttachedParticles preference (default on): particle sources on attachments emit.</summary>
+        public bool WorldRenderAttachedParticles { get; set; } = true;
 
         /// <summary>The official "sunbeacon" setting: a 50 m marker toward the sun (default off).</summary>
         public bool WorldSunBeacon { get; set; }
@@ -258,9 +318,42 @@ namespace LibFopSLop.Avalonia.Services
         /// </summary>
         public int NetworkBandwidthKbps { get; set; } = 3000;
 
+        /// <summary>Camera view preset: 0 Rear (default), 1 Front, 2 Side (official CameraPreset).</summary>
+        public int CameraPreset { get; set; }
+
         // Chat
         public bool SendTypingIndicators { get; set; } = true;
         public bool LogChat { get; set; }
+
+        // Audio (official settings.xml defaults; audio_update_volume, llvieweraudio.cpp:403-470)
+        public double AudioLevelMaster { get; set; } = 1.0;
+        public double AudioLevelSfx { get; set; } = 0.5;
+        public double AudioLevelUi { get; set; } = 0.5;
+        public double AudioLevelAmbient { get; set; } = 0.5;
+        public double AudioLevelMusic { get; set; } = 0.3;
+        public double AudioLevelMedia { get; set; } = 0.3;
+        public double AudioLevelRolloff { get; set; } = 1.0;
+        public double AudioLevelUnderwaterRolloff { get; set; } = 5.0;
+        public double AudioLevelDoppler { get; set; } = 1.0;
+        public double AudioLevelWind { get; set; } = 0.5;
+        public bool MuteAudio { get; set; }
+        public bool MuteSounds { get; set; }
+        public bool MuteUi { get; set; }
+        public bool MuteAmbient { get; set; }
+        public bool MuteMusic { get; set; }
+        public bool MuteMedia { get; set; }
+        public bool MuteWhenMinimized { get; set; }
+        public bool EnableGestureSounds { get; set; } = true;
+        public bool EnableCollisionSounds { get; set; } = true;
+
+        /// <summary>PlaySoundNewConversation (default on): a new incoming conversation plays UISndNewIncomingIMSession.</summary>
+        public bool PlaySoundNewConversation { get; set; } = true;
+
+        /// <summary>MediaSoundsEarLocation: 0 camera (default), 1 avatar.</summary>
+        public int MediaSoundsEarLocation { get; set; }
+
+        /// <summary>Official <c>AutoReplace</c> (settings.xml, default off): replace keywords while typing chat.</summary>
+        public bool AutoReplace { get; set; }
         public string ChatLogDirectory { get; set; } = string.Empty;
 
         /// <summary>The signed-in avatar's legacy name; set after login so account paths resolve.</summary>

@@ -418,6 +418,89 @@ namespace LibFopSLop.Avalonia.World
         /// <summary>Marks the region water plane so the shared shader can apply ripple normals and Fresnel reflections.</summary>
         public bool IsWater { get; init; }
 
+        // Per-instance cache of derived values. The record's generated GetHashCode visits ~55 fields (about
+        // 0.3-1 us), and static packing used to hash every face material three times per tessellated object:
+        // 1.7 s of a 2.7 s London City pack total. The slot compares equal and hashes to 0, so record equality
+        // and GetHashCode are unaffected. A `with` clone copies the slot, but its Owner is the source record,
+        // so the clone computes its own values instead of reusing stale ones.
+        private DerivedSlot _derived;
+
+        /// <summary>Same value as <see cref="GetHashCode"/>, computed once per instance.</summary>
+        public int CachedHashCode => GetDerived().Hash;
+
+        /// <summary>
+        /// The hashes static packing records per face material (CachedHashCode of this material and of its
+        /// auto alpha blend and mask variants), computed once per instance.
+        /// </summary>
+        internal (int Hash, int BlendHash, int MaskHash) StaticPackHashes
+        {
+            get
+            {
+                var derived = GetDerived();
+                var pack = Volatile.Read(ref derived.Pack);
+                if (pack is null)
+                {
+                    var hash = derived.Hash;
+                    // Static cells hold no rigged or HUD faces (animesh and worn meshes build elsewhere), so the
+                    // face-side gates are the whole canRenderAsMask test there.
+                    pack = new PackHashes(
+                        AutoDetectAlpha && AlphaMode == WorldAlphaMode.Opaque ? WithAutoAlphaBlend().CachedHashCode : hash,
+                        CanAutoAlphaMask ? WithAutoAlphaMask().CachedHashCode : hash);
+                    Volatile.Write(ref derived.Pack, pack);
+                }
+
+                return (derived.Hash, pack.BlendHash, pack.MaskHash);
+            }
+        }
+
+        private Derived GetDerived()
+        {
+            var derived = Volatile.Read(ref _derived.Value);
+            if (derived is not null && ReferenceEquals(derived.Owner, this))
+            {
+                return derived;
+            }
+
+            // Racing threads compute the same value; whichever write lands is correct.
+            derived = new Derived(this, GetHashCode());
+            Volatile.Write(ref _derived.Value, derived);
+            return derived;
+        }
+
+        private sealed class Derived(WorldSurfaceMaterial owner, int hash)
+        {
+            public readonly WorldSurfaceMaterial Owner = owner;
+            public readonly int Hash = hash;
+            public PackHashes? Pack;
+        }
+
+        private sealed class PackHashes(int blendHash, int maskHash)
+        {
+            public readonly int BlendHash = blendHash;
+            public readonly int MaskHash = maskHash;
+        }
+
+        private struct DerivedSlot : IEquatable<DerivedSlot>
+        {
+            public Derived? Value;
+
+            public readonly bool Equals(DerivedSlot other) => true;
+
+            public override readonly bool Equals(object? obj) => obj is DerivedSlot;
+
+            public override readonly int GetHashCode() => 0;
+        }
+
+        /// <summary>Dictionary comparer for shared (interned or variant-cached) materials: hashes once per instance.</summary>
+        public sealed class CachedHashComparer : IEqualityComparer<WorldSurfaceMaterial>
+        {
+            public static readonly CachedHashComparer Instance = new();
+
+            public bool Equals(WorldSurfaceMaterial? x, WorldSurfaceMaterial? y) => ReferenceEquals(x, y) || (x is not null && x.Equals(y));
+
+            public int GetHashCode(WorldSurfaceMaterial obj) => obj.CachedHashCode;
+        }
+
         public bool UsesUnsupportedBumpPlaceholder => Bump != 0 && NormalTextureId == Guid.Empty;
 
         /// <summary>The viewer's default prim texture (IMG_PLYWOOD), also the TextureEntry default.</summary>
@@ -583,6 +666,25 @@ namespace LibFopSLop.Avalonia.World
                 });
         }
 
+        private static readonly ConditionalWeakTable<WorldSurfaceMaterial, WorldSurfaceMaterial> s_withoutBaseTexture = new();
+
+        /// <summary>This material with no base texture: the static layer-merge key (cached per source record).</summary>
+        public WorldSurfaceMaterial WithoutBaseTexture()
+        {
+            return s_withoutBaseTexture.GetValue(this, static material => material with { TextureId = Guid.Empty });
+        }
+
+        private static readonly ConditionalWeakTable<WorldSurfaceMaterial, WorldSurfaceMaterial> s_bakedTints = new();
+
+        /// <summary>
+        /// The shared variant whose RGB tint was moved into static-cell vertex colours (white RGB, alpha kept).
+        /// Cached per source record like the other baked variants.
+        /// </summary>
+        public WorldSurfaceMaterial WithBakedTint()
+        {
+            return s_bakedTints.GetValue(this, static material => material with { Color = material.Color with { X = 1f, Y = 1f, Z = 1f } });
+        }
+
         private static readonly ConditionalWeakTable<WorldSurfaceMaterial, WorldSurfaceMaterial> s_autoAlphaMasks = new();
 
         /// <summary>The official alpha-mask pass cutoff for legacy faces without a material (llvovolume.cpp).</summary>
@@ -670,6 +772,9 @@ namespace LibFopSLop.Avalonia.World
 
         /// <summary>True for a light on a moving object (calc_light_dist gives ACTIVE drawables priority).</summary>
         public bool IsMoving { get; init; }
+
+        /// <summary>True when the source prim is itself an attachment (see <see cref="WorldPointLight.IsAttachment"/>).</summary>
+        public bool IsAttachment { get; init; }
     }
 
     /// <summary>Scripted reflection-probe parameters; flags are box 0x1, dynamic 0x2 and mirror 0x4.</summary>
@@ -748,6 +853,36 @@ namespace LibFopSLop.Avalonia.World
         /// texel preserves llDetectedTouch accuracy at 1/32 of the RGBA footprint.
         /// </summary>
         public byte[]? PickAlphaMask { get; init; }
+
+        // Lazily built pick mask for a texture whose RGBA is still present; cached on the instance (and on
+        // `with` copies) so the decode worker builds it once and the scene's apply path only reads it.
+        private byte[]? _builtPickAlphaMask;
+
+        /// <summary>
+        /// <see cref="PickAlphaMask"/> when set, otherwise the mask built from the RGBA (once per instance), or
+        /// null for opaque textures and released pixels.
+        /// </summary>
+        public byte[]? PickAlphaMaskOrBuild()
+        {
+            if (PickAlphaMask is { } mask)
+            {
+                return mask;
+            }
+
+            if (HasAlpha == false || Rgba.Length == 0)
+            {
+                return null;
+            }
+
+            var built = Volatile.Read(ref _builtPickAlphaMask);
+            if (built is null)
+            {
+                built = BuildPickAlphaMask(Width, Height, Rgba);
+                Volatile.Write(ref _builtPickAlphaMask, built);
+            }
+
+            return built;
+        }
 
         /// <summary>True when the texel is opaque to picking; missing pixel data accepts.</summary>
         public bool IsPickAlphaVisible(int x, int y)
@@ -829,6 +964,47 @@ namespace LibFopSLop.Avalonia.World
         public IReadOnlyList<WorldSurfaceMaterial?> PbrMaterials { get; init; } = Array.Empty<WorldSurfaceMaterial?>();
 
         public static WorldTerrainMaterial Default { get; } = new(Array.Empty<Guid>(), Array.Empty<float>(), Array.Empty<float>());
+
+        // indra_constants.cpp TERRAIN_DIRT/GRASS/MOUNTAIN/ROCK_DETAIL: LLVLComposition's constructor defaults.
+        private static readonly Guid[] s_defaultDetailTextureIds =
+        [
+            new("0bc58228-74a0-7e83-89bc-5c23464bcec5"),
+            new("63338ede-0037-c4fd-855b-015d77112fc8"),
+            new("303cd381-8560-7579-23f1-f0a880799740"),
+            new("53a2f406-4895-1d13-d541-d2e3b86bc19c"),
+        ];
+
+        /// <summary>
+        /// The four detail assets a RegionHandshake selects. LLVLComposition::setDetailAssetID ignores a null id
+        /// (llvlcomposition.cpp:578-583), so that layer keeps the constructor's default texture.
+        /// </summary>
+        public static Guid[] ResolveDetailTextureIds(IEnumerable<Guid> handshakeDetailIds)
+        {
+            var resolved = (Guid[])s_defaultDetailTextureIds.Clone();
+            var index = 0;
+            foreach (var id in handshakeDetailIds)
+            {
+                if (index >= resolved.Length)
+                {
+                    break;
+                }
+
+                if (id != Guid.Empty)
+                {
+                    resolved[index] = id;
+                }
+
+                index++;
+            }
+
+            return resolved;
+        }
+
+        /// <summary>True for the built-in default detail textures, which are never GLTF materials.</summary>
+        public static bool IsDefaultDetailTexture(Guid id)
+        {
+            return Array.IndexOf(s_defaultDetailTextureIds, id) >= 0;
+        }
     }
 
     public sealed record WorldDrawBatch(
@@ -837,9 +1013,7 @@ namespace LibFopSLop.Avalonia.World
         WorldSurfaceMaterial Material,
         Vector3 SortCenter,
         bool IsTerrain,
-        IReadOnlyList<Guid> TerrainTextureIds,
-        IReadOnlyList<float> TerrainHeightStarts,
-        IReadOnlyList<float> TerrainHeightRanges)
+        IReadOnlyList<Guid> TerrainTextureIds)
     {
         public float BoundingRadius { get; init; }
 
@@ -880,6 +1054,14 @@ namespace LibFopSLop.Avalonia.World
         /// per-avatar arena ranges; -1 means the GPU buffer mirrors the CPU indices.
         /// </summary>
         public int GpuStartIndex { get; init; } = -1;
+
+        /// <summary>
+        /// Static cells: batches with the same non-zero id differ only in the base texture and sit next to each other
+        /// in the index buffer; <see cref="MergeSlot"/> is the per-vertex slot their array layer is read from.
+        /// </summary>
+        public int MergeGroup { get; init; }
+
+        public int MergeSlot { get; init; }
 
         /// <summary>The index offset to draw with: <see cref="GpuStartIndex"/> when set, else <see cref="StartIndex"/>.</summary>
         public int DrawStartIndex => GpuStartIndex >= 0 ? GpuStartIndex : StartIndex;

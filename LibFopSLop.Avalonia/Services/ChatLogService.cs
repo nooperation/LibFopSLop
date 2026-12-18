@@ -30,6 +30,72 @@ namespace LibFopSLop.Avalonia.Services
             Writer.Flush(ShutdownTimeout);
         }
 
+        /// <summary>LLLogChat's LOG_RECALL_SIZE: only this many bytes from the end of a transcript are read back.</summary>
+        internal const int RecallBytes = 20480;
+
+        /// <summary>
+        /// The tail of the newest log for <paramref name="conversationTitle"/>, oldest line first, as
+        /// LLLogChat::loadChatHistoryExact reads it (lllogchat.cpp:497-530): seek to the last 20 KiB, drop the first
+        /// partial line, return whole lines. Each line is (local timestamp, text as it was displayed). Empty when
+        /// logging is off or there is no log. Reads the disk; call it off the UI thread.
+        /// </summary>
+        public static IReadOnlyList<(DateTime Timestamp, string Text)> ReadRecentHistory(ViewerSettings settings, string conversationTitle)
+        {
+            if (settings.LogChat == false)
+            {
+                return [];
+            }
+
+            Flush();
+            var folder = settings.ResolvedChatLogDirectory;
+            if (Directory.Exists(folder) == false)
+            {
+                return [];
+            }
+
+            // Files are "yyyy-MM-dd - Title.log", so the ordinal maximum is the newest day.
+            var newest = Directory.EnumerateFiles(folder, $"* - {Sanitize(conversationTitle)}.log")
+                .Max(StringComparer.Ordinal);
+            return newest is null ? [] : ReadTail(newest);
+        }
+
+        internal static IReadOnlyList<(DateTime Timestamp, string Text)> ReadTail(string path)
+        {
+            byte[] bytes;
+            bool partialFirstLine;
+            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            {
+                partialFirstLine = stream.Length > RecallBytes;
+                if (partialFirstLine)
+                {
+                    stream.Seek(-RecallBytes, SeekOrigin.End);
+                }
+
+                bytes = new byte[Math.Min(stream.Length, RecallBytes)];
+                stream.ReadExactly(bytes);
+            }
+
+            var lines = Encoding.UTF8.GetString(bytes).Split('\n');
+            var result = new List<(DateTime, string)>(lines.Length);
+            for (var index = partialFirstLine ? 1 : 0; index < lines.Length; index++)
+            {
+                var line = lines[index].TrimEnd('\r');
+                // "yyyy-MM-dd HH:mm:ss text" (FormatLine).
+                if (line.Length > 20
+                    && DateTime.TryParseExact(
+                        line.AsSpan(0, 19),
+                        "yyyy-MM-dd HH:mm:ss",
+                        System.Globalization.CultureInfo.InvariantCulture,
+                        System.Globalization.DateTimeStyles.AssumeLocal,
+                        out var timestamp))
+                {
+                    result.Add((timestamp, line[20..]));
+                }
+            }
+
+            return result;
+        }
+
         internal static string BuildLogPath(string folder, string conversationTitle, DateTime date)
         {
             var safeTitle = Sanitize(conversationTitle);

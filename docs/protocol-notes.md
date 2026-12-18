@@ -166,6 +166,13 @@ General rules the library follows:
 
 ## UDP, movement and chat
 
+- **Socket buffers, ping and loss** (`llmessage/net.cpp:79-80,277-283`; `llcircuit.cpp:716-830,1040-1075,1370-1400`):
+  the viewer sets SO_RCVBUF 800000 / SO_SNDBUF 200000. With the OS default receive buffer the region's login object
+  burst overflowed it (live Ahern: 87 of 629 inbound packets lost, 0 after the change). Ping is the
+  StartPingCheck→CompletePingCheck round trip (the in-transit time when longer), averaged with alpha 0.2 and capped
+  at 2 s; a sequence gap marks ids potentially lost, late arrivals and RESENT packets clear or skip them, and ids
+  still missing after min(5 s, averaged ping × 16) count as lost, checked when each ping is sent.
+  `DiagnosticsClient.GetCircuitHealth()` publishes these at 4 Hz.
 - **Packet layer** (`message.h`, `lltemplatemessagebuilder.cpp`, `lltemplatemessagereader.cpp`): sequence is
   big-endian; byte 5 is padding *after* the variable-length message id (high/medium/low prefixes; fixed ids use
   the low four-byte form). Template integers and length prefixes are little-endian; UUIDs use canonical bytes,
@@ -212,7 +219,13 @@ General rules the library follows:
 - **Terse updates** (`llviewerobject.cpp:1732-1770`): position, then U16-quantized velocity (±128), acceleration
   (±64), XYZW rotation (−1..1) and angular velocity (±64) via `U16_to_F32` (`llquantize.h:70-75`). Full and
   compressed updates carry no motion: keep the stored values. Grab-moved non-physical objects reach observers by
-  full updates only.
+  full updates only. Avatar rows carry the agent's angular velocity too (`SceneEntity.AngularVelocity`); it is the
+  yaw rate `LLFlyAdjustMotion` banks with (`LLVOAvatar::getCharacterAngularVelocity`, `llvoavatar.cpp:7207`).
+- **Avatar foot plane:** avatar terse rows (after IsAvatar) and 76/140/48-byte full ObjectData lead with a
+  16-byte CollisionPlane: normal xyz then distance w, region frame, plane `n . p = w`, all zero when there is no
+  contact (`llviewerobject.cpp:1383-1391`, `1612-1620`, `1733-1735`; `LLVOAvatar::setFootPlane`). Decoded into
+  `SceneEntity.FootPlane`; stand foot planting grounds against it (`llworld.cpp:568-584`). Live Ahern: flat
+  paving gives (0, 0, 1, z), and an avatar on a planter rim reported a steep face (0.10, 0.96, 0.26).
 - **Sequencing:** separate full/terse sequence tracking; kills tombstone local ids so stale updates cannot
   resurrect objects.
 
@@ -227,7 +240,12 @@ General rules the library follows:
   serial, names, texture ids; `llselectmgr.cpp:5982-5995`).
 - **ObjectDelete:** owned roots only, `Force = false`; completion = later `KillObject`.
 - **Alerts:** `AlertMessage`/`AgentAlertMessage` (`llviewermessage.cpp:5269-5314`) with structured info; an
-  unrelated alert is not an operation reply.
+  unrelated alert is not an operation reply. AlertInfo `ExtraParams` is `Variable 1` serialized LLSD read with
+  `LLSDSerialize::deserialize` (`llsdserialize.cpp:276-400`): a binary/notation/XML header picks the parser, else
+  a leading `<` means XML and anything else notation (`LlsdSerialized`, `SimulatorAlertInfo.Parameters`).
+  Region restart warnings are AlertInfo `RegionRestartMinutes` (`MINUTES`, `NAME`) or `RegionRestartSeconds`
+  (`SECONDS`, `NAME`) (`llviewermessage.cpp:5160-5190`); a cancel is the plain system alert "/Region restart
+  cancelled." (`:5366-5371`).
 - **MultipleObjectUpdate** (`llselectmgr.h:59-64`, `.cpp:4704-4766`): flags position/rotation/scale/linked-set/
   uniform; data order position, quaternion XYZ, scale. Root edits use the linked-set flag. Edit-linked-parts sends
   each part's own local id with parent-relative values and no linked-set flag. Live: a combined position+rotation+
@@ -272,6 +290,9 @@ General rules the library follows:
   (`llprimitive.cpp:1049-1285`): per field a default value then 7-bit face-exception bitfields + zero terminator
   (last field unterminated). Order: UUID, colour (stored as 255 − value), scale S/T, offset S/T, rotation,
   bump/shiny/fullbright, media flags, glow, material UUID. Resend the observed media URL or it is cleared.
+  The simulator stores any texture UUID it is given: local textures (`lllocalbitmaps.cpp:491-558`) put their
+  client-only random id on faces with a normal TE update and swap it with another update when the file changes,
+  so other viewers see a missing texture. Live Ahern: a random id and its replacement were both read back.
 - **ObjectShape** (Low 98; `llviewerobject.cpp:5295-5308`): 23-byte volume block (`llvolumemessage.cpp:392-570`):
   path/profile curve, begin/end cut (end inverted: `(50000 − wire) × 0.01`), scale `(200 − wire) × 0.01`, shear,
   twist/twist-begin, radius offset, taper, revolutions `wire × 0.015 + 1`, skew, profile begin/end/hollow; 0.01
@@ -430,8 +451,16 @@ General rules the library follows:
   (`llworld.cpp:1116-1146`).
 - `CrossedRegion` (`llviewermessage.cpp:3155-3210`) and `TeleportFinish` (`:2807-2900`) carry endpoint, handle and
   seed → `send_complete_agent_movement`; `setSeedCapability` (`llviewerregion.cpp:3371-3408`) drops the old poll and
-  capabilities. Send a terminating `EventQueueGet` that ACKs the batch carrying the transition before closing the
-  old scope, or the simulator redelivers it later (phantom second crossing).
+  capabilities of the region being entered only when its seed changed; a repeated seed keeps them.
+- The region being left stays an `LLViewerRegion` (child) when it is adjacent, so its poll keeps running
+  (`llworld.cpp:144-176`, `lleventpoll.cpp:200-207`). The simulator sends no new `EstablishAgentCommunication` for
+  it and revokes its root seed (POST → 404), but its `EventQueueGet` URL keeps serving the child. Keep the old
+  grants and last ack, and poll it from the reopened neighbour link; that first child request ACKs the transition
+  batch. Do **not** send `done: true` to such a queue: live (Ahern → Dore → Ahern teleports), that left the returning
+  region's new queue silent, so `ParcelProperties` replies never arrived. Send the terminating `done: true` ACK only
+  for a non-adjacent region being abandoned; without any ACK the simulator redelivers the transition batch later
+  (phantom second crossing). A region entered again on the same queue URL resumes from the child poll's ack.
+  `ClientSession.RegionPromotion.cs`, `RememberNeighborSeeds`; live check `parcel-after-teleport`.
 - Promotion resets circuit-scoped state: packet sequence tracking (including per-avatar animation sequences), ping
   ids, scene/objects, script prompts, self-appearance gate.
 - Keep announced endpoints per region; reopen adjacent ones on entry even without a repeated `EnableSimulator`; the
@@ -481,6 +510,11 @@ settings.
   `ParcelProperties` (High 23) is `UDPDeprecated`: live it arrives over the **event queue**. Collision sequence −30000
   marks banned; −20000/−40000 clear it. Absent `RegionAllowAccessBlock`/`ParcelEnvironmentBlock` default overrides to
   true (`:1585-1586`). Dwell request/reply Low 218/219.
+- **EQ U32 fields are binary:** `LLSDMessageReader::getU32` reads every U32 as 4-byte big-endian binary
+  (`ll_U32_from_sd`, `llsdmessagereader.cpp:169`, `llsdutil.cpp:62-72`); U64 likewise (8 bytes). Live
+  `ParcelProperties.ParcelFlags` arrives this way (Ahern welcome area: allow-fly and sound-local set); reading only
+  integers made every parcel's flags 0. `TeleportFinish.TeleportFlags`/`LocationID` and `AuctionID` share the
+  decoder. Fixed 2026-12-18 in `SimMessages.LlsdEvents.UInt`.
 - **Powers** (`roles_constants.h`): GP_LAND_ADMIN (freeze/eject), GP_LAND_MANAGE_BANNED, GP_LAND_MANAGE_ALLOWED,
   GP_LAND_MANAGE_PASSES, GP_LAND_OPTIONS, GP_LAND_RETURN_GROUP_OWNED/_GROUP_SET/_NON_GROUP, GP_LAND_RELEASE,
   GP_LAND_DEED, GP_LAND_DIVIDE_JOIN, GP_LAND_SET_SALE_INFO, GP_LAND_CHANGE_IDENTITY, GP_LAND_CHANGE_MEDIA,
@@ -809,7 +843,9 @@ Viewer-admin, godlike, obsolete and internal dialogs are not resident actions.
 - **ViewerAsset** names include `mesh`, `gltf`, `glbin`, `lsltext`, `lslbyte`, `txtr_tga`, `snd_wav`, `img_tga`,
   `jpeg` (`llassettype.cpp:74-100`).
 - **GetObjectCost/PhysicsData:** per-id `error.identifier`/`error.message`; ids missing from the answer fail; physics
-  batches of 256.
+  batches of 256. The viewer reads every cost field with `asReal()` (`llviewerobjectlist.cpp:1128-1131`). Live Ahern
+  answers include rows that are not plain reals; a strict reader rejected whole 16-id batches as invalid, so missing
+  or non-numeric fields read as 0.
 - **ObjectMedia:** 503 → four attempts at 5 s; error 8002 and other failures = bounce; refuse objects in another region.
 - **RequestTaskInventory:** send `inventory_serial` when cached; 304 = unchanged; refetch after 5 s when behind the
   expected serial; an unsolicited `ReplyTaskInventory` triggers a refetch. Legacy UDP (Low 289) when the capability is

@@ -3,13 +3,15 @@ using Avalonia.OpenGL;
 
 namespace LibFopSLop.Avalonia.Controls
 {
-    internal sealed class OpenGlApi
+    internal sealed partial class OpenGlApi
     {
         public const uint ArrayBuffer = 0x8892;
         public const uint ElementArrayBuffer = 0x8893;
         // GLES 3.0 copy targets for glCopyBufferSubData (static arena growth).
         public const uint CopyReadBuffer = 0x8F36;
         public const uint CopyWriteBuffer = 0x8F37;
+        // GLES 3.0 glMapBufferRange access bit (diagnostics readback of the static arena).
+        public const uint MapReadBit = 0x0001;
         public const uint StaticDraw = 0x88E4;
         public const uint DynamicDraw = 0x88E8;
         public const uint Float = 0x1406;
@@ -23,6 +25,7 @@ namespace LibFopSLop.Avalonia.Controls
         public const uint ColorBufferBit = 0x00004000;
         public const uint DepthBufferBit = 0x00000100;
         public const uint DepthTest = 0x0B71;
+        public const uint PolygonOffsetFill = 0x8037;
         public const uint LessOrEqual = 0x0203;
         public const uint Greater = 0x0204;
         public const uint GreaterOrEqual = 0x0206;
@@ -34,6 +37,8 @@ namespace LibFopSLop.Avalonia.Controls
         public const uint ReadFramebuffer = 0x8CA8;
         public const uint DrawFramebuffer = 0x8CA9;
         public const uint Texture2D = 0x0DE1;
+        public const uint Texture2DArray = 0x8C1A;
+        public const uint MaxArrayTextureLayers = 0x88FF;
         public const uint CubeMap = 0x8513;
         public const uint CubeMapPositiveX = 0x8515;
         public const uint ColorAttachment0 = 0x8CE0;
@@ -102,10 +107,19 @@ namespace LibFopSLop.Avalonia.Controls
             DeleteVertexArrays = Load<GlDeleteVertexArrays>(gl, "glDeleteVertexArrays");
             GenBuffers = Load<GlGenBuffers>(gl, "glGenBuffers");
             BindBuffer = Load<GlBindBuffer>(gl, "glBindBuffer");
-            BufferData = Load<GlBufferData>(gl, "glBufferData");
-            BufferSubData = Load<GlBufferSubData>(gl, "glBufferSubData");
-            DeleteBuffers = Load<GlDeleteBuffers>(gl, "glDeleteBuffers");
-            CopyBufferSubData = TryLoad<GlCopyBufferSubData>(gl, "glCopyBufferSubData");
+            RawBufferData = Load<GlBufferData>(gl, "glBufferData");
+            RawBufferSubData = Load<GlBufferSubData>(gl, "glBufferSubData");
+            RawDeleteBuffers = Load<GlDeleteBuffers>(gl, "glDeleteBuffers");
+            RawCopyBufferSubData = TryLoad<GlCopyBufferSubData>(gl, "glCopyBufferSubData");
+            // Routed so the Develop > Wireframe view can mirror element-buffer uploads into line buffers; each
+            // route is a single null check while the view is off.
+            BufferData = BufferDataRouted;
+            BufferSubData = BufferSubDataRouted;
+            DeleteBuffers = DeleteBuffersRouted;
+            CopyBufferSubData = RawCopyBufferSubData is null ? null : CopyBufferSubDataRouted;
+            MapBufferRange = TryLoad<GlMapBufferRange>(gl, "glMapBufferRange");
+            UnmapBuffer = TryLoad<GlUnmapBuffer>(gl, "glUnmapBuffer");
+            Finish = TryLoad<GlFinish>(gl, "glFinish");
             EnableVertexAttribArray = Load<GlEnableVertexAttribArray>(gl, "glEnableVertexAttribArray");
             DisableVertexAttribArray = Load<GlEnableVertexAttribArray>(gl, "glDisableVertexAttribArray");
             VertexAttribPointer = Load<GlVertexAttribPointer>(gl, "glVertexAttribPointer");
@@ -122,14 +136,21 @@ namespace LibFopSLop.Avalonia.Controls
             GetProgramiv = Load<GlGetProgramiv>(gl, "glGetProgramiv");
             GetProgramInfoLog = Load<GlGetProgramInfoLog>(gl, "glGetProgramInfoLog");
             DeleteProgram = Load<GlDeleteProgram>(gl, "glDeleteProgram");
-            UseProgram = Load<GlUseProgram>(gl, "glUseProgram");
+            RawUseProgram = Load<GlUseProgram>(gl, "glUseProgram");
+            UseProgram = UseProgramRouted;
             GetUniformLocation = Load<GlGetUniformLocation>(gl, "glGetUniformLocation");
-            UniformMatrix4fv = Load<GlUniformMatrix4fv>(gl, "glUniformMatrix4fv");
-            Uniform1i = Load<GlUniform1i>(gl, "glUniform1i");
-            Uniform1f = Load<GlUniform1f>(gl, "glUniform1f");
-            Uniform2f = Load<GlUniform2f>(gl, "glUniform2f");
-            Uniform3f = Load<GlUniform3f>(gl, "glUniform3f");
-            Uniform4f = Load<GlUniform4f>(gl, "glUniform4f");
+            RawUniformMatrix4fv = Load<GlUniformMatrix4fv>(gl, "glUniformMatrix4fv");
+            RawUniform1i = Load<GlUniform1i>(gl, "glUniform1i");
+            RawUniform1f = Load<GlUniform1f>(gl, "glUniform1f");
+            RawUniform2f = Load<GlUniform2f>(gl, "glUniform2f");
+            RawUniform3f = Load<GlUniform3f>(gl, "glUniform3f");
+            RawUniform4f = Load<GlUniform4f>(gl, "glUniform4f");
+            UniformMatrix4fv = UniformMatrix4fvRouted;
+            Uniform1i = Uniform1iRouted;
+            Uniform1f = Uniform1fRouted;
+            Uniform2f = Uniform2fRouted;
+            Uniform3f = Uniform3fRouted;
+            Uniform4f = Uniform4fRouted;
             Viewport = Load<GlViewport>(gl, "glViewport");
             Scissor = Load<GlScissor>(gl, "glScissor");
             ClearColor = Load<GlClearColor>(gl, "glClearColor");
@@ -137,17 +158,23 @@ namespace LibFopSLop.Avalonia.Controls
             Enable = Load<GlEnable>(gl, "glEnable");
             Disable = Load<GlDisable>(gl, "glDisable");
             BlendFunc = Load<GlBlendFunc>(gl, "glBlendFunc");
+            BlendFuncSeparate = TryLoad<GlBlendFuncSeparate>(gl, "glBlendFuncSeparate");
+            IsBuffer = TryLoad<GlIsBuffer>(gl, "glIsBuffer");
+            GetBufferParameteriv = TryLoad<GlGetBufferParameteriv>(gl, "glGetBufferParameteriv");
             DepthMask = Load<GlDepthMask>(gl, "glDepthMask");
             ColorMask = Load<GlColorMask>(gl, "glColorMask");
             DepthFunc = Load<GlDepthFunc>(gl, "glDepthFunc");
             SetCullFace = Load<GlCullFace>(gl, "glCullFace");
-            DrawElements = Load<GlDrawElements>(gl, "glDrawElements");
-            DrawArrays = Load<GlDrawArrays>(gl, "glDrawArrays");
+            RawDrawElements = Load<GlDrawElements>(gl, "glDrawElements");
+            RawDrawArrays = Load<GlDrawArrays>(gl, "glDrawArrays");
+            DrawElements = DrawElementsRouted;
+            DrawArrays = DrawArraysRouted;
             // Instanced particle billboards: GLES 3.0 / GL 3.3 core plus the extension entry points
             // used by ANGLE's ES2 path and desktop GL's ARB_instanced_arrays contexts.
-            DrawArraysInstanced = TryLoad<GlDrawArraysInstanced>(gl, "glDrawArraysInstanced")
+            RawDrawArraysInstanced = TryLoad<GlDrawArraysInstanced>(gl, "glDrawArraysInstanced")
                 ?? TryLoad<GlDrawArraysInstanced>(gl, "glDrawArraysInstancedANGLE")
                 ?? TryLoad<GlDrawArraysInstanced>(gl, "glDrawArraysInstancedARB");
+            DrawArraysInstanced = RawDrawArraysInstanced is null ? null : DrawArraysInstancedRouted;
             VertexAttribDivisor = TryLoad<GlVertexAttribDivisor>(gl, "glVertexAttribDivisor")
                 ?? TryLoad<GlVertexAttribDivisor>(gl, "glVertexAttribDivisorANGLE")
                 ?? TryLoad<GlVertexAttribDivisor>(gl, "glVertexAttribDivisorARB");
@@ -170,6 +197,10 @@ namespace LibFopSLop.Avalonia.Controls
             PixelStorei = TryLoad<GlPixelStorei>(gl, "glPixelStorei");
             GetString = TryLoad<GlGetString>(gl, "glGetString");
             CompressedTexImage2D = TryLoad<GlCompressedTexImage2D>(gl, "glCompressedTexImage2D");
+            TexStorage2D = TryLoad<GlTexStorage2D>(gl, "glTexStorage2D");
+            CompressedTexSubImage2D = TryLoad<GlCompressedTexSubImage2D>(gl, "glCompressedTexSubImage2D");
+            TexStorage3D = TryLoad<GlTexStorage3D>(gl, "glTexStorage3D");
+            CompressedTexSubImage3D = TryLoad<GlCompressedTexSubImage3D>(gl, "glCompressedTexSubImage3D");
             GenQueries = TryLoad<GlGenQueries>(gl, "glGenQueries");
             DeleteQueries = TryLoad<GlDeleteQueries>(gl, "glDeleteQueries");
             BeginQuery = TryLoad<GlBeginQuery>(gl, "glBeginQuery");
@@ -184,11 +215,240 @@ namespace LibFopSLop.Avalonia.Controls
             GetQueryObjectuivExt = TryLoad<GlGetQueryObjectuiv>(gl, "glGetQueryObjectuivEXT");
             GetError = TryLoad<GlGetError>(gl, "glGetError");
             GetIntegerv = TryLoad<GlGetIntegerv>(gl, "glGetIntegerv");
+            GetIntegervArray = TryLoad<GlGetIntegervArray>(gl, "glGetIntegerv");
             GetProgramBinary = TryLoad<GlGetProgramBinary>(gl, "glGetProgramBinary")
                 ?? TryLoad<GlGetProgramBinary>(gl, "glGetProgramBinaryOES");
             ProgramBinary = TryLoad<GlProgramBinary>(gl, "glProgramBinary")
                 ?? TryLoad<GlProgramBinary>(gl, "glProgramBinaryOES");
             ProgramParameteri = TryLoad<GlProgramParameteri>(gl, "glProgramParameteri");
+            BindUniformLocationChromium = TryLoad<GlBindUniformLocation>(gl, "glBindUniformLocationCHROMIUM");
+            PolygonOffset = TryLoad<GlPolygonOffset>(gl, "glPolygonOffset");
+            RawMultiDrawElementsAngle = TryLoad<GlMultiDrawElements>(gl, "glMultiDrawElementsANGLE");
+            RawMultiDrawElementsExt = TryLoad<GlMultiDrawElements>(gl, "glMultiDrawElementsEXT");
+            RequestExtensionAngle = TryLoad<GlRequestExtension>(gl, "glRequestExtensionANGLE");
+        }
+
+        public GlMultiDrawElements? RawMultiDrawElementsExt { get; }
+
+        /// <summary>GL_REQUESTABLE_EXTENSIONS_ANGLE (glGetString).</summary>
+        public const uint RequestableExtensionsAngle = 0x93A8;
+
+        public GlRequestExtension? RequestExtensionAngle { get; }
+
+        private GlMultiDrawElements? _multiDraw;
+
+        /// <summary>
+        /// Picks the multi-draw entry point: GL_ANGLE_multi_draw (requested through GL_ANGLE_request_extension when
+        /// the context lists it as requestable) or GL_EXT_multi_draw_arrays. Returns a short status for diagnostics.
+        /// </summary>
+        internal string ConfigureMultiDraw()
+        {
+            var extensions = GetExtensions() ?? string.Empty;
+            if (extensions.Contains("GL_ANGLE_multi_draw", StringComparison.Ordinal) == false
+                && RequestExtensionAngle is { } request
+                && extensions.Contains("GL_ANGLE_request_extension", StringComparison.Ordinal))
+            {
+                request("GL_ANGLE_multi_draw");
+                // A refused request leaves an error behind; clear it so later checks start clean.
+                GetError?.Invoke();
+                extensions = GetExtensions() ?? string.Empty;
+            }
+
+            if (RawMultiDrawElementsAngle is not null && extensions.Contains("GL_ANGLE_multi_draw", StringComparison.Ordinal))
+            {
+                _multiDraw = RawMultiDrawElementsAngle;
+                MultiDrawEnabled = true;
+                return "GL_ANGLE_multi_draw";
+            }
+
+            if (RawMultiDrawElementsExt is not null && extensions.Contains("GL_EXT_multi_draw_arrays", StringComparison.Ordinal))
+            {
+                _multiDraw = RawMultiDrawElementsExt;
+                MultiDrawEnabled = true;
+                return "GL_EXT_multi_draw_arrays";
+            }
+
+            _multiDraw = null;
+            MultiDrawEnabled = false;
+            var requestable = GetString?.Invoke(RequestableExtensionsAngle) is { } pointer && pointer != IntPtr.Zero
+                ? Marshal.PtrToStringAnsi(pointer) ?? string.Empty
+                : string.Empty;
+            return "unavailable (looped glDrawElements; "
+                + $"request_extension={extensions.Contains("GL_ANGLE_request_extension", StringComparison.Ordinal)}, "
+                + $"requestable={requestable.Contains("GL_ANGLE_multi_draw", StringComparison.Ordinal)}, "
+                + $"entry={RawMultiDrawElementsAngle is not null}, "
+                + $"ext_multi_draw_arrays={extensions.Contains("GL_EXT_multi_draw_arrays", StringComparison.Ordinal)})";
+        }
+
+        /// <summary>
+        /// Set by the renderer once GL_ANGLE_multi_draw is in the extension string (the entry point alone does
+        /// not prove the extension is enabled for this context).
+        /// </summary>
+        internal bool MultiDrawEnabled { get; set; }
+
+        public GlMultiDrawElements? RawMultiDrawElementsAngle { get; }
+
+        /// <summary>
+        /// Submits several index ranges with identical state in one call. ANGLE's front end validates and syncs
+        /// state once and then loops the backend draws, which is far cheaper than the same number of
+        /// glDrawElements calls. Falls back to a loop when the extension is missing.
+        /// </summary>
+        public void MultiDrawElements(uint mode, int[] counts, uint type, IntPtr[] offsets, int drawCount)
+        {
+            if (drawCount <= 0)
+            {
+                return;
+            }
+
+            if (VariantGroup is { Bound: true } group)
+            {
+                group.PrepareDraw(drawCount);
+            }
+
+            if (WireframeScope && mode == Triangles && type == UnsignedInt && TryMultiDrawWireframe(counts, offsets, drawCount))
+            {
+                return;
+            }
+
+            if (MultiDrawEnabled && _multiDraw is { } multi && drawCount > 1)
+            {
+                multi(mode, counts, type, offsets, drawCount);
+                return;
+            }
+
+            for (var index = 0; index < drawCount; index++)
+            {
+                RawDrawElements(mode, counts[index], type, offsets[index]);
+            }
+        }
+
+        // Shader variants (WorldShaderVariants): when a variant group is installed, program, uniform and draw
+        // calls route through it so that one logical program can be served by several linked variants that
+        // share uniform locations. Without a group every call goes straight to the driver.
+        internal GlProgramVariantGroup? VariantGroup { get; set; }
+
+        public GlUseProgram RawUseProgram { get; }
+        public GlUniformMatrix4fv RawUniformMatrix4fv { get; }
+        public GlUniform1i RawUniform1i { get; }
+        public GlUniform1f RawUniform1f { get; }
+        public GlUniform2f RawUniform2f { get; }
+        public GlUniform3f RawUniform3f { get; }
+        public GlUniform4f RawUniform4f { get; }
+        public GlDrawElements RawDrawElements { get; }
+        public GlDrawArrays RawDrawArrays { get; }
+        public GlDrawArraysInstanced? RawDrawArraysInstanced { get; }
+        public GlBindUniformLocation? BindUniformLocationChromium { get; }
+
+        private void UseProgramRouted(uint program)
+        {
+            if (VariantGroup is { } group)
+            {
+                group.UseProgram(program);
+                return;
+            }
+
+            RawUseProgram(program);
+        }
+
+        private void UniformMatrix4fvRouted(int location, int count, bool transpose, float[] value)
+        {
+            if (VariantGroup is { Bound: true } group)
+            {
+                group.UniformMatrix4(location, transpose, value);
+                return;
+            }
+
+            RawUniformMatrix4fv(location, count, transpose, value);
+        }
+
+        private void Uniform1iRouted(int location, int value)
+        {
+            if (VariantGroup is { Bound: true } group)
+            {
+                group.Uniform1i(location, value);
+                return;
+            }
+
+            RawUniform1i(location, value);
+        }
+
+        private void Uniform1fRouted(int location, float value)
+        {
+            if (VariantGroup is { Bound: true } group)
+            {
+                group.UniformFloat(location, 1, value, 0f, 0f, 0f);
+                return;
+            }
+
+            RawUniform1f(location, value);
+        }
+
+        private void Uniform2fRouted(int location, float first, float second)
+        {
+            if (VariantGroup is { Bound: true } group)
+            {
+                group.UniformFloat(location, 2, first, second, 0f, 0f);
+                return;
+            }
+
+            RawUniform2f(location, first, second);
+        }
+
+        private void Uniform3fRouted(int location, float first, float second, float third)
+        {
+            if (VariantGroup is { Bound: true } group)
+            {
+                group.UniformFloat(location, 3, first, second, third, 0f);
+                return;
+            }
+
+            RawUniform3f(location, first, second, third);
+        }
+
+        private void Uniform4fRouted(int location, float first, float second, float third, float fourth)
+        {
+            if (VariantGroup is { Bound: true } group)
+            {
+                group.UniformFloat(location, 4, first, second, third, fourth);
+                return;
+            }
+
+            RawUniform4f(location, first, second, third, fourth);
+        }
+
+        private void DrawElementsRouted(uint mode, int count, uint type, IntPtr indices)
+        {
+            if (VariantGroup is { Bound: true } group)
+            {
+                group.PrepareDraw();
+            }
+
+            if (WireframeScope && mode == Triangles && type == UnsignedInt && TryDrawWireframe(count, indices))
+            {
+                return;
+            }
+
+            RawDrawElements(mode, count, type, indices);
+        }
+
+        private void DrawArraysRouted(uint mode, int first, int count)
+        {
+            if (VariantGroup is { Bound: true } group)
+            {
+                group.PrepareDraw();
+            }
+
+            RawDrawArrays(mode, first, count);
+        }
+
+        private void DrawArraysInstancedRouted(uint mode, int first, int count, int instanceCount)
+        {
+            if (VariantGroup is { Bound: true } group)
+            {
+                group.PrepareDraw();
+            }
+
+            RawDrawArraysInstanced!(mode, first, count, instanceCount);
         }
 
         public GlGenVertexArrays GenVertexArrays { get; }
@@ -200,6 +460,10 @@ namespace LibFopSLop.Avalonia.Controls
         public GlBufferSubData BufferSubData { get; }
         public GlDeleteBuffers DeleteBuffers { get; }
         public GlCopyBufferSubData? CopyBufferSubData { get; }
+        public GlMapBufferRange? MapBufferRange { get; }
+        public GlUnmapBuffer? UnmapBuffer { get; }
+        /// <summary>glFinish: diagnostics only (texture-write benchmark), never on the frame path.</summary>
+        public GlFinish? Finish { get; }
         public GlEnableVertexAttribArray EnableVertexAttribArray { get; }
         public GlEnableVertexAttribArray DisableVertexAttribArray { get; }
         public GlVertexAttribPointer VertexAttribPointer { get; }
@@ -231,8 +495,16 @@ namespace LibFopSLop.Avalonia.Controls
         public GlEnable Enable { get; }
         public GlDisable Disable { get; }
         public GlBlendFunc BlendFunc { get; }
+        public GlBlendFuncSeparate? BlendFuncSeparate { get; }
+
+        /// <summary>Diagnostics only (GL buffer census).</summary>
+        public GlIsBuffer? IsBuffer { get; }
+
+        /// <summary>Diagnostics only (GL buffer census).</summary>
+        public GlGetBufferParameteriv? GetBufferParameteriv { get; }
         public GlDepthMask DepthMask { get; }
         public GlColorMask ColorMask { get; }
+        public GlPolygonOffset? PolygonOffset { get; }
         public GlDepthFunc DepthFunc { get; }
         public GlCullFace SetCullFace { get; }
         public GlDrawElements DrawElements { get; }
@@ -260,6 +532,17 @@ namespace LibFopSLop.Avalonia.Controls
         public GlPixelStorei? PixelStorei { get; }
         public GlGetString? GetString { get; }
         public GlCompressedTexImage2D? CompressedTexImage2D { get; }
+
+        /// <summary>glTexStorage2D (ES 3.0 / GL 4.2); only used when the renderer enables immutable storage.</summary>
+        public GlTexStorage2D? TexStorage2D { get; }
+
+        public GlCompressedTexSubImage2D? CompressedTexSubImage2D { get; }
+
+        /// <summary>glTexStorage3D (ES 3.0): immutable storage for the base-colour texture array pages.</summary>
+        public GlTexStorage3D? TexStorage3D { get; }
+
+        /// <summary>glCompressedTexSubImage3D (ES 3.0): writes one mip level of one texture array layer.</summary>
+        public GlCompressedTexSubImage3D? CompressedTexSubImage3D { get; }
         public GlGenQueries? GenQueries { get; }
         public GlDeleteQueries? DeleteQueries { get; }
         public GlBeginQuery? BeginQuery { get; }
@@ -272,6 +555,8 @@ namespace LibFopSLop.Avalonia.Controls
         public GlGetQueryObjectuiv? GetQueryObjectuivExt { get; }
         public GlGetError? GetError { get; }
         public GlGetIntegerv? GetIntegerv { get; }
+        /// <summary>glGetIntegerv for multi-value state (viewport, colour write mask); the array must hold every value.</summary>
+        public GlGetIntegervArray? GetIntegervArray { get; }
         public GlGetProgramBinary? GetProgramBinary { get; }
         public GlProgramBinary? ProgramBinary { get; }
         public GlProgramParameteri? ProgramParameteri { get; }
@@ -321,6 +606,9 @@ namespace LibFopSLop.Avalonia.Controls
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlBufferSubData(uint target, IntPtr offset, IntPtr size, IntPtr data);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlDeleteBuffers(int count, ref uint buffers);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlCopyBufferSubData(uint readTarget, uint writeTarget, IntPtr readOffset, IntPtr writeOffset, IntPtr size);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate IntPtr GlMapBufferRange(uint target, IntPtr offset, IntPtr length, uint access);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate byte GlUnmapBuffer(uint target);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlFinish();
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlEnableVertexAttribArray(uint index);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlVertexAttribPointer(uint index, int size, uint type, bool normalized, int stride, IntPtr pointer);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate uint GlCreateShader(uint shaderType);
@@ -337,6 +625,7 @@ namespace LibFopSLop.Avalonia.Controls
         [UnmanagedFunctionPointer(CallingConvention.Winapi, CharSet = CharSet.Ansi)] public delegate void GlGetProgramInfoLog(uint program, int maximumLength, out int length, System.Text.StringBuilder infoLog);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlDeleteProgram(uint program);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlUseProgram(uint program);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlBindUniformLocation(uint program, int location, [MarshalAs(UnmanagedType.LPStr)] string name);
         [UnmanagedFunctionPointer(CallingConvention.Winapi, CharSet = CharSet.Ansi)] public delegate int GlGetUniformLocation(uint program, string name);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlUniformMatrix4fv(int location, int count, bool transpose, float[] value);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlUniform1i(int location, int value);
@@ -351,11 +640,17 @@ namespace LibFopSLop.Avalonia.Controls
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlEnable(uint capability);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlDisable(uint capability);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlBlendFunc(uint source, uint destination);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate byte GlIsBuffer(uint buffer);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlGetBufferParameteriv(uint target, uint parameter, out int value);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlBlendFuncSeparate(uint sourceRgb, uint destinationRgb, uint sourceAlpha, uint destinationAlpha);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlDepthMask(bool enabled);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlPolygonOffset(float factor, float units);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlColorMask(bool red, bool green, bool blue, bool alpha);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlDepthFunc(uint function);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlCullFace(uint mode);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlDrawElements(uint mode, int count, uint type, IntPtr indices);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlRequestExtension([MarshalAs(UnmanagedType.LPStr)] string name);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlMultiDrawElements(uint mode, int[] counts, uint type, IntPtr[] indices, int drawCount);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlDrawArrays(uint mode, int first, int count);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlDrawArraysInstanced(uint mode, int first, int count, int instanceCount);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlVertexAttribDivisor(uint index, uint divisor);
@@ -377,6 +672,10 @@ namespace LibFopSLop.Avalonia.Controls
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlReadPixels(int x, int y, int width, int height, uint format, uint type, IntPtr pixels);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlPixelStorei(uint parameter, int value);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate IntPtr GlGetString(uint name);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlTexStorage2D(uint target, int levels, int internalFormat, int width, int height);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlCompressedTexSubImage2D(uint target, int level, int xOffset, int yOffset, int width, int height, int format, int imageSize, IntPtr data);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlTexStorage3D(uint target, int levels, int internalFormat, int width, int height, int depth);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlCompressedTexSubImage3D(uint target, int level, int xOffset, int yOffset, int zOffset, int width, int height, int depth, int format, int imageSize, IntPtr data);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlCompressedTexImage2D(uint target, int level, int internalFormat, int width, int height, int border, int imageSize, IntPtr data);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlGenQueries(int count, out uint queries);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlDeleteQueries(int count, ref uint queries);
@@ -385,6 +684,7 @@ namespace LibFopSLop.Avalonia.Controls
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlGetQueryObjectuiv(uint query, uint parameter, out uint value);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate uint GlGetError();
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlGetIntegerv(uint name, out int value);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlGetIntegervArray(uint name, [Out] int[] values);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlGetProgramBinary(uint program, int bufferSize, out int length, out uint binaryFormat, IntPtr binary);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlProgramBinary(uint program, uint binaryFormat, IntPtr binary, int length);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlProgramParameteri(uint program, uint parameter, int value);

@@ -108,6 +108,9 @@ namespace LibFopSLop.Tests
                 Assert.True(SimMessages.TryReadViewerEffects(departurePacket.Body, 8, out var departureEffects));
                 var departureEffect = Assert.Single(departureEffects);
                 Assert.Equal(SimMessages.ViewerEffectPoint, departureEffect.Type);
+                // LLHUDEffect's default 1 s and the skin's White EffectColor (llhudeffect.cpp:42, llagent.cpp:500).
+                Assert.Equal(1f, departureEffect.Duration);
+                Assert.Equal(Vector4.One, departureEffect.Color);
                 Assert.Equal((double)(GridFixture.RegionHandle >> 32), departureEffect.GlobalX, 1);
 
                 var useCircuit = await grid.Neighbor.ExpectAsync(MessageId.UseCircuitCode, token);
@@ -130,6 +133,8 @@ namespace LibFopSLop.Tests
                 Assert.Equal((double)(NeighborHandle >> 32), effect.GlobalX, 1);
                 Assert.Equal((double)(NeighborHandle & 0xFFFF_FFFF), effect.GlobalY, 1);
                 Assert.Equal(0.0, effect.GlobalZ, 1);
+                Assert.Equal(1f, effect.Duration);
+                Assert.Equal(Vector4.One, effect.Color);
             }
             finally
             {

@@ -77,6 +77,58 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task ReplaceSurfaceTextureSwapsEveryMatchingFaceInOneObjectImage()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var changes = client.Subscribe<ObjectChangedEvent>();
+            await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var position = new Vector3(120, 130, 25);
+                var oldId = new Guid("00000000-0000-0000-0000-0000000000a1");
+                var newId = new Guid("00000000-0000-0000-0000-0000000000b2");
+                var original = CreateCubeFaces();
+                original[1] = original[1] with { TextureId = oldId };
+                original[4] = original[4] with { TextureId = oldId };
+                var entry = SimTextureEntries.Encode(original);
+                var ids = original.Select(face => face.TextureId).ToArray();
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, position, ObjectFlags.None, textureEntry: entry, mediaUrl: SurfaceMediaUrl));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, _ => true);
+                var edit = client.Objects.ReplaceSurfaceTextureAsync(s_objectId, oldId, newId, token);
+                await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
+                grid.Simulator.Send(MessageId.ObjectProperties, 105, ObjectPropertiesBody(s_objectId, GridFixture.Agent, "Object", textureIds: ids));
+                await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 106, ObjectFull(43, s_objectId, position, ObjectFlags.None, textureEntry: entry, mediaUrl: SurfaceMediaUrl));
+                var image = await grid.Simulator.ExpectAsync(MessageId.ObjectImage, token);
+                var mediaLength = image.Body[37];
+                var textureOffset = 38 + mediaLength;
+                var textureLength = BinaryPrimitives.ReadUInt16LittleEndian(image.Body.AsSpan(textureOffset));
+                var sent = SimTextureEntries.Decode(image.Body.AsSpan(textureOffset + 2, textureLength), CubeFaceCount);
+                for (var face = 0; face < CubeFaceCount; face++)
+                {
+                    Assert.Equal(face is 1 or 4 ? original[face] with { TextureId = newId } : original[face], sent[face]);
+                }
+
+                grid.Simulator.Ack(107, image.Sequence);
+                await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 108, ObjectFull(43, s_objectId, position, ObjectFlags.None, textureEntry: SimTextureEntries.Encode(sent), mediaUrl: SurfaceMediaUrl));
+                ids[1] = newId;
+                ids[4] = newId;
+                await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
+                grid.Simulator.Send(MessageId.ObjectProperties, 109, ObjectPropertiesBody(s_objectId, GridFixture.Agent, "Object", textureIds: ids));
+                Assert.Equal(2, await edit);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task FullSurfaceFaceEditSendsEveryTextureEntryFieldAndReadsBack()
         {
             using var deadline = Watchdog();

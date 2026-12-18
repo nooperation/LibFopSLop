@@ -122,6 +122,19 @@ namespace LibFopSLop.Client
         /// <summary>The child region's ExtEnvironment document once its own grant fetch completes.</summary>
         public EnvironmentSettings? RegionEnvironment { get; private set; }
 
+        /// <summary>
+        /// The id of the last batch this child region's event queue delivered. It is carried across region changes
+        /// with the seed so a reopened or promoted poll acknowledges where the previous one stopped instead of
+        /// starting the simulator's queue over.
+        /// </summary>
+        public LibFopSLop.Protocol.LlsdXml.Value? EventQueueAck
+        {
+            get => Volatile.Read(ref _eventQueueAck);
+            set => Volatile.Write(ref _eventQueueAck, value);
+        }
+
+        private LibFopSLop.Protocol.LlsdXml.Value? _eventQueueAck;
+
         /// <summary>The seed URL behind the current grants, or null when no seed is established.</summary>
         public Uri? CapabilitySeed
         {

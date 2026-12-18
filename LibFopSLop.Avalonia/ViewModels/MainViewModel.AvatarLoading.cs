@@ -96,15 +96,36 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
             }
 
-            lock (_avatarStateLock)
+            if (TryEnterAvatarState() == false)
             {
-                var previous = _avatarSimAttachmentCounts.GetValueOrDefault(avatarId, -1);
-                _avatarSimAttachmentCounts[avatarId] = count;
-                if (previous != count && _avatarRevealProgress.TryGetValue(avatarId, out var progress) == true)
-                {
-                    // A changed list restarts the attachment wait (mLastCloudAttachmentChangeTime.reset()).
-                    progress.AttachmentChangeTimestamp = Stopwatch.GetTimestamp();
-                }
+                DeferSimAttachmentCount(avatarId, count);
+                return;
+            }
+
+            try
+            {
+                StoreSimAttachmentCountLocked(avatarId, count);
+            }
+            finally
+            {
+                ExitAvatarState();
+            }
+        }
+
+        // Separate method so the closure is only allocated when the animation worker holds the lock.
+        private void DeferSimAttachmentCount(Guid avatarId, int count)
+        {
+            DeferAvatarState(() => StoreSimAttachmentCountLocked(avatarId, count));
+        }
+
+        private void StoreSimAttachmentCountLocked(Guid avatarId, int count)
+        {
+            var previous = _avatarSimAttachmentCounts.GetValueOrDefault(avatarId, -1);
+            _avatarSimAttachmentCounts[avatarId] = count;
+            if (previous != count && _avatarRevealProgress.TryGetValue(avatarId, out var progress) == true)
+            {
+                // A changed list restarts the attachment wait (mLastCloudAttachmentChangeTime.reset()).
+                progress.AttachmentChangeTimestamp = Stopwatch.GetTimestamp();
             }
         }
 
@@ -383,7 +404,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            var options = CreateAvatarGeometryOptions(ApplyAvatarComposition(avatarId, baked), jelly);
+            var options = CreateAvatarGeometryOptions(ApplyAvatarComposition(avatarId, baked), jelly) with
+            {
+                LodBucket = _avatarLodBuckets.GetValueOrDefault(avatarId),
+            };
             if (_avatarAppearanceOptions.TryGetValue(avatarId, out var cached) == true && cached == options)
             {
                 return;

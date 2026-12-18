@@ -105,6 +105,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private volatile bool _disposed;
         private LastLocation? _lastLocation;
         private DateTimeOffset _lastParcelRefresh = DateTimeOffset.MinValue;
+        private DateTimeOffset _parcelRetryNotBefore = DateTimeOffset.MinValue;
         private bool _parcelRefreshInFlight;
         private Guid _selfId = Guid.Empty;
 
@@ -112,6 +113,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             _settings = settings;
             WorldMeshBuilder.RenderVolumeLodFactor = (float)settings.WorldVolumeLodBias;
+            RenderCamera.Preset = (WorldCameraPreset)Math.Clamp(settings.CameraPreset, 0, 2);
             Announcer = announcer;
             Login = new LoginViewModel(settings)
             {
@@ -148,7 +150,18 @@ namespace LibFopSLop.Avalonia.ViewModels
             AddFriendCommand = new RelayCommand(() => AddFriendRequested?.Invoke(this, EventArgs.Empty), () => State == SessionState.Connected);
             ClearNearbyFilterCommand = new RelayCommand(() => NearbyFilter = string.Empty);
             ShowMutesCommand = new RelayCommand(() => MutesRequested?.Invoke(this, EventArgs.Empty), () => State == SessionState.Connected);
+            ShowConversationLogCommand = new RelayCommand(RequestConversationLog);
+            ShowTeleportHistoryCommand = new RelayCommand(RequestTeleportHistory);
+            CreateLandmarkCommand = new RelayCommand(() => _ = CreateLandmarkHereAsync());
+            ShowBumpsCommand = new RelayCommand(RequestBumps);
+            ShowScriptInfoCommand = new RelayCommand(RequestScriptInfo);
+            ShowAvatarRenderSettingsCommand = new RelayCommand(RequestAvatarRenderSettings);
+            ShowPersonalLightingCommand = new RelayCommand(RequestPersonalLighting);
+            ShowLagMeterCommand = new RelayCommand(RequestLagMeter);
+            ShowPerformanceCommand = new RelayCommand(() => PerformanceRequested?.Invoke(this, EventArgs.Empty));
+            ShowAutoReplaceCommand = new RelayCommand(RequestAutoReplace);
             ShowBeaconsCommand = new RelayCommand(() => BeaconsRequested?.Invoke(this, EventArgs.Empty), () => State == SessionState.Connected);
+            ShowSnapshotCommand = new RelayCommand(() => SnapshotRequested?.Invoke(this, EventArgs.Empty), () => State == SessionState.Connected);
             ExitCommand = new RelayCommand(() => ExitRequested?.Invoke(this, EventArgs.Empty));
             SimulateDisconnectCommand = new RelayCommand(SimulateDisconnect, () => s_testDisconnectEnabled && IsConnected);
 
@@ -181,6 +194,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                     RefreshRenderObjectLods();
                     // Jelly-doll set: no-op while the complexity limit is 0 or the scene is unchanged.
                     RefreshJellyAvatars();
+                    // Develop avatar draw info: no-op while the toggle is off.
+                    RefreshAvatarDrawInfo();
+                    TickTeleportHistory();
+                    RefreshHoverHeightAvailability();
+                    UpdateAudio();
                     if (_session.Client is { } worldClient)
                     {
                         RefreshEnvironmentLighting();
@@ -271,6 +289,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             animationPumpMs = Interlocked.Read(ref _animationPumpMilliseconds),
             animationPumpAllocatedBytes = Interlocked.Read(ref _animationPumpAllocatedBytes),
             animationDroppedTicks = Interlocked.Read(ref _animationDroppedTicks),
+            animationStatesDeferred = Interlocked.Read(ref _animationStatesDeferred),
             worldTickAllocatedBytes = Interlocked.Read(ref _lastWorldTickAllocatedBytes),
             lodScanAllocatedBytes = Interlocked.Read(ref _lastLodScanAllocatedBytes),
             radarTickAllocatedBytes = Interlocked.Read(ref _lastRadarTickAllocatedBytes),
@@ -363,7 +382,24 @@ namespace LibFopSLop.Avalonia.ViewModels
         public RelayCommand ShowUploadCommand { get; }
         public RelayCommand AddFriendCommand { get; }
         public RelayCommand ShowMutesCommand { get; }
+
+        public RelayCommand ShowConversationLogCommand { get; }
+
+        public RelayCommand ShowTeleportHistoryCommand { get; }
+        public RelayCommand CreateLandmarkCommand { get; }
+        public RelayCommand ShowBumpsCommand { get; }
+        public RelayCommand ShowScriptInfoCommand { get; }
+        public RelayCommand ShowAvatarRenderSettingsCommand { get; }
+        public RelayCommand ShowPersonalLightingCommand { get; }
+        public RelayCommand ShowLagMeterCommand { get; }
+
+        /// <summary>World > Performance: frame rate, auto-tune and avatar render times.</summary>
+        public RelayCommand ShowPerformanceCommand { get; }
+        public RelayCommand ShowAutoReplaceCommand { get; }
         public RelayCommand ShowBeaconsCommand { get; }
+
+        /// <summary>File > Snapshot: render the 3D view at a chosen size and save it to disk.</summary>
+        public RelayCommand ShowSnapshotCommand { get; }
         public RelayCommand ExitCommand { get; }
 
         public event EventHandler? FocusComposerRequested;
@@ -382,6 +418,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         public event EventHandler? AddFriendRequested;
         public event EventHandler? MutesRequested;
         public event EventHandler? BeaconsRequested;
+
+        public event EventHandler? SnapshotRequested;
         public event EventHandler? ExitRequested;
         public event EventHandler? PreferencesApplied;
         public event EventHandler? ShortcutsRequested;
@@ -941,6 +979,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                 Announcer.Announce($"Signed in as {SelfName}. You are in {RegionName}.", AnnouncementPriority.Polite);
                 _settings.PathAccountName = _selfLegacyName;
                 InventoryCache.ConfigureAccount(_selfLegacyName);
+                // Per-account files resolve through PathAccountName, so they load only once it is set.
+                _ = LoadNearbyLogHistoryAsync();
+                _ = LoadConversationLogAsync();
+                _ = LoadTeleportHistoryAsync();
                 _ = InitializeSessionAsync(_sessionLifetime.Token);
                 _ = SyncInventoryCacheAsync(_selfId, _sessionLifetime.Token);
 
@@ -1053,11 +1095,23 @@ namespace LibFopSLop.Avalonia.ViewModels
             // RenderScene.Clear() dropped the synthetic cloud texture with the other assets.
             _cloudParticleTextureApplied = false;
             _renderRegionHandle = 0;
+            _pendingHistoryArrival = null;
+            Collisions.Clear();
+            _audio.Clear();
+            _objectSounds.Clear();
+            _typingAvatars.Clear();
+            ResetUiSoundState();
+            lock (_footstepGate)
+            {
+                _pendingFootsteps.Clear();
+            }
             // Environment documents are per session/region; a later login to the same region must
             // fetch its own instead of keeping the previous session's sky frozen.
             _environmentSettings = null;
             _regionEnvironmentSettings = null;
             _parcelEnvironmentSettings = null;
+            _personalSky = null;
+            _lastSimStats = null;
             _parcelEnvironmentId = null;
             _parcelEnvironmentRequestId = 0;
             _pushedEnvironment = null;
@@ -1070,6 +1124,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             RenderEnvironmentLighting = null;
             _terrainMaterialsByRegion.Clear();
             _renderMaterialCache.Clear();
+            _peerRiggedLods.Clear();
             _wornGeometryRetries.Clear();
             _hasRenderObjectLodScan = false;
             _renderObjectLodScanRequested = false;
@@ -1092,6 +1147,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                 _avatarAppearanceOptions.Clear();
                 _avatarAnimationPlaybacks.Clear();
                 _avatarAnimationSignals.Clear();
+                lock (_deferredAnimationGate)
+                {
+                    _deferredAnimationStates.Clear();
+                    _deferredAvatarStateActions.Clear();
+                }
                 _avatarAnimationRequestSequences.Clear();
                 _avatarAnimationPending.Clear();
                 _avatarAnimationNextAttempt.Clear();
@@ -1249,11 +1309,12 @@ namespace LibFopSLop.Avalonia.ViewModels
                     $"{location.Position.X:0}, {location.Position.Y:0}, {location.Position.Z:0}");
                 var cell = new LastLocation(location.RegionHandle, (int)(location.Position.X / 4), (int)(location.Position.Y / 4));
                 UpdateMapProjection();
-                if (_lastLocation is null
+                if ((_lastLocation is null
                     || _lastLocation.Value.RegionHandle != cell.RegionHandle
                     || _lastLocation.Value.CellX != cell.CellX
                     || _lastLocation.Value.CellY != cell.CellY
                     || DateTimeOffset.UtcNow - _lastParcelRefresh > TimeSpan.FromSeconds(30))
+                    && DateTimeOffset.UtcNow >= _parcelRetryNotBefore)
                 {
                     _lastLocation = cell;
                     _ = RefreshParcelAsync(client, location, _sessionLifetime.Token);
@@ -1287,6 +1348,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 ParcelName = string.IsNullOrWhiteSpace(parcel.Name) ? "Unnamed parcel" : parcel.Name;
                 ParcelSummary = $"{parcel.Area:N0} m²";
                 CurrentParcel = parcel;
+                OnParcelChangedForTeleportHistory(location.RegionHandle);
                 if (parcel.IsGroupOwned && parcel.GroupId != Guid.Empty)
                 {
                     _ = ResolveGroupOwnerAsync(client, parcel.GroupId, token);
@@ -1299,6 +1361,16 @@ namespace LibFopSLop.Avalonia.ViewModels
             catch (Exception exception) when (exception is not OperationCanceledException || !token.IsCancellationRequested)
             {
                 StatusDetail = $"Parcel information unavailable: {ErrorText.Describe(exception)}";
+                // Retry soon instead of waiting for the next cell change or the 30 s refresh: a request sent while a
+                // teleport is switching circuits can go unanswered and leave the previous region's parcel showing.
+                _lastLocation = null;
+                _parcelRetryNotBefore = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(3);
+                DiagnosticsHub.Record("parcel", "Agent parcel refresh failed.", new
+                {
+                    location.RegionHandle,
+                    error = exception.GetType().Name,
+                    exception.Message,
+                });
             }
             finally
             {
@@ -1440,6 +1512,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             AddFriendCommand.RaiseCanExecuteChanged();
             ShowMutesCommand.RaiseCanExecuteChanged();
             ShowBeaconsCommand.RaiseCanExecuteChanged();
+            ShowSnapshotCommand.RaiseCanExecuteChanged();
             RefreshMovementCommandStates();
         }
 
@@ -1592,10 +1665,22 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             _settings.Save();
             Announcer.ApplySettings(_settings);
+            NotifySoundPreferences();
             OnPropertyChanged(nameof(UiFontSize));
             OnPropertyChanged(nameof(WorldQualityAuto));
             OnPropertyChanged(nameof(WorldVolumeLodBias));
             OnPropertyChanged(nameof(WorldShowNameTags));
+            OnPropertyChanged(nameof(WorldBriefNameTags));
+            OnPropertyChanged(nameof(WorldUseChatBubbles));
+            OnPropertyChanged(nameof(AutoReplaceEnabled));
+            RefreshChatBubbleDirectory();
+            if (IsConnected && _settings.LogChat != (_conversationLogPath is not null))
+            {
+                // Logging was switched on or off: start or stop the conversation log with it.
+                _ = LoadConversationLogAsync();
+            }
+
+            OnPropertyChanged(nameof(ConversationLogEnabled));
             OnPropertyChanged(nameof(WorldTonemap));
             OnPropertyChanged(nameof(WorldCasSharpness));
             OnPropertyChanged(nameof(WorldAntiAliasing));
@@ -1661,6 +1746,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             RenderScene.TexturePayloadReleased -= _worldTextureAssets.NotePayloadReleased;
             _fixtureEditTimer?.Stop();
             _worldTimer.Stop();
+            _audio.Dispose();
             _lodScanTimer.Stop();
             _avatarAnimationTimer.Stop();
             _environmentTransitionTimer.Stop();

@@ -327,7 +327,10 @@ namespace LibFopSLop.Avalonia.Character
         /// Eases a motion in over its declared ease-in and, for one-shot motions, out after its duration,
         /// following LLMotionController::updateMotionsByType's cubic step curves.
         /// </summary>
-        public float GetBlendWeight(float elapsedSeconds)
+        public float GetBlendWeight(float elapsedSeconds) => GetBlendWeight(elapsedSeconds, EaseInDuration);
+
+        /// <summary>The blend weight with a motion-specific ease-in (LLMotion::getEaseInDuration overrides).</summary>
+        public float GetBlendWeight(float elapsedSeconds, float easeInDuration)
         {
             if (float.IsFinite(elapsedSeconds) == false || elapsedSeconds < 0)
             {
@@ -335,9 +338,9 @@ namespace LibFopSLop.Avalonia.Character
             }
 
             var weight = 1f;
-            if (EaseInDuration > 0 && elapsedSeconds < EaseInDuration)
+            if (easeInDuration > 0 && elapsedSeconds < easeInDuration)
             {
-                weight = CubicStep(elapsedSeconds / EaseInDuration);
+                weight = CubicStep(elapsedSeconds / easeInDuration);
             }
 
             if (Loop == false && elapsedSeconds > Duration)

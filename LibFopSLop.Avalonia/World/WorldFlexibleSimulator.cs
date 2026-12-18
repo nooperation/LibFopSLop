@@ -27,15 +27,121 @@ namespace LibFopSLop.Avalonia.World
         private const float SubstepSeconds = 1f / 30f;
         private const float StaleSeconds = 5f;
 
+        // LLVolumeImplFlexible::doIdleUpdate scheduling (llflexibleobject.cpp:46-47, 345-415): 60 virtual flexi frames
+        // a second, RenderFlexTimeFactor 1, and no updates at or under 256 px of pixel area.
+        private const float SecondsPerFlexiFrame = 1f / 60f;
+        private const float UpdateFactor = 1f;
+        private const float MinimumUpdatePixelArea = 256f;
+        internal const int MaximumUpdatePeriod = 32;
+
+        private float _pixelsPerRadian;
+        private float _screenPixelArea;
+        private long _scheduledUpdates;
+        private long _skippedUpdates;
+        private long _frozenUpdates;
+
         private readonly ConcurrentDictionary<Guid, FlexibleState> _states = new();
         private readonly Lock _pruneGate = new();
         private float _lastPruneTime;
 
         public int Count => _states.Count;
 
+        /// <summary>Updates that stepped the simulation since the last <see cref="ResetCounters"/>.</summary>
+        public long ScheduledUpdates => Interlocked.Read(ref _scheduledUpdates);
+
+        /// <summary>Requests that reused the last path because the object's update period had not elapsed.</summary>
+        public long SkippedUpdates => Interlocked.Read(ref _skippedUpdates);
+
+        /// <summary>Requests that reused the last path because the object covers 256 px or less.</summary>
+        public long FrozenUpdates => Interlocked.Read(ref _frozenUpdates);
+
+        public void ResetCounters()
+        {
+            Interlocked.Exchange(ref _scheduledUpdates, 0);
+            Interlocked.Exchange(ref _skippedUpdates, 0);
+            Interlocked.Exchange(ref _frozenUpdates, 0);
+        }
+
+        /// <summary>
+        /// The main view's pixels per radian (LLDrawable::sCurPixelAngle) and window pixel area
+        /// (LLViewerCamera::getScreenPixelArea), published by the viewport each frame. While either is 0 every
+        /// request steps the simulation (tests and headless builds).
+        /// </summary>
+        public void SetViewport(float pixelsPerRadian, float screenPixelArea)
+        {
+            Volatile.Write(ref _pixelsPerRadian, pixelsPerRadian);
+            Volatile.Write(ref _screenPixelArea, screenPixelArea);
+        }
+
+        /// <summary>LLFace::calcPixelArea for the object's box: the circle around its half size, from its near side.</summary>
+        internal static float PixelArea(Vector3 scale, float cameraDistance, float pixelsPerRadian)
+        {
+            var halfSize = (scale * 0.5f).Length();
+            var distance = MathF.Max(cameraDistance - halfSize, 0.001f);
+            var radius = MathF.Atan(halfSize / distance) * pixelsPerRadian;
+            return radius * radius * 3.14159f;
+        }
+
+        /// <summary>doIdleUpdate's update period in virtual flexi frames (1..32).</summary>
+        internal static int UpdatePeriod(float screenPixelArea, float pixelArea)
+        {
+            var ratio = screenPixelArea * 0.01f / (pixelArea * (UpdateFactor + 1f));
+            return ratio >= 31f ? MaximumUpdatePeriod : ratio > 0f ? (int)ratio + 1 : 1;
+        }
+
+        /// <summary>
+        /// doIdleUpdate's decision for one object at a virtual frame: due on its staggered frame, when it missed one,
+        /// or after a clock reset; <paramref name="lastFrame"/> is moved back by the stagger delay like mLastFrameNum.
+        /// </summary>
+        internal static bool IsUpdateDue(long virtualFrame, uint staggerId, int period, ref long lastFrame)
+        {
+            var delay = (virtualFrame + staggerId) % period;
+            if ((delay == 0 && lastFrame < virtualFrame)
+                || lastFrame + period < virtualFrame
+                || lastFrame > virtualFrame)
+            {
+                lastFrame = virtualFrame - delay;
+                return true;
+            }
+
+            return false;
+        }
+
         public void Clear()
         {
             _states.Clear();
+        }
+
+        /// <summary>
+        /// Whether <see cref="Simulate"/> would step this object now, without changing any state: the cheap test a
+        /// caller holding the previous geometry makes before building the path. True when the object is unknown, its
+        /// scale changed or no viewport is published (Simulate then always steps).
+        /// </summary>
+        internal bool IsStepDue(Guid objectId, Vector3 scale, float cameraDistance, float timeSeconds, uint staggerId)
+        {
+            if (_states.TryGetValue(objectId, out var state) == false)
+            {
+                return true;
+            }
+
+            var pixelsPerRadian = Volatile.Read(ref _pixelsPerRadian);
+            var screenPixelArea = Volatile.Read(ref _screenPixelArea);
+            lock (state)
+            {
+                if (state.PathCount == 0 || state.Scale != scale || pixelsPerRadian <= 0f || screenPixelArea <= 0f)
+                {
+                    return true;
+                }
+
+                var area = PixelArea(scale, cameraDistance, pixelsPerRadian);
+                if (area <= MinimumUpdatePixelArea)
+                {
+                    return false;
+                }
+
+                var lastFrame = state.LastFlexiFrame;
+                return IsUpdateDue((long)(timeSeconds / SecondsPerFlexiFrame), staggerId, UpdatePeriod(screenPixelArea, area), ref lastFrame);
+            }
         }
 
         internal int Simulate(
@@ -48,8 +154,30 @@ namespace LibFopSLop.Avalonia.World
             float cameraDistance,
             WorldWindField wind,
             float timeSeconds,
-            Span<WorldFlexiblePathPoint> destination)
+            Span<WorldFlexiblePathPoint> destination,
+            uint staggerId = 0)
+            => Simulate(objectId, attributes, shape, framePosition, frameRotation, scale, cameraDistance, wind, timeSeconds, destination, staggerId, out _);
+
+        /// <summary>
+        /// Steps the object's simulation when its doIdleUpdate period is due and writes its path. <paramref name="stepped"/>
+        /// is false when the cached path was reused (not due, or under 256 px), so a caller holding geometry built from
+        /// the previous path can skip re-tessellation.
+        /// </summary>
+        internal int Simulate(
+            Guid objectId,
+            WorldFlexibleParameters attributes,
+            WorldFlexibleShape shape,
+            Vector3 framePosition,
+            Quaternion frameRotation,
+            Vector3 scale,
+            float cameraDistance,
+            WorldWindField wind,
+            float timeSeconds,
+            Span<WorldFlexiblePathPoint> destination,
+            uint staggerId,
+            out bool stepped)
         {
+            stepped = false;
             ArgumentNullException.ThrowIfNull(attributes);
             ArgumentNullException.ThrowIfNull(wind);
             PruneStale(timeSeconds);
@@ -57,6 +185,40 @@ namespace LibFopSLop.Avalonia.World
             lock (state)
             {
                 state.LastUsedTime = timeSeconds;
+                var pixelsPerRadian = Volatile.Read(ref _pixelsPerRadian);
+                var screenPixelArea = Volatile.Read(ref _screenPixelArea);
+                if (state.PathCount > 0
+                    && state.Shape == shape
+                    && state.Scale == scale
+                    && pixelsPerRadian > 0f
+                    && screenPixelArea > 0f)
+                {
+                    // A skipped object keeps its last frame-local shape and so follows its frame rigidly, like an
+                    // official drawable that was not marked for rebuild.
+                    var area = PixelArea(scale, cameraDistance, pixelsPerRadian);
+                    var lastFrame = state.LastFlexiFrame;
+                    if (area <= MinimumUpdatePixelArea)
+                    {
+                        Interlocked.Increment(ref _frozenUpdates);
+                        return CopyCachedPath(state, destination);
+                    }
+
+                    var virtualFrame = (long)(timeSeconds / SecondsPerFlexiFrame);
+                    if (IsUpdateDue(virtualFrame, staggerId, UpdatePeriod(screenPixelArea, area), ref lastFrame) == false)
+                    {
+                        Interlocked.Increment(ref _skippedUpdates);
+                        return CopyCachedPath(state, destination);
+                    }
+
+                    state.LastFlexiFrame = lastFrame;
+                }
+                else
+                {
+                    state.LastFlexiFrame = (long)(timeSeconds / SecondsPerFlexiFrame);
+                }
+
+                Interlocked.Increment(ref _scheduledUpdates);
+                stepped = true;
                 frameRotation = Quaternion.Normalize(frameRotation);
                 UpdateRenderResolution(state, attributes, shape, framePosition, frameRotation, scale, cameraDistance);
                 var elapsed = Math.Clamp(timeSeconds - state.LastStepTime, 0, MaximumFrameSeconds);
@@ -71,8 +233,17 @@ namespace LibFopSLop.Avalonia.World
                     Step(state, attributes, framePosition, frameRotation, scale, wind, stepSeconds);
                 }
 
-                return CreatePath(state, framePosition, frameRotation, scale, destination);
+                var count = CreatePath(state, framePosition, frameRotation, scale, destination);
+                destination[..count].CopyTo(state.Path);
+                state.PathCount = count;
+                return count;
             }
+        }
+
+        private static int CopyCachedPath(FlexibleState state, Span<WorldFlexiblePathPoint> destination)
+        {
+            state.Path.AsSpan(0, state.PathCount).CopyTo(destination);
+            return state.PathCount;
         }
 
         private void PruneStale(float timeSeconds)
@@ -400,6 +571,10 @@ namespace LibFopSLop.Avalonia.World
             public Vector3 Scale { get; set; }
             public float LastStepTime { get; set; } = createdTime;
             public float LastUsedTime { get; set; } = createdTime;
+            /// <summary>The last frame-local path, reused while the object is not due (mLastFrameNum schedule).</summary>
+            public WorldFlexiblePathPoint[] Path { get; } = new WorldFlexiblePathPoint[MaximumPathPoints];
+            public int PathCount { get; set; }
+            public long LastFlexiFrame { get; set; }
 
             private static Section[] CreateSections()
             {

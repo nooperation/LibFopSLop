@@ -541,6 +541,17 @@ namespace LibFopSLop.Avalonia.Services
             Subscribe<SelfAppearanceReceivedEvent>(client, token);
             Subscribe<AvatarAppearanceReceivedEvent>(client, token);
             Subscribe<HoverHeightUpdatedEvent>(client, token);
+            Subscribe<CollisionAlertEvent>(client, token);
+            Subscribe<SimHealthEvent>(client, token);
+            Subscribe<EnvironmentPushReceivedEvent>(client, token);
+            Subscribe<ExperiencePermissionChangedEvent>(client, token);
+            Subscribe<OutfitInitializationEvent>(client, token);
+            Subscribe<ParcelCollisionReceivedEvent>(client, token);
+            Subscribe<ParcelOverlayUpdatedEvent>(client, token);
+            Subscribe<SoundTriggeredEvent>(client, token, capacity: 1024);
+            Subscribe<AttachedSoundEvent>(client, token, capacity: 1024);
+            Subscribe<AttachedSoundGainChangedEvent>(client, token, capacity: 1024);
+            Subscribe<SoundPreloadRequestedEvent>(client, token, capacity: 256);
             Subscribe<AvatarSeatedEvent>(client, token);
             Subscribe<AvatarSitResponseEvent>(client, token);
             Subscribe<AvatarSeatingUnconfirmedEvent>(client, token);

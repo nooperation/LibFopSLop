@@ -1,0 +1,161 @@
+using System.Globalization;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Input.Platform;
+using Avalonia.Interactivity;
+using Avalonia.Threading;
+using LibFopSLop.Avalonia.Services;
+using LibFopSLop.Avalonia.ViewModels;
+
+namespace LibFopSLop.Avalonia.Views
+{
+    public sealed record TeleportHistoryRow(TeleportHistoryEntry Entry, string Title, string Detail)
+    {
+        public string AccessibleName => $"{Title}, {Detail}";
+    }
+
+    /// <summary>
+    /// Teleport history (the Places panel's Teleport History tab, <c>llpanelteleporthistory.cpp</c>): visited places
+    /// newest first with Teleport, Show on map, Copy SLurl, Remove and Clear. The list rebuilds at most once a second
+    /// and only when the store's revision or the filter changed.
+    /// </summary>
+    public partial class TeleportHistoryWindow : Window
+    {
+        private readonly MainViewModel? _owner;
+        private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(1) };
+        private long _shownRevision = -1;
+        private string _shownFilter = string.Empty;
+
+        public TeleportHistoryWindow()
+        {
+            InitializeComponent();
+        }
+
+        public TeleportHistoryWindow(MainViewModel owner)
+            : this()
+        {
+            _owner = owner;
+            _timer.Tick += (_, _) => Refresh();
+            FilterBox.TextChanged += (_, _) => Refresh();
+            EntryList.SelectionChanged += (_, _) => UpdateButtons();
+            Closed += (_, _) => _timer.Stop();
+            Refresh();
+            _timer.Start();
+        }
+
+        private void Refresh()
+        {
+            if (_owner is null)
+            {
+                return;
+            }
+
+            var store = _owner.TeleportHistory;
+            var filter = FilterBox.Text?.Trim() ?? string.Empty;
+            if (store.Revision == _shownRevision && filter == _shownFilter)
+            {
+                return;
+            }
+
+            _shownRevision = store.Revision;
+            _shownFilter = filter;
+            var selected = (EntryList.SelectedItem as TeleportHistoryRow)?.Entry;
+            var rows = new List<TeleportHistoryRow>(store.Count);
+            foreach (var entry in store.Snapshot())
+            {
+                if (filter.Length > 0 && entry.Title.Contains(filter, StringComparison.OrdinalIgnoreCase) == false)
+                {
+                    continue;
+                }
+
+                var local = entry.LocalPosition;
+                var detail = string.Create(CultureInfo.InvariantCulture,
+                    $"{entry.Date.ToLocalTime():yyyy-MM-dd HH:mm}  ({local.X:0}, {local.Y:0}, {local.Z:0})");
+                rows.Add(new TeleportHistoryRow(entry, entry.Title, detail));
+            }
+
+            EntryList.ItemsSource = rows;
+            EntryList.SelectedItem = rows.FirstOrDefault(row => row.Entry == selected);
+            StatusText.Text = store.Count == 0
+                ? "No places yet. Places you log in to or teleport to are listed here."
+                : $"{rows.Count} of {store.Count} places.";
+            UpdateButtons();
+        }
+
+        private TeleportHistoryEntry? Selected => (EntryList.SelectedItem as TeleportHistoryRow)?.Entry;
+
+        private void UpdateButtons()
+        {
+            var entry = Selected;
+            TeleportButton.IsEnabled = entry is not null;
+            MapButton.IsEnabled = entry is not null;
+            CopyButton.IsEnabled = entry is { RegionName.Length: > 0 };
+            RemoveButton.IsEnabled = entry is not null;
+            ClearButton.IsEnabled = _owner?.TeleportHistory.Count > 0;
+        }
+
+        private void OnTeleportClick(object? sender, RoutedEventArgs e)
+        {
+            if (_owner is not null && Selected is { } entry)
+            {
+                _ = _owner.TeleportToHistoryEntryAsync(entry);
+            }
+        }
+
+        private void OnEntryDoubleTapped(object? sender, TappedEventArgs e)
+        {
+            OnTeleportClick(sender, e);
+        }
+
+        private void OnMapClick(object? sender, RoutedEventArgs e)
+        {
+            if (_owner is not null && Selected is { } entry)
+            {
+                _owner.ShowTeleportHistoryEntryOnMap(entry);
+            }
+        }
+
+        private async void OnCopyClick(object? sender, RoutedEventArgs e)
+        {
+            if (Selected is not { } entry || MainViewModel.TeleportHistorySlurl(entry) is not { Length: > 0 } slurl)
+            {
+                return;
+            }
+
+            if (TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard)
+            {
+                await clipboard.SetTextAsync(slurl);
+                StatusText.Text = $"Copied {slurl}";
+            }
+        }
+
+        private void OnRemoveClick(object? sender, RoutedEventArgs e)
+        {
+            if (_owner is not null && Selected is { } entry)
+            {
+                _owner.RemoveTeleportHistoryEntry(entry);
+                Refresh();
+            }
+        }
+
+        private async void OnClearClick(object? sender, RoutedEventArgs e)
+        {
+            if (_owner is null)
+            {
+                return;
+            }
+
+            var confirm = new ConfirmWindow("Clear teleport history", "Remove every place from your teleport history?", "Clear", "Cancel");
+            if (await confirm.ShowDialog<bool>(this))
+            {
+                _owner.ClearTeleportHistory();
+                Refresh();
+            }
+        }
+
+        private void OnCloseClick(object? sender, RoutedEventArgs e)
+        {
+            Close();
+        }
+    }
+}

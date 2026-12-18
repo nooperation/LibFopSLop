@@ -110,6 +110,17 @@ namespace LibFopSLop.Tests
             var partial = await partialHttp.GetObjectCostResultsAsync(grants, [ObjectId, missingId], token);
             Assert.True(partial[0].Succeeded);
             Assert.Equal("ObjectCostDataMissing", partial[1].ErrorIdentifier);
+
+            // The viewer reads each field with LLSD::asReal: strings parse and a missing field is 0, not a failed answer.
+            using var lenientHttp = new GridHttp(new StubHttpHandler((_, _) => Task.FromResult(GridFixture.Ok(
+                "<llsd><map><key>" + ObjectId.ToString("D") + "</key><map>" +
+                "<key>resource_cost</key><string>1.5</string><key>linked_set_resource_cost</key><integer>2</integer>" +
+                "<key>physics_cost</key><undef /></map></map></llsd>"))));
+            var lenient = Assert.Single(await lenientHttp.GetObjectCostResultsAsync(grants, [ObjectId], token));
+            Assert.Equal(1.5f, lenient.Cost!.ResourceCost);
+            Assert.Equal(2f, lenient.Cost.LinkedSetResourceCost);
+            Assert.Equal(0f, lenient.Cost.PhysicsCost);
+            Assert.Equal(0f, lenient.Cost.LinkedSetPhysicsCost);
         }
 
         [Fact]

@@ -1,0 +1,35 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="LibFopSLop.Avalonia.Views.LinkReplaceWindow"
+        Title="Replace links"
+        Width="560"
+        SizeToContent="Height"
+        WindowStartupLocation="CenterOwner"
+        CanResize="False"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Replace links">
+  <StackPanel Margin="24" Spacing="10">
+    <TextBlock Text="Replace links" FontSize="21" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
+    <TextBlock TextWrapping="Wrap"
+               Text="Every link to the first item is pointed at the second item instead. Links in the current outfit are left alone." />
+    <TextBlock Text="Links to" FontWeight="SemiBold" />
+    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+      <TextBox x:Name="SourceBox" IsReadOnly="True" AutomationProperties.Name="Item whose links are replaced" />
+      <Button Grid.Column="1" Content="Use selected" Click="OnUseSelectedSourceClick"
+              AutomationProperties.Name="Use the inventory selection as the item whose links are replaced" />
+    </Grid>
+    <TextBlock Text="Replace with" FontWeight="SemiBold" />
+    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+      <TextBox x:Name="TargetBox" IsReadOnly="True" AutomationProperties.Name="Replacement item" />
+      <Button Grid.Column="1" Content="Use selected" Click="OnUseSelectedTargetClick"
+              AutomationProperties.Name="Use the inventory selection as the replacement item" />
+    </Grid>
+    <TextBlock x:Name="StatusText" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"
+               AutomationProperties.Name="Replace links status" />
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,8,0,0">
+      <Button x:Name="ScanButton" Content="Scan whole inventory" Click="OnScanClick" />
+      <Button x:Name="StartButton" Content="Replace" IsDefault="True" Click="OnStartClick" MinWidth="90" />
+      <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="90" />
+    </StackPanel>
+  </StackPanel>
+</Window>

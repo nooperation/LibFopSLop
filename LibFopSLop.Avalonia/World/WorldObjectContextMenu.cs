@@ -33,6 +33,8 @@ namespace LibFopSLop.Avalonia.World
         MuteObject,
         UnmuteObject,
         Derender,
+        /// <summary>List every selected prim's name, owner, creator and creation date (LLFloaterInspect).</summary>
+        InspectObject,
         ShowInRegionObjects,
         /// <summary>Open the pathfinding linksets list (menu_object.xml Pathfinding.Linksets.Select).</summary>
         ShowInPathfindingLinksets,
@@ -516,6 +518,9 @@ namespace LibFopSLop.Avalonia.World
             }
 
             items.Add(new WorldContextMenuItem(WorldContextMenuAction.Properties, "Properties…"));
+            // LLFloaterInspect, the properties panel's Details button (llsidepaneltaskinfo.cpp
+            // onDetailsButtonClicked): every selected prim's owner, creator and creation date.
+            items.Add(new WorldContextMenuItem(WorldContextMenuAction.InspectObject, "Object details…"));
             items.Add(new WorldContextMenuItem(WorldContextMenuAction.ZoomIn, "Zoom In", info.CanFocus));
             if (info.ShowPathfindingLinksets)
             {

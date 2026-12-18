@@ -170,9 +170,7 @@ public sealed class WorldTransparentOrderTests
                 new WorldSurfaceMaterial { AlphaMode = WorldAlphaMode.Blend, IsWater = water },
                 Vector3.Zero,
                 false,
-                Array.Empty<Guid>(),
-                Array.Empty<float>(),
-                Array.Empty<float>());
+                Array.Empty<Guid>());
             entryType.GetField("Batch")!.SetValue(entry, batch);
             entryType.GetField("Phase")!.SetValue(entry, Phase(phase));
             entryType.GetField("Depth")!.SetValue(entry, depth);
@@ -335,6 +333,6 @@ public sealed class WorldTransparentOrderTests
 
     private static WorldDrawBatch CreateBatch(WorldSurfaceMaterial material)
     {
-        return new WorldDrawBatch(0, 6, material, Vector3.Zero, false, Array.Empty<Guid>(), Array.Empty<float>(), Array.Empty<float>());
+        return new WorldDrawBatch(0, 6, material, Vector3.Zero, false, Array.Empty<Guid>());
     }
 }

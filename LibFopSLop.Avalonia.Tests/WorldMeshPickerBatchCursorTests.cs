@@ -26,9 +26,7 @@ namespace LibFopSLop.Avalonia.Tests
                     new WorldSurfaceMaterial(),
                     Vector3.Zero,
                     false,
-                    Array.Empty<Guid>(),
-                    Array.Empty<float>(),
-                    Array.Empty<float>()));
+                    Array.Empty<Guid>()));
             }
 
             var mesh = new WorldMesh(
@@ -57,9 +55,7 @@ namespace LibFopSLop.Avalonia.Tests
                 material,
                 Vector3.Zero,
                 false,
-                Array.Empty<Guid>(),
-                Array.Empty<float>(),
-                Array.Empty<float>());
+                Array.Empty<Guid>());
 
             var cursor = new WorldMeshPicker.BatchMaterialCursor([Batch(6, 6, second), Batch(0, 6, first)]);
             Assert.Same(first, cursor.Find(0));

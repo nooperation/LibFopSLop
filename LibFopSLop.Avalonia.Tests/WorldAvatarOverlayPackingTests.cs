@@ -129,10 +129,15 @@ public sealed class WorldAvatarOverlayPackingTests
         var first = WorldAvatarOverlayBuilder.Build(snapshot, scene.CaptureAvatarGeometry(), Vector3.Zero, 64, avatarRevisions: revisions, fragmentCache: cache);
         var replay = WorldAvatarOverlayBuilder.Build(snapshot, scene.CaptureAvatarGeometry(), Vector3.Zero, 64, avatarRevisions: revisions, fragmentCache: cache);
 
-        Assert.Equal(1, cache.FragmentsReused);
-        Assert.NotEmpty(first.Indices);
-        Assert.Equal(first.Indices, replay.Indices);
-        Assert.Equal(first.Vertices.Length, replay.Vertices.Length);
+        // This test failed once in ~40 full-suite runs without a captured message (renderer-todo); report the
+        // cache and mesh state so a recurrence says which step diverged.
+        var state = $"built={cache.FragmentsBuilt} reused={cache.FragmentsReused} "
+            + $"indices={first.Indices.Length}/{replay.Indices.Length} vertices={first.Vertices.Length}/{replay.Vertices.Length} "
+            + $"segments={first.AvatarSegments?.Count ?? -1}/{replay.AvatarSegments?.Count ?? -1}";
+        Assert.True(cache.FragmentsReused == 1, state);
+        Assert.True(first.Indices.Length > 0, state);
+        Assert.True(first.Indices.AsSpan().SequenceEqual(replay.Indices), state);
+        Assert.True(first.Vertices.Length == replay.Vertices.Length, state);
 
         // Both segments are keyed by the same cached fragment instance: the arena keeps it resident and the
         // remote build skips packing it.

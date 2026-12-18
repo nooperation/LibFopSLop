@@ -48,6 +48,18 @@ public static class Jpeg2000Decoder
     /// </summary>
     public static long MaxComponentPixels { get; set; } = 4096L * 4096;
 
+    /// <summary>
+    /// Releases the pooled sample buffers shared by all decoding threads (memory-pressure trims). Decoding keeps
+    /// working and refills the pool as needed.
+    /// </summary>
+    public static void TrimPooledBuffers() => J2kDecoder.TrimSamplePool();
+
+    /// <summary>
+    /// Releases the pooled sample buffers once no decode has run for <paramref name="idleMilliseconds"/> (call
+    /// periodically; a settled scene otherwise keeps ~120 MB of 1024² component arrays). Returns true when it trimmed.
+    /// </summary>
+    public static bool TrimPooledBuffersIfIdle(long idleMilliseconds) => J2kDecoder.TrimSamplePoolIfIdle(idleMilliseconds);
+
     /// <summary>Reads the main header. Returns false when the data is not a readable codestream.</summary>
     public static bool TryReadInfo(ReadOnlySpan<byte> codestream, out Jpeg2000Info info)
     {
@@ -144,8 +156,17 @@ public static class Jpeg2000Decoder
     /// Upper bound on threads decoding the code-blocks of one tile (1 = the calling thread only). Large images
     /// split their tier-1 work across the thread pool; small ones always stay on the caller.
     /// </param>
+    /// <param name="allocate">
+    /// Optional source for the output array, given the exact byte length; it must return an array of exactly
+    /// that length (callers use it to decode into pooled buffers). Null allocates.
+    /// </param>
     /// <exception cref="Jpeg2000Exception">The codestream is invalid or unsupported.</exception>
-    public static Jpeg2000Bitmap DecodeRgba(ReadOnlySpan<byte> codestream, int reduce = 0, int layers = 0, int maxThreads = 1)
+    public static Jpeg2000Bitmap DecodeRgba(
+        ReadOnlySpan<byte> codestream,
+        int reduce = 0,
+        int layers = 0,
+        int maxThreads = 1,
+        Func<int, byte[]>? allocate = null)
     {
         var decoder = Instance;
         try
@@ -163,7 +184,13 @@ public static class Jpeg2000Decoder
             {
                 throw new Jpeg2000Exception("The decoded image is empty.");
             }
-            var rgba = GC.AllocateUninitializedArray<byte>(checked(width * height * 4));
+            var length = checked(width * height * 4);
+            var rgba = allocate?.Invoke(length) ?? GC.AllocateUninitializedArray<byte>(length);
+            if (rgba.Length != length)
+            {
+                throw new InvalidOperationException("The output allocator returned an array of the wrong length.");
+            }
+
             var hasAlpha = ToRgba(comps, width, height, rgba);
             return new Jpeg2000Bitmap(width, height, comps.Length, rgba, hasAlpha);
         }

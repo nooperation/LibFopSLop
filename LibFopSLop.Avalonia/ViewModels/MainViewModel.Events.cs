@@ -1,3 +1,4 @@
+using LibFopSLop.Avalonia.Audio;
 using System.Collections.ObjectModel;
 using System.Numerics;
 using LibFopSLop.Avalonia.Models;
@@ -125,6 +126,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     HandleAvatarChanged(avatarChanged);
                     break;
                 case AvatarAnimationStateEvent avatarAnimation:
+                    ObserveTypingAnimation(avatarAnimation.State);
                     HandleAvatarAnimationState(avatarAnimation);
                     break;
                 case ObjectChangedEvent objectChanged:
@@ -357,6 +359,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     HandleTeleportProgress(progress);
                     break;
                 case RemoteTeleportStartedEvent:
+                    // process_teleport_start / teleportCore: UISndTeleportOut as the teleport begins.
+                    PlayUiSoundEvent(SoundIds.UiTeleportOut, "teleport");
                     StatusDetail = "Teleport started.";
                     Announcer.Announce("Teleport started.", AnnouncementPriority.Polite);
                     break;
@@ -369,6 +373,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     Announcer.Announce("The teleport was cancelled.", AnnouncementPriority.Polite);
                     break;
                 case LocalTeleportCompletedEvent local:
+                    // teleportCore plays UISndTeleportOut for local teleports too; they complete almost at once.
+                    PlayUiSoundEvent(SoundIds.UiTeleportOut, "localTeleport");
                     HandleLocalTeleportCompleted(local);
                     break;
                 case LocalTeleportUnconfirmedEvent unconfirmed:
@@ -384,7 +390,14 @@ namespace LibFopSLop.Avalonia.ViewModels
                     break;
 
                 case MoneyBalanceUpdatedEvent money:
+                {
+                    var previousBalance = Balance;
                     Balance = money.Balance.Amount;
+                    PlayBalanceChangeSound(previousBalance, money.Balance.Amount);
+                    break;
+                }
+                case SimHealthEvent health:
+                    HandleSimHealth(health);
                     break;
                 case ObjectPayPriceEvent payPrice:
                     HandleObjectPayPrice(payPrice);
@@ -470,8 +483,24 @@ namespace LibFopSLop.Avalonia.ViewModels
                 case HomeLocationUpdatedEvent home:
                     HandleHomeLocationUpdated(home);
                     break;
+                case CollisionAlertEvent collisionAlert:
+                    HandleCollisionAlert(collisionAlert);
+                    break;
+                case SoundTriggeredEvent soundTrigger:
+                    HandleSoundTrigger(soundTrigger.Sound);
+                    break;
+                case AttachedSoundEvent attachedSound:
+                    HandleAttachedSound(attachedSound);
+                    break;
+                case AttachedSoundGainChangedEvent attachedGain:
+                    HandleAttachedSoundGain(attachedGain);
+                    break;
+                case SoundPreloadRequestedEvent preload:
+                    HandleSoundPreload(preload);
+                    break;
                 case HoverHeightUpdatedEvent hover:
                     ApplySelfHoverPreference(hover.HoverHeight);
+                    OnSelfHoverPreferenceChanged();
                     break;
             }
         }
@@ -525,6 +554,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             RegionName = entered.Name;
             var previousRegionHandle = _renderRegionHandle;
             _renderRegionHandle = entered.RegionHandle;
+            EndRegionRestartOnRegionChange(entered.RegionHandle);
+            if (previousRegionHandle == 0 || _nextRegionEntryIsTeleport)
+            {
+                // LLTeleportHistory records the login location and teleport arrivals, not walking crossings.
+                BeginTeleportHistoryArrival(entered.RegionHandle, entered.Name);
+            }
             if (previousRegionHandle != entered.RegionHandle)
             {
                 lock (_avatarStateLock)
@@ -774,6 +809,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             ParcelName = string.IsNullOrWhiteSpace(parcel.Parcel.Name) ? "Unnamed parcel" : parcel.Parcel.Name;
             ParcelSummary = $"{parcel.Parcel.Area:N0} m²";
             CurrentParcel = parcel.Parcel;
+            OnParcelChangedForTeleportHistory(parcel.RegionHandle != 0
+                ? parcel.RegionHandle
+                : _session.Client?.Avatar.Location?.RegionHandle ?? 0);
             OnPropertyChanged(nameof(ParcelMusicText));
             if (_session.Client is { } parcelClient)
             {

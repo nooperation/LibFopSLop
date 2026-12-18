@@ -120,6 +120,12 @@ namespace LibFopSLop.Avalonia.World
         /// cref="WorldParticleSimulator.SyncEmitters"/>.
         /// </summary>
         public Guid OwnerId { get; init; }
+
+        /// <summary>
+        /// True when the source prim is itself an attachment (LLVOVolume::isAttachment). RenderAttachedParticles
+        /// off stops these sources (llviewerpartsim.cpp:756); the avatar's own loading-cloud source is not one.
+        /// </summary>
+        public bool IsAttachment { get; init; }
     }
 
     /// <summary>A scripted local point light in render coordinates with intensity folded into the colour.</summary>
@@ -130,6 +136,12 @@ namespace LibFopSLop.Avalonia.World
 
         /// <summary>True for a light on a moving object (calc_light_dist gives ACTIVE drawables priority).</summary>
         public bool IsMoving { get; init; }
+
+        /// <summary>
+        /// True when the source prim is itself an attachment (LLVOVolume::isAttachment: its own attachment state
+        /// is non-zero). RenderAttachedLights off drops these from the frame selection (pipeline.cpp:5620).
+        /// </summary>
+        public bool IsAttachment { get; init; }
     }
 
     /// <summary>One billboard vertex in render coordinates.</summary>

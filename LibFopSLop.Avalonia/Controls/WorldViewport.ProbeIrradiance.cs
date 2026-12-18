@@ -312,6 +312,12 @@ namespace LibFopSLop.Avalonia.Controls
             // next slot, or the main framebuffer at the end of the default-probe capture).
             api.BindFramebuffer(OpenGlApi.Framebuffer, 0);
             api.ActiveTexture(OpenGlApi.Texture0);
+            // Put the depth state back. Leaving GL_DEPTH_TEST off made the main pass that followed draw its static
+            // opaque geometry in material order without depth testing: near trees, facades and worn hair vanished
+            // behind farther buildings for one frame on every probe refresh (the reported flicker).
+            api.Enable(OpenGlApi.DepthTest);
+            api.DepthMask(true);
+            InvalidateBlendStateCache();
             _probeIrradianceUpdates++;
             Interlocked.Exchange(ref _probeIrradianceLastMilliseconds, (long)Stopwatch.GetElapsedTime(stageStart).TotalMilliseconds);
         }

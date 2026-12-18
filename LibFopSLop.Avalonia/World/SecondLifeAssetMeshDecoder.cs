@@ -18,6 +18,16 @@ namespace LibFopSLop.Avalonia.World
     /// <summary>A mesh asset header plus the compressed blocks fetched for it, as stored in the block cache.</summary>
     public sealed record SecondLifeMeshBlockSet(byte[] Header, IReadOnlyDictionary<string, byte[]> Blocks);
 
+    /// <summary>
+    /// A mesh's physics data (LLModel::Decomposition): convex hulls from the <c>physics_convex</c> block, its base hull
+    /// (BoundingVerts), and the <c>physics_mesh</c> triangles, all in the mesh's normalized domain.
+    /// </summary>
+    public sealed record SecondLifeMeshPhysics(
+        IReadOnlyList<Vector3[]> Hulls,
+        Vector3[] BaseHull,
+        Vector3[]? PhysicsMeshPositions,
+        uint[]? PhysicsMeshIndices);
+
     public static class SecondLifeAssetMeshDecoder
     {
         private const int MaximumDecodedBytes = 32 * 1024 * 1024;
@@ -242,8 +252,11 @@ namespace LibFopSLop.Avalonia.World
                 throw new FormatException("SculptTextureTooSmall");
             }
 
+            // Topology 0 (LL_SCULPT_TYPE_NONE, e.g. type 128 = none + mirror) is a valid sculpt: the official
+            // viewer still maps the texture onto the prim's path/profile with clamped edges and the non-sculpt
+            // normal rules (LLSculptParams::setSculptTexture accepts it; llvolume.cpp:3172-3240, 7308).
             var topology = (byte)(sculptType & 0x3F);
-            if (topology is < 1 or > 4)
+            if (topology > 4)
             {
                 throw new FormatException("SculptTopologyUnsupported");
             }
@@ -306,8 +319,11 @@ namespace LibFopSLop.Avalonia.World
                 throw new FormatException("SculptTextureTooSmall");
             }
 
+            // Topology 0 (LL_SCULPT_TYPE_NONE, e.g. type 128 = none + mirror) is a valid sculpt: the official
+            // viewer still maps the texture onto the prim's path/profile with clamped edges and the non-sculpt
+            // normal rules (LLSculptParams::setSculptTexture accepts it; llvolume.cpp:3172-3240, 7308).
             var topology = (byte)(sculptType & 0x3F);
-            if (topology is < 1 or > 4)
+            if (topology > 4)
             {
                 throw new FormatException("SculptTopologyUnsupported");
             }
@@ -366,6 +382,91 @@ namespace LibFopSLop.Avalonia.World
             var indices = BuildGridIndices(columns, rows);
             FillMissingNormals(positions, normals, indices);
             return new WorldObjectMesh(positions, normals, textureCoordinates, indices);
+        }
+
+        /// <summary>LLModel::Decomposition::fromLLSD (llmodel.cpp:1842-1940) for a compressed <c>physics_convex</c> block.</summary>
+        public static (IReadOnlyList<Vector3[]> Hulls, Vector3[] BaseHull) DecodeDecomposition(byte[] compressedBlock)
+        {
+            var decomposition = RequireMap(LlsdBinary.Read(Decompress(compressedBlock)));
+            var minimum = new Vector3(-0.5f);
+            var maximum = new Vector3(0.5f);
+            if (decomposition.Entries.ContainsKey("Min")
+                && TryReadVector3(decomposition, "Min", out var min)
+                && TryReadVector3(decomposition, "Max", out var max))
+            {
+                minimum = min;
+                maximum = max;
+            }
+
+            var range = maximum - minimum;
+            var hulls = new List<Vector3[]>();
+            var hullList = TryReadBinary(decomposition, "HullList");
+            var positions = TryReadBinary(decomposition, "Positions");
+            var cursor = 0;
+            foreach (var countByte in hullList)
+            {
+                var count = countByte == 0 ? 256 : countByte;
+                if ((cursor + count) * 6 > positions.Length)
+                {
+                    break;
+                }
+
+                var hull = new Vector3[count];
+                for (var point = 0; point < count; point++)
+                {
+                    hull[point] = DequantizePoint(positions, (cursor + point) * 6, minimum, range);
+                }
+
+                cursor += count;
+                hulls.Add(hull);
+            }
+
+            var bounding = TryReadBinary(decomposition, "BoundingVerts");
+            var baseHull = new Vector3[bounding.Length / 6];
+            for (var point = 0; point < baseHull.Length; point++)
+            {
+                baseHull[point] = DequantizePoint(bounding, point * 6, minimum, range);
+            }
+
+            return (hulls, baseHull);
+        }
+
+        /// <summary>The <c>physics_mesh</c> block: the same face format as a LOD block; only positions and triangles are kept.</summary>
+        public static (Vector3[] Positions, uint[] Indices) DecodePhysicsMesh(byte[] compressedBlock)
+        {
+            var faces = RequireArray(LlsdBinary.Read(Decompress(compressedBlock)));
+            var positions = new List<Vector3>();
+            var normals = new List<Vector3>();
+            var textureCoordinates = new List<Vector2>();
+            var materialSlots = new List<int>();
+            var indices = new List<uint>();
+            var jointIndices = new List<byte>();
+            var weights = new List<Vector4>();
+            var slot = 0;
+            foreach (var faceValue in faces.Items)
+            {
+                var currentSlot = slot++;
+                if (faceValue is not LlsdXml.Map face || face.Entries.ContainsKey("NoGeometry"))
+                {
+                    continue;
+                }
+
+                DecodeMeshFace(face, positions, normals, textureCoordinates, materialSlots, indices, jointIndices, weights, default, currentSlot);
+                if (positions.Count > MaximumVertices)
+                {
+                    throw new FormatException("MeshVertexLimitExceeded");
+                }
+            }
+
+            return (positions.ToArray(), indices.ToArray());
+        }
+
+        private static Vector3 DequantizePoint(ReadOnlySpan<byte> bytes, int offset, Vector3 minimum, Vector3 range)
+        {
+            return new Vector3(
+                (BinaryPrimitives.ReadUInt16LittleEndian(bytes.Slice(offset, 2)) / 65535f * range.X) + minimum.X,
+                (BinaryPrimitives.ReadUInt16LittleEndian(bytes.Slice(offset + 2, 2)) / 65535f * range.Y) + minimum.Y,
+                (BinaryPrimitives.ReadUInt16LittleEndian(bytes.Slice(offset + 4, 2)) / 65535f * range.Z) + minimum.Z);
         }
 
         private static (int Offset, int Size) FindLodBlock(LlsdXml.Map header, int payloadLength, int requestedLod)

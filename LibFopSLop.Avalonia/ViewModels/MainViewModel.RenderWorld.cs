@@ -166,7 +166,11 @@ namespace LibFopSLop.Avalonia.ViewModels
         private readonly WorldAnimationAssetService _worldAnimations = new();
         private readonly SecondLifeSelfWearableService _selfWearables = new(new WorldTextureAssetService());
         private readonly Dictionary<Guid, IReadOnlyList<WorldSurfaceMaterial>> _avatarAppearanceMaterials = new();
-        private readonly Dictionary<Guid, int> _textureDemand = [];
+        // Demand of the last completed LOD/demand pass, and the map the running pass fills. They swap when a
+        // pass completes, so diagnostics never read a half-built pass (it was cleared at each pass start and
+        // reported most textures as "unknown" while the ~1 s of slices ran).
+        private Dictionary<Guid, int> _textureDemand = [];
+        private Dictionary<Guid, int> _textureDemandBuilding = [];
         // Supplied by the window from the viewport: per-texture projected radius of geometry actually
         // submitted last frame (rebuilt once a second). When a texture is present the demand pass uses
         // this instead of the object-level radius estimate.
@@ -243,6 +247,10 @@ namespace LibFopSLop.Avalonia.ViewModels
         // Terse movement updates dominate a region flood; re-decoding their unchanged TextureEntry was
         // a large share of the per-update UI-thread cost.
         private readonly Dictionary<Guid, RenderMaterialCacheEntry> _renderMaterialCache = [];
+        private long _inactiveTextureLoadsSkipped;
+
+        /// <summary>Each peer's last rigged LOD, the hysteresis anchor for <see cref="SelectRenderMeshLod"/>.</summary>
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, int> _peerRiggedLods = new();
         private long _materialDecodes;
         private long _materialCacheHits;
 
@@ -252,7 +260,11 @@ namespace LibFopSLop.Avalonia.ViewModels
             int PropertyFaceCount,
             ObjectMaterialOverrideEvent? Override,
             Vector4 FallbackColor,
-            IReadOnlyList<WorldSurfaceMaterial> Materials);
+            IReadOnlyList<WorldSurfaceMaterial> Materials)
+        {
+            /// <summary>A face references a legacy material whose request had not finished at decode.</summary>
+            public bool LegacyPending { get; init; }
+        }
 
         /// <summary>
         /// Self-avatar parameters from the locally worn items (LLWearable::writeToAvatar). The appearance
@@ -267,6 +279,38 @@ namespace LibFopSLop.Avalonia.ViewModels
         private readonly Dictionary<Guid, IReadOnlyList<AvatarAnimationSignal>> _avatarAnimationSignals = new();
         private readonly Dictionary<Guid, int> _avatarAnimationRequestSequences = new();
         private readonly Dictionary<Guid, IReadOnlyList<AvatarAnimationSignal>> _avatarAnimationPending = new();
+        // The sex each avatar's last animation request remapped walk/run/sit for (SecondLifeMotionRemap).
+        private readonly Dictionary<Guid, bool> _avatarAnimationRemapFemale = new();
+        // LLWalkAdjustMotion per avatar; read by the parallel prepass only through AvatarParallelWork.WalkSpeed.
+        private readonly Dictionary<Guid, SecondLifeWalkAdjustState> _avatarWalkAdjust = new();
+        // LLVOAvatar::sInstances for updateTimeStep: the previous tick's avatar count.
+        private int _avatarWalkAdjustInstances;
+        private int _walkAdjustAnkleLeft = -2;
+        private readonly Dictionary<Guid, float> _avatarPixelAreas = new();
+        private readonly Dictionary<Guid, SecondLifeFlyAdjustState> _avatarFlyAdjust = new();
+        // Avatar angular velocity from object updates (LLVOAvatar::getCharacterAngularVelocity); kept off the scene object
+        // so the renderer does not dead-reckon avatar root rotation from it.
+        private readonly Dictionary<Guid, Vector3> _avatarAngularVelocities = new();
+        private volatile bool _idleMotionsEnabled = true;
+        private int _idleTorsoIndex = -1;
+        private int _idlePelvisIndex = -1;
+        private int _idleWristRightIndex = -1;
+        private readonly Dictionary<Guid, SecondLifeTargetingState> _avatarTargeting = new();
+        // LLKeyframeStandMotion foot planting (SecondLifeStandMotion) and the simulator foot planes it grounds against,
+        // stored in the scene frame (distance shifted by the region offset).
+        private readonly Dictionary<Guid, SecondLifeStandState> _avatarStand = new();
+        private readonly Dictionary<Guid, Vector4> _avatarFootPlanes = new();
+        private readonly Dictionary<Guid, SecondLifeFallState> _avatarFall = new();
+        private volatile bool _standMotionEnabled = true;
+        private int _standHipLeftIndex = -1;
+        private int _standKneeLeftIndex = -1;
+        private int _standAnkleLeftIndex = -1;
+        private int _standHipRightIndex = -1;
+        private int _standKneeRightIndex = -1;
+        private int _standAnkleRightIndex = -1;
+        private int _idleChestIndex = -1;
+        private int[] _breathePriorities = [];
+        private int _walkAdjustAnkleRight = -2;
         private readonly Dictionary<Guid, long> _avatarAnimationNextAttempt = new();
         private readonly Dictionary<Guid, AvatarLocomotion> _avatarLocomotion = new();
         // Per-object animation playback for animesh (ObjectAnimation). Palettes are rebuilt each tick
@@ -396,6 +440,20 @@ namespace LibFopSLop.Avalonia.ViewModels
         private readonly Dictionary<Guid, SecondLifeAvatarPhysicsController> _avatarPhysics = new();
         private readonly Dictionary<Guid, Matrix4x4[]> _avatarBodyPalettes = [];
         private readonly HashSet<Guid> _avatarPhysicsGeometryPending = [];
+        // System avatar mesh LOD (SecondLifeAvatarLod): the bucket each avatar last resolved to, and avatars whose
+        // body must be rebuilt at a new bucket. Read and written under _avatarStateLock.
+        private readonly Dictionary<Guid, int> _avatarLodBuckets = [];
+        private readonly HashSet<Guid> _avatarLodGeometryPending = [];
+        private int _avatarLodVisibleCount;
+        private long _avatarLodChanges;
+        private volatile bool _avatarLodEnabled = true;
+
+        /// <summary>Diagnostics: false pins every avatar to full-detail meshes (bucket 0); the tick rebuilds the bodies.</summary>
+        public void SetAvatarLodEnabled(bool enabled)
+        {
+            _avatarLodEnabled = enabled;
+        }
+        private const int MaximumAvatarLodRequestsPerTick = 8;
         // The Hand Pose last baked into each avatar's body geometry (LLKeyframeMotion's "Hand Pose"
         // data; LLHandMotion defaults to relaxed). Hands are visual-param morphs, so a pose change
         // rebuilds the body from the cached appearance.
@@ -548,9 +606,20 @@ namespace LibFopSLop.Avalonia.ViewModels
         private long _avatarTickRequestGeneration;
         private Guid _avatarTickRequestSelfId;
         private WorldCameraPose _avatarTickRequestCameraPose;
+        private float _avatarTickRequestPixelsPerRadian;
+        private bool _avatarTickRequestMouselook;
         private long _animationPumpMilliseconds;
         private long _animationPumpAllocatedBytes;
         private long _animationDroppedTicks;
+
+        // Animation-state events that arrived while the animation worker held _avatarStateLock for its tick. Only
+        // the latest set per avatar matters; the UI thread used to block on the lock for the whole tick (about 5%
+        // of its time while a crowded region streamed in).
+        private readonly Lock _deferredAnimationGate = new();
+        private readonly Dictionary<Guid, AvatarAnimationStateEvent> _deferredAnimationStates = [];
+        private readonly List<AvatarAnimationStateEvent> _deferredAnimationScratch = [];
+        private readonly Queue<Action> _deferredAvatarStateActions = new();
+        private long _animationStatesDeferred;
 
         // Per-thread scratch for the parallel avatar prepass (animation sampling + base pose build).
         // Shared state dictionaries stay owned by the serial tick phase under _avatarStateLock;
@@ -607,6 +676,13 @@ namespace LibFopSLop.Avalonia.ViewModels
             public SecondLifeJointOverrides JointOverrides;
             public AvatarPoseBuffers PoseBuffers;
             public AvatarAnimationPlayback? Playback;
+            public float WalkSpeed;
+            public IdleMotionFlags IdleMotions;
+            public double IdleSeconds;
+            public float FlyRoll;
+            public Quaternion TargetingRotation;
+            public SecondLifeStandState? Stand;
+            public SecondLifeFallState? Fall;
             public SecondLifeAnimationSample? Blended;
             public uint ActiveHandPose;
             public int HandPosePriority;
@@ -733,8 +809,15 @@ namespace LibFopSLop.Avalonia.ViewModels
                 SecondLifeAnimationSample? blended = null;
                 var activeHandPose = DefaultHandPose;
                 var handPosePriority = int.MinValue;
+                var torsoTaken = 0f;
+                var pelvisTaken = 0f;
                 if (work.Playback is { } playback)
                 {
+                    if ((work.IdleMotions & IdleMotionFlags.Breathe) != 0)
+                    {
+                        AddBreatheSample(work.IdleMotions, work.IdleSeconds, scratch.Rent(boneCount), scratch.Samples);
+                    }
+
                     foreach (var entry in playback.Animations)
                     {
                         var elapsed = (float)Stopwatch.GetElapsedTime(entry.StartedTimestamp, now).TotalSeconds;
@@ -744,7 +827,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                             continue;
                         }
 
-                        var weight = entry.Animation.GetBlendWeight(elapsed);
+                        var weight = EntryBlendWeight(entry, elapsed, work.Fall);
                         if (weight <= 0)
                         {
                             continue;
@@ -758,21 +841,30 @@ namespace LibFopSLop.Avalonia.ViewModels
                         }
 
                         var animationSample = scratch.Rent(boneCount);
-                        entry.Animation.SampleInto(skeleton, entry.Animation.ResolveTime(elapsed), animationSample);
+                        entry.Animation.SampleInto(skeleton, ResolveAnimationEntryTime(entry, elapsed, work.WalkSpeed), animationSample);
                         if (WorldAvatarOverlayBuilder.DebugIgnoreAnimationPositions == true)
                         {
                             Array.Clear(animationSample.Positions, 0, animationSample.Positions.Length);
                         }
 
+                        ApplyStandMotionSample(work.Stand, entry, animationSample);
+                        ApplyFallMotionSample(work.Fall, entry, elapsed, animationSample);
+
+                        var parallelPriorities = entry.Animation.GetJointPrioritiesCached(skeleton);
+                        torsoTaken += TorsoWeightTaken(work.IdleMotions, animationSample, parallelPriorities, weight);
+                        pelvisTaken += PelvisWeightTaken(work.IdleMotions, animationSample, parallelPriorities, weight);
                         scratch.Samples.Add((
                             animationSample,
-                            entry.Animation.GetJointPrioritiesCached(skeleton),
+                            parallelPriorities,
                             weight));
                     }
 
                     if (scratch.Samples.Count > 0)
                     {
                         SecondLifeAnimation.BlendInto(scratch.Samples, scratch.Blended);
+                        ApplyBodyNoise(work.IdleMotions, work.IdleSeconds, torsoTaken, scratch.Blended);
+                        ApplyFlyRoll(work.IdleMotions, work.FlyRoll, pelvisTaken, scratch.Blended);
+                        ApplyTargeting(work.IdleMotions, work.TargetingRotation, torsoTaken, scratch.Blended);
                         var output = GetAvatarBlendedSampleBuffer(work.AvatarId, boneCount);
                         lock (_avatarSampleLock)
                         {
@@ -901,7 +993,664 @@ namespace LibFopSLop.Avalonia.ViewModels
         private sealed record AvatarAnimationEntry(
             Guid Id,
             SecondLifeAnimation Animation,
-            long StartedTimestamp);
+            long StartedTimestamp,
+            SecondLifeWalkMotionClock? WalkClock = null);
+
+        /// <summary>
+        /// The keyframe time to sample: real time since start, except for LLKeyframeWalkMotion ids, whose private clock
+        /// runs at the avatar's Walk Speed (SecondLifeWalkAdjust).
+        /// </summary>
+        private static float ResolveAnimationEntryTime(AvatarAnimationEntry entry, float elapsed, float walkSpeed)
+            => entry.WalkClock is { } clock
+                ? entry.Animation.ResolveTime(clock.Advance(elapsed, walkSpeed, entry.Animation.Duration))
+                : entry.Animation.ResolveTime(elapsed);
+
+        [Flags]
+        private enum IdleMotionFlags : byte
+        {
+            None = 0,
+            BodyNoise = 1,
+            Breathe = 2,
+            FlyAdjust = 4,
+            Targeting = 8,
+        }
+
+        /// <summary>LLFlyAdjustMotion's priority: HIGHER, additive on the pelvis.</summary>
+        private const int FlyAdjustPriority = 3;
+
+        /// <summary>Diagnostics A/B switch for LLBodyNoiseMotion/LLBreatheMotionRot.</summary>
+        public void SetIdleMotionsEnabled(bool enabled) => _idleMotionsEnabled = enabled;
+
+        public bool IdleMotionsEnabled => _idleMotionsEnabled;
+
+        /// <summary>LLKeyframeStandMotion foot planting; off restores the stand animation's own leg rotations (A/B).</summary>
+        public void SetStandMotionEnabled(bool enabled) => _standMotionEnabled = enabled;
+
+        public bool StandMotionEnabled => _standMotionEnabled;
+
+        /// <summary>
+        /// Which idle motions run for an avatar this tick (SecondLifeIdleMotions): body noise for everyone without a
+        /// gun-aim signal, breathe for the self avatar outside mouselook; both from 10,000 px (last tick's area).
+        /// </summary>
+        private IdleMotionFlags GetIdleMotionFlags(Guid avatarId, bool isSelf)
+        {
+            if (_idleMotionsEnabled == false)
+            {
+                return IdleMotionFlags.None;
+            }
+
+            var flags = _avatarFlyAdjust.TryGetValue(avatarId, out var flyState) == true && flyState.Roll != 0f
+                ? IdleMotionFlags.FlyAdjust
+                : IdleMotionFlags.None;
+            var area = _avatarPixelAreas.GetValueOrDefault(avatarId);
+            var gunAim = IsGunAimSignalled(avatarId);
+            if (gunAim == true && area >= SecondLifeTargetingMotion.MinimumPixelArea && _avatarTargeting.ContainsKey(avatarId) == true)
+            {
+                flags |= IdleMotionFlags.Targeting;
+            }
+
+            // Mouselook stops the self body noise and breathe (llagentcamera.cpp:2326), not the targeting.
+            if (area >= SecondLifeIdleMotions.MinimumPixelArea && (isSelf == false || _avatarTickRequestMouselook == false))
+            {
+                if (gunAim == false)
+                {
+                    flags |= IdleMotionFlags.BodyNoise;
+                }
+
+                if (isSelf == true)
+                {
+                    flags |= IdleMotionFlags.Breathe;
+                }
+            }
+
+            return flags;
+        }
+
+        private bool IsGunAimSignalled(Guid avatarId)
+        {
+            if (_avatarAnimationSignals.TryGetValue(avatarId, out var signals) == false)
+            {
+                return false;
+            }
+
+            for (var index = 0; index < signals.Count; index++)
+            {
+                if (SecondLifeIdleMotions.IsGunAim(signals[index].Id) == true)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// LLTargetingMotion for one freshly posed avatar: while a gun-aim animation is signalled, measure the torso and
+        /// right wrist of the pose just built against the LOOK_AT direction and update the additive torso rotation the
+        /// next pose applies. Without a LOOK_AT row the rotation holds, as upstream returns early without LookAtPoint.
+        /// </summary>
+        private void UpdateAvatarTargeting(WorldSceneObject avatar, SecondLifeSkeletonPose pose, float pixelArea, long now)
+        {
+            if (_idleMotionsEnabled == false
+                || pixelArea < SecondLifeTargetingMotion.MinimumPixelArea
+                || IsGunAimSignalled(avatar.Id) == false)
+            {
+                _avatarTargeting.Remove(avatar.Id);
+                return;
+            }
+
+            if (_avatarTargeting.TryGetValue(avatar.Id, out var state) == false)
+            {
+                _avatarTargeting[avatar.Id] = new SecondLifeTargetingState { LastTimestamp = now };
+                return;
+            }
+
+            var deltaSeconds = (float)Stopwatch.GetElapsedTime(state.LastTimestamp, now).TotalSeconds;
+            state.LastTimestamp = now;
+            var rotations = pose.WorldRotations;
+            if ((uint)_idleTorsoIndex >= (uint)rotations.Length
+                || (uint)_idleWristRightIndex >= (uint)rotations.Length
+                || TryResolveLookAtDirection(avatar, out var lookAt) == false)
+            {
+                return;
+            }
+
+            state.Rotation = SecondLifeTargetingMotion.Update(
+                state.Rotation,
+                lookAt,
+                Quaternion.CreateFromRotationMatrix(rotations[_idleTorsoIndex]),
+                Quaternion.CreateFromRotationMatrix(rotations[_idleWristRightIndex]),
+                Quaternion.CreateFromRotationMatrix(pose.LocalRotations[_idleTorsoIndex]),
+                deltaSeconds);
+        }
+
+        /// <summary>
+        /// LLKeyframeFallMotion::onActivate on the main thread: when a standup entry first appears (or restarts), capture
+        /// the ground-normal tilt under the avatar and the landing-speed ease-in for the samplers. Null without standup.
+        /// </summary>
+        private SecondLifeFallState? PrepareFallState(WorldSceneObject avatar, AvatarAnimationPlayback? playback, bool isSelf)
+        {
+            if (playback is null)
+            {
+                return null;
+            }
+
+            AvatarAnimationEntry? standup = null;
+            foreach (var entry in playback.Animations)
+            {
+                if (entry.Id == SecondLifeFallMotion.StandupId)
+                {
+                    standup = entry;
+                    break;
+                }
+            }
+
+            if (standup is null)
+            {
+                _avatarFall.Remove(avatar.Id);
+                return null;
+            }
+
+            if (_avatarFall.TryGetValue(avatar.Id, out var state) == true && state.StartedTimestamp == standup.StartedTimestamp)
+            {
+                return state;
+            }
+
+            state ??= new SecondLifeFallState();
+            _avatarFall[avatar.Id] = state;
+            state.StartedTimestamp = standup.StartedTimestamp;
+            state.EaseIn = SecondLifeFallMotion.EaseIn(GetCharacterVelocity(avatar, isSelf).Z);
+
+            // getGround at the character position, with the normal brought into the avatar frame.
+            var rotation = Quaternion.Normalize(avatar.Rotation);
+            var position = avatar.Position;
+            var normal = Vector3.UnitZ;
+            if (RenderScene.TryGetLandHeight(position.X, position.Y, out var landHeight) == true)
+            {
+                var footPlane = _avatarFootPlanes.TryGetValue(avatar.Id, out var plane) == true ? plane : Vector4.Zero;
+                normal = SecondLifeStandMotion.ResolveGround(
+                    position, landHeight, LandNormalAt(position.X, position.Y, landHeight), footPlane).Normal;
+            }
+
+            state.GroundRotation = SecondLifeFallMotion.GroundRotation(Vector3.Transform(normal, Quaternion.Conjugate(rotation)));
+            return state;
+        }
+
+        private static float EntryBlendWeight(AvatarAnimationEntry entry, float elapsed, SecondLifeFallState? fall)
+            => fall is not null && entry.Id == SecondLifeFallMotion.StandupId && fall.StartedTimestamp == entry.StartedTimestamp
+                ? entry.Animation.GetBlendWeight(elapsed, fall.EaseIn)
+                : entry.Animation.GetBlendWeight(elapsed);
+
+        /// <summary>LLKeyframeFallMotion::onUpdate: tilt the standup's pelvis state from the ground normal back to upright.</summary>
+        private void ApplyFallMotionSample(SecondLifeFallState? fall, AvatarAnimationEntry entry, float elapsed, SecondLifeAnimationSample sample)
+        {
+            if (fall is null
+                || entry.Id != SecondLifeFallMotion.StandupId
+                || fall.StartedTimestamp != entry.StartedTimestamp
+                || (uint)_idlePelvisIndex >= (uint)sample.Rotations.Length
+                || sample.Rotations[_idlePelvisIndex] is not { } pelvis)
+            {
+                return;
+            }
+
+            sample.Rotations[_idlePelvisIndex] = SecondLifeFallMotion.ApplyToPelvis(
+                pelvis,
+                fall.GroundRotation,
+                SecondLifeFallMotion.SlerpAmount(elapsed, entry.Animation.Duration));
+        }
+
+        private SecondLifeStandState? GetStandState(Guid avatarId)
+        {
+            if (_standMotionEnabled == false)
+            {
+                _avatarStand.Remove(avatarId);
+                return null;
+            }
+
+            if (_avatarStand.TryGetValue(avatarId, out var state) == false)
+            {
+                state = new SecondLifeStandState();
+                _avatarStand[avatarId] = state;
+            }
+
+            return state;
+        }
+
+        /// <summary>
+        /// LLKeyframeStandMotion's joint states inside the blend: record the stand motion's keyframe hip/knee/ankle
+        /// rotations for the next solve, then replace them with the last solve so priorities and fades blend the
+        /// planted legs exactly as upstream blends the motion's own states. Runs on animation workers; it touches only
+        /// this avatar's state, which the main thread reads after the prepass joins.
+        /// </summary>
+        private void ApplyStandMotionSample(SecondLifeStandState? stand, AvatarAnimationEntry entry, SecondLifeAnimationSample sample)
+        {
+            if (stand is null || stand.KeySampled == true || SecondLifeStandMotion.IsStandMotion(entry.Id) == false)
+            {
+                return;
+            }
+
+            var rotations = sample.Rotations;
+            var length = (uint)rotations.Length;
+            if ((uint)_standHipLeftIndex >= length || (uint)_standKneeLeftIndex >= length || (uint)_standAnkleLeftIndex >= length
+                || (uint)_standHipRightIndex >= length || (uint)_standKneeRightIndex >= length || (uint)_standAnkleRightIndex >= length
+                || rotations[_standHipLeftIndex] is not { } hipLeft
+                || rotations[_standKneeLeftIndex] is not { } kneeLeft
+                || rotations[_standAnkleLeftIndex] is not { } ankleLeft
+                || rotations[_standHipRightIndex] is not { } hipRight
+                || rotations[_standKneeRightIndex] is not { } kneeRight
+                || rotations[_standAnkleRightIndex] is not { } ankleRight)
+            {
+                // LLKeyframeStandMotion::onInitialize fails without all six leg states.
+                return;
+            }
+
+            if (stand.StandId != entry.Id || stand.StartedTimestamp != entry.StartedTimestamp)
+            {
+                // onActivate: a (re)started stand counts frames again and recaptures its base pose.
+                stand.StandId = entry.Id;
+                stand.StartedTimestamp = entry.StartedTimestamp;
+                stand.Frame = 0;
+                stand.HasResult = false;
+            }
+
+            stand.KeyHipLeft = hipLeft;
+            stand.KeyKneeLeft = kneeLeft;
+            stand.KeyAnkleLeft = ankleLeft;
+            stand.KeyHipRight = hipRight;
+            stand.KeyKneeRight = kneeRight;
+            stand.KeyAnkleRight = ankleRight;
+            stand.KeySampled = true;
+            if (stand.HasResult == true)
+            {
+                rotations[_standHipLeftIndex] = stand.HipLeft;
+                rotations[_standKneeLeftIndex] = stand.KneeLeft;
+                rotations[_standAnkleLeftIndex] = stand.AnkleLeft;
+                rotations[_standHipRightIndex] = stand.HipRight;
+                rotations[_standKneeRightIndex] = stand.KneeRight;
+                rotations[_standAnkleRightIndex] = stand.AnkleRight;
+            }
+        }
+
+        /// <summary>
+        /// LLKeyframeStandMotion::onUpdate for one freshly posed avatar: skip two frames, capture the hip/knee base pose
+        /// on the third, then ground each keyframe ankle (land or foot plane) and solve both legs. The next tick's
+        /// sampling substitutes the result into the stand motion's joint states.
+        /// </summary>
+        private void UpdateAvatarStandMotion(WorldSceneObject avatar, SecondLifeSkeletonPose pose, float pixelArea)
+        {
+            if (_avatarStand.TryGetValue(avatar.Id, out var stand) == false)
+            {
+                return;
+            }
+
+            if (stand.KeySampled == false)
+            {
+                // No stand motion played this tick: it deactivated.
+                stand.StandId = Guid.Empty;
+                stand.StartedTimestamp = 0;
+                stand.Frame = 0;
+                stand.HasResult = false;
+                return;
+            }
+
+            stand.KeySampled = false;
+            var bones = (uint)pose.WorldPositions.Length;
+            if (avatar.ParentLocalId != 0
+                || pixelArea < SecondLifeStandMotion.MinimumPixelArea
+                || (uint)_idlePelvisIndex >= bones
+                || (uint)_standAnkleLeftIndex >= bones
+                || (uint)_standAnkleRightIndex >= bones)
+            {
+                return;
+            }
+
+            if (stand.Frame < SecondLifeStandMotion.SetupFrame)
+            {
+                stand.Frame++;
+                return;
+            }
+
+            if (stand.Frame == SecondLifeStandMotion.SetupFrame)
+            {
+                // LLJointSolverRP3::setupJoints: the solve always restarts from this frame's hip and knee.
+                stand.HipLeftBase = stand.KeyHipLeft;
+                stand.KneeLeftBase = stand.KeyKneeLeft;
+                stand.HipRightBase = stand.KeyHipRight;
+                stand.KneeRightBase = stand.KeyKneeRight;
+                stand.Frame++;
+            }
+
+            var pelvisWorld = Quaternion.Normalize(Quaternion.CreateFromRotationMatrix(pose.WorldRotations[_idlePelvisIndex]));
+            var footPlane = _avatarFootPlanes.TryGetValue(avatar.Id, out var plane) == true ? plane : Vector4.Zero;
+            (stand.HipLeft, stand.KneeLeft, stand.AnkleLeft) = SolveStandLeg(
+                avatar, pose, pelvisWorld, footPlane,
+                _standHipLeftIndex, _standKneeLeftIndex, _standAnkleLeftIndex,
+                stand.HipLeftBase, stand.KneeLeftBase, stand.KeyHipLeft, stand.KeyKneeLeft, stand.KeyAnkleLeft,
+                SecondLifeStandMotion.LeftBAxis, out stand.LeftDrop);
+            (stand.HipRight, stand.KneeRight, stand.AnkleRight) = SolveStandLeg(
+                avatar, pose, pelvisWorld, footPlane,
+                _standHipRightIndex, _standKneeRightIndex, _standAnkleRightIndex,
+                stand.HipRightBase, stand.KneeRightBase, stand.KeyHipRight, stand.KeyKneeRight, stand.KeyAnkleRight,
+                SecondLifeStandMotion.RightBAxis, out stand.RightDrop);
+            stand.HasResult = true;
+        }
+
+        private (Quaternion Hip, Quaternion Knee, Quaternion Ankle) SolveStandLeg(
+            WorldSceneObject avatar,
+            SecondLifeSkeletonPose pose,
+            Quaternion pelvisWorld,
+            Vector4 footPlane,
+            int hip,
+            int knee,
+            int ankle,
+            Quaternion hipBase,
+            Quaternion kneeBase,
+            Quaternion keyHip,
+            Quaternion keyKnee,
+            Quaternion keyAnkle,
+            Vector3 bAxis,
+            out float drop)
+        {
+            // The motion's private hip/knee/ankle chain: the posed hip, the joints' (scaled) offsets, keyframe rotations.
+            var hipPosition = pose.WorldPositions[hip];
+            var kneeOffset = pose.LocalPositions[knee] * pose.LocalScales[hip];
+            var ankleOffset = pose.LocalPositions[ankle] * pose.LocalScales[knee];
+            var hipWorld = SecondLifeConstraintSolver.ComposeRow(keyHip, pelvisWorld);
+            var kneeWorld = SecondLifeConstraintSolver.ComposeRow(keyKnee, hipWorld);
+            var ankleLocal = hipPosition + Vector3.Transform(kneeOffset, hipWorld) + Vector3.Transform(ankleOffset, kneeWorld);
+
+            // getGround in the scene frame; outside any region the official returns the segment midpoint (the ankle).
+            var rotation = Quaternion.Normalize(avatar.Rotation);
+            var origin = avatar.Position + new Vector3(0f, 0f, avatar.AvatarHoverHeight);
+            var scene = origin + Vector3.Transform(ankleLocal, rotation);
+            var goal = ankleLocal;
+            var normal = Vector3.UnitZ;
+            if (RenderScene.TryGetLandHeight(scene.X, scene.Y, out var landHeight) == true)
+            {
+                var (ground, groundNormal) = SecondLifeStandMotion.ResolveGround(
+                    scene, landHeight, LandNormalAt(scene.X, scene.Y, landHeight), footPlane);
+                var inverse = Quaternion.Conjugate(rotation);
+                goal = Vector3.Transform(ground - origin, inverse);
+                normal = Vector3.Transform(groundNormal, inverse);
+            }
+            else
+            {
+                normal = Vector3.Transform(Vector3.UnitZ, Quaternion.Conjugate(rotation));
+            }
+
+            drop = ankleLocal.Z - goal.Z;
+            return SecondLifeStandMotion.SolveLeg(
+                pelvisWorld, hipPosition, hipBase, kneeBase, kneeOffset, ankleOffset, keyAnkle, goal, normal, bAxis);
+        }
+
+        /// <summary>The land normal from central height differences 0.25 m apart (LLWorld::resolveLandNormalGlobal).</summary>
+        private Vector3 LandNormalAt(float x, float y, float height)
+        {
+            const float epsilon = 0.25f;
+            var left = RenderScene.TryGetLandHeight(x - epsilon, y, out var leftHeight) ? leftHeight : height;
+            var right = RenderScene.TryGetLandHeight(x + epsilon, y, out var rightHeight) ? rightHeight : height;
+            var down = RenderScene.TryGetLandHeight(x, y - epsilon, out var downHeight) ? downHeight : height;
+            var up = RenderScene.TryGetLandHeight(x, y + epsilon, out var upHeight) ? upHeight : height;
+            return Vector3.Normalize(new Vector3(
+                -(right - left) / (2f * epsilon),
+                -(up - down) / (2f * epsilon),
+                1f));
+        }
+
+        private Quaternion GetTargetingRotation(Guid avatarId)
+            => _avatarTargeting.TryGetValue(avatarId, out var state) == true ? state.Rotation : Quaternion.Identity;
+
+        /// <summary>LLTargetingMotion's additive torso rotation, sharing body noise's leftover-weight rule (they never run together).</summary>
+        private void ApplyTargeting(IdleMotionFlags flags, Quaternion rotation, float torsoTaken, SecondLifeAnimationSample blended)
+        {
+            if ((flags & IdleMotionFlags.Targeting) == 0
+                || torsoTaken >= 1f
+                || (uint)_idleTorsoIndex >= (uint)blended.Rotations.Length)
+            {
+                return;
+            }
+
+            blended.Rotations[_idleTorsoIndex] = SecondLifeIdleMotions.ApplyAdditive(
+                blended.Rotations[_idleTorsoIndex],
+                rotation,
+                1f - torsoTaken);
+        }
+
+        /// <summary>
+        /// Motion time for the idle motions: upstream starts them when the avatar is created, so each avatar gets its own
+        /// fixed phase (from its id) on one shared clock instead of per-avatar state.
+        /// </summary>
+        private static double IdleMotionSeconds(Guid avatarId, long now)
+            => now / (double)Stopwatch.Frequency + (avatarId.GetHashCode() & 0x3FF) * 1.25;
+
+        /// <summary>LLBreatheMotionRot as a chest-only sample at MEDIUM priority, first in order so newer motions win ties.</summary>
+        private void AddBreatheSample(
+            IdleMotionFlags flags,
+            double seconds,
+            SecondLifeAnimationSample buffer,
+            List<(SecondLifeAnimationSample Sample, int[] Priorities, float Weight)> samples)
+        {
+            if ((flags & IdleMotionFlags.Breathe) == 0 || _idleChestIndex < 0 || _idleChestIndex >= buffer.Rotations.Length)
+            {
+                return;
+            }
+
+            Array.Clear(buffer.Rotations);
+            Array.Clear(buffer.Positions);
+            buffer.Rotations[_idleChestIndex] = SecondLifeIdleMotions.Breathe(seconds);
+            samples.Add((buffer, _breathePriorities, 1f));
+        }
+
+        /// <summary>The torso weight a HIGH-or-higher normal state claims ahead of the additive body noise.</summary>
+        private float TorsoWeightTaken(IdleMotionFlags flags, SecondLifeAnimationSample sample, int[] priorities, float weight)
+            => (flags & (IdleMotionFlags.BodyNoise | IdleMotionFlags.Targeting)) != 0
+                ? JointWeightTaken(_idleTorsoIndex, SecondLifeIdleMotions.HighPriority, sample, priorities, weight)
+                : 0f;
+
+        /// <summary>The pelvis weight a HIGHER-or-higher normal state claims ahead of the additive fly banking.</summary>
+        private float PelvisWeightTaken(IdleMotionFlags flags, SecondLifeAnimationSample sample, int[] priorities, float weight)
+            => (flags & IdleMotionFlags.FlyAdjust) != 0
+                ? JointWeightTaken(_idlePelvisIndex, FlyAdjustPriority, sample, priorities, weight)
+                : 0f;
+
+        private static float JointWeightTaken(int bone, int minimumPriority, SecondLifeAnimationSample sample, int[] priorities, float weight)
+            => (uint)bone < (uint)priorities.Length
+                && priorities[bone] >= minimumPriority
+                && sample.Rotations[bone] is not null
+                    ? Math.Clamp(weight, 0f, 1f)
+                    : 0f;
+
+        /// <summary>LLFlyAdjustMotion: pelvis roll about its own Z (the flight axis once a fly pose pitches it forward).</summary>
+        private void ApplyFlyRoll(IdleMotionFlags flags, float roll, float pelvisTaken, SecondLifeAnimationSample blended)
+        {
+            if ((flags & IdleMotionFlags.FlyAdjust) == 0
+                || pelvisTaken >= 1f
+                || (uint)_idlePelvisIndex >= (uint)blended.Rotations.Length)
+            {
+                return;
+            }
+
+            blended.Rotations[_idlePelvisIndex] = SecondLifeIdleMotions.ApplyAdditive(
+                blended.Rotations[_idlePelvisIndex],
+                Quaternion.CreateFromAxisAngle(Vector3.UnitZ, roll),
+                1f - pelvisTaken);
+        }
+
+        private float GetFlyRoll(Guid avatarId)
+            => _avatarFlyAdjust.TryGetValue(avatarId, out var state) == true ? state.Roll : 0f;
+
+        private void ApplyBodyNoise(IdleMotionFlags flags, double seconds, float torsoTaken, SecondLifeAnimationSample blended)
+        {
+            if ((flags & IdleMotionFlags.BodyNoise) == 0
+                || torsoTaken >= 1f
+                || (uint)_idleTorsoIndex >= (uint)blended.Rotations.Length)
+            {
+                return;
+            }
+
+            blended.Rotations[_idleTorsoIndex] = SecondLifeIdleMotions.ApplyAdditive(
+                blended.Rotations[_idleTorsoIndex],
+                SecondLifeIdleMotions.BodyNoise(seconds),
+                1f - torsoTaken);
+        }
+
+        private void EnsureIdleMotionBones(SecondLifeSkeleton skeleton)
+        {
+            if (_breathePriorities.Length == skeleton.Bones.Count)
+            {
+                return;
+            }
+
+            _idleTorsoIndex = skeleton.IndexOf("mTorso");
+            _idlePelvisIndex = skeleton.IndexOf("mPelvis");
+            _idleWristRightIndex = skeleton.IndexOf("mWristRight");
+            _idleChestIndex = skeleton.IndexOf("mChest");
+            _standHipLeftIndex = skeleton.IndexOf("mHipLeft");
+            _standKneeLeftIndex = skeleton.IndexOf("mKneeLeft");
+            _standAnkleLeftIndex = skeleton.IndexOf("mAnkleLeft");
+            _standHipRightIndex = skeleton.IndexOf("mHipRight");
+            _standKneeRightIndex = skeleton.IndexOf("mKneeRight");
+            _standAnkleRightIndex = skeleton.IndexOf("mAnkleRight");
+            var priorities = new int[skeleton.Bones.Count];
+            Array.Fill(priorities, int.MinValue);
+            if (_idleChestIndex >= 0)
+            {
+                priorities[_idleChestIndex] = SecondLifeIdleMotions.MediumPriority;
+            }
+
+            _breathePriorities = priorities;
+        }
+
+        private float GetAvatarWalkSpeed(Guid avatarId)
+            => _avatarWalkAdjust.TryGetValue(avatarId, out var state) == true ? state.WalkSpeed : 1f;
+
+        /// <summary>
+        /// LLWalkAdjustMotion for one freshly posed avatar: active while a walk/run/turn/crouchwalk is signalled (and, for
+        /// others, while updateTimeStep keeps the servo), measuring the ankles of the pose just built. The resulting Walk
+        /// Speed drives the walk clocks on the avatar's next pose.
+        /// </summary>
+        private void UpdateAvatarWalkAdjust(
+            WorldSceneObject avatar,
+            SecondLifeSkeleton skeleton,
+            SecondLifeSkeletonPose pose,
+            bool isSelf,
+            float pixelArea,
+            long now)
+        {
+            var walkSignalled = false;
+            if (_avatarAnimationSignals.TryGetValue(avatar.Id, out var signals) == true)
+            {
+                for (var index = 0; index < signals.Count; index++)
+                {
+                    if (SecondLifeWalkAdjust.StartsWalkAdjust(signals[index].Id) == true)
+                    {
+                        walkSignalled = true;
+                        break;
+                    }
+                }
+            }
+
+            UpdateAvatarFlyAdjust(avatar, isSelf, walkSignalled, pixelArea, now);
+            var active = walkSignalled == true
+                && SecondLifeWalkAdjust.AllowedFor(isSelf, _avatarWalkAdjustInstances, pixelArea) == true;
+            if (active == false)
+            {
+                if (_avatarWalkAdjust.TryGetValue(avatar.Id, out var inactive) == true)
+                {
+                    SecondLifeWalkAdjust.Deactivate(inactive);
+                }
+
+                return;
+            }
+
+            if (_walkAdjustAnkleLeft == -2)
+            {
+                _walkAdjustAnkleLeft = skeleton.IndexOf("mAnkleLeft");
+                _walkAdjustAnkleRight = skeleton.IndexOf("mAnkleRight");
+            }
+
+            var positions = pose.WorldPositions;
+            if ((uint)_walkAdjustAnkleLeft >= (uint)positions.Length || (uint)_walkAdjustAnkleRight >= (uint)positions.Length)
+            {
+                return;
+            }
+
+            var rotation = avatar.Rotation.LengthSquared() < 0.000001f ? Quaternion.Identity : Quaternion.Normalize(avatar.Rotation);
+            var left = Vector3.Transform(positions[_walkAdjustAnkleLeft], rotation);
+            var right = Vector3.Transform(positions[_walkAdjustAnkleRight], rotation);
+            var left2 = new Vector2(left.X, left.Y);
+            var right2 = new Vector2(right.X, right.Y);
+            if (_avatarWalkAdjust.TryGetValue(avatar.Id, out var state) == false)
+            {
+                state = new SecondLifeWalkAdjustState();
+                _avatarWalkAdjust[avatar.Id] = state;
+            }
+
+            if (state.Active == false)
+            {
+                SecondLifeWalkAdjust.Activate(state, left2, right2);
+                state.LastTimestamp = now;
+                return;
+            }
+
+            var deltaSeconds = (float)Stopwatch.GetElapsedTime(state.LastTimestamp, now).TotalSeconds;
+            state.LastTimestamp = now;
+            SecondLifeWalkAdjust.Update(state, GetCharacterVelocity(avatar, isSelf), rotation, left2, right2, deltaSeconds);
+        }
+
+        /// <summary>
+        /// LLVOAvatar::getCharacterVelocity. The self scene object carries no velocity (its presentation is
+        /// client-driven, not dead-reckoned), so the self avatar reads the simulator-reported agent velocity.
+        /// </summary>
+        private Vector3 GetCharacterVelocity(WorldSceneObject avatar, bool isSelf)
+        {
+            if (isSelf == false)
+            {
+                return avatar.Velocity;
+            }
+
+            try
+            {
+                return _session.Client?.Avatar.Motion?.Velocity ?? Vector3.Zero;
+            }
+            catch (InvalidOperationException)
+            {
+                return Vector3.Zero;
+            }
+        }
+
+        /// <summary>
+        /// LLFlyAdjustMotion: active while in the air, not sitting and no walk animation is signalled
+        /// (processAnimationStateChanges, llvoavatar.cpp:6177-6190). In the air is the feet more than 0.25 m above the land
+        /// under the avatar (updateCharacter's FOOT_GROUND_COLLISION_TOLERANCE test, without the object ground). The roll
+        /// it produces is applied to the pelvis on the avatar's next pose.
+        /// </summary>
+        private void UpdateAvatarFlyAdjust(WorldSceneObject avatar, bool isSelf, bool walkSignalled, float pixelArea, long now)
+        {
+            var inAir = walkSignalled == false
+                && avatar.ParentLocalId == 0
+                && pixelArea >= SecondLifeWalkAdjust.FlyAdjustMinimumPixelArea
+                && (RenderScene.TryGetLandHeight(avatar.Position.X, avatar.Position.Y, out var land) == false
+                    || avatar.Position.Z - 0.5f * avatar.Scale.Z - land > SecondLifeWalkAdjust.FootGroundTolerance);
+            if (inAir == false)
+            {
+                _avatarFlyAdjust.Remove(avatar.Id);
+                return;
+            }
+
+            if (_avatarFlyAdjust.TryGetValue(avatar.Id, out var state) == false)
+            {
+                // onActivate: roll 0.
+                _avatarFlyAdjust[avatar.Id] = new SecondLifeFlyAdjustState { LastTimestamp = now };
+                return;
+            }
+
+            var deltaSeconds = (float)Stopwatch.GetElapsedTime(state.LastTimestamp, now).TotalSeconds;
+            state.LastTimestamp = now;
+            var speed = GetCharacterVelocity(avatar, isSelf).Length();
+            var yawRate = _avatarAngularVelocities.TryGetValue(avatar.Id, out var angular) == true ? angular.Z : 0f;
+            state.Roll = SecondLifeWalkAdjust.NextFlyRoll(state.Roll, SecondLifeWalkAdjust.FlyTargetRoll(speed, yawRate), deltaSeconds);
+        }
 
         private sealed record AvatarAnimationPlayback(
             IReadOnlyList<AvatarAnimationEntry> Animations);
@@ -950,12 +1699,14 @@ namespace LibFopSLop.Avalonia.ViewModels
             foreach (var (avatarId, signals) in _avatarAnimationSignals)
             {
                 var locomotion = _avatarLocomotion.GetValueOrDefault(avatarId);
-                var baseId = locomotion switch
-                {
-                    AvatarLocomotion.Walk => AnimationsClient.WalkAnimationId,
-                    AvatarLocomotion.Run => AnimationsClient.RunAnimationId,
-                    _ => AnimationsClient.StandAnimationId,
-                };
+                var baseId = SecondLifeMotionRemap.Remap(
+                    locomotion switch
+                    {
+                        AvatarLocomotion.Walk => AnimationsClient.WalkAnimationId,
+                        AvatarLocomotion.Run => AnimationsClient.RunAnimationId,
+                        _ => AnimationsClient.StandAnimationId,
+                    },
+                    _avatarAnimationRemapFemale.GetValueOrDefault(avatarId, true));
                 var playback = _avatarAnimationPlaybacks.TryGetValue(avatarId, out var entries)
                     ? entries.Animations.Select(entry => new
                     {
@@ -976,6 +1727,61 @@ namespace LibFopSLop.Avalonia.ViewModels
                         sourceObjectId = signal.SourceObjectId,
                     }).ToArray(),
                     playback,
+                    // LLWalkAdjustMotion: the Walk Speed that drives this avatar's keyframe walk clocks.
+                    // LLKeyframeStandMotion: the solve's frame counter and how far each foot's ground target sits below
+                    // the stand keyframe's ankle (positive = the leg reaches down).
+                    stand = _avatarStand.TryGetValue(avatarId, out var stand) == true && stand.StandId != Guid.Empty
+                        ? new
+                        {
+                            standId = stand.StandId,
+                            frame = stand.Frame,
+                            solved = stand.HasResult,
+                            leftDrop = Math.Round(stand.LeftDrop, 4),
+                            rightDrop = Math.Round(stand.RightDrop, 4),
+                            footPlane = _avatarFootPlanes.TryGetValue(avatarId, out var plane) == true
+                                ? new[] { Math.Round(plane.X, 4), Math.Round(plane.Y, 4), Math.Round(plane.Z, 4), Math.Round(plane.W, 3) }
+                                : null,
+                        }
+                        : null,
+                    // LLKeyframeFallMotion (standup): the activation ease-in and the ground tilt it rises out of.
+                    fall = _avatarFall.TryGetValue(avatarId, out var fall) == true
+                        ? new
+                        {
+                            easeIn = fall.EaseIn,
+                            tiltDegrees = Math.Round(2.0 * Math.Acos(Math.Clamp(Math.Abs(fall.GroundRotation.W), 0f, 1f)) * 180.0 / Math.PI, 2),
+                        }
+                        : null,
+                    walkAdjust = _avatarWalkAdjust.TryGetValue(avatarId, out var walkAdjust) == true
+                        ? new
+                        {
+                            active = walkAdjust.Active,
+                            walkSpeed = Math.Round(walkAdjust.WalkSpeed, 3),
+                            adjustedSpeed = Math.Round(walkAdjust.AdjustedSpeed, 3),
+                        }
+                        : null,
+                    // LLBodyNoiseMotion/LLBreatheMotionRot: which run, and the torso/chest priority each playing
+                    // animation claims (torso >= 2 at full weight hides the noise; chest >= 1 hides breathe).
+                    idle = new
+                    {
+                        flags = GetIdleMotionFlags(avatarId, avatarId == selfId).ToString(),
+                        pixelArea = Math.Round(_avatarPixelAreas.GetValueOrDefault(avatarId)),
+                        flyRoll = _avatarFlyAdjust.TryGetValue(avatarId, out var flyAdjust) == true ? Math.Round(flyAdjust.Roll, 4) : (double?)null,
+                        targetingDegrees = _avatarTargeting.TryGetValue(avatarId, out var targeting) == true
+                            ? Math.Round(2.0 * Math.Acos(Math.Clamp(Math.Abs(targeting.Rotation.W), 0f, 1f)) * 180.0 / Math.PI, 2)
+                            : (double?)null,
+                        torsoPriorities = entries?.Animations
+                            .Select(entry => (uint)_idleTorsoIndex < (uint)entry.Animation.GetJointPrioritiesCached(SecondLifeAvatarGeometryBuilder.Skeleton).Length
+                                ? entry.Animation.GetJointPrioritiesCached(SecondLifeAvatarGeometryBuilder.Skeleton)[_idleTorsoIndex]
+                                : int.MinValue)
+                            .Where(priority => priority != int.MinValue)
+                            .ToArray(),
+                        chestPriorities = entries?.Animations
+                            .Select(entry => (uint)_idleChestIndex < (uint)entry.Animation.GetJointPrioritiesCached(SecondLifeAvatarGeometryBuilder.Skeleton).Length
+                                ? entry.Animation.GetJointPrioritiesCached(SecondLifeAvatarGeometryBuilder.Skeleton)[_idleChestIndex]
+                                : int.MinValue)
+                            .Where(priority => priority != int.MinValue)
+                            .ToArray(),
+                    },
                     pending = _avatarAnimationPending.ContainsKey(avatarId),
                     inFlight = _avatarAnimationInFlight.Contains(avatarId),
                     // LLKeyframeMotion joint-constraint chains: the resolved joints, fixed segment
@@ -1080,6 +1886,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             textureDecodeAllocatedBytes = _worldTextureAssets.DecodedAllocatedBytes,
             textureDecodeImageAllocatedBytes = _worldTextureAssets.DecodeImageAllocatedBytes,
             textureMipAllocatedBytes = _worldTextureAssets.DecodeMipAllocatedBytes,
+            texturePixelReloads = _worldTextureAssets.PixelReloads,
             textureCompressAllocatedBytes = _worldTextureAssets.DecodeCompressAllocatedBytes,
             textureMipLastMs = Math.Round(_worldTextureAssets.DecodeMipLastMilliseconds, 2),
             textureCompressLastMs = Math.Round(_worldTextureAssets.DecodeCompressLastMilliseconds, 2),
@@ -1094,7 +1901,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             textureDemandDrawn = _textureDemandDrawn,
             textureDemandUpgrades = _worldTextureAssets.DemandUpgrades,
             textureReleasedReloads = _worldTextureAssets.ReleasedReloads,
+            textureRepeatedLoads = _worldTextureAssets.DescribeRepeatedLoads(12),
+            textureInactiveLoadsSkipped = Interlocked.Read(ref _inactiveTextureLoadsSkipped),
+            textureInactiveReactivated = RenderScene.InactiveEvictedTexturesReactivated,
             texturePreviewCacheHits = _worldTextureAssets.PreviewCacheHits,
+            textureFailedDownloads = _worldTextureAssets.FailedDownloads,
+            textureRefusedDownloads = _worldTextureAssets.RefusedDownloads,
             texturePayloadsReleased = RenderScene.TexturePayloadsReleased,
             texturePayloadBytesReleased = RenderScene.TexturePayloadBytesReleased,
             textureReloadsRequested = RenderScene.TextureReloadsRequested,
@@ -1119,6 +1931,15 @@ namespace LibFopSLop.Avalonia.ViewModels
             deferredObjectUpdates = _session.DeferredObjectUpdates,
             materialDecodes = Interlocked.Read(ref _materialDecodes),
             materialCacheHits = Interlocked.Read(ref _materialCacheHits),
+            textureLoadTrace = TextureLoadTrace.Describe(),
+            textureCacheLaneStarts = _worldTextureAssets.CacheLane.Starts,
+            textureCacheLaneNetworkFetches = _worldTextureAssets.CacheLane.NetworkFetches,
+            textureDiskCacheIndexedAssets = _worldTextureAssets.DiskCacheIndexedAssets,
+            textureDiskCacheReads = _worldTextureAssets.DiskCacheReads,
+            textureLowerCacheHits = _worldTextureAssets.LowerCacheHits,
+            textureDownloadWindow = _worldTextureAssets.DownloadConcurrency,
+            textureActiveDownloads = _worldTextureAssets.ActiveDownloads,
+            textureAwaitingDecode = _worldTextureAssets.AwaitingDecode,
         };
 
         /// <summary>
@@ -1126,6 +1947,12 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// timer owns the map on the UI thread, so callers should invoke this on the UI thread and join it
         /// with the scene texture cache for <c>GET /textures</c>.
         /// </summary>
+        /// <summary>
+        /// The last completed texture demand pass (texture id → bucket). UI thread only: the dictionary is swapped
+        /// with the building one at the end of each pass, so readers must not keep it across a dispatcher tick.
+        /// </summary>
+        internal IReadOnlyDictionary<Guid, int> TextureDemandBuckets => _textureDemand;
+
         internal Dictionary<Guid, int> CaptureTextureDemand()
         {
             return new Dictionary<Guid, int>(_textureDemand);
@@ -1138,6 +1965,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         internal void BeginRenderLoadTimeline()
         {
+            TextureLoadTrace.Reset();
             _loadTimelineStartedTimestamp = Stopwatch.GetTimestamp();
             _loadFirstTerrainMilliseconds = -1;
             _loadFirstObjectMilliseconds = -1;
@@ -1148,6 +1976,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _loadPeakObjects = 0;
             _loadMilestones.Reset();
             _renderMaterialCache.Clear();
+            _peerRiggedLods.Clear();
             _materialDecodes = 0;
             _materialCacheHits = 0;
             _wornGeometryRetries.Clear();
@@ -1302,7 +2131,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// Which selection layer supplies the active environment: <c>parcel</c> when the agent's parcel
         /// defines its own day cycle, otherwise <c>region</c>. Null before either document loads.
         /// </summary>
-        internal string? ActiveEnvironmentSource => _pushedEnvironment is not null
+        internal string? ActiveEnvironmentSource => _personalSky is not null
+            ? "personal"
+            : _pushedEnvironment is not null
             ? "experience"
             : _parcelEnvironmentSettings is not null
                 ? "parcel"
@@ -1740,6 +2571,44 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        /// <summary>AvatarNameTagMode "Show briefly": tags fade out after RenderNameShowTime (10 s) in view.</summary>
+        public bool WorldBriefNameTags
+        {
+            get => _settings.WorldBriefNameTags;
+            set
+            {
+                if (_settings.WorldBriefNameTags == value)
+                {
+                    return;
+                }
+
+                _settings.WorldBriefNameTags = value;
+                _settings.Save();
+                OnPropertyChanged();
+            }
+        }
+
+        /// <summary>
+        /// UseChatBubbles (official default off; <c>llvoavatar.cpp:3574-3576</c>): show nearby chat and the typing "..." in
+        /// bubbles under name tags. Off publishes an empty bubble directory, so no bubble text is rasterized.
+        /// </summary>
+        public bool WorldUseChatBubbles
+        {
+            get => _settings.WorldUseChatBubbles;
+            set
+            {
+                if (_settings.WorldUseChatBubbles == value)
+                {
+                    return;
+                }
+
+                _settings.WorldUseChatBubbles = value;
+                _settings.Save();
+                OnPropertyChanged();
+                RefreshChatBubbleDirectory();
+            }
+        }
+
         /// <summary>
         /// ShowPropertyLines (official default off): ownership-coloured parcel boundary ribbons that
         /// follow the terrain. The overlay data arrives with ParcelOverlay chunks; toggling this only
@@ -1801,6 +2670,40 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        /// <summary>Advanced > Rendering > Attached Lights (RenderAttachedLights, persisted, default on).</summary>
+        public bool WorldRenderAttachedLights
+        {
+            get => _settings.WorldRenderAttachedLights;
+            set
+            {
+                if (_settings.WorldRenderAttachedLights == value)
+                {
+                    return;
+                }
+
+                _settings.WorldRenderAttachedLights = value;
+                _settings.Save();
+                OnPropertyChanged();
+            }
+        }
+
+        /// <summary>Advanced > Rendering > Attached Particles (RenderAttachedParticles, persisted, default on).</summary>
+        public bool WorldRenderAttachedParticles
+        {
+            get => _settings.WorldRenderAttachedParticles;
+            set
+            {
+                if (_settings.WorldRenderAttachedParticles == value)
+                {
+                    return;
+                }
+
+                _settings.WorldRenderAttachedParticles = value;
+                _settings.Save();
+                OnPropertyChanged();
+            }
+        }
+
         /// <summary>Beacons floater "Show direction to: Sun" (official sunbeacon, persisted).</summary>
         public bool WorldSunBeacon
         {
@@ -1836,6 +2739,23 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         private bool _worldHighlightTransparent;
+        private bool _worldWireframe;
+
+        /// <summary>Develop.Wireframe (Ctrl+Shift+R, <c>gUseWireframe</c>): session-only, as in the official viewer.</summary>
+        public bool WorldWireframe
+        {
+            get => _worldWireframe;
+            set
+            {
+                if (_worldWireframe == value)
+                {
+                    return;
+                }
+
+                _worldWireframe = value;
+                OnPropertyChanged();
+            }
+        }
 
         /// <summary>
         /// View.HighlightTransparent (Ctrl+Alt+T): red alpha faces and green invisiprims. The official
@@ -2201,6 +3121,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _jellyScanKey = InvalidJellyScanKey;
             RefreshJellyAvatars();
             OnPropertyChanged(nameof(AvatarRenderModes));
+            OnPropertyChanged(nameof(WorldTuningExemptAvatars));
         }
 
         /// <summary>
@@ -2692,6 +3613,19 @@ namespace LibFopSLop.Avalonia.ViewModels
                 Velocity = isSelf == true ? Vector3.Zero : entity.Velocity ?? Vector3.Zero,
                 Acceleration = isSelf == true ? Vector3.Zero : entity.Acceleration ?? Vector3.Zero,
             };
+            _avatarAngularVelocities[entity.Id] = entity.AngularVelocity ?? Vector3.Zero;
+            if (entity.FootPlane is { } footPlane && footPlane != Vector4.Zero)
+            {
+                // Region-frame plane into the scene frame: n . (p - offset) = w  =>  n . p = w + n . offset.
+                _avatarFootPlanes[entity.Id] = footPlane with
+                {
+                    W = footPlane.W + Vector3.Dot(new Vector3(footPlane.X, footPlane.Y, footPlane.Z), regionOffset),
+                };
+            }
+            else
+            {
+                _avatarFootPlanes.Remove(entity.Id);
+            }
 
             // The renderer dead-reckons remote roots from the sample time, so only a new position or velocity restarts it.
             avatar = avatar with
@@ -2970,6 +3904,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             var parametersChanged = hadParameters == false
                 || cachedParameters.AsSpan().SequenceEqual(parameters) == false;
             _avatarAppearanceParameters[avatarId] = parameters;
+            if (parametersChanged == true)
+            {
+                RefreshAvatarMotionRemap(avatarId);
+            }
             var isSelf = avatarId == _selfId
                 || avatarId == _session.SelfId
                 || avatarId == _session.Client?.Avatar.Id;
@@ -3025,7 +3963,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             // not on the texture ids/colours inside the face materials. A new bake texture that keeps
             // the same included faces must not re-tessellate the whole body (and invalidate the
             // avatar's overlay fragment geometry): only a changed geometry-options record rebuilds.
-            var options = CreateAvatarGeometryOptions(materials, _jellyAvatarColors.ContainsKey(avatarId));
+            var options = CreateAvatarGeometryOptions(materials, _jellyAvatarColors.ContainsKey(avatarId)) with
+            {
+                LodBucket = _avatarLodBuckets.GetValueOrDefault(avatarId),
+            };
             var optionsChanged = _avatarAppearanceOptions.TryGetValue(avatarId, out var cachedOptions) == false
                 || cachedOptions != options;
             var geometryNeedsRebuild = parametersChanged == true
@@ -3194,7 +4135,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                     : Array.Empty<WorldSurfaceMaterial>();
                 var materials = ApplyAvatarComposition(avatarId, baked);
 
-                var options = CreateAvatarGeometryOptions(materials);
+                var options = CreateAvatarGeometryOptions(materials) with
+                {
+                    LodBucket = _avatarLodBuckets.GetValueOrDefault(avatarId),
+                };
                 _avatarAppearanceOptions[avatarId] = options;
                 var parameters = _avatarAppearanceParameters.TryGetValue(avatarId, out var cachedParameters) == true
                     ? cachedParameters
@@ -3253,6 +4197,57 @@ namespace LibFopSLop.Avalonia.ViewModels
             avatarBytes.CopyTo(input);
             regionBytes.CopyTo(input, avatarBytes.Length);
             return new Guid(MD5.HashData(input));
+        }
+
+        /// <summary>
+        /// Resolves an avatar's system mesh LOD bucket from its on-screen size (LLVOAvatar::updateJointLODs) and, when it
+        /// changes for an avatar with a built body, stores the new options and queues a rebuild. Counts the avatars in
+        /// front of the camera for the next tick's crowd factor (sNumVisibleAvatars is also last frame's count).
+        /// </summary>
+        private float UpdateAvatarLodBucket(
+            WorldSceneObject avatar,
+            bool isSelf,
+            SecondLifeAvatarGeometryOptions? options,
+            Vector3 cameraPosition,
+            Vector3? cameraForward,
+            ref int visibleCount)
+        {
+            var toAvatar = avatar.Position - cameraPosition;
+            var distance = toAvatar.Length();
+            if (isSelf == false
+                && (cameraForward is not { } forward || Vector3.Dot(toAvatar, forward) >= 0.5f * distance))
+            {
+                visibleCount++;
+            }
+
+            // LLVOAvatar::calculateSpatialExtents: the joint box padded by 0.25 m, about 1.3 m of half size for a
+            // standing adult; it scales with the avatar's height.
+            var heightScale = _avatarAppearanceProportions.TryGetValue(avatar.Id, out var proportions) == true
+                ? proportions.HeightScale
+                : 1f;
+            var pixelsPerRadian = _avatarTickRequestPixelsPerRadian > 0f
+                ? _avatarTickRequestPixelsPerRadian
+                : 1000f / WorldCamera.DefaultFieldOfView;
+            var area = SecondLifeAvatarLod.PixelArea(distance, 1.3f * heightScale, pixelsPerRadian);
+            _avatarPixelAreas[avatar.Id] = area;
+            var adjusted = SecondLifeAvatarLod.AdjustedPixelArea(
+                area,
+                isSelf,
+                fullDetail: isSelf && _avatarTickRequestMouselook,
+                _avatarLodVisibleCount,
+                SecondLifeAvatarLod.RenderLodFactor);
+            var current = _avatarLodBuckets.TryGetValue(avatar.Id, out var known) == true ? known : -1;
+            var bucket = _avatarLodEnabled ? SecondLifeAvatarLod.Bucket(adjusted, current) : 0;
+            _avatarLodBuckets[avatar.Id] = bucket;
+            if (options is null || options.LodBucket == bucket || _avatarAppearanceGeometry.ContainsKey(avatar.Id) == false)
+            {
+                return area;
+            }
+
+            _avatarAppearanceOptions[avatar.Id] = options with { LodBucket = bucket };
+            _avatarLodGeometryPending.Add(avatar.Id);
+            Interlocked.Increment(ref _avatarLodChanges);
+            return area;
         }
 
         internal static SecondLifeAvatarGeometryOptions CreateAvatarGeometryOptions(IReadOnlyList<WorldSurfaceMaterial> materials, bool jelly = false)
@@ -3500,10 +4495,127 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void HandleAvatarAnimationState(AvatarAnimationStateEvent animation)
         {
-            lock (_avatarStateLock)
+            if (TryEnterAvatarState() == false)
+            {
+                lock (_deferredAnimationGate)
+                {
+                    _deferredAnimationStates[animation.State.AvatarId] = animation;
+                }
+
+                Interlocked.Increment(ref _animationStatesDeferred);
+                return;
+            }
+
+            try
             {
                 HandleAvatarAnimationStateCore(animation);
             }
+            finally
+            {
+                ExitAvatarState();
+            }
+        }
+
+        /// <summary>
+        /// Takes _avatarStateLock without blocking and applies whatever was parked while it was busy. False when the
+        /// animation worker holds it for its tick: park the work with <see cref="DeferAvatarState"/> instead.
+        /// </summary>
+        private bool TryEnterAvatarState()
+        {
+            if (Monitor.TryEnter(_avatarStateLock) == false)
+            {
+                return false;
+            }
+
+            DrainDeferredAnimationStatesLocked();
+            return true;
+        }
+
+        private void ExitAvatarState()
+        {
+            Monitor.Exit(_avatarStateLock);
+        }
+
+        /// <summary>Runs <paramref name="action"/> under _avatarStateLock now, or after the worker's tick.</summary>
+        private void RunAvatarStateOrDefer(Action action)
+        {
+            if (TryEnterAvatarState() == false)
+            {
+                DeferAvatarState(action);
+                return;
+            }
+
+            try
+            {
+                action();
+            }
+            finally
+            {
+                ExitAvatarState();
+            }
+        }
+
+        private void DeferAvatarState(Action action)
+        {
+            lock (_deferredAnimationGate)
+            {
+                _deferredAvatarStateActions.Enqueue(action);
+            }
+
+            Interlocked.Increment(ref _animationStatesDeferred);
+        }
+
+        /// <summary>
+        /// Applies parked work in arrival order (actions, then the latest animation set per avatar); the caller
+        /// holds _avatarStateLock.
+        /// </summary>
+        private void DrainDeferredAnimationStatesLocked()
+        {
+            var pending = _deferredAnimationScratch;
+            Action[]? actions = null;
+            lock (_deferredAnimationGate)
+            {
+                if (_deferredAnimationStates.Count == 0 && _deferredAvatarStateActions.Count == 0)
+                {
+                    return;
+                }
+
+                if (_deferredAvatarStateActions.Count > 0)
+                {
+                    actions = _deferredAvatarStateActions.ToArray();
+                    _deferredAvatarStateActions.Clear();
+                }
+
+                pending.AddRange(_deferredAnimationStates.Values);
+                _deferredAnimationStates.Clear();
+            }
+
+            if (actions is not null)
+            {
+                foreach (var action in actions)
+                {
+                    action();
+                }
+            }
+
+            foreach (var animation in pending)
+            {
+                HandleAvatarAnimationStateCore(animation);
+            }
+
+            pending.Clear();
+        }
+
+        /// <summary>Drains parked animation-state events when the worker is idle; never blocks the UI thread.</summary>
+        private void TryDrainDeferredAnimationStates()
+        {
+            if ((_deferredAnimationStates.Count == 0 && _deferredAvatarStateActions.Count == 0)
+                || TryEnterAvatarState() == false)
+            {
+                return;
+            }
+
+            ExitAvatarState();
         }
 
         private void HandleAvatarAnimationStateCore(AvatarAnimationStateEvent animation)
@@ -3836,6 +4948,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             var snapshot = RenderScene.Capture();
             var meshes = new HashSet<WorldObjectMesh>(ReferenceEqualityComparer.Instance);
             var sculpts = new HashSet<WorldSculptMap>(ReferenceEqualityComparer.Instance);
+            var uniqueMaterials = new HashSet<WorldSurfaceMaterial>(ReferenceEqualityComparer.Instance);
             long meshBytes = 0;
             long sculptBytes = 0;
             long materialCount = 0;
@@ -3843,10 +4956,16 @@ namespace LibFopSLop.Avalonia.ViewModels
             var meshObjects = 0;
             foreach (var worldObject in snapshot.Objects)
             {
-                materialCount += worldObject.FaceMaterials.Count;
-                // Rough small-object estimate: the record itself plus its face-material records and
-                // strings. Geometry arrays are shared per asset and counted once above.
-                objectBytes += 512 + (worldObject.FaceMaterials.Count * 400);
+                var faceMaterials = worldObject.FaceMaterials;
+                materialCount += faceMaterials.Count;
+                // Rough small-object estimate: the record itself plus its face-material reference array.
+                // Materials are interned, so each distinct record is counted once below; geometry arrays
+                // are shared per asset and counted once too.
+                objectBytes += 512 + (faceMaterials.Count * 8);
+                for (var face = 0; face < faceMaterials.Count; face++)
+                {
+                    uniqueMaterials.Add(faceMaterials[face]);
+                }
                 if (worldObject.HoverText is { } hoverText)
                 {
                     objectBytes += hoverText.Length * 2;
@@ -3871,6 +4990,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 objectCount = snapshot.Objects.Count,
                 materialCount,
+                uniqueMaterials = uniqueMaterials.Count,
+                // ~400 bytes per distinct material record (ids, colours, transforms, strings).
+                estimatedMaterialBytes = uniqueMaterials.Count * 400L,
                 estimatedObjectBytes = objectBytes,
                 meshObjects,
                 uniqueMeshes = meshes.Count,
@@ -3950,6 +5072,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void ForgetAvatarAnimationStateCore(Guid avatarId)
         {
             _avatarAnimationSignals.Remove(avatarId);
+            _avatarAnimationRemapFemale.Remove(avatarId);
+            _avatarWalkAdjust.Remove(avatarId);
             _avatarAnimationPlaybacks.Remove(avatarId);
             _avatarAnimationRequestSequences.Remove(avatarId);
             _avatarAnimationPending.Remove(avatarId);
@@ -4035,6 +5159,30 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        private bool IsAvatarFemaleForMotions(Guid avatarId)
+        {
+            var parameters = _avatarAppearanceParameters.TryGetValue(avatarId, out var known) == true ? known : [];
+            return SecondLifeMotionRemap.IsFemale(SecondLifeAvatarGeometryBuilder.Definition, parameters, GetAvatarWearableWeights(avatarId));
+        }
+
+        /// <summary>
+        /// Re-requests an avatar's animations when its shape's sex no longer matches the one its walk/run/sit ids were
+        /// remapped for (appearance arrived after the first animation update, or the shape changed).
+        /// </summary>
+        private void RefreshAvatarMotionRemap(Guid avatarId)
+        {
+            lock (_avatarStateLock)
+            {
+                if (_avatarAnimationRemapFemale.TryGetValue(avatarId, out var female) == false
+                    || female == IsAvatarFemaleForMotions(avatarId))
+                {
+                    return;
+                }
+
+                RequestAvatarAnimationsCore(avatarId, _avatarAnimationSignals.GetValueOrDefault(avatarId) ?? []);
+            }
+        }
+
         private void RequestAvatarAnimations(Guid avatarId, IReadOnlyList<AvatarAnimationSignal> signals)
         {
             lock (_avatarStateLock)
@@ -4066,16 +5214,20 @@ namespace LibFopSLop.Avalonia.ViewModels
             // on top of it would blend two equal-priority locomotion motions (e.g. the old walk under a
             // female-walk variant, or a run under the server-side fly asset). Keep the base only for
             // overlay-only signal sets (a gesture or idle extra without any locomotion).
+            // LLVOAvatar::remapMotionID: the new walk/run cycles, and female variants for female shapes.
+            var female = IsAvatarFemaleForMotions(avatarId);
+            _avatarAnimationRemapFemale[avatarId] = female;
             var animationIds = new List<Guid>();
             if (AnimationsClient.NeedsBaseAnimation(signals) == true)
             {
-                animationIds.Add(baseAnimationId);
+                animationIds.Add(SecondLifeMotionRemap.Remap(baseAnimationId, female));
             }
             foreach (var signal in signals)
             {
-                if (signal.Id != Guid.Empty && animationIds.Contains(signal.Id) == false)
+                var remapped = SecondLifeMotionRemap.Remap(signal.Id, female);
+                if (remapped != Guid.Empty && animationIds.Contains(remapped) == false)
                 {
-                    animationIds.Add(signal.Id);
+                    animationIds.Add(remapped);
                 }
             }
 
@@ -4108,20 +5260,17 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
             catch (OperationCanceledException)
             {
-                await Dispatcher.UIThread.InvokeAsync(() =>
+                await Dispatcher.UIThread.InvokeAsync(() => RunAvatarStateOrDefer(() =>
                 {
-                    lock (_avatarStateLock)
-                    {
-                        _avatarAnimationInFlight.Remove(avatarId);
-                    }
-                });
+                    _avatarAnimationInFlight.Remove(avatarId);
+                }));
                 return;
             }
 
-            await Dispatcher.UIThread.InvokeAsync(() =>
+            // The animation worker holds _avatarStateLock for its whole tick; apply the result after it instead of
+            // blocking the UI thread.
+            await Dispatcher.UIThread.InvokeAsync(() => RunAvatarStateOrDefer(() =>
             {
-                lock (_avatarStateLock)
-                {
                 if (_avatarAnimationRequestSequences.TryGetValue(avatarId, out var current) == false || current != sequence)
                 {
                     return;
@@ -4136,11 +5285,16 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var now = Stopwatch.GetTimestamp();
                 var previous = _avatarAnimationPlaybacks.GetValueOrDefault(avatarId);
                 var ordered = animations
-                    .Select(entry => new AvatarAnimationEntry(
-                        entry.Id,
-                        entry.Animation,
-                        previous?.Animations.FirstOrDefault(previousEntry => previousEntry.Id == entry.Id)?.StartedTimestamp
-                            ?? now))
+                    .Select(entry =>
+                    {
+                        var previousEntry = previous?.Animations.FirstOrDefault(previousEntry => previousEntry.Id == entry.Id);
+                        return new AvatarAnimationEntry(
+                            entry.Id,
+                            entry.Animation,
+                            previousEntry?.StartedTimestamp ?? now,
+                            previousEntry?.WalkClock
+                                ?? (SecondLifeWalkAdjust.IsKeyframeWalkMotion(entry.Id) ? new SecondLifeWalkMotionClock() : null));
+                    })
                     .OrderBy(entry => entry.Animation.BasePriority)
                     .ToArray();
                 if (ordered.Length > 0)
@@ -4153,6 +5307,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                         avatarId,
                         animations = ordered.Select(entry => new
                         {
+                            id = entry.Id,
                             entry.Animation.BasePriority,
                             entry.Animation.Duration,
                             entry.Animation.Loop,
@@ -4174,8 +5329,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 {
                     RequestAvatarAnimations(avatarId, pending);
                 }
-                }
-            });
+            }));
         }
 
         private void StartAvatarAnimationWorker()
@@ -4252,6 +5406,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
+            TryDrainDeferredAnimationStates();
+
             if (PauseAvatarAnimation == true)
             {
                 return;
@@ -4319,6 +5475,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     _avatarTickRequestGeneration = generation;
                     _avatarTickRequestSelfId = _selfId;
                     _avatarTickRequestCameraPose = RenderCamera.CapturePose();
+                    _avatarTickRequestPixelsPerRadian = RenderCamera.PixelsPerRadian;
+                    _avatarTickRequestMouselook = RenderCamera.Mouselook;
                 }
 
                 Volatile.Write(ref _avatarTickBusy, 1);
@@ -4397,6 +5555,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             var now = Stopwatch.GetTimestamp();
             var skeleton = SecondLifeAvatarGeometryBuilder.Skeleton;
+            EnsureIdleMotionBones(skeleton);
             var selfId = _avatarTickRequestSelfId;
             var cameraPose = _avatarTickRequestCameraPose;
             var cameraPosition = cameraPose.Eye;
@@ -4459,6 +5618,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             var avatarRoots = new Dictionary<Guid, WorldAvatarRoot>(Math.Clamp(objects.Count / 8, 8, 64));
             var geometryRequests = new List<AvatarGeometryRequest>();
             var remoteGeometryRequests = new List<AvatarGeometryRequest>();
+            var lodVisibleCount = 0;
+            var lodRequests = 0;
             Interlocked.Exchange(ref _animationPrepMilliseconds, (long)Stopwatch.GetElapsedTime(stageStarted).TotalMilliseconds);
             var prepAllocatedEnd = GC.GetAllocatedBytesForCurrentThread();
             Interlocked.Exchange(ref _animationPrepAllocatedBytes, prepAllocatedEnd - tickAllocatedStart);
@@ -4614,6 +5775,13 @@ namespace LibFopSLop.Avalonia.ViewModels
                         JointOverrides = candidateJointOverrides,
                         PoseBuffers = candidatePoseBuffers,
                         Playback = candidatePlayback,
+                        WalkSpeed = GetAvatarWalkSpeed(candidate.Id),
+                        IdleMotions = GetIdleMotionFlags(candidate.Id, candidate.Id == selfId),
+                        IdleSeconds = IdleMotionSeconds(candidate.Id, now),
+                        FlyRoll = GetFlyRoll(candidate.Id),
+                        TargetingRotation = GetTargetingRotation(candidate.Id),
+                        Stand = GetStandState(candidate.Id),
+                        Fall = PrepareFallState(candidate, candidatePlayback, candidate.Id == selfId),
                         Blended = null,
                         ActiveHandPose = DefaultHandPose,
                         HandPosePriority = int.MinValue,
@@ -4682,6 +5850,13 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
 
                 var distanceSquared = isSelfForStride ? 0f : Vector3.DistanceSquared(avatar.Position, cameraPosition);
+                var avatarPixelArea = UpdateAvatarLodBucket(
+                    avatar,
+                    isSelfForStride,
+                    hasAppearance ? options : null,
+                    cameraPosition,
+                    hasCameraForward ? cameraForward : null,
+                    ref lodVisibleCount);
                 // A2: the overlay chooses its full avatars with its own ranking (visible, in range), which can
                 // differ from this tick's; an avatar with no published pose is posed now whatever the gates say,
                 // so the overlay never draws its rigged attachments through an unposed palette.
@@ -4781,6 +5956,18 @@ namespace LibFopSLop.Avalonia.ViewModels
                 {
                     var samples = _animationSamples;
                     samples.Clear();
+                    var walkSpeed = GetAvatarWalkSpeed(avatar.Id);
+                    var idleMotions = GetIdleMotionFlags(avatar.Id, isSelfForStride);
+                    var idleSeconds = IdleMotionSeconds(avatar.Id, now);
+                    var standState = GetStandState(avatar.Id);
+                    var fallState = PrepareFallState(avatar, playback, isSelfForStride);
+                    var torsoTaken = 0f;
+                    var pelvisTaken = 0f;
+                    if ((idleMotions & IdleMotionFlags.Breathe) != 0)
+                    {
+                        AddBreatheSample(idleMotions, idleSeconds, RentAnimationSampleBuffer(skeleton.Bones.Count), samples);
+                    }
+
                     foreach (var entry in playback.Animations)
                     {
                         var elapsed = (float)Stopwatch.GetElapsedTime(entry.StartedTimestamp, now).TotalSeconds;
@@ -4791,7 +5978,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                             continue;
                         }
 
-                        var weight = entry.Animation.GetBlendWeight(elapsed);
+                        var weight = EntryBlendWeight(entry, elapsed, fallState);
                         if (weight <= 0)
                         {
                             continue;
@@ -4807,15 +5994,21 @@ namespace LibFopSLop.Avalonia.ViewModels
                         }
 
                         var animationSample = RentAnimationSampleBuffer(skeleton.Bones.Count);
-                        entry.Animation.SampleInto(skeleton, entry.Animation.ResolveTime(elapsed), animationSample);
+                        entry.Animation.SampleInto(skeleton, ResolveAnimationEntryTime(entry, elapsed, walkSpeed), animationSample);
                         if (WorldAvatarOverlayBuilder.DebugIgnoreAnimationPositions == true)
                         {
                             Array.Clear(animationSample.Positions, 0, animationSample.Positions.Length);
                         }
 
+                        ApplyStandMotionSample(standState, entry, animationSample);
+                        ApplyFallMotionSample(fallState, entry, elapsed, animationSample);
+
+                        var serialPriorities = entry.Animation.GetJointPrioritiesCached(skeleton);
+                        torsoTaken += TorsoWeightTaken(idleMotions, animationSample, serialPriorities, weight);
+                        pelvisTaken += PelvisWeightTaken(idleMotions, animationSample, serialPriorities, weight);
                         samples.Add((
                             animationSample,
-                            entry.Animation.GetJointPrioritiesCached(skeleton),
+                            serialPriorities,
                             weight));
                     }
 
@@ -4825,6 +6018,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                         lock (_avatarSampleLock)
                         {
                             SecondLifeAnimation.BlendInto(samples, output);
+                            ApplyBodyNoise(idleMotions, idleSeconds, torsoTaken, output);
+                            ApplyFlyRoll(idleMotions, GetFlyRoll(avatar.Id), pelvisTaken, output);
+                            ApplyTargeting(idleMotions, GetTargetingRotation(avatar.Id), torsoTaken, output);
                         }
 
                         blended = output;
@@ -5075,6 +6271,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                     }
 
                     _avatarSkeletonPoses[avatar.Id] = pose;
+                    UpdateAvatarWalkAdjust(avatar, skeleton, pose, isSelfForStride, avatarPixelArea, now);
+                    UpdateAvatarTargeting(avatar, pose, avatarPixelArea, now);
+                    UpdateAvatarStandMotion(avatar, pose, avatarPixelArea);
+                    UpdateAvatarFootsteps(avatar, skeleton, pose);
                     var publishedPose = poseBuffers.NextPublishedPose(pose.WorldMatrices.Length);
                     lock (RenderScene.AvatarSkinFrameLock)
                     {
@@ -5153,6 +6353,34 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
 
                 avatarPhysicsAllocated += GC.GetAllocatedBytesForCurrentThread() - physicsAllocStart;
+
+                // A new LOD bucket rebuilds the body like a physics change, but is not paced by distance: far avatars
+                // are exactly the ones that drop to the coarse meshes. Batches stay bounded per tick.
+                if (_avatarLodGeometryPending.Contains(avatar.Id) == true
+                    && lodRequests < MaximumAvatarLodRequestsPerTick
+                    && pose is not null
+                    && hasAppearance == true
+                    && avatar.AvatarGeometry is { VertexCount: > 0 }
+                    && _avatarAppearanceGeometry.TryGetValue(avatar.Id, out var lodPreviousGeometry) == true
+                    && (avatar.Id == selfId ? _selfAvatarGeometryBuildInFlight : _remoteAvatarGeometryBuildInFlight) == false)
+                {
+                    var lodPhysics = _avatarPhysics.TryGetValue(avatar.Id, out var lodActivePhysics) == true && lodActivePhysics.HasDrivenWeights
+                        ? lodActivePhysics.DrivenWeights.ToDictionary(pair => pair.Key, pair => pair.Value)
+                        : null;
+                    var lodRequest = new AvatarGeometryRequest(
+                        avatar.Id,
+                        parameters,
+                        options!,
+                        MergeHandPoseWeights(lodPhysics, _avatarHandPoses.GetValueOrDefault(avatar.Id, DefaultHandPose)),
+                        wearableWeights,
+                        lodPreviousGeometry);
+                    _avatarGeometryRequestTimestamps[avatar.Id] = now;
+                    _avatarLodGeometryPending.Remove(avatar.Id);
+                    _avatarPhysicsGeometryPending.Remove(avatar.Id);
+                    lodRequests++;
+                    (avatar.Id == selfId ? geometryRequests : remoteGeometryRequests).Add(lodRequest);
+                    continue;
+                }
 
                 // Animation reaches the body through the palette; only physics morphs change the bind-pose vertices
                 // (LLPolyMorphTarget), so they are the one reason to rebuild a body after its appearance.
@@ -5254,6 +6482,15 @@ namespace LibFopSLop.Avalonia.ViewModels
             stageStarted = Stopwatch.GetTimestamp();
 
             PruneInactiveFrom(_avatarPhysics, activeAvatars);
+            PruneInactiveFrom(_avatarWalkAdjust, activeAvatars);
+            PruneInactiveFrom(_avatarPixelAreas, activeAvatars);
+            PruneInactiveFrom(_avatarFlyAdjust, activeAvatars);
+            PruneInactiveFrom(_avatarTargeting, activeAvatars);
+            PruneInactiveFrom(_avatarStand, activeAvatars);
+            PruneInactiveFrom(_avatarFall, activeAvatars);
+            PruneInactiveFrom(_avatarFootPlanes, activeAvatars);
+            PruneInactiveFrom(_avatarFeetOnGround, activeAvatars);
+            PruneInactiveFrom(_avatarAngularVelocities, activeAvatars);
             PruneInactiveFrom(_avatarBodyPalettes, activeAvatars);
             _avatarPhysicsGeometryPending.IntersectWith(activeAvatars);
             lock (_avatarSampleLock)
@@ -5264,6 +6501,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             PruneInactiveFrom(_avatarJointOverrideSignatures, activeAvatars);
             PruneInactiveFrom(_avatarAttachmentFrames, activeAvatars);
             PruneInactiveFrom(_avatarGeometryRequestTimestamps, activeAvatars);
+            PruneInactiveFrom(_avatarLodBuckets, activeAvatars);
+            _avatarLodGeometryPending.IntersectWith(activeAvatars);
+            _avatarLodVisibleCount = lodVisibleCount;
 
             // Per-avatar appearance state lives only while the avatar is in the scene. The removal
             // event clears most of it, but a busy region cycles thousands of unique visitors and any
@@ -5294,6 +6534,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             RenderScene.SetAvatarAttachmentTransforms(
                 _attachmentBonesEnabled == true ? attachmentTransforms : s_emptyAttachmentTransforms,
                 _attachmentBonesEnabled == true ? attachmentLocalTransforms : s_emptyAttachmentTransforms);
+            _avatarWalkAdjustInstances = avatarRoots.Count;
             var avatarPoses = new Dictionary<Guid, SecondLifeSkeletonPose>(activeAvatars.Count);
             foreach (var avatarId in activeAvatars)
             {
@@ -6051,6 +7292,49 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public long RemoteAvatarGeometryUpdateCount => Interlocked.Read(ref _remoteAvatarGeometryUpdates);
 
+        /// <summary>
+        /// System avatar mesh LOD state: bucket changes since login, the crowd count the tick used, avatars waiting for a
+        /// rebuild, and how many avatars sit in each bucket (index 0 = full detail).
+        /// </summary>
+        public object DescribeAvatarLod()
+        {
+            lock (_avatarStateLock)
+            {
+                var histogram = new int[SecondLifeAvatarLod.BucketCount];
+                foreach (var bucket in _avatarLodBuckets.Values)
+                {
+                    histogram[Math.Clamp(bucket, 0, histogram.Length - 1)]++;
+                }
+
+                var built = new int[SecondLifeAvatarLod.BucketCount];
+                foreach (var options in _avatarAppearanceOptions.Values)
+                {
+                    built[Math.Clamp(options.LodBucket, 0, built.Length - 1)]++;
+                }
+
+                long bodyTriangles = 0;
+                long bodyVertices = 0;
+                foreach (var geometry in _avatarAppearanceGeometry.Values)
+                {
+                    bodyTriangles += geometry.TriangleCount;
+                    bodyVertices += geometry.VertexCount;
+                }
+
+                return new
+                {
+                    enabled = _avatarLodEnabled,
+                    changes = Interlocked.Read(ref _avatarLodChanges),
+                    visibleAvatars = _avatarLodVisibleCount,
+                    pending = _avatarLodGeometryPending.Count,
+                    pixelsPerRadian = _avatarTickRequestPixelsPerRadian,
+                    buckets = histogram,
+                    builtBuckets = built,
+                    bodyTriangles,
+                    bodyVertices,
+                };
+            }
+        }
+
         /// <summary>The last blended animation sample for one avatar, for live diagnostics.</summary>
         public SecondLifeAnimationSample? GetAvatarAnimationSample(Guid avatarId)
         {
@@ -6317,15 +7601,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return null;
             }
 
-            const float epsilon = 0.25f;
-            var left = RenderScene.TryGetLandHeight(region.X - epsilon, region.Y, out var leftHeight) ? leftHeight : height;
-            var right = RenderScene.TryGetLandHeight(region.X + epsilon, region.Y, out var rightHeight) ? rightHeight : height;
-            var down = RenderScene.TryGetLandHeight(region.X, region.Y - epsilon, out var downHeight) ? downHeight : height;
-            var up = RenderScene.TryGetLandHeight(region.X, region.Y + epsilon, out var upHeight) ? upHeight : height;
-            var normal = Vector3.Normalize(new Vector3(
-                -(right - left) / (2f * epsilon),
-                -(up - down) / (2f * epsilon),
-                1f));
+            var normal = LandNormalAt(region.X, region.Y, height);
             var inverse = Quaternion.Inverse(rotation);
             return new SecondLifeGroundTarget(
                 Vector3.Transform(new Vector3(region.X, region.Y, height) - avatar.Position, inverse),
@@ -7134,6 +8410,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void HandleRenderObjectChanged(ObjectChangedEvent changed)
         {
+            ObserveObjectSound(changed);
             var location = _session.Client?.Avatar.Location;
             if (changed.Change == SceneChange.Removed)
             {
@@ -7325,6 +8602,12 @@ namespace LibFopSLop.Avalonia.ViewModels
                     continue;
                 }
 
+                // A finished request was already applied while decoding (ApplyCompletedLegacyMaterials).
+                if (_worldMaterialAssets.TryGetCompleted(materialId, out _) == true)
+                {
+                    continue;
+                }
+
                 _ = LoadRenderMaterialAsync(client, worldObject.Id, materialId, _sessionLifetime.Token);
             }
         }
@@ -7468,7 +8751,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                     textureName,
                     textureId,
                     cancellationToken,
-                    boosted ? WorldTextureAssetService.MaximumSelfAvatarBakedDimension : 512)
+                    boosted ? WorldTextureAssetService.MaximumSelfAvatarBakedDimension : 512,
+                    // Bakes upload as BC chains and the scene never reads their pixels (the alpha verdict and
+                    // pick mask survive the strip), so they skip the RGBA like world textures.
+                    pixelsRequired: RenderScene.NeedsTexturePixels(textureId))
                 .ConfigureAwait(false);
             if (texture is null)
             {
@@ -7663,7 +8949,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _renderObjectLodScanMeshTicks = 0;
             _renderObjectLodScanDemandTicks = 0;
             _renderObjectLodScanTransformVersion = version.ObjectTransformVersion;
-            _textureDemand.Clear();
+            _textureDemandBuilding.Clear();
             _renderObjectLodScanRequested = false;
             _renderObjectLodScanActive = true;
 
@@ -7766,10 +9052,11 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             foreach (var terrainTextureId in scene.TerrainMaterial.LegacyTextureIds)
             {
-                AddTextureDemand(_textureDemand, terrainTextureId, 0);
+                AddTextureDemand(_textureDemandBuilding, terrainTextureId, 0);
             }
 
-            _worldTextureAssets.UpdateDemand(_textureDemand);
+            _worldTextureAssets.UpdateDemand(_textureDemandBuilding);
+            (_textureDemand, _textureDemandBuilding) = (_textureDemandBuilding, _textureDemand);
             UpdateBakeBoost(client);
             Interlocked.Exchange(ref _worldMeshLodMilliseconds, TicksToMilliseconds(_renderObjectLodScanMeshTicks));
             Interlocked.Exchange(ref _worldTextureDemandMilliseconds, TicksToMilliseconds(_renderObjectLodScanDemandTicks));
@@ -7935,7 +9222,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             IReadOnlyDictionary<uint, WorldSceneObject> objectsByLocalId,
             IReadOnlyDictionary<Guid, float>? drawnTextureRadii)
         {
-            var demand = _textureDemand;
+            var demand = _textureDemandBuilding;
             var distance = MathF.Max(0.1f, Vector3.Distance(cameraPosition, position));
             var projected = radius / distance;
             var offScreen = false;
@@ -8062,11 +9349,21 @@ namespace LibFopSLop.Avalonia.ViewModels
                     // G18: the official rigged-volume LOD (LLVOVolume::calcLOD), one value per avatar from
                     // the camera distance and the avatar's extents, scaled by RenderVolumeLODFactor. The
                     // previous 2/5/10 m tiers dropped every peer to the lowest LOD beyond 10 m.
+                    // One LOD per avatar with a 10% band around the avatar's last choice, so every worn part
+                    // switches together and an avatar idling on a threshold does not refetch and rebuild.
                     var height = (ownerAvatar.Avatar?.HeightScale ?? 1f) * WorldAvatarLodSelector.DefaultAvatarHeight;
-                    return WorldAvatarLodSelector.SelectRiggedAttachmentLod(
+                    var current = _peerRiggedLods.TryGetValue(ownerAvatar.Id, out var previous) ? previous : -1;
+                    var lod = WorldAvatarLodSelector.SelectRiggedAttachmentLod(
                         avatarDistance,
                         WorldAvatarLodSelector.EstimateAvatarExtentDiagonal(height),
-                        (float)_settings.WorldVolumeLodBias);
+                        (float)_settings.WorldVolumeLodBias,
+                        current);
+                    if (lod != current)
+                    {
+                        _peerRiggedLods[ownerAvatar.Id] = lod;
+                    }
+
+                    return lod;
                 }
             }
 
@@ -8255,7 +9552,19 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            var texture = await _worldTextureAssets.GetAsync(client, textureId, cancellationToken, prioritize).ConfigureAwait(false);
+            if (reload == false && RenderScene.IsInactiveEvictedTexture(textureId) == true)
+            {
+                // Evicted while nothing drew it and still undrawn: loading it again only fed the evict/reload
+                // loop. The scene queues a reload once an active mesh references it (SetActiveTextureIds).
+                Interlocked.Increment(ref _inactiveTextureLoadsSkipped);
+                return;
+            }
+
+            // The scene only uploads world textures and drops the RGBA of compressed ones at apply, so the load is
+            // upload-only unless the scene keeps the pixels (terrain PBR).
+            var texture = await _worldTextureAssets
+                .GetAsync(client, textureId, cancellationToken, prioritize, pixelsRequired: RenderScene.NeedsTexturePixels(textureId))
+                .ConfigureAwait(false);
             if (texture is not null && cancellationToken.IsCancellationRequested == false)
             {
                 RenderScene.MarkTextureReloadable(textureId);
@@ -8652,7 +9961,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// </summary>
         private void ApplyEnvironmentSelection(double? transitionSeconds = null)
         {
-            var effective = BuildPushedEnvironmentSettings()
+            var effective = BuildPersonalEnvironmentSettings()
+                ?? BuildPushedEnvironmentSettings()
                 ?? _parcelEnvironmentSettings
                 ?? _regionEnvironmentSettings;
             if (effective is not null)
@@ -9313,7 +10623,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             var features = client.Regions.GetSimulatorFeatures(regionHandle);
-            var detailIds = handshake.TerrainTextureIds.Skip(4).Take(4).ToArray();
+            var detailIds = WorldTerrainMaterial.ResolveDetailTextureIds(handshake.TerrainTextureIds.Skip(4).Take(4));
             _terrainMaterialsByRegion[regionHandle] = new WorldTerrainMaterial(
                 detailIds,
                 handshake.TerrainHeightStarts,
@@ -9323,7 +10633,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 PbrTransformsAdvertised = features?.PbrTerrainTransformsEnabled == true,
             };
             RenderScene.SetTerrainMaterials(_terrainMaterialsByRegion);
-            if (features?.PbrTerrainEnabled == true && detailIds.Any(id => id != Guid.Empty))
+            if (features?.PbrTerrainEnabled == true && detailIds.Any(id => WorldTerrainMaterial.IsDefaultDetailTexture(id) == false))
             {
                 _ = LoadNeighborTerrainPbrMaterialsAsync(regionHandle, detailIds);
             }
@@ -9344,7 +10654,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             try
             {
-                var materials = await Task.WhenAll(detailIds.Select(id => id == Guid.Empty
+                var materials = await Task.WhenAll(detailIds.Select(id => id == Guid.Empty || WorldTerrainMaterial.IsDefaultDetailTexture(id)
                     ? Task.FromResult<WorldSurfaceMaterial?>(null)
                     : _worldPbrMaterialAssets.GetAsync(client, id, _sessionLifetime.Token))).ConfigureAwait(true);
                 if (materials.All(material => material is null) || _sessionLifetime.IsCancellationRequested)
@@ -9399,7 +10709,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             var features = client.Features.Current;
-            var detailIds = handshake.TerrainTextureIds.Skip(4).Take(4).ToArray();
+            var detailIds = WorldTerrainMaterial.ResolveDetailTextureIds(handshake.TerrainTextureIds.Skip(4).Take(4));
             var previous = RenderScene.Capture().TerrainMaterial;
             var material = new WorldTerrainMaterial(
                 detailIds,
@@ -9427,7 +10737,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             try
             {
-                var materials = await Task.WhenAll(detailIds.Select(id => id == Guid.Empty
+                var materials = await Task.WhenAll(detailIds.Select(id => id == Guid.Empty || WorldTerrainMaterial.IsDefaultDetailTexture(id)
                     ? Task.FromResult<WorldSurfaceMaterial?>(null)
                     : _worldPbrMaterialAssets.GetAsync(client, id, cancellationToken))).ConfigureAwait(false);
                 if (materials.All(material => material is null) || cancellationToken.IsCancellationRequested)
@@ -9880,6 +11190,17 @@ namespace LibFopSLop.Avalonia.ViewModels
                 && cached.FallbackColor == fallbackColor)
             {
                 Interlocked.Increment(ref _materialCacheHits);
+                if (cached.LegacyPending == true)
+                {
+                    var resolved = ApplyCompletedLegacyMaterials(cached.Materials, out var stillPending);
+                    if (ReferenceEquals(resolved, cached.Materials) == false || stillPending == false)
+                    {
+                        _renderMaterialCache[worldObject.Id] = cached with { Materials = resolved, LegacyPending = stillPending };
+                    }
+
+                    return resolved;
+                }
+
                 return cached.Materials;
             }
 
@@ -9977,6 +11298,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     .ToArray();
             }
 
+            materials = ApplyCompletedLegacyMaterials(materials, out var legacyPending);
+
             // One shared record per distinct value: a TextureEntry decodes to 45 faces that are mostly
             // equal, and equal faces repeat across the region (WorldSurfaceMaterialInterner).
             var interned = materials as WorldSurfaceMaterial[] ?? materials.ToArray();
@@ -9991,7 +11314,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                     propertyFaceCount,
                     materialOverride,
                     fallbackColor,
-                    materials);
+                    materials)
+                {
+                    LegacyPending = legacyPending,
+                };
             }
             else
             {
@@ -10002,6 +11328,67 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             Interlocked.Increment(ref _materialDecodes);
             return materials;
+        }
+
+        /// <summary>
+        /// Applies every already-downloaded legacy material (LLMaterialMgr::get returns a known material
+        /// synchronously) the same way <see cref="LoadRenderMaterialAsync"/> does. Without it each update
+        /// re-decoded the bare TextureEntry, which differed from the resolved faces the scene held: one revision
+        /// bump for the update and a second when the async resolve put the same material back, so every
+        /// scripted attachment or prim update rebuilt its avatar overlay or static cell twice.
+        /// </summary>
+        private IReadOnlyList<WorldSurfaceMaterial> ApplyCompletedLegacyMaterials(
+            IReadOnlyList<WorldSurfaceMaterial> materials,
+            out bool pending)
+        {
+            pending = false;
+            WorldSurfaceMaterial[]? resolved = null;
+            var lastId = Guid.Empty;
+            LegacyMaterial? lastMaterial = null;
+            var lastCompleted = false;
+            for (var face = 0; face < materials.Count; face++)
+            {
+                var material = materials[face];
+                var materialId = material.LegacyMaterialId;
+                if (materialId == Guid.Empty)
+                {
+                    continue;
+                }
+
+                if (materialId != lastId)
+                {
+                    lastId = materialId;
+                    lastCompleted = _worldMaterialAssets.TryGetCompleted(materialId, out lastMaterial);
+                }
+
+                if (lastCompleted == false)
+                {
+                    pending = true;
+                    continue;
+                }
+
+                if (lastMaterial is null)
+                {
+                    continue;
+                }
+
+                var applied = ApplyLegacyMaterial(material, lastMaterial);
+                if (applied == material)
+                {
+                    continue;
+                }
+
+                resolved ??= materials.ToArray();
+                resolved[face] = applied;
+            }
+
+            if (resolved is null)
+            {
+                return materials;
+            }
+
+            WorldSurfaceMaterialInterner.InternInPlace(resolved);
+            return resolved;
         }
 
         /// <summary>

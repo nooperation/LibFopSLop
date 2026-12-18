@@ -5530,3 +5530,34 @@ These are verified repairs, not a claim of full viewer parity. PBR terrain, GLTF
   the exact sources, and loads it with `glProgramBinary` on the next start (rejected binaries are deleted and
   rebuilt). Fixture: first frames after `selectWorld` 11.9 s cold -> 0.7 s warm; 19 programs load in ~9 ms;
   render regression byte-identical with the cached binaries. `frameLoop.shaderProgramCache` reports the counters.
+
+### Protocol flakes under parallel load: fixed (2026-12-18)
+
+- `BalanceQueryRequiresNewOwnPureReplyRatherThanAckOrCachedState(timeout)` advanced the fake clock before the
+  receive loop applied reply 1006; it now waits on `ObservedBalance.PacketSequence` (1006 repeats a transaction id,
+  so it raises no event).
+- `ExplicitSelectionBatchesByRegionPersistsAndDeselects` (and `SessionTests.Objects.cs:369`, same pattern) waited
+  for the active region's ObjectChangedEvent and then the neighbour's. The two circuits are processed
+  independently, so under load the neighbour's event came first, was skipped by the first wait, and the second
+  wait timed out (`OperationCanceledException` at the 30 s watchdog). Both now use `ExpectObjectChangesAsync`
+  (any order). Three full-solution runs clean afterwards.
+
+### Static fragment pack cost: material hashing, not arrays (2026-12-18)
+
+The open item said per-object fragment arrays (packed bytes, face slots, indices, runs) contended across build
+workers, with summed pack time varying about 3x. London City, 60 s from `selectWorld`, sampled builds
+(`agent-temp/dv2/pack.ps1`):
+- New `meshBuilds.lastStaticPackAllocBytes` and `lastStaticPackGcPauseMs`: pack allocated about 9 KB per
+  object, and GC pauses overlapped only 33 ms of 2.2 s of pack time, so the arrays were not the cost.
+- Offline, `CreateStaticObjectGeometry` packs at 35-90 ns per vertex on 1 or 8 threads, even while retaining
+  400 MB. Live it was 137 us per object, more than tessellation itself.
+- A temporary live split (alloc, write, runs, bounds, materials) gave 50, 239, 114, 27 and 2,679 ms for 930k
+  vertices. The materials phase hashed each face material up to three times with the generated record
+  `GetHashCode`, which visits ~55 fields (336 ns offline, ~1 us live): 1.66 s for ~776k materials.
+- Fix: `WorldSurfaceMaterial` caches its hash per instance (`CachedHashCode`) and the static-pack blend/mask
+  variant hashes (`StaticPackHashes`). The cache slot compares equal and hashes to 0, so record equality is
+  unchanged, and a `with` clone recomputes because the slot records its owner. The assembly merge-key
+  dictionary uses `CachedHashComparer`. `WorldMaterialHashCacheTests` cover it.
+- Result: pack 137 -> 41 us and object loop 259 -> 145 us per tessellated object. The runs were not throttle
+  matched (processor performance 62% vs 111%), but pack relative to tessellation in the same run fell from 1.12x
+  to 0.39x. What remains of pack is the vertex write and run scan.

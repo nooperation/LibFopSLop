@@ -38,11 +38,15 @@ namespace LibFopSLop.Avalonia.Controls
                 _pointLightKeys = new WorldLightKey[Math.Max(points.Count, 16)];
             }
             var pointCandidates = 0;
+            var attachedLights = _renderAttachedLights;
             for (var index = 0; index < points.Count; index++)
             {
                 var light = points[index];
-                var priority = WorldLocalLightSelector<WorldPointLight>.LightPriority(
-                    renderCameraPosition, light.Position, light.Radius, light.Color, light.IsMoving, drawDistance, frustum);
+                // RenderAttachedLights off: a negative priority excludes the light, which then fades out of its slot.
+                var priority = attachedLights == false && light.IsAttachment
+                    ? -1f
+                    : WorldLocalLightSelector<WorldPointLight>.LightPriority(
+                        renderCameraPosition, light.Position, light.Radius, light.Color, light.IsMoving, drawDistance, frustum);
                 _pointLightKeys[index] = new WorldLightKey(LightSelectionId(light.ObjectId, light.Position), priority);
                 pointCandidates += priority >= 0f ? 1 : 0;
             }
@@ -57,8 +61,10 @@ namespace LibFopSLop.Avalonia.Controls
             for (var index = 0; index < spots.Count; index++)
             {
                 var light = spots[index];
-                var priority = WorldLocalLightSelector<WorldSpotLight>.LightPriority(
-                    renderCameraPosition, light.Position, light.Radius, light.Color, light.IsMoving, drawDistance, frustum);
+                var priority = attachedLights == false && light.IsAttachment
+                    ? -1f
+                    : WorldLocalLightSelector<WorldSpotLight>.LightPriority(
+                        renderCameraPosition, light.Position, light.Radius, light.Color, light.IsMoving, drawDistance, frustum);
                 _spotLightKeys[index] = new WorldLightKey(LightSelectionId(light.ObjectId, light.Position), priority);
                 spotCandidates += priority >= 0f ? 1 : 0;
             }

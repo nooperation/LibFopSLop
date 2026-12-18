@@ -4,8 +4,88 @@ using SkiaSharp;
 
 namespace LibFopSLop.Avalonia.Tests;
 
+[Collection(TextureCompressionSupportCollection.Name)]
 public sealed class TextureImageTests
 {
+    [Fact]
+    public void RefusalsAreRecognisedFromBothExceptionTypes()
+    {
+        Assert.True(WorldTextureAssetService.IsRefusal(new System.Net.Http.HttpRequestException("x", null, System.Net.HttpStatusCode.Forbidden)));
+        Assert.True(WorldTextureAssetService.IsRefusal(new System.Net.Http.HttpRequestException("x", null, System.Net.HttpStatusCode.NotFound)));
+        Assert.False(WorldTextureAssetService.IsRefusal(new System.Net.Http.HttpRequestException("x", null, System.Net.HttpStatusCode.ServiceUnavailable)));
+        Assert.False(WorldTextureAssetService.IsRefusal(new System.Net.Http.HttpRequestException("network down")));
+        Assert.False(WorldTextureAssetService.IsRefusal(new InvalidOperationException()));
+    }
+
+    [Fact]
+    public void DecodeBufferRentsAreAlwaysTheExactLength()
+    {
+        // ArrayPool.Create pools fall back to a larger bucket when the requested one is empty; the decoder
+        // rejects any array that is not exactly width * height * 4 bytes.
+        TextureImageService.ReturnDecodeBuffer(new byte[1 << 20]);
+        TextureImageService.ReturnDecodeBuffer(new byte[1 << 21]);
+        for (var attempt = 0; attempt < 8; attempt++)
+        {
+            Assert.Equal(1 << 19, TextureImageService.RentDecodeBuffer(1 << 19).Length);
+        }
+
+        Assert.Equal(12345, TextureImageService.RentDecodeBuffer(12345).Length);
+    }
+
+    [Fact]
+    public async Task UploadOnlyDecodesMatchPixelDecodesAndReuseTheirBuffers()
+    {
+        var previous = LibFopSLop.Avalonia.World.WorldTextureCompressionSupport.BcAvailable;
+        LibFopSLop.Avalonia.World.WorldTextureCompressionSupport.BcAvailable = true;
+        try
+        {
+            var service = new WorldTextureAssetService();
+            using var first = Pattern(64, seed: 1);
+            using var second = Pattern(64, seed: 2);
+            var firstBytes = TestJpeg2000.Encode(first, includeAlpha: true);
+            var secondBytes = TestJpeg2000.Encode(second, includeAlpha: true);
+
+            var withPixels = await service.DecodeForTestAsync(firstBytes, 1024, pixelsRequired: true);
+            var uploadOnly = await service.DecodeForTestAsync(firstBytes, 1024, pixelsRequired: false);
+            Assert.NotNull(withPixels);
+            Assert.NotNull(uploadOnly);
+            Assert.Equal(64 * 64 * 4, withPixels.Rgba.Length);
+            Assert.Empty(uploadOnly.Rgba);
+            Assert.Null(uploadOnly.MipLevels);
+            Assert.Equal(withPixels.HasAlpha, uploadOnly.HasAlpha);
+            Assert.True(uploadOnly.HasAlpha);
+            Assert.Equal(withPixels.IsAlphaMask, uploadOnly.IsAlphaMask);
+            Assert.Equal(withPixels.PickAlphaMaskOrBuild(), uploadOnly.PickAlphaMask);
+            var levels = uploadOnly.Compressed!.Levels.Select(level => level.ToArray()).ToArray();
+            Assert.Equal(withPixels.Compressed!.Levels, levels);
+
+            // The next upload-only decode reuses the returned buffer; the first result must not change.
+            var next = await service.DecodeForTestAsync(secondBytes, 1024, pixelsRequired: false);
+            Assert.NotNull(next);
+            Assert.Equal(levels, uploadOnly.Compressed.Levels);
+            Assert.Equal(withPixels.PickAlphaMaskOrBuild(), uploadOnly.PickAlphaMask);
+        }
+        finally
+        {
+            LibFopSLop.Avalonia.World.WorldTextureCompressionSupport.BcAvailable = previous;
+        }
+
+        static SKBitmap Pattern(int size, int seed)
+        {
+            var bitmap = new SKBitmap(new SKImageInfo(size, size, SKColorType.Rgba8888, SKAlphaType.Unpremul));
+            var random = new Random(seed);
+            for (var y = 0; y < size; y++)
+            {
+                for (var x = 0; x < size; x++)
+                {
+                    bitmap.SetPixel(x, y, new SKColor((byte)random.Next(256), (byte)(x * 4), (byte)(y * 4), (byte)((x / 8 + y / 8) % 2 == 0 ? 255 : 0)));
+                }
+            }
+
+            return bitmap;
+        }
+    }
+
     [Fact]
     public void DecodesJpeg2000ToPng()
     {

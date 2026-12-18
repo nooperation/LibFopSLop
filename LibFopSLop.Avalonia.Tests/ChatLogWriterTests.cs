@@ -213,4 +213,58 @@ public sealed class ChatLogWriterTests
             Path.Combine(folder, "2026-01-02 - conversation.log"),
             ChatLogService.BuildLogPath(folder, "   ", new DateTime(2026, 1, 2)));
     }
+    [Fact]
+    public void RecentHistoryReadsWholeLinesFromTheNewestLog()
+    {
+        var folder = CreateFolder();
+        try
+        {
+            Directory.CreateDirectory(folder);
+            File.WriteAllText(Path.Combine(folder, "2026-12-17 - Nearby.log"), "2026-12-17 10:00:00 Old: day\n");
+            File.WriteAllText(
+                Path.Combine(folder, "2026-12-18 - Nearby.log"),
+                "2026-12-18 09:30:01 Ann: hello\r\nnot a log line\n2026-12-18 09:30:05 [09:30] Bob: hi there\n");
+            var settings = new ViewerSettings { LogChat = true, ChatLogDirectory = folder };
+
+            var lines = ChatLogService.ReadRecentHistory(settings, "Nearby");
+
+            Assert.Equal(2, lines.Count);
+            Assert.Equal(new DateTime(2026, 12, 18, 9, 30, 1), lines[0].Timestamp);
+            Assert.Equal("Ann: hello", lines[0].Text);
+            Assert.Equal("[09:30] Bob: hi there", lines[1].Text);
+            Assert.Empty(ChatLogService.ReadRecentHistory(new ViewerSettings { LogChat = false, ChatLogDirectory = folder }, "Nearby"));
+        }
+        finally
+        {
+            DeleteFolder(folder);
+        }
+    }
+
+    [Fact]
+    public void RecentHistoryReadsOnlyTheRecallSizeAndDropsThePartialFirstLine()
+    {
+        var folder = CreateFolder();
+        try
+        {
+            Directory.CreateDirectory(folder);
+            var path = Path.Combine(folder, "2026-12-18 - Nearby.log");
+            var builder = new StringBuilder();
+            for (var index = 0; index < 2000; index++)
+            {
+                builder.Append(FormattableString.Invariant($"2026-12-18 10:00:00 line {index:D5}\n"));
+            }
+
+            File.WriteAllText(path, builder.ToString());
+            var lines = ChatLogService.ReadTail(path);
+
+            // Each line is 31 bytes; a 20 KiB tail holds 660 whole lines after the cut one.
+            Assert.Equal(ChatLogService.RecallBytes / 31, lines.Count);
+            Assert.Equal("line 01999", lines[^1].Text);
+            Assert.All(lines, line => Assert.StartsWith("line ", line.Text));
+        }
+        finally
+        {
+            DeleteFolder(folder);
+        }
+    }
 }

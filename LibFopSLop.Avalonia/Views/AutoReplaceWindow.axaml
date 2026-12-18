@@ -1,0 +1,53 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="LibFopSLop.Avalonia.Views.AutoReplaceWindow"
+        Title="Auto-Replace Settings"
+        Width="760"
+        Height="460"
+        MinWidth="600"
+        MinHeight="360"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Auto-replace settings">
+  <DockPanel Margin="12">
+    <CheckBox x:Name="EnabledBox" DockPanel.Dock="Top" Content="Enable auto-replace" Margin="0,0,0,8"
+              AutomationProperties.HelpText="When on, typing a space after a keyword in chat replaces the keyword." />
+    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,10,0,0">
+      <Button Content="Save" Click="OnSave" IsDefault="True" AutomationProperties.Name="Save auto-replace settings" />
+      <Button Content="Cancel" Click="OnCancel" IsCancel="True" />
+    </StackPanel>
+    <Grid ColumnDefinitions="*,12,*,12,1.2*">
+      <DockPanel>
+        <TextBlock DockPanel.Dock="Top" Text="Replacement lists:" FontWeight="SemiBold" Margin="0,0,0,4" />
+        <WrapPanel DockPanel.Dock="Bottom" Margin="0,6,0,0">
+          <Button Classes="compact" Content="Import..." Click="OnImport" Margin="0,0,4,4" />
+          <Button Classes="compact" Content="Export..." Click="OnExport" Margin="0,0,4,4" />
+          <Button Classes="compact" Content="New" Click="OnNewList" Margin="0,0,4,4" />
+          <Button Classes="compact" Content="Delete" Click="OnDeleteList" Margin="0,0,4,4" AutomationProperties.Name="Delete list" />
+          <Button Classes="compact" Content="Up" Click="OnListUp" Margin="0,0,4,4" AutomationProperties.Name="Raise list priority" />
+          <Button Classes="compact" Content="Down" Click="OnListDown" Margin="0,0,4,4" AutomationProperties.Name="Lower list priority" />
+        </WrapPanel>
+        <TextBox x:Name="ListNameBox" DockPanel.Dock="Bottom" Margin="0,6,0,0" PlaceholderText="List name"
+                 LostFocus="OnListNameCommitted" KeyDown="OnListNameKeyDown"
+                 AutomationProperties.Name="Selected list name" />
+        <ListBox x:Name="ListsBox" SelectionChanged="OnListSelected" AutomationProperties.Name="Replacement lists" />
+      </DockPanel>
+      <DockPanel Grid.Column="2">
+        <TextBlock DockPanel.Dock="Top" Text="Keywords:" FontWeight="SemiBold" Margin="0,0,0,4" />
+        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Spacing="4" Margin="0,6,0,0">
+          <Button Classes="compact" Content="Add" Click="OnAddEntry" AutomationProperties.Name="Add keyword" />
+          <Button Classes="compact" Content="Delete" Click="OnDeleteEntry" AutomationProperties.Name="Delete keyword" />
+        </StackPanel>
+        <ListBox x:Name="KeywordsBox" SelectionChanged="OnKeywordSelected" AutomationProperties.Name="Keywords" />
+      </DockPanel>
+      <StackPanel Grid.Column="4" Spacing="6">
+        <TextBlock Text="Keyword:" FontWeight="SemiBold" />
+        <TextBox x:Name="KeywordBox" AutomationProperties.Name="Keyword" />
+        <TextBlock Text="Replacement:" FontWeight="SemiBold" />
+        <TextBox x:Name="ReplacementBox" AutomationProperties.Name="Replacement" />
+        <Button Content="Save entry" Click="OnSaveEntry" HorizontalAlignment="Left" AutomationProperties.Name="Save keyword entry" />
+        <TextBlock x:Name="StatusText" Classes="muted" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+      </StackPanel>
+    </Grid>
+  </DockPanel>
+</Window>

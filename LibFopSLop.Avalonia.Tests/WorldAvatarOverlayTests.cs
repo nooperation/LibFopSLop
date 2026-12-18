@@ -651,6 +651,50 @@ namespace LibFopSLop.Avalonia.Tests
         }
 
         [Fact]
+        public void AnimeshPalettesInvalidateOnlyTheWearersFragment()
+        {
+            var scene = new WorldScene();
+            var wearerId = new Guid("1e1e1e1e-1e1e-1e1e-1e1e-1e1e1e1e1e1e");
+            var otherId = new Guid("2f2f2f2f-2f2f-2f2f-2f2f-2f2f2f2f2f2f");
+            var wornId = Guid.NewGuid();
+            var freeStandingId = Guid.NewGuid();
+            scene.AddOrUpdate(CreateAvatar(wearerId));
+            scene.AddOrUpdate(CreateAvatar(otherId) with { LocalId = 44 });
+            scene.AddOrUpdate(CreateAttachment(wornId, 2));
+            scene.SetAvatarGeometry(wearerId, CreateGeometry());
+            scene.SetAvatarGeometry(otherId, CreateGeometry());
+            var cache = new WorldAvatarOverlayBuilder.AvatarFragmentCache();
+
+            WorldMesh Build(params Guid[] animated)
+            {
+                return WorldAvatarOverlayBuilder.Build(
+                    scene.Capture(),
+                    scene.CaptureAvatarGeometry(),
+                    Vector3.Zero,
+                    64,
+                    filter: AvatarOverlayFilter.RemoteOnly,
+                    avatarRevisions: scene.CaptureAvatarRevisions(),
+                    fragmentCache: cache,
+                    animeshPalettes: animated.ToDictionary(id => id, _ => new[] { Matrix4x4.Identity }));
+            }
+
+            var bind = Build();
+            Assert.Contains(bind.Vertices, vertex => vertex.ObjectId == wornId);
+            Assert.Equal(2, cache.FragmentsBuilt);
+
+            // A free-standing animesh starting to animate does not touch either avatar's fragment.
+            Build(freeStandingId);
+            Assert.Equal(2, cache.FragmentsBuilt);
+            Assert.Equal(2, cache.FragmentsReused);
+
+            // The worn one rebuilds only its wearer, which stops baking it in bind pose.
+            var animated = Build(freeStandingId, wornId);
+            Assert.Equal(3, cache.FragmentsBuilt);
+            Assert.Equal(3, cache.FragmentsReused);
+            Assert.DoesNotContain(ResolveOverlay(animated).Vertices, vertex => vertex.ObjectId == wornId);
+        }
+
+        [Fact]
         public void ExcludedAvatarFragmentsAreRetainedForAGracePeriodWithinTheBudget()
         {
             var scene = new WorldScene();
@@ -747,6 +791,319 @@ namespace LibFopSLop.Avalonia.Tests
             Assert.Equal(first.Vertices.Length, restored.Vertices.Length);
             Assert.Equal(1, cache.FragmentsBuilt);
             Assert.Equal(1, cache.FragmentsReused);
+        }
+
+        [Fact]
+        public void ReplayedFragmentsAssembleTheSameOverlayAsAFreshBuild()
+        {
+            // Cached fragments are referenced as output parts and copied once into the mesh, not appended to
+            // the build lists first; a replay must reproduce the fresh build and keep each avatar's slice.
+            var scene = new WorldScene();
+            var firstId = new Guid("3a3a3a3a-3a3a-3a3a-3a3a-3a3a3a3a3a3a");
+            var secondId = new Guid("3b3b3b3b-3b3b-3b3b-3b3b-3b3b3b3b3b3b");
+            scene.AddOrUpdate(CreateAvatar(firstId));
+            scene.AddOrUpdate(CreateAvatar(secondId) with { LocalId = 50, Position = new Vector3(14, 10, 20) });
+            scene.SetAvatarGeometry(firstId, CreateGeometry());
+            scene.SetAvatarGeometry(secondId, CreateGeometry());
+            var cache = new WorldAvatarOverlayBuilder.AvatarFragmentCache();
+
+            WorldMesh Build()
+            {
+                return WorldAvatarOverlayBuilder.Build(
+                    scene.Capture(),
+                    scene.CaptureAvatarGeometry(),
+                    new Vector3(10, 10, 25),
+                    64,
+                    filter: AvatarOverlayFilter.RemoteOnly,
+                    avatarRevisions: scene.CaptureAvatarRevisions(),
+                    fragmentCache: cache);
+            }
+
+            var built = Build();
+            var replayed = Build();
+            Assert.Equal(2, cache.FragmentsBuilt);
+            Assert.Equal(2, cache.FragmentsReused);
+            foreach (var mesh in new[] { built, replayed })
+            {
+                var segments = mesh.AvatarSegments!;
+                Assert.Equal(mesh.Vertices.Length, segments.Sum(segment => segment.VertexCount));
+                Assert.Equal(mesh.Vertices.Length, mesh.Skinning!.Length);
+                Assert.All(mesh.Indices, index => Assert.True(index < mesh.Vertices.Length));
+                foreach (var avatarId in new[] { firstId, secondId })
+                {
+                    var segment = segments.Single(candidate => candidate.AvatarId == avatarId);
+                    Assert.True(segment.VertexCount > 0);
+                    Assert.All(
+                        mesh.Vertices.Skip(segment.VertexStart).Take(segment.VertexCount),
+                        vertex => Assert.Equal(avatarId, vertex.ObjectId));
+                    var rootBatches = mesh.Batches.Where(batch => batch.SkinRoot == segment.RootIndex).ToArray();
+                    Assert.NotEmpty(rootBatches);
+                    foreach (var batch in rootBatches)
+                    {
+                        for (var index = batch.StartIndex; index < batch.StartIndex + batch.IndexCount; index++)
+                        {
+                            Assert.InRange((int)mesh.Indices[index], segment.VertexStart, segment.VertexStart + segment.VertexCount - 1);
+                        }
+                    }
+                }
+            }
+
+            Assert.Equal(built.Vertices, replayed.Vertices);
+            Assert.Equal(built.Skinning, replayed.Skinning);
+            Assert.Equal(built.Indices, replayed.Indices);
+        }
+
+        [Fact]
+        public void DeferredRecyclingOverlayReferencesFragmentsAndMatchesTheMergedBuild()
+        {
+            var scene = new WorldScene();
+            var firstId = new Guid("4a4a4a4a-4a4a-4a4a-4a4a-4a4a4a4a4a4a");
+            var secondId = new Guid("4b4b4b4b-4b4b-4b4b-4b4b-4b4b4b4b4b4b");
+            scene.AddOrUpdate(CreateAvatar(firstId));
+            scene.AddOrUpdate(CreateAvatar(secondId) with { LocalId = 50, Position = new Vector3(14, 10, 20) });
+            scene.SetAvatarGeometry(firstId, CreateGeometry());
+            scene.SetAvatarGeometry(secondId, CreateGeometry());
+
+            WorldMesh Build(WorldAvatarOverlayBuilder.AvatarFragmentCache cache)
+            {
+                return WorldAvatarOverlayBuilder.Build(
+                    scene.Capture(),
+                    scene.CaptureAvatarGeometry(),
+                    new Vector3(10, 10, 25),
+                    64,
+                    filter: AvatarOverlayFilter.RemoteOnly,
+                    avatarRevisions: scene.CaptureAvatarRevisions(),
+                    fragmentCache: cache);
+            }
+
+            var merged = Build(new WorldAvatarOverlayBuilder.AvatarFragmentCache());
+            var deferred = new WorldAvatarOverlayBuilder.AvatarFragmentCache { DeferRecycling = true };
+            var parted = Build(deferred);
+            Assert.Null(merged.VertexParts);
+            var parts = Assert.IsType<WorldMeshVertexParts>(parted.VertexParts);
+            Assert.Empty(parted.Vertices);
+            Assert.Null(parted.Skinning);
+            Assert.Equal(merged.Vertices.Length, parted.VertexCount);
+            var vertices = new WorldVertex[parts.VertexCount];
+            parts.CopyVertices(0, vertices.Length, vertices);
+            var skins = new WorldVertexSkin[parts.VertexCount];
+            parts.CopySkins(0, skins.Length, skins);
+            Assert.Equal(merged.Vertices, vertices);
+            Assert.Equal(merged.Skinning, skins);
+            Assert.Equal(merged.Indices, parted.Indices);
+            Assert.Equal(merged.AvatarSegments, parted.AvatarSegments, (left, right) => left.AvatarId == right.AvatarId
+                && left.VertexStart == right.VertexStart
+                && left.VertexCount == right.VertexCount);
+            Assert.Equal(
+                merged.AvatarBounds!.OrderBy(pair => pair.Key),
+                parted.AvatarBounds!.OrderBy(pair => pair.Key));
+            Assert.Equal(1, parted.OverlayBuildSerial);
+        }
+
+        [Fact]
+        public void CompactedFragmentsReplayTheSamePackedVerticesFromPackedBytesOnly()
+        {
+            var scene = new WorldScene();
+            var firstId = new Guid("4c4c4c4c-4c4c-4c4c-4c4c-4c4c4c4c4c4c");
+            var secondId = new Guid("4d4d4d4d-4d4d-4d4d-4d4d-4d4d4d4d4d4d");
+            scene.AddOrUpdate(CreateAvatar(firstId));
+            scene.AddOrUpdate(CreateAvatar(secondId) with { LocalId = 50, Position = new Vector3(14, 10, 20) });
+            scene.SetAvatarGeometry(firstId, CreateGeometry());
+            scene.SetAvatarGeometry(secondId, CreateGeometry());
+
+            WorldMesh Build(WorldAvatarOverlayBuilder.AvatarFragmentCache cache)
+            {
+                return WorldAvatarOverlayBuilder.Build(
+                    scene.Capture(),
+                    scene.CaptureAvatarGeometry(),
+                    new Vector3(10, 10, 25),
+                    64,
+                    filter: AvatarOverlayFilter.RemoteOnly,
+                    avatarRevisions: scene.CaptureAvatarRevisions(),
+                    fragmentCache: cache);
+            }
+
+            var merged = Build(new WorldAvatarOverlayBuilder.AvatarFragmentCache());
+            var expected = new byte[merged.Vertices.Length * WorldSkinnedVertexPacking.Stride];
+            WorldSkinnedVertexPacking.Pack(merged.Vertices, merged.Skinning, expected);
+
+            var cache = new WorldAvatarOverlayBuilder.AvatarFragmentCache { DeferRecycling = true, CompactAfterSeconds = 0 };
+            var first = Build(cache);
+            // The last segment is the region-space slice (no avatar, no key).
+            var fragments = first.AvatarSegments!
+                .Where(segment => segment.AvatarId != Guid.Empty)
+                .Select(segment => Assert.IsType<WorldAvatarOverlayBuilder.AvatarFragment>(segment.ContentKey))
+                .ToArray();
+            Assert.Equal(2, fragments.Length);
+
+            // Not packed yet (no upload): the next build cannot compact them.
+            var unpacked = Build(cache);
+            Assert.Equal(0, cache.Compacted.Fragments);
+            Assert.All(unpacked.VertexParts!.Parts.ToArray(), part => Assert.Null(part.Packed));
+
+            foreach (var fragment in fragments)
+            {
+                Assert.NotNull(fragment.GetPackedSkinnedVertices());
+            }
+
+            var compacted = Build(cache);
+            Assert.Equal(2, cache.Compacted.Fragments);
+            Assert.True(cache.Compacted.Bytes > 0);
+            Assert.All(fragments, fragment =>
+            {
+                Assert.True(fragment.IsCompact);
+                Assert.Empty(fragment.Vertices);
+                Assert.Empty(fragment.Skins);
+            });
+
+            // Same instances (the arena keys resident avatars by them) and the same bytes.
+            Assert.Equal(
+                fragments,
+                compacted.AvatarSegments!.Where(segment => segment.AvatarId != Guid.Empty).Select(segment => segment.ContentKey),
+                ReferenceEqualityComparer.Instance);
+            var parts = compacted.VertexParts!;
+            Assert.All(parts.Parts.ToArray(), part => Assert.NotNull(part.Packed));
+            var actual = new byte[parts.VertexCount * WorldSkinnedVertexPacking.Stride];
+            parts.PackSkinned(0, parts.VertexCount, actual);
+            Assert.Equal(expected, actual);
+
+            // Unpacked reads repack to the same bytes; positions are exact.
+            var vertices = new WorldVertex[parts.VertexCount];
+            var skins = new WorldVertexSkin[parts.VertexCount];
+            parts.CopyVertices(0, vertices.Length, vertices);
+            parts.CopySkins(0, skins.Length, skins);
+            var repacked = new byte[actual.Length];
+            WorldSkinnedVertexPacking.Pack(vertices, skins, repacked);
+            Assert.Equal(expected, repacked);
+            Assert.Equal(merged.Vertices.Select(vertex => vertex.Position), vertices.Select(vertex => vertex.Position));
+            Assert.Equal(merged.Vertices.Select(vertex => vertex.ObjectId), vertices.Select(vertex => vertex.ObjectId));
+            Assert.Equal(merged.Vertices.Select(vertex => vertex.MaterialSlot), vertices.Select(vertex => vertex.MaterialSlot));
+            Assert.Equal(merged.Indices, compacted.Indices);
+            Assert.Equal(
+                merged.AvatarBounds!.OrderBy(pair => pair.Key),
+                compacted.AvatarBounds!.OrderBy(pair => pair.Key));
+
+            // A changed avatar rebuilds into fresh arrays (a compact fragment has none to lend).
+            var geometry = CreateGeometry();
+            scene.SetAvatarGeometry(firstId, geometry with { Positions = geometry.Positions.Select(position => position + new Vector3(0, 0, 0.1f)).ToArray() });
+            var rebuilt = Build(cache);
+            Assert.Equal(merged.Vertices.Length, rebuilt.VertexCount);
+            Assert.Contains(rebuilt.VertexParts!.Parts.ToArray(), part => part.Packed is null);
+        }
+
+        [Fact]
+        public void RemoteUploadReadsFragmentBytesDirectlyWithoutAStagingCopy()
+        {
+            var scene = new WorldScene();
+            var firstId = new Guid("4e4e4e4e-4e4e-4e4e-4e4e-4e4e4e4e4e4e");
+            var secondId = new Guid("4f4f4f4f-4f4f-4f4f-4f4f-4f4f4f4f4f4f");
+            scene.AddOrUpdate(CreateAvatar(firstId));
+            scene.AddOrUpdate(CreateAvatar(secondId) with { LocalId = 50, Position = new Vector3(14, 10, 20) });
+            scene.SetAvatarGeometry(firstId, CreateGeometry());
+            scene.SetAvatarGeometry(secondId, CreateGeometry());
+            var cache = new WorldAvatarOverlayBuilder.AvatarFragmentCache { DeferRecycling = true };
+            var mesh = WorldAvatarOverlayBuilder.Build(
+                scene.Capture(),
+                scene.CaptureAvatarGeometry(),
+                new Vector3(10, 10, 25),
+                64,
+                filter: AvatarOverlayFilter.RemoteOnly,
+                avatarRevisions: scene.CaptureAvatarRevisions(),
+                fragmentCache: cache);
+            var parts = mesh.VertexParts!;
+            var expected = new byte[parts.VertexCount * WorldSkinnedVertexPacking.Stride];
+            parts.PackSkinned(0, parts.VertexCount, expected);
+
+            var prepared = LibFopSLop.Avalonia.Controls.WorldViewport.PrepareRemoteAvatarMesh(mesh, hint: null);
+            try
+            {
+                var deferred = prepared.DeferredPacking!;
+                Assert.True(deferred.HasDirectSources);
+                Assert.Equal(expected.Length, prepared.VertexDataLength);
+                // Every avatar slice comes from its fragment, so nothing mesh-sized is staged.
+                Assert.Empty(prepared.VertexData);
+                Assert.Equal(parts.VertexCount, deferred.CopiedVertices);
+
+                var segments = mesh.AvatarSegments!;
+                for (var index = 0; index < segments.Count; index++)
+                {
+                    var segment = segments[index];
+                    if (segment.VertexCount == 0)
+                    {
+                        continue;
+                    }
+
+                    var (array, offset) = LibFopSLop.Avalonia.Controls.WorldViewport.LocateRemoteSegmentVertexBytes(prepared, index, segment);
+                    var length = segment.VertexCount * WorldSkinnedVertexPacking.Stride;
+                    Assert.Same(segment.ContentKey is WorldAvatarOverlayBuilder.AvatarFragment fragment ? fragment.GetPackedSkinnedVertices() : null, array);
+                    Assert.Equal(
+                        expected.AsSpan(segment.VertexStart * WorldSkinnedVertexPacking.Stride, length).ToArray(),
+                        array.AsSpan((int)offset, length).ToArray());
+                }
+            }
+            finally
+            {
+                prepared.ReleaseVertexData();
+            }
+        }
+
+        [Fact]
+        public void DeferredRecyclingKeepsAnActiveOverlaysFragmentArraysUntilANewerOverlayIsActive()
+        {
+            var scene = new WorldScene();
+            var avatarId = new Guid("5a5a5a5a-5a5a-5a5a-5a5a-5a5a5a5a5a5a");
+            scene.AddOrUpdate(CreateAvatar(avatarId));
+            scene.SetAvatarGeometry(avatarId, CreateGeometry());
+            var cache = new WorldAvatarOverlayBuilder.AvatarFragmentCache { DeferRecycling = true };
+
+            WorldMesh Build()
+            {
+                return WorldAvatarOverlayBuilder.Build(
+                    scene.Capture(),
+                    scene.CaptureAvatarGeometry(),
+                    new Vector3(10, 10, 25),
+                    64,
+                    filter: AvatarOverlayFilter.RemoteOnly,
+                    avatarRevisions: scene.CaptureAvatarRevisions(),
+                    fragmentCache: cache);
+            }
+
+            void Change(float offset)
+            {
+                var geometry = CreateGeometry();
+                scene.SetAvatarGeometry(avatarId, geometry with { Positions = geometry.Positions.Select(position => position + new Vector3(0, 0, offset)).ToArray() });
+            }
+
+            WorldVertex[] Snapshot(WorldMesh mesh)
+            {
+                var vertices = new WorldVertex[mesh.VertexCount];
+                mesh.VertexParts!.CopyVertices(0, vertices.Length, vertices);
+                return vertices;
+            }
+
+            WorldVertex[] Arrays(WorldMesh mesh) => mesh.VertexParts!.Parts[0].Vertices;
+
+            var first = Build();
+            cache.MarkActive(first.OverlayBuildSerial);
+            var firstVertices = Snapshot(first);
+
+            // The first overlay is still active: its fragment is parked, not recycled, by the next two builds.
+            Change(0.1f);
+            var second = Build();
+            Assert.Equal(1, cache.ParkedFragments);
+            Change(0.2f);
+            var third = Build();
+            Assert.Equal(firstVertices, Snapshot(first));
+            Assert.NotSame(Arrays(first), Arrays(second));
+            Assert.NotSame(Arrays(first), Arrays(third));
+            Assert.NotSame(Arrays(second), Arrays(third));
+
+            // Once the third overlay is active, the second's retired fragment arrays are recycled.
+            cache.MarkActive(third.OverlayBuildSerial);
+            Change(0.3f);
+            var fourth = Build();
+            Assert.Same(Arrays(second), Arrays(fourth));
+            Assert.NotEqual(Snapshot(third), Snapshot(fourth));
         }
 
         [Fact]
@@ -1421,6 +1778,61 @@ namespace LibFopSLop.Avalonia.Tests
             Assert.DoesNotContain(overlay.Vertices, vertex => vertex.ObjectId == attachmentId);
             Assert.Contains(overlay.Vertices, vertex => vertex.ObjectId == rigidId);
             Assert.Contains(overlay.Vertices, vertex => vertex.ObjectId == avatarId);
+        }
+
+        [Fact]
+        public void ScriptAnimatedWornPrimMovesToTheDynamicMeshAndStopsRebuildingTheOverlay()
+        {
+            var scene = new WorldScene();
+            var avatarId = Guid.NewGuid();
+            var animatedId = Guid.NewGuid();
+            var hudId = Guid.NewGuid();
+            var rigidId = Guid.NewGuid();
+            scene.AddOrUpdate(CreateAvatar(avatarId));
+            var animated = CreateAttachment(animatedId, 2);
+            var hud = CreateAttachment(hudId, 33) with { LocalId = 45 };
+            scene.AddOrUpdate(animated);
+            scene.AddOrUpdate(hud);
+            scene.AddOrUpdate(CreateAttachment(rigidId, 5) with { LocalId = 44 });
+            scene.SetAvatarGeometry(avatarId, CreateGeometry());
+            Assert.False(scene.HasAnimatedWornObjects);
+
+            // Three scripted colour changes rebuild the owner's overlay like any edit; the fourth inside 10 s marks
+            // the prim volatile (one last rebuild drops it from the overlay). HUD prims are never moved.
+            for (var step = 1; step <= 4; step++)
+            {
+                scene.AddOrUpdate(animated with { Color = new Vector4(1, 1, 1, 1f - (step * 0.1f)) });
+                scene.AddOrUpdate(hud with { Color = new Vector4(1, 1, 1, 1f - (step * 0.1f)) });
+            }
+
+            Assert.True(scene.TryGetObject(animatedId, out var marked) && marked!.VolatileAttachment);
+            Assert.True(scene.TryGetObject(hudId, out var hudStored) && hudStored!.VolatileAttachment == false);
+            Assert.True(scene.HasAnimatedWornObjects);
+            Assert.Equal(1, scene.CaptureUpdateDiagnostics().VolatileAttachmentsMarked);
+
+            // A fresh wire update (no scene flag) keeps it volatile and no longer touches the owner's revision.
+            Assert.True(scene.TryGetAvatarRevision(avatarId, out _, out var revisionBefore));
+            var sceneRevision = scene.CaptureVersion().Revision;
+            scene.AddOrUpdate(animated with { Color = new Vector4(0.2f, 0.4f, 0.6f, 1) });
+            Assert.True(scene.TryGetAvatarRevision(avatarId, out _, out var revisionAfter));
+            Assert.Equal(revisionBefore, revisionAfter);
+            Assert.True(scene.CaptureVersion().Revision > sceneRevision);
+            Assert.True(scene.TryGetObject(animatedId, out var kept) && kept!.VolatileAttachment);
+
+            var camera = new Vector3(10, 10, 40);
+            var overlay = WorldAvatarOverlayBuilder.Build(scene.Capture(), scene.CaptureAvatarGeometry(), camera, 64);
+            Assert.DoesNotContain(overlay.Vertices, vertex => vertex.ObjectId == animatedId);
+            Assert.Contains(overlay.Vertices, vertex => vertex.ObjectId == rigidId);
+            var dynamicMesh = WorldMeshBuilder.Build(
+                scene.Capture(),
+                camera,
+                64,
+                includeAvatars: false,
+                geometryFilter: WorldGeometryFilter.Flexible);
+            Assert.Contains(dynamicMesh.Vertices, vertex => vertex.ObjectId == animatedId && vertex.ModelObjectId == avatarId);
+
+            scene.Remove(animatedId);
+            Assert.False(scene.HasAnimatedWornObjects);
         }
 
         private static WorldSceneObject CreateAvatar(Guid avatarId)

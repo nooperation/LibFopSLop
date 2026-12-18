@@ -1,0 +1,52 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="using:LibFopSLop.Avalonia.Views"
+        x:Class="LibFopSLop.Avalonia.Views.AvatarRenderSettingsWindow"
+        Title="Avatar display exceptions"
+        Width="460"
+        Height="520"
+        MinWidth="340"
+        MinHeight="320"
+        WindowStartupLocation="CenterOwner"
+        ShowActivated="False"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Avatar display exceptions">
+  <DockPanel Margin="14">
+    <StackPanel DockPanel.Dock="Bottom" Spacing="6" Margin="0,10,0,0">
+      <TextBlock Text="Add someone" FontWeight="SemiBold" />
+      <Grid ColumnDefinitions="*,Auto">
+        <TextBox x:Name="SearchBox" Watermark="Name or username" AutomationProperties.Name="Resident name to add" />
+        <Button Grid.Column="1" Content="Search" Click="OnSearchClick" Margin="6,0,0,0" IsDefault="True" />
+      </Grid>
+      <ListBox x:Name="SearchResults" Height="110" Classes="roster" AutomationProperties.Name="Search results">
+        <ListBox.ItemTemplate>
+          <DataTemplate x:DataType="views:RenderExceptionRow">
+            <TextBlock Text="{Binding Name}" />
+          </DataTemplate>
+        </ListBox.ItemTemplate>
+      </ListBox>
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+        <TextBlock x:Name="SearchStatus" Classes="muted" VerticalAlignment="Center" />
+        <Button x:Name="AddAlwaysButton" Content="Always full detail" Click="OnAddAlwaysClick" IsEnabled="False" />
+        <Button x:Name="AddNeverButton" Content="Never full detail" Click="OnAddNeverClick" IsEnabled="False" />
+        <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="80" />
+      </StackPanel>
+    </StackPanel>
+    <Grid DockPanel.Dock="Top" ColumnDefinitions="*,100" Margin="8,0,8,4">
+      <TextBlock Text="Name" FontWeight="SemiBold" />
+      <TextBlock Grid.Column="1" Text="Full detail" FontWeight="SemiBold" />
+    </Grid>
+    <ListBox x:Name="ExceptionList" Classes="roster"
+             AutomationProperties.Name="Residents with a display exception"
+             AutomationProperties.HelpText="Right-click a resident to change or remove the exception.">
+      <ListBox.ItemTemplate>
+        <DataTemplate x:DataType="views:RenderExceptionRow">
+          <Grid ColumnDefinitions="*,100">
+            <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+            <TextBlock Grid.Column="1" Text="{Binding Setting}" />
+          </Grid>
+        </DataTemplate>
+      </ListBox.ItemTemplate>
+    </ListBox>
+  </DockPanel>
+</Window>

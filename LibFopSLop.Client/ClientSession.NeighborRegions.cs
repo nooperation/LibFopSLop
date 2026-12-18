@@ -16,6 +16,17 @@ namespace LibFopSLop.Client
         // Endpoints survive a region change so a region this avatar has already visited can reopen its
         // child circuits. Simulators do not always repeat EnableSimulator after the avatar returns.
         private readonly ConcurrentDictionary<ulong, SimulatorEndpoint> _knownNeighborEndpoints = new();
+
+        /// <summary>
+        /// Child seeds (and last event-queue acks) kept across region changes. The viewer never drops a neighbouring
+        /// LLViewerRegion on teleport or crossing, so its seed and event poll keep running (llworld.cpp:144-176
+        /// reuses an alive region; llviewerregion.cpp:3371-3391 treats a repeated seed as a duplicate). The simulator
+        /// therefore does not send EstablishAgentCommunication again for a region the agent already has as a child,
+        /// and a reopened link has to reuse the seed it had.
+        /// </summary>
+        private readonly ConcurrentDictionary<ulong, KnownNeighborSeed> _knownNeighborSeeds = new();
+
+        private sealed record KnownNeighborSeed(Uri Seed, RegionCapabilities? Grants, LlsdXml.Value? Ack);
         private readonly ConcurrentDictionary<ulong, (string Name, ulong Flags)> _knownNeighborNames = new();
         private int _maximumNeighborRegions = DefaultMaximumNeighborLinks;
 
@@ -189,7 +200,12 @@ namespace LibFopSLop.Client
             // the link once it exists.
         }
 
-        private void SeedNeighbor(NeighborRegionLink link, Uri seedCapability)
+        /// <summary>
+        /// Establishes a child region's grants and starts its event poll. Known grants (a region kept across a region
+        /// change) are reused without posting the seed again: the simulator revokes a root agent's seed once the
+        /// agent leaves, but its EventQueueGet keeps serving the child agent, as the viewer's surviving event poll does.
+        /// </summary>
+        private void SeedNeighbor(NeighborRegionLink link, Uri seedCapability, RegionCapabilities? knownGrants = null)
         {
             if (link.TryBeginSeed(seedCapability, out var token) == false)
             {
@@ -206,7 +222,8 @@ namespace LibFopSLop.Client
             {
                 try
                 {
-                    var grants = await http.DiscoverCapabilitiesAsync(seedCapability, _services.AdditionalCapabilities, token).ConfigureAwait(false);
+                    var grants = knownGrants
+                        ?? await http.DiscoverCapabilitiesAsync(seedCapability, _services.AdditionalCapabilities, token).ConfigureAwait(false);
                     if (link.CompleteSeed(seedCapability, grants) == false)
                     {
                         return;
@@ -215,7 +232,7 @@ namespace LibFopSLop.Client
                     _events.TryWrite(new NeighborCapabilitiesReceivedEvent(link.RegionHandle, grants.Names));
                     if (ClientTraceSwitches.Packets)
                     {
-                        Console.Error.WriteLine($"[neighbor caps {link.RegionHandle:x}] {grants.Names.Count} grants");
+                        Console.Error.WriteLine($"[neighbor caps {link.RegionHandle:x}] {grants.Names.Count} grants{(knownGrants is null ? string.Empty : " (kept)")}");
                     }
 
                     // The viewer fetches each region's SimulatorFeatures as soon as its capabilities arrive
@@ -243,6 +260,16 @@ namespace LibFopSLop.Client
                 }
                 catch (Exception error) when (error is GridException or OperationCanceledException or ObjectDisposedException)
                 {
+                    if (ClientTraceSwitches.Packets)
+                    {
+                        Console.Error.WriteLine($"[neighbor caps {link.RegionHandle:x}] failed {error.GetType().Name} {(error as GridException)?.HttpStatus} {error.Message}");
+                    }
+
+                    if (error is GridException)
+                    {
+                        ForgetNeighborSeed(link.RegionHandle, seedCapability);
+                    }
+
                     link.FailSeed(seedCapability);
                     _events.TryWrite(new NeighborCapabilitiesFailedEvent(link.RegionHandle,
                         error is GridException failure ? failure.Code.ToString() : "CapabilitiesCanceled",
@@ -411,7 +438,7 @@ namespace LibFopSLop.Client
         private async Task PollNeighborEventQueueAsync(NeighborRegionLink link, GridHttp http, Uri seedCapability,
             RegionCapabilities grants, CancellationToken token)
         {
-            LlsdXml.Value ack = new LlsdXml.Undefined();
+            LlsdXml.Value ack = link.EventQueueAck ?? new LlsdXml.Undefined();
             var failures = 0;
             try
             {
@@ -421,8 +448,14 @@ namespace LibFopSLop.Client
                     try
                     {
                         var batch = await http.PollEventQueueAsync(grants, ack, token).ConfigureAwait(false);
+                        if (ClientTraceSwitches.EventQueue)
+                        {
+                            Console.Error.WriteLine($"[eq neighbor poll {link.RegionHandle:x}] id={LlsdNotation.Write(batch.Id, includeHeader: false)} ack={LlsdNotation.Write(ack, includeHeader: false)} messages={batch.Messages.Count}");
+                        }
+
                         failures = 0;
                         var duplicate = ack is not LlsdXml.Undefined && ack.Equals(batch.Id);
+                        link.EventQueueAck = batch.Id;
                         if (duplicate == false)
                         {
                             foreach (var message in batch.Messages)
@@ -442,6 +475,11 @@ namespace LibFopSLop.Client
                     }
                     catch (GridException error)
                     {
+                        if (ClientTraceSwitches.EventQueue)
+                        {
+                            Console.Error.WriteLine($"[eq neighbor poll {link.RegionHandle:x}] error status={error.HttpStatus} code={error.Code} ms={_services.Time.GetElapsedTime(started).TotalMilliseconds:0}");
+                        }
+
                         var normalTimeout = _services.Time.GetElapsedTime(started) >= TimeSpan.FromSeconds(10)
                             && (error.HttpStatus is 499 or 500 or 502 or 503 or 504 || error is { Code: GridErrorCode.TransportFailure, HttpStatus: null, RequestError: null });
                         if (normalTimeout == true)
@@ -453,6 +491,7 @@ namespace LibFopSLop.Client
                         if (error.HttpStatus is 404 or 410)
                         {
                             // The region's capability node ended; a later announcement seeds a new one.
+                            ForgetNeighborSeed(link.RegionHandle, seedCapability);
                             link.ResetSeed(seedCapability);
                             return;
                         }
@@ -569,6 +608,12 @@ namespace LibFopSLop.Client
             }
 
             _pendingNeighbors.TryRemove(simulator.RegionHandle, out _);
+            if (_knownNeighborSeeds.TryGetValue(regionHandle, out var knownSeed) == true)
+            {
+                link.EventQueueAck = knownSeed.Ack;
+                SeedNeighbor(link, knownSeed.Seed, knownSeed.Grants);
+            }
+
             if (announceRestore == true)
             {
                 // A restored link is opened without a fresh EnableSimulator, so the viewmodel needs the
@@ -750,8 +795,45 @@ namespace LibFopSLop.Client
             }
         }
 
+        /// <summary>Drops a cached child seed once the simulator ends that child connection or the seed fails.</summary>
+        private void ForgetNeighborSeed(ulong regionHandle, Uri seed)
+        {
+            if (_knownNeighborSeeds.TryGetValue(regionHandle, out var known) == true && Equals(known.Seed, seed) == true)
+            {
+                _knownNeighborSeeds.TryRemove(KeyValuePair.Create(regionHandle, known));
+            }
+        }
+
+        /// <summary>
+        /// Keeps every established child seed, and the region being left, before a region change closes the links.
+        /// </summary>
+        private void RememberNeighborSeeds(LoginData previous, RegionCapabilities? previousGrants, LlsdXml.Value? previousAck)
+        {
+            foreach (var (handle, link) in _neighbors)
+            {
+                if (link.CapabilitySeed is { } seed)
+                {
+                    _knownNeighborSeeds[handle] = new KnownNeighborSeed(seed, link.Capabilities, link.EventQueueAck);
+                }
+            }
+
+            // The root seed is revoked once the agent leaves, so the region only stays reusable through its grants.
+            if (previousGrants is null)
+            {
+                _knownNeighborSeeds.TryRemove(previous.RegionHandle, out _);
+                return;
+            }
+
+            _knownNeighborSeeds[previous.RegionHandle] = new KnownNeighborSeed(previous.Seed, previousGrants, previousAck);
+        }
+
         private void CloseNeighbor(ulong regionHandle, string code)
         {
+            if (code is "NeighborDisabledBySimulator" or "NeighborClosedBySimulator")
+            {
+                _knownNeighborSeeds.TryRemove(regionHandle, out _);
+            }
+
             if (_neighbors.TryRemove(regionHandle, out var link) == true)
             {
                 if (ClientTraceSwitches.Packets)

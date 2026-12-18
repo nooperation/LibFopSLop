@@ -99,7 +99,7 @@ namespace LibFopSLop.Client
         /// the sound hears it; otherwise a SoundLocal agent parcel silences everything outside that parcel,
         /// and a SoundLocal bit on the target parcel's overlay cell silences the sound itself.
         /// </summary>
-        private bool CanHearSound(ulong regionHandle, Vector3 position)
+        internal bool CanHearSound(ulong regionHandle, Vector3 position)
         {
             if (IsInAgentParcel(regionHandle, position) == true)
             {
@@ -118,7 +118,7 @@ namespace LibFopSLop.Client
                 return false;
             }
 
-            return GetParcelOverlay(regionHandle)?.IsSoundLocal(position) != true;
+            return IsParcelSoundLocal(regionHandle, position) != true;
         }
 
         /// <summary>

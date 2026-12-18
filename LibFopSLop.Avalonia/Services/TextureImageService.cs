@@ -146,7 +146,14 @@ namespace LibFopSLop.Avalonia.Services
                 return null;
             }
 
-            var decoded = DecodeWithOpenJpegPort(texture, maximumDimension);
+            var decoded = LocalImageDecoder.IsJpeg2000(texture)
+                ? DecodeWithOpenJpegPort(texture, maximumDimension)
+                : LocalImageDecoder.Decode(texture);
+            if (decoded is null)
+            {
+                return null;
+            }
+
             var handle = GCHandle.Alloc(decoded.Rgba, GCHandleType.Pinned);
             try
             {
@@ -183,7 +190,7 @@ namespace LibFopSLop.Avalonia.Services
         /// channels like LLImageJ2COJ (1 = luminance, 2 = luminance-alpha, 3 = RGB, 4+ = first four as RGBA).
         /// </summary>
         /// <exception cref="Jpeg2000Exception">The codestream (or prefix) is not decodable.</exception>
-        internal static DecodedTexture DecodeWithOpenJpegPort(ReadOnlySpan<byte> texture, int maximumDimension)
+        internal static DecodedTexture DecodeWithOpenJpegPort(ReadOnlySpan<byte> texture, int maximumDimension, bool pooledOutput = false)
         {
             if (Jpeg2000Decoder.TryReadInfo(texture, out var info) == false)
             {
@@ -192,13 +199,64 @@ namespace LibFopSLop.Avalonia.Services
 
             var reduce = Jpeg2000Decoder.SelectReduction(info, maximumDimension);
             var decodedPixels = ((long)info.Width >> reduce) * (info.Height >> reduce);
-            var threads = decodedPixels >= ParallelDecodePixels ? DecodeThreads : 1;
-            var image = Jpeg2000Decoder.DecodeRgba(texture, reduce, 0, threads);
+            // The decoder's helpers run on the thread pool outside the world work budget. When every budget slot is
+            // taken (a streaming backlog), other decodes already fill the cores and the helpers only add spinning and
+            // oversubscription: a saturated 6-worker corpus run spent 22-39% more CPU with two threads per large
+            // image for the same wall time. They only shorten an isolated large decode.
+            var threads = decodedPixels >= ParallelDecodePixels && World.WorldWorkBudget.HasIdleSlot ? DecodeThreads : 1;
+            var image = Jpeg2000Decoder.DecodeRgba(texture, reduce, 0, threads, pooledOutput ? s_rentDecodeBuffer : null);
 
             // Alpha >= 254 counts as opaque (the rule material routing was tuned with); the library's own flag
             // (any alpha < 255) skips the scan for opaque images.
             var hasAlpha = image.HasAlpha && World.WorldPixelAlpha.HasAlphaBelow(image.Rgba, 254);
             return new DecodedTexture(image.Width, image.Height, image.Rgba, hasAlpha);
+        }
+
+        // Decoded RGBA for upload-only textures lives only until the BC chain, the alpha verdict, the pick mask and
+        // the disk-cache entry are built, then goes back here. It was the largest allocation while a region
+        // streamed in (~700 MB in 21 s, all on the large-object heap). Power-of-two byte lengths only, so a rented
+        // array is exactly the image's size; at most four per size are kept (<= ~32 MB with 1024 px textures).
+        private const int MaximumPooledDecodeBytes = 4 * 1024 * 1024;
+        private static readonly System.Buffers.ArrayPool<byte> s_decodePool =
+            System.Buffers.ArrayPool<byte>.Create(MaximumPooledDecodeBytes, maxArraysPerBucket: 4);
+        private static readonly Func<int, byte[]> s_rentDecodeBuffer = RentDecodeBuffer;
+
+        internal static byte[] RentDecodeBuffer(int length)
+        {
+            if (IsPoolableDecodeLength(length) == false)
+            {
+                return GC.AllocateUninitializedArray<byte>(length);
+            }
+
+            // ConfigurableArrayPool.Rent falls back to the next larger buckets when this size's bucket is empty, so a
+            // 1 MB request can come back as 2 or 4 MB. The decoder needs the exact length (it rejected those with
+            // "The output allocator returned an array of the wrong length": 272 failed decodes, each refetched later,
+            // in 150 s of London City), so hand a larger array back to its own bucket and allocate this size.
+            var rented = s_decodePool.Rent(length);
+            if (rented.Length == length)
+            {
+                return rented;
+            }
+
+            s_decodePool.Return(rented);
+            return GC.AllocateUninitializedArray<byte>(length);
+        }
+
+        private static bool IsPoolableDecodeLength(int length)
+        {
+            return length >= 4096 && length <= MaximumPooledDecodeBytes && System.Numerics.BitOperations.IsPow2(length);
+        }
+
+        /// <summary>
+        /// Returns a buffer from a <c>pooledOutput</c> decode once nothing references it. Other arrays (not
+        /// poolable sizes) are left to the GC.
+        /// </summary>
+        internal static void ReturnDecodeBuffer(byte[] rgba)
+        {
+            if (IsPoolableDecodeLength(rgba.Length) == true)
+            {
+                s_decodePool.Return(rgba);
+            }
         }
 
         /// <summary>Decodes Second Life's JPEG2000 texture format to PNG bytes. Public for decoder tests.</summary>
@@ -223,14 +281,20 @@ namespace LibFopSLop.Avalonia.Services
         /// JPEG2000 decoder discards resolution levels up front, so a 1024/512 cap does not pay for a full
         /// 2048/4096 decode. The caller still downsamples for non-power-of-two ratios.
         /// </summary>
-        public static DecodedTexture? DecodeTextureToRgba(byte[] texture, int maximumDimension = 0)
+        public static DecodedTexture? DecodeTextureToRgba(byte[] texture, int maximumDimension = 0, bool pooledOutput = false)
         {
             if (texture.Length == 0)
             {
                 return null;
             }
 
-            return DecodeWithOpenJpegPort(texture, maximumDimension);
+            // Grid textures are always JPEG2000 codestreams; anything else is a local texture's image file (LT1).
+            if (LocalImageDecoder.IsJpeg2000(texture) == false)
+            {
+                return LocalImageDecoder.Decode(texture);
+            }
+
+            return DecodeWithOpenJpegPort(texture, maximumDimension, pooledOutput);
         }
 
         /// <summary>
@@ -238,7 +302,7 @@ namespace LibFopSLop.Avalonia.Services
         /// requested reduction level exactly like OpenJPEG's non-strict mode (the official viewer's setting: missing
         /// packets are absent), and a missing/garbled header returns null so the caller knows to grow the prefix.
         /// </summary>
-        public static DecodedTexture? DecodeTextureToRgbaPrefix(byte[] prefix, int maximumDimension = 0)
+        public static DecodedTexture? DecodeTextureToRgbaPrefix(byte[] prefix, int maximumDimension = 0, bool pooledOutput = false)
         {
             if (prefix.Length == 0)
             {
@@ -247,7 +311,7 @@ namespace LibFopSLop.Avalonia.Services
 
             try
             {
-                return DecodeWithOpenJpegPort(prefix, maximumDimension);
+                return DecodeWithOpenJpegPort(prefix, maximumDimension, pooledOutput);
             }
             catch (Jpeg2000Exception exception)
             {
@@ -262,6 +326,12 @@ namespace LibFopSLop.Avalonia.Services
         {
             try
             {
+                if (LocalTextureRegistry.Shared.TryGetPath(assetId, out var localPath))
+                {
+                    var local = await File.ReadAllBytesAsync(localPath).ConfigureAwait(false);
+                    return local.Length == 0 ? null : new TextureDownload(local, null);
+                }
+
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
                 var texture = await client.Inventory.GetTextureAsync(assetId, timeout.Token).ConfigureAwait(false);
                 if (texture.Length == 0)

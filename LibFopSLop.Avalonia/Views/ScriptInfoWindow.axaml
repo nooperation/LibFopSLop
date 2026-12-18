@@ -1,0 +1,87 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        x:Class="LibFopSLop.Avalonia.Views.ScriptInfoWindow"
+        Title="Script info"
+        Width="760"
+        Height="520"
+        MinWidth="520"
+        MinHeight="320"
+        WindowStartupLocation="CenterOwner"
+        ShowActivated="False"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Script info">
+  <TabControl Margin="12">
+    <TabItem Header="Parcel">
+      <DockPanel>
+        <StackPanel DockPanel.Dock="Top" Spacing="2" Margin="0,6,0,8">
+          <TextBlock x:Name="ParcelStatus" Classes="muted" AutomationProperties.LiveSetting="Polite" />
+          <TextBlock x:Name="ParcelsListed" />
+          <TextBlock x:Name="ParcelMemory" />
+          <TextBlock x:Name="ParcelUrls" />
+        </StackPanel>
+        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,8,0,0">
+          <Button x:Name="ParcelRefresh" Content="Refresh List" Click="OnParcelRefreshClick" />
+          <Button x:Name="HighlightButton" Content="Highlight" Click="OnHighlightClick" IsEnabled="False" />
+        </StackPanel>
+        <DockPanel>
+          <Grid DockPanel.Dock="Top" ColumnDefinitions="70,50,*,150,150,110" Margin="8,0,8,4">
+            <TextBlock Grid.Column="0" Text="Size (kb)" FontWeight="SemiBold" />
+            <TextBlock Grid.Column="1" Text="URLs" FontWeight="SemiBold" />
+            <TextBlock Grid.Column="2" Text="Object Name" FontWeight="SemiBold" />
+            <TextBlock Grid.Column="3" Text="Object Owner" FontWeight="SemiBold" />
+            <TextBlock Grid.Column="4" Text="Parcel" FontWeight="SemiBold" />
+            <TextBlock Grid.Column="5" Text="Location" FontWeight="SemiBold" />
+          </Grid>
+          <ListBox x:Name="ParcelGrid" Classes="roster" AutomationProperties.Name="Scripted objects on the parcel">
+            <ListBox.ItemTemplate>
+              <DataTemplate x:DataType="vm:ScriptInfoParcelRow">
+                <Grid ColumnDefinitions="70,50,*,150,150,110">
+                  <TextBlock Grid.Column="0" Text="{Binding SizeKb}" />
+                  <TextBlock Grid.Column="1" Text="{Binding Urls}" />
+                  <TextBlock Grid.Column="2" Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+                  <TextBlock Grid.Column="3" Text="{Binding Owner}" TextTrimming="CharacterEllipsis" />
+                  <TextBlock Grid.Column="4" Text="{Binding Parcel}" TextTrimming="CharacterEllipsis" />
+                  <TextBlock Grid.Column="5" Text="{Binding Location}" />
+                </Grid>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </DockPanel>
+      </DockPanel>
+    </TabItem>
+    <TabItem Header="My avatar">
+      <DockPanel>
+        <StackPanel DockPanel.Dock="Top" Spacing="2" Margin="0,6,0,8">
+          <TextBlock x:Name="AvatarStatus" Classes="muted" AutomationProperties.LiveSetting="Polite" />
+          <TextBlock x:Name="AvatarMemory" />
+          <TextBlock x:Name="AvatarUrls" />
+        </StackPanel>
+        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,8,0,0">
+          <Button x:Name="AvatarRefresh" Content="Refresh List" Click="OnAvatarRefreshClick" />
+          <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="90" />
+        </StackPanel>
+        <DockPanel>
+          <Grid DockPanel.Dock="Top" ColumnDefinitions="70,50,*,180" Margin="8,0,8,4">
+            <TextBlock Grid.Column="0" Text="Size (kb)" FontWeight="SemiBold" />
+            <TextBlock Grid.Column="1" Text="URLs" FontWeight="SemiBold" />
+            <TextBlock Grid.Column="2" Text="Object Name" FontWeight="SemiBold" />
+            <TextBlock Grid.Column="3" Text="Location" FontWeight="SemiBold" />
+          </Grid>
+          <ListBox x:Name="AvatarGrid" Classes="roster" AutomationProperties.Name="Scripted attachments">
+            <ListBox.ItemTemplate>
+              <DataTemplate x:DataType="vm:ScriptInfoAttachmentRow">
+                <Grid ColumnDefinitions="70,50,*,180">
+                  <TextBlock Grid.Column="0" Text="{Binding SizeKb}" />
+                  <TextBlock Grid.Column="1" Text="{Binding Urls}" />
+                  <TextBlock Grid.Column="2" Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+                  <TextBlock Grid.Column="3" Text="{Binding Location}" TextTrimming="CharacterEllipsis" />
+                </Grid>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </DockPanel>
+      </DockPanel>
+    </TabItem>
+  </TabControl>
+</Window>

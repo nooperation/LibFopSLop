@@ -131,6 +131,9 @@ namespace LibFopSLop.Tests
                     Rotation = Quaternion.Identity,
                     Velocity = Vector3.Zero,
                     Acceleration = Vector3.Zero,
+                    AngularVelocity = Vector3.Zero,
+                    // The 76-byte avatar ObjectData leads with a CollisionPlane; this fixture's is all zero.
+                    FootPlane = Vector4.Zero,
                 };
                 Assert.Equal(new AvatarChangedEvent(SceneChange.Added, expectedAvatar, null), added);
                 Assert.True(await all.MoveNextAsync());

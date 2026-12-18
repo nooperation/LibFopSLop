@@ -75,6 +75,24 @@ namespace LibFopSLop.Avalonia.World
         /// </summary>
         public const float DefaultTreeLodFactor = 0.5f;
 
+        private static float s_renderTreeLodFactor = DefaultTreeLodFactor;
+
+        /// <summary>
+        /// RenderTreeLODFactor as the current graphics tier sets it (<see cref="QualityTreeLodFactor"/>), published by
+        /// the viewport when its quality level changes.
+        /// </summary>
+        public static float RenderTreeLodFactor
+        {
+            get => Volatile.Read(ref s_renderTreeLodFactor);
+            set => Volatile.Write(ref s_renderTreeLodFactor, float.IsFinite(value) ? Math.Clamp(value, 0f, 4f) : DefaultTreeLodFactor);
+        }
+
+        /// <summary>featuretable.txt RenderTreeLODFactor for our quality levels: Low 0, Balanced and High 0.5, Ultra 1.0.</summary>
+        public static float QualityTreeLodFactor(int qualityLevel)
+        {
+            return qualityLevel <= 0 ? 0f : qualityLevel >= 3 ? 1f : 0.5f;
+        }
+
         /// <summary>
         /// Tree trunk LOD exactly as <c>LLVOTree::idleUpdate</c> (llvotree.cpp:345-372) selects it:
         /// the apparent angle and the projected billboard size are both scaled by

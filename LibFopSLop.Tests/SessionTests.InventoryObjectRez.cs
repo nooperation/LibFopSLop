@@ -105,6 +105,8 @@ namespace LibFopSLop.Tests
                 Assert.False(creating.IsCompleted);
                 if (outcome == "timeout")
                 {
+                    // The 20 s creation wait is armed after the ping round trip; advancing before it exists never fires it.
+                    await WaitForAsync(() => clock.HasOneShotTimer(TimeSpan.FromSeconds(20)), token);
                     clock.Advance(TimeSpan.FromSeconds(21));
                     Assert.Equal("ObjectCreationTimeout", (await Assert.ThrowsAsync<ObjectException>(() => creating)).Code);
                     return;

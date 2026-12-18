@@ -1,3 +1,4 @@
+using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.World;
 
 namespace LibFopSLop.Avalonia.Tests;
@@ -86,6 +87,34 @@ public sealed class WorldTextureCompressionTests
         Assert.Equal(48, compressed.ByteCount);
     }
 
+    [Theory]
+    [InlineData(256, 256, false)]
+    [InlineData(512, 128, true)]
+    [InlineData(4, 64, true)]
+    [InlineData(48, 48, false)]
+    public void FusedMipChainMatchesSeparateMipsThenCompression(int width, int height, bool hasAlpha)
+    {
+        var rgba = new byte[width * height * 4];
+        new Random(width * 31 + height).NextBytes(rgba);
+        var format = WorldTextureCompressor.SelectFormat(hasAlpha, WorldTextureCompressionFamily.Bc);
+
+        var separate = WorldTextureCompressor.Compress(
+            width,
+            height,
+            rgba,
+            hasAlpha,
+            WorldTextureAssetService.BuildMipLevels(width, height, rgba));
+        var fused = WorldTextureAssetService.CompressWithMipChain(width, height, rgba, format);
+
+        Assert.NotNull(separate);
+        Assert.Equal(separate.Format, fused.Format);
+        Assert.Equal(separate.LevelCount, fused.LevelCount);
+        for (var level = 0; level < separate.LevelCount; level++)
+        {
+            Assert.Equal(separate.Levels[level], fused.Levels[level]);
+        }
+    }
+
     [Fact]
     public void ResolutionCapKeepsOnlyTheFittingMipSuffix()
     {
@@ -136,6 +165,45 @@ public sealed class WorldTextureCompressionTests
         {
             Assert.Equal(scalar.Levels[level], simd.Levels[level]);
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OpaqueWhiteDetectionMatchesTheDecodedTexels(bool hasAlpha)
+    {
+        const int size = 32;
+        var white = Enumerable.Repeat((byte)255, size * size * 4).ToArray();
+        var compressed = WorldTextureCompressor.Compress(size, size, white, hasAlpha, mipLevels: null)!;
+        for (var level = 0; level < compressed.LevelCount; level++)
+        {
+            Assert.True(WorldTextureCompressor.IsOpaqueWhite(compressed, level, 256 * 256));
+        }
+
+        // One slightly grey texel, or one texel of alpha 254, is no longer white.
+        var grey = (byte[])white.Clone();
+        grey[(5 * size + 9) * 4 + 1] = 200;
+        Assert.False(WorldTextureCompressor.IsOpaqueWhite(WorldTextureCompressor.Compress(size, size, grey, hasAlpha, mipLevels: null)!, 0, 256 * 256));
+        if (hasAlpha)
+        {
+            var translucent = (byte[])white.Clone();
+            translucent[(17 * size + 3) * 4 + 3] = 254;
+            Assert.False(WorldTextureCompressor.IsOpaqueWhite(WorldTextureCompressor.Compress(size, size, translucent, hasAlpha, mipLevels: null)!, 0, 256 * 256));
+        }
+
+        // Over the pixel limit, or after the payload is released, the check declines.
+        Assert.False(WorldTextureCompressor.IsOpaqueWhite(compressed, 0, (size * size) - 1));
+        Assert.False(WorldTextureCompressor.IsOpaqueWhite(compressed, compressed.LevelCount, 256 * 256));
+    }
+
+    [Fact]
+    public void OpaqueWhiteDetectionRejectsTheTransparentBc1Entry()
+    {
+        // Three-colour mode (color0 <= color1) with both endpoints white: entries 0-2 are white, entry 3 is transparent.
+        byte[] whiteBlock = [0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00];
+        byte[] transparentTexel = [0xFF, 0xFF, 0xFF, 0xFF, 0x03, 0x00, 0x00, 0x00];
+        Assert.True(WorldTextureCompressor.IsOpaqueWhite(new WorldCompressedTexture(WorldTextureCompression.Bc1, 4, 4, [whiteBlock]), 0, 16));
+        Assert.False(WorldTextureCompressor.IsOpaqueWhite(new WorldCompressedTexture(WorldTextureCompression.Bc1, 4, 4, [transparentTexel]), 0, 16));
     }
 
     [Fact]

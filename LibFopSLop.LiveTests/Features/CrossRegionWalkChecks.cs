@@ -53,7 +53,7 @@ namespace LibFopSLop.LiveTests.Features
             await Task.Delay(TimeSpan.FromMilliseconds(400), token).ConfigureAwait(false);
             await owner.Movement.SetInputAsync(MovementControls.Forward, token).ConfigureAwait(false);
             var normalCrossed = await WaitForRegionChangeAsync(owner, current.Handle, TimeSpan.FromSeconds(25), token).ConfigureAwait(false);
-            await owner.Movement.SetInputAsync(MovementControls.None, token).ConfigureAwait(false);
+            await ReleaseInputAsync(owner, token).ConfigureAwait(false);
             if (normalCrossed == false)
             {
                 var stuck = owner.Avatar.Location;
@@ -252,6 +252,27 @@ namespace LibFopSLop.LiveTests.Features
             }
 
             throw new LiveCheckException("RegionHandleNotReached:" + Format(client.Avatar.Location?.Position));
+        }
+
+        /// <summary>
+        /// Releases held movement once the session accepts it. The avatar's region handle changes when the crossing
+        /// is observed, a moment before the promoted region is ready for movement again.
+        /// </summary>
+        private static async Task ReleaseInputAsync(SecondLifeClient client, CancellationToken token)
+        {
+            var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(15);
+            while (true)
+            {
+                try
+                {
+                    await client.Movement.SetInputAsync(MovementControls.None, token).ConfigureAwait(false);
+                    return;
+                }
+                catch (InvalidOperationException) when (DateTimeOffset.UtcNow < deadline)
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(250), token).ConfigureAwait(false);
+                }
+            }
         }
 
         private static async Task<bool> WaitForRegionChangeAsync(

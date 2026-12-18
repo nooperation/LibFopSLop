@@ -10,7 +10,8 @@ namespace LibFopSLop.Avalonia.World
         WorldTerrainPatch Patch,
         IReadOnlyDictionary<(int X, int Y), WorldTerrainPatch> Terrain,
         int DetailStep,
-        int MaterialSlot);
+        int MaterialSlot,
+        WorldTerrainComposition Composition);
 
     /// <summary>
     /// Caches tessellated terrain per patch. Scene rebuilds triggered by camera movement, flexible prims or texture
@@ -86,14 +87,15 @@ namespace LibFopSLop.Avalonia.World
             WorldTerrainPatch patch,
             IReadOnlyDictionary<(int X, int Y), WorldTerrainPatch> terrain,
             int detailStep,
-            int materialSlot)
+            int materialSlot,
+            WorldTerrainComposition composition)
         {
             ArgumentNullException.ThrowIfNull(vertices);
             ArgumentNullException.ThrowIfNull(indices);
             ArgumentNullException.ThrowIfNull(patch);
             ArgumentNullException.ThrowIfNull(terrain);
 
-            var key = CreateKey(patch, terrain, detailStep, materialSlot);
+            var key = CreateKey(patch, terrain, detailStep, materialSlot, composition);
             TerrainPatchGeometry geometry;
             lock (_gate)
             {
@@ -104,7 +106,7 @@ namespace LibFopSLop.Avalonia.World
                 }
                 else
                 {
-                    geometry = WorldMeshBuilder.BuildTerrainPatch(patch, terrain, detailStep, materialSlot);
+                    geometry = WorldMeshBuilder.BuildTerrainPatch(patch, terrain, detailStep, materialSlot, composition);
                     if (_patches.Count >= MaximumPatches)
                     {
                         _patches.Clear();
@@ -140,7 +142,7 @@ namespace LibFopSLop.Avalonia.World
                 for (var index = 0; index < count; index++)
                 {
                     var request = requests[index];
-                    var key = CreateKey(request.Patch, request.Terrain, request.DetailStep, request.MaterialSlot);
+                    var key = CreateKey(request.Patch, request.Terrain, request.DetailStep, request.MaterialSlot, request.Composition);
                     keys[index] = key;
                     if (_patches.TryGetValue(key, out var cached) == true)
                     {
@@ -170,7 +172,8 @@ namespace LibFopSLop.Avalonia.World
                                 request.Patch,
                                 request.Terrain,
                                 request.DetailStep,
-                                request.MaterialSlot);
+                                request.MaterialSlot,
+                                request.Composition);
                         },
                         maximumHelpers: 3);
                 }
@@ -183,7 +186,8 @@ namespace LibFopSLop.Avalonia.World
                             request.Patch,
                             request.Terrain,
                             request.DetailStep,
-                            request.MaterialSlot);
+                            request.MaterialSlot,
+                            request.Composition);
                     }
                 }
 
@@ -209,7 +213,8 @@ namespace LibFopSLop.Avalonia.World
             WorldTerrainPatch patch,
             IReadOnlyDictionary<(int X, int Y), WorldTerrainPatch> terrain,
             int detailStep,
-            int materialSlot)
+            int materialSlot,
+            WorldTerrainComposition composition)
         {
             return new TerrainPatchKey(
                 patch,
@@ -218,7 +223,8 @@ namespace LibFopSLop.Avalonia.World
                 Compatible(terrain, patch.PatchX, patch.PatchY - 1, patch.Size),
                 Compatible(terrain, patch.PatchX, patch.PatchY + 1, patch.Size),
                 detailStep,
-                materialSlot);
+                materialSlot,
+                composition);
         }
 
         private static WorldTerrainPatch? Compatible(
@@ -239,6 +245,7 @@ namespace LibFopSLop.Avalonia.World
             WorldTerrainPatch? South,
             WorldTerrainPatch? North,
             int DetailStep,
-            int MaterialSlot);
+            int MaterialSlot,
+            WorldTerrainComposition Composition);
     }
 }

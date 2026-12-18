@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Diagnostics;
 using LibFopSLop.Avalonia.World;
 using LibFopSLop.Client;
@@ -132,7 +133,9 @@ namespace LibFopSLop.Avalonia.Services
                     // A failed load stays cached for a short window, then a later request retries it.
                     // Without this, one transient HTTP/decode failure left worn meshes missing for
                     // the entire session because objects only request geometry when they update.
-                    task = DownloadAndDecodeAsync(client, key, prioritize);
+                    // On the pool: the synchronous prefix (mesh block disk-cache probe and file open) otherwise
+                    // runs on the caller's thread, usually the UI thread, inside this lock.
+                    task = Task.Run(() => DownloadAndDecodeAsync(client, key, prioritize));
                     _cache[key] = TrackFailure(task, ++_accessSequence);
                     TrimCompletedEntries();
                 }
@@ -345,6 +348,56 @@ namespace LibFopSLop.Avalonia.Services
 
             return await DecodeAsync(() =>
                 SecondLifeAssetMeshDecoder.DecodeMesh(layout, headerBytes, blocks, key.MeshLod)).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// The physics data the physics shape view draws for a mesh (LLMeshRepository::fetchDecomposition and
+        /// fetchPhysicsShape): the <c>physics_convex</c> decomposition, plus the <c>physics_mesh</c> triangles when the
+        /// decomposition has no hulls. Null when the asset has neither block.
+        /// </summary>
+        public async Task<SecondLifeMeshPhysics?> LoadMeshPhysicsAsync(SecondLifeClient client, Guid assetId, CancellationToken token)
+        {
+            byte[]? headerBytes = null;
+            if (_meshBlocks is not null && await _meshBlocks.TryReadAsync(assetId, token).ConfigureAwait(false) is { } cached)
+            {
+                headerBytes = cached.Header;
+            }
+
+            if (headerBytes is null)
+            {
+                var response = await DownloadAsync(
+                    () => client.Inventory.GetAssetRangeAsync(assetId, ViewerAssetType.Mesh, 0, 4096, token),
+                    prioritize: false).ConfigureAwait(false);
+                headerBytes = response.Bytes;
+            }
+
+            if (SecondLifeAssetMeshDecoder.TryReadLayout(headerBytes, out var layout) == false || layout is null)
+            {
+                return null;
+            }
+
+            IReadOnlyList<Vector3[]> hulls = [];
+            Vector3[] baseHull = [];
+            Vector3[]? physicsPositions = null;
+            uint[]? physicsIndices = null;
+            var hasConvex = layout.Blocks.ContainsKey("physics_convex");
+            if (hasConvex)
+            {
+                var block = await FetchMeshBlockAsync(client, assetId, layout, "physics_convex", prioritize: false, token).ConfigureAwait(false);
+                (hulls, baseHull) = SecondLifeAssetMeshDecoder.DecodeDecomposition(block);
+            }
+
+            if (hulls.Count == 0 && layout.Blocks.ContainsKey("physics_mesh"))
+            {
+                var block = await FetchMeshBlockAsync(client, assetId, layout, "physics_mesh", prioritize: false, token).ConfigureAwait(false);
+                (physicsPositions, physicsIndices) = SecondLifeAssetMeshDecoder.DecodePhysicsMesh(block);
+            }
+            else if (hasConvex == false)
+            {
+                return null;
+            }
+
+            return new SecondLifeMeshPhysics(hulls, baseHull, physicsPositions, physicsIndices);
         }
 
         private async Task<byte[]> FetchMeshBlockAsync(

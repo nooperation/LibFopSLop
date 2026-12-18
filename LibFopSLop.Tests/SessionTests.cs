@@ -304,6 +304,17 @@ namespace LibFopSLop.Tests
             return watchdog;
         }
 
+        /// <summary>Waits for an ObjectChangedEvent for every id, in any order (updates from different circuits race).</summary>
+        private static async Task ExpectObjectChangesAsync(IAsyncEnumerator<ClientEvent> events, params Guid[] objectIds)
+        {
+            var pending = new HashSet<Guid>(objectIds);
+            while (pending.Count > 0)
+            {
+                var update = await ExpectEventAsync<ObjectChangedEvent>(events, item => pending.Contains(item.Object.Id));
+                pending.Remove(update.Object.Id);
+            }
+        }
+
         private static async Task<T> ExpectEventAsync<T>(IAsyncEnumerator<ClientEvent> events, Predicate<T> match) where T : ClientEvent
         {
             while (await events.MoveNextAsync())

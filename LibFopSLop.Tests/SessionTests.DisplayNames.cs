@@ -235,6 +235,7 @@ namespace LibFopSLop.Tests
             private int _postCount;
             private int _preferencePosts;
             private int _seedRequests;
+            private int _terminatingPolls;
             private int _futureRequests;
             private int _neighborMediaRequests;
             private int _neighborFeatureRequests;
@@ -264,7 +265,13 @@ namespace LibFopSLop.Tests
                             Assert.Equal(HttpMethod.Post, request.Method);
                             var poll = XElement.Parse(await request.Content!.ReadAsStringAsync(token));
                             Assert.Equal("done", poll.Descendants("key").Last().Value);
-                            Assert.Equal("false", poll.Descendants("boolean").Single().Value);
+                            if (poll.Descendants("boolean").Single().Value == "true")
+                            {
+                                // A terminating ACK for an abandoned queue; counted so tests can assert when it is sent.
+                                Interlocked.Increment(ref _terminatingPolls);
+                                return GridFixture.Ok("<llsd><undef /></llsd>");
+                            }
+
                             var batch = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
                             var canceled = NewSignal();
                             await Polls.Writer.WriteAsync(new(poll.Descendants("key").First().ElementsAfterSelf().First(), batch, canceled), token);
@@ -767,6 +774,7 @@ namespace LibFopSLop.Tests
             public int PostCount => Volatile.Read(ref _postCount);
             public int PreferencePosts => Volatile.Read(ref _preferencePosts);
             public int SeedRequests => Volatile.Read(ref _seedRequests);
+            public int TerminatingPolls => Volatile.Read(ref _terminatingPolls);
             public int FutureRequests => Volatile.Read(ref _futureRequests);
             public int NeighborMediaRequests => Volatile.Read(ref _neighborMediaRequests);
             public int NeighborFeatureRequests => Volatile.Read(ref _neighborFeatureRequests);

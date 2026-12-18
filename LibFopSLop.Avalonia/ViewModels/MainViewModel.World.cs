@@ -54,6 +54,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void HandleSimStats(SimStatsReceivedEvent stats)
         {
             RegionObjectCapacity = stats.Stats.ObjectCapacity;
+            _lastSimStats = stats.Stats.Stats;
             var extra = stats.Stats.RegionFlags != 0 ? $" Region flags {stats.Stats.RegionFlags:X}." : string.Empty;
             SimStatsText = $"{stats.Stats.Stats.Count} statistics received. Object capacity {stats.Stats.ObjectCapacity:N0}.{extra}";
         }
@@ -91,6 +92,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void HandleLocalTeleportCompleted(LocalTeleportCompletedEvent local)
         {
             StatusDetail = $"Local teleport completed to {local.Teleport.Position.X:0}, {local.Teleport.Position.Y:0}, {local.Teleport.Position.Z:0}.";
+            BeginTeleportHistoryArrival(local.Teleport.RegionHandle, RegionName);
             ForceParcelRefresh();
             Announcer.Announce(
                 $"Teleported within the region to {local.Teleport.Position.X:0}, {local.Teleport.Position.Y:0}, {local.Teleport.Position.Z:0}.",

@@ -5,6 +5,7 @@ using LibFopSLop.Client;
 
 namespace LibFopSLop.Avalonia.Tests;
 
+[Collection(TextureCompressionSupportCollection.Name)]
 public sealed class WorldSceneTests
 {
     /// <summary>
@@ -2227,8 +2228,9 @@ public sealed class WorldSceneTests
 
         Assert.Equal(hitsBeforeChange + WorldScene.StaticCellCount - 1, cache.Hits);
         Assert.Equal(missesBeforeChange + 1, cache.Misses);
-        Assert.Contains(changed.Batches, batch => batch.Material.Color == new Vector4(1, 0, 0, 1));
-        Assert.Contains(changed.StaticCells, layout => layout.ContainsObject(firstId));
+        // The tint is baked into the static cell's vertex colours (BakeStaticTint); the material stays white.
+        Assert.Contains(changed.StaticCells, layout => layout.ContainsObject(firstId) && HasPackedColor(layout.PackedVertices, 255, 0, 0));
+        Assert.DoesNotContain(changed.Batches, batch => batch.Material.Color == new Vector4(1, 0, 0, 1));
         Assert.Contains(changed.StaticCells, layout => layout.ContainsObject(secondId));
 
         var rebuilt = WorldMeshBuilder.Build(
@@ -2240,6 +2242,24 @@ public sealed class WorldSceneTests
             staticCellCache: cache,
             reuseStaticCells: false);
         Assert.Contains(rebuilt.StaticCells, layout => layout.ContainsObject(firstId));
+    }
+
+    private static bool HasPackedColor(byte[]? packed, byte red, byte green, byte blue)
+    {
+        if (packed is null)
+        {
+            return false;
+        }
+
+        for (var offset = WorldVertexPacker.ColorByteOffset; offset + 2 < packed.Length; offset += WorldVertexPacker.Stride)
+        {
+            if (packed[offset] == red && packed[offset + 1] == green && packed[offset + 2] == blue)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     [Fact]
@@ -3084,9 +3104,7 @@ public sealed class WorldSceneTests
                     new WorldSurfaceMaterial(),
                     Vector3.Zero,
                     false,
-                    Array.Empty<Guid>(),
-                    Array.Empty<float>(),
-                    Array.Empty<float>())
+                    Array.Empty<Guid>())
                 {
                     BoundingRadius = 1,
                     ModelObjectId = id,
@@ -3884,7 +3902,7 @@ public sealed class WorldSceneTests
     {
         var scene = new WorldScene();
         var generation = scene.Capture().Generation;
-        var ids = Enumerable.Range(0, 4097).Select(_ => Guid.NewGuid()).ToArray();
+        var ids = Enumerable.Range(0, WorldScene.MaximumTextureCount + 1).Select(_ => Guid.NewGuid()).ToArray();
         foreach (var id in ids)
         {
             Assert.True(scene.ApplyTexture(generation, new WorldTextureAsset(id, 1, 1, [0, 0, 0, 255], false)));
@@ -3892,7 +3910,7 @@ public sealed class WorldSceneTests
 
         var textures = scene.Capture().Textures;
 
-        Assert.Equal(4096, textures.Count);
+        Assert.Equal(WorldScene.MaximumTextureCount, textures.Count);
         Assert.DoesNotContain(ids[0], textures.Keys);
         Assert.Contains(ids[^1], textures.Keys);
     }
@@ -3940,7 +3958,7 @@ public sealed class WorldSceneTests
         {
             Retain = true,
         });
-        var ids = Enumerable.Range(0, 4096).Select(_ => Guid.NewGuid()).ToArray();
+        var ids = Enumerable.Range(0, WorldScene.MaximumTextureCount).Select(_ => Guid.NewGuid()).ToArray();
         foreach (var id in ids)
         {
             scene.ApplyTexture(generation, new WorldTextureAsset(id, 1, 1, [0, 0, 0, 255], false));
@@ -3948,7 +3966,7 @@ public sealed class WorldSceneTests
 
         var textures = scene.Capture().Textures;
 
-        Assert.Equal(4096, textures.Count);
+        Assert.Equal(WorldScene.MaximumTextureCount, textures.Count);
         Assert.Contains(retainedId, textures.Keys);
         Assert.DoesNotContain(ids[0], textures.Keys);
     }
@@ -4079,8 +4097,9 @@ public sealed class WorldSceneTests
     public void TerrainPatchesUseTheirRegionsMaterial()
     {
         var scene = new WorldScene();
-        scene.AddOrUpdate(new WorldTerrainPatch(0, 0, 16, new float[16 * 16]) { RegionHandle = 1 });
-        scene.AddOrUpdate(new WorldTerrainPatch(1, 0, 16, new float[16 * 16]) { RegionHandle = 2 });
+        var heights = Enumerable.Repeat(30f, 16 * 16).ToArray();
+        scene.AddOrUpdate(new WorldTerrainPatch(0, 0, 16, heights) { RegionHandle = 1 });
+        scene.AddOrUpdate(new WorldTerrainPatch(1, 0, 16, heights) { RegionHandle = 2 });
         scene.SetTerrainMaterial(new WorldTerrainMaterial([], [], []));
         scene.SetTerrainMaterials(new Dictionary<ulong, WorldTerrainMaterial>
         {
@@ -4097,9 +4116,15 @@ public sealed class WorldSceneTests
         // Both patch centres are within 26.7 m of the camera, so the per-patch rule keeps the 1 m
         // grid: patch 0 has an east stitch row (17x16) and patch 1 is isolated (16x16).
         Assert.Equal(528, mesh.Vertices.Length);
-        Assert.Equal(2, terrainBatches.Length);
-        Assert.Contains(terrainBatches, batch => batch.TerrainHeightStarts.SequenceEqual(new[] { 5f, 10f, 15f, 20f }));
-        Assert.Contains(terrainBatches, batch => batch.TerrainHeightStarts.Count == 0);
+
+        // Same detail textures, so one batch; each region's bands are in its vertices' composition (UV1.x). Region 1
+        // has none and takes the TerrainColorStartHeight/HeightRange defaults (20/60 m), so 30 m terrain sits low in
+        // the layers, while region 2's 5-10 m starts over 6 m ranges push it to the top layer.
+        Assert.Single(terrainBatches);
+        var regionOne = mesh.Vertices.Where(vertex => vertex.Position.X < 15.5f).Average(vertex => vertex.TextureCoordinate1.X);
+        var regionTwo = mesh.Vertices.Where(vertex => vertex.Position.X > 16.5f).Average(vertex => vertex.TextureCoordinate1.X);
+        Assert.InRange(regionOne, 0f, 1.5f);
+        Assert.InRange(regionTwo, 2.5f, 3f);
     }
 
     [Fact]

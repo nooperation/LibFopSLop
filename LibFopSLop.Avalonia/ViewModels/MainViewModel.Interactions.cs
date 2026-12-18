@@ -1,3 +1,4 @@
+using LibFopSLop.Avalonia.Audio;
 using LibFopSLop.Avalonia.Models;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Client;
@@ -732,10 +733,17 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void HandleSimulatorAlert(SimulatorAlertEvent alert)
         {
+            if (HandleRegionRestartAlert(alert))
+            {
+                return;
+            }
+
             AddSystemMessage(alert.Message, alert.Modal ? ChatMessageKind.Error : ChatMessageKind.Notice);
             Announcer.Announce(alert.Message, alert.Modal ? AnnouncementPriority.Assertive : AnnouncementPriority.Polite);
             if (alert.Modal)
             {
+                // LLToastAlertPanel::setVisible: the modal alert "ding".
+                PlayUiSoundEvent(SoundIds.UiAlert, "alert");
                 SimulatorAlertReceived?.Invoke(this, alert);
             }
         }

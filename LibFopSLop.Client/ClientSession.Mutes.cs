@@ -132,6 +132,9 @@ namespace LibFopSLop.Client
         /// Matches LLMuteList::isMuted: object ids resolve to their linkset root, a mute whose <paramref name="flags"/>
         /// channel bit is set does not suppress that channel, and legacy by-name mutes match the supplied name.
         /// </summary>
+        /// <summary><c>LLMuteList::isMuted(id, LLMute::flagObjectSounds)</c>: sounds from this avatar or object are muted.</summary>
+        internal bool IsSoundMuted(Guid id) => IsMuted(id, null, ObjectMuteFlags.MuteObjectSounds);
+
         private bool IsMuted(Guid id, string? name = null, uint flags = 0)
         {
             if (_isChatMuted(id) == true)

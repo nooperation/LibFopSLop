@@ -203,6 +203,105 @@ namespace LibFopSLop.Avalonia.World
             generator.EmitFaces(vertices, indices, volume, sculptType: 0, objectTransform, firstMaterialSlot, materialCount);
         }
 
+        /// <summary>The object's volume parameters after the official unpack/constrain (physics shape view).</summary>
+        internal static VolumeParams PhysicsVolumeParams(WorldSceneObject worldObject)
+        {
+            return VolumeParams.FromParameters(EffectiveParameters(worldObject));
+        }
+
+        /// <summary>
+        /// Tessellates <paramref name="volume"/> in the unit volume space at a detail scale and appends the triangles as
+        /// position triples (LLVolumeMgr::refVolume at a physics detail, as <c>renderPhysicsShape</c> draws it).
+        /// </summary>
+        internal static bool AppendVolumeTriangles(in VolumeParams volume, float detail, List<Vector3> triangles)
+        {
+            var generator = t_generator ??= new VolumeGenerator();
+            if (generator.Generate(volume, detail, dynamicPath: false) == false)
+            {
+                return false;
+            }
+
+            var vertices = new List<WorldVertex>();
+            var indices = new List<uint>();
+            generator.EmitFaces(vertices, indices, volume, sculptType: 0, Matrix4x4.Identity, 0, 1);
+            foreach (var index in indices)
+            {
+                triangles.Add(vertices[(int)index].Position);
+            }
+
+            return indices.Count > 0;
+        }
+
+        /// <summary>The canonical unit sphere / cylinder renderPhysicsShape draws for implicit shapes (detail 3).</summary>
+        internal static VolumeParams CanonicalVolume(bool sphere)
+        {
+            var parameters = new WorldPrimitiveParameters() with
+            {
+                ProfileCurve = sphere ? (byte)0x05 : (byte)0x00,
+                PathCurve = sphere ? (byte)0x20 : (byte)0x10,
+            };
+            return VolumeParams.FromParameters(parameters);
+        }
+
+        /// <summary>Outcome of <see cref="RebuildFlexible"/>.</summary>
+        public enum FlexibleRebuild
+        {
+            /// <summary>The object's update period had not come up; its geometry is unchanged.</summary>
+            NotDue,
+
+            /// <summary>The simulation stepped and the object was re-tessellated into the scratch lists.</summary>
+            Rebuilt,
+
+            /// <summary>Not a flexible path or the path/volume could not be built.</summary>
+            Failed,
+        }
+
+        /// <summary>
+        /// LLVolumeImplFlexible::doFlexibleUpdate + REBUILD_POSITION for one loose flexie: ask the simulator for the
+        /// object's path (stepping only when its doIdleUpdate period is due) and, when it stepped, re-tessellate the
+        /// volume exactly as <see cref="Add"/> did (same detail and transform, material slots from 0) into the scratch
+        /// lists. The caller copies the geometric fields over the vertex range the full build emitted.
+        /// </summary>
+        public static FlexibleRebuild RebuildFlexible(
+            List<WorldVertex> vertices,
+            List<uint> indices,
+            WorldSceneObject worldObject,
+            Matrix4x4 objectTransform,
+            int materialCount,
+            WorldFlexibleFrame flexibleFrame,
+            float detail)
+        {
+            var parameters = EffectiveParameters(worldObject);
+            if (IsFlexiblePath(parameters) == false)
+            {
+                return FlexibleRebuild.Failed;
+            }
+
+            var generator = t_generator ??= new VolumeGenerator();
+            var volume = VolumeParams.FromParameters(parameters);
+            if (generator.BuildFlexiblePath(worldObject, volume, objectTransform, flexibleFrame) == false)
+            {
+                return FlexibleRebuild.Failed;
+            }
+
+            if (generator.LastPathStepped == false)
+            {
+                return FlexibleRebuild.NotDue;
+            }
+
+            if (generator.Generate(volume, detail, dynamicPath: true) == false)
+            {
+                return FlexibleRebuild.Failed;
+            }
+
+            generator.EmitFaces(vertices, indices, volume, sculptType: 0, objectTransform, 0, materialCount);
+            return FlexibleRebuild.Rebuilt;
+        }
+
+        /// <summary>True for a volume prim whose path the flexible simulator drives (not sculpts or meshes).</summary>
+        public static bool IsFlexiblePathObject(WorldSceneObject worldObject)
+            => worldObject.Geometry is null && IsFlexiblePath(EffectiveParameters(worldObject));
+
         private static void AppendCachedTemplate(
             List<WorldVertex> vertices,
             List<uint> indices,
@@ -344,8 +443,9 @@ namespace LibFopSLop.Avalonia.World
         {
             ArgumentNullException.ThrowIfNull(worldObject);
             ArgumentNullException.ThrowIfNull(sculptMap);
+            // 0 (none) clamps every edge like a plane and uses the non-sculpt normal rules (CreateSide).
             var topology = (byte)(sculptMap.SculptType & 0x07);
-            if (topology is < 1 or > 4)
+            if (topology > 4)
             {
                 return;
             }
@@ -1521,6 +1621,9 @@ namespace LibFopSLop.Avalonia.World
             /// Simulated points are in unscaled prim-local meters, so they are divided by the object scale
             /// that objectTransform reapplies.
             /// </summary>
+            /// <summary>Whether the last <see cref="BuildFlexiblePath"/> stepped the simulation (false: cached path).</summary>
+            public bool LastPathStepped { get; private set; }
+
             public bool BuildFlexiblePath(
                 WorldSceneObject worldObject,
                 in VolumeParams volume,
@@ -1550,7 +1653,11 @@ namespace LibFopSLop.Avalonia.World
                     Vector3.Distance(frame.CameraPosition, position),
                     frame.Wind,
                     frame.TimeSeconds,
-                    points);
+                    points,
+                    // doIdleUpdate staggers a linkset by its root's id so its prims update together.
+                    worldObject.ParentLocalId != 0 ? worldObject.ParentLocalId : worldObject.LocalId,
+                    out var stepped);
+                LastPathStepped = stepped;
                 Interlocked.Add(ref s_flexibleSimulateTicks, System.Diagnostics.Stopwatch.GetTimestamp() - simulateStarted);
                 if (pointCount < 2)
                 {

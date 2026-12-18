@@ -132,7 +132,7 @@ namespace LibFopSLop.Avalonia.ViewModels
     /// Second Life style inventory: one tree containing folders and their items, lazy folder loading with
     /// paged item rows for huge inventories, and a Current Outfit tab with wear, replace, attach, and gesture state.
     /// </summary>
-    public sealed class InventoryViewModel : ObservableObject, IDisposable
+    public sealed partial class InventoryViewModel : ObservableObject, IDisposable
     {
         public const int ItemPageSize = 200;
 

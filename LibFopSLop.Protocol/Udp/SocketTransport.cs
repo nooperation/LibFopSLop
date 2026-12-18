@@ -16,6 +16,17 @@ namespace LibFopSLop.Protocol.Udp
 
         private readonly Socket _socket;
 
+        /// <summary>
+        /// The official viewer's socket buffers (SO_RCVBUF 800000, SO_SNDBUF 200000; llmessage/net.cpp:79-80,277-283).
+        /// The OS default receive buffer is far smaller and overflows during the region's login object burst, which
+        /// shows up as lost packets.
+        /// </summary>
+        internal static void ApplyViewerBufferSizes(Socket socket)
+        {
+            socket.ReceiveBufferSize = 800_000;
+            socket.SendBufferSize = 200_000;
+        }
+
         public SocketTransport(IPEndPoint endpoint)
         {
             ArgumentNullException.ThrowIfNull(endpoint);
@@ -23,6 +34,7 @@ namespace LibFopSLop.Protocol.Udp
             _socket = new Socket(endpoint.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
             try
             {
+                ApplyViewerBufferSizes(_socket);
                 _socket.Connect(endpoint);
             }
             catch

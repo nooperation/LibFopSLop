@@ -34,6 +34,17 @@
     </ItemGroup>
   -->
 
+  <!--
+    Server GC with DATAS (dynamic heap count, the default for server GC since .NET 9). London City, Release,
+    sampled 5 minutes after arrival (2026-12-16): GC pauses took 9.7% of wall time with workstation GC and
+    3.2% with server GC, working set 6.3 vs 4.2 GB. A fixed DOTNET_GCHeapCount=4 paused 4.2% but grew to
+    10 GB; DOTNET_GCgen0size 64/256 MB (environment only, it has no runtimeconfig name) paused 6.4-6.9%.
+    DOTNET_gcServer=0 in the environment restores workstation GC for an A/B.
+  -->
+  <PropertyGroup>
+    <ServerGarbageCollection>true</ServerGarbageCollection>
+  </PropertyGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\LibFopSLop.Client\LibFopSLop.Client.csproj" />
     <ProjectReference Include="..\LibFopSLop.Jpeg2000\LibFopSLop.Jpeg2000.csproj" />
@@ -53,11 +64,20 @@
     <EmbeddedResource Include="Character\Assets\Layers\*.tga">
       <LogicalName>LibFopSLop.Avalonia.Character.Assets.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
+    <EmbeddedResource Include="Services\Assets\autoreplace.xml">
+      <LogicalName>LibFopSLop.Avalonia.Services.Assets.autoreplace.xml</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Services\Assets\emoji.tsv">
+      <LogicalName>LibFopSLop.Avalonia.Services.Assets.emoji.tsv</LogicalName>
+    </EmbeddedResource>
     <EmbeddedResource Include="Shaders\*.glsl">
       <LogicalName>LibFopSLop.Avalonia.Shaders.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
     <EmbeddedResource Include="Shaders\*.bin">
       <LogicalName>LibFopSLop.Avalonia.Shaders.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="World\Assets\*.j2c">
+      <LogicalName>LibFopSLop.Avalonia.World.Assets.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
   </ItemGroup>
 </Project>

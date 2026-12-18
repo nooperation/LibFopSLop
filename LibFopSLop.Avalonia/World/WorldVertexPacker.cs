@@ -177,7 +177,16 @@ namespace LibFopSLop.Avalonia.World
         /// </summary>
         public static WorldVertex Unpack(ReadOnlySpan<byte> packed, int vertexIndex, int materialSlot, Guid objectId)
         {
-            var data = packed.Slice(vertexIndex * Stride, Stride);
+            return UnpackAt(packed.Slice(vertexIndex * Stride, Stride)) with
+            {
+                MaterialSlot = materialSlot,
+                ObjectId = objectId,
+            };
+        }
+
+        /// <summary>Rebuilds the GPU fields of the vertex whose <see cref="Stride"/> bytes start <paramref name="data"/>.</summary>
+        internal static WorldVertex UnpackAt(ReadOnlySpan<byte> data)
+        {
             var position = new Vector3(
                 BinaryPrimitives.ReadSingleLittleEndian(data.Slice(0, sizeof(float))),
                 BinaryPrimitives.ReadSingleLittleEndian(data.Slice(4, sizeof(float))),
@@ -196,11 +205,9 @@ namespace LibFopSLop.Avalonia.World
                 data[ColorByteOffset + 3] / 255f);
             return new WorldVertex(position, normal, textureCoordinate, color)
             {
-                MaterialSlot = materialSlot,
                 TextureCoordinate1 = ReadHalfPair(data, TextureCoordinate1ByteOffset),
                 TextureCoordinate2 = ReadHalfPair(data, TextureCoordinate2ByteOffset),
                 TextureCoordinate3 = ReadHalfPair(data, TextureCoordinate3ByteOffset),
-                ObjectId = objectId,
             };
         }
 

@@ -24,6 +24,7 @@ namespace LibFopSLop.Protocol.Udp
             _socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
             try
             {
+                SocketTransport.ApplyViewerBufferSizes(_socket);
                 _socket.Bind(new IPEndPoint(IPAddress.Any, 0));
             }
             catch

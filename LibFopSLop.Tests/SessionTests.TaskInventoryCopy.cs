@@ -107,12 +107,20 @@ namespace LibFopSLop.Tests
                 }
                 if (outcome == "timeout")
                 {
-                    while (clock.HasOneShotTimer(TimeSpan.FromSeconds(20)) == false)
+                    // Under parallel test load another 20 s one-shot timer can be pending before the copy registers
+                    // its own deadline; advancing once then left the copy waiting until the watchdog fired. Keep
+                    // advancing past each pending 20 s deadline until the copy settles.
+                    while (copying.IsCompleted == false)
                     {
                         token.ThrowIfCancellationRequested();
+                        if (clock.HasOneShotTimer(TimeSpan.FromSeconds(20)) == true)
+                        {
+                            clock.Advance(TimeSpan.FromSeconds(21));
+                        }
+
                         await Task.Yield();
                     }
-                    clock.Advance(TimeSpan.FromSeconds(21));
+
                     Assert.Equal("TaskInventoryCopyTimeoutInspectDestination", (await Assert.ThrowsAsync<ObjectException>(() => copying)).Code);
                     return;
                 }

@@ -44,6 +44,14 @@ namespace LibFopSLop.Tests
                     // Only foreign/transaction replies arrive; no own pure reply completes the query.
                     grid.Simulator.Send(MessageId.MoneyBalanceReply, 1003, MoneyReplyBody(GridFixture.Session, Guid.Empty, 1));
                     grid.Simulator.Send(MessageId.MoneyBalanceReply, 1006, MoneyReplyBody(GridFixture.Agent, GridFixture.Session, 2));
+                    // Wait until the transaction reply is applied before firing the deadline; advancing the fake
+                    // clock first raced the receive loop under full-suite load. 1006 repeats 1004's transaction id,
+                    // so it updates the balance without a notification event: wait on the state.
+                    while (client.Money.ObservedBalance?.PacketSequence != 1006)
+                    {
+                        await Task.Delay(1, token);
+                    }
+
                     grid.Clock.Advance(TimeSpan.FromSeconds(21));
                     Assert.Equal("MoneyBalanceConfirmationTimeout", (await Assert.ThrowsAsync<MoneyException>(() => lookup)).Code);
                     // The viewer applies transaction replies too, even though they never complete a pure balance query.

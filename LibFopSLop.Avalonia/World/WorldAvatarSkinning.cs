@@ -18,15 +18,19 @@ namespace LibFopSLop.Avalonia.World
     /// <summary>Reusable buffers for <see cref="WorldSkinPalette.ResolveAlongRay"/>; one per overlay, single-threaded.</summary>
     internal sealed class WorldSkinResolveScratch
     {
+        /// <summary>Compact resolved vertices: one per distinct vertex the kept batches reference.</summary>
         public WorldVertex[]? Vertices;
 
+        /// <summary>Per source vertex: the resolve generation that last numbered it, and its compact index.</summary>
         public int[]? Stamps;
+
+        public int[]? Remap;
 
         public int Generation;
 
         public readonly List<WorldDrawBatch> Batches = [];
 
-        /// <summary>Vertices queued for skinning in the current resolve, and their kept batch.</summary>
+        /// <summary>Per compact vertex: its source vertex and the kept batch that skins it (-1 copies it unskinned).</summary>
         public int[] WorkVertices = [];
 
         public int[] WorkBatches = [];
@@ -469,10 +473,10 @@ namespace LibFopSLop.Avalonia.World
         /// avatars under the cursor instead of every vertex. Skinned batches use the same sphere the renderer culls
         /// with (<paramref name="rootPosition"/> of the batch's presented root when <c>SkinRoot &gt; 0</c>, otherwise
         /// <see cref="WorldDrawBatch.SortCenter"/>, radius <see cref="WorldDrawBatch.BoundingRadius"/>), so anything
-        /// skipped is also not drawn. Vertices outside the kept batches are left stale and never referenced.
+        /// skipped is also not drawn. The result is compact: its vertices are numbered in first-reference order.
         /// <paramref name="maxDistance"/> also drops batches whose sphere starts beyond an already confirmed
         /// nearer hit (the static scene is picked first), so clicking a prim in front of a crowd skins nothing.
-        /// The returned vertex array may be longer than the mesh's (grow-only scratch); only indexed entries
+        /// The returned vertex array may be longer than needed (grow-only scratch); only indexed entries
         /// are meaningful.
         /// </summary>
         internal static WorldMesh ResolveAlongRay(
@@ -488,24 +492,26 @@ namespace LibFopSLop.Avalonia.World
             ArgumentNullException.ThrowIfNull(mesh);
             ArgumentNullException.ThrowIfNull(rootPosition);
             ArgumentNullException.ThrowIfNull(scratch);
-            if (mesh.Skinning is not { } skins || skins.Length != mesh.Vertices.Length)
+            // A parted overlay (cached fragments referenced in place) and a merged one resolve through the same
+            // part lookup; a merged mesh is one part.
+            var parts = mesh.VertexParts
+                ?? (mesh.Skinning is { } skins && skins.Length == mesh.Vertices.Length
+                    ? WorldMeshVertexParts.FromArrays(mesh.Vertices, skins)
+                    : null);
+            if (parts is null)
             {
                 return mesh;
             }
 
-            var source = mesh.Vertices;
+            var sourceCount = parts.VertexCount;
             var indices = mesh.Indices;
-            // Grow-only: the remote overlay's vertex count changes on every avatar rebuild, and an
-            // exact-length scratch reallocated ~56 MB on the LOH for the next pick each time. Shrinks
-            // only when the mesh became much smaller, so a departed crowd does not pin the memory.
-            var vertices = scratch.Vertices is { } existing
-                && existing.Length >= source.Length
-                && existing.Length <= Math.Max(source.Length * 2, 4096)
-                ? existing
-                : scratch.Vertices = new WorldVertex[source.Length];
-            if (scratch.Stamps is null || scratch.Stamps.Length < source.Length)
+            // The resolved vertices are compact (numbered in first-reference order), so the scratch is proportional to
+            // the avatars under the ray, not to the whole crowd overlay: a full-size copy was ~200 MB in London City.
+            // The per-source bookkeeping is two ints per vertex.
+            if (scratch.Stamps is null || scratch.Stamps.Length < sourceCount || scratch.Stamps.Length > Math.Max(sourceCount * 2, 4096))
             {
-                scratch.Stamps = new int[source.Length];
+                scratch.Stamps = new int[sourceCount];
+                scratch.Remap = new int[sourceCount];
                 scratch.Generation = 0;
             }
 
@@ -516,6 +522,7 @@ namespace LibFopSLop.Avalonia.World
             }
 
             var stamps = scratch.Stamps;
+            var remap = scratch.Remap!;
             var generation = scratch.Generation;
             var kept = scratch.Batches;
             kept.Clear();
@@ -553,11 +560,11 @@ namespace LibFopSLop.Avalonia.World
                 scratch.BatchRoots = new Matrix4x4[Math.Max(kept.Count, scratch.BatchRoots.Length * 2)];
             }
 
-            // Phase 1 (serial, cheap): rebase indices, dedupe vertices and queue the skinned ones.
-            // Stamped only when skinned, so a vertex shared with an unskinned batch ends up skinned
-            // whatever the batch order, as in Resolve(): phase 2 overwrites any unskinned copy.
+            // Phase 1 (serial, cheap): rebase indices and number each referenced vertex once. A vertex shared by an
+            // unskinned and a skinned batch is skinned whatever the batch order, as in Resolve(): the first skinned
+            // batch that references it claims it.
             var roots = scratch.BatchRoots;
-            var workCount = 0;
+            var compactCount = 0;
             var writeIndex = 0;
             for (var batchIndex = 0; batchIndex < kept.Count; batchIndex++)
             {
@@ -569,86 +576,110 @@ namespace LibFopSLop.Avalonia.World
                 for (var position = start; position < end; position++)
                 {
                     var vertexIndex = indices[position];
-                    compactIndices[writeIndex + position - start] = vertexIndex;
-                    if (vertexIndex >= (uint)source.Length || stamps[vertexIndex] == generation)
+                    if (vertexIndex >= (uint)sourceCount)
                     {
+                        // Out-of-range indices stay out of range, so the picker skips their triangles as before.
+                        compactIndices[writeIndex + position - start] = uint.MaxValue;
                         continue;
                     }
 
-                    if (skinned)
+                    int compact;
+                    if (stamps[vertexIndex] != generation)
                     {
                         stamps[vertexIndex] = generation;
-                        if (workCount == scratch.WorkVertices.Length)
+                        compact = compactCount++;
+                        remap[vertexIndex] = compact;
+                        if (compact == scratch.WorkVertices.Length)
                         {
-                            var grown = Math.Max(1024, workCount * 2);
+                            var grown = Math.Max(1024, compact * 2);
                             Array.Resize(ref scratch.WorkVertices, grown);
                             Array.Resize(ref scratch.WorkBatches, grown);
                         }
 
-                        scratch.WorkVertices[workCount] = (int)vertexIndex;
-                        scratch.WorkBatches[workCount] = batchIndex;
-                        workCount++;
+                        scratch.WorkVertices[compact] = (int)vertexIndex;
+                        scratch.WorkBatches[compact] = skinned ? batchIndex : -1;
                     }
                     else
                     {
-                        vertices[vertexIndex] = source[vertexIndex];
+                        compact = remap[vertexIndex];
+                        if (skinned && scratch.WorkBatches[compact] < 0)
+                        {
+                            scratch.WorkBatches[compact] = batchIndex;
+                        }
                     }
+
+                    compactIndices[writeIndex + position - start] = (uint)compact;
                 }
 
                 compactBatches[batchIndex] = batch with { StartIndex = writeIndex, IndexCount = end - start };
                 writeIndex += end - start;
             }
 
-            // Phase 2: skin the queued vertices. Each entry writes a distinct vertex, so chunks are
-            // independent; large picks (a high-poly self avatar the camera ray grazes) borrow free
-            // work-budget slots, otherwise this runs inline on the caller.
-            if (workCount >= ParallelSkinThreshold && paletteArray is not null && paletteArray.Length == palette.Length)
+            // Grow-only within 2x, so repeated picks of similar crowds reuse one array.
+            var vertices = scratch.Vertices is { } existing
+                && existing.Length >= Math.Max(compactCount, 1)
+                && existing.Length <= Math.Max(compactCount * 2, 4096)
+                ? existing
+                : scratch.Vertices = new WorldVertex[Math.Max(compactCount, 1)];
+
+            // Phase 2: resolve the compact vertices. Each entry writes a distinct vertex, so chunks are independent;
+            // large picks (a high-poly self avatar the camera ray grazes) borrow free work-budget slots, otherwise
+            // this runs inline on the caller.
+            if (compactCount >= ParallelSkinThreshold && paletteArray is not null && paletteArray.Length == palette.Length)
             {
-                var chunkCount = Math.Min(8, (workCount + ParallelSkinChunk - 1) / ParallelSkinChunk);
+                var chunkCount = Math.Min(8, (compactCount + ParallelSkinChunk - 1) / ParallelSkinChunk);
                 var workVertices = scratch.WorkVertices;
                 var workBatches = scratch.WorkBatches;
                 var keptBatches = kept;
-                var total = workCount;
+                var total = compactCount;
                 float[] paletteData = paletteArray;
                 WorldWorkBudget.RunIndexed(chunkCount, chunk =>
                 {
                     var chunkStart = (int)((long)total * chunk / chunkCount);
                     var chunkEnd = (int)((long)total * (chunk + 1) / chunkCount);
-                    SkinQueued(paletteData, keptBatches, roots, source, skins, vertices, workVertices, workBatches, chunkStart, chunkEnd);
+                    ResolveCompact(paletteData, keptBatches, roots, parts, vertices, workVertices, workBatches, chunkStart, chunkEnd);
                 }, maximumHelpers: chunkCount - 1);
             }
             else
             {
-                SkinQueued(palette, kept, roots, source, skins, vertices, scratch.WorkVertices, scratch.WorkBatches, 0, workCount);
+                ResolveCompact(palette, kept, roots, parts, vertices, scratch.WorkVertices, scratch.WorkBatches, 0, compactCount);
             }
 
             kept.Clear();
-            return mesh with { Vertices = vertices, Indices = compactIndices, Batches = compactBatches, Skinning = null };
+            return mesh with { Vertices = vertices, Indices = compactIndices, Batches = compactBatches, Skinning = null, VertexParts = null };
         }
 
         private const int ParallelSkinThreshold = 16384;
 
         private const int ParallelSkinChunk = 8192;
 
-        private static void SkinQueued(
+        private static void ResolveCompact(
             ReadOnlySpan<float> palette,
             List<WorldDrawBatch> kept,
             Matrix4x4[] roots,
-            WorldVertex[] source,
-            WorldVertexSkin[] skins,
+            WorldMeshVertexParts parts,
             WorldVertex[] vertices,
             int[] workVertices,
             int[] workBatches,
             int start,
             int end)
         {
-            for (var item = start; item < end; item++)
+            var partHint = -1;
+            for (var compact = start; compact < end; compact++)
             {
-                var vertexIndex = workVertices[item];
-                var batchIndex = workBatches[item];
-                ref readonly var vertex = ref source[vertexIndex];
-                var (skinnedPosition, skinnedNormal) = SkinVertexFast(palette, kept[batchIndex].SkinBase, roots[batchIndex], vertex.Position, vertex.Normal, skins[vertexIndex]);
-                vertices[vertexIndex] = vertex with { Position = skinnedPosition, Normal = skinnedNormal };
+                var vertexIndex = workVertices[compact];
+                var batchIndex = workBatches[compact];
+                ref readonly var part = ref parts.Locate(vertexIndex, ref partHint, out var sourceIndex);
+                var vertex = part.ReadVertex(sourceIndex);
+                if (batchIndex < 0)
+                {
+                    vertices[compact] = vertex;
+                    continue;
+                }
+
+                var skin = part.ReadSkin(sourceIndex);
+                var (skinnedPosition, skinnedNormal) = SkinVertexFast(palette, kept[batchIndex].SkinBase, roots[batchIndex], vertex.Position, vertex.Normal, in skin);
+                vertices[compact] = vertex with { Position = skinnedPosition, Normal = skinnedNormal };
             }
         }
 

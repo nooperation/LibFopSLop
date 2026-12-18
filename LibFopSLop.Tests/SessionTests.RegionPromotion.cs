@@ -186,6 +186,92 @@ namespace LibFopSLop.Tests
             }
         }
 
+        [Fact]
+        public async Task CrossingKeepsTheDepartingRegionQueueAsAChildPoll()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                (await grid.Polls.Reader.ReadAsync(token)).Batch.SetResult(Batch(1));
+                Assert.Equal("1", (await grid.Polls.Reader.ReadAsync(token)).Ack.Value);
+                using var entered = client.Subscribe<RegionEnteredEvent>();
+                await using var enteredReader = entered.ReadAllAsync(token).GetAsyncEnumerator(token);
+
+                // One region east (handles are global metres); the fixture's NeighborHandle is not a grid neighbour.
+                const ulong adjacentHandle = 0x0000050000000800UL;
+                grid.Simulator.Send(MessageId.CrossedRegion, 105, CrossedRegionBody(GridFixture.Seed.AbsoluteUri, adjacentHandle, new Vector3(10, 20, 30)), PacketFlags.Reliable);
+                await EnterPromotedRegionAsync(grid, enteredReader, adjacentHandle, token);
+
+                // The region left stays a child, as the viewer's LLEventPoll survives the change: its kept grant is
+                // polled again from the last ack, beside the new region's fresh queue, and is never ended with done.
+                var childResumed = false;
+                var freshMain = false;
+                while (childResumed == false || freshMain == false)
+                {
+                    var poll = await grid.Polls.Reader.ReadAsync(token);
+                    childResumed |= poll.Ack.Name.LocalName == "integer" && poll.Ack.Value == "1";
+                    freshMain |= poll.Ack.Name.LocalName == "undef";
+                }
+
+                Assert.Equal(0, grid.TerminatingPolls);
+            }
+            finally
+            {
+                grid.Neighbor.ClosePeer();
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task FarTeleportEndsTheDepartingQueueWithATerminatingAck()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                (await grid.Polls.Reader.ReadAsync(token)).Batch.SetResult(Batch(1));
+                Assert.Equal("1", (await grid.Polls.Reader.ReadAsync(token)).Ack.Value);
+                using var entered = client.Subscribe<RegionEnteredEvent>();
+                await using var enteredReader = entered.ReadAllAsync(token).GetAsyncEnumerator(token);
+
+                const ulong farHandle = 0x0000080000000800UL;
+                grid.Simulator.Send(MessageId.TeleportFinish, 106, TeleportFinishBody(GridFixture.Seed.AbsoluteUri, farHandle), PacketFlags.Reliable);
+                await EnterPromotedRegionAsync(grid, enteredReader, farHandle, token);
+
+                // A region that will not stay a child is abandoned, so the transition batch is acknowledged with
+                // a terminating request; otherwise the simulator redelivers it on the next visit.
+                while (grid.TerminatingPolls == 0)
+                {
+                    await Task.Delay(10, token);
+                }
+
+                Assert.Equal(1, grid.TerminatingPolls);
+            }
+            finally
+            {
+                grid.Neighbor.ClosePeer();
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        private static async Task EnterPromotedRegionAsync(NameGrid grid, IAsyncEnumerator<RegionEnteredEvent> enteredReader, ulong handle, CancellationToken token)
+        {
+            var useCircuit = await grid.Neighbor.ExpectAsync(MessageId.UseCircuitCode, token);
+            grid.Neighbor.Ack(100, useCircuit.Sequence);
+            grid.Neighbor.Send(MessageId.RegionHandshake, 101, HandshakeBody("Promoted Isle", 0));
+            var reply = await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);
+            grid.Neighbor.Send(MessageId.AgentMovementComplete, 102, MovementBody(GridFixture.Agent, handle));
+            grid.Neighbor.Ack(103, reply.Sequence);
+            await ExpectEventAsync<RegionEnteredEvent>(enteredReader, item => item.RegionHandle == handle);
+        }
+
         private static byte[] CrossedRegionBody(string seed, ulong handle, Vector3 position, Guid? agent = null)
         {
             using var stream = new MemoryStream();

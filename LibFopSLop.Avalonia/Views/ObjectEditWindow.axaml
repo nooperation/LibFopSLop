@@ -15,6 +15,8 @@
       <TextBlock Text="Edit object" FontSize="22" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
       <TextBlock x:Name="TargetText" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" />
       <TextBlock x:Name="InfoText" Classes="muted" TextWrapping="Wrap" />
+      <TextBlock x:Name="LandImpactText" TextWrapping="Wrap"
+                 AutomationProperties.Name="Selection land impact" />
     </StackPanel>
 
     <StackPanel DockPanel.Dock="Bottom" Spacing="8" Margin="0,10,0,0">
@@ -212,11 +214,14 @@
                   <Button Content="Load face" Click="OnLoadFaceClick" AutomationProperties.Name="Load texture face" />
                   <TextBlock x:Name="FaceInfoText" Classes="muted" VerticalAlignment="Center" />
                 </StackPanel>
-                <Grid ColumnDefinitions="120,*,Auto" RowDefinitions="Auto,Auto" RowSpacing="6" ColumnSpacing="6">
+                <Grid ColumnDefinitions="120,*,Auto,Auto" RowDefinitions="Auto,Auto" RowSpacing="6" ColumnSpacing="6">
                   <TextBlock Text="Texture UUID" VerticalAlignment="Center" Classes="muted" />
                   <TextBox x:Name="TextureIdBox" Grid.Column="1" AutomationProperties.Name="Face texture UUID" />
                   <Button Grid.Column="2" Content="Use blank" Click="OnBlankTextureClick" Margin="6,0,0,0"
                           AutomationProperties.Name="Clear face texture" />
+                  <Button Grid.Column="3" Content="Local…" Click="OnLocalTextureClick"
+                          ToolTip.Tip="Pick an image file from this computer (seen only in this viewer)"
+                          AutomationProperties.Name="Pick a local texture file" />
                 </Grid>
                 <Grid ColumnDefinitions="90,90,90,90,110,110,110" ColumnSpacing="6">
                   <StackPanel><TextBlock Text="R" Classes="muted" /><TextBox x:Name="ColorRedBox" AutomationProperties.Name="Texture color red" /></StackPanel>
@@ -339,6 +344,9 @@
                 <StackPanel Orientation="Horizontal" Spacing="8">
                   <Button x:Name="OpenContentsButton" Content="Open contents window" Click="OnOpenContentsClick"
                           AutomationProperties.Name="Open object contents window" />
+                  <Button x:Name="BulkPermissionsButton" Content="Permissions…" Click="OnBulkPermissionsClick"
+                          ToolTip.Tip="Change next-owner, everyone and group permissions on the contents of the selected objects"
+                          AutomationProperties.Name="Adjust content permissions" />
                   <Button Content="Refresh" Click="OnRefreshClick" AutomationProperties.Name="Refresh object contents" />
                 </StackPanel>
               </StackPanel>

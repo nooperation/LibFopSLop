@@ -41,6 +41,18 @@ namespace LibFopSLop.Protocol.Udp
         private uint _sequence;
         private uint _highestReceived;
 
+        // Ping timing (LLCircuitData::pingTimerStart/Stop, llcircuit.cpp:1370-1400; averaging alpha 0.2 and the
+        // 2 s cap from llcircuit.h:46-48) and inbound loss accounting.
+        private const double PingAverageAlpha = 0.2;
+        private static readonly TimeSpan s_maximumAveragedPing = TimeSpan.FromSeconds(2);
+        private readonly TimeSpan[] _pingSentAt = new TimeSpan[256];
+        private readonly CircuitLossTracker _loss = new();
+        private TimeSpan _lastNow;
+        private TimeSpan _lastPingSent;
+        private TimeSpan? _pingDelay;
+        private TimeSpan? _pingDelayAveraged;
+        private bool _pingInTransit;
+
         public uint Send(MessageId message, byte[] body, bool reliable, bool zeroCode, TimeSpan now, int maxRetries = MaxRetries)
         {
             ArgumentOutOfRangeException.ThrowIfNegative(maxRetries);
@@ -87,6 +99,8 @@ namespace LibFopSLop.Protocol.Udp
                 packet = null!;
                 return false;
             }
+
+            _loss.Observe(packet.Sequence, (packet.Flags & PacketFlags.Resent) != 0, _lastNow);
 
             // Even a duplicate reliable packet can carry new piggybacked ACKs.
             foreach (var ack in packet.Acks)
@@ -156,8 +170,52 @@ namespace LibFopSLop.Protocol.Udp
             return _pending.ContainsKey(sequence);
         }
 
+        /// <summary>The last measured round trip, or the time the outstanding ping has waited if longer (getPingDelay).</summary>
+        public TimeSpan? PingDelay(TimeSpan now)
+        {
+            var transit = _pingInTransit ? now - _lastPingSent : TimeSpan.Zero;
+            return _pingDelay is { } delay ? (transit > delay ? transit : delay) : (_pingInTransit ? transit : null);
+        }
+
+        /// <summary>getPingDelayAveraged: max(in-transit, running average), capped at 2 s.</summary>
+        public TimeSpan PingDelayAveraged(TimeSpan now)
+        {
+            var transit = _pingInTransit ? now - _lastPingSent : TimeSpan.Zero;
+            var averaged = _pingDelayAveraged ?? TimeSpan.Zero;
+            var value = transit > averaged ? transit : averaged;
+            return value > s_maximumAveragedPing ? s_maximumAveragedPing : value;
+        }
+
+        public long PacketsIn => _loss.PacketsIn;
+
+        public long PacketsLost => _loss.PacketsLost;
+
+        /// <summary>Records a CompletePingCheck for a ping this circuit sent.</summary>
+        public void CompletePing(byte pingId, TimeSpan now)
+        {
+            var sentAt = _pingSentAt[pingId];
+            if (sentAt == default || sentAt > now)
+            {
+                return;
+            }
+
+            var delay = now - sentAt;
+            _pingDelay = delay;
+            _pingDelayAveraged = _pingDelayAveraged is { } average
+                ? TimeSpan.FromTicks((long)((average.Ticks * (1 - PingAverageAlpha)) + (delay.Ticks * PingAverageAlpha)))
+                : delay;
+            _pingInTransit = false;
+            _pingSentAt[pingId] = default;
+        }
+
         public void Ping(byte pingId, TimeSpan now)
         {
+            _lastNow = now;
+            // Lost-packet accounting runs with each ping, as LLCircuitData::checkPeriodTime does.
+            _loss.Expire(now, PingDelayAveraged(now));
+            _pingSentAt[pingId] = now;
+            _lastPingSent = now;
+            _pingInTransit = true;
             var body = new byte[5];
             body[0] = pingId;
             var oldest = _sendOrder.First?.Value.Sequence ?? _sequence;
@@ -183,6 +241,7 @@ namespace LibFopSLop.Protocol.Udp
 
         public void Tick(TimeSpan now)
         {
+            _lastNow = now;
             FlushAcks();
 
             for (var node = _sendOrder.First; node is not null;)

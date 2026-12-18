@@ -3,6 +3,7 @@ using System.Numerics;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
+using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
 using LibFopSLop.Avalonia.World;
 using LibFopSLop.Client;
@@ -119,6 +120,13 @@ namespace LibFopSLop.Avalonia.Views
         private bool _canModify;
         private bool _ownedByYou;
         private bool _refreshing;
+        private int _landImpactRequest;
+        private string? _landImpactInFlight;
+        private string? _landImpactLoadedKey;
+        private int _landImpactLoadedValue;
+
+        /// <summary>The last land-impact line shown, for diagnostics: (roots, land impact or null while unknown).</summary>
+        internal (int Objects, int? LandImpact) LandImpactState { get; private set; }
         private Guid _ownerId;
         private Guid _creatorId;
         private readonly Dictionary<Guid, string> _residentNames = [];
@@ -291,6 +299,108 @@ namespace LibFopSLop.Avalonia.Views
             RefreshFeatures(snapshot);
             RefreshIdentity(snapshot);
             SetEditable();
+            _ = LoadLandImpactAsync(observedRoots);
+        }
+
+        /// <summary>
+        /// The build floater's "[OBJ_COUNT] objects selected, land impact [LAND_IMPACT]" line (llfloatertools.cpp:484-544):
+        /// the sum of each selected non-attachment root's linkset resource cost from GetObjectCost
+        /// (LLObjectSelection::getSelectedLinksetCost, llselectmgr.cpp:8069-8096), truncated to an integer. It is
+        /// re-read on every refresh, which follows each edit, as the official cost goes stale on full updates.
+        /// </summary>
+        private async Task LoadLandImpactAsync(IReadOnlyList<WorldObjectSnapshot> observedRoots)
+        {
+            var count = observedRoots.Count;
+            var label = $"{count} object{(count == 1 ? string.Empty : "s")} selected";
+            var roots = new List<Guid>(count);
+            var keyBuilder = new System.Text.StringBuilder();
+            foreach (var root in observedRoots)
+            {
+                // Attachments have no land impact (getSelectedLinksetCost skips isAttachment()).
+                if (root.ParentLocalId == 0)
+                {
+                    roots.Add(root.Id);
+                    // The official cost goes stale on full object updates; the observed fields that change land
+                    // impact (prim count, size, shape) stand in for that, so plain refreshes reuse the answer.
+                    keyBuilder.Append(root.Id).Append(':').Append(root.LinksetPrimCount).Append(':')
+                        .Append(root.Scale).Append(':').Append(root.Kind).Append(';');
+                }
+            }
+
+            var key = keyBuilder.ToString();
+            if (key.Length > 0 && key == _landImpactInFlight)
+            {
+                return;
+            }
+
+            if (key.Length > 0 && key == _landImpactLoadedKey)
+            {
+                LandImpactState = (count, _landImpactLoadedValue);
+                LandImpactText.Text = $"{label}, land impact {_landImpactLoadedValue.ToString(CultureInfo.CurrentCulture)}";
+                return;
+            }
+
+            var request = ++_landImpactRequest;
+
+            if (_owner?.Client is not { } client || roots.Count == 0)
+            {
+                LandImpactState = (count, roots.Count == 0 ? 0 : null);
+                LandImpactText.Text = roots.Count == 0 ? $"{label}, land impact 0" : label;
+                return;
+            }
+
+            LandImpactState = (count, null);
+            LandImpactText.Text = $"{label}, land impact …";
+            _landImpactInFlight = key;
+            try
+            {
+                var total = 0f;
+                for (var start = 0; start < roots.Count; start += 16)
+                {
+                    var chunk = roots.GetRange(start, Math.Min(16, roots.Count - start));
+                    var costs = await client.Objects.GetServerCostsAsync(chunk);
+                    foreach (var cost in costs)
+                    {
+                        if (chunk.Contains(cost.ObjectId))
+                        {
+                            total += cost.LinkedSetResourceCost;
+                        }
+                    }
+                }
+
+                if (request != _landImpactRequest)
+                {
+                    return;
+                }
+
+                var impact = (int)total;
+                _landImpactLoadedKey = key;
+                _landImpactLoadedValue = impact;
+                LandImpactState = (count, impact);
+                DiagnosticsHub.Record("object-edit", "Selection land impact loaded.", new
+                {
+                    objects = count,
+                    roots,
+                    linksetCost = total,
+                    landImpact = impact,
+                });
+                LandImpactText.Text = $"{label}, land impact {impact.ToString(CultureInfo.CurrentCulture)}";
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                if (request == _landImpactRequest)
+                {
+                    LandImpactText.Text = $"{label}, land impact unavailable ({exception.Message})";
+                    DiagnosticsHub.Record("object-edit", "Selection land impact failed.", new { objects = count, error = exception.Message });
+                }
+            }
+            finally
+            {
+                if (request == _landImpactRequest)
+                {
+                    _landImpactInFlight = null;
+                }
+            }
         }
 
         private void RefreshObjectOptions(WorldObjectSnapshot snapshot)
@@ -1092,6 +1202,22 @@ namespace LibFopSLop.Avalonia.Views
             TextureIdBox.Text = Guid.Empty.ToString("D");
         }
 
+        /// <summary>The texture picker's Local mode (LT1): the chosen file's client-only id goes into the texture box.</summary>
+        private void OnLocalTextureClick(object? sender, RoutedEventArgs e)
+        {
+            if (_owner is null)
+            {
+                return;
+            }
+
+            var window = new LocalTexturesWindow(_owner, worldId =>
+            {
+                TextureIdBox.Text = worldId.ToString("D");
+                SetStatus("Picked a local texture; press Apply to use it on the face.");
+            });
+            window.Show(this);
+        }
+
         private async void OnApplyFaceClick(object? sender, RoutedEventArgs e)
         {
             if (_owner is null || _canModify == false)
@@ -1523,6 +1649,16 @@ namespace LibFopSLop.Avalonia.Views
 
             var window = new ObjectContentsWindow(_owner, _objectId, CurrentName());
             window.Show(this);
+        }
+
+        private void OnBulkPermissionsClick(object? sender, RoutedEventArgs e)
+        {
+            if (_owner is null)
+            {
+                return;
+            }
+
+            new BulkPermissionsWindow(_owner, _rootIds.Count > 0 ? _rootIds : [_objectId], CurrentName()).Show(this);
         }
 
         private string CurrentName()

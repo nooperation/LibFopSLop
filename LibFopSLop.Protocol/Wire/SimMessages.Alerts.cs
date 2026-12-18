@@ -1,6 +1,11 @@
 namespace LibFopSLop.Protocol.Wire
 {
-    internal sealed record SimAlertInfo(string Name, string ExtraParameters);
+    /// <summary>
+    /// One AlertInfo block. <paramref name="ExtraParameters"/> is the field as text; <paramref name="Parameters"/> is
+    /// its decoded LLSD map (binary, XML or notation, as <c>LLSDSerialize::deserialize</c> accepts) with scalar
+    /// values as invariant strings, e.g. RegionRestartMinutes' <c>MINUTES</c> and <c>NAME</c>.
+    /// </summary>
+    internal sealed record SimAlertInfo(string Name, string ExtraParameters, IReadOnlyDictionary<string, string> Parameters);
     internal sealed record SimAlert(string Message, bool Modal, bool AgentOnly, IReadOnlyList<SimAlertInfo> Information);
     internal sealed record SimKickUser(uint TargetIp, ushort TargetPort, Guid AgentId, Guid SessionId, string Reason);
 
@@ -23,6 +28,8 @@ namespace LibFopSLop.Protocol.Wire
             kick = new SimKickUser(targetIp, targetPort, agentId, sessionId, reason);
             return true;
         }
+
+        private static readonly IReadOnlyDictionary<string, string> LlsdSerializedEmpty = new Dictionary<string, string>(0);
 
         internal static bool TryReadAlert(Packet packet, Guid agent, out SimAlert alert)
         {
@@ -49,12 +56,15 @@ namespace LibFopSLop.Protocol.Wire
 
                 for (var index = 0; index < infoCount; index++)
                 {
-                    if (reader.TryString8(out var name) == false || reader.TryString8(out var parameters) == false)
+                    if (reader.TryString8(out var name) == false || reader.TryBinary8(out var rawParameters) == false)
                     {
                         return false;
                     }
 
-                    information.Add(new SimAlertInfo(name, parameters));
+                    var decoded = rawParameters.Length == 0
+                        ? LlsdSerializedEmpty
+                        : LlsdSerialized.ReadStringMap(rawParameters);
+                    information.Add(new SimAlertInfo(name, ReadString(rawParameters), decoded));
                 }
 
                 if (reader.AtEnd == false)

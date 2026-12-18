@@ -107,6 +107,40 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>
+        /// Sends one of the user-action spiral effects the official viewer broadcasts (LLHUDManager::createViewerEffect
+        /// with send_to_sim): LL_HUD_EFFECT_SPHERE at a pick point (LLToolPie::showVisualContextMenuEffect, 0.25 s),
+        /// LL_HUD_EFFECT_POINT at a position (delete, take), or LL_HUD_EFFECT_BEAM from a source object to a target
+        /// object or position (give inventory, rez). <paramref name="effectId"/> lets the caller draw its own copy
+        /// under the same id the simulator relays. Colour defaults to the White EffectColor.
+        /// </summary>
+        public Task SendSpiralAsync(
+            byte type,
+            Guid effectId,
+            Guid sourceId,
+            Guid targetId,
+            Vector3 globalPosition,
+            float duration,
+            Vector4? color = null,
+            CancellationToken cancellationToken = default)
+        {
+            if (type is not (SimMessages.ViewerEffectBeam or SimMessages.ViewerEffectPoint or SimMessages.ViewerEffectSphere or SimMessages.ViewerEffectSpiral))
+            {
+                throw new ArgumentOutOfRangeException(nameof(type), type, "Only BEAM, POINT, SPHERE and SPIRAL rows are spiral effects.");
+            }
+
+            ArgumentOutOfRangeException.ThrowIfEqual(effectId, Guid.Empty);
+            return _client.GetConnectedSession().SendViewerEffectAsync(
+                type,
+                duration,
+                color ?? ClientSession.EffectColor,
+                sourceId,
+                targetId,
+                globalPosition,
+                effectId,
+                cancellationToken);
+        }
+
+        /// <summary>
         /// Sends LL_HUD_EFFECT_BEAM from one object to another, the spiral stream used when inventory is
         /// given or a texture is applied (llgiveinventory.cpp, llselectmgr.cpp).
         /// </summary>
@@ -371,10 +405,13 @@ namespace LibFopSLop.Client
         private bool _teleportArrivalEffectPending;
 
         /// <summary>
-        /// LLAgent's default EffectColor in this source tree is cyan (llagent.cpp:452); the teleport
-        /// spirals use it for the POINT effect colour.
+        /// LLAgent's EffectColor: the constructor's cyan (llagent.cpp:452) is replaced at init by the skin's
+        /// "EffectColor", which colors.xml maps to White (llagent.cpp:500, skins/default/colors.xml:361-362).
         /// </summary>
-        private static readonly Vector4 TeleportEffectColor = new(0f, 1f, 1f, 1f);
+        internal static readonly Vector4 EffectColor = Vector4.One;
+
+        /// <summary>LLHUDEffect's default duration (llhudeffect.cpp:42); the teleport and login spirals keep it.</summary>
+        private const float DefaultEffectDuration = 1f;
 
         /// <summary>
         /// The arrival half of process_teleport_finish's "TeleportEnd" spiral: queued once the new
@@ -412,7 +449,7 @@ namespace LibFopSLop.Client
                 originX + position.X,
                 originY + position.Y,
                 position.Z);
-            var body = SimMessages.ViewerEffect(login.Agent, login.Session, Guid.NewGuid(), SimMessages.ViewerEffectPoint, 0.5f, TeleportEffectColor, typeData);
+            var body = SimMessages.ViewerEffect(login.Agent, login.Session, Guid.NewGuid(), SimMessages.ViewerEffectPoint, DefaultEffectDuration, EffectColor, typeData);
             _circuit.Send(MessageId.ViewerEffect, body, reliable: true, zeroCode: true, Now);
             DrainOutput();
         }
@@ -434,8 +471,8 @@ namespace LibFopSLop.Client
             {
                 await SendViewerEffectAsync(
                     SimMessages.ViewerEffectPoint,
-                    0.5f,
-                    TeleportEffectColor,
+                    DefaultEffectDuration,
+                    EffectColor,
                     Guid.Empty,
                     Guid.Empty,
                     globalPosition,
@@ -458,8 +495,23 @@ namespace LibFopSLop.Client
             CancellationToken token,
             bool requireReady = true)
         {
+            return SendViewerEffectAsync(type, duration, color, sourceId, targetId, globalPosition, Guid.NewGuid(), token, requireReady);
+        }
+
+        /// <summary>Sends one spiral-family row with a caller-chosen effect id (so a local copy and any echo match).</summary>
+        internal Task SendViewerEffectAsync(
+            byte type,
+            float duration,
+            Vector4 color,
+            Guid sourceId,
+            Guid targetId,
+            Vector3 globalPosition,
+            Guid effectId,
+            CancellationToken token,
+            bool requireReady = true)
+        {
             var typeData = SimMessages.SpiralEffectData(sourceId, targetId, globalPosition.X, globalPosition.Y, globalPosition.Z);
-            return SendViewerEffectCoreAsync(type, duration, color, Guid.NewGuid(), typeData, token, requireReady);
+            return SendViewerEffectCoreAsync(type, duration, color, effectId, typeData, token, requireReady);
         }
 
         /// <summary>

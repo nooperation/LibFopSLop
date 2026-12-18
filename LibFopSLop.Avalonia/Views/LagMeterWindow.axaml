@@ -1,0 +1,34 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="LibFopSLop.Avalonia.Views.LagMeterWindow"
+        Title="Lag Meter"
+        Width="420"
+        SizeToContent="Height"
+        MinWidth="320"
+        WindowStartupLocation="CenterOwner"
+        ShowActivated="False"
+        CanResize="True"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Lag meter">
+  <StackPanel Margin="14" Spacing="10">
+    <Grid ColumnDefinitions="22,*" RowDefinitions="Auto,Auto,Auto">
+      <Ellipse x:Name="ClientLight" Width="14" Height="14" Grid.RowSpan="3" VerticalAlignment="Top" Margin="0,3,0,0" />
+      <TextBlock Grid.Column="1" Text="Client:" FontWeight="SemiBold" />
+      <TextBlock Grid.Column="1" Grid.Row="1" x:Name="ClientText" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+      <TextBlock Grid.Column="1" Grid.Row="2" x:Name="ClientCause" Classes="muted" TextWrapping="Wrap" />
+    </Grid>
+    <Grid ColumnDefinitions="22,*" RowDefinitions="Auto,Auto,Auto">
+      <Ellipse x:Name="NetworkLight" Width="14" Height="14" Grid.RowSpan="3" VerticalAlignment="Top" Margin="0,3,0,0" />
+      <TextBlock Grid.Column="1" Text="Network:" FontWeight="SemiBold" />
+      <TextBlock Grid.Column="1" Grid.Row="1" x:Name="NetworkText" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+      <TextBlock Grid.Column="1" Grid.Row="2" x:Name="NetworkCause" Classes="muted" TextWrapping="Wrap" />
+    </Grid>
+    <Grid ColumnDefinitions="22,*" RowDefinitions="Auto,Auto,Auto">
+      <Ellipse x:Name="ServerLight" Width="14" Height="14" Grid.RowSpan="3" VerticalAlignment="Top" Margin="0,3,0,0" />
+      <TextBlock Grid.Column="1" Text="Server:" FontWeight="SemiBold" />
+      <TextBlock Grid.Column="1" Grid.Row="1" x:Name="ServerText" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+      <TextBlock Grid.Column="1" Grid.Row="2" x:Name="ServerCause" Classes="muted" TextWrapping="Wrap" />
+    </Grid>
+    <TextBlock x:Name="DetailText" Classes="muted" FontSize="11" TextWrapping="Wrap" />
+  </StackPanel>
+</Window>

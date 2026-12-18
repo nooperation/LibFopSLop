@@ -199,7 +199,7 @@ namespace LibFopSLop.Avalonia.Controls
             var starTextureResident = false;
             var starTextureHandle = 0u;
             if (_environmentBloomTextureId != Guid.Empty
-                && _gpuTextures.TryGetValue(_environmentBloomTextureId, out var starTexture))
+                && TryGetPlainGpuTexture(_environmentBloomTextureId, out var starTexture))
             {
                 starTextureResident = true;
                 starTextureHandle = starTexture.Handle;
