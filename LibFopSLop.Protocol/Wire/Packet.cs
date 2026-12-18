@@ -23,6 +23,8 @@ namespace LibFopSLop.Protocol.Wire
         AvatarAnimation = 0x14,
         SoundTrigger = 0x1D,
         ObjectAnimation = 0x1E,
+        // High 33: replaces the deprecated GameControlInput (High 32).
+        GameControlData = 0x21,
         ParcelInfoReply = 0xFFFF0037,
         ParcelObjectOwnersRequest = 0xFFFF0038,
         ParcelObjectOwnersReply = 0xFFFF0039,

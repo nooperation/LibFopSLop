@@ -2625,6 +2625,14 @@ namespace LibFopSLop.Avalonia.Controls
             _flycamInput = input;
         }
 
+        /// <summary>Analog free-fly channels (gamepad), added to the held keys each frame.</summary>
+        public void SetFlycamAxes(in WorldFlycamAxes axes)
+        {
+            _flycamAxes = axes;
+        }
+
+        private WorldFlycamAxes _flycamAxes;
+
         /// <summary>Relative pointer motion in free-fly mode.</summary>
         public event EventHandler<WorldMouselookLookRequest>? FlycamLookRequested;
 
@@ -5880,9 +5888,9 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             TrackFocusedObject();
-            if (_flycamInput != WorldFlycamInput.None)
+            if (_flycamInput != WorldFlycamInput.None || _flycamAxes.IsZero == false)
             {
-                Camera?.ApplyFlycamInput(_flycamInput, frameDelta);
+                Camera?.ApplyFlycamInput(_flycamInput, _flycamAxes, frameDelta);
             }
 
             if (_cameraInput != WorldCameraInput.None)

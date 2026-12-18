@@ -2091,6 +2091,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             return SitOnObjectAsync(radarObject.ObjectId, radarObject.DisplayName);
         }
 
+        /// <summary>Diagnostics: the last AvatarSitResponse (seat, sit position/rotation in the seat frame, autopilot).</summary>
+        public object? LastSitResponse { get; private set; }
+
         public async Task SitOnObjectAsync(Guid objectId, string displayName)
         {
             await SitOnObjectAsync(objectId, displayName, Vector3.Zero).ConfigureAwait(true);

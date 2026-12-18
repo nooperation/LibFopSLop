@@ -340,6 +340,157 @@
   - Also fixed a test race: `InventoryObjectRezRequiresNewOwnedWorldRootAndRetainedInventory("timeout")` advanced
     the manual clock before the 20 s creation wait was armed, and failed under parallel test load.
 
+## GameControlData for scripts (JS4 part, done 2026-12-18)
+
+- The deprecated `GameControlInput` (High 32, `message_template.msg:9267`) was replaced by **GameControlData**
+  (High 33, NotTrusted, Zerocoded, `:9302-9534`), sent by `sendGameControlData` (`llappviewer.cpp:1369-1426`)
+  only while the region advertises `GameControlEnabled` (`:5446-5453`).
+- Library: `SimMessages.GameControlData` packs AgentData(agent, session, Packet, ActionMode) plus the Axes, Buttons,
+  ModeAxes and ModeButtons blocks. Trailing zero axes are trimmed and zero masks are omitted. `GameControlScheduler`
+  (`ClientSession.GameControl.cs`) ports the official send schedule (`llgamecontrol.cpp:550-600, 3561-3568, 4060-4081`):
+  - a change pulls the deadline to now plus one simulator frame, never later than a pending deadline;
+  - resends wait 100 ms, then four times longer each time;
+  - the packet number wraps at 255;
+  - the send floor follows SimStats LL_SIM_STAT_FPS, clamped to 1-45 Hz (`llviewermessage.cpp:3954-3958`);
+  - the `SendEnabled` preference corresponds to GameControlToServer.
+  The session tick sends the resends. The public API is `client.GameControl.Submit`/`SendEnabled`/`Snapshot`.
+- Viewer: `GameControlStateBuilder` ports `computeSemanticState` (`:2683-2951`) with the default mappings
+  (`:713-869`):
+  - canonical axes are the dead-zoned pad plus the held keys at half (walk) or full (run) deflection
+    (`setExternalInput` `:3054-3104`);
+  - the keyboard presses the buttons bound to Jump, Crouch and the D-pad moves;
+  - semantic slots are per mode: avatar/mouselook/captive, cursor (pointer motion and position, real mouse
+    buttons), and flycam;
+  - the mode follows `LLAgent::updateGameControlMode` (cursor, flycam, mouselook, sitting, avatar).
+  State is submitted on every gamepad poll, keyboard edge and hold release.
+- Diagnostics: the `gameControl` action (read-only snapshot; `send:true|false`), which the `gamepad` event also carries.
+- Verification:
+  - Tests: GameControlDataDropsTrailingZeroAxesAndEmptyButtonBlocks,
+    GameControlScheduleSendsChangesAtOnceAndBacksOffResends, GameControlSendFloorTracksTheSimulatorFrameRate,
+    GameControlDataIsSentOnlyWhereTheRegionEnablesIt, and three builder tests in GamepadTranslatorTests.
+  - Live in Ahern, which advertises GameControlEnabled:
+    - idle sends at 0, 0.1, 0.4, 1.6 and 6.4 s, then 25.6 s and 102.4 s;
+    - an injected stick gave canonical [16384,0,-13107,...], buttons 2056, mode axes [-16384,32767,13107,0,0] and
+      mode buttons 2048;
+    - left trigger 0.6 plus East gave canonical 19660, rise -32767 and mode button 2;
+    - with `send:false` nothing went out.
+  - Not checked: a script's `game_control` event, because Ahern/Dore cannot rez scripted objects.
+- Coverage: GameControlData is now Implemented (live test Missing). ViewerEffect, which was unclassified and broke
+  the generator, is now Implemented and Verified (`viewer-effects`).
+
+## Sculpted building-block type (BT1, done 2026-12-18)
+
+- [x] **BT1. Object tab: Sculpted building-block type.** Official `LLPanelObject` (`llpanelobject.cpp:1246-1257` base
+  type commit, `:1316-1319,1543-1557` MI_SCULPT volume, `:1760-1801` `sendSculpt`, `:1103-1136` mesh gating).
+  - Library: `ObjectsClient.MakeSculptedAsync` sends the sculpt volume (`SculptBaseShape`: circle/circle, PathScaleY
+    150) and then the sculpt entry, by default `DefaultSculptTexture` with sphere stitching.
+    `SetPrimitiveKindAsync` on a sculpted prim clears the entry first and then sends the preset volume as full shape
+    parameters. Custom non-preset volumes are still refused, so they are not wiped.
+  - Object Edit:
+    - the Object tab's Shape list has Sculpted, and a sculpted prim shows it;
+    - a Features-tab Sculpt panel (visible on sculpts) has texture UUID + Pick… + Local…, stitching (Sphere, Torus,
+      Plane, Cylinder; None shows as Plane), Mirror, Inside out and Apply sculpt;
+    - mesh locks the base type, map, stitching and Mirror; only Inside out stays editable.
+  - Tests: `SculptedPrimitiveKindChangeClearsTheSculptThenSendsThePresetVolume` (ExtraParams clear before the
+    cylinder ObjectShape). The custom-shape refusal test kept its custom case.
+  - Live: the new feature `object-sculpt-base` passed. Both bots read back the default sculpt and the 150 path scale;
+    stitching 3 with mirror and invert (type 195) read back; Cube cleared the entry, confirmed by the observer.
+  - LT2b part: a local sculpt id builds from its file (`WorldGeometryAssetService` local branch; `DecodeSculptMap`
+    decodes non-JPEG2000 bytes with `LocalImageDecoder`, bottom-up like grid maps). Test:
+    `LocalSculptMapsDecodeBottomUpLikeGridMaps`.
+  - LT2b, local sculpt reload: on a local file change, `ReloadLocalTextureIds` drops the retired ids from the
+    geometry cache (`WorldGeometryAssetService.Forget`) and rebuilds every scene object built from them
+    (`WorldScene.CollectObjectsWithGeometry`, then `LoadRenderGeometryAsync`). That is a full walk only on the rare
+    file-change event; `ApplyGeometry` swaps the map in place. Test: `CollectObjectsWithGeometryFindsOnlyTheNamedAssets`.
+    New diagnostics action `sculpt` (make, texture/type, kind; records sculpt readback and built map size). Live
+    sculpt reload was not run: Dore refused the rez, and the build-enabled smoke location (Sandbox Island) is
+    outside the Ahern/Dore rule pending the user's answer.
+  - The last LT2 piece, local textures on wearable layers, waits on an appearance editor (AP1).
+
+## Local textures on every channel (LT2, done 2026-12-18)
+
+- [x] **LT2. Local textures on the remaining channels.** Official `replaceIDs` (`lllocalbitmaps.cpp:393-440`) swaps
+  the id on diffuse, normal and specular faces, light textures and GLTF materials. Apart from the diffuse
+  `sendTEUpdate`, those are render-state changes (`setTENormalMap`, `setTESpecularMap`, `updateGLTFMaterials`).
+  - `LocalTextureRegistry` keeps a changed file's earlier world ids mapped to the unit (`RetiredIds`), so every id
+    the file ever had resolves to the current file. After removal, all of them are reported by `IsRemoved`.
+  - On each change or removal, `MainViewModel.ReloadLocalTextureIds` drops the unit's ids from the scene
+    (`WorldScene.ForgetTexture`) and the fetch cache (`WorldTextureAssetService.Forget`). The missing-texture sweep
+    then reloads whatever still names them, on any face, owner or channel (diffuse, legacy normal/specular, PBR maps,
+    light projectors). There is no object scan and no per-frame cost; the owned-prim ObjectImage swap from LT1 still
+    runs.
+  - IMG_DEFAULT (`d2114404…`) is a viewer-made image that is not on the asset service. The texture service now
+    returns the official solid 0x7f grey (`llviewertexture.cpp:384-410`), keyed by the requested id, for it and for
+    every id of a removed unit. It used to 404 and leave the face untextured.
+  - Live check (`/texture` pixel readback):
+    - `id1`: red 64² before the edit;
+    - the same `id1` after the file was edited: blue 32²;
+    - after removal: grey 127, 8²;
+    - IMG_DEFAULT: grey 127.
+  - Tests: `LocalTextureTests` cover retired-id resolution and removed-id reporting.
+  - The Object Edit PBR tab has a Local… button on each texture slot (base colour, normal, metallic-roughness,
+    emissive), like the official texture picker's local tab.
+    UI Automation in a live Edit window found all four buttons, enabled.
+  - No official refusal of local ids when saving materials was found; only the environment editor blocks them
+    (`WLLocalTexture*` notifications).
+  - Sculpt maps and wearable rebakes moved to LT2b.
+
+## Own-avatar collision sounds (user report, done 2026-12-18)
+
+- [x] **CS1. Are collision sounds played when our own avatar hits objects or terrain?** Yes.
+  - The simulator sends them as SoundTrigger with owner = object = the agent. The library applies the official
+    `process_sound_trigger` filters (`ClientSession.Sounds.cs`): parcel local audio, owner/object/parent mutes,
+    maturity. The view model adds the gesture and EnableCollisionSounds gates.
+  - Live Ahern (Welcome Area, sound-local parcel containing the agent):
+    - six collision triggers: `dce5fdd4…` and `be582e5d…`, gain 0.8-2.7;
+    - four at login, dropped while the settling cover muted the engine (the official mutes while the progress view
+      shows, `llvieweraudio.cpp:439-440`);
+    - two from walking into a wall, played (engine `triggered` 2).
+  - Added a `sound-trigger` diagnostics event for collision sounds and the agent's own triggers, with
+    played/dropped reason (`gesture-sounds-off`, `collision-sounds-off`, `no-scene-position`,
+    `engine-muted-or-full`).
+  - If collisions still sound missing, check the first seconds after login or teleport (muted by design) and the
+    Sound effects level.
+
+## Gamepad modes and analog rates (official-source scan round 11, done 2026-12-18)
+
+- [x] **JS2. Gamepad: analog turn/look rates and the remaining modes.** Official `LLAgent::applyExternalActions`
+  (`llagent.cpp:5075-5370`), `updateGameControlMode` (`:5032`), `LLAgentCamera::updateFlycam` (`:3233`),
+  `LLFlycam` (`llflycam.cpp`), and the default mappings (`llgamecontrol.cpp:713-869`).
+  - Library: `MovementClient.SetTurnRates(yaw, pitch)` scales held TurnLeft/Right and LookUp/Down as a fraction of
+    YAW_RATE/PITCH_RATE 90 degrees/s (`llagent.cpp:2053-2062`), in both the tick and `PredictHeading`. Test
+    `AnalogTurnRateScalesTheHeldYaw`.
+  - Translator: the raw 2048 dead zone (`computeModifiedValue`); per-mode bindings.
+    - Avatar/captive as JS1, with Select toggling cursor mode.
+    - Mouselook adds the shoulders as left/right mouse buttons.
+    - Cursor: the left stick moves the pointer.
+    - Flycam: truck/dolly/pan inverted, tilt, boom on the triggers, South zoom out, North zoom in.
+    - Mode order: cursor, flycam, mouselook, avatar.
+  - Turn/look speed follows the stick deflection (moveYaw(|amplitude|), speed factor 1.0). A held key wins with the
+    full rate.
+  - Flycam (`WorldCamera.ApplyFlycamInput(input, WorldFlycamAxes, dt)`):
+    - analog channels add to the held keys and are clamped to [-1, 1];
+    - per-channel 10 m/s with no normalization (diagonals are faster, as upstream);
+    - yaw 0.9 and pitch 0.75 rad/s scaled by view / 60 degrees;
+    - zoom over (175-5) degrees per 5 s;
+    - frame time capped at 0.2 s (`MAX_DELTA_TIME`).
+    These apply to the keyboard flycam too. The old test integrated 1 s in one step and now uses 0.2 s frames.
+  - Cursor mode moves the real pointer at 1200 px/s (DIP-scaled), clamped to the window. Simulated clicks are real
+    `mouse_event` input at the cursor. Presses need the viewer in the foreground; releases always go out.
+  - Tests: `GamepadTranslatorTests` (8), `FlycamAnalogChannelsAddToKeysAndFollowLLFlycam`.
+  - Live Ahern (injected):
+    - flycam half dolly: 5.0 m in 1 s;
+    - boom: 5.2 m in 0.5 s;
+    - zoom: 60 to 42.4 degrees in 0.5 s (official 17 degrees);
+    - pan: 37 degrees in 1 s at 42.4 degrees FOV (expected 36.4);
+    - tilt: 15.2 degrees in 0.5 s (expected 15.2);
+    - cursor mode: pointer +168 px in 0.3 s at half deflection, avatar not moving.
+    The simulated right click was suppressed because the window had lost focus. That is the safety gate; the live
+    click check is open in JS4.
+  - Divergences:
+    - Entering cursor mode exits mouselook, because our mouselook recentres the cursor.
+    - The fixture cannot test it (the gamepad needs a connected session).
+
 ## Gamepad avatar control (official-source scan round 11, done 2026-12-18)
 
 - [x] **JS1. Gamepad movement.** The todo pointed at `llviewerjoystick.cpp`. The current official viewer routes generic

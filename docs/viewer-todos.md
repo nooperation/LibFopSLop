@@ -24,31 +24,69 @@ Official-source scan round 7 (2026-12-18): chat transcripts. Official paths are 
 Official-source scan round 11 (2026-12-18): official floaters and tools with no counterpart here. Rendering
 items from the same scan (PF1, SN1, AL1, NT1) are in `parity-todo.md`.
 
-- [ ] **LT2. Local textures on the remaining channels.** LT1 serves local ids to every texture fetch and swaps them
-  on diffuse faces. Still missing from `LLLocalBitmap::replaceIDs` (`lllocalbitmaps.cpp:393-440`):
-  - legacy normal and specular maps (`updateUserPrims` NORMAL_MAP/SPECULAR_MAP);
-  - light and sculpt textures (`updateUserVolumes`, `:560`); sculpt maps load through `WorldGeometryAssetService`,
-    which does not read local files yet;
-  - wearable layers with a local rebake (`updateUserLayers` `:596`, `doRebake`);
-  - GLTF material textures (`updateGLTFMaterials` `:635`, `LLGLTFMaterial::addLocalTextureTracking`), including
-    the PBR picker's Local mode.
-  Also: the official refuses local ids in uploads and when saving materials to inventory.
+- [ ] **AP1. Appearance editor (edit wearables).** The official Edit Appearance panel (`llpaneleditwearable.cpp`,
+  `llsidepanelappearance.cpp`) has:
+  - visual-param sliders per wearable type, with live morph preview;
+  - colour and texture pickers per layer (Local mode included);
+  - save and save-as (`llagentwearables.cpp:310` `saveWearable`, `:372` `saveWearableAs`; `llpaneleditwearable.cpp:1087` `saveChanges`): a new wearable asset
+    upload plus an inventory item update;
+  - a rebake after edits.
 
-- [ ] **JS2. Gamepad: analog turn/look rates and the remaining modes.** JS1 ported LLGameControl's avatar mode over
-  XInput. Still missing (`llgamecontrol.cpp`, `LLAgent::applyExternalActions` `llagent.cpp:5075-5370`):
-  - turn/look speed scaled by `mYawAmplitude`/`mPitchAmplitude` and the per-mode speed factor; ours uses the
-    keyboard rate;
-  - flycam mode: truck/dolly/pan/tilt/boom axes, zoom, orbit;
-  - mouselook mode: shoulder buttons as mouse clicks;
-  - cursor mode (`CONTROL_MODE_CURSOR`, left stick moves the pointer at 1200 px/s);
-  - captive mode, Toggle speak, ESC;
-  - the `GameControlInput` message for scripts (High 32, `message_template.msg:9269`), sent unreliably with
-    growing resends;
-  - the Game Control preferences panel (`llpanelpreferencegamecontrol.cpp`): rebinding, inversion, device
-    options.
+  We have no wearable editing at all. The compositor and the visual-param tables already exist
+  (`SecondLifeWearableCompositor`, `SecondLifeAvatarDefinition`). Local textures on wearable layers
+  (`updateUserLayers`, `lllocalbitmaps.cpp:596`, the last part of LT2) depend on this panel.
+
+- [ ] **JS4. Gamepad: remaining LLGameControl pieces.** JS1/JS2 ported the avatar, captive, mouselook, cursor and
+  flycam modes, and GameControlData for scripts is done (archive). Still missing:
+  - the server frame rate in the send floor: the official tracks the simulator's reported rate
+    (`getMinSendPeriod`, `llgamecontrol.cpp:552-563`); ours keeps the 45 Hz default;
+  - flycam Orbit (right shoulder): focal point by raycast, radial rate (`llagentcamera.cpp:3300-3370`);
+  - roll and Unroll;
+  - Toggle speak (needs voice);
+  - the Game Control preferences panel (`llpanelpreferencegamecontrol.cpp`): rebinding, inversion, dead zone, speed
+    factors, device options;
+  - non-XInput pads (SDL in the official).
+  Live check of the simulated clicks still pending: they need the viewer in the foreground with nobody using the
+  desktop.
+
 - [ ] **JS3. 3D mice.** The official `LLViewerJoystick` now accepts only 3Dconnexion devices (`acceptInitializedDevice`,
   `llviewerjoystick.cpp:618-638`) through DirectInput/ndof, for avatar, build and flycam movement. Needs a
   DirectInput (COM) or raw HID reader; low priority.
+
+- [ ] **ST1. Investigate: sitting through the right-click menu misplaces the avatar on objects with a sit target.**
+  Reported by the user 2026-12-18. The official placement comes from AvatarSitResponse
+  (`process_avatar_sit_response`, `llviewermessage.cpp:4218`): the sit position and rotation relative to the seat.
+  The simulator then sends the avatar's ObjectUpdate with ParentID set to the seat and a seat-local position. Our
+  library raises `AvatarSitResponseEvent` (`ClientSession.Seating.cs`). Check:
+  - that the rendered avatar uses the parent-relative position and rotation, including the seat's rotation and
+    linkset-child seats (the root versus the child prim);
+  - that the official sit-target offset applies to the pelvis, not the feet: the avatar's height and hover
+    adjustments (`LLVOAvatar::getVisualParamWeight`, `mPelvisToFoot`, `LLVOAvatar::sitOnObject`);
+  - that the sit animation override is not lost.
+  Reproduce on a known sit-target object in Ahern; compare against the official viewer or a peer's view.
+  Findings 2026-12-18:
+  - The sit flow matches `process_avatar_sit_response` and `near_sit_object`. Autopilot to seat position plus
+    rotated sit position, then AgentSit only when the approach ends within 0.5 m (`llagent.cpp:1824`). A blocked
+    approach fails in both viewers.
+  - The seated root is the rigid parent chain times the seat-local pose, as `LLVOAvatar::sitOnObject` slaves mRoot.
+    Pelvis fixup applies only to unseated roots.
+  - One divergence fixed: seated hover is now added in the avatar's frame, not world Z (`llvoavatar.cpp:4893-4899`).
+  - New diagnostics:
+    - `sitOn` reports the seat-local pose, parent, parent world position and rendered root, plus the last
+      AvatarSitResponse (the `seating` event);
+    - `walkTo`;
+    - `/objects` filters `click=Sit` and `near=x,y,z,r` (region-local, so neighbours' objects match too) and
+      reports `regionHandle`.
+  - Not reproduced: Ahern has no observed Sit-click objects, and sit targets are invisible to the viewer. The test
+    stools turned out to be in the southern neighbour, where the sit failed with RegionUnavailable.
+  - Next steps:
+    - Get the object the user used.
+    - Find why the southern-neighbour sit failed with RegionUnavailable. AgentRequestSit goes to the object's
+      region, as `handle_object_sit` does (`llviewermenu.cpp:4648`), and the error comes from
+      `QueuePacketToRegionAsync` when `_neighbors` has no link for the handle. Suspect object-cache rows restored
+      for a region without a live neighbour circuit: they are listed and pickable but cannot be addressed.
+    - The `seating` event did not fire for one live response; check whether responses arriving on neighbour
+      circuits reach the view model.
 
 - [ ] **SP1. Spell check.** `llspellcheck.cpp` uses Hunspell with downloadable dictionaries. A port needs a
   Hunspell implementation (a NuGet package such as a managed Hunspell port) and dictionary files. **Ask the user

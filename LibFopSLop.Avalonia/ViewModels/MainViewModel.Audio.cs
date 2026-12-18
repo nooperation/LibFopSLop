@@ -1,5 +1,6 @@
 using System.Numerics;
 using LibFopSLop.Avalonia.Audio;
+using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.World;
 using LibFopSLop.Client;
 using LibFopSLop.Protocol.Wire;
@@ -74,23 +75,46 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// </summary>
         private void HandleSoundTrigger(SimSoundTrigger trigger)
         {
+            var collision = SoundIds.CollisionSounds.Contains(trigger.SoundId);
+            string? dropped = null;
             if (trigger.ObjectId == trigger.OwnerId && trigger.OwnerId != SelfId && _settings.EnableGestureSounds == false)
             {
-                return;
+                dropped = "gesture-sounds-off";
             }
-
-            if (_settings.EnableCollisionSounds == false && SoundIds.CollisionSounds.Contains(trigger.SoundId))
+            else if (_settings.EnableCollisionSounds == false && collision)
             {
-                return;
+                dropped = "collision-sounds-off";
             }
-
-            if (TryGetAudioScenePosition(trigger.RegionHandle, trigger.Position, out var scene) == false)
+            else if (TryGetAudioScenePosition(trigger.RegionHandle, trigger.Position, out var scene))
             {
-                return;
+                EnsureAudioFetcher();
+                if (_audio.Trigger(trigger.SoundId, trigger.OwnerId, trigger.Gain, AudioCategory.Sfx, scene, AudioNow) is null)
+                {
+                    // Muted (settling cover, mute settings) or every voice busy with higher priority.
+                    dropped = "engine-muted-or-full";
+                }
+            }
+            else
+            {
+                dropped = "no-scene-position";
             }
 
-            EnsureAudioFetcher();
-            _audio.Trigger(trigger.SoundId, trigger.OwnerId, trigger.Gain, AudioCategory.Sfx, scene, AudioNow);
+            // Collision sounds and the agent's own triggers only, so busy regions do not flood the log.
+            if (collision || trigger.OwnerId == SelfId || trigger.ObjectId == SelfId)
+            {
+                DiagnosticsHub.Record("sound-trigger", dropped is null ? "Trigger sound played." : "Trigger sound dropped.", new
+                {
+                    soundId = trigger.SoundId,
+                    ownerId = trigger.OwnerId,
+                    objectId = trigger.ObjectId,
+                    parentId = trigger.ParentId,
+                    collision,
+                    self = trigger.OwnerId == SelfId || trigger.ObjectId == SelfId,
+                    gain = trigger.Gain,
+                    position = new[] { trigger.Position.X, trigger.Position.Y, trigger.Position.Z },
+                    dropped,
+                });
+            }
         }
 
         /// <summary>Diagnostics: a positioned SFX one-shot at a scene position.</summary>

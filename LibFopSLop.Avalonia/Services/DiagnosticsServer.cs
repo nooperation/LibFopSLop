@@ -3249,6 +3249,22 @@ namespace LibFopSLop.Avalonia.Services
             var observedScan = query.TryGetValue("observed", out var observedText) == true
                 && (observedText == "1" || observedText.Equals("true", StringComparison.OrdinalIgnoreCase));
             query.TryGetValue("name", out var nameFilter);
+            // click=<ObjectClickAction> keeps one click action (e.g. click=Sit); near=x,y,z,r keeps region positions within r metres.
+            ObjectClickAction? clickFilter = query.TryGetValue("click", out var clickText)
+                && Enum.TryParse<ObjectClickAction>(clickText, ignoreCase: true, out var parsedClick) ? parsedClick : null;
+            Vector4? nearFilter = null;
+            if (query.TryGetValue("near", out var nearText))
+            {
+                var parts = nearText.Split(',');
+                if (parts.Length == 4
+                    && float.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var nearX)
+                    && float.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var nearY)
+                    && float.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var nearZ)
+                    && float.TryParse(parts[3], NumberStyles.Float, CultureInfo.InvariantCulture, out var nearR))
+                {
+                    nearFilter = new Vector4(nearX, nearY, nearZ, nearR);
+                }
+            }
 
             var (total, rows) = await Dispatcher.UIThread.InvokeAsync(() =>
             {
@@ -3281,8 +3297,22 @@ namespace LibFopSLop.Avalonia.Services
                             continue;
                         }
 
+                        if (clickFilter is { } wantedClick && item.ClickAction != wantedClick)
+                        {
+                            continue;
+                        }
+
+                        if (nearFilter is { } near
+                            && (_viewModel.Client?.Objects.TryGetObservedPosition(item.Id, out var nearPosition) != true
+                                || Vector3.Distance(nearPosition, new Vector3(near.X, near.Y, near.Z)) > near.W))
+                        {
+                            continue;
+                        }
+
                         observedRows.Add(new
                         {
+                            clickAction = item.ClickAction?.ToString(),
+                            regionHandle = item.RegionHandle,
                             id = item.Id,
                             localId = item.LocalId,
                             name,
@@ -8817,6 +8847,70 @@ namespace LibFopSLop.Avalonia.Services
 
                         _ = _viewModel.RemoveFriendAsync(removeFriendId, removeFriendName, confirm: false);
                         break;
+                    case "sitOn":
+                    {
+                        // Sit on an object through the menu's path ({id}, optional offset x/y/z in the prim frame), then
+                        // report placement after settleMs (default 3000): the self avatar's seat-local position and
+                        // rotation, its parent, the parent's world transform, and the resolved world root the renderer uses.
+                        if (Guid.TryParse(ReadString(root, "id", string.Empty), out var sitObjectId) == false)
+                        {
+                            throw new ArgumentException("Pass the seat's object UUID as \"id\".");
+                        }
+
+                        var sitOffset = new Vector3(
+                            TryReadNumber(root, "x", out var sitX) ? (float)sitX : 0f,
+                            TryReadNumber(root, "y", out var sitY) ? (float)sitY : 0f,
+                            TryReadNumber(root, "z", out var sitZ) ? (float)sitZ : 0f);
+                        await _viewModel.SitOnObjectAsync(sitObjectId, "object", sitOffset).ConfigureAwait(true);
+                        await Task.Delay(TimeSpan.FromMilliseconds(TryReadNumber(root, "settleMs", out var settle) ? Math.Clamp(settle, 0, 20000) : 3000)).ConfigureAwait(true);
+                        // The render scene is what the renderer places, so read the self avatar and its seat from it.
+                        var sitScene = _viewModel.RenderScene.Capture(includeAttachmentState: false);
+                        var sitById = new Dictionary<uint, WorldSceneObject>(sitScene.Objects.Count);
+                        WorldSceneObject? selfObject = null;
+                        foreach (var sceneObject in sitScene.Objects)
+                        {
+                            sitById[sceneObject.LocalId] = sceneObject;
+                            if (sceneObject.Id == _viewModel.SelfId)
+                            {
+                                selfObject = sceneObject;
+                            }
+                        }
+
+                        object? placement = null;
+                        if (selfObject is not null)
+                        {
+                            sitById.TryGetValue(selfObject.ParentLocalId, out var parentObject);
+                            var rootPose = WorldAvatarRoot.FromObject(selfObject, sitById);
+                            var parentTransform = parentObject is null ? (Matrix4x4?)null : SecondLifeCoordinates.ResolveObjectTransform(parentObject, sitById);
+                            placement = new
+                            {
+                                parentLocalId = selfObject.ParentLocalId,
+                                parentId = parentObject?.Id,
+                                parentIsSeat = parentObject?.Id == sitObjectId,
+                                parentParentLocalId = parentObject?.ParentLocalId,
+                                localPosition = new[] { selfObject.Position.X, selfObject.Position.Y, selfObject.Position.Z },
+                                localRotation = new[] { selfObject.Rotation.X, selfObject.Rotation.Y, selfObject.Rotation.Z, selfObject.Rotation.W },
+                                hover = selfObject.AvatarHoverHeight,
+                                parentWorld = parentTransform is { } transform ? new[] { transform.M41, transform.M42, transform.M43 } : null,
+                                renderedRoot = new[] { rootPose.Position.X, rootPose.Position.Y, rootPose.Position.Z },
+                                renderedRotation = new[] { rootPose.Rotation.X, rootPose.Rotation.Y, rootPose.Rotation.Z, rootPose.Rotation.W },
+                            };
+                        }
+
+                        effectResult = new
+                        {
+                            kind = "sitOn",
+                            seat = sitObjectId,
+                            seated = _viewModel.IsSeated,
+                            placement,
+                            lastSitResponse = _viewModel.LastSitResponse,
+                        };
+                        break;
+                    }
+                    case "walkTo":
+                        // Client autopilot to a region point ({x, y, z}), the same path as the world menu's Walk to.
+                        _ = _viewModel.WalkToWorldPointAsync(new Vector3((float)ReadNumber(root, "x"), (float)ReadNumber(root, "y"), (float)ReadNumber(root, "z")));
+                        break;
                     case "sitGround":
                         // Sit the local avatar on the ground (tests the sit/stand pose, hover
                         // suppression and velocity-zeroing paths without a UI click). "stand" is
@@ -8888,6 +8982,70 @@ namespace LibFopSLop.Avalonia.Services
                             new GamepadSample(Stick(root, "lx", false), Stick(root, "ly", true), Stick(root, "rx", false), Stick(root, "ry", true), Trigger(root, "lt"), Trigger(root, "rt"), padButtons),
                             TimeSpan.FromMilliseconds(ReadFlag(root, "release") ? 0 : Math.Clamp(padDuration, 0, 60000)));
                         DiagnosticsHub.Record("gamepad", "Gamepad state.", padWindow.GamepadDiagnostics);
+                        break;
+                    }
+
+                    case "gameControl":
+                    {
+                        // JS4: read-only GameControlData snapshot (region gate, send count, last state, resend period);
+                        // send:true|false sets the GameControlToServer preference. Records a game-control event.
+                        if (GetUiTopLevel() is not MainWindow gameControlWindow || _viewModel.Client is not { } gameControlClient)
+                        {
+                            throw new InvalidOperationException("Not connected.");
+                        }
+
+                        if (root.TryGetProperty("send", out var sendElement)
+                            && (sendElement.ValueKind == JsonValueKind.True || sendElement.ValueKind == JsonValueKind.False))
+                        {
+                            gameControlClient.GameControl.SendEnabled = sendElement.GetBoolean();
+                        }
+
+                        DiagnosticsHub.Record("game-control", "GameControlData state.", gameControlWindow.GameControlDiagnostics());
+                        break;
+                    }
+
+                    case "sculpt":
+                    {
+                        // BT1/LT2b: {id, make:true} turns the prim into a sculpt (Object tab Sculpted base type);
+                        // {id, texture, type} sends a sculpt entry (type = stitching | 64 inside out | 128 mirror);
+                        // {id, kind} picks a preset base type (clears the sculpt). Records a sculpt event with the
+                        // readback and the scene's built sculpt map size.
+                        if (Guid.TryParse(ReadString(root, "id", string.Empty), out var sculptObjectId) == false
+                            || sculptObjectId == Guid.Empty)
+                        {
+                            throw new HttpRequestException(400, "sculpt needs an object id.");
+                        }
+
+                        MainViewModel.ObjectEditOutcome? sculptOutcome = null;
+                        if (ReadFlag(root, "make"))
+                        {
+                            sculptOutcome = await _viewModel.MakeObjectSculptedAsync(sculptObjectId).ConfigureAwait(true);
+                        }
+                        else if (Guid.TryParse(ReadString(root, "texture", string.Empty), out var sculptTexture))
+                        {
+                            var sculptType = TryReadNumber(root, "type", out var sculptTypeValue) ? (byte)sculptTypeValue : (byte)1;
+                            sculptOutcome = await _viewModel.ApplyObjectSculptAsync(sculptObjectId, new ObjectSculpt(sculptTexture, sculptType)).ConfigureAwait(true);
+                        }
+                        else if (Enum.TryParse<PrimitiveKind>(ReadString(root, "kind", string.Empty), ignoreCase: true, out var sculptKind))
+                        {
+                            sculptOutcome = await _viewModel.ApplyObjectKindAsync(sculptObjectId, sculptKind).ConfigureAwait(true);
+                        }
+
+                        var sculptState = _viewModel.Client?.Objects.TryGetObservedById(sculptObjectId, out var sculptObserved) == true ? sculptObserved : null;
+                        _viewModel.RenderScene.TryGetObject(sculptObjectId, out var sculptScene);
+                        DiagnosticsHub.Record("sculpt", "Sculpt state.", new
+                        {
+                            id = sculptObjectId,
+                            success = sculptOutcome?.Success,
+                            error = sculptOutcome?.Error,
+                            texture = sculptState?.ExtraParams?.Sculpt?.TextureId,
+                            type = sculptState?.ExtraParams?.Sculpt?.SculptType,
+                            kind = sculptState?.Kind?.ToString(),
+                            pathScaleY = sculptState?.Shape?.PathScaleY,
+                            geometryAssetId = sculptScene?.GeometryAssetId,
+                            sculptMapWidth = sculptScene?.Geometry?.SculptMap?.Width,
+                            sculptMapHeight = sculptScene?.Geometry?.SculptMap?.Height,
+                        });
                         break;
                     }
 

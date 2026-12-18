@@ -261,6 +261,15 @@ namespace LibFopSLop.Client
             return _motion.QueueYawAsync(deltaYaw, token);
         }
 
+        /// <summary>Scales the held turn and look rates (0-1 of 90 degrees/s); analog input sets its deflection.</summary>
+        internal void SetTurnRates(float yaw, float pitch)
+        {
+            static float Rate(float value, string name) => float.IsFinite(value)
+                ? Math.Clamp(value, 0f, 1f)
+                : throw new ArgumentOutOfRangeException(name, "A finite rate is required.");
+            _motion.SetTurnRates(Rate(yaw, nameof(yaw)), Rate(pitch, nameof(pitch)));
+        }
+
         /// <summary>Sets or clears the AgentUpdate MOUSELOOK control flag (AGENT_CONTROL_MOUSELOOK).</summary>
         internal Task SetMouselookAsync(bool enabled, CancellationToken token)
         {
@@ -1533,6 +1542,11 @@ namespace LibFopSLop.Client
             if (_ready && _movement is { } movement)
             {
                 _motion.Tick(login, movement, now);
+            }
+
+            if (_ready)
+            {
+                PumpGameControl(now);
             }
         }
 

@@ -19,13 +19,13 @@ This file tracks LibFopSLop against the official viewer's `scripts/messages/mess
 
 - Viewer checkout revision: `8d33f67151`
 - Template messages: **484**
-- [Viewer coverage](#viewer-coverage-matrix): **303** (287 implemented, 0 partial, 0 not implemented, 16 out of scope)
+- [Viewer coverage](#viewer-coverage-matrix): **304** (289 implemented, 0 partial, 0 not implemented, 15 out of scope)
 - [Deprecated or UDP-blacklisted](#deprecated-or-udp-blacklisted-coverage-matrix): **27**
 - [No confirmed viewer LLUDP path](#no-confirmed-viewer-lludp-path-coverage-matrix): **126**
-- [Legacy or unused, out of scope](#legacy-or-unused-out-of-scope-matrix): **28**
+- [Legacy or unused, out of scope](#legacy-or-unused-out-of-scope-matrix): **27**
 - [Capability coverage](#capability-coverage-matrix): **118** seed names (93 implemented, 1 partial, 0 not implemented, 0 tracked, 24 out of scope)
 - [EventQueueGet events](#eventqueueget-event-matrix): **26** (25 implemented, 0 partial, 0 not implemented, 1 out of scope)
-- Live-test assessment (all matrices): 218 verified, 99 weak, 44 missing, 8 manual, 42 blocked
+- Live-test assessment (all matrices): 219 verified, 99 weak, 45 missing, 7 manual, 42 blocked
 
 ## Regeneration
 
@@ -332,7 +332,7 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `AgentIsNowWearing` | Low | `0xFFFF017F` | Send | ✅ Implemented | n/a | Fully implemented. |
 | `AgentDataUpdateRequest` | Low | `0xFFFF0182` | Send | ✅ Implemented | ✅ Verified `parity-audit` | Fully implemented. |
 | `AgentDataUpdate` | Low | `0xFFFF0183` | Handler | ✅ Implemented | ✅ Verified `parity-audit` | Fully implemented. |
-| `ViewerEffect` | Medium | `0xFF11` | Send, Handler | ❌ Out of scope | 📧 Manual `none` | Out of scope: ViewerEffect only drives HUD/rendering effects (LookAt, PointAt, Beam) in llhudmanager.cpp:74-149; the bootstrap excludes rendering and UI from headless parity, and no wire state changes are observable without them. |
+| `ViewerEffect` | Medium | `0xFF11` | Send, Handler | ✅ Implemented | ✅ Verified `viewer-effects` | Fully implemented. SimMessages.TryReadViewerEffects/ViewerEffect pack and parse the Medium 17 rows (ID, AgentID, Type, Duration, Color, TypeData; message_template.msg, llhudmanager.cpp:74-149); ViewerEffectReceivedEvent carries agent and child-circuit rows with region-local positions; ViewerEffectsClient sends point, spiral, beam, POINTAT (stable id, 4 Hz throttle), LOOKAT and RESET_SKELETON rows (llhudeffectpointat.cpp, llhudeffectlookat.cpp, llhudeffectresetskeleton.cpp). The viewer renders spiral/beam trails and point-at arm hints. |
 | `RezMultipleAttachmentsFromInv` | Low | `0xFFFF018C` | Send | ✅ Implemented | ✅ Verified `inventory-attach` | Fully implemented. Appearance.AttachItemAsync queues a chosen AttachmentPt with ATTACHMENT_ADD for add or without it to replace, follows an inventory link to its base object, rejects non-object inventory types, and ignores an item already worn (llinventorybridge.cpp:7288-7355; llattachmentsmgr.cpp:143-228). Outfit changes batch five attachments per request and four ObjectData rows per packet while repeating the compound-wide TotalObjects (llattachmentsmgr.cpp:150-196). Evidence: AttachItemQueuesTheChosenPointWithTheAddFlag, AttachItemWearsTheLinkedBaseObjectAndItsMetadata, AttachItemRejectsANonObjectInventoryItem, AttachmentBatchesShareOneCompoundAndKeepTheFullHeaderTotal. |
 | `DetachAttachmentIntoInv` | Low | `0xFFFF018D` | Send | ✅ Implemented | ✅ Verified `inventory-detach-inv` | Fully implemented. ClientSession.DetachAttachmentIntoInventoryAsync sends the exact viewer message by inventory item id (LLVOAvatarSelf::detachAttachmentIntoInventory, llvoavatarself.cpp:1305-1340); the outfit runtime uses it for removed outfit attachments. |
 | `InitiateDownload` | Low | `0xFFFF0193` | Handler | ✅ Implemented | 🔒 Blocked `sim-notices` | Fully implemented. The handler matches `process_initiate_download` (`llviewermessage.cpp:6758-6769`): it ignores downloads for another agent, reads SimFilename/ViewerFilename, and validates the viewer file name against the one-shot expected-request registration (here the caller-supplied destination of `RegionsClient.DownloadRawTerrainAsync`), then starts an LL_PATH_NONE xfer and returns the exact bytes. Generic simulator-initiated downloads are still published as FileDownloadRequestedEvent for callers that registered their own follow-up via `XferClient.DownloadFileAsync(..., XferPath.None)`; the in-scope estate trigger (`EstateOwnerMessage` `terrain` `download filename`, `llfloaterregioninfo.cpp:2115-2127`) is auto-followed. Evidence: SimulatorNoticesPublishTypedEvents, DownloadFileAllowsNonePathForAnInitiateDownloadFollowUp, RawTerrainDownloadFollowsInitiateDownloadWithANonePathRequest. |
@@ -346,6 +346,7 @@ The viewer has a send or receive path in source. This includes rendering and oth
 | `LandStatRequest` | Low | `0xFFFF01A5` | Send | ✅ Implemented | 🟡 Weak `land-query` | Fully implemented. The UDP request codec is implemented and the UDPDeprecated LandStatReply is now dispatched from EventQueueGet into the pending report, including DataExtended fields. Live LandStatRequest was not answered on the sandbox (rights/privilege uncertain), so only the codec and dispatch are offline-verified. |
 | `Error` | Low | `0xFFFF01A7` | Send, Handler | ✅ Implemented | n/a | Fully implemented. |
 | `ObjectIncludeInSearch` | Low | `0xFFFF01A8` | Send | ✅ Implemented | ✅ Verified `object-ownership` | Fully implemented. |
+| `GameControlData` | High | `0x21` | Send | ✅ Implemented | ❌ Missing | Fully implemented. SimMessages.GameControlData packs AgentData(agent, session, Packet, ActionMode) and the Axes/Buttons/ModeAxes/ModeButtons blocks with trailing zero axes trimmed and zero masks omitted (llappviewer.cpp:1369-1426); GameControlScheduler ports the change-pulled 1/45 s floor, the 100 ms x4 resend backoff and the wrapping packet number (llgamecontrol.cpp:550-600,4060-4081); sending is gated on the region GameControlEnabled feature (llappviewer.cpp:5446-5453). The viewer builds the state from the pad and held keys with the default mappings (GameControlStateBuilder, computeSemanticState llgamecontrol.cpp:2683-2951). Evidence: GameControlDataDropsTrailingZeroAxesAndEmptyButtonBlocks, GameControlScheduleSendsChangesAtOnceAndBacksOffResends, GameControlDataIsSentOnlyWhereTheRegionEnablesIt. |
 
 ## Deprecated or UDP-blacklisted coverage matrix
 
@@ -414,7 +415,6 @@ Deliberately out of scope: legacy UDP transport that current official Second Lif
 | `UserInfoReply` | Low | `0xFFFF0190` | Handler | ❌ Out of scope | n/a | Deprecated with the rest of the UDP UserInfo pair; the capability carries the answer. |
 | `UpdateUserInfo` | Low | `0xFFFF0191` | Send | ❌ Out of scope | n/a | Deprecated UDP directory-visibility edit; the capability path handles it. |
 | `LinkInventoryItem` | Low | `0xFFFF01AA` | None found | ❌ Out of scope | n/a | No viewer caller in the current checkout; links are created through the AIS capability. |
-| `GameControlData` | High | `0x21` | Send | ❌ Out of scope | n/a | Physical game-controller axes/buttons for viewer UI input; this headless client has no game-control device or local consumer for the state. |
 
 ## No confirmed viewer LLUDP path coverage matrix
 

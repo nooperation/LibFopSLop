@@ -541,7 +541,6 @@
                                       IsSettling="{Binding IsWorldSettling}"
                                       HorizontalAlignment="Stretch"
                                       VerticalAlignment="Stretch"
-                                      ToolTip.Tip="W/S moves, A/D turns, and E jumps. Alt-drag focuses and zooms; Ctrl+Alt-drag orbits the clicked point; Ctrl+Alt+Shift-drag pans. Ctrl-drag also orbits. Right-click opens the object/ground menu, middle-drag pans, the wheel zooms, and Escape follows your avatar."
                                       AutomationProperties.Name="Current region 3D view"
                                       AutomationProperties.HelpText="W/S moves, A/D turns, E jumps, and left-click selects a prim. Alt-drag focuses and zooms; Ctrl+Alt-drag or Ctrl-drag orbits the clicked point; Ctrl+Alt+Shift-drag pans. Right-click opens the object or ground menu, middle-drag pans, the wheel zooms, and Escape returns to avatar follow." />
               <TextBlock Text="+"

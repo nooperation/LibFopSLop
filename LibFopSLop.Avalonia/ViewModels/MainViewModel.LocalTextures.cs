@@ -58,7 +58,60 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             _localTexturesHooked = true;
             LocalTextureRegistry.Shared.WorldIdReplaced += (unit, oldId, newId) =>
-                Dispatcher.UIThread.Post(() => _ = SwapLocalTextureAsync(oldId, newId == Guid.Empty ? LocalTextureRegistry.DefaultTexture : newId));
+            {
+                // Collected on the raising thread, before Remove drops the unit's id list.
+                var stale = LocalTextureRegistry.Shared.AllWorldIds(unit);
+                Dispatcher.UIThread.Post(() =>
+                {
+                    ReloadLocalTextureIds(stale, newId);
+                    _ = SwapLocalTextureAsync(oldId, newId == Guid.Empty ? LocalTextureRegistry.DefaultTexture : newId);
+                });
+            };
+        }
+
+        /// <summary>
+        /// LT2: the render-side half of replaceIDs. Every face, light projector or material that still names one of the
+        /// unit's ids (any owner, any channel: diffuse, legacy normal/specular, PBR maps) reloads it. The retired ids now
+        /// resolve to the edited file, or to the default texture after removal, so the scene and fetch caches only need to
+        /// drop them; the missing-texture sweep re-requests what is still referenced. No object scan.
+        /// </summary>
+        private void ReloadLocalTextureIds(Guid[] ids, Guid newId)
+        {
+            var forgotten = 0;
+            foreach (var id in ids)
+            {
+                if (id == newId)
+                {
+                    continue;
+                }
+
+                if (RenderScene.ForgetTexture(id))
+                {
+                    forgotten++;
+                }
+
+                _worldTextureAssets.Forget(id);
+                _worldGeometryAssets.Forget(id);
+            }
+
+            // Sculpts built from the file rebuild from the edited map (updateUserVolumes SCULPT_TEX). ApplyGeometry swaps
+            // the new map in place, so the old shape stays on screen until the decode lands.
+            var sculpts = 0;
+            if (_session.Client is { } client)
+            {
+                var retired = new HashSet<Guid>(ids);
+                retired.Remove(newId);
+                var users = new List<World.WorldSceneObject>();
+                RenderScene.CollectObjectsWithGeometry(retired, users);
+                var generation = RenderScene.CaptureVersion().Generation;
+                foreach (var user in users)
+                {
+                    _ = LoadRenderGeometryAsync(client, user, generation, prioritize: true, _sessionLifetime.Token);
+                    sculpts++;
+                }
+            }
+
+            DiagnosticsHub.Record("local-texture", "Local texture ids reloaded in the scene.", new { ids = ids.Length, forgotten, sculpts, newId });
         }
 
         private void UpdateLocalTextureTimer()

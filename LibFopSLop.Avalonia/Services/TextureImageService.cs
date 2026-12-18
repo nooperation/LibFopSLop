@@ -324,6 +324,11 @@ namespace LibFopSLop.Avalonia.Services
 
         private static async Task<TextureDownload?> DownloadAsync(SecondLifeClient client, Guid assetId)
         {
+            if (LocalTextureRegistry.Shared.IsRemoved(assetId))
+            {
+                assetId = LocalTextureRegistry.DefaultTexture;
+            }
+
             try
             {
                 if (LocalTextureRegistry.Shared.TryGetPath(assetId, out var localPath))

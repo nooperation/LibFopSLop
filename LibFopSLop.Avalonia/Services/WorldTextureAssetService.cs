@@ -564,6 +564,14 @@ namespace LibFopSLop.Avalonia.Services
                 return Task.FromResult<WorldTextureAsset?>(null);
             }
 
+            if (assetId == LocalTextureRegistry.DefaultTexture || LocalTextureRegistry.Shared.IsRemoved(assetId))
+            {
+                // IMG_DEFAULT is a viewer-made image, never on the asset service: LLViewerTexture::initClass fills it
+                // with 0x7f grey (llviewertexture.cpp:384-410). A removed local texture's ids show it too
+                // (LL_LOCAL_REPLACE_ON_DEL). Keyed by the requested id, since the scene applies by asset id.
+                return Task.FromResult<WorldTextureAsset?>(DefaultImage(assetId));
+            }
+
             if (LocalTextureRegistry.Shared.TryGetPath(assetId, out var localPath))
             {
                 // A local texture (LT1): the file replaces the grid fetch. It is never written to the decoded disk cache,
@@ -744,6 +752,29 @@ namespace LibFopSLop.Avalonia.Services
                 retainResult: bake,
                 fullDownload: fullDownload,
                 pixelsRequired: pixelsRequired);
+        }
+
+        private const int DefaultImageDimension = 8;
+        private static readonly byte[] s_defaultImageRgba = CreateDefaultImageRgba();
+
+        private static byte[] CreateDefaultImageRgba()
+        {
+            var rgba = new byte[DefaultImageDimension * DefaultImageDimension * 4];
+            for (var index = 0; index < rgba.Length; index += 4)
+            {
+                rgba[index] = 0x7f;
+                rgba[index + 1] = 0x7f;
+                rgba[index + 2] = 0x7f;
+                rgba[index + 3] = 0xff;
+            }
+
+            return rgba;
+        }
+
+        /// <summary>The solid grey IMG_DEFAULT image under <paramref name="assetId"/> (a fresh array: the scene may keep it).</summary>
+        public static WorldTextureAsset DefaultImage(Guid assetId)
+        {
+            return new WorldTextureAsset(assetId, DefaultImageDimension, DefaultImageDimension, (byte[])s_defaultImageRgba.Clone(), HasAlpha: false);
         }
 
         private async Task<WorldTextureAsset?> GetOrCreateAsync(

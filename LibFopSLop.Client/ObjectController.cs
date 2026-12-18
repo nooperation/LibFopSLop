@@ -1194,6 +1194,12 @@ namespace LibFopSLop.Client
             return null;
         }
 
+        /// <summary>A preset's volume as editable shape parameters (base-type changes away from a sculpt).</summary>
+        internal static ObjectShapeParameters PresetShapeParameters(PrimitiveKind kind)
+        {
+            return ToShapeParameters(s_shapes[kind]);
+        }
+
         /// <summary>The shape an <see cref="ObjectCreation"/> of this kind sends; exposed for deterministic tests.</summary>
         internal static SimPrimitiveShape PresetShape(PrimitiveKind kind)
         {

@@ -532,6 +532,40 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task AnalogTurnRateScalesTheHeldYaw()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var startup = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                grid.Simulator.Ack(104, startup.Sequence);
+                static float Yaw(Packet frame) => 2 * MathF.Asin(BinaryPrimitives.ReadSingleLittleEndian(frame.Body.AsSpan(40)));
+
+                // Half deflection turns at 45 degrees/s (LLAgent: yaw(YAW_RATE * mYawKey * dt)).
+                client.Movement.SetTurnRates(0.5f, 1f);
+                await client.Movement.SetInputAsync(MovementControls.TurnLeft, token);
+                var first = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                grid.Clock.Advance(TimeSpan.FromMilliseconds(200));
+                var half = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                Assert.Equal(MathF.PI / 2 * 0.2f * 0.5f, Yaw(half) - Yaw(first), 3);
+
+                client.Movement.SetTurnRates(1f, 1f);
+                grid.Clock.Advance(TimeSpan.FromMilliseconds(200));
+                var full = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
+                Assert.Equal(MathF.PI / 2 * 0.2f, Yaw(full) - Yaw(half), 3);
+                Assert.Throws<ArgumentOutOfRangeException>(() => client.Movement.SetTurnRates(float.NaN, 1f));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task HeldMovementSurvivesThePulseLimitAndStopsOnRelease()
         {
             using var deadline = Watchdog();

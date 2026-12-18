@@ -129,8 +129,12 @@ namespace LibFopSLop.Avalonia.World
                     true);
             }
 
+            // Seated, LLVOAvatar adds the hover offset in the avatar's own frame: pos += getHoverOffset() * drawable
+            // rotation (llvoavatar.cpp:4893-4899), so a tilted seat tilts the hover too.
             return new WorldAvatarRoot(
-                ApplyHover(translation, avatar.AvatarHoverHeight),
+                avatar.AvatarHoverHeight == 0f
+                    ? translation
+                    : translation + Vector3.Transform(new Vector3(0f, 0f, avatar.AvatarHoverHeight), rotation),
                 rotation,
                 scale,
                 Vector3.Zero,

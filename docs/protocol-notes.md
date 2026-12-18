@@ -868,6 +868,11 @@ Viewer-admin, godlike, obsolete and internal dialogs are not resident actions.
   Buy/Touch for every selected prim (`llpanelpermissions.cpp:1269-1297`).
 - **ExtraParams:** ExtendedMesh (flags, 4 bytes), ReflectionProbe (ambiance, clip distance, flags; 9 bytes). Clearing
   sculpt/light-image sends the observed data with `ParamInUse=false`; a sculpt change also resends ObjectShape.
+- **Sculpted base type** (`llpanelobject.cpp:1246-1257,1316-1319,1543-1557`; `llprimitive.cpp:121,2090-2095`):
+  ObjectShape with circle profile (0), circle path (0x20), every other field reset and path scale (1, 0.5)
+  (wire PathScaleY 150). The sculpt entry starts as `be293869-d0d9-0a69-5989-ad27f1946fd4` with sphere stitching (1).
+  Choosing any other base type drops the entry (`ParamInUse=false`) before the preset volume. Peer-confirmed live
+  (`object-sculpt-base`).
 - **Delink pre-step** (`llselectmgr.cpp:5208-5225`): parts with physics shape None are converted to convex hull before
   `ObjectDelink`. Physics capability answers without Density leave material fields unknown.
 - **Sit on a child:** SitObject may be the part or root; compose transforms through ancestors.
@@ -948,6 +953,7 @@ Viewer-admin, godlike, obsolete and internal dialogs are not resident actions.
   18 rows in it are worn (replace). InvType is at byte 156 in both message forms.
 - **Task insertion** of any item type: the simulator assigns a new task item UUID; accept copy normalization.
 - **Gesture activation** deactivates active gestures sharing a non-empty trigger or the same key (≠ 0xFF) + mask.
+- **GameControlData (High 33, Zerocoded, unreliable)** replaces the deprecated GameControlInput (High 32). Its body is AgentData(agent, session, Packet U8 wrapping, ActionMode U8: 0 avatar, 1 mouselook, 2 flycam, 3 captive, 4 cursor), then Axes (S16, up to 6 canonical), Buttons (U32), ModeAxes (S16: 5 avatar/mouselook/captive, 6 cursor, 7 flycam) and ModeButtons (U32). The server zeroes anything not packed, so trailing zeros and zero masks are omitted. The viewer sends only where SimulatorFeatures `GameControlEnabled` is true (Ahern advertises it, 2026-12-18). Resends wait 100 ms, then four times longer each time; changes go out after at most one simulator frame, capped at 45 Hz (`message_template.msg:9302-9534`, `llappviewer.cpp:1369-1426,5446-5453`, `llgamecontrol.cpp:550-600,4060-4081`).
 
 ## Terrain and volume decoding (renderer)
 

@@ -112,6 +112,8 @@ $implemented = @{
     'EventNotificationAddRequest' = 'Sends the viewer event-notifier add request; the simulator sends no reply.'
     'EventNotificationRemoveRequest' = 'Sends the viewer event-notifier remove request; the simulator sends no reply.'
     'ViewerFrozenMessage' = 'Reads the BOOL frozen state, caches it and publishes FrozenStateChangedEvent only when it changes.'
+    'GameControlData' = 'Sends the viewer game-controller state (canonical axes/buttons, action mode, semantic axes/buttons) unreliably with a wrapping packet number, change-paced at 1/45 s with a 100 ms x4 resend backoff, only where the region advertises GameControlEnabled.'
+    'ViewerEffect' = 'Parses inbound effect rows on agent and child circuits and sends point, spiral, beam, point-at, look-at and reset-skeleton rows.'
     'AgentPause' = 'Sends the viewer pause self-report with a shared increasing serial number to the active circuit and every open neighbour.'
     'AgentResume' = 'Sends the viewer resume self-report from the same counter; nothing replies, so only the return of object updates proves it.'
     'AgentFOV' = 'Sends the vertical field of view plus the circuit code and a zero generation counter, rejecting non-finite or out-of-range angles.'
@@ -628,7 +630,6 @@ $legacyOutOfScope = @{
     'ForceObjectSelect' = 'Selection/highlight UI only: the viewer highlights the named family without selecting it, so there is no headless state to expose.'
     'StateSave' = 'God-only region state save from the god tools; there is no headless god workflow and no observable state for this client.'
     'ObjectCategory' = 'LLSelectMgr::selectionSetObjectCategory has no caller in the current viewer and a live probe left the category unchanged; ObjectProperties.Category stays read-only.'
-    'GameControlData' = 'Physical game-controller axes/buttons for viewer UI input; this headless client has no game-control device or local consumer for the state.'
     'LayerData' = 'Terrain layer pixels for the viewer renderer; there is no headless action or state to expose.'
 }
 

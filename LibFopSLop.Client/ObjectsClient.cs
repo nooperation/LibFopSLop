@@ -836,7 +836,12 @@ namespace LibFopSLop.Client
             }
         }
 
-        public Task<WorldObjectSnapshot> SetPrimitiveKindAsync(Guid objectId, PrimitiveKind kind, CancellationToken cancellationToken = default)
+        /// <summary>
+        /// Sets a preset building-block shape. Custom (non-preset) volumes are refused so their parameters are not lost.
+        /// A sculpted prim drops its sculpt entry first, as LLPanelObject's base-type commit does for any type other than
+        /// Sculpted (llpanelobject.cpp:1252-1257), then takes the preset volume as full shape parameters.
+        /// </summary>
+        public async Task<WorldObjectSnapshot> SetPrimitiveKindAsync(Guid objectId, PrimitiveKind kind, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
             if (Enum.IsDefined(kind) == false)
@@ -844,7 +849,38 @@ namespace LibFopSLop.Client
                 throw new ArgumentOutOfRangeException(nameof(kind));
             }
 
-            return _client.GetConnectedSession().Objects.SetPrimitiveKindAsync(objectId, kind, cancellationToken);
+            var session = _client.GetConnectedSession();
+            if (session.Objects.GetStateSnapshot(objectId)?.ExtraParams?.Sculpt is not null)
+            {
+                await session.ClearObjectSculptAsync(objectId, cancellationToken).ConfigureAwait(false);
+                return await session.Objects.SetShapeParametersAsync(objectId, ObjectController.PresetShapeParameters(kind), cancellationToken).ConfigureAwait(false);
+            }
+
+            return await session.Objects.SetPrimitiveKindAsync(objectId, kind, cancellationToken).ConfigureAwait(false);
+        }
+
+        /// <summary>SCULPT_DEFAULT_TEXTURE (llprimitive.cpp:121), the map a new sculpt starts with.</summary>
+        public static readonly Guid DefaultSculptTexture = new("be293869-d0d9-0a69-5989-ad27f1946fd4");
+
+        /// <summary>LL_SCULPT_TYPE_SPHERE, the stitching a new sculpt starts with (LLSculptParams::LLSculptParams).</summary>
+        public const byte DefaultSculptType = 1;
+
+        /// <summary>
+        /// The volume a Sculpted base type sends: circle profile and path with every other parameter reset and a
+        /// (1, 0.5) path scale (LLPanelObject::getVolumeParams MI_SCULPT, llpanelobject.cpp:1316-1319, 1543-1557).
+        /// </summary>
+        public static ObjectShapeParameters SculptBaseShape { get; } = new() { PathCurve = 0x20, ProfileCurve = 0, PathScaleY = 150 };
+
+        /// <summary>
+        /// Turns a prim into a sculpt, as choosing Sculpted in the Object tab does: the sculpt volume parameters, then the
+        /// sculpt entry (<paramref name="sculpt"/>, or the default map with sphere stitching). Both are confirmed by readback.
+        /// </summary>
+        public async Task<WorldObjectSnapshot> MakeSculptedAsync(Guid objectId, ObjectSculpt? sculpt = null, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            var session = _client.GetConnectedSession();
+            await session.Objects.SetShapeParametersAsync(objectId, SculptBaseShape, cancellationToken).ConfigureAwait(false);
+            return await session.SetObjectSculptAsync(objectId, sculpt ?? new ObjectSculpt(DefaultSculptTexture, DefaultSculptType), cancellationToken).ConfigureAwait(false);
         }
 
         public Task<WorldObjectSnapshot> SetMaterialAsync(Guid objectId, ObjectMaterial material, CancellationToken cancellationToken = default)

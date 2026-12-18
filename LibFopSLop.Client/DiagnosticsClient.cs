@@ -68,6 +68,8 @@ namespace LibFopSLop.Client
     internal sealed partial class ClientSession
     {
         private const int MaximumSimStats = 256;
+        // LL_SIM_STAT_FPS (llviewerstats.h:38).
+        private const uint SimStatFps = 1;
         private readonly Lock _diagnosticsGate = new();
         private TaskCompletionSource<SimRegionInfo>? _regionInfo;
         private SimStats? _simStats;
@@ -149,6 +151,10 @@ namespace LibFopSLop.Client
                     var wasFlying = _motion.Flying;
                     _regionFlags = regionFlags;
                     _regionObjectCapacity = stats.ObjectCapacity;
+                    if (stats.Stats.TryGetValue(SimStatFps, out var simFps))
+                    {
+                        _gameControl.SetServerFrameRate(simFps);
+                    }
                     _events.TryWrite(new SimStatsReceivedEvent(stats));
                     if (wasFlying && (regionFlags & BlockFlyFlag) != 0)
                     {

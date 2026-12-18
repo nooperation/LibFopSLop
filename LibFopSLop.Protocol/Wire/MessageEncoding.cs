@@ -12,6 +12,7 @@ namespace LibFopSLop.Protocol.Wire
         {
             MessageId.AgentUpdate,
             MessageId.AgentRequestSit,
+            MessageId.GameControlData,
             MessageId.ObjectPropertiesFamily,
             MessageId.ObjectUpdate,
             MessageId.ParcelInfoReply,

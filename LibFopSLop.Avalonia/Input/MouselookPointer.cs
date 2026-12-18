@@ -52,6 +52,33 @@ namespace LibFopSLop.Avalonia.Input
             return OperatingSystem.IsWindows() && SetCursorPos(point.X, point.Y);
         }
 
+        /// <summary>
+        /// Presses or releases a mouse button at the current cursor as real input, so it reaches the foreground window
+        /// through the normal pointer pipeline. The gamepad's simulated clicks use this, as LLAgent::applyExternalActions
+        /// dispatches them through LLViewerWindow exactly like a hardware click.
+        /// </summary>
+        public static void SendButton(bool right, bool down)
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                const uint LeftDown = 0x0002, LeftUp = 0x0004, RightDown = 0x0008, RightUp = 0x0010;
+                mouse_event(right ? (down ? RightDown : RightUp) : (down ? LeftDown : LeftUp), 0, 0, 0, UIntPtr.Zero);
+            }
+        }
+
+        /// <summary>Whether a physical mouse button is down now (LLViewerWindow::getLeftMouseDown/getRightMouseDown).</summary>
+        public static bool IsButtonDown(bool right)
+        {
+            const int LeftButton = 0x01, RightButton = 0x02;
+            return OperatingSystem.IsWindows() && (GetAsyncKeyState(right ? RightButton : LeftButton) & 0x8000) != 0;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern short GetAsyncKeyState(int virtualKey);
+
+        [DllImport("user32.dll")]
+        private static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extraInfo);
+
         [StructLayout(LayoutKind.Sequential)]
         private struct NativePoint
         {

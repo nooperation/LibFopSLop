@@ -51,6 +51,20 @@ namespace LibFopSLop.Tests
             }
         }
 
+        /// <summary>Waits for the next packet that is any of <paramref name="messages"/>.</summary>
+        public async Task<Packet> ExpectAnyAsync(IReadOnlyCollection<MessageId> messages, CancellationToken token)
+        {
+            while (true)
+            {
+                var bytes = await _outgoing.Reader.ReadAsync(token);
+                Assert.True(PacketCodec.TryDecode(bytes, out var packet));
+                if (messages.Contains(packet.Message))
+                {
+                    return packet;
+                }
+            }
+        }
+
         /// <summary>Waits for one message, returning null when the bounded wait expires without it.</summary>
         public async Task<Packet?> TryExpectAsync(MessageId message, TimeSpan wait, CancellationToken token)
         {

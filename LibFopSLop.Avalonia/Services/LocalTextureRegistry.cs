@@ -36,6 +36,13 @@ namespace LibFopSLop.Avalonia.Services
 
         /// <summary>The file disappeared or kept failing to decode; no further updates (LS_BROKEN).</summary>
         public bool Broken { get; internal set; }
+
+        /// <summary>
+        /// Earlier world ids of this file, oldest first. They keep resolving to the current file so faces the id swap
+        /// could not rewrite (other owners' prims, normal/specular/PBR/light channels) reload the new pixels locally,
+        /// as updateUserPrims/updateGLTFMaterials swap render state without a server change. Guarded by the registry.
+        /// </summary>
+        internal List<Guid> RetiredIds { get; } = [];
     }
 
     /// <summary>
@@ -55,6 +62,8 @@ namespace LibFopSLop.Avalonia.Services
         public static readonly Guid DefaultTexture = new("d2114404-dd59-4a4d-8e6c-49359e91bbf0");
 
         private readonly ConcurrentDictionary<Guid, LocalTextureUnit> _byWorldId = new();
+        // Every id a removed unit ever had: fetches of these show DefaultTexture (LL_LOCAL_REPLACE_ON_DEL, IMG_DEFAULT).
+        private readonly ConcurrentDictionary<Guid, byte> _removedIds = new();
         private readonly List<LocalTextureUnit> _units = [];
         private readonly object _gate = new();
         private int _heartbeatRunning;
@@ -87,6 +96,18 @@ namespace LibFopSLop.Avalonia.Services
         }
 
         public bool IsLocal(Guid worldId) => _byWorldId.ContainsKey(worldId);
+
+        /// <summary>True for any id of a removed unit; texture fetches substitute <see cref="DefaultTexture"/>.</summary>
+        public bool IsRemoved(Guid worldId) => _removedIds.IsEmpty == false && _removedIds.ContainsKey(worldId);
+
+        /// <summary>The unit's current and earlier world ids (renderers drop these to reload the file).</summary>
+        public Guid[] AllWorldIds(LocalTextureUnit unit)
+        {
+            lock (_gate)
+            {
+                return [.. unit.RetiredIds, unit.WorldId];
+            }
+        }
 
         public bool TryGetPath(Guid worldId, out string path)
         {
@@ -152,7 +173,11 @@ namespace LibFopSLop.Avalonia.Services
             }
 
             WorldIdReplaced?.Invoke(unit, unit.WorldId, Guid.Empty);
-            _byWorldId.TryRemove(unit.WorldId, out _);
+            foreach (var id in AllWorldIds(unit))
+            {
+                _removedIds[id] = 0;
+                _byWorldId.TryRemove(id, out _);
+            }
             Changed?.Invoke();
             return true;
         }
@@ -217,10 +242,15 @@ namespace LibFopSLop.Avalonia.Services
                     unit.Width = probe.Width;
                     unit.Height = probe.Height;
                     unit.RetriesLeft = UpdateRetries;
-                    unit.WorldId = newId;
+                    lock (_gate)
+                    {
+                        unit.RetiredIds.Add(oldId);
+                        unit.WorldId = newId;
+                    }
+
+                    // The old id stays mapped to the unit so its users reload the edited file.
                     _byWorldId[newId] = unit;
                     WorldIdReplaced?.Invoke(unit, oldId, newId);
-                    _byWorldId.TryRemove(oldId, out _);
                     updated++;
                     DiagnosticsHub.Record("local-texture", "Local texture file changed; new texture id.", new { unit.Path, oldId, newId, unit.Width, unit.Height });
                     Changed?.Invoke();

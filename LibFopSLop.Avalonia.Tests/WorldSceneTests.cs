@@ -474,13 +474,21 @@ public sealed class WorldSceneTests
         var forward = Vector3.Normalize(start.Focus - start.Eye);
         Assert.InRange(Vector3.Dot(forward, Vector3.Normalize(third.Focus - third.Eye)), 0.9999f, 1f);
 
-        // MAX_FLYCAM_SPEED is 10 m/s (llagentcamera.cpp updateFlycam).
-        camera.ApplyFlycamInput(WorldFlycamInput.Forward, 1f);
+        // MAX_FLYCAM_SPEED is 10 m/s (llagentcamera.cpp updateFlycam); LLFlycam caps a frame at 0.2 s.
+        for (var frame = 0; frame < 5; frame++)
+        {
+            camera.ApplyFlycamInput(WorldFlycamInput.Forward, 0.2f);
+        }
+
         var moved = camera.CapturePose();
         Assert.InRange(Vector3.Distance(moved.Eye, start.Eye), 9.99f, 10.01f);
 
         // YAW_RATE_FACTOR is 0.9 rad/s.
-        camera.ApplyFlycamInput(WorldFlycamInput.YawLeft, 1f);
+        for (var frame = 0; frame < 5; frame++)
+        {
+            camera.ApplyFlycamInput(WorldFlycamInput.YawLeft, 0.2f);
+        }
+
         var turned = camera.CapturePose();
         var newForward = Vector3.Normalize(turned.Focus - turned.Eye);
         var angle = MathF.Acos(Math.Clamp(Vector3.Dot(forward, newForward), -1f, 1f));
@@ -488,6 +496,34 @@ public sealed class WorldSceneTests
 
         camera.ExitFlycam();
         Assert.NotEqual(moved.Eye, camera.CapturePose().Eye);
+    }
+
+    [Fact]
+    public void FlycamAnalogChannelsAddToKeysAndFollowLLFlycam()
+    {
+        var camera = new WorldCamera();
+        camera.Update(new Vector3(100, 100, 30), Vector3.UnitY);
+        camera.EnterFlycam();
+        var start = camera.CapturePose();
+
+        // Half-deflection dolly: 5 m/s.
+        camera.ApplyFlycamInput(WorldFlycamInput.None, new WorldFlycamAxes(0.5f, 0, 0, 0, 0, 0), 0.2f);
+        Assert.InRange(Vector3.Distance(camera.CapturePose().Eye, start.Eye), 0.99f, 1.01f);
+
+        // A held key plus the stick clamps to full deflection; channels are not normalized together.
+        var before = camera.CapturePose().Eye;
+        camera.ApplyFlycamInput(WorldFlycamInput.Forward, new WorldFlycamAxes(1f, 1f, 0, 0, 0, 0), 0.1f);
+        Assert.InRange(Vector3.Distance(camera.CapturePose().Eye, before), MathF.Sqrt(2) - 0.01f, MathF.Sqrt(2) + 0.01f);
+
+        // A long frame is capped at 0.2 s.
+        before = camera.CapturePose().Eye;
+        camera.ApplyFlycamInput(WorldFlycamInput.None, new WorldFlycamAxes(0, 0, 1f, 0, 0, 0), 2f);
+        Assert.InRange(camera.CapturePose().Eye.Z - before.Z, 1.99f, 2.01f);
+
+        // Zoom in narrows the view by (175 - 5) degrees / 5 s, and rotation then slows with the view.
+        var fov = camera.CaptureFieldOfView();
+        camera.ApplyFlycamInput(WorldFlycamInput.None, new WorldFlycamAxes(0, 0, 0, 0, 0, 1f), 0.1f);
+        Assert.Equal(fov - 0.1f * 170f * MathF.PI / 180f / 5f, camera.CaptureFieldOfView(), 4);
     }
 
     [Fact]
@@ -670,6 +706,45 @@ public sealed class WorldSceneTests
         Assert.Equal(before.StaticCellEpoch, after.StaticCellEpoch);
         Assert.Equal(before.StaticCellSerials[1], after.StaticCellSerials[1]);
         Assert.NotEqual(before.StaticCellSerials[28], after.StaticCellSerials[28]);
+    }
+
+    [Fact]
+    public void CollectObjectsWithGeometryFindsOnlyTheNamedAssets()
+    {
+        var scene = new WorldScene();
+        var sculptMap = Guid.NewGuid();
+        var other = Guid.NewGuid();
+        var user = new WorldSceneObject(Guid.NewGuid(), 1, 0, new Vector3(10, 10, 20), Quaternion.Identity, Vector3.One, WorldPrimitiveShape.Sphere, Vector4.One) { GeometryAssetId = sculptMap };
+        scene.AddOrUpdate(user);
+        scene.AddOrUpdate(new WorldSceneObject(Guid.NewGuid(), 2, 0, new Vector3(12, 10, 20), Quaternion.Identity, Vector3.One, WorldPrimitiveShape.Sphere, Vector4.One) { GeometryAssetId = other });
+        scene.AddOrUpdate(new WorldSceneObject(Guid.NewGuid(), 3, 0, new Vector3(14, 10, 20), Quaternion.Identity, Vector3.One, WorldPrimitiveShape.Box, Vector4.One));
+
+        var found = new List<WorldSceneObject>();
+        scene.CollectObjectsWithGeometry(new HashSet<Guid> { sculptMap }, found);
+        Assert.Equal(user.Id, Assert.Single(found).Id);
+        scene.CollectObjectsWithGeometry(new HashSet<Guid>(), found);
+        Assert.Empty(found);
+    }
+
+    [Fact]
+    public void SeatedAvatarRootFollowsTheSeatAndHoversInItsOwnFrame()
+    {
+        // A seat tilted 90 degrees about X: the seat-local up axis points along world -Y.
+        var tilt = Quaternion.CreateFromAxisAngle(Vector3.UnitX, MathF.PI / 2);
+        var seat = new WorldSceneObject(Guid.NewGuid(), 100, 0, new Vector3(50, 60, 30), tilt, new Vector3(2, 2, 2), WorldPrimitiveShape.Box, Vector4.One);
+        var avatar = new WorldSceneObject(Guid.NewGuid(), 200, 100, new Vector3(0, 0, 1), Quaternion.Identity, Vector3.One, WorldPrimitiveShape.Avatar, Vector4.One)
+        {
+            AvatarHoverHeight = 0.5f,
+        };
+        var byLocalId = new Dictionary<uint, WorldSceneObject> { [100] = seat, [200] = avatar };
+
+        var root = WorldAvatarRoot.FromObject(avatar, byLocalId);
+        // Seat scale does not stretch the sit offset; hover follows the avatar's rotation (llvoavatar.cpp:4893-4899).
+        var expected = new Vector3(50, 60, 30) + Vector3.Transform(new Vector3(0, 0, 1.5f), tilt);
+        Assert.Equal(expected.X, root.Position.X, 4);
+        Assert.Equal(expected.Y, root.Position.Y, 4);
+        Assert.Equal(expected.Z, root.Position.Z, 4);
+        Assert.True(root.Parented);
     }
 
     [Fact]

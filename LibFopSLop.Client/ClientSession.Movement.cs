@@ -52,9 +52,20 @@ namespace LibFopSLop.Client
             // LLAgent turns at YAW_RATE (90°/s) every rendered frame, while this controller only integrates the held turn
             // keys on its 100 ms tick. Publishing the turn state lets readers on other threads extrapolate the heading to
             // the current instant, so the body and camera rotate continuously instead of stepping ten times a second.
-            private HeadingState _headingState = new(0, 0, 0, 0, TimeSpan.Zero, null);
+            private HeadingState _headingState = new(0, 0, 0, 0, 1, 1, TimeSpan.Zero, null);
 
-            private sealed record HeadingState(float Yaw, float Pitch, int YawAxis, int PitchAxis, TimeSpan UpdatedAt, TimeSpan? ExpiresAt);
+            private sealed record HeadingState(float Yaw, float Pitch, int YawAxis, int PitchAxis, float YawRate, float PitchRate, TimeSpan UpdatedAt, TimeSpan? ExpiresAt);
+
+            // Held turn/look rates as fractions of YAW_RATE/PITCH_RATE (90 degrees/s, llagent.cpp:2053-2062). Keys hold
+            // 1; an analog stick sets its deflection, as LLAgent::moveYaw/movePitch store the magnitude in mYawKey/mPitchKey.
+            private float _yawRate = 1f;
+            private float _pitchRate = 1f;
+
+            public void SetTurnRates(float yaw, float pitch)
+            {
+                Volatile.Write(ref _yawRate, yaw);
+                Volatile.Write(ref _pitchRate, pitch);
+            }
 
             private static Vector3 CreateHeading(float yaw, float pitch)
             {
@@ -71,8 +82,8 @@ namespace LibFopSLop.Client
                 var seconds = (float)Math.Clamp((end - state.UpdatedAt).TotalSeconds, 0, 0.5);
                 var angle = seconds * (MathF.PI / 2);
                 // The official pitch limits sit just inside the poles (89 degrees), mouselook clamp included.
-                var pitch = Math.Clamp(state.Pitch + angle * state.PitchAxis, -1.5533431f, 1.5533431f);
-                return CreateHeading(state.Yaw + angle * state.YawAxis, pitch);
+                var pitch = Math.Clamp(state.Pitch + angle * state.PitchRate * state.PitchAxis, -1.5533431f, 1.5533431f);
+                return CreateHeading(state.Yaw + angle * state.YawRate * state.YawAxis, pitch);
             }
 
             private void PublishHeading()
@@ -82,6 +93,8 @@ namespace LibFopSLop.Client
                     _pitch,
                     Axis(MovementControls.TurnLeft, MovementControls.TurnRight),
                     Axis(MovementControls.LookUp, MovementControls.LookDown),
+                    Volatile.Read(ref _yawRate),
+                    Volatile.Read(ref _pitchRate),
                     _headingUpdated,
                     _controlsExpire);
                 Volatile.Write(ref _headingState, state);
@@ -429,8 +442,8 @@ namespace LibFopSLop.Client
                 if (elapsed > TimeSpan.Zero && _heldControls != MovementControls.None)
                 {
                     var angle = (float)elapsed.TotalSeconds * (MathF.PI / 2);
-                    _yaw = MathF.IEEERemainder(_yaw + angle * Axis(MovementControls.TurnLeft, MovementControls.TurnRight), 2 * MathF.PI);
-                    _pitch = Math.Clamp(_pitch + angle * Axis(MovementControls.LookUp, MovementControls.LookDown), -1.5f, 1.5f);
+                    _yaw = MathF.IEEERemainder(_yaw + angle * Volatile.Read(ref _yawRate) * Axis(MovementControls.TurnLeft, MovementControls.TurnRight), 2 * MathF.PI);
+                    _pitch = Math.Clamp(_pitch + angle * Volatile.Read(ref _pitchRate) * Axis(MovementControls.LookUp, MovementControls.LookDown), -1.5f, 1.5f);
                 }
 
                 PublishHeading();

@@ -60,6 +60,20 @@ namespace LibFopSLop.Avalonia.Views
             new("Torus", PrimitiveKind.Torus),
             new("Tube", PrimitiveKind.Tube),
             new("Ring", PrimitiveKind.Ring),
+            new("Sculpted", SculptedKind),
+        ];
+
+        // The Sculpted base type (MI_SCULPT) is not a preset volume: it switches the prim to a sculpt entry.
+        private const PrimitiveKind SculptedKind = (PrimitiveKind)255;
+        private const byte SculptTypeMesh = 5;
+
+        // LLPanelObject's "sculpt type control" entries (Sphere, Torus, Plane, Cylinder); None shows as Plane.
+        private static readonly Choice<byte>[] s_sculptStitching =
+        [
+            new("Sphere", 1),
+            new("Torus", 2),
+            new("Plane", 3),
+            new("Cylinder", 4),
         ];
 
         private static readonly Choice<int>[] s_holeShapes =
@@ -137,6 +151,7 @@ namespace LibFopSLop.Avalonia.Views
             ClickActionBox.ItemsSource = s_clickActions;
             MaterialBox.ItemsSource = s_materials;
             KindBox.ItemsSource = s_kinds;
+            SculptStitchBox.ItemsSource = s_sculptStitching;
             ShapeHoleShapeBox.ItemsSource = s_holeShapes;
             ShinyBox.ItemsSource = s_shiny;
             BumpBox.ItemsSource = s_bump;
@@ -419,7 +434,8 @@ namespace LibFopSLop.Avalonia.Views
                 SearchCheck.IsChecked = snapshot.Flags.HasFlag(ObjectFlags.IncludeInSearch);
                 SelectChoice(ClickActionBox, snapshot.ClickAction ?? ObjectClickAction.Touch);
                 SelectChoice(MaterialBox, snapshot.Material ?? ObjectMaterial.Wood);
-                SelectChoice(KindBox, snapshot.Kind ?? PrimitiveKind.Cube);
+                // llpanelobject.cpp:630: a prim with a sculpt entry shows the Sculpted base type.
+                SelectChoice(KindBox, snapshot.ExtraParams?.Sculpt is not null ? SculptedKind : snapshot.Kind ?? PrimitiveKind.Cube);
             }
             finally
             {
@@ -448,6 +464,20 @@ namespace LibFopSLop.Avalonia.Views
                 FlexAirFrictionBox.Text = Format(flexible?.AirFriction ?? 0);
                 FlexGravityBox.Text = Format(flexible?.Gravity ?? 0);
                 FlexWindBox.Text = Format(flexible?.WindSensitivity ?? 0);
+
+                var sculpt = snapshot.ExtraParams?.Sculpt;
+                SculptPanel.IsVisible = sculpt is not null;
+                if (sculpt is not null)
+                {
+                    var stitching = (byte)(sculpt.SculptType & ObjectSculpt.TypeMask);
+                    SculptTextureBox.Text = sculpt.TextureId.ToString("D");
+                    SelectChoice(SculptStitchBox, stitching is >= 1 and <= 4 ? stitching : (byte)3);
+                    SculptMirrorCheck.IsChecked = (sculpt.SculptType & ObjectSculpt.MirrorFlag) != 0;
+                    SculptInvertCheck.IsChecked = (sculpt.SculptType & ObjectSculpt.InvertFlag) != 0;
+                    SculptHintText.Text = stitching == SculptTypeMesh
+                        ? "A mesh object: only Inside out can change (llpanelobject.cpp:1124-1136)."
+                        : "Stitching, Mirror and Inside out apply with the texture. A local texture is seen only in this viewer.";
+                }
 
                 var shape = snapshot.Shape;
                 ShapeCutBeginBox.Text = FormatShape(shape is { } cut ? ObjectShapeParameterConversion.CutBegin(cut) : 0f);
@@ -586,8 +616,17 @@ namespace LibFopSLop.Avalonia.Views
             SearchCheck.IsEnabled = canModify;
             ClickActionBox.IsEnabled = canModify;
             MaterialBox.IsEnabled = canModify;
-            KindBox.IsEnabled = canModify;
-            ApplyKindButton.IsEnabled = canModify;
+            // The base type and stitching are locked on mesh, as LLPanelObject disables them (llpanelobject.cpp:1103-1130).
+            var isMesh = (_snapshot?.ExtraParams?.Sculpt?.SculptType & ObjectSculpt.TypeMask) == SculptTypeMesh;
+            KindBox.IsEnabled = canModify && isMesh == false;
+            ApplyKindButton.IsEnabled = canModify && isMesh == false;
+            SculptTextureBox.IsReadOnly = canModify == false || isMesh;
+            SculptPickButton.IsEnabled = canModify && isMesh == false;
+            SculptLocalButton.IsEnabled = canModify && isMesh == false;
+            SculptStitchBox.IsEnabled = canModify && isMesh == false;
+            SculptMirrorCheck.IsEnabled = canModify && isMesh == false;
+            SculptInvertCheck.IsEnabled = canModify;
+            ApplySculptButton.IsEnabled = canModify;
             LinkButton.IsEnabled = canModify && _rootIds.Count > 1;
             UnlinkButton.IsEnabled = canModify && (_snapshot?.LinksetPrimCount ?? 1) > 1;
             NameBox.IsReadOnly = canModify == false;
@@ -993,8 +1032,97 @@ namespace LibFopSLop.Avalonia.Views
                 return;
             }
 
+            if (choice.Value == SculptedKind)
+            {
+                if (_snapshot?.ExtraParams?.Sculpt is not null)
+                {
+                    SetStatus("The object is already sculpted; change the map on the Features tab.");
+                    return;
+                }
+
+                var sculpted = await _owner.MakeObjectSculptedAsync(_objectId);
+                SetStatus(Describe(sculpted, "Sculpted shape"));
+                RefreshFromScene();
+                return;
+            }
+
             var outcome = await _owner.ApplyObjectKindAsync(_objectId, choice.Value);
             SetStatus(Describe(outcome, "Primitive shape"));
+            RefreshFromScene();
+        }
+
+        private void OnSculptPickClick(object? sender, RoutedEventArgs e)
+        {
+            if (_owner is null)
+            {
+                return;
+            }
+
+            var window = new InventoryItemPickerWindow(
+                _owner,
+                InventoryPickKind.Texture,
+                assetId =>
+                {
+                    SculptTextureBox.Text = assetId.ToString("D");
+                    SetStatus("Picked a sculpt texture; press Apply sculpt to use it.");
+                },
+                CurrentName());
+            window.Show(this);
+        }
+
+        private void OnSculptLocalClick(object? sender, RoutedEventArgs e)
+        {
+            if (_owner is null)
+            {
+                return;
+            }
+
+            var window = new LocalTexturesWindow(_owner, worldId =>
+            {
+                SculptTextureBox.Text = worldId.ToString("D");
+                SetStatus("Picked a local sculpt texture; press Apply sculpt to use it (seen only in this viewer).");
+            });
+            window.Show(this);
+        }
+
+        /// <summary>LLPanelObject::sendSculpt: the texture, stitching and Mirror/Inside out flags in one sculpt entry.</summary>
+        private async void OnApplySculptClick(object? sender, RoutedEventArgs e)
+        {
+            if (_owner is null || _canModify == false || _snapshot?.ExtraParams?.Sculpt is not { } current)
+            {
+                return;
+            }
+
+            if (TryReadGuid(SculptTextureBox.Text, out var textureId, out var error) == false || textureId == Guid.Empty)
+            {
+                SetStatus(error ?? "Enter a sculpt texture UUID.");
+                return;
+            }
+
+            var currentType = (byte)(current.SculptType & ObjectSculpt.TypeMask);
+            byte type;
+            if (currentType == SculptTypeMesh)
+            {
+                // Mesh keeps its type and mirror bit; only Inside out is editable.
+                type = (byte)((current.SculptType & ~ObjectSculpt.InvertFlag) | (SculptInvertCheck.IsChecked == true ? ObjectSculpt.InvertFlag : 0));
+                textureId = current.TextureId;
+            }
+            else
+            {
+                type = SculptStitchBox.SelectedItem is Choice<byte> stitch ? stitch.Value : (byte)1;
+                if (SculptMirrorCheck.IsChecked == true)
+                {
+                    type |= ObjectSculpt.MirrorFlag;
+                }
+
+                if (SculptInvertCheck.IsChecked == true)
+                {
+                    type |= ObjectSculpt.InvertFlag;
+                }
+            }
+
+            var outcome = await _owner.ApplyObjectSculptAsync(_objectId, new ObjectSculpt(textureId, type));
+            SetStatus(Describe(outcome, "Sculpt"));
             RefreshFromScene();
         }
 
@@ -1407,6 +1535,29 @@ namespace LibFopSLop.Avalonia.Views
                     }
                 },
                 slot);
+            window.Show(this);
+        }
+
+        /// <summary>
+        /// The PBR picker's Local mode (LT2b, LLTextureCtrl local tab): a local file's client-only id goes into the slot.
+        /// Edits to the file reload in this viewer through the retired-id swap; other residents see the id as missing.
+        /// </summary>
+        private void OnPbrLocalTextureClick(object? sender, RoutedEventArgs e)
+        {
+            if (_owner is null || sender is not Button { Tag: string slot })
+            {
+                return;
+            }
+
+            var window = new LocalTexturesWindow(_owner, worldId =>
+            {
+                if (TryResolvePbrTexture(slot, out var stateBox, out var textureBox))
+                {
+                    SelectChoice(stateBox, PbrTextureState.Texture);
+                    textureBox.Text = worldId.ToString("D");
+                    PbrStatusText.Text = "Picked a local texture; it is seen only in this viewer.";
+                }
+            });
             window.Show(this);
         }
 

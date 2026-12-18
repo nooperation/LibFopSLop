@@ -58,10 +58,82 @@ namespace LibFopSLop.Tests
             }
         }
 
-        [Theory]
-        [InlineData(false)]
-        [InlineData(true)]
-        public async Task PrimitivePresetEditsRejectUnsupportedCustomAndSculptedShapes(bool sculpted)
+        [Fact]
+        public async Task SculptedPrimitiveKindChangeClearsTheSculptThenSendsThePresetVolume()
+        {
+            // BT1: LLPanelObject drops the sculpt entry for any non-Sculpted base type (llpanelobject.cpp:1252-1257).
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var changes = client.Subscribe<ObjectChangedEvent>();
+            await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var position = new Vector3(120, 130, 25);
+                var sculpted = ObjectFull(43, s_objectId, position, ObjectFlags.OwnedByYou,
+                    shapeBytes: ShapeBytes(ObjectsClient.SculptBaseShape),
+                    extraParams: ExtraParamsBlob((ushort)SimExtraParamType.Sculpt, SimMessages.EncodeSculpt(new SimSculptParams(ObjectsClient.DefaultSculptTexture, 1))));
+                var unsculpted = ObjectFull(43, s_objectId, position, ObjectFlags.OwnedByYou,
+                    shapeBytes: ShapeBytes(ObjectsClient.SculptBaseShape), extraParams: new byte[] { 0 });
+                var cylinder = ObjectFull(43, s_objectId, position, ObjectFlags.OwnedByYou,
+                    shapeBytes: ShapeBytes(ObjectController.PresetShapeParameters(PrimitiveKind.Cylinder)), extraParams: new byte[] { 0 });
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, sculpted);
+                Assert.NotNull((await ExpectEventAsync<ObjectChangedEvent>(reader, _ => true)).Object.ExtraParams?.Sculpt);
+
+                var edit = client.Objects.SetPrimitiveKindAsync(s_objectId, PrimitiveKind.Cylinder, token);
+                var current = sculpted;
+                var sequence = 105u;
+                var clears = 0;
+                var cylinderShapes = 0;
+                MessageId[] watched = [MessageId.ObjectSelect, MessageId.RequestMultipleObjects, MessageId.ObjectExtraParams, MessageId.ObjectShape];
+                while (true)
+                {
+                    var next = grid.Simulator.ExpectAnyAsync(watched, token);
+                    if (await Task.WhenAny(next, edit) == edit)
+                    {
+                        break;
+                    }
+
+                    var packet = await next;
+                    switch (packet.Message)
+                    {
+                        case MessageId.ObjectSelect:
+                            grid.Simulator.Send(MessageId.ObjectProperties, sequence++, ObjectPropertiesBody(s_objectId, GridFixture.Agent, "Root"));
+                            break;
+                        case MessageId.ObjectExtraParams:
+                            Assert.Equal((ushort)0x30, BinaryPrimitives.ReadUInt16LittleEndian(packet.Body.AsSpan(37)));
+                            Assert.Equal((byte)0, packet.Body[39]);
+                            clears++;
+                            current = unsculpted;
+                            break;
+                        case MessageId.ObjectShape when packet.Body[37] == 0x10 && packet.Body[38] == 0:
+                            // Line path and circle profile: the cylinder preset, sent only after the sculpt was cleared.
+                            Assert.Equal(1, clears);
+                            cylinderShapes++;
+                            current = cylinder;
+                            break;
+                        case MessageId.RequestMultipleObjects:
+                            grid.Simulator.Send(MessageId.ObjectUpdate, sequence++, current);
+                            break;
+                    }
+                }
+
+                var confirmed = await edit;
+                Assert.Equal(1, clears);
+                Assert.Equal(1, cylinderShapes);
+                Assert.Null(confirmed.ExtraParams?.Sculpt);
+                Assert.Equal(PrimitiveKind.Cylinder, confirmed.Kind);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task PrimitivePresetEditsRejectUnsupportedCustomShapes()
         {
             using var deadline = Watchdog();
             var token = deadline.Token;
@@ -73,15 +145,7 @@ namespace LibFopSLop.Tests
             {
                 await grid.ConnectAsync(client, token);
                 var body = ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.None);
-                if (sculpted == true)
-                {
-                    const byte ExtraParameterBytes = 24;
-                    body = [.. body[..157], ExtraParameterBytes, 1, 0x30, 0, 17, 0, 0, 0, .. new byte[17], .. body[158..]];
-                }
-                else
-                {
-                    BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(141), 5000);
-                }
+                BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(141), 5000);
 
                 grid.Simulator.Send(MessageId.ObjectUpdate, 104, body);
                 Assert.Null((await ExpectEventAsync<ObjectChangedEvent>(reader, _ => true)).Object.Kind);

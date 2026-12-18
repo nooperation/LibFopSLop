@@ -300,6 +300,15 @@ namespace LibFopSLop.Avalonia.World
 
         private static SculptImage DecodeSculptImage(ReadOnlySpan<byte> texture)
         {
+            // Grid sculpt maps are always JPEG2000 codestreams; anything else is a local file (LT2b), decoded like a local
+            // texture (PNG/JPEG/BMP/TGA, power-of-two scaled as LLLocalBitmap::decodeBitmap does).
+            if (Services.LocalImageDecoder.IsJpeg2000(texture) == false)
+            {
+                var local = Services.LocalImageDecoder.Decode(texture.ToArray())
+                    ?? throw new FormatException("SculptTextureDecodeFailed");
+                return new SculptImage(local.Width, local.Height, local.Rgba);
+            }
+
             try
             {
                 var image = Jpeg2000.Jpeg2000Decoder.DecodeRgba(texture);

@@ -157,6 +157,30 @@
               </StackPanel>
             </Border>
 
+            <Border x:Name="SculptPanel" Classes="panel" Padding="12" IsVisible="False">
+              <StackPanel Spacing="8">
+                <TextBlock Text="Sculpt" FontWeight="SemiBold" />
+                <Grid ColumnDefinitions="120,*,Auto,Auto" ColumnSpacing="6">
+                  <TextBlock Text="Sculpt texture" VerticalAlignment="Center" Classes="muted" />
+                  <TextBox x:Name="SculptTextureBox" Grid.Column="1" AutomationProperties.Name="Sculpt texture UUID" />
+                  <Button x:Name="SculptPickButton" Grid.Column="2" Content="Pick…" Click="OnSculptPickClick"
+                          AutomationProperties.Name="Pick sculpt texture" />
+                  <Button x:Name="SculptLocalButton" Grid.Column="3" Content="Local…" Click="OnSculptLocalClick"
+                          AutomationProperties.Name="Pick a local sculpt texture file" />
+                </Grid>
+                <WrapPanel Orientation="Horizontal">
+                  <TextBlock Text="Stitching" VerticalAlignment="Center" Classes="muted" Margin="0,0,8,8" />
+                  <ComboBox x:Name="SculptStitchBox" MinWidth="140" Margin="0,0,18,8" AutomationProperties.Name="Sculpt stitching type" />
+                  <CheckBox x:Name="SculptMirrorCheck" Content="Mirror" Margin="0,0,18,8" AutomationProperties.Name="Sculpt mirror" />
+                  <CheckBox x:Name="SculptInvertCheck" Content="Inside out" Margin="0,0,18,8" AutomationProperties.Name="Sculpt inside out" />
+                  <Button x:Name="ApplySculptButton" Content="Apply sculpt" Click="OnApplySculptClick" Margin="0,0,8,8"
+                          AutomationProperties.Name="Apply sculpt" />
+                </WrapPanel>
+                <TextBlock x:Name="SculptHintText" Classes="muted" TextWrapping="Wrap"
+                           Text="Pick Shape: Sculpted on the Object tab to turn a prim into a sculpt. A local texture is seen only in this viewer." />
+              </StackPanel>
+            </Border>
+
             <Border Classes="panel" Padding="12">
               <StackPanel Spacing="8">
                 <TextBlock Text="Shape parameters" FontWeight="SemiBold" />
@@ -299,27 +323,35 @@
                   <CheckBox x:Name="PbrDoubleSidedCheck" Grid.Column="6" Content="Double sided" Margin="0,18,0,0"
                             AutomationProperties.Name="PBR double sided" />
                 </Grid>
-                <Grid ColumnDefinitions="120,140,*,Auto" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="6">
+                <Grid ColumnDefinitions="120,140,*,Auto,Auto" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="6">
                   <TextBlock Text="Base color texture" VerticalAlignment="Center" Classes="muted" />
                   <ComboBox x:Name="PbrBaseColorTextureStateBox" Grid.Column="1" AutomationProperties.Name="PBR base color texture state" />
                   <TextBox x:Name="PbrBaseColorTextureBox" Grid.Column="2" AutomationProperties.Name="PBR base color texture UUID" />
                   <Button Grid.Column="3" Content="Pick…" Tag="BaseColor" Click="OnPbrPickTextureClick"
                           AutomationProperties.Name="Pick PBR base color texture" />
+                  <Button Grid.Column="4" Content="Local…" Tag="BaseColor" Click="OnPbrLocalTextureClick"
+                          AutomationProperties.Name="Pick a local PBR base color texture file" />
                   <TextBlock Grid.Row="1" Text="Normal texture" VerticalAlignment="Center" Classes="muted" />
                   <ComboBox x:Name="PbrNormalTextureStateBox" Grid.Row="1" Grid.Column="1" AutomationProperties.Name="PBR normal texture state" />
                   <TextBox x:Name="PbrNormalTextureBox" Grid.Row="1" Grid.Column="2" AutomationProperties.Name="PBR normal texture UUID" />
                   <Button Grid.Row="1" Grid.Column="3" Content="Pick…" Tag="Normal" Click="OnPbrPickTextureClick"
                           AutomationProperties.Name="Pick PBR normal texture" />
+                  <Button Grid.Row="1" Grid.Column="4" Content="Local…" Tag="Normal" Click="OnPbrLocalTextureClick"
+                          AutomationProperties.Name="Pick a local PBR normal texture file" />
                   <TextBlock Grid.Row="2" Text="Metallic/roughness" VerticalAlignment="Center" Classes="muted" />
                   <ComboBox x:Name="PbrMetallicTextureStateBox" Grid.Row="2" Grid.Column="1" AutomationProperties.Name="PBR metallic-roughness texture state" />
                   <TextBox x:Name="PbrMetallicTextureBox" Grid.Row="2" Grid.Column="2" AutomationProperties.Name="PBR metallic-roughness texture UUID" />
                   <Button Grid.Row="2" Grid.Column="3" Content="Pick…" Tag="Metallic" Click="OnPbrPickTextureClick"
                           AutomationProperties.Name="Pick PBR metallic-roughness texture" />
+                  <Button Grid.Row="2" Grid.Column="4" Content="Local…" Tag="Metallic" Click="OnPbrLocalTextureClick"
+                          AutomationProperties.Name="Pick a local PBR metallic-roughness texture file" />
                   <TextBlock Grid.Row="3" Text="Emissive texture" VerticalAlignment="Center" Classes="muted" />
                   <ComboBox x:Name="PbrEmissiveTextureStateBox" Grid.Row="3" Grid.Column="1" AutomationProperties.Name="PBR emissive texture state" />
                   <TextBox x:Name="PbrEmissiveTextureBox" Grid.Row="3" Grid.Column="2" AutomationProperties.Name="PBR emissive texture UUID" />
                   <Button Grid.Row="3" Grid.Column="3" Content="Pick…" Tag="Emissive" Click="OnPbrPickTextureClick"
                           AutomationProperties.Name="Pick PBR emissive texture" />
+                  <Button Grid.Row="3" Grid.Column="4" Content="Local…" Tag="Emissive" Click="OnPbrLocalTextureClick"
+                          AutomationProperties.Name="Pick a local PBR emissive texture file" />
                 </Grid>
                 <StackPanel Orientation="Horizontal" Spacing="8">
                   <Button x:Name="ApplyPbrButton" Content="Apply PBR" Click="OnPbrApplyClick" AutomationProperties.Name="Apply PBR material" />

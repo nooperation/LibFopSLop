@@ -88,6 +88,33 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
+        /// <summary>Drops every cached decode of one asset (all sculpt types and LODs), e.g. an edited local sculpt map.</summary>
+        public int Forget(Guid assetId)
+        {
+            lock (_gate)
+            {
+                var removed = 0;
+                List<AssetKey>? keys = null;
+                foreach (var key in _cache.Keys)
+                {
+                    if (key.AssetId == assetId)
+                    {
+                        (keys ??= []).Add(key);
+                    }
+                }
+
+                if (keys is not null)
+                {
+                    foreach (var key in keys)
+                    {
+                        removed += _cache.Remove(key) ? 1 : 0;
+                    }
+                }
+
+                return removed;
+            }
+        }
+
         /// <summary>Diagnostics: drops every decoded mesh so the next request re-downloads/decodes.</summary>
         public int ClearCache()
         {
@@ -196,8 +223,11 @@ namespace LibFopSLop.Avalonia.Services
                         SecondLifeGltfMeshDecoder.Decode(gltfAsset, buffers)).ConfigureAwait(false);
                 }
 
-                var sculptTexture = await DownloadAsync(() =>
-                    client.Inventory.GetTextureAsync(key.AssetId, timeout.Token), prioritize).ConfigureAwait(false);
+                // A local texture id (LT2b) builds from its file, as LLLocalBitmap feeds the sculpt fetch.
+                var sculptTexture = LocalTextureRegistry.Shared.TryGetPath(key.AssetId, out var localSculptPath)
+                    ? await File.ReadAllBytesAsync(localSculptPath, timeout.Token).ConfigureAwait(false)
+                    : await DownloadAsync(() =>
+                        client.Inventory.GetTextureAsync(key.AssetId, timeout.Token), prioritize).ConfigureAwait(false);
                 var decoded = await DecodeAsync(() =>
                     SecondLifeAssetMeshDecoder.DecodeSculptMap(sculptTexture, key.SculptType)).ConfigureAwait(false);
                 DiagnosticsHub.Record("geometry", "Decoded sculpt map.", new

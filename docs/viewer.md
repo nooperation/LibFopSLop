@@ -86,7 +86,7 @@ Opt-in and loopback-only (`127.0.0.1`); normal clients never open it.
 | --- | --- |
 | `/status` (`/`, `/health`) | Everything: `renderer.*` (frameTiming, stages, stagesAverage, gpuStages(Average), frameLoop, meshBuilds, drawStats, textureCache, loadTimeline, dynamicResolution, qualityResources), `runtime.window`, `timers`, `scene`, `camera`, movement, animations, objectCache. |
 | `/events` (`/logs`) | Event ring (`?after=&category=&count=`). Categories include `trace` (Trace warnings/GL problems), `frame-hitch`, `pointer`, `context-menu`, `neighbor`, `environment`, `gesture`, `manipulator`, `asset-cache`, `avatar-texture`, `renderer`. |
-| `/world`, `/objects`, `/object?id=\|localId=` | Scene summary; region object list (`owned=1`, `worn=1`, `observed=1`); one object's full wire + scene state (volume params, TextureEntry faces, glTF overrides, composed `faceMaterials`, skin). |
+| `/world`, `/objects`, `/object?id=\|localId=` | Scene summary; region object list (`owned=1`, `worn=1`, `observed=1`; observed rows also filter `click=Sit` and `near=x,y,z,r` (region-local, neighbours included) and report `clickAction`/`regionHandle`); one object's full wire + scene state (volume params, TextureEntry faces, glTF overrides, composed `faceMaterials`, skin). |
 | `/avatars` | Render tier per avatar (`self/full/impostor/proxy/none`), `clouded`, `jelly`, `hidden`, `renderMode`, hover/`renderRoot`; `worn=1` lists worn objects with composed face slots; `complexity=1` adds ARC-style costs and surface area. |
 | `/animations`, `/animation?id=`, `/pose`, `/skeleton?id=`, `/overrides`, `/lookat`, `/animesh`, `/gestures` | Signaled vs played animation sets (`walkAdjust`: LLWalkAdjustMotion active/`walkSpeed`/`adjustedSpeed`; `idle`: procedural motion `flags`, `pixelArea`, `flyRoll`, `targetingDegrees`, torso/chest priorities claimed; `stand`: LLKeyframeStandMotion `standId`/`frame`/`solved`, per-foot `leftDrop`/`rightDrop` below the keyframe ankle, scene-frame `footPlane`; `fall`: standup `easeIn`/`tiltDegrees`), `.anm` header/constraints, blended sample, composed skeleton, joint overrides, LOOK_AT rows, animesh states, active gestures. |
 | `/nativememory?top=` | Process commit attribution without external tools: committed private/mapped/image bytes, GC committed, Win32 heaps (`HeapSummary`), the remaining VirtualAlloc commit (on integrated GPUs mostly D3D resources), size buckets, the largest allocations, and a GL buffer census (`glBuffers`: every live buffer object sized on the render thread; null when no frame renders within 5 s). |
@@ -104,7 +104,7 @@ their value. Main groups:
 
 - **Navigation/UI:** `selectWorld`, `selectChat`, `activateWindow`, `key` (raises a real Avalonia key event;
   `sourceId`/`sourceName` retarget), `uiFocus`, `composer`, `worldChat`, `sendChat`, `say`, `hitTest`,
-  `gamepad` (`lx`/`ly`/`rx`/`ry` in [-1, 1] with +y pushed up, `lt`/`rt` in [0, 1], `buttons` comma list, `durationMs`, `release`; injects through the real translation; `gamepad` events), `localTexture` (`add` file path, `remove` world/tracking id, `check` runs one heartbeat, `probe:true` self-cleaning live check; `local-texture`/`local-texture-probe` events), `emojiComplete` (`target` chat|world, `text` sets the box with the caret at the end, `key` down/up/left/right/home/end/pageup/pagedown/enter/escape; `emoji-complete` events), `emojiPicker` (`target` chat|world opens the picker for that composer, `search`, `pick:"first"`, `keepOpen`,
+  `gamepad` (`lx`/`ly`/`rx`/`ry` in [-1, 1] with +y pushed up, `lt`/`rt` in [0, 1], `buttons` comma list, `durationMs`, `release`; injects through the real translation in the current mode (avatar, mouselook, cursor or flycam); the `gamepad` event carries mode, held controls, turn rates and mouse buttons; needs a connected session; simulated clicks only fire while the viewer is foreground), `gameControl` (read-only GameControlData snapshot: `regionEnabled` from the GameControlEnabled feature, `sent`, `nextPacket`, mode, canonical and semantic axes/buttons, `resendMs`; `send:true|false` sets the GameControlToServer preference; `game-control` events; the `gamepad` event also carries it), `localTexture` (`add` file path, `remove` world/tracking id, `check` runs one heartbeat, `probe:true` self-cleaning live check; `local-texture`/`local-texture-probe` events), `emojiComplete` (`target` chat|world, `text` sets the box with the caret at the end, `key` down/up/left/right/home/end/pageup/pagedown/enter/escape; `emoji-complete` events), `emojiPicker` (`target` chat|world opens the picker for that composer, `search`, `pick:"first"`, `keepOpen`,
   `close`; `emoji-picker` events carry the filter, match/row/tab counts, usage counts and both composer texts).
 - **Pointer/camera:** `press`/`move`/`release`/`wheel` (with `modifiers`, `clickCount:2`), `rectSelect`,
   `orbit`, `zoom`, `resetCamera`, `focusCamera`, `cameraPose`, `look`, `zoomObject`, `fieldOfView`,
@@ -114,7 +114,7 @@ their value. Main groups:
   `setObjectPermission`, `setObjectSale`, `shapeParams`, `pbrOverride`, `objectMotion`, `objectState`,
   `objectFlags`, `textureEntry`, `showObjectProperties`, `openObjects`.
 - **Movement/teleport:** `walk`, `turn`, `playAnimation` (`id`, `playing`; signals a self animation such as a
-  built-in gun aim through AgentAnimation), `stopWalking`, `stand`, `sitGround`, `teleport`, `teleportLocal`,
+  built-in gun aim through AgentAnimation), `stopWalking`, `stand`, `sitGround`, `sitOn` (`id`, optional `x`/`y`/`z` prim-frame offset, `settleMs`; returns the seat-local pose, parent, parent world position, rendered root and last sit response; `seating` events), `walkTo` (`x`,`y`,`z` client autopilot), `sculpt` (`id` plus `make:true`, or `texture`+`type`, or `kind`: Sculpted base type, sculpt entry or preset; records a `sculpt` event with readback and built map size), `teleport`, `teleportLocal`,
   `teleportRegion`, `teleportRegionByName`, `hoverHeight` (`height`; `ui: true` drives the View panel slider:
   local preview, then one AgentPreferences send 400 ms after the last change; records `hover-height` events),
   `away`.
@@ -172,6 +172,7 @@ their value. Main groups:
   opaque list: overdraw bounds), `shaderVariants` (`enabled`, `sticky`), `whiteMaps` (`enabled`; false binds
   opaque-white base/specular/emissive/occlusion maps like any texture instead of leaving them unbound), `textureStorage`, `shadowStaticCache`,
   `uiThreadPriority` (`priority`: normal, aboveNormal, highest), `hud`, `hoverText`,
+  `sound-trigger` events (collision sounds and the agent's own SoundTriggers, played or with a `dropped` reason),
   `audio` (in-world audio engine state: output open/error, triggered/dropped counts, the output peak since the
   previous call, mixer voices, clip cache and each source's sound/category/gain/distance/priority/channel;
   `play` with a sound id plays it at `position` [x,y,z] (scene) or 3 m ahead of the listener, `ui` as a UI sound;

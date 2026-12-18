@@ -5653,6 +5653,32 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
+        /// <summary>
+        /// Objects whose geometry (sculpt map or mesh) is one of <paramref name="assetIds"/>. A full walk, meant for rare
+        /// events such as a local sculpt file changing (LT2b), never per frame.
+        /// </summary>
+        public void CollectObjectsWithGeometry(IReadOnlySet<Guid> assetIds, List<WorldSceneObject> destination)
+        {
+            ArgumentNullException.ThrowIfNull(assetIds);
+            ArgumentNullException.ThrowIfNull(destination);
+            destination.Clear();
+            if (assetIds.Count == 0)
+            {
+                return;
+            }
+
+            lock (_gate)
+            {
+                foreach (var worldObject in _objects.Values)
+                {
+                    if (worldObject.GeometryAssetId != Guid.Empty && assetIds.Contains(worldObject.GeometryAssetId))
+                    {
+                        destination.Add(worldObject);
+                    }
+                }
+            }
+        }
+
         public bool IsCurrent(long revision, long generation)
         {
             lock (_gate)
@@ -6114,17 +6140,32 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
+        /// <summary>Integrates the held free-fly keys for one frame; see the analog overload.</summary>
+        public void ApplyFlycamInput(WorldFlycamInput input, float deltaSeconds) => ApplyFlycamInput(input, default, deltaSeconds);
+
         /// <summary>
-        /// Integrates the held free-fly controls for one frame at the official rates
-        /// (LLAgentCamera::updateFlycam: MAX_FLYCAM_SPEED 10 m/s, yaw 0.9 rad/s, pitch 0.75 rad/s).
+        /// Integrates one free-fly frame (LLAgentCamera::updateFlycam + LLFlycam::integrate, llflycam.cpp): each channel is
+        /// the held keys plus the analog axes, clamped to [-1, 1]; translation is 10 m/s per channel in the camera frame
+        /// (not normalized, so diagonals are faster, as upstream); yaw 0.9 and pitch 0.75 rad/s scaled by view / 60 degrees;
+        /// zoom sweeps the 5-175 degree range in 5 s; the frame time is capped at 0.2 s.
         /// </summary>
-        public void ApplyFlycamInput(WorldFlycamInput input, float deltaSeconds)
+        public void ApplyFlycamInput(WorldFlycamInput input, in WorldFlycamAxes analog, float deltaSeconds)
         {
-            if (float.IsFinite(deltaSeconds) == false || deltaSeconds <= 0 || input == WorldFlycamInput.None)
+            if (float.IsFinite(deltaSeconds) == false || deltaSeconds <= 0 || (input == WorldFlycamInput.None && analog.IsZero))
             {
                 return;
             }
 
+            static float Channel(WorldFlycamInput input, WorldFlycamInput positive, WorldFlycamInput negative, float analog) =>
+                Math.Clamp(((input & positive) != 0 ? 1f : 0f) - ((input & negative) != 0 ? 1f : 0f) + (float.IsFinite(analog) ? analog : 0f), -1f, 1f);
+
+            deltaSeconds = MathF.Min(deltaSeconds, 0.2f);
+            var dolly = Channel(input, WorldFlycamInput.Forward, WorldFlycamInput.Backward, analog.Dolly);
+            var truck = Channel(input, WorldFlycamInput.Left, WorldFlycamInput.Right, analog.Truck);
+            var boom = Channel(input, WorldFlycamInput.Up, WorldFlycamInput.Down, analog.Boom);
+            var yaw = Channel(input, WorldFlycamInput.YawLeft, WorldFlycamInput.YawRight, analog.Pan);
+            var pitch = Channel(input, WorldFlycamInput.PitchUp, WorldFlycamInput.PitchDown, analog.Tilt);
+            var zoom = Math.Clamp(float.IsFinite(analog.Zoom) ? analog.Zoom : 0f, -1f, 1f);
             lock (_gate)
             {
                 if (_flycam == false)
@@ -6135,33 +6176,32 @@ namespace LibFopSLop.Avalonia.World
                 const float MaximumSpeed = 10f;
                 const float YawRate = 0.9f;
                 const float PitchRate = 0.75f;
-                var yaw = ((input & WorldFlycamInput.YawLeft) != 0 ? 1f : 0f)
-                    - ((input & WorldFlycamInput.YawRight) != 0 ? 1f : 0f);
+                const float FullZoomPeriod = 5f;
+                var viewScale = _flycamFieldOfView / DefaultFieldOfView;
                 if (yaw != 0)
                 {
-                    _flycamYaw = MathF.IEEERemainder(_flycamYaw + yaw * YawRate * deltaSeconds, MathF.Tau);
+                    _flycamYaw = MathF.IEEERemainder(_flycamYaw + yaw * YawRate * viewScale * deltaSeconds, MathF.Tau);
                 }
 
-                var pitch = ((input & WorldFlycamInput.PitchUp) != 0 ? 1f : 0f)
-                    - ((input & WorldFlycamInput.PitchDown) != 0 ? 1f : 0f);
                 if (pitch != 0)
                 {
-                    _flycamPitch = Math.Clamp(_flycamPitch + pitch * PitchRate * deltaSeconds, -MaximumOrbitPitch, MaximumOrbitPitch);
+                    _flycamPitch = Math.Clamp(_flycamPitch + pitch * PitchRate * viewScale * deltaSeconds, -MaximumOrbitPitch, MaximumOrbitPitch);
                 }
 
-                var forward = FlycamForward();
-                var right = Vector3.Cross(forward, Vector3.UnitZ);
-                right = right.LengthSquared() < 0.000001f ? Vector3.UnitY : Vector3.Normalize(right);
-                var up = Vector3.Normalize(Vector3.Cross(right, forward));
-                var velocity = forward * (((input & WorldFlycamInput.Forward) != 0 ? 1f : 0f) - ((input & WorldFlycamInput.Backward) != 0 ? 1f : 0f))
-                    + right * (((input & WorldFlycamInput.Right) != 0 ? 1f : 0f) - ((input & WorldFlycamInput.Left) != 0 ? 1f : 0f))
-                    + up * (((input & WorldFlycamInput.Up) != 0 ? 1f : 0f) - ((input & WorldFlycamInput.Down) != 0 ? 1f : 0f));
-                if (velocity.LengthSquared() > 1f)
+                if (zoom != 0)
                 {
-                    velocity = Vector3.Normalize(velocity);
+                    _flycamFieldOfView = ClampFieldOfView(
+                        _flycamFieldOfView - deltaSeconds * zoom * (MaximumFieldOfView - MinimumFieldOfView) / FullZoomPeriod);
                 }
 
-                _flycamEye += velocity * (MaximumSpeed * deltaSeconds);
+                if (dolly != 0 || truck != 0 || boom != 0)
+                {
+                    var forward = FlycamForward();
+                    var right = Vector3.Cross(forward, Vector3.UnitZ);
+                    right = right.LengthSquared() < 0.000001f ? Vector3.UnitY : Vector3.Normalize(right);
+                    var up = Vector3.Normalize(Vector3.Cross(right, forward));
+                    _flycamEye += (forward * dolly - right * truck + up * boom) * (MaximumSpeed * deltaSeconds);
+                }
             }
         }
 

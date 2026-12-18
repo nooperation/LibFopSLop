@@ -137,6 +137,9 @@ public partial class MainWindow : Window
         _hoverTipRefreshTimer.Tick += (_, _) => RefreshHoverTip();
         AddHandler(KeyDownEvent, OnWindowKeyDown, RoutingStrategies.Tunnel);
         AddHandler(KeyUpEvent, OnWindowKeyUp, RoutingStrategies.Tunnel);
+        // After the movement handlers, including handled keys: held movement keys feed GameControlData (JS4).
+        AddHandler(KeyDownEvent, (_, _) => SubmitGameControl(), RoutingStrategies.Tunnel, handledEventsToo: true);
+        AddHandler(KeyUpEvent, (_, _) => SubmitGameControl(), RoutingStrategies.Tunnel, handledEventsToo: true);
         // Auto-replace runs after the TextBox has inserted the typed text, like LLTextEditor::addChar (:1246).
         Composer.AddHandler(TextInputEvent, OnChatTextInput, RoutingStrategies.Bubble, handledEventsToo: true);
         WorldChatComposer.AddHandler(TextInputEvent, OnChatTextInput, RoutingStrategies.Bubble, handledEventsToo: true);
@@ -2024,6 +2027,7 @@ public partial class MainWindow : Window
         if (hadHolds)
         {
             _viewModel?.ReleaseMovementHolds();
+            SubmitGameControl();
         }
     }
 

@@ -486,6 +486,17 @@ namespace LibFopSLop.Avalonia.ViewModels
                 case CollisionAlertEvent collisionAlert:
                     HandleCollisionAlert(collisionAlert);
                     break;
+                case AvatarSitResponseEvent sitResponse:
+                    LastSitResponse = new
+                    {
+                        objectId = sitResponse.ObjectId,
+                        autoPilot = sitResponse.AutoPilot,
+                        position = new[] { sitResponse.Position.X, sitResponse.Position.Y, sitResponse.Position.Z },
+                        rotation = new[] { sitResponse.Rotation.X, sitResponse.Rotation.Y, sitResponse.Rotation.Z, sitResponse.Rotation.W },
+                        forceMouselook = sitResponse.ForceMouselook,
+                    };
+                    DiagnosticsHub.Record("seating", "Sit response.", LastSitResponse);
+                    break;
                 case SoundTriggeredEvent soundTrigger:
                     HandleSoundTrigger(soundTrigger.Sound);
                     break;

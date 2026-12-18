@@ -94,8 +94,12 @@ namespace LibFopSLop.Avalonia.Tests
             Assert.Equal(1, await registry.Heartbeat());
             Assert.Equal((firstId, unit.WorldId), Assert.Single(swaps));
             Assert.NotEqual(firstId, unit.WorldId);
-            Assert.False(registry.IsLocal(firstId));
+            // LT2: the retired id keeps resolving to the edited file so faces the swap could not rewrite reload it.
+            Assert.True(registry.IsLocal(firstId));
+            Assert.True(registry.TryGetPath(firstId, out var retiredPath));
+            Assert.Equal(Path.GetFullPath(path), retiredPath);
             Assert.True(registry.IsLocal(unit.WorldId));
+            Assert.Equal([firstId, unit.WorldId], registry.AllWorldIds(unit));
             Assert.Equal(32, unit.Width);
 
             File.Delete(path);
@@ -105,6 +109,11 @@ namespace LibFopSLop.Avalonia.Tests
             Assert.True(registry.Remove(unit.TrackingId));
             Assert.Equal(Guid.Empty, swaps[^1].New);
             Assert.False(registry.IsLocal(unit.WorldId));
+            Assert.False(registry.IsLocal(firstId));
+            // Every id the removed unit had now shows the default texture (LL_LOCAL_REPLACE_ON_DEL).
+            Assert.True(registry.IsRemoved(firstId));
+            Assert.True(registry.IsRemoved(unit.WorldId));
+            Assert.False(registry.IsRemoved(Guid.NewGuid()));
         }
 
         [Fact]
@@ -125,6 +134,28 @@ namespace LibFopSLop.Avalonia.Tests
             var (rejected, error) = await registry.AddAsync(Path.Combine(_directory, "c.txt"));
             Assert.Null(rejected);
             Assert.NotNull(error);
+        }
+
+        [Fact]
+        public void LocalSculptMapsDecodeBottomUpLikeGridMaps()
+        {
+            // LT2b: a non-JPEG2000 sculpt map is a local file; the map stores rows bottom-up (LLImageRaw order).
+            using var bitmap = new SKBitmap(32, 32, SKColorType.Rgba8888, SKAlphaType.Unpremul);
+            bitmap.Erase(SKColors.Blue);
+            for (var x = 0; x < 32; x++)
+            {
+                bitmap.SetPixel(x, 0, SKColors.Red);
+            }
+
+            using var image = SKImage.FromBitmap(bitmap);
+            using var data = image.Encode(SKEncodedImageFormat.Png, 100);
+            var mesh = LibFopSLop.Avalonia.World.SecondLifeAssetMeshDecoder.DecodeSculptMap(data.ToArray(), 1);
+            var map = Assert.IsType<LibFopSLop.Avalonia.World.WorldSculptMap>(mesh.SculptMap);
+            Assert.Equal((32, 32), (map.Width, map.Height));
+            var topImageRow = (map.Height - 1) * map.Width * 4;
+            Assert.Equal(255, map.Rgba[topImageRow]);
+            Assert.Equal(0, map.Rgba[0]);
+            Assert.Equal(255, map.Rgba[2]);
         }
 
         private static byte[] Png(int width, int height, SKColor color)

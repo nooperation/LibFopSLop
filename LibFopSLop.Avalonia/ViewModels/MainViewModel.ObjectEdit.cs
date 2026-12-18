@@ -669,6 +669,46 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        /// <summary>The Object tab's Sculpted base type: sculpt volume parameters, then the default sculpt entry.</summary>
+        public async Task<ObjectEditOutcome> MakeObjectSculptedAsync(Guid objectId)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return new ObjectEditOutcome(false, Error: "Not connected.");
+            }
+
+            try
+            {
+                await client.Objects.MakeSculptedAsync(objectId, null, _sessionLifetime.Token).ConfigureAwait(true);
+                return CompleteEditAction("sculpt", [objectId], null);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                return CompleteEditAction("sculpt", [objectId], exception.Message);
+            }
+        }
+
+        /// <summary>LLPanelObject::sendSculpt: replaces the sculpt entry (map, stitching, mirror, inside out).</summary>
+        public async Task<ObjectEditOutcome> ApplyObjectSculptAsync(Guid objectId, ObjectSculpt sculpt)
+        {
+            var client = _session.Client;
+            if (client is null)
+            {
+                return new ObjectEditOutcome(false, Error: "Not connected.");
+            }
+
+            try
+            {
+                await client.Objects.SetSculptAsync(objectId, sculpt, _sessionLifetime.Token).ConfigureAwait(true);
+                return CompleteEditAction("sculpt", [objectId], null);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                return CompleteEditAction("sculpt", [objectId], exception.Message);
+            }
+        }
+
         /// <summary>Re-sends the full volume parameter block, as the official shape spin controls do.</summary>
         public async Task<ObjectEditOutcome> ApplyObjectShapeParametersAsync(
             Guid objectId,
