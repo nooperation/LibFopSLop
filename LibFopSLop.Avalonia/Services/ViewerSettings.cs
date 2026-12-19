@@ -134,8 +134,8 @@ namespace LibFopSLop.Avalonia.Services
         /// </summary>
         public int? RenderDefaultsRevision { get; set; }
 
-        /// <summary>1: WorldTonemap (RenderHDREnabled) defaults to on.</summary>
-        public const int CurrentRenderDefaultsRevision = 1;
+        /// <summary>1: WorldTonemap (RenderHDREnabled) defaults to on. 2: LogChat defaults to on (CL1).</summary>
+        public const int CurrentRenderDefaultsRevision = 2;
 
         /// <summary>
         /// Anti-aliasing mode: 0 = none, 1 = FXAA (this client's historical post pass), 2 = SMAA
@@ -455,7 +455,11 @@ namespace LibFopSLop.Avalonia.Services
 
         // Chat
         public bool SendTypingIndicators { get; set; } = true;
-        public bool LogChat { get; set; }
+        /// <summary>
+        /// Keep nearby/IM transcripts and the conversation log on disk. On by default, as the official per-account
+        /// defaults are (<c>KeepConversationLogTranscripts</c> 2, <c>LogNearbyChat</c> 1).
+        /// </summary>
+        public bool LogChat { get; set; } = true;
 
         // Audio (official settings.xml defaults; audio_update_volume, llvieweraudio.cpp:403-470)
         public double AudioLevelMaster { get; set; } = 1.0;
@@ -619,9 +623,16 @@ namespace LibFopSLop.Avalonia.Services
         /// </summary>
         internal static void MigrateRenderDefaults(ViewerSettings settings)
         {
-            if ((settings.RenderDefaultsRevision ?? 0) < 1)
+            var revision = settings.RenderDefaultsRevision ?? 0;
+            if (revision < 1)
             {
                 settings.WorldTonemap = true;
+            }
+
+            if (revision < 2)
+            {
+                // Files from before revision 2 stored the old off default for transcripts.
+                settings.LogChat = true;
             }
 
             settings.RenderDefaultsRevision = CurrentRenderDefaultsRevision;

@@ -3,6 +3,46 @@
 
 # World renderer TODO
 
+## Animesh control-avatar gaps (done 2026-12-19)
+
+- **Whole linkset skinned.** `UpdateAnimeshPalettes` collects the linkset (`WorldScene.CollectLinksetMembers`, no
+  allocation) and builds one pose per control avatar with the joint overrides of every rigged member
+  (`addAttachmentOverridesForObject` recurses into children, `llvoavatar.cpp:6878-6886`), then a palette per rigged
+  member. Rigged children are placed by the linkset root, as the control avatar follows `mRootVolp`
+  (`llcontrolavatar.cpp:199-240`): `SecondLifeCoordinates.FindLinksetRoot` feeds `ResolveAnimeshRootTransform`
+  (region) and the worn dynamic-mesh branch, and `CaptureDynamicBuild` keeps an unrigged worn root's local
+  transform when a child has a palette.
+- **Default pose.** An animated-object root gets a playback when it enters the scene with the flag set
+  (`TrackAnimatedMeshRoot`, a lock-free set so ordinary updates never take `_avatarStateLock`), and keeps it when
+  the signalled set empties; with no loaded motion it is skinned in the default pose instead of staying in the
+  static build or on the wearer's skeleton. Clearing the flag, or the object leaving the scene with nothing
+  signalled, drops it.
+- **Constraint fixups.** `AnimeshConstraints` ports `getNewConstraintFixups` (`llcontrolavatar.cpp:100-155`,
+  MaxLegalOffset 3 m, MaxLegalSize 64 m). Extents are the pelvis padded by 0.25 m stretched by each rigged joint's
+  box (`calculateSpatialExtents` box detail 3, `llvoavatar.cpp:1413-1580`); per-joint mesh boxes are cached per
+  decoded mesh, so an update only moves 8 corners per joint. The scale and the pull-back translation are baked into
+  the palettes (no render cost); worn objects get the scale limit only. Differences: extents are this update's, not
+  the previous frame's; the box is measured in the root's rotated frame. `/animesh` reports `riggedMembers`,
+  `constraintTranslation` and `constraintScale`.
+- Live in Dore (2026-12-19): badcoder's worn companion has two rigged prims; `/animesh` showed `riggedMembers:2`,
+  `animated:true`, 99 palette joints, no fixups, and the capture draws both parts together beside the avatar. The
+  palette update allocates about 13 KB per 15 Hz update for that object (two fresh 99-joint palettes for the
+  immutable snapshot). The default pose and the fixups were checked by unit tests only (no unsignalled or
+  oversized animesh in Ahern/Dore). Tests: `AnimeshGeometryTests` (child placed by the root, fixups, extents).
+
+## Built-in away/breathe/head-rot animations (closed 2026-12-19, no change needed)
+
+- The open item assumed the official viewer builds these from local BVH files. It does not: the official source has
+  no `.bvh` files, `app_settings/viewerart.xml` only maps names to asset UUIDs, and `llbvhloader.cpp` is used only for
+  uploads. `ANIM_AGENT_AWAY` has no registered motion (`llvoavatar.cpp:1236-1290`), so `LLCharacter::startMotion`
+  creates a plain `LLKeyframeMotion` that fetches the asset; when the fetch fails the motion goes to its error state
+  and is not played (`llkeyframemotion.cpp:580-612`).
+- The public asset CDN refuses `?animatn_id=` for away (`fd037134-…`), breathe_rot (`4c5a103e-…`) and do-not-disturb
+  (`efcf670c-…`) with HTTP 403, while dance1 and stand return 200 (2026-12-19). breathe_rot and head_rot are
+  procedural (`LLBreatheMotionRot`, `LLHeadRotMotion`) and do-not-disturb is an `LLNullMotion`; ours are
+  `SecondLifeIdleMotions` and `SecondLifeHeadMotion`. An away avatar keeping its base pose therefore matches the
+  official viewer, and the approved BVH bundling is not needed.
+
 ## Performance: draw-submission cost model, static arena and auto alpha masks (2026-12-15)
 
 Where the per-frame submit time actually goes, measured live in Ahern (Debug, ANGLE/D3D11, temporary
@@ -5561,3 +5601,37 @@ workers, with summed pack time varying about 3x. London City, 60 s from `selectW
 - Result: pack 137 -> 41 us and object loop 259 -> 145 us per tessellated object. The runs were not throttle
   matched (processor performance 62% vs 111%), but pack relative to tessellation in the same run fell from 1.12x
   to 0.39x. What remains of pack is the vertex write and run scan.
+
+### Worn animesh live check: placement, prim scale and joint overrides (2026-12-19)
+
+Checked on badcoder's "Tiny Donkey Companion (Add)": a mesh pet worn on Avatar Center (point 40) at
+(0, 0.73, -1.02) with prim scale (0.63, 0.40, 0.88), ExtendedMesh flag 1 and a 99-joint full rig with alternate
+inverse binds. Compared with the official viewer's capture (`agent-temp/meshpet/meshpet.jpg`), three bugs showed:
+
+- **The prim scale squashed the skin.** Rigged vertices were placed with `scale * rigid * root`.
+  LLControlAvatar::matchVolumeTransform never applies the prim scale. For an attachment it puts the control avatar root
+  at `joint_pos + joint_rot*obj_pos` with `obj_rot*joint_rot` (`llcontrolavatar.cpp:176-197`). For a region object it
+  puts the root at `vol_pos` with `bind_rot*obj_rot` (`:203-246`). Worn animesh now uses `rigidLocal * root`. Region
+  animesh uses `SecondLifeCoordinates.ResolveAnimeshRootTransform`, which applies the bind shape's unscaled rotation,
+  then the object's rigid transform. The donkey went from a stretched stick figure to its proper shape.
+- **The wearer took the pet's joint overrides.** `CollectAvatarJointOverrides` took every worn rigged mesh, so the
+  donkey's 98 bone positions (mPelvis at 0.165, …) rebuilt badcoder's skeleton: a hunched child-sized avatar. Attached
+  animated objects affect only their own control avatar (`llvoavatar.cpp:6723-6727`). The new
+  `WorldSceneObject.IsAnimatedMesh` (from ExtraParams ExtendedMesh) marks the root, and
+  `MainViewModel.IsInWornAnimatedLinkset` keeps the root and its children out of the wearer's overrides and their
+  signature. The wearer now has 0 overrides.
+- **The animesh pose had no overrides of its own.** The control avatar applies its root volume's overrides
+  (`llvoavatar.cpp:6698-6708`). The animesh pose now uses
+  `SecondLifeJointOverrides.Build` over the root mesh, cached per playback until the mesh or skin changes.
+- Result: the donkey stands on the ground 0.73 m to badcoder's left at about hip height and animates (99-joint
+  palette, 1 animation loaded), as in the official capture. `/animesh` rows gained `missingAnimations`,
+  `hasPlayback`, `paletteUpdates`, `skinnedBounds` (skeleton space) and `attachmentWorldPosition`. `/object` gained
+  `extendedMeshFlags` and `scene.isAnimatedMesh`.
+- Tests: `AnimeshGeometryTests.WornAnimeshSkinsWithoutThePrimScale`,
+  `RegionAnimeshSkinsWithoutThePrimScaleAndTurnsByTheBindShapeRotation` and
+  `AnAnimatedWornLinksetIsLeftOutOfTheWearersJointOverrides`.
+- Also changed: region entry no longer clears every animesh playback. The clear-and-reseed reseeded the same set, and
+  it would have dropped every signal if the reseed threw before the session counted as connected.
+- Gotcha: a viewer that has not had `selectWorld` runs no animation tick (`timers.worldViewVisible` false,
+  `animationTicks` 0), so an animesh looks stuck with `paletteUpdates` 0.
+

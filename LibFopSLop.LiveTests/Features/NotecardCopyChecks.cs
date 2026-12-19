@@ -44,13 +44,9 @@ namespace LibFopSLop.LiveTests.Features
                 }
 
                 var description = source.Description ?? string.Empty;
-                var raw = BuildEmbeddedItemBlock(source.Id, folder.Id, assetId, agent, source.Name, description,
-                    DateTimeOffset.UtcNow.ToUnixTimeSeconds());
-                var embedded = new NotecardEmbeddedItem(source.Id, folder.Id, assetId, "landmark", "landmark", source.Name, description, 0)
-                {
-                    Raw = raw,
-                };
-                var notecardAsset = NotecardCodec.Encode("LibFopSLop notecard embedding probe\n", [embedded]);
+                var embedded = NotecardCodec.CreateEmbeddedItem(0, source.Id, folder.Id, assetId, "landmark", "landmark", source.Name,
+                    description, agent, agent, 0x7FFFFFFF, 0x7FFFFFFF, 0x7FFFFFFF, creationDate: DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+                var notecardAsset = NotecardCodec.Encode("LibFopSLop notecard embedding probe " + embedded.Character + "\n", [embedded]);
                 var notecard = await client.Inventory.CreateNotecardAsync(
                     folder.Id, $"LibFopSLop notecard carrier {stamp}", "CopyInventoryFromNotecard probe", token);
                 await client.Inventory.SaveNotecardAssetAsync(notecard.Id, notecardAsset, token);
@@ -146,43 +142,6 @@ namespace LibFopSLop.LiveTests.Features
                     }
                 }
             }
-        }
-
-        /// <summary>Writes the legacy inv_item block the way LLNotecard/LLInventoryItem export it.</summary>
-        private static byte[] BuildEmbeddedItemBlock(Guid itemId, Guid parentId, Guid assetId, Guid agent, string name, string description, long creationDate)
-        {
-            var text = new StringBuilder();
-            text.Append("ext char index 0\n");
-            text.Append("inv_item\t0\n");
-            text.Append("{\n");
-            text.Append($"\titem_id\t{itemId:D}\n");
-            text.Append($"\tparent_id\t{parentId:D}\n");
-            text.Append("\tpermissions 0\n");
-            text.Append("\t{\n");
-            text.Append("\t\tbase_mask\t7fffffff\n");
-            text.Append("\t\towner_mask\t7fffffff\n");
-            text.Append("\t\tgroup_mask\t00000000\n");
-            text.Append("\t\teveryone_mask\t00000000\n");
-            text.Append("\t\tnext_owner_mask\t7fffffff\n");
-            text.Append($"\t\tcreator_id\t{agent:D}\n");
-            text.Append($"\t\towner_id\t{agent:D}\n");
-            text.Append($"\t\tlast_owner_id\t{agent:D}\n");
-            text.Append("\t\tgroup_id\t00000000-0000-0000-0000-000000000000\n");
-            text.Append("\t}\n");
-            text.Append($"\tasset_id\t{assetId:D}\n");
-            text.Append("\ttype\tlandmark\n");
-            text.Append("\tinv_type\tlandmark\n");
-            text.Append("\tflags\t00000000\n");
-            text.Append("\tsale_info\t0\n");
-            text.Append("\t{\n");
-            text.Append("\t\tsale_type\tnot\n");
-            text.Append("\t\tsale_price\t0\n");
-            text.Append("\t}\n");
-            text.Append($"\tname\t{name.Replace("|", " ", StringComparison.Ordinal)}|\n");
-            text.Append($"\tdesc\t{description.Replace("|", " ", StringComparison.Ordinal)}|\n");
-            text.Append($"\tcreation_date\t{creationDate}\n");
-            text.Append("}\n");
-            return Encoding.UTF8.GetBytes(text.ToString());
         }
     }
 }

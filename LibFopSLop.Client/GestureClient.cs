@@ -62,6 +62,10 @@ namespace LibFopSLop.Client
         private readonly object _gate = new();
         private readonly List<Playback> _playbacks = [];
         private ActiveGesture[] _active = [];
+
+        // Parsed gestures by item id, so a refresh after one activation re-downloads only the new gesture (each load
+        // is an item read plus an asset download, serialized with notecards: ~1 s apiece). Saves drop their entry.
+        private readonly Dictionary<Guid, ActiveGesture> _parsed = [];
         private bool _loaded;
         private volatile bool _loading;
 
@@ -154,16 +158,7 @@ namespace LibFopSLop.Client
                     cancellationToken.ThrowIfCancellationRequested();
                     try
                     {
-                        var (item, assetId, gesture) = await _client.Inventory.GetGestureItemAsync(itemId, cancellationToken).ConfigureAwait(false);
-                        loaded.Add(new ActiveGesture(
-                            itemId,
-                            assetId,
-                            item.Name,
-                            gesture.Trigger,
-                            gesture.ReplaceText,
-                            gesture.Key,
-                            gesture.Mask,
-                            gesture.Steps));
+                        loaded.Add(await LoadOneAsync(itemId, cancellationToken).ConfigureAwait(false));
                     }
                     catch (Exception error) when (error is not OperationCanceledException)
                     {
@@ -184,6 +179,90 @@ namespace LibFopSLop.Client
                 _loading = false;
                 _loadGate.Release();
             }
+        }
+
+        /// <summary>
+        /// Loads one gesture that was just activated and adds it to <see cref="Active"/> without reloading the rest, so
+        /// it can play at once (<c>LLGestureMgr::setGestureLoadedCallback</c> → <c>playGesture</c>, as the inventory's
+        /// Play does for an inactive gesture). A later <see cref="RefreshActiveAsync"/> settles the full set.
+        /// </summary>
+        public async Task<ActiveGesture> LoadActivatedAsync(Guid itemId, CancellationToken cancellationToken = default)
+        {
+            var gesture = await LoadOneAsync(itemId, cancellationToken).ConfigureAwait(false);
+            lock (_gate)
+            {
+                // A new array: readers hold Active as a stable snapshot.
+                var index = Array.FindIndex(_active, active => active.ItemId == itemId);
+                if (index >= 0)
+                {
+                    var copy = (ActiveGesture[])_active.Clone();
+                    copy[index] = gesture;
+                    _active = copy;
+                }
+                else
+                {
+                    _active = [.. _active, gesture];
+                }
+            }
+
+            return gesture;
+        }
+
+        /// <summary>The parsed copy of a gesture this client has loaded, or null (for the session's similar-gesture check).</summary>
+        internal Protocol.GestureFile? FindParsed(Guid itemId)
+        {
+            lock (_gate)
+            {
+                return _parsed.TryGetValue(itemId, out var gesture)
+                    ? new Protocol.GestureFile(gesture.Key, gesture.Mask, gesture.Trigger, gesture.ReplaceText, gesture.Steps)
+                    : null;
+            }
+        }
+
+        /// <summary>A new login: parsed copies may predate edits made elsewhere, so they are read again.</summary>
+        internal void ResetForSession()
+        {
+            lock (_gate)
+            {
+                _parsed.Clear();
+            }
+        }
+
+        /// <summary>Drops a gesture's parsed copy (its asset is being replaced).</summary>
+        public void Forget(Guid itemId)
+        {
+            lock (_gate)
+            {
+                _parsed.Remove(itemId);
+            }
+        }
+
+        private async Task<ActiveGesture> LoadOneAsync(Guid itemId, CancellationToken cancellationToken)
+        {
+            lock (_gate)
+            {
+                if (_parsed.TryGetValue(itemId, out var cached))
+                {
+                    return cached;
+                }
+            }
+
+            var (item, assetId, gesture) = await _client.Inventory.GetGestureItemAsync(itemId, cancellationToken).ConfigureAwait(false);
+            var active = new ActiveGesture(
+                itemId,
+                assetId,
+                item.Name,
+                gesture.Trigger,
+                gesture.ReplaceText,
+                gesture.Key,
+                gesture.Mask,
+                gesture.Steps);
+            lock (_gate)
+            {
+                _parsed[itemId] = active;
+            }
+
+            return active;
         }
 
         /// <summary>Loads the active set once; later calls return the cached set.</summary>

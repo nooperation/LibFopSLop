@@ -138,6 +138,67 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        /// <summary>Attachment.PointFilled for every point at once: the points holding at least one worn object.</summary>
+        public HashSet<AttachmentPoint> ResolveFilledAttachPoints()
+        {
+            var filled = new HashSet<AttachmentPoint>();
+            if (Client?.Appearance.Self?.Attachments is { } attachments)
+            {
+                foreach (var attachment in attachments)
+                {
+                    filled.Add((AttachmentPoint)attachment.AttachmentPoint);
+                }
+            }
+
+            return filled;
+        }
+
+        /// <summary>
+        /// Attachment.DetachFromPoint (llviewermenu.cpp:7731-7753): every object at the point leaves the outfit through
+        /// removeItemsFromAvatar; objects without an inventory item id are detached directly.
+        /// </summary>
+        public async Task DetachFromPointAsync(AttachmentPoint point)
+        {
+            var client = _session.Client;
+            if (client?.Appearance.Self?.Attachments is not { } attachments)
+            {
+                return;
+            }
+
+            var itemIds = new List<Guid>();
+            var unlinked = new List<Guid>();
+            foreach (var attachment in attachments)
+            {
+                if ((AttachmentPoint)attachment.AttachmentPoint != point)
+                {
+                    continue;
+                }
+
+                if (client.Objects.TryGetObservedById(attachment.ObjectId, out var snapshot) && snapshot.AttachmentItemId != Guid.Empty)
+                {
+                    itemIds.Add(snapshot.AttachmentItemId);
+                }
+                else
+                {
+                    unlinked.Add(attachment.ObjectId);
+                }
+            }
+
+            await RemoveOutfitItemsAsync(client, itemIds, $"point {point}").ConfigureAwait(true);
+            if (unlinked.Count > 0)
+            {
+                try
+                {
+                    await client.Objects.DetachAttachmentsAsync(unlinked, _sessionLifetime.Token).ConfigureAwait(true);
+                    DiagnosticsHub.Record("take-off", "Detached unlinked attachments.", new { point = point.ToString(), count = unlinked.Count, objectIds = unlinked });
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                    ReportError(exception);
+                }
+            }
+        }
+
         private async Task RemoveOutfitItemsAsync(SecondLifeClient client, List<Guid> itemIds, string what)
         {
             if (itemIds.Count == 0)

@@ -681,13 +681,13 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             // The scene frame moved to the new region; re-place every connected region's water body.
             RefreshRenderWaterBodies();
-            // Animesh playback is keyed by object id; drop the previous region's set and reseed from
-            // any ObjectAnimation states that arrived before this view model subscribed.
+            // Animesh playback is keyed by object UUID, so it survives the region change: a worn animesh keeps
+            // playing, and a departed region's objects simply stop getting palettes (UpdateAnimeshPalettes skips
+            // objects not in the scene). Only seed states that arrived before this view model subscribed. This
+            // used to clear every playback and reseed, but at login the reseed ran before the session counted as
+            // connected, threw, and dropped a worn animesh's signal for good.
             lock (_avatarStateLock)
             {
-                _animeshPlaybacks.Clear();
-                _animeshPalettes = s_emptyAnimeshPalettes;
-                Interlocked.Increment(ref _animeshPaletteRevision);
                 SeedObjectAnimations();
             }
             BeginRenderLoadTimeline();

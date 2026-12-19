@@ -57,7 +57,8 @@ fragmented), machine at 13.2 of 16 GB, memory budget level Elevated with 11 trim
   after three minutes in London City. GL buffers total only 75 MB (`/nativememory` `glBuffers`), so ANGLE copies
   of our vertex/index buffers are not the cause. Candidates: ANGLE per-program state for the shader variants,
   driver command/staging memory for texture uploads, Skia glyph caches. Attribution needs the WPR heap provider
-  (built into Windows, but enabling heap tracing for a process needs an elevated prompt), so ask the user first.
+  (built into Windows; enabling heap tracing for a process needs an elevated prompt). **User approved WPR heap
+  tracing with an elevated prompt (2026-12-19).**
 
 ### E. UI-thread and render-thread CPU
 
@@ -288,17 +289,3 @@ compactions of 1.1–1.6 s.
   segment counts); if it recurs, keep that output.
   (The other flake seen that day, `BuildPoseDefaultIntoRepeatedCallsDoNotAllocate`, was a one-off runtime
   allocation; the test now needs one zero window out of three.)
-- [ ] Verify the 3D-unavailable path on an unsupported or unavailable OpenGL host beyond the deliberate
-  shader-failure test. **Blocked on access to an unsupported host;** the deliberate shader-failure path
-  already exercises the UI fallback.
-- [ ] Record results across additional desktop GPU vendors; Android, iOS, and WebAssembly rendering are not
-  validated or claimed supported. **Blocked on additional hardware.**
-- [ ] Play the built-in away/breathe/head-rot BVH animations locally. The grid refuses the away asset
-  (`fd037134-…`) with HTTP 403, so although the sim echoes it and other viewers can build it from their
-  installed `viewerart.xml` BVH files, our avatar keeps its base pose. Bundling the viewer's LGPL BVH
-  files (avatar_away.bvh, avatar_breathe*.bvh, …) and porting `LLKeyframeMotion`'s BVH loader would close
-  this, and would also enable the procedural editing/head-rot motions later.
-- [ ] Live-verify a worn skinned animesh attachment in a region that has one. Zoobyland's wearers do
-  not currently carry animated mesh pets (the animated pets there are region display objects; its one
-  worn animation state is a HUD/attachment box prim with no mesh), and Zoobyville's 7 states are all
-  region objects too. `/animesh` `worn`/`avatarId` makes such content identifiable when it appears.

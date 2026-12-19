@@ -2,6 +2,148 @@
 
 > Archived 2026-12-16 from `docs/viewer-todos.md`: completed GUI and live verification records.
 
+## World context menus (official-source scan round 19, WM1-WM3, done 2026-12-19)
+
+Scope: the in-world right-click menus (`skins/default/xui/en/menu_object.xml`, `menu_avatar_other.xml`,
+`menu_avatar_self.xml`, `menu_attachment_self.xml`, `menu_attachment_other.xml`, `menu_land.xml`) against
+`WorldObjectContextMenu.Build`. Paths are under `D:\libs\viewer\indra\newview`.
+
+- **WM1, other residents.** Invite to Group is a submenu of the groups where the agent holds GP_MEMBER_INVITE (the
+  official `LLFloaterGroupPicker` filter, `Avatar.InviteToGroup` `llviewermenu.cpp:10419`); a leaf confirms, then
+  sends `GroupsClient.InviteAsync` with the Everyone role. Freeze… and Eject… are always listed and enabled by
+  `enable_freeze_eject` (`llviewermenu.cpp:4078-4109`) through the new cached-data predicate
+  `ParcelClient.CanModerateAvatar` (overlay self-cell, or the target inside the agent's parcel bitmap with
+  GP_LAND_ADMIN; no request is sent, and Freeze/Eject still re-check against a fresh parcel). Their prompts follow
+  `FreezeAvatarFullname`/`EjectAvatarFullname` (Freeze/Unfreeze/Cancel, Eject/Eject and Ban/Cancel) through the new
+  three-button `ConfirmWindow.Choice` (closing the window counts as Cancel). Display exceptions… opens the avatar
+  display exceptions list. Another resident's attachment adds Object Profile (`menu_attachment_other.xml:133`).
+- **WM2, self and own attachments.** `menu_avatar_self.xml` order: Now wearing… (COF single-folder window), My
+  Outfits… (My Outfits window), Hover height… (opens the world view options panel and focuses its slider), Shape…,
+  Edit outfit parts…, Take off > Clothes (every type, enabled when worn, All Clothes) and Detach All, then
+  sit/fly/stop, skeleton recovery and View Profile. The attachment-self menu now follows the XML order: Detach item,
+  Touch item, Show in inventory (selects the AttachItemID item in the tree), Add to/Remove from favorites (AIS flag,
+  mirrored into the cache and an open inventory tree), the same outfit head and tail, and Drop item enabled like
+  `LLAttachmentEnableDrop` (`llviewermenu.cpp:7881-7930`: build rights on the agent's parcel and the item known).
+- **WM3, objects.** Open is offered for any root `allowOpen` accepts (`enable_object_open`, `llviewermenu.cpp:3235-3246`,
+  `llviewerobject.cpp:7131-7134`), not only for the Open click action. Edit PBR material appears for objects with any
+  render-material face and is enabled like `enable_object_edit_gltf_material` (`llviewermenu.cpp:3223-3233`: modify
+  rights, no legacy face); it opens the Edit window on its PBR tab. Object Block/Unblock use the official labels.
+- **Diagnostics.** `contextMenu` takes `avatar` (and `attachment`) to build the avatar/attachment menus, `invoke`
+  runs a leaf through the click handler, `autoConfirm`/`choice` answer the next prompt once; flattened items carry
+  `targetId` and `Tag`. Results are `world-menu` events.
+- **Live (Dore, 2026-12-19).** badcoder's self menu listed Take off > Clothes with only Alpha and All Clothes
+  enabled (the worn outfit); the attachment menu had Show in inventory and favourites enabled and Drop item disabled
+  (no build rights in Dore). Show in inventory selected item `f1a578cb…` (`shown: true`); Add then Remove from
+  favorites returned `favorite: true` then `false` from AIS and the menu label flipped; Now wearing and My Outfits
+  opened folder types 46 and 48. With NopBot present, the other-avatar menu listed 11 invite-capable groups and
+  Freeze/Eject disabled. Inviting NopBot to Bad Coders sent the request, but NopBot logged nothing: it is already a
+  member, so a peer-observed invite needs a non-member target.
+- **WM5, Take off > HUD / Detach (done the same day).** The self and attachment-self Take off menus list the screen
+  points and the body-part groups (the Attach tree) as Attachment.DetachFromPoint leaves enabled by
+  Attachment.PointFilled (`llvoavatarself.cpp:498-532, 590-645`, `llviewermenu.cpp:7731-7753`); a leaf removes the
+  point's items from the outfit and detaches objects without an item id directly. Live (NopBot, Dore): seven filled
+  points listed, HUD disabled; Detach > Left Foot removed item `4f4778c7…` (outfit version 16, bake accepted) and point 7
+  left the attachment list; `inventoryLink` re-wore it.
+- **WM6, animesh Reset Skeleton (done the same day).** Region animated objects get Reset Skeleton before Properties
+  (`menu_object.xml:281-286`, find_avatar_from_object's animesh branch `llviewermenu.cpp:9029-9036`); it drops the
+  control avatar's cached joint overrides so the next palette update rebuilds them (resetSkeleton(false): motions keep
+  playing). Dump XML is left out (enabled only under DebugAnimatedObjects). Live (Sandbox Island): the animesh
+  `a050b700…` (11 rigged parts) reported `reset: true`, palette updates continued (135 → 172) and the capture showed
+  the figure correctly posed. `contextMenu` `invoke` now also runs object-menu leaves.
+- Tests: `WorldObjectContextMenuTests` (avatar invite/moderation/attachment profile, self Take off, attachment-self
+  order and favourites, Open/PBR predicates). Full suite 2423 / 1343 / 1051 passed.
+
+## Script editor syntax colouring, Insert list and keyword help (SE1, done 2026-12-19)
+
+- Our own editor control, as decided by the user: `SyntaxTextPresenter` (Controls) subclasses Avalonia's TextPresenter
+  and builds the TextBox's own text layout with coloured runs, so caret, selection, scrolling, IME, undo and the
+  accessibility peer stay the stock TextBox's. The editor TextBox uses the `ScriptEditorTextBox` theme (EditorWindow).
+  Tokens are recomputed only when the text instance changes; caret and selection changes reuse them.
+- `ScriptSyntaxHighlighter` ports LLKeywords::findSegments (`llui/llkeywords.cpp:495-830`): LSL `"…"` with escapes,
+  `//`, `/* */`; SLua `"…"`, `'…'`, `` `…` ``, `--`, `--[=*[ ]=*]` comments, `[=*[ ]=*]` strings, and namespaced words
+  (`ll.Say`, or the known prefix only). Colour groups follow `getColorGroup` (`llkeywords.cpp:172-214`): deprecated
+  and god-mode override the group. The official colours (colors.xml SyntaxLsl*) are used on light themes; dark themes
+  get lighter equivalents. A 64 KB script tokenizes in about 1 ms (test bound 25 ms).
+- `ScriptKeywords` parses lsl_keywords.xml/lua_keywords.xml with the official tooltips (`processTokensGroup`,
+  `llkeywords.cpp:276-390`). `ScriptKeywordSource` prefers the region's files (ScriptDefinitions or LSLSyntax, per
+  syntax id, `llsyntaxid.cpp:47-50, 290-336`) and falls back to the bundled secondlife/lsl-definitions files
+  (`Scripting/Assets`, MIT, in THIRD_PARTY_NOTICES.md). The `luau` compile target selects SLua (`llpreviewscript.cpp:2098`).
+- Insert… list: functions, then the other keywords, sorted (`processKeywords`, `llpreviewscript.cpp:585-619`); choosing
+  one inserts it at the cursor (`onBtnInsertFunction`, 1132-1143). Keyword help shows the tooltip of the keyword at
+  the cursor (in place of the wiki page `updateDynamicHelp` opens).
+- Live in Dore (badcoder): the probe script loaded the region's keywords (origin Region, 1652 keywords); a sample
+  script coloured comment, block comment, types, constants, events, functions, escaped strings and `if` as expected
+  (window capture); the caret on llSay showed its tooltip; `insert` put llOwnerSay at the caret and it was coloured at
+  once. The probe was purged. `ScriptSyntaxHighlighterTests` cover the bundled files, LSL and SLua rules, unterminated
+  runs, keyword-at-cursor and tokenizing speed. The dark-theme colours were not checked on screen.
+
+## Calling cards (IV5, done 2026-12-19)
+
+- Calling cards open the creator's profile (`LLCallingCardBridgeAction::doIt`, `llinventorybridge.cpp:8284-8292`) and
+  offer Send instant message, Offer teleport…, Request teleport… and Start conference chat (`LLCallingCardBridge`,
+  `llinventorybridge.cpp:6638-6680, 6758-6773`). IM needs a good card (a creator other than the agent); the other three
+  also need the friend online. Non-system personal folders holding calling cards and multi-selections of calling cards
+  offer Start conference chat with the online friends among them (`LLInventoryPanel::beginIMSession`,
+  `llinventorypanel.cpp:1753-1838`; folder rule `llinventorybridge.cpp:4818-4827`), titled by the folder or
+  "Multi-person chat". With nobody online it announces that instead of indexing an empty list as the official code does.
+  `InventoryCallingCards` holds the rules (`InventoryCallingCardTests`).
+- Live in Dore with two viewers: NopBot offered badcoder a calling card (new `callingCardOffer` action) and badcoder
+  accepted it from the toast; the card's creator was NopBot. While they were not friends only Send instant message was
+  enabled; after a temporary friendship all four were. Start conference chat started a conference ("Multi-person chat")
+  and, after a line sent with the new `conversationSend` action, NopBot got the invitation, joined and received the line.
+  Send instant message opened the direct conversation with NopBot; Offer teleport and Request teleport reached NopBot
+  as a teleport offer (with the typed message and Dore SLurl) and a teleport request (both declined); Open showed
+  NopBot's profile window. The cards in Calling Cards/Friends/All were made by the viewer with badcoder as creator, so
+  their entries stay greyed out, as in the official viewer. The card was purged and the friendship removed afterwards.
+- Fixed on the way: a conference started from the viewer kept the untitled "Conference" title when the session-start
+  reply created the conversation first. `/inventory` rows now carry `creatorId`/`ownerId`.
+
+## Embedded notecard items and the reported "~Furry~ Sim Info Feb 2019" notecard (NE1, done 2026-12-19)
+
+- [x] Verify the exact reported notecard "~Furry~ Sim Info Feb 2019" (`3c75a4d6-bdf1-265b-fa88-7b35812f3c75`) and
+      embedded-item handling. The editor showed only the text, with each embedded item as an unreadable code point.
+  - Library:
+    - `NotecardEmbeddedItem.CharIndex` and `.Character`: item n is the code point `0x100000 + n`
+      (`lltexteditor.h:81-82`).
+    - `NotecardCodec.CreateEmbeddedItem` writes a block the way the viewer exports one (`llnotecard.cpp:200-230`).
+      The `notecard-copy` live check now uses it.
+    - `shadow_id` is decoded (asset id XOR MAGIC_ID, `llinventory.cpp:759-764`).
+  - Viewer:
+    - The notecard editor shows each item as a `⟦Type: Name⟧` token (`NotecardEmbeddedText`). An intact token saves
+      back as its character.
+    - Items are listed under the text with Open and Copy to inventory. Enter or a double-click also opens.
+    - Open follows `LLViewerTextEditor::openEmbeddedItem` (`llviewertexteditor.cpp:1154-1256`):
+      - texture: preview by asset id;
+      - sound: plays as a UI sound, then ConfirmItemCopy;
+      - landmark: the landmark asset by asset id, shown as its place profile;
+      - calling card: the profile in the description, otherwise the creator's;
+      - other types (and materials, as a divergence): ConfirmItemCopy.
+    - Copy goes through CopyInventoryFromNotecard into the type's default folder (`get_folder_by_itemtype`) and waits
+      for the new item in AIS.
+    - The place window is shared with About Landmark (`LandmarkPlaceWindow`). It now sends the landmark's region id
+      with RemoteParcelRequest, as `llremoteparcelrequest.cpp:210-218` does.
+  - Tests:
+    - `NotecardEmbeddedTextTests`: tokens round-trip, edits, broken tokens, orphan characters, the per-type dispatch,
+      the calling-card target.
+    - Codec: `CreatedEmbeddedItemsRoundTripWithTheirTextCharacters`, `AShadowIdDecodesToTheAssetId`.
+  - Live in Dore (2026-12-19), through the new `notecardEmbedded` action:
+    - A probe carrier embedding a landmark and a notecard loaded as 2 tokens and 2 rows.
+    - Open on the landmark showed the place (Dore, Protected Land).
+    - Open on the notecard went through the copy dialog. The copy landed in Notecards with the embedded asset id
+      (a837089f…). Copy on the landmark landed in Landmarks.
+    - An edit plus a save kept both items: the reopened notecard read back 2 rows and 2 embedded characters.
+    - All probes and copies were purged.
+  - The reported notecard (now in badcoder's Notecards) loads with all 5 items in place:
+    - the landmark "Furry Sim Landing Point" and 4 notecards ("~FF~ Sim Rules Feb 2019", "~FF~ Social Media Dec 2018",
+      "~FF~ Sim Landmarks 2019", "Modders Market Info");
+    - each token sits where the official viewer draws the item;
+    - "~FF~ Sim Rules Feb 2019" copied into Notecards (then purged).
+  - The Furry landmark's place cannot be shown for this account:
+    - its asset resolves (region Furry 718, 1343, id b4f81927…);
+    - RemoteParcelRequest answers HTTP 404, with or without `region_id`;
+    - the new `remoteParcel` action shows the same request working for Dore, Ahern and Morris;
+    - Furry is an Adult region (access 42), so this is the grid refusing it to the account, not a client fault.
+
 ## Menu parity round 17: take off, DND, hide controls, select next part, save back, selection filters, bulk upload, HUD toggle, environment, ban lines (TO1, DD1, UI1, SN1, SB1, SO1, UP2, HU1, EN1, BL1, done 2026-12-19)
 
 - [x] **TO1. Take off clothes by type and Detach All.** A new Avatar menu holds Take off > Clothes, Detach all
@@ -3006,7 +3148,7 @@ User-reported items, live verified in Ahern on the Release build.
     - fix found while verifying: the ungrouped folder's row was dropped instead of moved under Trash, so reveal
       failed. After the fix, its row showed in Trash with the trash-only menu.
   - All probe items and folders were purged.
-- [x] **IV4. Per-type item actions (code; partly live).** The live checks still open are listed in viewer-todos.md.
+- [x] **IV4. Per-type item actions (done 2026-12-19, every entry observed live).**
   - Sound Play: `send_sound_trigger`, `llinventorybridge.cpp:6379-6386`.
   - Animation Play Inworld / Play Locally (`:7110-7130`): each opens the animation preview and plays.
     - Play Locally (`llpreviewanim.cpp:114`, `startMotion`) adds the id to the own avatar's resolved animation
@@ -3041,6 +3183,64 @@ User-reported items, live verified in Ahern on the Release build.
     - Save as wrote a 32×32 PNG;
     - the worn earrings and AO were found as worn roots. Touch and Edit were disabled: no touch flag, no modify
       rights.
+  - Live in Dore (2026-12-19, second pass, with the sounds and the touch-scripted sword the user gave the account):
+    - Sound Play on "Kiss 1" and "engineer_no01": the SoundTrigger came back from the simulator (triggered count
+      1→2→4), and both sounds were audible after the audio fix below;
+    - Gesture Play on an active gesture played its two sound steps (triggered 0→2). Play on an inactive one
+      activated it, then played it, in 5.3 s (was 32 s). Deactivate took about 2.7 s, activate 4–5 s (was 24 s);
+    - Wearable Edit on the worn Female Base Shape opened Edit Appearance with that shape selected;
+    - Attachment Touch on the worn sword sent the touch to its root (`f32a470d…`), and its script answered with a
+      dialog. Edit on the worn Tiny Donkey (modifiable) opened the Object Edit window on its root (`e4c2370e…`);
+    - Play Inworld on Pony_Bow: the simulator's AvatarAnimation listed its asset (`4bb30f58…`) with our avatar as
+      the source;
+    - Save selected as on four textures wrote four valid PNGs (two 1024², two 32²) into the chosen folder;
+    - Open in new window on Textures opened a single-folder window with its 8 rows. Show in Main Panel from that
+      window's menu (`inventoryMenu` `fromFolderWindow:true`) took the main window out of single-folder view (it
+      was on Notecards) and selected the row.
+  - Fixes found while verifying:
+    - **Short triggered sounds were nearly silent** (output peak 0.003 against clip peaks of 0.89–0.99). Audio
+      updates ran on the 1 s world tick, so a new voice stayed virtual (silent but advancing) until then, and a
+      0.17 s clip had ended by then. Audio now updates on its own 50 ms timer (`MainViewModel._audioTimer`; the
+      official viewer updates audio every frame, `llappviewer.cpp` `idle`), and `WorldAudioEngine.AdmitLocked`
+      gives a source a channel when its clip arrives (or right away when the clip is cached), unless the source is
+      muted or all 30 channels are taken. Live peak 0.09–0.10; one update takes 20–50 µs (max 70 µs). The `audio`
+      action reports each source's `clip` and `updateMicroseconds`;
+    - **Gesture Play waited 32 s** for the outfit apply (a rebake) plus a serial reload of every active gesture.
+      Play now activates, loads only that gesture (`GestureClient.LoadActivatedAsync`) and plays, then applies
+      the outfit in the background;
+    - **Gesture activation took 24 s:** the similar-gesture checks downloaded every active gesture. Parsed
+      gestures are now cached per item (`GestureClient` `_parsed`, dropped on save or rename) and handed to the
+      session (`ClientSession.KnownGesture`). A new gesture is still downloaded twice, about 1 s;
+    - **the gesture menu could not deactivate:** its entry was bound to Wear. It is now Activate / Deactivate
+      (`llinventorybridge.cpp:7041-7048`);
+    - **a deactivated login-listed gesture came back after a refresh:** a gesture from the login list with no COF
+      link now goes into the deactivated set and sends DeactivateGestures
+      (`SessionTests.DeactivatingALoginListedGestureDropsItFromTheLoginList`);
+    - **worn items past a folder's first 200 rows showed as not worn:** each new page rebuilt every row without
+      worn marks. `AppendItemPage` now keeps the nodes already shown and marks only new rows
+      (`InventoryTreeTests.ALaterPageKeepsTheRowsAlreadyShownAndTheirWornMarks`). The Tiny Donkey and the sword
+      sit in a 266-item Objects folder;
+    - **worn objects offered Wear/Add/Attach To**, and worn body parts and clothing offered Wear. Worn objects now
+      offer Detach From Yourself (`llinventorybridge.cpp:7395-7428`). Wearables offer Wear only while not worn;
+      clothing also offers Add (greyed while worn) and Take Off (greyed while not worn) (`:7668-7697`).
+
+## Display name and transcript default (user-approved items, done 2026-12-19)
+
+- [x] **DN1. Change display name.** `DisplayNameWindow` ports `LLFloaterDisplayName` (`llfloaterdisplayname.cpp`):
+  the name typed twice (`SetDisplayNameMismatch`), at most 31 characters, not bytes (`DISPLAY_NAME_MAX_LENGTH`),
+  the lockout line from the name's next-update time with the boxes and Save disabled, and Reset, which fills the
+  username (and, while locked out, both boxes plus Save). Saving the username posts an empty name: new
+  `NamesClient.ResetOwnAsync`. Unlike the official floater, which hides at once, the window stays open and shows
+  the grid's answer with the official notification texts (`SetDisplayNameSuccess`, `SetDisplayNameFailedGeneric`).
+  Me menu "Display name…"; diagnostics `displayName`. Tests: `DisplayNameFormTests` (mismatch, reset, rune
+  length, padding/control characters, lockout, messages).
+  - Live in Dore (2026-12-19, user-approved), as nopbot: the mismatched pair was refused with no request; "Beep
+    Boop" → "Boop Beep" came back Confirmed (SetDisplayNameReply 200 "OK"). Reopening read "Boop Beep" back with
+    the lock until 2026-12-26 19:20 UTC (`lockedOut` true).
+- [x] **CL1 default.** The user approved transcripts on by default (2026-12-19). `ViewerSettings.LogChat` now
+  defaults to true, like the official `KeepConversationLogTranscripts` 2/`LogNearbyChat` 1. Settings files from
+  before defaults revision 2 stored the old off default, so they are switched on once
+  (`MigrateRenderDefaults`). A later opt-out is kept (`ViewerSettingsTests.ChatLoggingDefaultsOnAndMigratesOnceForOlderFiles`).
 
 ## Conversation log (official-source scan round 7, done 2026-12-18)
 
@@ -3081,7 +3281,12 @@ User-reported items, live verified in Ahern on the Release build.
   `not-owner`, no tab); two owner messages made "All" and an object tab with 2 lines each and drew the icon
   (16 DIP at the official anchor, screenshot); clicking its rectangle selected the object's tab; after the life
   nothing was drawn. `ScriptDebugTests` cover decoding, bounce, fades, anchor, camera up and the log. Live
-  DEBUG_CHANNEL chat is still unverified (open item in `docs/viewer-todos.md`).
+  DEBUG_CHANNEL chat was verified live on 2026-12-19 in Sandbox Island: `gui-debug-chat-fixture` rezzed a talker
+  owned by the first account that says on DEBUG_CHANNEL every 4 s. With the viewer logged in as the second account,
+  every fixture line was dropped (`script-debug` `not-owner`) and none reached nearby chat, while that account's
+  own worn scripted attachment was routed to Script Debug. Logged in as the owner, the lines went to "All" and a
+  `LibFopSLop debug fixture …(174, 150, 26)` tab (9 lines each, none in nearby chat). In World view the icon was
+  drawn over the object (`drawnIcons` rect 15.1 px). The fixture removed itself with llDie.
 
 ## Recently completed UI verification (2026-12-05)
 

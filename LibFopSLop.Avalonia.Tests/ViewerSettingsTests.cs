@@ -103,6 +103,26 @@ public sealed class ViewerSettingsTests
     }
 
     [Fact]
+    public void ChatLoggingDefaultsOnAndMigratesOnceForOlderFiles()
+    {
+        Assert.True(new ViewerSettings().LogChat);
+
+        // Revision 1 files stored the old off default: turned on once.
+        var old = JsonSerializer.Deserialize<ViewerSettings>(
+            "{\"logChat\": false, \"renderDefaultsRevision\": 1}",
+            ViewerSettings.SerializerOptions)!;
+        ViewerSettings.MigrateRenderDefaults(old);
+        Assert.True(old.LogChat);
+
+        // After revision 2 an explicit opt-out is kept.
+        var current = JsonSerializer.Deserialize<ViewerSettings>(
+            "{\"logChat\": false, \"renderDefaultsRevision\": 2}",
+            ViewerSettings.SerializerOptions)!;
+        ViewerSettings.MigrateRenderDefaults(current);
+        Assert.False(current.LogChat);
+    }
+
+    [Fact]
     public void CasSharpnessIsOffByDefaultAndRoundTrips()
     {
         Assert.Equal(0.0, new ViewerSettings().WorldCasSharpness);

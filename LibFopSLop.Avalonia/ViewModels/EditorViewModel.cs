@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using LibFopSLop.Avalonia.Scripting;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Client;
 
@@ -71,9 +72,73 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 if (value is not null)
                 {
-                    SetProperty(ref _compileTarget, value);
+                    var wasLuau = IsLuauLanguage;
+                    if (SetProperty(ref _compileTarget, value) && wasLuau != IsLuauLanguage && _keywords is not null)
+                    {
+                        // setLuauLanguage on a target change (llpreviewscript.cpp:2098-2099) reloads the keywords.
+                        _ = LoadKeywordsAsync();
+                    }
                 }
             }
+        }
+
+        // ---- Syntax colouring, Insert and keyword help (LLScriptEdCore::processKeywords / updateDynamicHelp) ------
+
+        private ScriptKeywords? _keywords;
+        private ScriptKeywordOrigin _keywordOrigin;
+        private string _keywordHelp = string.Empty;
+        private int _keywordLoad;
+
+        /// <summary>The "luau" target colours and inserts SLua keywords; every other target uses LSL.</summary>
+        public bool IsLuauLanguage => string.Equals(CompileTarget.Value, "luau", StringComparison.Ordinal);
+
+        /// <summary>The keyword set the script text is coloured with; null until loaded and for notecards.</summary>
+        public ScriptKeywords? Keywords
+        {
+            get => _keywords;
+            private set
+            {
+                if (SetProperty(ref _keywords, value))
+                {
+                    OnPropertyChanged(nameof(InsertList));
+                    OnPropertyChanged(nameof(HasKeywords));
+                }
+            }
+        }
+
+        public bool HasKeywords => _keywords is not null;
+
+        /// <summary>Whether the keywords came from the region or the bundled defaults.</summary>
+        public ScriptKeywordOrigin KeywordOrigin => _keywordOrigin;
+
+        /// <summary>The Insert list: functions, then the other keywords (llpreviewscript.cpp:592-618).</summary>
+        public IReadOnlyList<string> InsertList => _keywords?.InsertList ?? [];
+
+        /// <summary>The tooltip of the keyword at the cursor; the official live help shows that keyword's wiki page.</summary>
+        public string KeywordHelp
+        {
+            get => _keywordHelp;
+            private set => SetProperty(ref _keywordHelp, value);
+        }
+
+        /// <summary>Loads the keyword set for the current language; a later call wins over an earlier one.</summary>
+        public async Task LoadKeywordsAsync()
+        {
+            if (IsScript == false)
+            {
+                return;
+            }
+
+            var load = ++_keywordLoad;
+            var (keywords, origin) = await ScriptKeywordSource.ResolveAsync(_owner.Client, IsLuauLanguage, _owner.SessionToken).ConfigureAwait(true);
+            if (load != _keywordLoad)
+            {
+                return;
+            }
+
+            _keywordOrigin = origin;
+            Keywords = keywords;
+            DiagnosticsHub.Record("script-editor", "Script keywords loaded.", new { itemId = ItemId, luau = keywords.IsLuau, origin = origin.ToString(), count = keywords.Count });
         }
 
         /// <summary>
@@ -171,6 +236,10 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         public Guid ItemId { get; }
+
+        /// <summary>The main view model, for windows the editor opens (embedded item previews and profiles).</summary>
+        public MainViewModel Owner => _owner;
+
         public string ItemName { get; }
         public EditorKind Kind { get; }
         public InventorySource Source { get; }
@@ -247,6 +316,69 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary>The compiler's messages from the last save (mErrorList); a row with a position jumps there.</summary>
         public ObservableCollection<ScriptErrorRow> Errors { get; } = [];
 
+        /// <summary>The notecard's embedded inventory items (LLEmbeddedItems), shown as tokens in <see cref="Text"/>.</summary>
+        public ObservableCollection<NotecardEmbeddedRow> EmbeddedItems { get; } = [];
+
+        public bool HasEmbeddedItems => EmbeddedItems.Count > 0;
+
+        private IReadOnlyList<NotecardEmbeddedRow> _embeddedRows = [];
+
+        private void SetEmbeddedItems(IReadOnlyList<LibFopSLop.Protocol.NotecardEmbeddedItem> items)
+        {
+            _embeddedRows = NotecardEmbeddedText.Rows(items);
+            EmbeddedItems.Clear();
+            foreach (var row in _embeddedRows)
+            {
+                EmbeddedItems.Add(row);
+            }
+
+            OnPropertyChanged(nameof(HasEmbeddedItems));
+        }
+
+        /// <summary>
+        /// copyInventory (llviewertexteditor.cpp:1337-1352): copy_inventory_from_notecard into the item type's default folder
+        /// (get_folder_by_itemtype). Returns the new item's id once AIS lists it, or null when it did not appear in time.
+        /// The grid enforces the copy permission and answers nothing for a refused copy.
+        /// </summary>
+        public async Task<Guid?> CopyEmbeddedItemAsync(NotecardEmbeddedRow row)
+        {
+            ArgumentNullException.ThrowIfNull(row);
+            if (_owner.Client is not { } client)
+            {
+                return null;
+            }
+
+            var token = _owner.SessionToken;
+            var skeleton = client.Inventory.GetSkeleton();
+            var typeCode = row.AssetTypeCode;
+            var folderId = skeleton?.Folders.FirstOrDefault(folder => folder.ParentId == skeleton.RootId && folder.PreferredType == typeCode)?.Id
+                ?? skeleton?.RootId
+                ?? Guid.Empty;
+            HashSet<Guid>? before = null;
+            if (folderId != Guid.Empty)
+            {
+                before = (await client.Inventory.FetchFolderAsync(folderId, InventorySource.Personal, token).ConfigureAwait(true))
+                    .Items.Select(item => item.Id).ToHashSet();
+            }
+
+            Status = $"Copying {row.Name} to your inventory…";
+            await client.Inventory.CopyFromNotecardAsync(ItemId, row.Item.ItemId, destinationFolderId: folderId, cancellationToken: token).ConfigureAwait(true);
+            Guid? copied = null;
+            for (var attempt = 0; before is not null && attempt < 30 && copied is null; attempt++)
+            {
+                await Task.Delay(500, token).ConfigureAwait(true);
+                var contents = await client.Inventory.FetchFolderAsync(folderId, InventorySource.Personal, token).ConfigureAwait(true);
+                copied = contents.Items.FirstOrDefault(item => before.Contains(item.Id) == false && item.Name == row.Name)?.Id;
+            }
+
+            Status = copied is null
+                ? $"Asked to copy {row.Name}; it has not appeared in your inventory yet."
+                : $"Copied {row.Name} to your inventory.";
+            DiagnosticsHub.Record("notecard-embedded", Status, new { action = "copy", notecard = ItemId, embedded = row.Item.ItemId, row.Item.AssetType, row.Name, folderId, copied });
+            _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+            return copied;
+        }
+
         /// <summary>The error list's comment text: "Compile successful!", "Save complete." (callbackLSLCompileSucceeded).</summary>
         public string CompileStatus
         {
@@ -313,6 +445,13 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 CursorText = string.Empty;
                 return;
+            }
+
+            if (_keywords is { } keywords)
+            {
+                KeywordHelp = ScriptSyntaxHighlighter.KeywordAt(Text, caretIndex, keywords) is { } keyword
+                    ? keyword.Name + ": " + keyword.Tooltip
+                    : string.Empty;
             }
 
             var (line, column) = ScriptEditorText.LineColumnOf(Text, caretIndex);
@@ -392,7 +531,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 if (Kind == EditorKind.Notecard)
                 {
                     var notecard = await client.Inventory.GetNotecardAsync(ItemId, _owner.SessionToken).ConfigureAwait(true);
-                    Text = notecard.Text;
+                    SetEmbeddedItems(notecard.Items);
+                    Text = NotecardEmbeddedText.ToDisplay(notecard.Text, _embeddedRows);
                     if (notecard.AssetId == Guid.Empty)
                     {
                         Status = "New notecard. Save to create its first asset.";
@@ -404,7 +544,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                     }
                     else
                     {
-                        Status = "Notecard loaded.";
+                        Status = notecard.Items.Count == 0
+                            ? "Notecard loaded."
+                            : $"Notecard loaded with {notecard.Items.Count} embedded item{(notecard.Items.Count == 1 ? string.Empty : "s")}.";
                     }
                 }
                 else
@@ -426,6 +568,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 IsBusy = false;
             }
+
+            // After the item set its compile target, so the language is right (LLScriptEdCore::processKeywords).
+            if (IsScript && _keywords is null)
+            {
+                await LoadKeywordsAsync().ConfigureAwait(true);
+            }
         }
 
         private async Task SaveAsync()
@@ -443,7 +591,14 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 if (Kind == EditorKind.Notecard)
                 {
-                    await client.Inventory.SaveNotecardAsync(ItemId, Text, _owner.SessionToken).ConfigureAwait(true);
+                    await client.Inventory.SaveNotecardAsync(ItemId, NotecardEmbeddedText.ToStored(Text, _embeddedRows), _owner.SessionToken).ConfigureAwait(true);
+                    if (_embeddedRows.Count > 0)
+                    {
+                        // The grid stores embedded items under new item ids on every save; copies need the stored ids.
+                        var saved = await client.Inventory.GetNotecardAsync(ItemId, _owner.SessionToken).ConfigureAwait(true);
+                        SetEmbeddedItems(saved.Items);
+                    }
+
                     Status = "Notecard saved.";
                     _owner.Announcer.Announce("Notecard saved.", AnnouncementPriority.Polite);
                 }

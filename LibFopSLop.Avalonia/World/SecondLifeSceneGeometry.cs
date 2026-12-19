@@ -533,6 +533,58 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
+        /// <summary>
+        /// The model transform of a region (unworn) animesh root: LLControlAvatar::matchVolumeTransform puts the control
+        /// avatar's root at the volume's position, rotated by the bind shape's unscaled rotation and then the volume's
+        /// (<c>bind_rot*obj_rot</c>, llcontrolavatar.cpp:203-246). Rigged vertices never take the prim's scale. The
+        /// position and scale constraint fixups (getNewConstraintFixups) are not applied.
+        /// </summary>
+        public static Matrix4x4 ResolveAnimeshRootTransform(WorldSceneObject worldObject, IReadOnlyDictionary<uint, WorldSceneObject> byLocalId)
+        {
+            ArgumentNullException.ThrowIfNull(worldObject);
+            ArgumentNullException.ThrowIfNull(byLocalId);
+            // Every rigged prim of the linkset is skinned by the one control avatar, which follows the root volume
+            // (mRootVolp in LLControlAvatar::matchVolumeTransform, llcontrolavatar.cpp:199-240).
+            var root = FindLinksetRoot(worldObject, byLocalId);
+            var visited = t_resolveVisited ??= [];
+            visited.Clear();
+            Matrix4x4 rigidTransform;
+            try
+            {
+                rigidTransform = ResolveRigidTransform(root, byLocalId, visited);
+            }
+            finally
+            {
+                visited.Clear();
+            }
+
+            // LLSkinningUtil::getUnscaledQuaternion: the root's bind shape rotation with its scale normalised away.
+            return root.Geometry?.Skin is { } skin
+                && Matrix4x4.Decompose(skin.BindShapeMatrix, out _, out var bindRotation, out _) == true
+                && float.IsFinite(bindRotation.LengthSquared())
+                    ? Matrix4x4.CreateFromQuaternion(Quaternion.Normalize(bindRotation)) * rigidTransform
+                    : rigidTransform;
+        }
+
+        /// <summary>The linkset root: the topmost ancestor that is not an avatar (a worn root stops below its wearer).</summary>
+        public static WorldSceneObject FindLinksetRoot(WorldSceneObject worldObject, IReadOnlyDictionary<uint, WorldSceneObject> byLocalId)
+        {
+            var current = worldObject;
+            for (var depth = 0; depth < 64; depth++)
+            {
+                if (current.ParentLocalId == 0
+                    || byLocalId.TryGetValue(current.ParentLocalId, out var parent) == false
+                    || parent.Shape == WorldPrimitiveShape.Avatar)
+                {
+                    break;
+                }
+
+                current = parent;
+            }
+
+            return current;
+        }
+
         private static Matrix4x4 ResolveRigidTransform(
             WorldSceneObject worldObject,
             IReadOnlyDictionary<uint, WorldSceneObject> byLocalId,
@@ -2275,6 +2327,8 @@ namespace LibFopSLop.Avalonia.World
 
                 var firstVertex = vertices.Count;
                 var transform = SecondLifeCoordinates.ResolveObjectTransform(worldObject, objectsByLocalId);
+                // A skinned animesh root is placed like LLControlAvatar's skeleton root, without the prim's scale.
+                var animeshTransform = isAnimeshObject ? SecondLifeCoordinates.ResolveAnimeshRootTransform(worldObject, objectsByLocalId) : transform;
                 // Alpha sort bucket for this object, fixed by its origin so every face of the prim
                 // lands in one batch (see BuildBatchSet's GroupKey).
                 var bucketOrigin = Vector3.Transform(Vector3.Zero, transform);
@@ -2376,12 +2430,18 @@ namespace LibFopSLop.Avalonia.World
                         var rootMatrix = avatarRoot.ToMatrix();
                         if (Matrix4x4.Invert(rootMatrix, out var inverseRoot) == true)
                         {
+                            // A worn animesh child is placed by its linkset root, as the control avatar is.
                             var rigidLocal = WorldAttachmentHierarchy.ResolveAvatarLocalTransform(
                                 scene,
-                                worldObject,
+                                isAnimeshObject ? SecondLifeCoordinates.FindLinksetRoot(worldObject, objectsByLocalId) : worldObject,
                                 objectsByLocalId,
                                 rootMatrix);
-                            var attachmentTransform = Matrix4x4.CreateScale(worldObject.Scale) * rigidLocal * rootMatrix;
+                            // A worn animesh root follows its attachment point without the prim's scale: the control
+                            // avatar's root takes joint_pos + joint_rot*obj_pos and obj_rot*joint_rot
+                            // (LLControlAvatar::matchVolumeTransform, llcontrolavatar.cpp:176-197).
+                            var attachmentTransform = isAnimeshObject
+                                ? rigidLocal * rootMatrix
+                                : Matrix4x4.CreateScale(worldObject.Scale) * rigidLocal * rootMatrix;
                             // Bakes-on-Mesh faces show the wearer's bakes here too; animesh keeps the
                             // sentinel (LLViewerObject::getBakedTextureForMagicId).
                             var wornFaceMaterials = isAnimeshObject
@@ -2507,7 +2567,7 @@ namespace LibFopSLop.Avalonia.World
                         nearestAnimatedDistance = MathF.Min(nearestAnimatedDistance, Vector3.Distance(cameraPosition, worldPosition));
                     }
 
-                    AddObjectMesh(vertices, indices, worldObject, transform, firstMaterialSlot, faceMaterials.Count, skinPalette: animeshPalette, gltfAnimationTime: timeSeconds);
+                    AddObjectMesh(vertices, indices, worldObject, animeshTransform, firstMaterialSlot, faceMaterials.Count, skinPalette: animeshPalette, gltfAnimationTime: timeSeconds);
                 }
                 else if (worldObject.Shape == WorldPrimitiveShape.Avatar)
                 {

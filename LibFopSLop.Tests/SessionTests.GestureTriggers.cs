@@ -102,5 +102,44 @@ namespace LibFopSLop.Tests
                 Assert.DoesNotContain(client.Appearance.GetLoginActiveGestures(), gesture => gesture.ItemId == loginOnly.TargetId);
             }, peer, login);
         }
+
+        [Fact]
+        public async Task DeactivatingALoginListedGestureDropsItFromTheLoginList()
+        {
+            // Active only through the login response (no COF link): the deactivation must reach the simulator and
+            // the login list, or the next gesture load would restore it.
+            var peer = new SimulatorFixture();
+            var bodyParts = RequiredBodyParts();
+            var loginOnly = new OutfitEntry(Guid.NewGuid(), "Login wave", "", InventoryAis.Gesture, null);
+            var linkIds = bodyParts.ToDictionary(entry => entry.TargetId, _ => Guid.NewGuid());
+            var loginAsset = Guid.NewGuid();
+            var login = new LoginData(GridFixture.Agent, GridFixture.Session, GridFixture.CircuitCode, GridFixture.Simulator, GridFixture.RegionHandle, GridFixture.Seed)
+            {
+                Gestures = [new LoginGesture(loginOnly.TargetId, loginAsset)],
+            };
+            await WithInventoryManagementClientAsync((request, token) =>
+            {
+                var path = request.RequestUri!.AbsolutePath;
+                if (path == "/ais/category/current/links")
+                {
+                    return Task.FromResult(GridFixture.Ok(EditingOutfitSnapshot(bodyParts, linkIds, 17)));
+                }
+                if (path == $"/ais/item/{loginOnly.TargetId:D}")
+                {
+                    return Task.FromResult(GridFixture.Ok($"<llsd><map>{EditingItem(loginOnly)}<key>asset_id</key><uuid>{loginAsset:D}</uuid></map></llsd>"));
+                }
+
+                return Task.FromResult(ManagementOrdinaryFolder(request));
+            }, async (client, token) =>
+            {
+                Assert.Contains(client.Appearance.GetLoginActiveGestures(), gesture => gesture.ItemId == loginOnly.TargetId);
+                var deactivating = client.Appearance.SetGestureActiveAsync(loginOnly.TargetId, false, token);
+                var deactivate = await peer.ExpectAsync(MessageId.DeactivateGestures, token);
+                Assert.Equal(loginOnly.TargetId, new Guid(deactivate.Body.AsSpan(37, 16), bigEndian: true));
+                var result = await deactivating.WaitAsync(token);
+                Assert.False(result.LinksChanged);
+                Assert.DoesNotContain(client.Appearance.GetLoginActiveGestures(), gesture => gesture.ItemId == loginOnly.TargetId);
+            }, peer, login);
+        }
     }
 }

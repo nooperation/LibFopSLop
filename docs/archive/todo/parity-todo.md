@@ -878,6 +878,12 @@ better result.
   ours uses strengths 4 and 3 on a 4-tap gradient at a fixed `1/64` texel. Generating these two on
   the CPU as well would remove four texture fetches per fragment from every bumped face.
   Done: codes 3-17 map to synthetic normal-map ids (`WorldStandardBumpMaps`); the std_bump.ini texture is fetched through `WorldTextureAssetService`, `GenerateNormalMap` ports generateNormalMapFromAlpha (last channel, wrap, scale 64, four cross products) and the result is applied as an uncompressed mipmapped texture on the face's `NormalTextureId` (a legacy material's own normal map still wins); code 3 is no longer "both"; the shader emboss for 1/2 now uses normgenF's weights on the stored sRGB texel, darkness = inverted, strength 4. Verified by `StandardBumpCodesReferenceGeneratedNormalMaps`, `StandardBumpNormalMapFollowsGenerateNormalMapFromAlpha`, `StandardBumpNormalMapAssetIsMipmappedAndUncompressed`.
+  Live look (2026-12-19, follow-up closed): `--feature gui-peer-bump-maps` (NopBot) rezzed seventeen white 1 m
+  cubes in Sandbox Island with bump codes 1-17 on every face and deleted them after 300 s; the badcoder viewer
+  showed each std_bump.ini pattern (suction, siding, discs, stone tile, stucco, ...) tiled once per face, with
+  relief strongest on the faces the sun rakes and faint on sunlit tops, and no seams or broken normals. Codes 1-2
+  on a flat white texture correctly show no relief. Not compared side by side with the official viewer (not
+  installed).
   Left: codes 1/2 are still sampled in the shader at a fixed 1/64 step instead of CPU-generated per-texel maps with mips (memory per bumped diffuse texture vs four fetches); std bump appearance needs a live check (fixture is offline).
   Done (follow-up): no CPU map is needed for 1/2. normgenF's four cross products reduce exactly to normalize(4 (hL - hR), 4 (hU - hD), 1) per texel, which the shader already evaluates with a one-uploaded-texel step (`uBaseTexel`; 1/64 is only the fallback before upload). The remaining difference was minification: the official samples a mipmapped normal map (average slope), while ours flattened as the taps fell inside one blurred mip texel. The step now follows the pixel footprint (at least one texel) and the difference is rescaled to a per-texel slope, so distant faces keep their bumps without the per-texture memory of a generated map. Verified by the `WorldMaterialParityTests` shader checks. Standard bumps 3-17 are still unchecked on live content.
 

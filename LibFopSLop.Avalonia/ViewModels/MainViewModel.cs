@@ -24,6 +24,12 @@ namespace LibFopSLop.Avalonia.ViewModels
         private readonly ViewerSettings _settings;
         private readonly SlSessionService _session = new();
         private readonly DispatcherTimer _worldTimer;
+
+        /// <summary>
+        /// Audio listener, source gains, footsteps and channel ranking at 20 Hz: the official engine updates every frame
+        /// (<c>LLAudioEngine::idle</c>), and the 1 s world tick queued footfalls for up to a second and let pan lag.
+        /// </summary>
+        private readonly DispatcherTimer _audioTimer;
         private readonly DispatcherTimer _lodScanTimer;
         private readonly DispatcherTimer _avatarAnimationTimer;
         private DispatcherTimer? _fixtureEditTimer;
@@ -178,6 +184,18 @@ namespace LibFopSLop.Avalonia.ViewModels
             // Avalonia 12's DispatcherTimer defaults to Background, below Input and Render. A
             // streaming region posts thousands of events, so these timers must outrank that work
             // or avatar animation, LOD refresh and texture retry sweeps stop entirely.
+            _audioTimer = new DispatcherTimer(DispatcherPriority.Default) { Interval = TimeSpan.FromMilliseconds(50) };
+            _audioTimer.Tick += (_, _) =>
+            {
+                var audioStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+                UpdateAudio();
+                var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(audioStarted).Ticks;
+                Interlocked.Exchange(ref _audioUpdateTicks, elapsed);
+                if (elapsed > Interlocked.Read(ref _audioUpdateMaxTicks))
+                {
+                    Interlocked.Exchange(ref _audioUpdateMaxTicks, elapsed);
+                }
+            };
             _worldTimer = new DispatcherTimer(DispatcherPriority.Default) { Interval = TimeSpan.FromSeconds(1) };
             _worldTimer.Tick += (_, _) =>
             {
@@ -203,7 +221,6 @@ namespace LibFopSLop.Avalonia.ViewModels
                     UpdateTracking();
                     TickAvatarRenderInfo();
                     RefreshHoverHeightAvailability();
-                    UpdateAudio();
                     if (_session.Client is { } worldClient)
                     {
                         RefreshEnvironmentLighting();
@@ -1007,6 +1024,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 AddSystemMessage(SelfWelcomeText(), ChatMessageKind.System);
                 _worldTimer.Start();
+                _audioTimer.Start();
                 _lodScanTimer.Start();
                 _avatarAnimationTimer.Start();
                 _radarTimer.Start();
@@ -1105,6 +1123,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void EndSessionState(string detail, bool preserveChat = false)
         {
             _worldTimer.Stop();
+            _audioTimer.Stop();
             _lodScanTimer.Stop();
             _avatarAnimationTimer.Stop();
             _environmentTransitionTimer.Stop();
@@ -1789,6 +1808,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             RenderScene.TexturePayloadReleased -= _worldTextureAssets.NotePayloadReleased;
             _fixtureEditTimer?.Stop();
             _worldTimer.Stop();
+            _audioTimer.Stop();
             _audio.Dispose();
             _lodScanTimer.Stop();
             _avatarAnimationTimer.Stop();

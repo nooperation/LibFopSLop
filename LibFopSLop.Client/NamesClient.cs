@@ -106,6 +106,15 @@ namespace LibFopSLop.Client
             return DisplayNameSession().SetDisplayNameAsync(newName, cancellationToken);
         }
 
+        /// <summary>
+        /// Resets the display name to the username: the viewer posts an empty new name when the typed name equals the
+        /// username (<c>LLFloaterDisplayName::onSave</c>, llfloaterdisplayname.cpp). Same one-change-per-circuit rule.
+        /// </summary>
+        public Task<DisplayNameChangeResult> ResetOwnAsync(CancellationToken cancellationToken = default)
+        {
+            return DisplayNameSession().SetDisplayNameAsync(string.Empty, cancellationToken);
+        }
+
         private ClientSession DisplayNameSession()
         {
             if (!_client.DisplayNamesEnabled)

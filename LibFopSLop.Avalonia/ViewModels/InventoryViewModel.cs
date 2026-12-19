@@ -1136,6 +1136,38 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         /// <summary>
+        /// show_item (menu_attachment_self.xml "Show in inventory", llviewermenu.cpp Attachment.ShowInInv): leaves
+        /// single-folder view and selects the personal item in the tree, loading its folder when needed.
+        /// </summary>
+        public async Task<bool> ShowItemAsync(Guid itemId)
+        {
+            if (_isSingleFolderMode)
+            {
+                IsSingleFolderMode = false;
+            }
+
+            var shown = await RevealTargetAsync(InventorySource.Personal, itemId, isFolder: false).ConfigureAwait(true);
+            if (shown == false)
+            {
+                Status = "That item is not in your inventory.";
+            }
+
+            return shown;
+        }
+
+        /// <summary>Mirrors a favourite flag set outside this window (the attachment menu) into the loaded tree.</summary>
+        public void ApplyItemFavorite(Guid itemId, bool favorite)
+        {
+            foreach (var root in Roots)
+            {
+                ApplyFavorite(root, itemId, favorite);
+            }
+
+            AddFavoriteCommand.RaiseCanExecuteChanged();
+            RemoveFavoriteCommand.RaiseCanExecuteChanged();
+        }
+
+        /// <summary>
         /// Diagnostics (IS1): a throwaway notecard in the personal Notecards folder, a non-root folder so the hollow
         /// star can show. The caller purges it.
         /// </summary>
@@ -2014,6 +2046,14 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
+            if (node.IsCallingCard && node.Item?.CreatorId is { } resident && resident != Guid.Empty)
+            {
+                // LLCallingCardBridgeAction::doIt (llinventorybridge.cpp:8284-8292): the creator's profile.
+                _owner.RequestResidentProfile(resident, node.Name);
+                DiagnosticsHub.Record("inventory-item-action", "Calling card opened.", new { action = "open", itemId = node.TargetId, resident });
+                return;
+            }
+
             ItemOpenRequested?.Invoke(
                 this,
                 new InventoryItemOpenRequest(
@@ -2487,11 +2527,19 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             try
             {
-                var active = node.IsWorn == false;
+                var active = IsGestureActive(node) == false;
                 var result = await client.Appearance.SetGestureActiveAsync(node.TargetId, active, _owner.SessionToken).ConfigureAwait(true);
-                await ApplyOutfitWithResolutionAsync(result.CurrentOutfit).ConfigureAwait(true);
+                if (active)
+                {
+                    // Usable at once (triggers, keys); the parsed copy is reused by the refresh below.
+                    await client.Gestures.LoadActivatedAsync(node.TargetId, _owner.SessionToken).ConfigureAwait(true);
+                }
+
                 Status = $"{(active ? "Activated" : "Deactivated")} gesture {node.Name}.";
                 _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+                DiagnosticsHub.Record("inventory-item-action", "Gesture toggled.", new { action = active ? "activate" : "deactivate", itemId = node.TargetId });
+                await ApplyOutfitWithResolutionAsync(result.CurrentOutfit).ConfigureAwait(true);
+                await _owner.RefreshGesturesAsync().ConfigureAwait(true);
             }
             catch (Exception exception)
             {
@@ -3476,6 +3524,15 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void ApplyWornMarks(InventoryTreeNodeViewModel node)
         {
             node.RefreshWornState(_wornItemIds, _wornDetails);
+        }
+
+        /// <summary>The worn mark of one newly built item row (a later page of a large folder).</summary>
+        internal void ApplyWornMark(InventoryTreeNodeViewModel row)
+        {
+            if (row.IsItem)
+            {
+                row.SetWorn(_wornItemIds.Contains(row.TargetId), _wornDetails.GetValueOrDefault(row.TargetId));
+            }
         }
 
         private string DescribeWorn(InventoryItem? item, Guid itemId, AttachmentPoint? point = null)

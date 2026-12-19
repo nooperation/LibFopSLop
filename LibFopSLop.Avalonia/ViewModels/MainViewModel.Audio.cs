@@ -142,7 +142,18 @@ namespace LibFopSLop.Avalonia.ViewModels
                 settings.MuteAudio || (settings.MuteWhenMinimized && IsWindowActive == false) || IsWorldSettling);
         }
 
-        /// <summary><c>audio_update_listener</c> + <c>audio_update_volume</c> + <c>LLAudioEngine::idle</c>, per world tick.</summary>
+        /// <summary><c>audio_update_listener</c> + <c>audio_update_volume</c> + <c>LLAudioEngine::idle</c>, on the 50 ms audio timer.</summary>
+        private long _audioUpdateTicks;
+        private long _audioUpdateMaxTicks;
+
+        /// <summary>Last and largest (since the previous read) audio tick cost, in microseconds (diagnostics).</summary>
+        public (double Last, double Max) TakeAudioUpdateMicroseconds()
+        {
+            var last = Interlocked.Read(ref _audioUpdateTicks) / 10.0;
+            var max = Interlocked.Exchange(ref _audioUpdateMaxTicks, 0) / 10.0;
+            return (last, max);
+        }
+
         private void UpdateAudio()
         {
             var pose = RenderCamera.CapturePose();

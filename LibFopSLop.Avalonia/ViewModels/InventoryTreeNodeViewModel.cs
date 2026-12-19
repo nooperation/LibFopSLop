@@ -570,6 +570,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             : Item?.InventoryType is 0 or 15;
         public bool IsLandmark => AssetTypeHint == 3;
         public bool IsSound => AssetTypeHint == 1;
+        public bool IsCallingCard => AssetTypeHint == 2;
         public bool HasMoreItems => IsLoaded == true
             && InventoryPaging.HasMore(AllItems.Count + AllLinks.Count, ItemNodes.Count);
 
@@ -788,14 +789,42 @@ namespace LibFopSLop.Avalonia.ViewModels
             NotifyCountsChanged();
         }
 
+        /// <summary>
+        /// Shows the next page of item rows (sorted by name). Rows already shown keep their node, with its worn, favourite
+        /// and thumbnail state; only rows shown for the first time are built, and they get their worn mark here. (Every
+        /// row used to be rebuilt per page, which dropped the worn marks of all of them past the first page.)
+        /// </summary>
         public void AppendItemPage(int pageSize)
         {
-            var combined = BuildItemRows();
-            var take = InventoryPaging.NextVisibleCount(ItemNodes.Count, combined.Count, pageSize);
+            var sources = SortedItemRowSources();
+            var take = InventoryPaging.NextVisibleCount(ItemNodes.Count, sources.Count, pageSize);
+            Dictionary<(Guid, Guid), InventoryTreeNodeViewModel>? shown = null;
+            if (ItemNodes.Count > 0)
+            {
+                shown = new Dictionary<(Guid, Guid), InventoryTreeNodeViewModel>(ItemNodes.Count);
+                foreach (var node in ItemNodes)
+                {
+                    shown.TryAdd((node.TargetId, node.LinkId), node);
+                }
+            }
+
             ItemNodes.Clear();
             for (var index = 0; index < take; index++)
             {
-                ItemNodes.Add(combined[index]);
+                var source = sources[index];
+                var key = (source.Item.Id, source.Link?.Id ?? Guid.Empty);
+                if (shown is null || shown.Remove(key, out var node) == false)
+                {
+                    node = source.Link is { } link
+                        ? ItemNode(Owner, source.Item, Source, isLink: true, link.Id, this, link.IsFolderLink, link.ParentId)
+                        : ItemNode(Owner, source.Item, Source, isLink: false, Guid.Empty, parentFolder: this);
+                    if (Owner is { } owner)
+                    {
+                        owner.ApplyWornMark(node);
+                    }
+                }
+
+                ItemNodes.Add(node);
             }
 
             _itemPage++;
@@ -803,35 +832,30 @@ namespace LibFopSLop.Avalonia.ViewModels
             OnPropertyChanged(nameof(SecondaryText));
         }
 
-        private List<InventoryTreeNodeViewModel> BuildItemRows()
+        private readonly record struct ItemRowSource(InventoryItem Item, InventoryLink? Link);
+
+        private List<ItemRowSource> SortedItemRowSources()
         {
-            var rows = new List<InventoryTreeNodeViewModel>(AllItems.Count + AllLinks.Count);
+            var rows = new List<ItemRowSource>(AllItems.Count + AllLinks.Count);
             foreach (var item in AllItems)
             {
-                rows.Add(ItemNode(Owner, item, Source, isLink: false, Guid.Empty, parentFolder: this));
+                rows.Add(new ItemRowSource(item, null));
             }
 
             foreach (var link in AllLinks)
             {
-                if (link.Item is { } linkedItem)
-                {
-                    rows.Add(ItemNode(Owner, linkedItem, Source, isLink: true, link.Id, this, link.IsFolderLink, link.ParentId));
-                }
-                else
-                {
-                    var synthetic = new InventoryItem(
-                        link.TargetId,
-                        link.ParentId,
-                        link.Name,
-                        link.Description,
-                        null,
-                        null,
-                        null);
-                    rows.Add(ItemNode(Owner, synthetic, Source, isLink: true, link.Id, this, link.IsFolderLink, link.ParentId));
-                }
+                var target = link.Item ?? new InventoryItem(
+                    link.TargetId,
+                    link.ParentId,
+                    link.Name,
+                    link.Description,
+                    null,
+                    null,
+                    null);
+                rows.Add(new ItemRowSource(target, link));
             }
 
-            rows.Sort((left, right) => string.Compare(left.Name, right.Name, StringComparison.CurrentCultureIgnoreCase));
+            rows.Sort(static (left, right) => string.Compare(left.Item.Name, right.Item.Name, StringComparison.CurrentCultureIgnoreCase));
             return rows;
         }
 

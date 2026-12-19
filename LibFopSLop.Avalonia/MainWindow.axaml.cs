@@ -385,6 +385,8 @@ public partial class MainWindow : Window
         viewModel.PreferencesRequested += OnPreferencesRequested;
         viewModel.ScrollToLatest += OnScrollToLatest;
         viewModel.ConfirmAsync = ShowConfirmAsync;
+        viewModel.ChooseAsync = async (title, message, yes, alt) =>
+            await ConfirmWindow.Choice(title, message, yes, alt).ShowDialog<int?>(this) ?? -1;
         viewModel.ExitRequested += (_, _) => Close();
         viewModel.ResidentProfileRequested += OnResidentProfileRequested;
         viewModel.ObjectPropertiesRequested += OnObjectPropertiesRequested;
@@ -1581,6 +1583,58 @@ public partial class MainWindow : Window
             tabStripFound = tabStrip is not null,
             hiddenWindows = _uiHiddenWindows.Count,
         });
+    }
+
+    /// <summary>Opens the inventory window and waits for its roots (built synchronously when it opens).</summary>
+    private async Task<InventoryViewModel?> OpenInventoryViewModelAsync()
+    {
+        OpenInventoryWindow();
+        var inventory = _inventoryWindow?.ViewModel;
+        for (var attempt = 0; inventory is not null && inventory.Roots.Count == 0 && attempt < 40; attempt++)
+        {
+            await Task.Delay(50).ConfigureAwait(true);
+        }
+
+        return inventory;
+    }
+
+    /// <summary>menu_attachment_self.xml "Show in inventory": select the worn item in the inventory tree.</summary>
+    private async Task ShowAttachmentInInventoryAsync(Guid attachmentObjectId)
+    {
+        if (_viewModel?.ResolveAttachmentItem(attachmentObjectId) is not { ItemId: var itemId } || itemId == Guid.Empty)
+        {
+            return;
+        }
+
+        if (await OpenInventoryViewModelAsync().ConfigureAwait(true) is { } inventory)
+        {
+            var shown = await inventory.ShowItemAsync(itemId).ConfigureAwait(true);
+            DiagnosticsHub.Record("world-menu", "Show attachment in inventory.", new { action = "showInInventory", attachmentObjectId, itemId, shown });
+        }
+    }
+
+    /// <summary>menu_attachment_self.xml Add to/Remove from favorites, mirrored into an open inventory tree.</summary>
+    private async Task SetAttachmentFavoriteAsync(Guid attachmentObjectId, bool favorite)
+    {
+        if (_viewModel?.ResolveAttachmentItem(attachmentObjectId) is not { ItemId: var itemId } || itemId == Guid.Empty)
+        {
+            return;
+        }
+
+        if (await _viewModel.SetItemFavoriteAsync(itemId, favorite).ConfigureAwait(true) is { } confirmed)
+        {
+            _inventoryWindow?.ViewModel?.ApplyItemFavorite(itemId, confirmed);
+        }
+    }
+
+    /// <summary>menu_avatar_self.xml "Now wearing..." (COF) and "My Outfits...": a single-folder inventory window.</summary>
+    private async Task OpenSystemFolderWindowAsync(int preferredType)
+    {
+        if (await OpenInventoryViewModelAsync().ConfigureAwait(true) is { } inventory)
+        {
+            var opened = inventory.OpenSystemFolderWindow(preferredType);
+            DiagnosticsHub.Record("world-menu", "Opened a system folder window.", new { action = "systemFolder", preferredType, opened });
+        }
     }
 
     private async Task<bool> ShowConfirmAsync(string title, string message)
@@ -3592,6 +3646,16 @@ public partial class MainWindow : Window
             && isAvatar == false
             && request.IsAttachment == false
             && _viewModel.IsPathfindingEnabled;
+        // Round-19 entries: computed only for the menu kind that shows them.
+        var isSelfAvatar = hasObject && isAvatar && request.ObjectId == _viewModel.SelfId;
+        var isOtherAvatar = hasObject && isAvatar && isSelfAvatar == false;
+        var selfMenu = isSelfAvatar || request.IsSelfAttachment;
+        var attachmentItem = request.IsSelfAttachment
+            ? _viewModel.ResolveAttachmentItem(request.AttachmentObjectId)
+            : default;
+        var pbrMenu = hasObject && isAvatar == false && request.IsAttachment == false && multipleRoots == false
+            ? _viewModel.ResolvePbrMaterialMenuState(request.ObjectId, _viewModel.ResolveObjectFaceCount(request.ObjectId))
+            : default;
         var model = WorldObjectContextMenu.Build(new WorldObjectContextMenuInfo(
             HasObject: hasObject,
             IsAvatar: isAvatar,
@@ -3652,7 +3716,21 @@ public partial class MainWindow : Window
             ShowPathfindingCharacters: pathfindingEnabled && pathfindingSelection.Characters,
             EnablePathfindingCharacters: pathfindingSelection.Characters,
             CanSaveBackToContents: hasObject && isAvatar == false && request.IsAttachment == false && multipleRoots == false
-                && _viewModel.ResolveFromTaskId(selectedRootIds.Length > 0 ? selectedRootIds[0] : request.ObjectId) != Guid.Empty));
+                && _viewModel.ResolveFromTaskId(selectedRootIds.Length > 0 ? selectedRootIds[0] : request.ObjectId) != Guid.Empty,
+            CanModerate: isOtherAvatar && _viewModel.CanModerateAvatar(request.ObjectId),
+            InviteGroups: isOtherAvatar ? _viewModel.ResolveInviteGroups() : null,
+            IsOtherAttachment: isOtherAvatar && request.IsAttachment && request.AttachmentObjectId != Guid.Empty,
+            HasAttachmentItem: attachmentItem.ItemId != Guid.Empty,
+            AttachmentIsFavorite: attachmentItem.Favorite,
+            // LLAttachmentEnableDrop: build rights on the agent's parcel and the item already in inventory.
+            CanDropAttachment: request.IsSelfAttachment && attachmentItem.ItemId != Guid.Empty && land.CanBuild,
+            TakeOffClothing: selfMenu ? _viewModel.ResolveTakeOffClothing() : null,
+            HasWornAttachments: selfMenu && _viewModel.HasWornAttachments,
+            FilledAttachPoints: selfMenu ? _viewModel.ResolveFilledAttachPoints() : null,
+            IsAnimesh: hasObject && isAvatar == false && request.IsAttachment == false
+                && _viewModel.ResolveAnimeshRoot(request.ObjectId) != Guid.Empty,
+            ShowPbrMaterial: pbrMenu.Show,
+            CanEditPbrMaterial: pbrMenu.Enabled));
 
         // AI-first observability: the built menu is otherwise only reachable through UI Automation.
         // Agents use this to verify object/ground/sky right-click behaviour from /events.
@@ -3750,6 +3828,40 @@ public partial class MainWindow : Window
 
             return controls;
         }
+    }
+
+    /// <summary>
+    /// Diagnostics (round 19): runs one avatar/attachment menu entry through the same handler a click uses. The
+    /// request carries no surface or camera, so only entries that need neither should be invoked this way.
+    /// </summary>
+    internal void InvokeAvatarMenuEntryForDiagnostics(Guid avatarId, Guid attachmentObjectId, WorldContextMenuItem entry)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        var isSelf = avatarId == _viewModel.SelfId;
+        var request = new WorldViewport.WorldObjectContextRequest(
+            avatarId,
+            FocusPosition: null,
+            IsAvatar: true,
+            IsAttachment: attachmentObjectId != Guid.Empty,
+            AttachmentObjectId: attachmentObjectId,
+            IsSelfAttachment: isSelf && attachmentObjectId != Guid.Empty);
+        ExecuteWorldContextAction(null, request, entry, _viewModel.DisplayNameFor(avatarId, "Resident"));
+    }
+
+    /// <summary>Diagnostics: runs one object-menu entry for a world object (no surface, so not Touch or Build).</summary>
+    internal void InvokeObjectMenuEntryForDiagnostics(Guid objectId, WorldContextMenuItem entry)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        var request = new WorldViewport.WorldObjectContextRequest(objectId, FocusPosition: null);
+        ExecuteWorldContextAction(null, request, entry, _viewModel.ResolveObjectDisplayName(objectId));
     }
 
     private static IReadOnlyList<Guid> ResolveSelectedRootIds(WorldViewport.WorldObjectContextRequest request)
@@ -4089,6 +4201,70 @@ public partial class MainWindow : Window
                 break;
             case WorldContextMenuAction.StopAnimations:
                 RunInBackground(() => _viewModel.StopSelfAnimationsAsync());
+                break;
+            case WorldContextMenuAction.EditPbrMaterial:
+                // Object.EditGLTFMaterial: the official live material editor on the selection; here the
+                // Edit window opens (or retargets) on the clicked object with its PBR tab selected.
+                _viewModel.RequestObjectEdit(
+                    request.ObjectId,
+                    string.IsNullOrWhiteSpace(objectName) ? "object" : objectName,
+                    [request.ObjectId]);
+                _objectEditWindow?.SelectPbrTab();
+                break;
+            case WorldContextMenuAction.InviteToGroup:
+                RunInBackground(() => _viewModel.InviteResidentToGroupAsync(entry.TargetId, entry.Label, request.ObjectId, objectName));
+                break;
+            case WorldContextMenuAction.FreezeAvatar:
+                RunInBackground(() => _viewModel.FreezeAvatarAsync(request.ObjectId, objectName));
+                break;
+            case WorldContextMenuAction.EjectAvatar:
+                RunInBackground(() => _viewModel.EjectAvatarAsync(request.ObjectId, objectName));
+                break;
+            case WorldContextMenuAction.RenderExceptions:
+                _viewModel.ShowAvatarRenderSettingsCommand.Execute(null);
+                break;
+            case WorldContextMenuAction.AttachmentProperties:
+            {
+                var attachmentName = _viewModel.ResolveObjectDisplayName(request.AttachmentObjectId);
+                _viewModel.RequestObjectProperties(
+                    request.AttachmentObjectId,
+                    string.IsNullOrWhiteSpace(attachmentName) ? "attachment" : attachmentName);
+                break;
+            }
+            case WorldContextMenuAction.ShowAttachmentInInventory:
+                RunInBackground(() => ShowAttachmentInInventoryAsync(request.AttachmentObjectId));
+                break;
+            case WorldContextMenuAction.AddAttachmentFavorite:
+            case WorldContextMenuAction.RemoveAttachmentFavorite:
+                RunInBackground(() => SetAttachmentFavoriteAsync(
+                    request.AttachmentObjectId,
+                    action == WorldContextMenuAction.AddAttachmentFavorite));
+                break;
+            case WorldContextMenuAction.DropAttachment:
+                RunInBackground(() => _viewModel.DropAttachmentAsync(request.AttachmentObjectId, objectName));
+                break;
+            case WorldContextMenuAction.NowWearing:
+                RunInBackground(() => OpenSystemFolderWindowAsync(MainViewModel.CurrentOutfitFolderType));
+                break;
+            case WorldContextMenuAction.MyOutfits:
+                RunInBackground(() => OpenSystemFolderWindowAsync(MainViewModel.MyOutfitsFolderType));
+                break;
+            case WorldContextMenuAction.HoverHeight:
+                // floater_edit_hover_height: the hover slider lives in the world view options panel.
+                WorldViewMenuButton.IsChecked = true;
+                HoverHeightSlider.Focus();
+                break;
+            case WorldContextMenuAction.TakeOffClothing when entry.Tag is { } clothing:
+                RunInBackground(() => _viewModel.TakeOffClothingAsync(clothing));
+                break;
+            case WorldContextMenuAction.DetachAll:
+                RunInBackground(() => _viewModel.DetachAllAttachmentsAsync());
+                break;
+            case WorldContextMenuAction.ResetObjectSkeleton:
+                _viewModel.ResetAnimeshSkeleton(request.ObjectId);
+                break;
+            case WorldContextMenuAction.DetachFromPoint when entry.AttachPoint is { } detachPoint:
+                RunInBackground(() => _viewModel.DetachFromPointAsync(detachPoint));
                 break;
         }
     }
@@ -4886,6 +5062,28 @@ public partial class MainWindow : Window
     private void OnRegionDetailsMenuClick(object? sender, RoutedEventArgs e) => ShowRegionDetails();
 
     private void OnWindowSizeMenuClick(object? sender, RoutedEventArgs e) => new WindowSizeWindow(this).ShowDialog(this);
+
+    private void OnDisplayNameMenuClick(object? sender, RoutedEventArgs e) => ShowDisplayNameWindow();
+
+    /// <summary>Opens (or focuses) the Change display name window (DN1); null when not connected.</summary>
+    public DisplayNameWindow? ShowDisplayNameWindow()
+    {
+        if (DataContext is not MainViewModel { IsConnected: true } viewModel)
+        {
+            return null;
+        }
+
+        var existing = OwnedWindows.OfType<DisplayNameWindow>().FirstOrDefault();
+        if (existing is not null)
+        {
+            existing.Activate();
+            return existing;
+        }
+
+        var window = new DisplayNameWindow(viewModel);
+        window.Show(this);
+        return window;
+    }
 
     private void OnDebugSettingsMenuClick(object? sender, RoutedEventArgs e) => ShowDebugSettings();
 

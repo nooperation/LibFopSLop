@@ -422,6 +422,9 @@ namespace LibFopSLop.Avalonia.Views
         /// <summary>Diagnostics (inventoryMenu savePath): a file or folder used instead of the save pickers.</summary>
         internal string? DiagnosticSavePath { get; set; }
 
+        /// <summary>Diagnostics: answers the calling-card teleport message prompts without showing them.</summary>
+        internal string? DiagnosticPromptText { get; set; }
+
         private void OnViewModeClick(object? sender, RoutedEventArgs e) => ToggleViewMode();
 
         /// <summary>The view-mode button (LLPanelMainInventory::onViewModeClick).</summary>
@@ -585,6 +588,16 @@ namespace LibFopSLop.Avalonia.Views
             AddIfCanExecute(maintenance, "Purge Item", _viewModel.PurgeSelectedCommand);
             AddSection(menu, maintenance);
 
+            // Calling cards in a multi-selection: Conference Chat with the selected online friends (beginIMSession).
+            var selection = _viewModel.SelectedSet.ToArray();
+            if (selection.Length > 1 && selection.All(row => row.IsItem && row.IsCallingCard))
+            {
+                var conference = CreateActionItem("Start conference chat", () => _ = StartCallingCardConferenceAsync(selection, null));
+                conference.IsEnabled = _owner is { } selectionOwner
+                    && InventoryCallingCards.ConferenceMembers(selection, selectionOwner.SelfId, selectionOwner.IsFriendOnline).Count > 0;
+                AddSection(menu, [conference]);
+            }
+
             // LLTextureBridge "Save Selected As" (llinventorybridge.cpp:6269-6272) when every selected row is a texture.
             var textures = _viewModel.SelectedSet.ToArray();
             if (textures.Length > 1 && textures.All(row => row.IsItem && row.IsTexture))
@@ -736,6 +749,12 @@ namespace LibFopSLop.Avalonia.Views
                 }
 
                 AddSection(menu, folderMaintenance);
+                if (InventoryCallingCards.FolderOffersConference(node) && _owner is { } conferenceOwner)
+                {
+                    // "Conference Chat Folder" (llinventorybridge.cpp:4818-4827): Inventory.BeginIMSession "everyone".
+                    var folder = node;
+                    AddSection(menu, [CreateActionItem("Start conference chat", () => _ = StartCallingCardConferenceAsync([folder], folder.Name))]);
+                }
 
                 var libraryItems = new List<MenuItem>();
                 AddIfCanExecute(libraryItems, "Copy to My Inventory…", _viewModel.CopyToInventoryCommand);
@@ -746,7 +765,7 @@ namespace LibFopSLop.Avalonia.Views
 
             var primaryItems = new List<MenuItem>();
             if (node.IsNotecard || node.IsScript || node.IsTexture || node.IsSound || node.IsGesture
-                || node.IsAnimation || node.IsLandmark)
+                || node.IsAnimation || node.IsLandmark || node.IsCallingCard)
             {
                 // addOpenRightClickMenuOption (llinventorybridge.cpp:1104-1112): links say Open Original.
                 AddIfCanExecute(primaryItems, node.IsLink ? "Open Original" : "Open", _viewModel.OpenSelectedCommand);
@@ -770,21 +789,42 @@ namespace LibFopSLop.Avalonia.Views
 
             if (node.IsGesture == true)
             {
-                AddIfCanExecute(primaryItems, "Activate / deactivate gesture", _viewModel.WearSelectedCommand);
+                // LLGestureBridge: "Deactivate" for an active gesture, else "Activate" (llinventorybridge.cpp:7041-7048).
+                AddIfCanExecute(primaryItems, _viewModel.IsGestureActive(node) ? "Deactivate" : "Activate", _viewModel.ToggleGestureSelectedCommand);
             }
-            else
+            else if (node.IsObject == true && node.IsFolderLink == false)
             {
-                AddIfCanExecute(primaryItems, "Wear", _viewModel.WearSelectedCommand);
-                AddIfCanExecute(primaryItems, "Add", _viewModel.AddSelectedCommand);
+                // LLObjectBridge (llinventorybridge.cpp:7395-7428): a worn object offers Detach From Yourself (its Touch and
+                // Edit come from AddItemTypeActions); an unworn one Wear, Add and the attach menus.
+                if (node.IsWorn)
+                {
+                    AddIfCanExecute(primaryItems, "Detach From Yourself", _viewModel.TakeOffSelectedCommand);
+                }
+                else
+                {
+                    AddIfCanExecute(primaryItems, "Wear", _viewModel.WearSelectedCommand);
+                    AddIfCanExecute(primaryItems, "Add", _viewModel.AddSelectedCommand);
+                    var occupants = _viewModel.GetAttachmentOccupants()
+                        .ToDictionary(occupant => occupant.Point, occupant => occupant.Name);
+                    primaryItems.Add(BuildAttachmentPointMenu("Attach To", AttachmentPoints.Body, node, _viewModel, occupants));
+                    primaryItems.Add(BuildAttachmentPointMenu("Attach To HUD", AttachmentPoints.Hud, node, _viewModel, occupants));
+                    AddIfCanExecute(primaryItems, "Attach to point…", _viewModel.AttachSelectedCommand);
+                }
             }
+            else if (node.IsWearable == true && node.IsFolderLink == false)
+            {
+                // LLWearableBridge (llinventorybridge.cpp:7668-7697): Wear only while not worn; clothing (multi-wear) also
+                // gets Add, greyed while worn, and Take Off, greyed while not worn. Body parts have neither.
+                if (node.IsWorn == false)
+                {
+                    AddIfCanExecute(primaryItems, "Wear", _viewModel.WearSelectedCommand);
+                }
 
-            if (node.IsObject == true && node.IsFolderLink == false)
-            {
-                var occupants = _viewModel.GetAttachmentOccupants()
-                    .ToDictionary(occupant => occupant.Point, occupant => occupant.Name);
-                primaryItems.Add(BuildAttachmentPointMenu("Attach To", AttachmentPoints.Body, node, _viewModel, occupants));
-                primaryItems.Add(BuildAttachmentPointMenu("Attach To HUD", AttachmentPoints.Hud, node, _viewModel, occupants));
-                AddIfCanExecute(primaryItems, "Attach to point…", _viewModel.AttachSelectedCommand);
+                if (node.Item?.AssetType == 5)
+                {
+                    AddWithState(primaryItems, "Add", _viewModel.AddSelectedCommand, node.IsWorn == false);
+                    AddWithState(primaryItems, "Take Off", _viewModel.TakeOffSelectedCommand, node.IsWorn);
+                }
             }
 
             AddIfCanExecute(primaryItems, "Rez in world", _viewModel.RezSelectedCommand);
@@ -797,6 +837,10 @@ namespace LibFopSLop.Avalonia.Views
             }
 
             AddSection(menu, primaryItems);
+            if (node.IsCallingCard && node.IsFolderLink == false && node.IsInTrash == false)
+            {
+                AddSection(menu, BuildCallingCardItems(node));
+            }
 
             var linkItems = new List<MenuItem>
             {
@@ -857,6 +901,77 @@ namespace LibFopSLop.Avalonia.Views
             AddSection(menu, maintenanceItems);
             AddShowInMainPanel(menu, node);
             return menu;
+        }
+
+        /// <summary>
+        /// LLCallingCardBridge's entries (llinventorybridge.cpp:6758-6773): Send Instant Message needs a good card (a
+        /// creator other than the agent); Offer Teleport, Request Teleport and Conference Chat also need the friend online.
+        /// </summary>
+        private List<MenuItem> BuildCallingCardItems(InventoryTreeNodeViewModel node)
+        {
+            var items = new List<MenuItem>();
+            if (_owner is not { } owner)
+            {
+                return items;
+            }
+
+            var resident = InventoryCallingCards.Resident(node, owner.SelfId);
+            var good = resident != Guid.Empty;
+            var online = good && owner.IsFriendOnline(resident);
+            var name = good ? owner.DisplayNameFor(resident, node.Name) : node.Name;
+            var im = CreateActionItem("Send instant message", () =>
+            {
+                // begin_im (llinventorybridge.cpp:6641-6657).
+                owner.OpenDirectMessage(resident, name);
+                DiagnosticsHub.Record("inventory-item-action", "Calling card action.", new { action = "begin_im", itemId = node.TargetId, resident });
+            });
+            im.IsEnabled = good;
+            var offer = CreateActionItem("Offer teleport…", () =>
+            {
+                DiagnosticsHub.Record("inventory-item-action", "Calling card action.", new { action = "lure", itemId = node.TargetId, resident });
+                _ = DiagnosticPromptText is { } reason
+                    ? owner.OfferTeleportToAsync(resident, name, reason)
+                    : RequestPrompts.OfferTeleportAsync(owner, this, resident, name);
+            });
+            offer.IsEnabled = online;
+            var request = CreateActionItem("Request teleport…", () =>
+            {
+                DiagnosticsHub.Record("inventory-item-action", "Calling card action.", new { action = "request_lure", itemId = node.TargetId, resident });
+                _ = DiagnosticPromptText is { } reason
+                    ? owner.RequestTeleportFromAsync(resident, name, reason)
+                    : RequestPrompts.RequestTeleportAsync(owner, this, resident, name);
+            });
+            request.IsEnabled = online;
+            var conference = CreateActionItem("Start conference chat", () => _ = StartCallingCardConferenceAsync([node], null));
+            conference.IsEnabled = online;
+            items.Add(im);
+            items.Add(offer);
+            items.Add(request);
+            items.Add(conference);
+            return items;
+        }
+
+        /// <summary>
+        /// LLInventoryPanel::beginIMSession (llinventorypanel.cpp:1753-1838): a conference with the online friends behind
+        /// the selected calling cards or folders, titled by the folder (else "Multi-person chat"). The official viewer
+        /// indexes members[0] without a check; with nobody online this announces it instead.
+        /// </summary>
+        private async Task StartCallingCardConferenceAsync(IReadOnlyList<InventoryTreeNodeViewModel> selection, string? title)
+        {
+            if (_owner is not { } owner)
+            {
+                return;
+            }
+
+            var members = InventoryCallingCards.ConferenceMembers(selection, owner.SelfId, owner.IsFriendOnline);
+            DiagnosticsHub.Record("inventory-item-action", "Calling card conference.", new { action = "begin_im_session", title, members, selected = selection.Select(row => row.TargetId).ToArray() });
+            if (members.Count == 0)
+            {
+                owner.Announcer.Announce("None of these residents are online friends, so no conference was started.", AnnouncementPriority.Polite);
+                return;
+            }
+
+            await owner.StartConferenceAsync(members, title);
         }
 
         private void AddShowInMainPanel(ContextMenu menu, InventoryTreeNodeViewModel node)
@@ -986,36 +1101,9 @@ namespace LibFopSLop.Avalonia.Views
             }
 
             var owner = _owner;
-            var viewer = new ImageViewerWindow($"Place — {node.Name}", string.Empty, $"Landmark: {node.Name}", itemId: node.TargetId)
-            {
-                OpenResidentProfile = owner.RequestResidentProfile,
-                BuildResidentMenu = (id, name) => ResidentMenu.Build(owner, this, id, name),
-            };
-            viewer.Show(this);
-            await viewer.LoadAsync(async () =>
-            {
-                var target = await LandmarkService.ResolveAsync(client, node.TargetId, node.Source, node.Name, owner.SessionToken).ConfigureAwait(true);
-                var parcelId = await client.Parcels
-                    .GetRemoteParcelIdAsync(Guid.Empty, target.RegionHandle, new System.Numerics.Vector3(target.LocalX, target.LocalY, target.LocalZ), owner.SessionToken)
-                    .ConfigureAwait(true);
-                var info = await client.Parcels.RequestParcelInfoAsync(parcelId, owner.SessionToken).ConfigureAwait(true);
-                var ownerName = info.OwnerId == Guid.Empty
-                    ? "Unknown"
-                    : (await owner.ResolveResidentNamesAsync([info.OwnerId], owner.SessionToken).ConfigureAwait(true)).GetValueOrDefault(info.OwnerId) ?? info.OwnerId.ToString("D");
-                var metadata = string.Join(Environment.NewLine,
-                    $"Parcel: {info.Name}",
-                    $"Region: {info.SimName} ({target.CoordinatesText})",
-                    $"Owner: {ownerName}",
-                    $"Area: {info.ActualArea:N0} square meters",
-                    $"Traffic: {info.Dwell:N0}",
-                    info.SalePrice > 0 ? $"For sale: L${info.SalePrice:N0}" : "Not for sale",
-                    $"SLurl: {InventoryViewModel.LandmarkSlurl(target)}");
-                DiagnosticsHub.Record("inventory-item-action", "Landmark place shown.", new { action = "about", itemId = node.TargetId, parcelId, info.Name, info.SimName, info.SnapshotId });
-                var snapshot = info.SnapshotId == Guid.Empty
-                    ? null
-                    : await owner.Textures.GetTextureAsync(client, info.SnapshotId, owner.SessionToken, maximumDimension: 0).ConfigureAwait(true);
-                return new ImageViewerLoadResult(snapshot, info.SnapshotId, Metadata: info.Description.Length > 0 ? info.Description + Environment.NewLine + Environment.NewLine + metadata : metadata);
-            });
+            var source = node.Source;
+            await LandmarkPlaceWindow.ShowAsync(owner, this, node.Name, node.TargetId,
+                () => LandmarkService.ResolveAsync(client, node.TargetId, source, node.Name, owner.SessionToken)).ConfigureAwait(true);
         }
 
         /// <summary>
@@ -1174,16 +1262,25 @@ namespace LibFopSLop.Avalonia.Views
         }
 
         /// <summary>Diagnostics (inventoryMenu): the menu a right-click on the current selection would open.</summary>
-        internal ContextMenu BuildMenuForDiagnostics()
+        /// <param name="fromFolderWindow">Build the menu a separate folder window shows (adds Show in Main Panel).</param>
+        internal ContextMenu BuildMenuForDiagnostics(bool fromFolderWindow = false)
         {
             if (_viewModel is null)
             {
                 return new ContextMenu();
             }
 
-            return _viewModel.SelectedSet.Count > 1
-                ? BuildMultipleSelectionMenu()
-                : _viewModel.SelectedNode is { } node ? BuildInventoryMenu(node) : new ContextMenu();
+            _menuFromFolderWindow = fromFolderWindow;
+            try
+            {
+                return _viewModel.SelectedSet.Count > 1
+                    ? BuildMultipleSelectionMenu()
+                    : _viewModel.SelectedNode is { } node ? BuildInventoryMenu(node) : new ContextMenu();
+            }
+            finally
+            {
+                _menuFromFolderWindow = false;
+            }
         }
 
         /// <summary>Every header in the menu, submenu entries as "Parent/Child".</summary>
@@ -1205,6 +1302,12 @@ namespace LibFopSLop.Avalonia.Views
 
         internal static MenuItem? FindMenuItem(ItemsControl menu, string path)
         {
+            // A header may itself contain a slash: try the whole path first.
+            if (menu.Items.OfType<MenuItem>().FirstOrDefault(entry => string.Equals(entry.Header as string, path, StringComparison.Ordinal)) is { } whole)
+            {
+                return whole;
+            }
+
             var slash = path.IndexOf('/');
             var head = slash < 0 ? path : path[..slash];
             var match = menu.Items.OfType<MenuItem>().FirstOrDefault(entry => string.Equals(entry.Header as string, head, StringComparison.Ordinal));
@@ -1240,6 +1343,14 @@ namespace LibFopSLop.Avalonia.Views
             {
                 items.Add(CommandItem(header, command));
             }
+        }
+
+        /// <summary>An entry the official menu keeps visible but greys out (<c>disabled_items</c>) when it does not apply.</summary>
+        private static void AddWithState(ICollection<MenuItem> items, string header, ICommand command, bool enabled)
+        {
+            var item = CommandItem(header, command);
+            item.IsEnabled = enabled && command.CanExecute(null);
+            items.Add(item);
         }
 
         private async Task CopyOutfitListAsync()

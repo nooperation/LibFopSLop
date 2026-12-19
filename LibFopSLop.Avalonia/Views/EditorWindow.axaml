@@ -1,6 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        xmlns:ctl="using:LibFopSLop.Avalonia.Controls"
         x:Class="LibFopSLop.Avalonia.Views.EditorWindow"
         x:DataType="vm:EditorViewModel"
         Title="{Binding WindowTitle}"
@@ -11,6 +12,50 @@
         WindowStartupLocation="CenterOwner"
         Background="{DynamicResource ViewerWindowBackground}"
         AutomationProperties.Name="Notecard or script editor">
+  <Window.Resources>
+    <!-- The stock TextBox with SyntaxTextPresenter, which colours script text inside the TextBox's own layout. -->
+    <ControlTheme x:Key="ScriptEditorTextBox" TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
+      <Setter Property="SelectionBrush" Value="{DynamicResource ViewerSelectionBackground}" />
+      <Setter Property="SelectionForegroundBrush" Value="{DynamicResource ViewerForeground}" />
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Panel>
+            <Border Name="PART_BorderElement"
+                    Background="{TemplateBinding Background}"
+                    BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}"
+                    CornerRadius="{TemplateBinding CornerRadius}"
+                    MinWidth="{TemplateBinding MinWidth}"
+                    MinHeight="{TemplateBinding MinHeight}" />
+            <Border Margin="{TemplateBinding BorderThickness}">
+              <ScrollViewer Name="PART_ScrollViewer"
+                            HorizontalScrollBarVisibility="{TemplateBinding (ScrollViewer.HorizontalScrollBarVisibility)}"
+                            VerticalScrollBarVisibility="{TemplateBinding (ScrollViewer.VerticalScrollBarVisibility)}">
+                <ctl:SyntaxTextPresenter Name="PART_TextPresenter"
+                                         Margin="{TemplateBinding Padding}"
+                                         Text="{TemplateBinding Text, Mode=TwoWay}"
+                                         CaretIndex="{TemplateBinding CaretIndex}"
+                                         SelectionStart="{TemplateBinding SelectionStart}"
+                                         SelectionEnd="{TemplateBinding SelectionEnd}"
+                                         TextAlignment="{TemplateBinding TextAlignment}"
+                                         TextWrapping="{TemplateBinding TextWrapping}"
+                                         LineHeight="{TemplateBinding LineHeight}"
+                                         LetterSpacing="{TemplateBinding LetterSpacing}"
+                                         PasswordChar="{TemplateBinding PasswordChar}"
+                                         RevealPassword="{TemplateBinding RevealPassword}"
+                                         SelectionBrush="{TemplateBinding SelectionBrush}"
+                                         SelectionForegroundBrush="{TemplateBinding SelectionForegroundBrush}"
+                                         CaretBrush="{TemplateBinding CaretBrush}"
+                                         CaretBlinkInterval="{TemplateBinding CaretBlinkInterval}"
+                                         HorizontalAlignment="Stretch"
+                                         VerticalAlignment="Stretch" />
+              </ScrollViewer>
+            </Border>
+          </Panel>
+        </ControlTemplate>
+      </Setter>
+    </ControlTheme>
+  </Window.Resources>
   <Window.Styles>
     <!-- A search match stays highlighted while the search box has focus (LLTextEditor draws its selection unfocused). -->
     <Style Selector="TextBox#EditorText /template/ TextPresenter">
@@ -104,8 +149,15 @@
       </StackPanel>
 
       <Grid DockPanel.Dock="Bottom" ColumnDefinitions="Auto,*,Auto" Margin="0,10,0,0">
-        <TextBlock Text="{Binding CursorText}" Classes="muted" VerticalAlignment="Center"
-                   AutomationProperties.Name="Cursor position" />
+        <StackPanel Orientation="Horizontal" Spacing="12">
+          <TextBlock Text="{Binding CursorText}" Classes="muted" VerticalAlignment="Center"
+                     AutomationProperties.Name="Cursor position" />
+          <!-- mFunctions, the "Insert..." combo (panel_script_ed.xml; onBtnInsertFunction, llpreviewscript.cpp:1132-1143). -->
+          <ComboBox x:Name="InsertCombo" ItemsSource="{Binding InsertList}" PlaceholderText="Insert…" MinWidth="220"
+                    MaxDropDownHeight="360" IsVisible="{Binding HasKeywords}" SelectionChanged="OnInsertSelected"
+                    AutomationProperties.Name="Insert function or keyword"
+                    AutomationProperties.HelpText="Inserts the chosen function or keyword at the cursor." />
+        </StackPanel>
         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
           <Button Content="Reload" Command="{Binding ReloadCommand}" />
           <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="90" />
@@ -114,8 +166,44 @@
         </StackPanel>
       </Grid>
 
+      <!-- updateDynamicHelp (llpreviewscript.cpp:814-905): the official live help opens the keyword's wiki page; with no
+           embedded browser this shows the keyword file's tooltip for the keyword at the cursor. -->
+      <SelectableTextBlock DockPanel.Dock="Bottom" Text="{Binding KeywordHelp}" Classes="muted" TextWrapping="Wrap"
+                           MaxHeight="72" Margin="0,8,0,0" IsVisible="{Binding HasKeywords}"
+                           FontFamily="Consolas, Cascadia Mono, monospace"
+                           AutomationProperties.Name="Keyword help" />
+
+      <!-- LLEmbeddedItems: upstream draws each item inline as icon + name and opens it on a click
+           (llviewertexteditor.cpp:1131-1192); here the text shows a token and the items are listed with Open and Copy. -->
+      <Border DockPanel.Dock="Bottom" Classes="panel" Padding="8" Margin="0,10,0,0" IsVisible="{Binding HasEmbeddedItems}">
+        <DockPanel>
+          <TextBlock DockPanel.Dock="Top" Text="Embedded items" FontWeight="SemiBold" Margin="0,0,0,6"
+                     AutomationProperties.HeadingLevel="2" />
+          <StackPanel DockPanel.Dock="Right" Spacing="6" Margin="8,0,0,0">
+            <Button x:Name="OpenEmbeddedButton" Content="Open" Click="OnOpenEmbeddedClick" MinWidth="90"
+                    AutomationProperties.HelpText="Opens the selected item the way the notecard would: textures preview, sounds play, landmarks show the place, the rest offer a copy." />
+            <Button x:Name="CopyEmbeddedButton" Content="Copy to inventory" Click="OnCopyEmbeddedClick" MinWidth="90"
+                    AutomationProperties.HelpText="Copies the selected item into its default inventory folder." />
+          </StackPanel>
+          <ListBox x:Name="EmbeddedList" ItemsSource="{Binding EmbeddedItems}" MaxHeight="140"
+                   DoubleTapped="OnEmbeddedDoubleTapped" KeyDown="OnEmbeddedKeyDown"
+                   AutomationProperties.Name="Embedded items"
+                   AutomationProperties.HelpText="Items embedded in the notecard. Enter or double-click opens one.">
+            <ListBox.ItemTemplate>
+              <DataTemplate x:DataType="vm:NotecardEmbeddedRow">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <TextBlock Text="{Binding TypeLabel}" Classes="muted" MinWidth="90" />
+                  <TextBlock Text="{Binding Name}" />
+                </StackPanel>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </DockPanel>
+      </Border>
+
       <Grid x:Name="TextGrid" RowDefinitions="*,Auto,Auto">
         <TextBox x:Name="EditorText"
+                 Theme="{StaticResource ScriptEditorTextBox}"
                  Text="{Binding Text, Mode=TwoWay}"
                  AcceptsReturn="True"
                  AcceptsTab="True"

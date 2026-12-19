@@ -1700,6 +1700,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             return _friendMap.ContainsKey(agentId);
         }
 
+        /// <summary>LLAvatarTracker::isBuddyOnline: a friend whose online status is known to be on.</summary>
+        public bool IsFriendOnline(Guid agentId)
+        {
+            return _friendMap.TryGetValue(agentId, out var friend) && friend.Online;
+        }
+
         /// <summary>True when the friend's rights include sharing their map location with this account.</summary>
         public bool FriendSharesMap(Guid agentId)
         {

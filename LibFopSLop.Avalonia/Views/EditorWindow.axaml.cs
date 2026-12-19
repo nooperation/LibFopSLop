@@ -3,8 +3,11 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
+using LibFopSLop.Avalonia.Controls;
+using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
 using LibFopSLop.Client;
+using LibFopSLop.Protocol.Http;
 
 namespace LibFopSLop.Avalonia.Views
 {
@@ -28,7 +31,62 @@ namespace LibFopSLop.Avalonia.Views
             };
             EditorText.GotFocus += (_, _) => UpdateCursor();
             EditorText.LostFocus += (_, _) => UpdateCursor();
+            EditorText.TemplateApplied += (_, e) =>
+            {
+                _presenter = e.NameScope.Find<SyntaxTextPresenter>("PART_TextPresenter");
+                ApplyKeywords();
+            };
             AddHandler(KeyDownEvent, OnWindowKeyDown, RoutingStrategies.Tunnel);
+        }
+
+        private SyntaxTextPresenter? _presenter;
+        private bool _insertResetting;
+
+        /// <summary>The colouring presenter inside the text box (diagnostics and tests).</summary>
+        internal SyntaxTextPresenter? SyntaxPresenter => _presenter;
+
+        private void ApplyKeywords()
+        {
+            if (_presenter is not null)
+            {
+                _presenter.Keywords = ViewModel?.IsScript == true ? ViewModel.Keywords : null;
+            }
+        }
+
+        /// <summary>onBtnInsertFunction (llpreviewscript.cpp:1132-1143): inserts the chosen name at the cursor and refocuses.</summary>
+        private void OnInsertSelected(object? sender, SelectionChangedEventArgs e)
+        {
+            if (_insertResetting || InsertCombo.SelectedItem is not string name)
+            {
+                return;
+            }
+
+            InsertAtCursor(name);
+            _insertResetting = true;
+            InsertCombo.SelectedItem = null;
+            _insertResetting = false;
+            EditorText.Focus();
+        }
+
+        /// <summary>Replaces the selection (or inserts at the caret) with <paramref name="text"/>.</summary>
+        internal void InsertAtCursor(string text)
+        {
+            if (ViewModel is not { CanSave: true })
+            {
+                return;
+            }
+
+            var current = EditorText.Text ?? string.Empty;
+            var start = Math.Clamp(Math.Min(EditorText.SelectionStart, EditorText.SelectionEnd), 0, current.Length);
+            var end = Math.Clamp(Math.Max(EditorText.SelectionStart, EditorText.SelectionEnd), start, current.Length);
+            if (end == start)
+            {
+                start = end = Math.Clamp(EditorText.CaretIndex, 0, current.Length);
+            }
+
+            EditorText.Text = string.Concat(current.AsSpan(0, start), text, current.AsSpan(end));
+            EditorText.ClearSelection();
+            EditorText.CaretIndex = start + text.Length;
         }
 
         public EditorWindow(
@@ -42,6 +100,13 @@ namespace LibFopSLop.Avalonia.Views
         {
             var viewModel = new EditorViewModel(owner, itemId, name, kind, source, live);
             DataContext = viewModel;
+            viewModel.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(EditorViewModel.Keywords))
+                {
+                    ApplyKeywords();
+                }
+            };
             viewModel.FirstErrorReady += (_, _) => Dispatcher.UIThread.Post(SelectFirstError);
             Opened += (_, _) =>
             {
@@ -377,6 +442,122 @@ namespace LibFopSLop.Avalonia.Views
         private void OnCloseClick(object? sender, RoutedEventArgs e)
         {
             Close();
+        }
+
+        private NotecardEmbeddedRow? SelectedEmbedded => EmbeddedList.SelectedItem as NotecardEmbeddedRow
+            ?? (ViewModel?.EmbeddedItems.Count == 1 ? ViewModel.EmbeddedItems[0] : null);
+
+        private void OnOpenEmbeddedClick(object? sender, RoutedEventArgs e)
+        {
+            if (SelectedEmbedded is { } row)
+            {
+                _ = OpenEmbeddedAsync(row);
+            }
+        }
+
+        private void OnCopyEmbeddedClick(object? sender, RoutedEventArgs e)
+        {
+            if (SelectedEmbedded is { } row && ViewModel is { } viewModel)
+            {
+                _ = RunEmbeddedAsync(() => viewModel.CopyEmbeddedItemAsync(row));
+            }
+        }
+
+        private void OnEmbeddedDoubleTapped(object? sender, TappedEventArgs e)
+        {
+            if (EmbeddedList.SelectedItem is NotecardEmbeddedRow row)
+            {
+                _ = OpenEmbeddedAsync(row);
+            }
+        }
+
+        private void OnEmbeddedKeyDown(object? sender, KeyEventArgs e)
+        {
+            if (e.Key == Key.Enter && EmbeddedList.SelectedItem is NotecardEmbeddedRow row)
+            {
+                e.Handled = true;
+                _ = OpenEmbeddedAsync(row);
+            }
+        }
+
+        /// <summary>LLViewerTextEditor::openEmbeddedItem (llviewertexteditor.cpp:1154-1192) per asset type.</summary>
+        public async Task OpenEmbeddedAsync(NotecardEmbeddedRow row)
+        {
+            if (ViewModel is not { } viewModel || viewModel.Owner.Client is not { } client)
+            {
+                return;
+            }
+
+            var owner = viewModel.Owner;
+            var item = row.Item;
+            DiagnosticsHub.Record("notecard-embedded", "Embedded item opened.", new { action = "open", notecard = viewModel.ItemId, embedded = item.ItemId, item.AssetType, row.Name, open = row.OpenAction.ToString() });
+            switch (row.OpenAction)
+            {
+                case NotecardEmbeddedOpen.Texture:
+                {
+                    // openEmbeddedTexture previews the asset itself (LLPreviewTexture keyed by the asset id).
+                    var viewer = new ImageViewerWindow($"Texture — {row.Name}", item.Description, $"Embedded texture: {row.Name}");
+                    viewer.Show(this);
+                    await viewer.LoadAsync(async () =>
+                    {
+                        var image = await owner.Textures.GetTextureAsync(client, item.AssetId, owner.SessionToken, maximumDimension: 0).ConfigureAwait(true);
+                        return new ImageViewerLoadResult(image, item.AssetId, Error: image is null ? "The texture could not be loaded." : null);
+                    }).ConfigureAwait(true);
+                    break;
+                }
+
+                case NotecardEmbeddedOpen.Sound:
+                    owner.PlayUiSound(item.AssetId);
+                    await ConfirmCopyAsync(viewModel, row).ConfigureAwait(true);
+                    break;
+
+                case NotecardEmbeddedOpen.Landmark:
+                    // openEmbeddedLandmark reads the landmark asset by its id (gLandmarkList.getAsset) and shows the place;
+                    // upstream also copies it into Landmarks when no owned landmark points there. Copy to inventory does that here.
+                    await LandmarkPlaceWindow.ShowAsync(owner, this, row.Name, item.ItemId, async () =>
+                    {
+                        var asset = await client.Inventory.GetAssetAsync(item.AssetId, ViewerAssetType.Landmark, owner.SessionToken).ConfigureAwait(true);
+                        return await LandmarkService.ResolveAssetAsync(client, asset, row.Name, owner.SessionToken).ConfigureAwait(true);
+                    }).ConfigureAwait(true);
+                    break;
+
+                case NotecardEmbeddedOpen.CallingCard:
+                    if (NotecardEmbeddedText.CallingCardProfileId(item) is var profile && profile != Guid.Empty)
+                    {
+                        owner.RequestResidentProfile(profile, row.Name);
+                    }
+
+                    break;
+
+                case NotecardEmbeddedOpen.CopyDialog:
+                case NotecardEmbeddedOpen.Material:
+                    await ConfirmCopyAsync(viewModel, row).ConfigureAwait(true);
+                    break;
+            }
+        }
+
+        /// <summary>showCopyToInvDialog: the ConfirmItemCopy alert ("Copy this item to your inventory?", Copy/Cancel).</summary>
+        private async Task ConfirmCopyAsync(EditorViewModel viewModel, NotecardEmbeddedRow row)
+        {
+            if (viewModel.Owner.ConfirmAsync is { } confirm
+                && await confirm($"Copy {row.Name}", "Copy this item to your inventory?").ConfigureAwait(true) == false)
+            {
+                return;
+            }
+
+            await RunEmbeddedAsync(() => viewModel.CopyEmbeddedItemAsync(row)).ConfigureAwait(true);
+        }
+
+        private async Task RunEmbeddedAsync(Func<Task<Guid?>> action)
+        {
+            try
+            {
+                await action().ConfigureAwait(true);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                ViewModel?.ReportFileError($"Could not copy the item: {ErrorText.Describe(exception)}");
+            }
         }
     }
 }

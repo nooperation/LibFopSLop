@@ -134,6 +134,49 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public void CreatedEmbeddedItemsRoundTripWithTheirTextCharacters()
+        {
+            // Item n is the code point 0x100000 + n in the text (LLTextEditor::FIRST_EMBEDDED_CHAR), and its block
+            // carries "ext char index n" (LLNotecard::exportEmbeddedItemsStream).
+            var agent = Guid.NewGuid();
+            var landmark = NotecardCodec.CreateEmbeddedItem(0, Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), "landmark", "landmark",
+                "Landing | point", "Line\nbreak", agent, agent, 0x7FFFFFFF, 0x7FFFFFFF, 0x0008E000);
+            var notecard = NotecardCodec.CreateEmbeddedItem(1, Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), "notecard", "notecard",
+                "Rules", string.Empty, agent, agent, 0x7FFFFFFF, 0x7FFFFFFF, 0x7FFFFFFF);
+            var text = $"See {landmark.Character} and {notecard.Character}.\n";
+
+            var contents = NotecardCodec.DecodeContents(NotecardCodec.Encode(text, [landmark, notecard]));
+
+            Assert.False(contents.EmbeddedItemsUnparsed);
+            Assert.Equal(text, contents.Text);
+            Assert.Equal(2, contents.Items.Count);
+            Assert.Equal((0, "landmark", "Landing   point", "Line break"), (contents.Items[0].CharIndex, contents.Items[0].AssetType, contents.Items[0].Name, contents.Items[0].Description));
+            Assert.Equal((1, "notecard", "Rules"), (contents.Items[1].CharIndex, contents.Items[1].AssetType, contents.Items[1].Name));
+            Assert.Equal(char.ConvertFromUtf32(0x100001), contents.Items[1].Character);
+            Assert.Contains(contents.Items[1].Character, contents.Text, StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public void AShadowIdDecodesToTheAssetId()
+        {
+            // shadow_id = asset id XOR MAGIC_ID 3c115e51-04f4-523c-9fa6-98aff1034730 in LLUUID byte order
+            // (llinventory.cpp:759-764): XOR with zero gives the magic itself, and with the magic gives zero.
+            static string Block(string shadow) =>
+                "ext char index 0\ninv_item\t0\n{\n\titem_id\t11111111-2222-3333-4444-555555555555\n"
+                + $"\tshadow_id\t{shadow}\n\ttype\ttexture\n\tinv_type\ttexture\n\tname\tPicture|\n\tdesc\t|\n}}\n";
+            NotecardEmbeddedItem Item(string shadow) => new(Guid.Empty, Guid.Empty, Guid.Empty, "texture", "texture", "Picture", string.Empty, 0)
+            {
+                Raw = Encoding.UTF8.GetBytes(Block(shadow)),
+            };
+
+            var magic = NotecardCodec.DecodeContents(NotecardCodec.Encode("x", [Item("3c115e51-04f4-523c-9fa6-98aff1034730")]));
+            var asset = NotecardCodec.DecodeContents(NotecardCodec.Encode("x", [Item("3c115e51-04f4-523c-9fa6-98aff1034731")]));
+
+            Assert.Equal(Guid.Empty, Assert.Single(magic.Items).AssetId);
+            Assert.Equal(new Guid("00000000-0000-0000-0000-000000000001"), Assert.Single(asset.Items).AssetId);
+        }
+
+        [Fact]
         public void DamagedEmbeddedItemsFallBackToTheTextPayload()
         {
             var asset = Encoding.UTF8.GetBytes(

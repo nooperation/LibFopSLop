@@ -27,8 +27,11 @@ Everything below is a standing decision by the user unless marked otherwise.
   place to look for Second Life logic" instead.
 - Do not commit; the user commits. When asked for a commit message, write one.
 - Do not spawn subagents or workflows unless the user asks in that turn. Create no loops or cron jobs.
-- Live grid testing only in Ahern or Dore. Never touch land, money, estates or groups beyond what a
-  check explicitly needs (Bad Coders group with badcoder and nopbot only).
+- Live grid testing only in Ahern or Dore; rezzing and running scripts in Sandbox Island (clean up after,
+  no parcel edit rights there). Never touch land, money, estates or groups beyond what a check explicitly
+  needs (Bad Coders group with badcoder and nopbot only). The ~270 L$ on the account may be spent on uploads.
+- Very low priority, only when the user asks: gamepad (JS4), 3D mice (JS3), media on faces (no embedded
+  browser), spell check (no third-party libraries).
 - Stop only processes you started, by PID.
 - Scratch files go in `agent-temp/<task>/` (gitignored), never product folders.
 - Preserve each file's encoding, BOM and line endings (many `.ps1` and some `.md` files are BOM + CRLF).

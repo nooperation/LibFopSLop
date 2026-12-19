@@ -111,8 +111,9 @@ namespace LibFopSLop.Avalonia.Audio
     }
 
     /// <summary>
-    /// The in-world sound engine (AU1; <c>LLAudioEngine</c>). Sources are ranked by priority each world tick and the
-    /// top <see cref="MaxChannels"/> become audible; the rest advance silently. Clips are fetched and decoded off the
+    /// The in-world sound engine (AU1; <c>LLAudioEngine</c>). Sources are ranked by priority on each update (50 ms)
+    /// and the top <see cref="MaxChannels"/> become audible; the rest advance silently. A source whose clip is ready
+    /// gets a free channel at once. Clips are fetched and decoded off the
     /// UI thread into an LRU cache. The output device opens on the first sound, so sessions without audio, the
     /// fixture and tests never touch the device.
     /// </summary>
@@ -208,6 +209,9 @@ namespace LibFopSLop.Avalonia.Audio
 
                 var source = new AudioSource(Guid.NewGuid(), soundId, ownerId, category, gain, position, loop: false, now);
                 Attach(source);
+                // A cached one-shot starts now, not at the next engine update: until then its voice would advance
+                // silently, and a short sound (a kiss, a footstep) would be over before it was ever heard.
+                AdmitLocked(source);
                 Interlocked.Increment(ref _triggered);
                 return source;
             }
@@ -412,28 +416,7 @@ namespace LibFopSLop.Avalonia.Audio
                         continue;
                     }
 
-                    var toSource = source.Position - listener.Position;
-                    var distanceSquared = source.Forced ? 0f : toSource.LengthSquared();
-                    source.Distance = MathF.Sqrt(distanceSquared);
-                    source.Priority = AudioSpatial.Priority(source.Gain, distanceSquared, source.Forced, source.Muted);
-                    var gain = source.Gain * Math.Clamp(levels.Category(source.Category), 0f, 1f);
-                    if (source.Forced || voice.Clip is { Channels: 2 })
-                    {
-                        // Forced sources are listener-relative at the origin; stereo buffers are never spatialised.
-                        var centre = voice.Clip is { Channels: 2 } ? gain : gain * MathF.Sqrt(0.5f);
-                        voice.TargetLeft = centre;
-                        voice.TargetRight = centre;
-                        voice.Pitch = 1f;
-                    }
-                    else
-                    {
-                        gain *= AudioSpatial.DistanceGain(source.Distance, rolloff);
-                        var (left, right) = AudioSpatial.Pan(toSource, listener.At, listener.Up);
-                        voice.TargetLeft = gain * left;
-                        voice.TargetRight = gain * right;
-                        voice.Pitch = AudioSpatial.DopplerPitch(toSource, listener.Velocity, source.Velocity, levels.Doppler);
-                    }
-
+                    ApplyGainsLocked(source, listener, levels, rolloff);
                     _ranked.Add(source);
                 }
 
@@ -455,6 +438,64 @@ namespace LibFopSLop.Avalonia.Audio
                     source.HasChannel = audible;
                     source.Voice.Audible = audible;
                 }
+            }
+        }
+
+        /// <summary>Distance, priority, gains, pan and Doppler of one source for the listener; caller holds the gate.</summary>
+        private static void ApplyGainsLocked(AudioSource source, AudioListener listener, AudioLevels levels, float rolloff)
+        {
+            var voice = source.Voice;
+            var toSource = source.Position - listener.Position;
+            var distanceSquared = source.Forced ? 0f : toSource.LengthSquared();
+            source.Distance = MathF.Sqrt(distanceSquared);
+            source.Priority = AudioSpatial.Priority(source.Gain, distanceSquared, source.Forced, source.Muted);
+            var gain = source.Gain * Math.Clamp(levels.Category(source.Category), 0f, 1f);
+            if (source.Forced || voice.Clip is { Channels: 2 })
+            {
+                // Forced sources are listener-relative at the origin; stereo buffers are never spatialised.
+                var centre = voice.Clip is { Channels: 2 } ? gain : gain * MathF.Sqrt(0.5f);
+                voice.TargetLeft = centre;
+                voice.TargetRight = centre;
+                voice.Pitch = 1f;
+            }
+            else
+            {
+                gain *= AudioSpatial.DistanceGain(source.Distance, rolloff);
+                var (left, right) = AudioSpatial.Pan(toSource, listener.At, listener.Up);
+                voice.TargetLeft = gain * left;
+                voice.TargetRight = gain * right;
+                voice.Pitch = AudioSpatial.DopplerPitch(toSource, listener.Velocity, source.Velocity, levels.Doppler);
+            }
+        }
+
+        /// <summary>
+        /// Gives a source whose clip is ready its gains and, when one of the <see cref="MaxChannels"/> channels is
+        /// free, a channel straight away (the official engine assigns channels every frame in <c>LLAudioEngine::idle</c>).
+        /// The next <see cref="Update"/> re-ranks it with the rest. Caller holds the gate.
+        /// </summary>
+        private void AdmitLocked(AudioSource source)
+        {
+            if (source.Voice.Clip is null || source.Muted || source.Voice.Audible)
+            {
+                return;
+            }
+
+            var levels = Levels;
+            var listener = Listener;
+            ApplyGainsLocked(source, listener, levels, listener.UnderWater ? levels.UnderwaterRolloff : levels.Rolloff);
+            var channels = 0;
+            foreach (var other in _sources.Values)
+            {
+                if (other.HasChannel)
+                {
+                    channels++;
+                }
+            }
+
+            if (channels < MaxChannels)
+            {
+                source.HasChannel = true;
+                source.Voice.Audible = true;
             }
         }
 
@@ -609,7 +650,7 @@ namespace LibFopSLop.Avalonia.Audio
             }
         }
 
-        private void DeliverClip(AudioClip clip)
+        internal void DeliverClip(AudioClip clip)
         {
             var delivered = false;
             lock (_mixer.Gate)
@@ -619,6 +660,9 @@ namespace LibFopSLop.Avalonia.Audio
                     if (source.SoundId == clip.Id && source.Voice.Clip is null)
                     {
                         source.Voice.Clip = clip;
+                        // Starts at the right gain at once (see Trigger); mute state set since the source was
+                        // added still applies.
+                        AdmitLocked(source);
                         delivered = true;
                     }
                 }

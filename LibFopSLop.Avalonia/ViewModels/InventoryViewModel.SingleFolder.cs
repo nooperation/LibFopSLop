@@ -149,6 +149,20 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        /// <summary>Opens a single-folder window on a top-level personal system folder (COF, My Outfits).</summary>
+        public bool OpenSystemFolderWindow(int preferredType)
+        {
+            var root = Roots.FirstOrDefault(candidate => candidate.Source == InventorySource.Personal);
+            var folder = root?.Subfolders.FirstOrDefault(candidate => candidate.PreferredType == preferredType);
+            if (folder is null)
+            {
+                return false;
+            }
+
+            RequestFolderWindow(folder, Guid.Empty);
+            return true;
+        }
+
         /// <summary>LLInventoryPanel::openSingleViewInventory.</summary>
         public void RequestFolderWindow(InventoryTreeNodeViewModel folder, Guid selectId)
         {

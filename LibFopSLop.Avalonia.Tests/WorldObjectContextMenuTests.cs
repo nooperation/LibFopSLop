@@ -124,6 +124,7 @@ public sealed class WorldObjectContextMenuTests
                 WorldContextMenuAction.Profile,
                 WorldContextMenuAction.InstantMessage,
                 WorldContextMenuAction.AddFriend,
+                WorldContextMenuAction.Submenu,
                 WorldContextMenuAction.Pay,
                 WorldContextMenuAction.Separator,
                 WorldContextMenuAction.ZoomIn,
@@ -139,25 +140,58 @@ public sealed class WorldObjectContextMenuTests
                 WorldContextMenuAction.Separator,
                 WorldContextMenuAction.Block,
                 WorldContextMenuAction.Report,
+                WorldContextMenuAction.FreezeAvatar,
+                WorldContextMenuAction.EjectAvatar,
+                WorldContextMenuAction.RenderExceptions,
             },
             items.Select(item => item.Action));
         Assert.Equal("IM", items[1].Label);
         Assert.True(items[2].IsEnabled);
-        Assert.Equal("Pay…", items[3].Label);
-        Assert.True(items[7].IsChecked);
-        Assert.False(items[8].IsChecked);
+        // No group with invite power: Invite to Group stays visible but disabled.
+        Assert.Equal("Invite to Group", items[3].Label);
+        Assert.False(items[3].IsEnabled);
+        Assert.Equal("Pay…", items[4].Label);
+        Assert.True(items[8].IsChecked);
         Assert.False(items[9].IsChecked);
+        Assert.False(items[10].IsChecked);
         // The skeleton recovery actions mirror the official avatar menu and always enable for avatars.
-        Assert.Equal("Reset Skeleton", items[11].Label);
-        Assert.True(items[11].IsEnabled);
-        Assert.Equal("Reset Skeleton and Animations", items[12].Label);
+        Assert.Equal("Reset Skeleton", items[12].Label);
         Assert.True(items[12].IsEnabled);
-        Assert.Equal("Reload Avatar", items[13].Label);
+        Assert.Equal("Reset Skeleton and Animations", items[13].Label);
         Assert.True(items[13].IsEnabled);
-        Assert.Equal("Dump XML", items[14].Label);
+        Assert.Equal("Reload Avatar", items[14].Label);
         Assert.True(items[14].IsEnabled);
-        Assert.Equal("Block", items[16].Label);
-        Assert.Equal("Report…", items[17].Label);
+        Assert.Equal("Dump XML", items[15].Label);
+        Assert.True(items[15].IsEnabled);
+        Assert.Equal("Block", items[17].Label);
+        Assert.Equal("Report…", items[18].Label);
+        // enable_freeze_eject is false without parcel control.
+        Assert.False(items[19].IsEnabled);
+        Assert.False(items[20].IsEnabled);
+        Assert.DoesNotContain(items, item => item.Action == WorldContextMenuAction.AttachmentProperties);
+    }
+
+    [Fact]
+    public void AvatarMenuListsInviteGroupsModerationAndAttachmentProfile()
+    {
+        var group = new WorldContextMenuGroup(Guid.NewGuid(), "Bad Coders");
+        var items = WorldObjectContextMenu.Build(Info(isAvatar: true) with
+        {
+            InviteGroups = [group],
+            CanModerate = true,
+            IsAttachment = true,
+            IsOtherAttachment = true,
+        });
+
+        var invite = items.Single(item => item.Label == "Invite to Group");
+        Assert.True(invite.IsEnabled);
+        var leaf = Assert.Single(invite.Children!);
+        Assert.Equal(WorldContextMenuAction.InviteToGroup, leaf.Action);
+        Assert.Equal(group.Id, leaf.TargetId);
+        Assert.Equal("Bad Coders", leaf.Label);
+        Assert.True(items.Single(item => item.Action == WorldContextMenuAction.FreezeAvatar).IsEnabled);
+        Assert.True(items.Single(item => item.Action == WorldContextMenuAction.EjectAvatar).IsEnabled);
+        Assert.Equal("Object Profile", items.Single(item => item.Action == WorldContextMenuAction.AttachmentProperties).Label);
     }
 
     [Fact]
@@ -168,8 +202,12 @@ public sealed class WorldObjectContextMenuTests
         Assert.Equal(
             new[]
             {
+                WorldContextMenuAction.NowWearing,
+                WorldContextMenuAction.MyOutfits,
+                WorldContextMenuAction.HoverHeight,
                 WorldContextMenuAction.EditShape,
                 WorldContextMenuAction.EditOutfit,
+                WorldContextMenuAction.Submenu,
                 WorldContextMenuAction.Separator,
                 WorldContextMenuAction.SitStand,
                 WorldContextMenuAction.FlyLand,
@@ -184,14 +222,69 @@ public sealed class WorldObjectContextMenuTests
                 WorldContextMenuAction.ResetSkeleton,
                 WorldContextMenuAction.ResetSkeletonAndAnimations,
                 WorldContextMenuAction.DumpAvatarXml,
+                WorldContextMenuAction.Separator,
+                WorldContextMenuAction.Profile,
             },
             items.Select(item => item.Action));
-        Assert.Equal("Shape…", items[0].Label);
-        Assert.Equal("Edit outfit parts…", items[1].Label);
-        Assert.Equal("Sit", items[3].Label);
-        Assert.Equal("Fly", items[4].Label);
-        Assert.Equal("Stop animations", items[5].Label);
+        Assert.Equal("Now wearing…", items[0].Label);
+        Assert.Equal("Shape…", items[3].Label);
+        Assert.Equal("Edit outfit parts…", items[4].Label);
+        Assert.Equal("Take off", items[5].Label);
+        Assert.Equal("Sit", items[7].Label);
+        Assert.Equal("Fly", items[8].Label);
+        Assert.Equal("Stop animations", items[9].Label);
+        Assert.Equal("View Profile", items[^1].Label);
         Assert.DoesNotContain(items, item => item.Action == WorldContextMenuAction.ReloadAvatar);
+    }
+
+    [Fact]
+    public void SelfTakeOffSubmenuEnablesWornClothingAndDetachAll()
+    {
+        var items = WorldObjectContextMenu.Build(Info(isAvatar: true, isSelf: true) with
+        {
+            TakeOffClothing =
+            [
+                new WorldContextMenuClothing("shirt", "Shirt", IsWorn: true),
+                new WorldContextMenuClothing("pants", "Pants", IsWorn: false),
+                new WorldContextMenuClothing("all", "All Clothes", IsWorn: true),
+            ],
+            HasWornAttachments = false,
+        });
+
+        var takeOff = items.Single(item => item.Label == "Take off").Children!;
+        var clothes = takeOff[0];
+        Assert.Equal("Clothes", clothes.Label);
+        Assert.True(clothes.IsEnabled);
+        Assert.Equal(["shirt", "pants", "all"], clothes.Children!.Select(child => child.Tag));
+        Assert.Equal([true, false, true], clothes.Children!.Select(child => child.IsEnabled));
+        Assert.Equal(WorldContextMenuAction.DetachAll, takeOff[3].Action);
+        Assert.False(takeOff[3].IsEnabled);
+    }
+
+    [Fact]
+    public void SelfTakeOffListsHudAndBodyPointsEnabledWhenFilled()
+    {
+        var items = WorldObjectContextMenu.Build(Info(isAvatar: true, isSelf: true) with
+        {
+            FilledAttachPoints = new HashSet<AttachmentPoint> { AttachmentPoint.Chest, AttachmentPoint.HudTop },
+            HasWornAttachments = true,
+        });
+
+        var takeOff = items.Single(item => item.Label == "Take off").Children!;
+        var hud = takeOff.Single(item => item.Label == "HUD");
+        Assert.True(hud.IsEnabled);
+        Assert.Equal(8, hud.Children!.Count);
+        Assert.All(hud.Children!, leaf => Assert.Equal(WorldContextMenuAction.DetachFromPoint, leaf.Action));
+        Assert.Equal([AttachmentPoint.HudTop], hud.Children!.Where(leaf => leaf.IsEnabled).Select(leaf => leaf.AttachPoint!.Value));
+
+        var detach = takeOff.Single(item => item.Label == "Detach");
+        Assert.True(detach.IsEnabled);
+        var torso = detach.Children!.Single(group => group.Label == "Torso");
+        Assert.True(torso.IsEnabled);
+        Assert.True(torso.Children!.Single(leaf => leaf.AttachPoint == AttachmentPoint.Chest).IsEnabled);
+        Assert.False(torso.Children!.Single(leaf => leaf.AttachPoint == AttachmentPoint.Spine).IsEnabled);
+        Assert.False(detach.Children!.Single(group => group.Label == "Head").IsEnabled);
+        Assert.True(takeOff[^1].IsEnabled);
     }
 
     [Fact]
@@ -287,7 +380,7 @@ public sealed class WorldObjectContextMenuTests
         Assert.Contains(plain, item => item.Action == WorldContextMenuAction.MuteObject);
         var muted = WorldObjectContextMenu.Build(Info(isMuted: true));
         Assert.Contains(muted, item => item.Action == WorldContextMenuAction.UnmuteObject
-            && item.Label == "Unmute object");
+            && item.Label == "Unblock");
         Assert.DoesNotContain(muted, item => item.Action == WorldContextMenuAction.MuteObject);
         var attachment = WorldObjectContextMenu.Build(Info(isAttachment: true));
         Assert.DoesNotContain(attachment, item => item.Action == WorldContextMenuAction.MuteObject);
@@ -746,13 +839,22 @@ public sealed class WorldObjectContextMenuTests
             isSelfAttachment: true,
             canDetach: true));
 
-        // menu_attachment_self.xml's executable subset: touch/detach, the self tail, and no avatar
-        // profile or render-mode entries.
+        // menu_attachment_self.xml order: detach/touch, inventory and favourites, the self outfit head,
+        // the sit/fly/skeleton tail and Drop item last; no avatar profile or render-mode entries.
         Assert.Equal(
             new[]
             {
-                WorldContextMenuAction.TouchAttachment,
                 WorldContextMenuAction.DetachAttachment,
+                WorldContextMenuAction.TouchAttachment,
+                WorldContextMenuAction.ShowAttachmentInInventory,
+                WorldContextMenuAction.AddAttachmentFavorite,
+                WorldContextMenuAction.Separator,
+                WorldContextMenuAction.NowWearing,
+                WorldContextMenuAction.MyOutfits,
+                WorldContextMenuAction.HoverHeight,
+                WorldContextMenuAction.EditShape,
+                WorldContextMenuAction.EditOutfit,
+                WorldContextMenuAction.Submenu,
                 WorldContextMenuAction.Separator,
                 WorldContextMenuAction.SitStand,
                 WorldContextMenuAction.FlyLand,
@@ -761,10 +863,25 @@ public sealed class WorldObjectContextMenuTests
                 WorldContextMenuAction.ResetSkeleton,
                 WorldContextMenuAction.ResetSkeletonAndAnimations,
                 WorldContextMenuAction.DumpAvatarXml,
+                WorldContextMenuAction.Separator,
+                WorldContextMenuAction.DropAttachment,
             },
             items.Select(item => item.Action));
         Assert.True(items[0].IsEnabled);
         Assert.True(items[1].IsEnabled);
+        // No inventory item known yet: Show in inventory, favourites and Drop are disabled.
+        Assert.False(items[2].IsEnabled);
+        Assert.False(items[3].IsEnabled);
+        Assert.False(items[^1].IsEnabled);
+        var favorite = WorldObjectContextMenu.Build(Info(isAvatar: true, isAttachment: true, isSelf: true, isSelfAttachment: true) with
+        {
+            HasAttachmentItem = true,
+            AttachmentIsFavorite = true,
+            CanDropAttachment = true,
+        });
+        Assert.Equal("Remove from favorites", favorite[3].Label);
+        Assert.True(favorite[3].IsEnabled);
+        Assert.True(favorite[^1].IsEnabled);
         Assert.DoesNotContain(items, item => item.Action == WorldContextMenuAction.Profile);
         Assert.DoesNotContain(items, item => item.Action == WorldContextMenuAction.RenderNormal);
     }
@@ -779,10 +896,31 @@ public sealed class WorldObjectContextMenuTests
             isSelfAttachment: true,
             canDetach: false));
 
-        Assert.Equal("Touch item", items[0].Label);
+        Assert.Equal("Detach item", items[0].Label);
         Assert.False(items[0].IsEnabled);
-        Assert.Equal("Detach item", items[1].Label);
+        Assert.Equal("Touch item", items[1].Label);
         Assert.False(items[1].IsEnabled);
+    }
+
+    [Fact]
+    public void OpenAndPbrMaterialEntriesFollowTheirPredicates()
+    {
+        // Object.EnableOpen does not depend on the click action; an Open click action keeps one entry.
+        var touch = WorldObjectContextMenu.Build(Info(handlesTouch: true, clickAction: ObjectClickAction.Touch) with { CanOpen = true });
+        Assert.Single(touch, item => item.Action == WorldContextMenuAction.OpenContents);
+        var open = WorldObjectContextMenu.Build(Info(clickAction: ObjectClickAction.Open) with { CanOpen = true });
+        Assert.Single(open, item => item.Action == WorldContextMenuAction.OpenContents);
+        Assert.DoesNotContain(WorldObjectContextMenu.Build(Info()), item => item.Action == WorldContextMenuAction.OpenContents);
+
+        Assert.DoesNotContain(WorldObjectContextMenu.Build(Info()), item => item.Action == WorldContextMenuAction.EditPbrMaterial);
+        var pbr = WorldObjectContextMenu.Build(Info() with { ShowPbrMaterial = true, CanEditPbrMaterial = false });
+        Assert.False(pbr.Single(item => item.Action == WorldContextMenuAction.EditPbrMaterial).IsEnabled);
+
+        // Animated objects get the control avatar's Reset Skeleton, right before Properties.
+        Assert.DoesNotContain(WorldObjectContextMenu.Build(Info()), item => item.Action == WorldContextMenuAction.ResetObjectSkeleton);
+        var animesh = WorldObjectContextMenu.Build(Info() with { IsAnimesh = true }).ToList();
+        var reset = animesh.FindIndex(item => item.Action == WorldContextMenuAction.ResetObjectSkeleton);
+        Assert.Equal(WorldContextMenuAction.Properties, animesh[reset + 1].Action);
     }
 
     [Fact]

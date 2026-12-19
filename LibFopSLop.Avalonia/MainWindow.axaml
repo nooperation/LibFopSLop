@@ -58,6 +58,7 @@
         <MenuItem Header="A_ttachments" Command="{Binding ShowAttachmentsCommand}" />
         <MenuItem Header="_Map" Command="{Binding ShowMapCommand}" InputGesture="Ctrl+M" />
         <MenuItem Header="My _profile" Command="{Binding ShowSelfProfileCommand}" InputGesture="Ctrl+Shift+P" />
+        <MenuItem Header="Display _name…" Click="OnDisplayNameMenuClick" IsEnabled="{Binding IsConnected}" />
         <MenuItem Header="Find in _transcript" Command="{Binding ShowTranscriptFindCommand}" InputGesture="Ctrl+F" />
         <MenuItem Header="_Search directory" Command="{Binding ShowSearchCommand}" InputGesture="Ctrl+Shift+F" />
         <MenuItem Header="Mute _list" Command="{Binding ShowMutesCommand}" />
@@ -778,7 +779,7 @@
                     </ComboBox>
                     <TextBlock Foreground="#9FB3C8" FontSize="11" FontWeight="SemiBold" Margin="0,0,0,2"
                                Text="{Binding HoverHeight, StringFormat='Hover height {0:0.00} m'}" />
-                    <Slider Minimum="-3" Maximum="3" SmallChange="0.01" LargeChange="0.1"
+                    <Slider x:Name="HoverHeightSlider" Minimum="-3" Maximum="3" SmallChange="0.01" LargeChange="0.1"
                             Value="{Binding HoverHeight, Mode=TwoWay}"
                             IsEnabled="{Binding CanEditHoverHeight}"
                             Margin="0,0,0,6"

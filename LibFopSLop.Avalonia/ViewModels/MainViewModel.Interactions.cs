@@ -431,6 +431,42 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        /// <summary>The official ad-hoc conference title (strings.xml "conference-title").</summary>
+        public const string DefaultConferenceTitle = "Multi-person chat";
+
+        /// <summary>
+        /// Starts an ad-hoc conference with the given residents and opens its conversation (LLIMMgr::addSession with
+        /// IM_SESSION_CONFERENCE_START, as LLInventoryPanel::beginIMSession does, llinventorypanel.cpp:1753-1838).
+        /// </summary>
+        public async Task<Guid?> StartConferenceAsync(IReadOnlyList<Guid> members, string? title)
+        {
+            if (_session.Client is not { } client || members.Count == 0)
+            {
+                return null;
+            }
+
+            var name = string.IsNullOrWhiteSpace(title) ? DefaultConferenceTitle : title;
+            try
+            {
+                var conferenceId = await client.Chat.StartConferenceAsync(members, _sessionLifetime.Token).ConfigureAwait(true);
+                _conferenceTitles[conferenceId] = name;
+                // The session-start reply can create the conversation (untitled) before this await resumes.
+                var conversation = GetOrCreateConferenceConversation(conferenceId, name, select: true);
+                conversation.Title = name;
+                PlayUiSoundEvent(SoundIds.UiStartIm, "startIm");
+                FocusComposerRequested?.Invoke(this, EventArgs.Empty);
+                Announcer.Announce($"Conference started with {members.Count} {(members.Count == 1 ? "resident" : "residents")}.", AnnouncementPriority.Polite);
+                DiagnosticsHub.Record("conference", "Conference started.", new { conferenceId, title = name, members });
+                return conferenceId;
+            }
+            catch (Exception exception)
+            {
+                DiagnosticsHub.Record("conference", "Conference start failed.", new { title = name, members, error = exception.Message });
+                ReportError(exception);
+                return null;
+            }
+        }
+
         public async Task DeclineConferenceInvitationAsync(ConferenceInvitationEvent invitation)
         {
             var client = _session.Client;

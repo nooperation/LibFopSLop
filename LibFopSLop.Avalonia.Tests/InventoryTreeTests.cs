@@ -90,6 +90,24 @@ public sealed class InventoryTreeTests
         Assert.Contains("2 subfolders, 3 items", root.AccessibleName);
     }
 
+    [Fact]
+    public void ALaterPageKeepsTheRowsAlreadyShownAndTheirWornMarks()
+    {
+        var folder = InventoryTreeNodeViewModel.Folder(null!, Guid.NewGuid(), Guid.NewGuid(), "Objects", InventorySource.Personal, preferredType: 6);
+        var items = Enumerable.Range(0, 266).Select(index => CreateItem(folder.Id, $"Object {index:D3}")).ToArray();
+        folder.AddItems(items, [], pageSize: 200, reset: true);
+        Assert.Equal(200, folder.ItemNodes.Count);
+        var firstPage = folder.ItemNodes.ToArray();
+        firstPage[5].SetWorn(true, "attached to Chest");
+
+        folder.AppendItemPage(200);
+
+        Assert.Equal(266, folder.ItemNodes.Count);
+        Assert.Equal(firstPage, folder.ItemNodes.Take(200));
+        Assert.True(folder.ItemNodes[5].IsWorn);
+        Assert.Equal("Object 265", folder.ItemNodes[^1].Name);
+    }
+
     private static InventoryItem CreateItem(Guid parentId, string name)
     {
         return new InventoryItem(

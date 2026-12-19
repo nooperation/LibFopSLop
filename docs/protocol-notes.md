@@ -67,7 +67,9 @@ General rules the library follows:
 - **Display names:** `GetDisplayNames` GET `ids=<uuid>`, read the matching `agents` row
   (`llavatarnamecache.cpp`, `llavatarname.cpp` incl. `display_name_next_update`). `SetDisplayName` POSTs
   `display_name: [old, new]`; completion is `SetDisplayNameReply` status 200 (observers get `DisplayNameUpdate`
-  with a nested `agent`). Never retried.
+  with a nested `agent`). Never retried. A reset to the username posts an empty new name
+  (`llfloaterdisplayname.cpp` `onSave`). Live 2026-12-19: an account free to change reported
+  `display_name_next_update` as the Unix epoch; after a confirmed change it read exactly 7 days later.
 - **Resident search:** `AvatarPickerSearch` GET `<cap>/?page_size=100&names=<query>` with dots → spaces
   (`llfloateravatarpicker.cpp:548-573,747-784`); keep granted query parameters; 100 rows means more may exist.
   Legacy `AvatarPickerRequest` fallback not implemented.
@@ -519,6 +521,14 @@ General rules the library follows:
   upload transaction. Format (`llnotecard.cpp:232-274`): version 2, version-1 embedded-items section, exact UTF-8
   byte length, ≤ 65,536 bytes, no newline before the final brace. Saving must write embedded item blocks back.
   Download: inventory-authorized transfer, empty task id, asset type 7.
+- **Embedded items in the text:** item n is the code point `0x100000 + n` (`FIRST_EMBEDDED_CHAR`/`LAST_EMBEDDED_CHAR`
+  0x10FFFF, `lltexteditor.h:81-82`), n being the block's `ext char index` (`llnotecard.cpp:200-230`). A block may carry
+  `shadow_id` (asset id XOR `MAGIC_ID` 3c115e51-…, `llinventory.cpp:759-764`; decoded) instead of `asset_id`; grid-stored
+  notecards seen so far (including the 2019 "~Furry~ Sim Info" card) use plain `asset_id`. Saving keeps the stored
+  item ids. Opening an item dispatches by asset type (`llviewertexteditor.cpp:1154-1192`): texture preview by asset id,
+  sound played locally as UI then ConfirmItemCopy, landmark asset fetched by asset id (`gLandmarkList.getAsset`) for the
+  place profile (copied first unless an owned landmark points there), calling card opens the profile in the
+  description or the creator's, settings/notecard/script/clothing/object/bodypart/animation/gesture ask ConfirmItemCopy.
 
 ## Rendering facts recorded from protocol work
 
@@ -788,7 +798,8 @@ settings.
   `selected_prims` → `selected.physics/streaming/simulation`. **Ids must be LLSD `<uuid>`**: `<string>` ids return
   HTTP 200 with all zeros.
 - **RemoteParcelRequest** (`{location, region_id, region_handle}`; handle as 8-byte big-endian LLSD binary) →
-  `parcel_id`. **LandResources** (`{parcel_id}`) → `ScriptResourceSummary`/`ScriptResourceDetails` URLs.
+  `parcel_id`. Remote regions resolve (Dore → Ahern, Morris); an Adult region (access 42, e.g. Furry) answers
+  HTTP 404 to the smoke account, with or without `region_id` (live 2026-12-19; most likely its maturity access). **LandResources** (`{parcel_id}`) → `ScriptResourceSummary`/`ScriptResourceDetails` URLs.
   **MeshUploadFlag** (empty or `valid` status = allowed). **LSLSyntax** (`llsd-lsl-syntax-version` 2).
   **ScriptDefinitions** returns gzip'd **binary** LLSD (`<?llsd/binary?>` header).
 - **Notecard in task:** `UpdateNotecardTaskInventory` `{task_id, item_id}`; legacy: `AssetUploadRequest` +
@@ -873,6 +884,11 @@ settings.
 - **Calling cards:** `OfferCallingCard` relays as 64 bytes (AgentData + destination/transaction);
   `AcceptCallingCard` (transaction + calling-card folder, FT 2) / `DeclineCallingCard`
   (`llviewermessage.cpp:2222-2260`). No viewer code sends offers.
+  A calling card names its resident by the item's creator (`LLCallingCardBridge`, `llinventorybridge.cpp:6638-6680`).
+  An accepted offer's card has the offerer as creator. Cards the viewer made itself (the Calling Cards Friends/All
+  folders, `create_inventory_callingcard`, `llviewerinventory.cpp:1245-1262`) have the agent as creator and the
+  resident only in the description, so their IM/teleport/conference entries stay greyed out in the official viewer too
+  (live, 2026-12-19).
 - **Money:** `MoneyTransferRequest` (source, dest, flags, amount, two `AP_EMPTY` bytes, type, description;
   `TRANS_GIFT` 5001, `TRANS_OBJECT_SALE` 5000; `llviewermessage.cpp:376-405`); `ObjectBuy` (group, category, rows of
   local id/sale type/price; `llselectmgr.cpp:5773-5790`). The result is a `MoneyBalanceReply` with that type; a

@@ -55,6 +55,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                 ? ResolvePathfindingSelectionState(roots)
                 : (Linksets: false, Characters: false);
             var pathfindingEnabled = isAttachment == false && IsPathfindingEnabled;
+            var pbrMenu = isAttachment == false && roots.Length <= 1
+                ? ResolvePbrMaterialMenuState(objectId, ResolveObjectFaceCount(objectId))
+                : default;
             var info = new WorldObjectContextMenuInfo(
                 HasObject: true,
                 IsAvatar: false,
@@ -96,7 +99,55 @@ namespace LibFopSLop.Avalonia.ViewModels
                 EnablePathfindingCharacters: pathfinding.Characters,
                 CanSaveBackToContents: isAttachment == false
                     && roots.Length <= 1
-                    && ResolveFromTaskId(roots.Length == 1 ? roots[0] : objectId) != Guid.Empty);
+                    && ResolveFromTaskId(roots.Length == 1 ? roots[0] : objectId) != Guid.Empty,
+                IsAnimesh: isAttachment == false && ResolveAnimeshRoot(objectId) != Guid.Empty,
+                ShowPbrMaterial: pbrMenu.Show,
+                CanEditPbrMaterial: pbrMenu.Enabled);
+            return WorldObjectContextMenu.Build(info);
+        }
+
+        /// <summary>
+        /// Diagnostics: the avatar menus (menu_avatar_self.xml, menu_avatar_other.xml) for an observed avatar, or with
+        /// <paramref name="attachmentObjectId"/> the attachment menus (menu_attachment_self.xml / _other.xml), built with
+        /// the same predicates as the right-click handler.
+        /// </summary>
+        public IReadOnlyList<WorldContextMenuItem> BuildAvatarContextMenu(Guid avatarId, Guid attachmentObjectId)
+        {
+            if (avatarId == Guid.Empty || _session.Client is null)
+            {
+                return [];
+            }
+
+            var isSelf = avatarId == SelfId;
+            var isAttachment = attachmentObjectId != Guid.Empty;
+            var isSelfAttachment = isSelf && isAttachment;
+            var attachmentItem = isSelfAttachment ? ResolveAttachmentItem(attachmentObjectId) : default;
+            var land = ResolveLandInteraction();
+            var info = new WorldObjectContextMenuInfo(
+                HasObject: true,
+                IsAvatar: true,
+                IsAttachment: isAttachment,
+                HandlesTouch: isSelfAttachment && ResolveObjectInteraction(attachmentObjectId).HandlesTouch,
+                ClickAction: null,
+                IsSittable: false,
+                IsSeatedOnSelection: false,
+                CanFocus: true,
+                AvatarRenderMode: AvatarRenderModeFor(avatarId),
+                IsFriend: IsFriend(avatarId),
+                IsSelf: isSelf,
+                IsSeated: IsSeated,
+                IsFlying: IsFlying,
+                IsSelfAttachment: isSelfAttachment,
+                CanDetach: isSelfAttachment,
+                CanModerate: isSelf == false && CanModerateAvatar(avatarId),
+                InviteGroups: isSelf ? null : ResolveInviteGroups(),
+                IsOtherAttachment: isSelf == false && isAttachment,
+                HasAttachmentItem: attachmentItem.ItemId != Guid.Empty,
+                AttachmentIsFavorite: attachmentItem.Favorite,
+                CanDropAttachment: isSelfAttachment && attachmentItem.ItemId != Guid.Empty && land.CanBuild,
+                TakeOffClothing: isSelf ? ResolveTakeOffClothing() : null,
+                HasWornAttachments: isSelf && HasWornAttachments,
+                FilledAttachPoints: isSelf ? ResolveFilledAttachPoints() : null);
             return WorldObjectContextMenu.Build(info);
         }
     }

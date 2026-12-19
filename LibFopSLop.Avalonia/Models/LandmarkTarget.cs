@@ -21,6 +21,9 @@ namespace LibFopSLop.Avalonia.Models
                 CultureInfo.InvariantCulture,
                 $"{RegionName}, region {GridX}, {GridY}, position {LocalX:0}, {LocalY:0}, {LocalZ:0}");
 
+        /// <summary>The landmark's region id when its asset names one (the region-local form); sent with RemoteParcelRequest.</summary>
+        public Guid RegionId { get; init; }
+
         /// <summary>Optional dot label; resident map focus uses a friend label instead of "Landmark".</summary>
         public string? MarkerLabel { get; init; }
 

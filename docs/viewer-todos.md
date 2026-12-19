@@ -29,8 +29,7 @@ in `class3/deferred/*LightF.glsl`), the sky density profiles (`rayleigh/mie/abso
   focus the face, a strip shows the URL with Open in browser/Copy, and the Object Edit window edits entries (see
   `docs/archive/todo/viewer-ui-verification.md`). Still open: rendering the page into the face texture
   (`LLViewerMediaImpl`, `LLVOVolume` media faces) and the in-world hover controls (`llpanelprimmediacontrols.cpp`).
-  Both need an embedded browser engine; **waiting on the user's choice** (WebView2 is Microsoft-published but has no
-  supported offscreen-to-texture path).
+  **Deferred by the user (2026-12-19): low priority, and no embedded browser for now (browser exploit surface).**
 
 Official-source scan round 16 (2026-12-19): the 115 region capabilities in `buildCapabilityNames` (every name is
 already requested here, so not a gap) and the 108 messages `register_viewer_callbacks` handles (`llstartup.cpp`),
@@ -55,6 +54,21 @@ marketplace, land holdings and purchase, Region/Estate edits, pathfinding rebake
 
 All round-17 items (TO1, DD1, UI1, SN1, SB1, SO1, UP2, HU1, EN1, BL1) are done; see the archive.
 
+Official-source scan round 19 (2026-12-19): the in-world right-click menus (`skins/default/xui/en/menu_object.xml`,
+`menu_avatar_other.xml`, `menu_avatar_self.xml`, `menu_attachment_self.xml`, `menu_attachment_other.xml`,
+`menu_land.xml`) compared with `WorldObjectContextMenu.Build`. Paths are under `D:\libs\viewer\indra\newview`. WM1-WM3
+and WM5-WM6 are done (see the archive). Checked and **not** gaps: Touch/Sit/Stand/Pay/Buy/Take variants/Delete/Return/Report/
+Block, Put on, pathfinding entries, Zoom, Reset Skeleton/Reload/Dump XML for residents, About Land/Buy Land/Buy Pass/
+Build, Block Particle Owner. Left out on purpose: Call (voice) and Debug Textures (debug-only texture console).
+
+- [ ] **WM4. Attachment-space editing.** `menu_attachment_self.xml` Edit item / Edit PBR material (`Object.Edit`,
+  `Object.EditGLTFMaterial`) need the Edit window to accept worn attachments: positions and rotations are relative to
+  the attachment point, not the region (a worn root's ObjectUpdate transform is joint-local). The current window
+  is region-space only, so the entries are not offered.
+- [ ] **WM7. Land menu Edit Terrain.** `menu_land.xml:59` opens the land tool (`LLToolBrushLand`). `ModifyLand` exists
+  (`ParcelClient.ModifyLandAsync`) but there is no brush tool or terraform UI. Live verification needs terraform
+  rights, which the smoke accounts do not have in Ahern, Dore or Sandbox Island.
+
 Official-source scan round 18 (2026-12-19): the inventory context menu (`skins/default/xui/en/menu_inventory.xml`,
 126 items) and the bridge actions behind it (`llinventorybridge.cpp`, `llinventoryfunctions.cpp`,
 `llviewerinventory.cpp`), compared with `InventoryWindow.BuildInventoryMenu`/`BuildMultipleSelectionMenu`. Paths are
@@ -65,50 +79,13 @@ and the object-contents Task items. Left out on purpose: marketplace items, Appl
 Folder (debug), and Restore to Last Position (commented out upstream, `llinventorybridge.cpp:7421`; `RezRestoreToWorld`
 is deprecated).
 
-- [ ] **IV4. Per-type item actions: live checks left.** The code is in (see the archive entry). These are not yet
-  observed live:
-  - Sound Play: the test account has no sounds;
-  - Gesture Play, including the activate-first path;
-  - Wearable Edit;
-  - Attachment Touch/Edit on a touch-handling, modifiable attachment (the worn ones are no-modify and have no touch
-    handler, so both entries are correctly disabled);
-  - Play Inworld;
-  - Save selected as;
-  - Open in new window / Show in Main Panel.
-- [ ] **IV5. Calling cards.**
-  - A calling card offers Send Instant Message, Offer Teleport, Request Teleport and Start Conference Chat
-    (`LLCallingCardBridge`, `llinventorybridge.cpp:6638-6680`).
-  - The Calling Cards folder and multi-selections offer Start Conference Chat with everyone in it
-    (`Inventory.BeginIMSession`, `LLInventoryPanel::beginIMSession`, `llinventorypanel.cpp:1753`).
-  - Today calling cards only open properties.
-
-Official-source scan round 7 (2026-12-18): chat transcripts. Official paths are under
-`D:\libs\viewer\indra\newview`.
-
-- [ ] **CL1. Transcripts are off by default and never shown again.** Official per-account defaults keep a
-  conversation log and transcripts (`KeepConversationLogTranscripts` 2, `LogNearbyChat` 1) and show recent history
-  when nearby chat or an IM session opens (`LogShowHistory` 1; `llfloaterimnearbychat.cpp:206-212,280-290`,
-  `llfloaterimsession.cpp:918,1126`). The loader reads only the last 20 KiB of the file (`LOG_RECALL_SIZE`,
-  `lllogchat.cpp:59,497-530`) and shows it greyed above the new session. Ours: direct IMs already prepend the
-  server's persistent history and group/conference sessions the server's session history (`LoadDirectHistoryAsync`,
-  `HandleChatHistory`). Done 2026-12-18: with logging on, login prepends the last 20 KiB of the newest nearby log
-  as greyed history rows (`ChatLogService.ReadRecentHistory` on the thread pool, `ChatMessage.CreateLogged`,
-  `chat-history` events; `ChatLogWriterTests` cover the newest-file pick, the 20 KiB cut and CRLF lines). Not
-  live-checked, because that needs logging switched on in the user's settings. **Open: the default.** `LogChat`
-  is still off; ask the user before turning logging on by default, since it writes chat to disk.
+Official-source scan round 7 (2026-12-18): chat transcripts. CL1 (including the on-by-default change) is done; see
+the archive.
 
 Official-source scan round 13 (2026-12-18, started; floaters compared by feature, not by window name). Official paths
 are under `D:\libs\viewer\indra\newview`. Not yet reviewed in depth: the Statistics floater, the camera and move
 control floaters, group invite (`InviteToGroupAsync` exists), Window size, the debug settings editor and read-only
 Region/Estate info.
-
-- [ ] **SE1. Script editor parity, remaining.** The error list, line/column readout, Search / Replace, Go to line,
-  file load/save, menus and Ctrl+S/Ctrl+F are done (archive "Script editor core"). Still missing from
-  `LLScriptEdCore` (`llpreviewscript.cpp`):
-  - insert function and keyword help from the region's syntax (`onBtnInsertFunction` 1132, `updateDynamicHelp` 814,
-    `processKeywords` 580); our library already reads ScriptDefinitions/LSLSyntax (`ScriptsClient.cs:70`);
-  - syntax highlighting, which needs a text control with coloured runs: Avalonia's TextBox has none. Either write
-    one or use a third-party editor package (**ask the user before adding a package**).
 
 Official-source scan round 12 (2026-12-18): official floaters whose library support exists but which the viewer
 does not expose, plus build-grid parity. Gesture autocomplete, default permissions (DP1), the item thumbnail
@@ -119,22 +96,17 @@ permissions", "Item thumbnail editor", "Build grid", "Inventory settings", "Inve
 - web-only floaters (grid status, destinations, marketplace);
 - Toybox: our toolbar layout is our own.
 
-- [ ] **DN1. Change display name.** `LLFloaterDisplayName` (`llfloaterdisplayname.cpp`): the new name typed twice,
-  the "change again after" date from `LLAvatarName::mNextUpdate`, and a reset-to-username button. Our library
-  already has `SetDisplayNameAsync` (`ClientSession.DisplayNames.cs:36`) with the SetDisplayName capability and the
-  event-queue reply. Only the window is missing. The grid allows one change a week, so a live check changes a
-  smoke account's name for 7 days: ask the user before running it.
 - [ ] **SM1. Shared media on prim faces.** The library reads, writes and navigates ObjectMedia
   (`ClientSession.ObjectMedia.cs`). The viewer neither renders media on faces nor offers `LLFloaterMediaSettings`
   (home URL, auto-play, auto-scale, controls, whitelist and permissions). The settings window and a "media here"
   face indicator can be built now. Rendering web pages into a face texture needs an embeddable browser engine:
-  WebView2 is Microsoft-published, but it has no supported off-screen texture path on every target, so ask the
-  user before choosing one.
+  **deferred by the user (2026-12-19), low priority, no browser for now.**
 
 Official-source scan round 11 (2026-12-18): official floaters and tools with no counterpart here. Rendering
 items from the same scan (PF1, SN1, AL1, NT1) are in `parity-todo.md`.
 
-- [ ] **JS4. Gamepad: remaining LLGameControl pieces.** JS1/JS2 ported the avatar, captive, mouselook, cursor and
+- [ ] **JS4. Gamepad: remaining LLGameControl pieces.** **Very low priority: do not work on it unless the user asks
+  (2026-12-19).** JS1/JS2 ported the avatar, captive, mouselook, cursor and
   flycam modes; GameControlData for scripts and the Game control preferences page are done (archive). Still missing:
   - Toggle speak (needs voice; the action is bound and decoded, nothing consumes it);
   - non-XInput pads (SDL in the official), and with them the panel's device list, per-device channel remapping,
@@ -142,7 +114,7 @@ items from the same scan (PF1, SN1, AL1, NT1) are in `parity-todo.md`.
   Live check of the simulated clicks still pending: they need the viewer in the foreground with nobody using the
   desktop.
 
-- [ ] **JS3. 3D mice.** The official `LLViewerJoystick` now accepts only 3Dconnexion devices (`acceptInitializedDevice`,
+- [ ] **JS3. 3D mice.** **Very low priority: do not work on it unless the user asks (2026-12-19).** The official `LLViewerJoystick` now accepts only 3Dconnexion devices (`acceptInitializedDevice`,
   `llviewerjoystick.cpp:618-638`) through DirectInput/ndof, for avatar, build and flycam movement. Needs a
   DirectInput (COM) or raw HID reader; low priority.
 
@@ -172,28 +144,32 @@ items from the same scan (PF1, SN1, AL1, NT1) are in `parity-todo.md`.
       reports `regionHandle`.
   - Not reproduced: Ahern has no observed Sit-click objects, and sit targets are invisible to the viewer. The test
     stools turned out to be in the southern neighbour, where the sit failed with RegionUnavailable.
-  - Next step: get the object the user used. The two other leads were fixed by US1 (2026-12-19, archive): a child
+  - The user does not remember the object (2026-12-19). Keep this open; it needs a better way to reproduce, for
+    example a sit-target test object rezzed in Sandbox Island with a script that sets `llSitTarget`.
+  - Earlier next step: get the object the user used. The two other leads were fixed by US1 (2026-12-19, archive): a child
     simulator refuses the sit, so a neighbour-region sit now walks into that region first, and AvatarSitResponse and
     alerts arriving on neighbour circuits now reach the view model.
+  - Reproduced the setup in Sandbox Island (2026-12-19) with `--feature gui-peer-sit-targets` (NopBot rezzes, holds 420 s,
+    deletes; `gui-peer-sit-targets-cleanup` removes leftovers): seat A unrotated with `llSitTarget(<0,0,0.6>,
+    ZERO_ROTATION)`, seat B turned 90 degrees with `<0.4,0,0.6>` and a 90-degree target, seat C a two-prim linkset with
+    the target in the 45-degree child. badcoder sat on each through `sitOn` (the menu path). AvatarSitResponse gave
+    (0,0,0.95), (0.4,0,0.95) and, for the child, the root with (0,1.5,0.95); the rendered root landed at the seat-rotated
+    offset each time (B at y+0.4 facing 180 degrees, C over the child facing 45 degrees) and side captures show the
+    avatar sitting on each top surface. The self avatar is placed from `CurrentLocation` (seat world transform times the
+    seat-local offset, recomputed each read, so moving seats carry it) and `_selfSeatedRotation` (seat then local
+    rotation, per frame). Not reproduced; kept open by the user's decision (2026-12-19). Next: the user's object, or
+    a tilted seat (non-Z rotations) and a moving vehicle seat.
 
 - [ ] **SP1. Spell check.** `llspellcheck.cpp` uses Hunspell with downloadable dictionaries. A port needs a
-  Hunspell implementation (a NuGet package such as a managed Hunspell port) and dictionary files. **Ask the user
-  before adding either.**
+  Hunspell implementation and dictionary files. **Deferred by the user (2026-12-19): low priority; do not add
+  third-party libraries for it.**
 
 ## Open verification
 
-- [ ] Live-check script debug routing (SD1-SD3, archived 2026-12-18) on real DEBUG_CHANNEL chat: run
-  `gui-debug-chat-fixture` on build-enabled land, then log the viewer in as the second account (message dropped)
-  and as the owner (Script Debug tab, icon). Blocked: Ahern and Dore are protected land.
-
-- [ ] Verify the exact reported notecard "~Furry~ Sim Info Feb 2019"
-      (`3c75a4d6-bdf1-265b-fa88-7b35812f3c75`) once its asset or an account that owns it is accessible.
-      The `notecard-recovery` live probe was added and currently reports
-      `ReportedNotecardUnavailable` (the grid returns an unsuccessful HTTP status for the item id from
-      the smoke account). The tolerant decoder and a session-level recovery test are in place.
 - [ ] Live-verify About Land Save changes on a smoke-account-owned parcel. The owned-places query
       returns one empty place row for these accounts, so the option controls are verified live but
-      the end-to-end save is covered only by the existing ParcelPropertiesUpdate tests.
+      the end-to-end save is covered only by the existing ParcelPropertiesUpdate tests. Still blocked:
+      Sandbox Island grants no parcel edit rights (user, 2026-12-19).
 - [ ] Re-check the reported DarkWood land-for-sale listing and Lusk general event when the grid
       returns them. On 2026-12-04 the live `map-layers` probe returned 16 land-for-sale rows and 8
       general events, with zero rows inside DarkWood (grid 996,1003) or Lusk (998,1002). The viewer

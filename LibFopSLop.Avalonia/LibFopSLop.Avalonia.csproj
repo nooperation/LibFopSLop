@@ -74,6 +74,9 @@
     <EmbeddedResource Include="Services\Assets\emoji.tsv">
       <LogicalName>LibFopSLop.Avalonia.Services.Assets.emoji.tsv</LogicalName>
     </EmbeddedResource>
+    <EmbeddedResource Include="Scripting\Assets\*.xml">
+      <LogicalName>LibFopSLop.Avalonia.Scripting.Assets.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
     <EmbeddedResource Include="Shaders\*.glsl">
       <LogicalName>LibFopSLop.Avalonia.Shaders.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>

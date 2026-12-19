@@ -31,10 +31,6 @@ except the two live checks below. Their findings, fixes and verification notes a
   `llviewerregion.cpp:796,826,3864-3884`).
   Done: the latest override message is persisted per region/local id with the object cache (`IObjectCacheStore.StoreMaterialOverride`, optional list in the cache file, cleared with the row, on cache-id change and corrupt load) and seeded into the session when `ObjectController` restores a cache hit. Verified by `CacheRestoredObjectsGetTheirPersistedMaterialOverride` and `ObjectDiskCacheMaterialOverrideTests`.
   Left: live check whether the simulator resends overrides for cache hits (if it does, this only fills the gap until it arrives).
-- [ ] **O6 follow-up. Look at standard legacy bump maps 3–17 live.** The maps and the footprint-aware
-  emboss step are in and unit-tested; they have not been compared against the official viewer on real
-  content.
-
 ## FX. Flexible prim audit (2026-12-17; FX1 and FX2 done, see the archive)
 
 Official: `OFF/newview/llflexibleobject.cpp`. Ours: `AV/World/WorldFlexibleSimulator.cs`, cadence constants in

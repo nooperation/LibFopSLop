@@ -22,6 +22,15 @@ namespace LibFopSLop.Protocol
         /// this block preserves permissions, sale info, metadata and the asset-id/shadow-id form exactly.
         /// </summary>
         public byte[] Raw { get; init; } = [];
+
+        /// <summary>The block's <c>ext char index</c>: the text marks the item with <see cref="Character"/>.</summary>
+        public int CharIndex { get; init; }
+
+        /// <summary>
+        /// The text character standing for this item: LLTextEditor::FIRST_EMBEDDED_CHAR (0x100000, lltexteditor.h:81)
+        /// plus <see cref="CharIndex"/>, a surrogate pair in a .NET string.
+        /// </summary>
+        public string Character => char.ConvertFromUtf32(NotecardCodec.FirstEmbeddedChar + CharIndex);
     }
 
     /// <summary>A notecard's text and its embedded inventory items.</summary>
@@ -34,6 +43,12 @@ namespace LibFopSLop.Protocol
     public static class NotecardCodec
     {
         public const int MaximumTextBytes = 65536;
+
+        /// <summary>LLTextEditor::FIRST_EMBEDDED_CHAR (lltexteditor.h:81): embedded item n is the code point 0x100000 + n.</summary>
+        public const int FirstEmbeddedChar = 0x100000;
+
+        /// <summary>LLTextEditor::LAST_EMBEDDED_CHAR (lltexteditor.h:82).</summary>
+        public const int LastEmbeddedChar = 0x10FFFF;
 
         /// <summary>
         /// The text is capped at 64 KiB, but a notecard may also embed up to 1000 inventory-item
@@ -49,6 +64,71 @@ namespace LibFopSLop.Protocol
         public static byte[] Encode(string text)
         {
             return Encode(text, []);
+        }
+
+        /// <summary>
+        /// Builds one embedded item the way the viewer writes an inventory item dropped into a notecard:
+        /// LLNotecard::exportEmbeddedItemsStream's <c>ext char index</c> line followed by
+        /// LLInventoryItem::exportLegacyStream (llnotecard.cpp:200-230, llinventory.cpp). <paramref name="assetType"/> and
+        /// <paramref name="inventoryType"/> are the legacy names ("landmark", "notecard", "texture", …). Insert
+        /// <see cref="NotecardEmbeddedItem.Character"/> into the text where the item should appear, and pass the item to
+        /// <see cref="Encode(string, IReadOnlyList{NotecardEmbeddedItem})"/>.
+        /// </summary>
+        public static NotecardEmbeddedItem CreateEmbeddedItem(
+            int charIndex,
+            Guid itemId,
+            Guid parentId,
+            Guid assetId,
+            string assetType,
+            string inventoryType,
+            string name,
+            string description,
+            Guid creatorId,
+            Guid ownerId,
+            uint baseMask,
+            uint ownerMask,
+            uint nextOwnerMask,
+            uint flags = 0,
+            long creationDate = 0)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(charIndex);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(charIndex, LastEmbeddedChar - FirstEmbeddedChar);
+            ArgumentException.ThrowIfNullOrWhiteSpace(assetType);
+            ArgumentException.ThrowIfNullOrWhiteSpace(inventoryType);
+            ArgumentNullException.ThrowIfNull(name);
+            ArgumentNullException.ThrowIfNull(description);
+            var safeName = name.Replace("|", " ", StringComparison.Ordinal).Replace('\n', ' ');
+            var safeDescription = description.Replace("|", " ", StringComparison.Ordinal).Replace('\n', ' ');
+            var text = new StringBuilder(640);
+            text.Append(CultureInfo.InvariantCulture, $"ext char index {charIndex}\n");
+            text.Append("inv_item\t0\n{\n");
+            text.Append(CultureInfo.InvariantCulture, $"\titem_id\t{itemId:D}\n");
+            text.Append(CultureInfo.InvariantCulture, $"\tparent_id\t{parentId:D}\n");
+            text.Append("\tpermissions 0\n\t{\n");
+            text.Append(CultureInfo.InvariantCulture, $"\t\tbase_mask\t{baseMask:x8}\n");
+            text.Append(CultureInfo.InvariantCulture, $"\t\towner_mask\t{ownerMask:x8}\n");
+            text.Append("\t\tgroup_mask\t00000000\n");
+            text.Append("\t\teveryone_mask\t00000000\n");
+            text.Append(CultureInfo.InvariantCulture, $"\t\tnext_owner_mask\t{nextOwnerMask:x8}\n");
+            text.Append(CultureInfo.InvariantCulture, $"\t\tcreator_id\t{creatorId:D}\n");
+            text.Append(CultureInfo.InvariantCulture, $"\t\towner_id\t{ownerId:D}\n");
+            text.Append(CultureInfo.InvariantCulture, $"\t\tlast_owner_id\t{ownerId:D}\n");
+            text.Append("\t\tgroup_id\t00000000-0000-0000-0000-000000000000\n");
+            text.Append("\t}\n");
+            text.Append(CultureInfo.InvariantCulture, $"\tasset_id\t{assetId:D}\n");
+            text.Append(CultureInfo.InvariantCulture, $"\ttype\t{assetType}\n");
+            text.Append(CultureInfo.InvariantCulture, $"\tinv_type\t{inventoryType}\n");
+            text.Append(CultureInfo.InvariantCulture, $"\tflags\t{flags:x8}\n");
+            text.Append("\tsale_info\t0\n\t{\n\t\tsale_type\tnot\n\t\tsale_price\t0\n\t}\n");
+            text.Append(CultureInfo.InvariantCulture, $"\tname\t{safeName}|\n");
+            text.Append(CultureInfo.InvariantCulture, $"\tdesc\t{safeDescription}|\n");
+            text.Append(CultureInfo.InvariantCulture, $"\tcreation_date\t{creationDate}\n");
+            text.Append("}\n");
+            return new NotecardEmbeddedItem(itemId, parentId, assetId, assetType, inventoryType, safeName, safeDescription, flags)
+            {
+                Raw = Encoding.UTF8.GetBytes(text.ToString()),
+                CharIndex = charIndex,
+            };
         }
 
         /// <summary>
@@ -196,7 +276,9 @@ namespace LibFopSLop.Protocol
 
                 var item = ReadEmbeddedItem(ref asset);
                 var rawEnd = embeddedStart.Length - asset.Length;
-                items.Add(item with { Raw = embeddedStart[rawStart..rawEnd].ToArray() });
+                var charIndexText = extCharLine["ext char index"u8.Length..];
+                _ = Utf8Parser.TryParse(TrimStart(charIndexText), out int charIndex, out _);
+                items.Add(item with { Raw = embeddedStart[rawStart..rawEnd].ToArray(), CharIndex = Math.Max(0, charIndex) });
                 if (TrimStart(ReadLine(ref asset)).SequenceEqual("}"u8) == false)
                 {
                     throw new NotecardFormatException("NotecardEmbeddedInventoryMalformed");
@@ -438,6 +520,9 @@ namespace LibFopSLop.Protocol
                     case "asset_id":
                         _ = Guid.TryParse(value, out assetId);
                         break;
+                    case "shadow_id":
+                        assetId = DecodeShadowId(value);
+                        break;
                     case "type":
                         assetType = value;
                         break;
@@ -457,6 +542,31 @@ namespace LibFopSLop.Protocol
             }
 
             return new NotecardEmbeddedItem(itemId, parentId, assetId, assetType, inventoryType, name, description, flags);
+        }
+
+        /// <summary>LLInventoryItem's MAGIC_ID (llinventory.cpp:77), the XOR key of a <c>shadow_id</c>.</summary>
+        private static readonly Guid ShadowMagic = new("3c115e51-04f4-523c-9fa6-98aff1034730");
+
+        /// <summary>
+        /// A <c>shadow_id</c> is the asset id XORed byte-wise with MAGIC_ID in LLUUID byte order (llinventory.cpp:759-764).
+        /// </summary>
+        private static Guid DecodeShadowId(string value)
+        {
+            if (Guid.TryParse(value, out var shadow) == false)
+            {
+                return Guid.Empty;
+            }
+
+            Span<byte> bytes = stackalloc byte[16];
+            Span<byte> magic = stackalloc byte[16];
+            _ = shadow.TryWriteBytes(bytes, bigEndian: true, out _);
+            _ = ShadowMagic.TryWriteBytes(magic, bigEndian: true, out _);
+            for (var index = 0; index < 16; index++)
+            {
+                bytes[index] ^= magic[index];
+            }
+
+            return new Guid(bytes, bigEndian: true);
         }
 
         /// <summary>Reads a name/description up to the '|' delimiter, continuing across lines for descriptions.</summary>

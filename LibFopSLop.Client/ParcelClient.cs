@@ -421,6 +421,15 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>
+        /// Menu enablement for Freeze/Eject (Avatar.EnableFreezeEject, llviewermenu.cpp:4078-4109) from cached
+        /// overlay and agent-parcel data; no request is sent. False when disconnected.
+        /// </summary>
+        public bool CanModerateAvatar(Guid avatarId)
+        {
+            return _client.GetConnectedSessionOrNull()?.CanModerateAvatar(avatarId) == true;
+        }
+
+        /// <summary>
         /// Ejects an observed other avatar from the parcel containing it, mirroring the viewer's Avatar.Eject
         /// (llviewermenu.cpp:4012-4109): control is the target overlay cell or GP_LAND_ADMIN on the parcel, and
         /// ban additionally requires GP_LAND_MANAGE_BANNED. Completion means the reliable EjectUser packet was

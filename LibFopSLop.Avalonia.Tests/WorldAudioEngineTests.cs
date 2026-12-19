@@ -154,6 +154,39 @@ namespace LibFopSLop.Avalonia.Tests
             Assert.NotNull(engine.GetSource(source.Key));
         }
 
+        [Fact]
+        public void ADeliveredOneShotIsAudibleBeforeTheNextUpdate()
+        {
+            // Updates run every 50 ms; a short sound must not spend that time as a silent virtual voice.
+            using var engine = new WorldAudioEngine(outputFactory: null);
+            engine.Update(s_listener, AudioLevels.Defaults with { Sfx = 1f }, now: 0);
+            var clip = new AudioClip(Guid.NewGuid(), Enumerable.Repeat((short)16384, 4410).ToArray(), 1, 44100);
+            var source = engine.Trigger(clip.Id, Guid.Empty, 1f, AudioCategory.Sfx, new Vector3(0, 4, 0), now: 0)!;
+            engine.DeliverClip(clip);
+            Assert.True(source.HasChannel);
+
+            var buffer = new float[2048];
+            engine.Mixer.Read(buffer, 0, buffer.Length);
+            // First sample at full target gain: 4 m to the left, 0.5 × 1/4.
+            Assert.Equal(0.125f, buffer[0], 3);
+            Assert.Equal(0f, buffer[1], 3);
+        }
+
+        [Fact]
+        public void AMutedSourceIsNotAdmittedEarly()
+        {
+            using var engine = new WorldAudioEngine(outputFactory: null);
+            engine.Update(s_listener, AudioLevels.Defaults with { Sfx = 1f }, now: 0);
+            var clip = new AudioClip(Guid.NewGuid(), Enumerable.Repeat((short)16384, 4410).ToArray(), 1, 44100);
+            var source = engine.AddSource(Guid.NewGuid(), clip.Id, Guid.Empty, 1f, AudioCategory.Sfx, Vector3.UnitX, loop: true, now: 0);
+            source.Muted = true;
+            engine.DeliverClip(clip);
+            Assert.False(source.HasChannel);
+            var buffer = new float[2048];
+            engine.Mixer.Read(buffer, 0, buffer.Length);
+            Assert.Equal(0f, engine.Mixer.TakePeak());
+        }
+
         private static void Deliver(WorldAudioEngine engine, AudioSource source, AudioClip clip)
         {
             lock (engine.Mixer.Gate)

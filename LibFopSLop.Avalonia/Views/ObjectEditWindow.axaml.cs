@@ -210,6 +210,19 @@ namespace LibFopSLop.Avalonia.Views
         /// Opens the Texture tab on a face picked with the Select Face tool, like LLToolFace's
         /// double-click showing the build floater's Texture panel for the selected texture entry.
         /// </summary>
+        /// <summary>menu_object.xml "Edit PBR material": bring the PBR tab forward.</summary>
+        public void SelectPbrTab()
+        {
+            foreach (var item in EditTabs.Items)
+            {
+                if (item is TabItem { Header: "PBR" } tab)
+                {
+                    EditTabs.SelectedItem = tab;
+                    return;
+                }
+            }
+        }
+
         public void ApplySelectedFace(int faceIndex)
         {
             if (faceIndex < 0)

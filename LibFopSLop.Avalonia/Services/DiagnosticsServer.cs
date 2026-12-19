@@ -1340,6 +1340,36 @@ namespace LibFopSLop.Avalonia.Services
             };
         }
 
+        private static float[][] SkinnedBounds(Vector3[] positions, Matrix4x4 bindShape, WorldMeshSkinWeights weights, Matrix4x4[] palette)
+        {
+            var min = new Vector3(float.MaxValue);
+            var max = new Vector3(float.MinValue);
+            for (var index = 0; index < positions.Length; index += 8)
+            {
+                var bind = Vector3.Transform(positions[index], bindShape);
+                var skinned = Vector3.Zero;
+                var sum = 0f;
+                for (var influence = 0; influence < 4; influence++)
+                {
+                    var amount = weights.Weights[index][influence];
+                    if (amount <= 0f)
+                    {
+                        continue;
+                    }
+
+                    var joint = Math.Min(weights.JointIndices[index * 4 + influence], palette.Length - 1);
+                    skinned += Vector3.Transform(bind, palette[joint]) * amount;
+                    sum += amount;
+                }
+
+                var point = sum > 0.000001f ? skinned / sum : bind;
+                min = Vector3.Min(min, point);
+                max = Vector3.Max(max, point);
+            }
+
+            return [[min.X, min.Y, min.Z], [max.X, max.Y, max.Z]];
+        }
+
         private static object BuildEventSnapshot(IReadOnlyDictionary<string, string> query)
         {
             long after = 0;
@@ -1676,6 +1706,8 @@ namespace LibFopSLop.Avalonia.Services
                         inventoryType = item.InventoryType,
                         flags = item.Flags,
                         assetId = item.AssetId,
+                        creatorId = item.CreatorId,
+                        ownerId = item.OwnerId,
                     })
                     .ToArray(),
                 links = contents.Links
@@ -2468,6 +2500,7 @@ namespace LibFopSLop.Avalonia.Services
                 clickAction = snapshot.ClickAction?.ToString(),
                 material = snapshot.Material?.ToString(),
                 materialFlags = snapshot.MaterialFlags,
+                extendedMeshFlags = snapshot.ExtraParams?.ExtendedMesh?.Flags,
                 attachmentState = snapshot.AttachmentState,
                 attachmentItemId = snapshot.AttachmentItemId,
                 ownerId = snapshot.OwnerId,
@@ -2544,6 +2577,7 @@ namespace LibFopSLop.Avalonia.Services
                     hasSkinWeights = sceneObject.Geometry?.SkinWeights is not null,
                     pelvisOffset = sceneObject.Geometry?.Skin?.PelvisOffset,
                     hasAltInverseBindMatrices = sceneObject.Geometry?.Skin?.AltInverseBindMatrices is not null,
+                    isAnimatedMesh = sceneObject.IsAnimatedMesh,
                     sculptType = sceneObject.SculptType,
                     attachmentPoint = sceneObject.AttachmentPoint,
                     materialFaces = sceneObject.FaceMaterials.Count,
@@ -4135,7 +4169,9 @@ namespace LibFopSLop.Avalonia.Services
             var rows = await Dispatcher.UIThread.InvokeAsync(() =>
             {
                 var palettes = _viewModel.AnimeshPalettes;
-                var objectsByLocalId = WorldSnapshotIndex.ObjectsByLocalId(_viewModel.RenderScene.Capture());
+                var animeshScene = _viewModel.RenderScene.Capture();
+                var objectsByLocalId = WorldSnapshotIndex.ObjectsByLocalId(animeshScene);
+                var attachmentWorld = _viewModel.RenderScene.CaptureAvatarAttachmentTransforms();
                 var list = new List<object>(states.Count);
                 foreach (var state in states)
                 {
@@ -4179,6 +4215,25 @@ namespace LibFopSLop.Avalonia.Services
                         signaledAnimations = playback?.SignaledAnimations ?? state.Animations.Count,
                         loadedAnimations = playback?.LoadedAnimations ?? 0,
                         loadingAnimations = playback?.LoadingAnimations ?? 0,
+                        missingAnimations = playback?.MissingAnimations ?? 0,
+                        // Rigged linkset prims skinned by this control avatar, and the getNewConstraintFixups result.
+                        riggedMembers = playback?.RiggedMembers ?? 0,
+                        constraintTranslation = playback is null
+                            ? null
+                            : new[] { playback.ConstraintTranslation.X, playback.ConstraintTranslation.Y, playback.ConstraintTranslation.Z },
+                        constraintScale = playback?.ConstraintScale ?? 1f,
+                        // A worn root's posed world transform (attachment point frame plus its local offset): the
+                        // control avatar root of a worn animesh.
+                        attachmentWorldPosition = attachmentWorld.TryGetValue(state.ObjectId, out var wornWorld)
+                            ? new[] { wornWorld.M41, wornWorld.M42, wornWorld.M43 }
+                            : null,
+                        // Skinned vertex bounds in the control skeleton's space (before the root transform), from
+                        // every 8th vertex: where the palette puts the mesh relative to the animesh root.
+                        skinnedBounds = animated && geometry is { Skin: { } boundsSkin, SkinWeights: { } boundsWeights }
+                            ? SkinnedBounds(geometry.Positions, boundsSkin.BindShapeMatrix, boundsWeights, palette!)
+                            : null,
+                        hasPlayback = playback is not null,
+                        paletteUpdates = playback?.PaletteUpdates ?? 0,
                     });
                 }
 
@@ -4855,20 +4910,102 @@ namespace LibFopSLop.Avalonia.Services
                 // and predicates for agents (the `context-menu` event only covers real right-clicks).
                 // selection:true feeds the viewport's current multi-selection into the menu so the
                 // combined/separate take variants are testable.
-                if (Guid.TryParse(ReadString(root, "id"), out var contextMenuId) == false)
+                // avatar:<uuid> builds the avatar menus instead (self or other), and with attachment:<uuid> the
+                // attachment menus (menu_attachment_self.xml / menu_attachment_other.xml).
+                Guid.TryParse(ReadString(root, "avatar", string.Empty), out var contextAvatarId);
+                Guid.TryParse(ReadString(root, "attachment", string.Empty), out var contextAttachmentId);
+                Guid contextMenuId = contextAvatarId;
+                if (contextAvatarId == Guid.Empty && Guid.TryParse(ReadString(root, "id", string.Empty), out contextMenuId) == false)
                 {
-                    throw new HttpRequestException(400, "contextMenu needs an object id GUID.");
+                    throw new HttpRequestException(400, "contextMenu needs an object id GUID (or avatar).");
                 }
 
                 var useContextSelection = root.TryGetProperty("selection", out var selectionProperty)
                     && selectionProperty.ValueKind == JsonValueKind.True;
                 var contextItems = await Dispatcher.UIThread.InvokeAsync(
-                    () => _viewModel.BuildObjectContextMenu(
-                        contextMenuId,
-                        useContextSelection ? _viewportAccessor()?.SelectedRootIds : null));
+                    () => contextAvatarId != Guid.Empty
+                        ? _viewModel.BuildAvatarContextMenu(contextAvatarId, contextAttachmentId)
+                        : _viewModel.BuildObjectContextMenu(
+                            contextMenuId,
+                            useContextSelection ? _viewportAccessor()?.SelectedRootIds : null));
                 if (contextItems.Count == 0)
                 {
-                    throw new HttpRequestException(404, "No observed non-avatar object matched that id.");
+                    throw new HttpRequestException(404, "No observed object or avatar matched that id.");
+                }
+
+                // invoke:"Label" runs that leaf, searched depth-first, through the click handler (object menus run without a
+                // clicked surface, so Touch and Build are not meaningful there).
+                var contextInvoke = ReadString(root, "invoke", string.Empty);
+                string? contextInvoked = null;
+                if (contextInvoke.Length > 0)
+                {
+                    static WorldContextMenuItem? FindLeaf(IReadOnlyList<WorldContextMenuItem> items, string label)
+                    {
+                        foreach (var item in items)
+                        {
+                            if (item.Children is { Count: > 0 } children)
+                            {
+                                if (FindLeaf(children, label) is { } nested)
+                                {
+                                    return nested;
+                                }
+                            }
+                            else if (string.Equals(item.Label, label, StringComparison.Ordinal))
+                            {
+                                return item;
+                            }
+                        }
+
+                        return null;
+                    }
+
+                    var leaf = FindLeaf(contextItems, contextInvoke)
+                        ?? throw new HttpRequestException(404, $"No menu entry is labelled '{contextInvoke}'.");
+                    if (leaf.IsEnabled == false)
+                    {
+                        throw new HttpRequestException(409, $"'{contextInvoke}' is disabled.");
+                    }
+
+                    // autoConfirm answers the next yes/no prompt with yes; choice:0|1|-1 answers the next three-button
+                    // prompt (Freeze/Unfreeze, Eject/Eject and Ban). Both are one-shot because the actions run in the
+                    // background after this returns.
+                    var autoConfirm = ReadFlag(root, "autoConfirm");
+                    var contextChoice = root.TryGetProperty("choice", out var choiceProperty) && choiceProperty.TryGetInt32(out var choiceValue)
+                        ? choiceValue
+                        : (int?)null;
+                    await Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        if (autoConfirm)
+                        {
+                            var savedConfirm = _viewModel.ConfirmAsync;
+                            _viewModel.ConfirmAsync = (_, _) =>
+                            {
+                                _viewModel.ConfirmAsync = savedConfirm;
+                                return Task.FromResult(true);
+                            };
+                        }
+
+                        if (contextChoice is { } answer)
+                        {
+                            var savedChoose = _viewModel.ChooseAsync;
+                            _viewModel.ChooseAsync = (_, _, _, _) =>
+                            {
+                                _viewModel.ChooseAsync = savedChoose;
+                                return Task.FromResult(answer);
+                            };
+                        }
+
+                        var invokeMain = GetUiTopLevel() as MainWindow ?? throw new InvalidOperationException("The main window is not available.");
+                        if (contextAvatarId != Guid.Empty)
+                        {
+                            invokeMain.InvokeAvatarMenuEntryForDiagnostics(contextAvatarId, contextAttachmentId, leaf);
+                        }
+                        else
+                        {
+                            invokeMain.InvokeObjectMenuEntryForDiagnostics(contextMenuId, leaf);
+                        }
+                    });
+                    contextInvoked = leaf.Action.ToString();
                 }
 
                 // Nested entries (Put on > Attach > Head) are flattened depth-first, so an agent can
@@ -4891,6 +5028,8 @@ namespace LibFopSLop.Avalonia.Services
                             item.IsChecked,
                             attachPoint = item.AttachPoint?.ToString(),
                             primitive = item.Primitive?.ToString(),
+                            targetId = item.TargetId == Guid.Empty ? (Guid?)null : item.TargetId,
+                            item.Tag,
                         });
                         if (item.Children is { Count: > 0 } children)
                         {
@@ -4906,6 +5045,7 @@ namespace LibFopSLop.Avalonia.Services
                     ok = true,
                     action = "contextMenu",
                     id = contextMenuId,
+                    invoked = contextInvoked,
                     items = Flatten(contextItems),
                 });
             }
@@ -7691,6 +7831,9 @@ namespace LibFopSLop.Avalonia.Services
                             master = engine.Mixer.MasterGain,
                             listener = new[] { engine.Listener.Position.X, engine.Listener.Position.Y, engine.Listener.Position.Z },
                             clips = new { count = clips.Clips, bytes = clips.Bytes, loading = clips.Loading },
+                            updateMicroseconds = _viewModel.TakeAudioUpdateMicroseconds() is var audioTick
+                                ? new { last = audioTick.Last, max = audioTick.Max }
+                                : null,
                             sources = engine.SnapshotSources().Select(source => new
                             {
                                 soundId = source.SoundId,
@@ -7707,6 +7850,16 @@ namespace LibFopSLop.Avalonia.Services
                                 source.Playing,
                                 source.Loop,
                                 failed = source.ClipFailed,
+                                clip = source.Voice.Clip is { } sourceClip
+                                    ? new
+                                    {
+                                        seconds = Math.Round(sourceClip.DurationSeconds, 3),
+                                        sourceClip.Channels,
+                                        sourceClip.SampleRate,
+                                        sourceClip.Frames,
+                                        peak = sourceClip.Samples.Length == 0 ? 0 : sourceClip.Samples.Max(sample => Math.Abs((int)sample)) / 32768.0,
+                                    }
+                                    : null,
                             }).ToArray(),
                         });
                         break;
@@ -8335,6 +8488,57 @@ namespace LibFopSLop.Avalonia.Services
                             scaling = sizeMain?.RenderScaling,
                             state = sizeMain?.WindowState.ToString(),
                             viewport = sizeProjection is { } projection ? new { projection.Width, projection.Height } : null,
+                        });
+                        break;
+                    }
+                    case "displayName":
+                    {
+                        // DN1: opens the Change display name window and waits for the name lookup. `name`/`confirm`
+                        // (confirm defaults to name) fill the boxes, `reset:true` presses Reset, `save:true` presses
+                        // Save and waits for the grid (records `display-name` from the window), `close:true` closes it.
+                        // Records `display-name-window` with the current name, lockout and status.
+                        if (GetUiTopLevel() is not MainWindow nameOwner)
+                        {
+                            throw new InvalidOperationException("The main window is not available.");
+                        }
+
+                        var nameWindow = nameOwner.OwnedWindows.OfType<Views.DisplayNameWindow>().FirstOrDefault();
+                        if (ReadFlag(root, "close"))
+                        {
+                            nameWindow?.Close();
+                            DiagnosticsHub.Record("display-name-window", "Display name window closed.", new { open = false });
+                            break;
+                        }
+
+                        nameWindow ??= nameOwner.ShowDisplayNameWindow()
+                            ?? throw new InvalidOperationException("Not connected.");
+                        await nameWindow.NameLoaded.WaitAsync(TimeSpan.FromSeconds(30));
+                        if (root.TryGetProperty("name", out var nameElement) && nameElement.ValueKind == JsonValueKind.String)
+                        {
+                            var typed = nameElement.GetString() ?? string.Empty;
+                            nameWindow.SetNames(typed, ReadString(root, "confirm", typed));
+                        }
+
+                        if (ReadFlag(root, "reset"))
+                        {
+                            nameWindow.ResetToUsername();
+                        }
+
+                        LibFopSLop.Client.DisplayNameChangeResult? nameResult = null;
+                        if (ReadFlag(root, "save"))
+                        {
+                            nameResult = await nameWindow.SaveAsync().WaitAsync(TimeSpan.FromSeconds(60));
+                        }
+
+                        DiagnosticsHub.Record("display-name-window", "Display name window.", new
+                        {
+                            open = true,
+                            current = nameWindow.Current?.DisplayName,
+                            username = nameWindow.Current?.Username,
+                            nextUpdate = nameWindow.Current?.NextUpdate,
+                            lockedOut = nameWindow.IsLockedOut,
+                            outcome = nameResult?.Outcome.ToString(),
+                            status = nameWindow.Status,
                         });
                         break;
                     }
@@ -10313,6 +10517,19 @@ namespace LibFopSLop.Avalonia.Services
 
                         _ = _viewModel.OfferFriendshipAsync(offerAgentId, offerName, ReadString(root, "message", string.Empty));
                         break;
+                    case "callingCardOffer":
+                    {
+                        // Sends OfferCallingCard to a resident (the official viewer has no UI for it; peers and tests do).
+                        if (Guid.TryParse(ReadString(root, "agent", string.Empty), out var cardAgentId) == false)
+                        {
+                            throw new ArgumentException("Pass the resident's agent UUID as \"agent\".");
+                        }
+
+                        var cardClient = _viewModel.Client ?? throw new InvalidOperationException("Not connected.");
+                        var cardTransaction = await cardClient.CallingCards.OfferAsync(cardAgentId, cancellationToken: token);
+                        DiagnosticsHub.Record("calling-card", "Calling card offered.", new { agent = cardAgentId, transactionId = cardTransaction });
+                        break;
+                    }
                     case "friendRespond":
                         // Accept or decline a pending friendship offer from that resident.
                         if (Guid.TryParse(ReadString(root, "agent", string.Empty), out var friendAgentId) == false)
@@ -10427,7 +10644,8 @@ namespace LibFopSLop.Avalonia.Services
                         // " (disabled)" when greyed). invoke:"Header" runs that entry as a click would, autoConfirm answers its
                         // confirmation with yes, promptText answers its text prompt, and the action waits up to 90 s for an
                         // async command to finish. savePath replaces the file picker (a file for Save as…, a folder for
-                        // Save selected as…).
+                        // Save selected as…). fromFolderWindow builds the menu a separate folder window shows.
+                        var menuFromFolderWindow = ReadFlag(root, "fromFolderWindow");
                         var menuMain = GetUiTopLevel() as MainWindow ?? throw new InvalidOperationException("The main window is not available.");
                         if (menuMain.InventoryWindowInstance is null)
                         {
@@ -10459,7 +10677,7 @@ namespace LibFopSLop.Avalonia.Services
                         string? menuInvoked = null;
                         if (ReadString(root, "invoke", string.Empty) is { Length: > 0 } menuPath)
                         {
-                            var menuEntry = Views.InventoryWindow.FindMenuItem(menuWindow.BuildMenuForDiagnostics(), menuPath)
+                            var menuEntry = Views.InventoryWindow.FindMenuItem(menuWindow.BuildMenuForDiagnostics(menuFromFolderWindow), menuPath)
                                 ?? throw new InvalidOperationException($"The inventory menu has no '{menuPath}' entry for this selection.");
                             if (menuEntry.IsEnabled == false)
                             {
@@ -10477,6 +10695,7 @@ namespace LibFopSLop.Avalonia.Services
                             {
                                 var answer = menuPromptText.GetString();
                                 menuInventory.PromptTextAsync = (_, _, _) => Task.FromResult(answer);
+                                menuWindow.DiagnosticPromptText = answer;
                             }
 
                             menuWindow.DiagnosticSavePath = ReadString(root, "savePath", string.Empty) is { Length: > 0 } menuSavePath ? menuSavePath : null;
@@ -10495,6 +10714,7 @@ namespace LibFopSLop.Avalonia.Services
                                 _viewModel.ConfirmAsync = savedMenuConfirm;
                                 menuInventory.PromptTextAsync = savedMenuPrompt;
                                 menuWindow.DiagnosticSavePath = null;
+                                menuWindow.DiagnosticPromptText = null;
                             }
 
                             menuInvoked = menuPath;
@@ -10514,7 +10734,7 @@ namespace LibFopSLop.Avalonia.Services
                             wornAttachment = menuSelected is null ? null : menuInventory.FindWornAttachment(menuSelected) is { } menuAttachment
                                 ? new { id = menuAttachment.Id, flags = menuAttachment.Flags.ToString() }
                                 : null,
-                            headers = Views.InventoryWindow.MenuHeaders(menuWindow.BuildMenuForDiagnostics()),
+                            headers = Views.InventoryWindow.MenuHeaders(menuWindow.BuildMenuForDiagnostics(menuFromFolderWindow)),
                         });
                         break;
                     }
@@ -12191,6 +12411,18 @@ namespace LibFopSLop.Avalonia.Services
                             editorWindow.SelectErrorForDiagnostics(errorIndex.GetInt32());
                         }
 
+                        if (root.TryGetProperty("caret", out var caretValue) && caretValue.ValueKind == JsonValueKind.Number)
+                        {
+                            editorWindow.TextEditor.Focus();
+                            editorWindow.TextEditor.ClearSelection();
+                            editorWindow.TextEditor.CaretIndex = caretValue.GetInt32();
+                        }
+
+                        if (root.TryGetProperty("insert", out var insertValue) && insertValue.ValueKind == JsonValueKind.String)
+                        {
+                            editorWindow.InsertAtCursor(insertValue.GetString() ?? string.Empty);
+                        }
+
                         if (ReadFlag(root, "save") && editorView.SaveCommand.CanExecute(null))
                         {
                             editorView.SaveCommand.Execute(null);
@@ -12236,6 +12468,15 @@ namespace LibFopSLop.Avalonia.Services
                             caseInsensitive = editorView.CaseInsensitive,
                             textLength = editorView.Text.Length,
                             text = editorView.Text.Length <= 2000 ? editorView.Text : null,
+                            keywords = editorView.Keywords is { } editorKeywords
+                                ? new { luau = editorKeywords.IsLuau, origin = editorView.KeywordOrigin.ToString(), count = editorKeywords.Count, insertCount = editorKeywords.InsertList.Count }
+                                : null,
+                            keywordHelp = editorView.KeywordHelp,
+                            highlightSpans = editorWindow.SyntaxPresenter?.Spans
+                                .Take(40)
+                                .Select(span => new { span.Start, span.Length, color = span.Color.ToString(), text = editorView.Text.Substring(span.Start, Math.Min(span.Length, 40)) })
+                                .ToArray(),
+                            highlightSpanCount = editorWindow.SyntaxPresenter?.Spans.Count,
                             purged = probeToDelete,
                         });
                         if (ReadFlag(root, "close") || probeToDelete is not null)
@@ -12250,6 +12491,178 @@ namespace LibFopSLop.Avalonia.Services
                             await TrashInventoryItemAsync(scriptClient, scriptPurgeId, purge: true).ConfigureAwait(true);
                         }
 
+                        break;
+                    }
+
+                    case "remoteParcel":
+                    {
+                        // RemoteParcelRequest for any region: `region` (name) + `x`,`y`,`z`, optional `regionId`; then
+                        // ParcelInfoRequest. Records "remote-parcel" with the handle, parcel id and name, or the error.
+                        var remoteClient = _viewModel.Client ?? throw new InvalidOperationException("Not connected.");
+                        var remoteRegion = await remoteClient.Map.GetRegionAsync(ReadString(root, "region")).ConfigureAwait(true);
+                        var remotePosition = new System.Numerics.Vector3(
+                            TryReadNumber(root, "x", out var remoteX) ? (float)remoteX : 128f,
+                            TryReadNumber(root, "y", out var remoteY) ? (float)remoteY : 128f,
+                            TryReadNumber(root, "z", out var remoteZ) ? (float)remoteZ : 30f);
+                        var remoteRegionId = root.TryGetProperty("regionId", out _) ? Guid.Parse(ReadString(root, "regionId")) : Guid.Empty;
+                        try
+                        {
+                            var remoteParcelId = await remoteClient.Parcels.GetRemoteParcelIdAsync(remoteRegionId, remoteRegion.RegionHandle, remotePosition).ConfigureAwait(true);
+                            var remoteInfo = await remoteClient.Parcels.RequestParcelInfoAsync(remoteParcelId).ConfigureAwait(true);
+                            DiagnosticsHub.Record("remote-parcel", "Remote parcel resolved.", new { remoteRegion.Name, remoteRegion.RegionHandle, remoteParcelId, parcel = remoteInfo.Name, remoteInfo.SimName });
+                        }
+                        catch (Exception exception) when (exception is not OperationCanceledException)
+                        {
+                            DiagnosticsHub.Record("remote-parcel", "Remote parcel failed.", new { remoteRegion.Name, remoteRegion.RegionHandle, remoteRegion.Access, error = ErrorText.Describe(exception) });
+                        }
+
+                        break;
+                    }
+
+                    case "notecardEmbedded":
+                    {
+                        // Embedded notecard items (NE1). See docs/viewer.md for the fields.
+                        var embedClient = _viewModel.Client ?? throw new InvalidOperationException("Not connected.");
+                        var embedMain = GetUiTopLevel() as MainWindow ?? throw new InvalidOperationException("The main window is not available.");
+                        Guid? openItem = root.TryGetProperty("item", out _) ? Guid.Parse(ReadString(root, "item")) : null;
+                        var openName = ReadString(root, "name", "Notecard");
+                        if (ReadFlag(root, "createProbe"))
+                        {
+                            // A folder with a landmark (here), a small notecard and a carrier notecard embedding both.
+                            var skeleton = embedClient.Inventory.GetSkeleton() ?? throw new InvalidOperationException("No inventory skeleton.");
+                            var stamp = DateTimeOffset.UtcNow.ToString("HHmmss", System.Globalization.CultureInfo.InvariantCulture);
+                            var folder = await embedClient.Inventory.CreateFolderAsync(skeleton.RootId, $"LibFopSLop embed probe {stamp}").ConfigureAwait(true);
+                            _notecardEmbedProbeFolder = folder.Id;
+                            var agent = embedClient.Avatar.Id;
+                            var landmark = await embedClient.Inventory.CreateItemAsync(folder.Id, "LibFopSLop embedded landmark", "NE1 probe", 3, 3).ConfigureAwait(true);
+                            var inner = await embedClient.Inventory.CreateNotecardAsync(folder.Id, "LibFopSLop embedded notecard", "NE1 probe").ConfigureAwait(true);
+                            await embedClient.Inventory.SaveNotecardAsync(inner.Id, "Embedded notecard body.\n").ConfigureAwait(true);
+                            var landmarkAsset = (await embedClient.Inventory.FetchItemDetailsAsync(landmark.Id).ConfigureAwait(true)).AssetId ?? Guid.Empty;
+                            var innerAsset = (await embedClient.Inventory.FetchItemDetailsAsync(inner.Id).ConfigureAwait(true)).AssetId ?? Guid.Empty;
+                            var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                            var embeddedLandmark = LibFopSLop.Protocol.NotecardCodec.CreateEmbeddedItem(0, landmark.Id, folder.Id, landmarkAsset, "landmark", "landmark",
+                                landmark.Name, landmark.Description ?? string.Empty, agent, agent, 0x7FFFFFFF, 0x7FFFFFFF, 0x7FFFFFFF, creationDate: now);
+                            var embeddedNotecard = LibFopSLop.Protocol.NotecardCodec.CreateEmbeddedItem(1, inner.Id, folder.Id, innerAsset, "notecard", "notecard",
+                                inner.Name, inner.Description ?? string.Empty, agent, agent, 0x7FFFFFFF, 0x7FFFFFFF, 0x7FFFFFFF, creationDate: now);
+                            var carrier = await embedClient.Inventory.CreateNotecardAsync(folder.Id, $"LibFopSLop embed carrier {stamp}", "NE1 probe").ConfigureAwait(true);
+                            var carrierText = $"Landing point: {embeddedLandmark.Character}\nRules: {embeddedNotecard.Character}\n";
+                            await embedClient.Inventory.SaveNotecardAssetAsync(carrier.Id,
+                                LibFopSLop.Protocol.NotecardCodec.Encode(carrierText, [embeddedLandmark, embeddedNotecard])).ConfigureAwait(true);
+                            openItem = carrier.Id;
+                            openName = carrier.Name;
+                        }
+
+                        if (openItem is { } notecardId)
+                        {
+                            _notecardEmbedWindow?.Close();
+                            _notecardEmbedWindow = new LibFopSLop.Avalonia.Views.EditorWindow(_viewModel, notecardId, openName, EditorKind.Notecard, InventorySource.Personal);
+                            _notecardEmbedWindow.Show(embedMain);
+                            var loadDeadline = DateTime.UtcNow.AddSeconds(30);
+                            await Task.Delay(300).ConfigureAwait(true);
+                            while ((_notecardEmbedWindow.ViewModel?.IsBusy ?? false) && DateTime.UtcNow < loadDeadline)
+                            {
+                                await Task.Delay(100).ConfigureAwait(true);
+                            }
+                        }
+
+                        var embedWindow = _notecardEmbedWindow ?? throw new InvalidOperationException("Open a notecard first (item or createProbe).");
+                        var embedView = embedWindow.ViewModel ?? throw new InvalidOperationException("The editor has no model.");
+                        if (root.TryGetProperty("appendText", out var appendValue) && appendValue.ValueKind == JsonValueKind.String)
+                        {
+                            embedView.Text += appendValue.GetString();
+                        }
+
+                        Guid? copiedItem = null;
+                        if (root.TryGetProperty("copy", out var copyIndex) && copyIndex.ValueKind == JsonValueKind.Number)
+                        {
+                            copiedItem = await embedView.CopyEmbeddedItemAsync(embedView.EmbeddedItems[copyIndex.GetInt32()]).ConfigureAwait(true);
+                        }
+
+                        if (root.TryGetProperty("open", out var openIndex) && openIndex.ValueKind == JsonValueKind.Number)
+                        {
+                            // The copy dialog answers Copy; the copy's result is read from the notecard-embedded events.
+                            var savedEmbedConfirm = _viewModel.ConfirmAsync;
+                            _viewModel.ConfirmAsync = (_, _) => Task.FromResult(true);
+                            try
+                            {
+                                await embedWindow.OpenEmbeddedAsync(embedView.EmbeddedItems[openIndex.GetInt32()]).ConfigureAwait(true);
+                            }
+                            finally
+                            {
+                                _viewModel.ConfirmAsync = savedEmbedConfirm;
+                            }
+
+                            await Task.Delay(1500).ConfigureAwait(true);
+                        }
+
+                        if (ReadFlag(root, "save") && embedView.SaveCommand.CanExecute(null))
+                        {
+                            embedView.SaveCommand.Execute(null);
+                            var saveDeadline = DateTime.UtcNow.AddSeconds(30);
+                            await Task.Delay(50).ConfigureAwait(true);
+                            while (embedView.SaveCommand.IsRunning && DateTime.UtcNow < saveDeadline)
+                            {
+                                await Task.Delay(100).ConfigureAwait(true);
+                            }
+                        }
+
+                        if (copiedItem is { } copiedId)
+                        {
+                            _notecardEmbedCopies.Add(copiedId);
+                        }
+
+                        if (root.TryGetProperty("trackCopy", out _))
+                        {
+                            _notecardEmbedCopies.Add(Guid.Parse(ReadString(root, "trackCopy")));
+                        }
+
+                        var rows = embedView.EmbeddedItems.Select((row, index) => new
+                        {
+                            index,
+                            row.Name,
+                            row.TypeLabel,
+                            row.Item.AssetType,
+                            row.Item.CharIndex,
+                            row.Item.ItemId,
+                            row.Item.AssetId,
+                            open = row.OpenAction.ToString(),
+                        }).ToArray();
+                        var stored = NotecardEmbeddedText.ToStored(embedView.Text, embedView.EmbeddedItems);
+                        var cleaned = new List<Guid>();
+                        if (ReadFlag(root, "cleanup"))
+                        {
+                            embedWindow.Close();
+                            _notecardEmbedWindow = null;
+                            foreach (var copy in _notecardEmbedCopies)
+                            {
+                                await TrashInventoryItemAsync(embedClient, copy, purge: true).ConfigureAwait(true);
+                                cleaned.Add(copy);
+                            }
+
+                            _notecardEmbedCopies.Clear();
+                            if (_notecardEmbedProbeFolder is { } probeFolder
+                                && embedClient.Inventory.GetSkeleton()?.Folders.FirstOrDefault(folder => folder.PreferredType == 14)?.Id is { } trash)
+                            {
+                                await embedClient.Inventory.MoveFolderAsync(probeFolder, trash, stamp: false).ConfigureAwait(true);
+                                cleaned.Add(probeFolder);
+                                _notecardEmbedProbeFolder = null;
+                            }
+                        }
+
+                        DiagnosticsHub.Record("notecard-embedded", "Notecard embedded-item state.", new
+                        {
+                            action = "state",
+                            notecard = embedView.ItemId,
+                            status = embedView.Status,
+                            error = embedView.ErrorMessage,
+                            canSave = embedView.CanSave,
+                            rows,
+                            text = embedView.Text.Length <= 2000 ? embedView.Text : null,
+                            storedEmbeddedChars = stored.EnumerateRunes().Count(rune => rune.Value >= LibFopSLop.Protocol.NotecardCodec.FirstEmbeddedChar),
+                            copiedItem,
+                            probeFolder = _notecardEmbedProbeFolder,
+                            cleaned,
+                        });
                         break;
                     }
 
@@ -12653,6 +13066,20 @@ namespace LibFopSLop.Avalonia.Services
                         var lureText = ReadString(root, "message", "Teleport offer from the viewer diagnostics.");
                         _ = AwaitIgnoringErrorsAsync(lureClient.Teleport.OfferAsync(lureAgentId, lureText));
                         break;
+                    case "conversationSend":
+                    {
+                        // Selects the open conversation whose target is `target` (agent, group or conference id) and
+                        // sends `text` through the composer path.
+                        if (Guid.TryParse(ReadString(root, "target", string.Empty), out var sendTarget) == false)
+                        {
+                            throw new ArgumentException("Pass the conversation's target UUID as \"target\".");
+                        }
+
+                        var sendText = ReadString(root, "text");
+                        var sent = await _viewModel.SendToConversationAsync(sendTarget, sendText);
+                        DiagnosticsHub.Record("conversation-send", sent ? "Conversation line sent." : "No such conversation.", new { target = sendTarget, sent });
+                        break;
+                    }
                     case "sendChat":
                     {
                         // Drives the composer's real send path (selected conversation, gesture trigger and
@@ -14101,6 +14528,9 @@ namespace LibFopSLop.Avalonia.Services
         private Guid? _multiProbeFolderId;
         private Guid? _thumbnailProbeId;
         private Guid? _scriptProbeId;
+        private Guid? _notecardEmbedProbeFolder;
+        private readonly List<Guid> _notecardEmbedCopies = [];
+        private LibFopSLop.Avalonia.Views.EditorWindow? _notecardEmbedWindow;
         private LibFopSLop.Avalonia.Views.EditorWindow? _scriptEditorWindow;
         private ItemThumbnailViewModel? _thumbnailModel;
 

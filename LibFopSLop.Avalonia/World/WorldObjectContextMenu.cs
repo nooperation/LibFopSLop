@@ -89,6 +89,37 @@ namespace LibFopSLop.Avalonia.World
         ReportObject,
         /// <summary>Rez one primitive kind at the clicked surface (menu_land.xml / menu_object.xml "Build").</summary>
         CreatePrimitive,
+        /// <summary>menu_object.xml "Edit PBR material": the Edit window on its PBR tab.</summary>
+        EditPbrMaterial,
+        /// <summary>menu_avatar_other.xml "Invite to Group": the group is <see cref="WorldContextMenuItem.TargetId"/>.</summary>
+        InviteToGroup,
+        /// <summary>menu_avatar_other.xml "Freeze" (Avatar.Freeze, Freeze/Unfreeze confirmation).</summary>
+        FreezeAvatar,
+        /// <summary>menu_avatar_other.xml "Eject" (Avatar.Eject, Eject/Eject and Ban confirmation).</summary>
+        EjectAvatar,
+        /// <summary>menu_avatar_other.xml Display this avatar > "Exceptions...": the avatar display exceptions list.</summary>
+        RenderExceptions,
+        /// <summary>menu_attachment_other.xml "Object Profile": properties of the clicked attachment.</summary>
+        AttachmentProperties,
+        /// <summary>menu_attachment_self.xml "Show in inventory".</summary>
+        ShowAttachmentInInventory,
+        /// <summary>menu_attachment_self.xml "Add to favorites" / "Remove from favorites".</summary>
+        AddAttachmentFavorite,
+        RemoveAttachmentFavorite,
+        /// <summary>menu_attachment_self.xml "Drop item" (ObjectDrop).</summary>
+        DropAttachment,
+        /// <summary>menu_avatar_self.xml "Now wearing..." / "My Outfits..." / "Hover height..." / "View Profile".</summary>
+        NowWearing,
+        MyOutfits,
+        HoverHeight,
+        /// <summary>menu_avatar_self.xml Take off > Clothes leaf: <see cref="WorldContextMenuItem.Tag"/> is the type name or "all".</summary>
+        TakeOffClothing,
+        /// <summary>menu_avatar_self.xml Take off > "Detach All".</summary>
+        DetachAll,
+        /// <summary>menu_object.xml "Reset Skeleton" on an animated object's control avatar.</summary>
+        ResetObjectSkeleton,
+        /// <summary>Take off > HUD / Detach leaf: every object worn at <see cref="WorldContextMenuItem.AttachPoint"/>.</summary>
+        DetachFromPoint,
         Separator,
     }
 
@@ -106,7 +137,9 @@ namespace LibFopSLop.Avalonia.World
         IReadOnlyList<WorldContextMenuItem>? Children = null,
         AttachmentPoint? AttachPoint = null,
         bool AddToExisting = false,
-        PrimitiveKind? Primitive = null);
+        PrimitiveKind? Primitive = null,
+        Guid TargetId = default,
+        string? Tag = null);
 
     /// <summary>
     /// What the shell knows about the right-clicked target. The interaction fields mirror the click-action
@@ -167,7 +200,33 @@ namespace LibFopSLop.Avalonia.World
         bool EnablePathfindingCharacters = false,
         // enable_save_into_task_inventory (llviewermenu.cpp:8682-8695): one selected root that was rezzed from a
         // prim's contents (ObjectProperties FromTaskID) and is not an attachment.
-        bool CanSaveBackToContents = false);
+        bool CanSaveBackToContents = false,
+        // Round 19 (world menus). enable_freeze_eject from cached overlay/parcel data.
+        bool CanModerate = false,
+        // Groups where the agent holds GP_MEMBER_INVITE (LLFloaterGroupPicker's invite filter).
+        IReadOnlyList<WorldContextMenuGroup>? InviteGroups = null,
+        // menu_attachment_other.xml: the pick was another resident's attachment.
+        bool IsOtherAttachment = false,
+        // menu_attachment_self.xml: the attachment's inventory item is known, its favourite flag, and Drop.
+        bool HasAttachmentItem = false,
+        bool AttachmentIsFavorite = false,
+        bool CanDropAttachment = false,
+        // menu_avatar_self.xml Take off > Clothes: one entry per clothing type, enabled when worn.
+        IReadOnlyList<WorldContextMenuClothing>? TakeOffClothing = null,
+        bool HasWornAttachments = false,
+        // Attachment.PointFilled: the points with at least one worn object.
+        IReadOnlySet<AttachmentPoint>? FilledAttachPoints = null,
+        // menu_object.xml "Edit PBR material" (enable_object_edit_gltf_material): modify rights and every face PBR.
+        // menu_object.xml Reset Skeleton (LLAvatarEnableResetSkeleton: the object has a control avatar).
+        bool IsAnimesh = false,
+        bool ShowPbrMaterial = false,
+        bool CanEditPbrMaterial = false);
+
+    /// <summary>A group offered under Invite to Group.</summary>
+    public readonly record struct WorldContextMenuGroup(Guid Id, string Name);
+
+    /// <summary>A Take off > Clothes leaf: <paramref name="Tag"/> is the wearable type name or "all".</summary>
+    public readonly record struct WorldContextMenuClothing(string Tag, string Label, bool IsWorn);
 
     /// <summary>
     /// Builds the flat equivalent of the official object/land pie menu. The official menu's core object
@@ -264,19 +323,46 @@ namespace LibFopSLop.Avalonia.World
                 return items;
             }
 
-            if (info.IsSelfAttachment == true)
+            void AddSelfOutfitItems()
             {
-                // The executable subset of menu_attachment_self.xml: touch and detach the clicked
-                // attachment, then the same sit/fly/stop/reset tail as the self avatar menu. Wardrobe,
-                // inventory, favorites and material editors are not offered by this client yet.
-                items.Add(new WorldContextMenuItem(
-                    WorldContextMenuAction.TouchAttachment,
-                    "Touch item",
-                    info.HandlesTouch));
-                items.Add(new WorldContextMenuItem(
-                    WorldContextMenuAction.DetachAttachment,
-                    "Detach item",
-                    info.CanDetach));
+                // menu_avatar_self.xml / menu_attachment_self.xml shared head: Now wearing, My Outfits, Hover
+                // height, Shape, Edit outfit parts and Take off (Clothes by type, Detach All).
+                items.Add(new WorldContextMenuItem(WorldContextMenuAction.NowWearing, "Now wearing…"));
+                items.Add(new WorldContextMenuItem(WorldContextMenuAction.MyOutfits, "My Outfits…"));
+                items.Add(new WorldContextMenuItem(WorldContextMenuAction.HoverHeight, "Hover height…"));
+                items.Add(new WorldContextMenuItem(WorldContextMenuAction.EditShape, "Shape…"));
+                items.Add(new WorldContextMenuItem(WorldContextMenuAction.EditOutfit, "Edit outfit parts…"));
+                var clothing = info.TakeOffClothing ?? [];
+                var clothes = new List<WorldContextMenuItem>(clothing.Count);
+                var anyClothing = false;
+                foreach (var entry in clothing)
+                {
+                    clothes.Add(new WorldContextMenuItem(
+                        WorldContextMenuAction.TakeOffClothing,
+                        entry.Label,
+                        entry.IsWorn,
+                        Tag: entry.Tag));
+                    anyClothing |= entry.IsWorn;
+                }
+
+                var takeOff = new List<WorldContextMenuItem>(4);
+                if (clothes.Count > 0)
+                {
+                    takeOff.Add(new WorldContextMenuItem(WorldContextMenuAction.Submenu, "Clothes", anyClothing, Children: clothes));
+                }
+
+                // menu_avatar_self.xml Take off > HUD and > Detach: one entry per point, enabled when filled.
+                var hud = ToDetachPointItems(BuildHudPointItems(), info.FilledAttachPoints);
+                var detach = ToDetachPointItems(BuildAttachPointGroups(), info.FilledAttachPoints);
+                takeOff.Add(new WorldContextMenuItem(WorldContextMenuAction.Submenu, "HUD", hud.Exists(static item => item.IsEnabled), Children: hud));
+                takeOff.Add(new WorldContextMenuItem(WorldContextMenuAction.Submenu, "Detach", detach.Exists(static item => item.IsEnabled), Children: detach));
+
+                takeOff.Add(new WorldContextMenuItem(WorldContextMenuAction.DetachAll, "Detach All", info.HasWornAttachments));
+                items.Add(new WorldContextMenuItem(WorldContextMenuAction.Submenu, "Take off", Children: takeOff));
+            }
+
+            void AddSelfTailItems()
+            {
                 items.Add(new WorldContextMenuItem(WorldContextMenuAction.Separator, string.Empty));
                 items.Add(new WorldContextMenuItem(
                     WorldContextMenuAction.SitStand,
@@ -285,13 +371,49 @@ namespace LibFopSLop.Avalonia.World
                     WorldContextMenuAction.FlyLand,
                     info.IsFlying ? "Land" : "Fly"));
                 items.Add(new WorldContextMenuItem(WorldContextMenuAction.StopAnimations, "Stop animations"));
+            }
+
+            void AddSkeletonItems()
+            {
                 items.Add(new WorldContextMenuItem(WorldContextMenuAction.Separator, string.Empty));
                 items.Add(new WorldContextMenuItem(WorldContextMenuAction.ResetSkeleton, "Reset Skeleton"));
                 items.Add(new WorldContextMenuItem(
                     WorldContextMenuAction.ResetSkeletonAndAnimations,
                     "Reset Skeleton and Animations"));
                 items.Add(new WorldContextMenuItem(WorldContextMenuAction.DumpAvatarXml, "Dump XML"));
+            }
+
+            if (info.IsSelfAttachment == true)
+            {
+                // menu_attachment_self.xml: the clicked attachment's own entries, then the self avatar menu's
+                // outfit head and sit/fly/skeleton tail, and Drop item last. Edit item needs an attachment-space
+                // editor (the Edit window is region-space only).
+                items.Add(new WorldContextMenuItem(
+                    WorldContextMenuAction.DetachAttachment,
+                    "Detach item",
+                    info.CanDetach));
+                items.Add(new WorldContextMenuItem(
+                    WorldContextMenuAction.TouchAttachment,
+                    "Touch item",
+                    info.HandlesTouch));
+                items.Add(new WorldContextMenuItem(
+                    WorldContextMenuAction.ShowAttachmentInInventory,
+                    "Show in inventory",
+                    info.HasAttachmentItem));
+                // Attachment.EnableAddFavorite/RemoveFavorite: exactly one of the pair is visible.
+                items.Add(info.AttachmentIsFavorite
+                    ? new WorldContextMenuItem(WorldContextMenuAction.RemoveAttachmentFavorite, "Remove from favorites", info.HasAttachmentItem)
+                    : new WorldContextMenuItem(WorldContextMenuAction.AddAttachmentFavorite, "Add to favorites", info.HasAttachmentItem));
+                items.Add(new WorldContextMenuItem(WorldContextMenuAction.Separator, string.Empty));
+                AddSelfOutfitItems();
+                AddSelfTailItems();
+                AddSkeletonItems();
                 AddParticleOwnerItem();
+                items.Add(new WorldContextMenuItem(WorldContextMenuAction.Separator, string.Empty));
+                items.Add(new WorldContextMenuItem(
+                    WorldContextMenuAction.DropAttachment,
+                    "Drop item",
+                    info.CanDropAttachment));
                 return items;
             }
 
@@ -299,30 +421,18 @@ namespace LibFopSLop.Avalonia.World
             {
                 if (info.IsSelf == true)
                 {
-                    // The official self pie (menu_avatar_self.xml): Shape / Edit outfit parts, sit/stand,
-                    // fly/land, stop animations, skeleton reset and render settings. Outfit lists and Take off
-                    // live in the inventory and outfit windows instead of the flat menu.
-                    items.Add(new WorldContextMenuItem(WorldContextMenuAction.EditShape, "Shape…"));
-                    items.Add(new WorldContextMenuItem(WorldContextMenuAction.EditOutfit, "Edit outfit parts…"));
-                    items.Add(new WorldContextMenuItem(WorldContextMenuAction.Separator, string.Empty));
-                    items.Add(new WorldContextMenuItem(
-                        WorldContextMenuAction.SitStand,
-                        info.IsSeated ? "Stand" : "Sit"));
-                    items.Add(new WorldContextMenuItem(
-                        WorldContextMenuAction.FlyLand,
-                        info.IsFlying ? "Land" : "Fly"));
-                    items.Add(new WorldContextMenuItem(WorldContextMenuAction.StopAnimations, "Stop animations"));
+                    // menu_avatar_self.xml: outfit head, sit/fly/stop, skeleton recovery, View Profile. Zoom and the
+                    // per-resident render mode are this client's additions.
+                    AddSelfOutfitItems();
+                    AddSelfTailItems();
                     items.Add(new WorldContextMenuItem(WorldContextMenuAction.Separator, string.Empty));
                     items.Add(new WorldContextMenuItem(WorldContextMenuAction.ZoomIn, "Zoom In", info.CanFocus));
                     items.Add(new WorldContextMenuItem(WorldContextMenuAction.Separator, string.Empty));
                     AddRenderModeItems();
-                    items.Add(new WorldContextMenuItem(WorldContextMenuAction.Separator, string.Empty));
-                    items.Add(new WorldContextMenuItem(WorldContextMenuAction.ResetSkeleton, "Reset Skeleton"));
-                    items.Add(new WorldContextMenuItem(
-                        WorldContextMenuAction.ResetSkeletonAndAnimations,
-                        "Reset Skeleton and Animations"));
-                    items.Add(new WorldContextMenuItem(WorldContextMenuAction.DumpAvatarXml, "Dump XML"));
+                    AddSkeletonItems();
                     AddParticleOwnerItem();
+                    items.Add(new WorldContextMenuItem(WorldContextMenuAction.Separator, string.Empty));
+                    items.Add(new WorldContextMenuItem(WorldContextMenuAction.Profile, "View Profile"));
                     return items;
                 }
 
@@ -332,6 +442,23 @@ namespace LibFopSLop.Avalonia.World
                     WorldContextMenuAction.AddFriend,
                     "Add Friend",
                     info.IsFriend == false));
+                // Avatar.InviteToGroup (llviewermenu.cpp:10419): the official picker lists the groups where the
+                // agent may invite (GP_MEMBER_INVITE); the submenu is that list, confirmed before sending.
+                var inviteGroups = info.InviteGroups ?? [];
+                var inviteChildren = new List<WorldContextMenuItem>(inviteGroups.Count);
+                foreach (var group in inviteGroups)
+                {
+                    inviteChildren.Add(new WorldContextMenuItem(
+                        WorldContextMenuAction.InviteToGroup,
+                        group.Name,
+                        TargetId: group.Id));
+                }
+
+                items.Add(new WorldContextMenuItem(
+                    WorldContextMenuAction.Submenu,
+                    "Invite to Group",
+                    inviteChildren.Count > 0,
+                    Children: inviteChildren));
                 // menu_avatar_other.xml Pay: pays the resident through the same money dialog.
                 items.Add(new WorldContextMenuItem(WorldContextMenuAction.Pay, "Pay…"));
                 items.Add(new WorldContextMenuItem(WorldContextMenuAction.Separator, string.Empty));
@@ -355,6 +482,17 @@ namespace LibFopSLop.Avalonia.World
                 // Social actions from menu_avatar_other.xml (Block/Report open the existing flows).
                 items.Add(new WorldContextMenuItem(WorldContextMenuAction.Block, "Block"));
                 items.Add(new WorldContextMenuItem(WorldContextMenuAction.Report, "Report…"));
+                // Avatar.Freeze / Avatar.Eject, enabled by enable_freeze_eject (llviewermenu.cpp:4078-4109).
+                items.Add(new WorldContextMenuItem(WorldContextMenuAction.FreezeAvatar, "Freeze…", info.CanModerate));
+                items.Add(new WorldContextMenuItem(WorldContextMenuAction.EjectAvatar, "Eject…", info.CanModerate));
+                // Display this avatar > Exceptions... (Settings.AvatarRenderSettings).
+                items.Add(new WorldContextMenuItem(WorldContextMenuAction.RenderExceptions, "Display exceptions…"));
+                if (info.IsOtherAttachment)
+                {
+                    // menu_attachment_other.xml "Object Profile": the clicked attachment's properties.
+                    items.Add(new WorldContextMenuItem(WorldContextMenuAction.AttachmentProperties, "Object Profile"));
+                }
+
                 AddParticleOwnerItem();
                 return items;
             }
@@ -369,6 +507,25 @@ namespace LibFopSLop.Avalonia.World
                 // menu_object.xml Object.Edit (Object.Edit / EnableEdit): opens the build floater on
                 // the selection. Our scoped editor edits the focused root's position/rotation/scale.
                 items.Add(new WorldContextMenuItem(WorldContextMenuAction.EditObject, "Edit"));
+            }
+
+            if (info.ShowPbrMaterial)
+            {
+                // menu_object.xml "Edit PBR material" (enable_object_edit_gltf_material,
+                // llviewermenu.cpp:3223-3233). Shown only for objects with PBR faces, since the
+                // official always-visible entry is disabled for the far more common legacy prims.
+                items.Add(new WorldContextMenuItem(
+                    WorldContextMenuAction.EditPbrMaterial,
+                    "Edit PBR material",
+                    info.CanEditPbrMaterial));
+            }
+
+            if (info.CanOpen && info.ClickAction != ObjectClickAction.Open)
+            {
+                // menu_object.xml "Open" (Object.EnableOpen → LLViewerObject::allowOpen, llviewermenu.cpp:3235-3246,
+                // llviewerobject.cpp:7131-7134): any root with contents the agent owns or may modify, whatever
+                // its click action; an Open click action already added the entry above.
+                items.Add(new WorldContextMenuItem(WorldContextMenuAction.OpenContents, "Open"));
             }
 
             if (info.SaleType != ObjectSaleType.NotForSale)
@@ -426,17 +583,7 @@ namespace LibFopSLop.Avalonia.World
                         new WorldContextMenuItem(
                             WorldContextMenuAction.Submenu,
                             "Attach HUD",
-                            Children:
-                            [
-                                AttachPointItem(AttachmentPoint.HudCenter2, "Center 2"),
-                                AttachPointItem(AttachmentPoint.HudTopRight, "Top Right"),
-                                AttachPointItem(AttachmentPoint.HudTop, "Top"),
-                                AttachPointItem(AttachmentPoint.HudTopLeft, "Top Left"),
-                                AttachPointItem(AttachmentPoint.HudCenter, "Center"),
-                                AttachPointItem(AttachmentPoint.HudBottomLeft, "Bottom Left"),
-                                AttachPointItem(AttachmentPoint.HudBottom, "Bottom"),
-                                AttachPointItem(AttachmentPoint.HudBottomRight, "Bottom Right"),
-                            ]),
+                            Children: BuildHudPointItems()),
                     ]));
             }
 
@@ -539,8 +686,8 @@ namespace LibFopSLop.Avalonia.World
                 // muting its wearer, which the avatar menu handles instead. The label mirrors the
                 // mute list state like Object Mute/Object Unmute in menu_object.xml.
                 items.Add(info.IsMuted
-                    ? new WorldContextMenuItem(WorldContextMenuAction.UnmuteObject, "Unmute object")
-                    : new WorldContextMenuItem(WorldContextMenuAction.MuteObject, "Mute object"));
+                    ? new WorldContextMenuItem(WorldContextMenuAction.UnmuteObject, "Unblock")
+                    : new WorldContextMenuItem(WorldContextMenuAction.MuteObject, "Block"));
                 if (info.CanDerender == true)
                 {
                     // Alternate-viewer Derender: a local-only hide of the selected linkset; the
@@ -552,6 +699,13 @@ namespace LibFopSLop.Avalonia.World
             if (items.Count > 0)
             {
                 items.Add(new WorldContextMenuItem(WorldContextMenuAction.Separator, string.Empty));
+            }
+
+            if (info.IsAnimesh)
+            {
+                // menu_object.xml:281-286 Reset Skeleton, enabled by LLAvatarEnableResetSkeleton (obj->getAvatar()).
+                // Dump XML (menu_object.xml:273-278) is left out: it is enabled only under DebugAnimatedObjects.
+                items.Add(new WorldContextMenuItem(WorldContextMenuAction.ResetObjectSkeleton, "Reset Skeleton"));
             }
 
             items.Add(new WorldContextMenuItem(WorldContextMenuAction.Properties, "Properties…"));
@@ -601,6 +755,57 @@ namespace LibFopSLop.Avalonia.World
         /// The official Object Attach submenu's body-part groups (llvoavatarself.cpp buildMenus,
         /// avatar_lad.xml attachment point groups). Each leaf sends ObjectAttach with its point.
         /// </summary>
+        /// <summary>The screen attachment points (avatar_lad.xml group 9) in the official Attach HUD order.</summary>
+        private static IReadOnlyList<WorldContextMenuItem> BuildHudPointItems()
+        {
+            return
+            [
+                AttachPointItem(AttachmentPoint.HudCenter2, "Center 2"),
+                AttachPointItem(AttachmentPoint.HudTopRight, "Top Right"),
+                AttachPointItem(AttachmentPoint.HudTop, "Top"),
+                AttachPointItem(AttachmentPoint.HudTopLeft, "Top Left"),
+                AttachPointItem(AttachmentPoint.HudCenter, "Center"),
+                AttachPointItem(AttachmentPoint.HudBottomLeft, "Bottom Left"),
+                AttachPointItem(AttachmentPoint.HudBottom, "Bottom"),
+                AttachPointItem(AttachmentPoint.HudBottomRight, "Bottom Right"),
+            ];
+        }
+
+        /// <summary>
+        /// Take off > HUD / Detach (llvoavatarself.cpp:498-532, 590-645): the same point tree as Attach, each leaf
+        /// becoming Attachment.DetachFromPoint, enabled by Attachment.PointFilled.
+        /// </summary>
+        private static List<WorldContextMenuItem> ToDetachPointItems(
+            IReadOnlyList<WorldContextMenuItem> attachItems,
+            IReadOnlySet<AttachmentPoint>? filled)
+        {
+            var result = new List<WorldContextMenuItem>(attachItems.Count);
+            foreach (var item in attachItems)
+            {
+                if (item.Children is { Count: > 0 } children)
+                {
+                    var detachChildren = ToDetachPointItems(children, filled);
+                    var anyFilled = false;
+                    foreach (var child in detachChildren)
+                    {
+                        anyFilled |= child.IsEnabled;
+                    }
+
+                    result.Add(item with { Children = detachChildren, IsEnabled = anyFilled });
+                }
+                else if (item.AttachPoint is { } point)
+                {
+                    result.Add(item with
+                    {
+                        Action = WorldContextMenuAction.DetachFromPoint,
+                        IsEnabled = filled?.Contains(point) == true,
+                    });
+                }
+            }
+
+            return result;
+        }
+
         private static IReadOnlyList<WorldContextMenuItem> BuildAttachPointGroups()
         {
             return

@@ -63,12 +63,14 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var itemId = node.TargetId;
                 var gesture = FindActiveGesture(client, itemId);
                 var activated = false;
+                OutfitChangeResult? activation = null;
                 if (gesture is null)
                 {
-                    var result = await client.Appearance.SetGestureActiveAsync(itemId, true, _owner.SessionToken).ConfigureAwait(true);
-                    await ApplyOutfitWithResolutionAsync(result.CurrentOutfit).ConfigureAwait(true);
-                    await _owner.RefreshGesturesAsync().ConfigureAwait(true);
-                    gesture = FindActiveGesture(client, itemId);
+                    // LLGestureBridge "play": activate, then play from the gesture-loaded callback. Only this gesture
+                    // is loaded before playing; the outfit view and the full active set catch up afterwards (they
+                    // waited for the bake and ~1 s per gesture, so the gesture played half a minute late).
+                    activation = await client.Appearance.SetGestureActiveAsync(itemId, true, _owner.SessionToken).ConfigureAwait(true);
+                    gesture = await client.Gestures.LoadActivatedAsync(itemId, _owner.SessionToken).ConfigureAwait(true);
                     activated = true;
                 }
 
@@ -83,11 +85,29 @@ namespace LibFopSLop.Avalonia.ViewModels
                 Status = activated ? $"Activated and played {node.Name}." : $"Played {node.Name}.";
                 _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
                 DiagnosticsHub.Record("inventory-item-action", "Gesture played.", new { action = "play", itemId, activated });
+                if (activation is { } outfit)
+                {
+                    await ApplyOutfitWithResolutionAsync(outfit.CurrentOutfit).ConfigureAwait(true);
+                    await _owner.RefreshGesturesAsync().ConfigureAwait(true);
+                }
             }
             catch (Exception exception)
             {
                 ReportError(exception);
             }
+        }
+
+        /// <summary>
+        /// <c>LLGestureMgr::isGestureActive</c>: in the loaded active set, or (before it loads) linked in the outfit.
+        /// </summary>
+        public bool IsGestureActive(InventoryTreeNodeViewModel node)
+        {
+            if (_owner.Client is { } client && client.Gestures.IsLoaded)
+            {
+                return FindActiveGesture(client, node.TargetId) is not null;
+            }
+
+            return node.IsWorn;
         }
 
         private static ActiveGesture? FindActiveGesture(SecondLifeClient client, Guid itemId)

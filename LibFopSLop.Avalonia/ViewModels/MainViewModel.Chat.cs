@@ -191,6 +191,21 @@ namespace LibFopSLop.Avalonia.ViewModels
             await SendCurrentAsync().ConfigureAwait(true);
         }
 
+        /// <summary>Diagnostics: types a line into an open conversation (by target id) and sends it as the composer would.</summary>
+        public async Task<bool> SendToConversationAsync(Guid targetId, string text)
+        {
+            var conversation = Conversations.FirstOrDefault(candidate => candidate.TargetId == targetId);
+            if (conversation is null || string.IsNullOrWhiteSpace(text))
+            {
+                return false;
+            }
+
+            SelectedConversation = conversation;
+            InputText = text;
+            await SendCurrentAsync().ConfigureAwait(true);
+            return true;
+        }
+
         /// <summary>
         /// Text in the World tab's bottom nearby-chat bar. Bound two-way so the bar keeps its own draft
         /// instead of borrowing the main Chat composer.

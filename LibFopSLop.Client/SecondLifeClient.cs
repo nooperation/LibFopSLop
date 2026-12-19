@@ -329,6 +329,8 @@ namespace LibFopSLop.Client
                         InitialDrawDistance = _initialDrawDistance,
                     },
                     _events, _receiveNearbyChat, username, credential, start, Chat.ContainsMuted, cancellationToken);
+                Gestures.ResetForSession();
+                _session.KnownGesture = Gestures.FindParsed;
                 return _session.Connected;
             }
         }

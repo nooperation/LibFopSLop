@@ -16,7 +16,15 @@ using LibFopSLop.Protocol.Wire;
 namespace LibFopSLop.Avalonia.ViewModels
 {
     /// <summary>Debug view of one object's animesh playback, for the /animesh diagnostics rows.</summary>
-    public sealed record AnimeshPlaybackDebug(int SignaledAnimations, int LoadedAnimations, int LoadingAnimations);
+    public sealed record AnimeshPlaybackDebug(
+        int SignaledAnimations,
+        int LoadedAnimations,
+        int LoadingAnimations,
+        int MissingAnimations,
+        long PaletteUpdates,
+        int RiggedMembers,
+        Vector3 ConstraintTranslation,
+        float ConstraintScale);
 
     /// <summary>
     /// State machine for an animated object's signaled animation map. The simulator re-sends an
@@ -326,6 +334,49 @@ namespace LibFopSLop.Avalonia.ViewModels
             public HashSet<Guid> Loading { get; } = [];
             // Assets the downloader reported unavailable; not retried every tick.
             public HashSet<Guid> Missing { get; } = [];
+
+            // Last palette update: rigged linkset members and the applied position/scale limits.
+            public int RiggedMembers { get; set; }
+            public Vector3 ConstraintTranslation { get; set; }
+            public float ConstraintScale { get; set; } = 1f;
+
+            // The control avatar's joint position overrides from every rigged mesh of the linkset
+            // (LLVOAvatar::rebuildAttachmentOverrides on an LLControlAvatar adds the root volume and
+            // addAttachmentOverridesForObject recurses into its children, llvoavatar.cpp:6698-6708, 6878-6886).
+            // Rebuilt only when a member's mesh asset or decoded skin changes.
+            private (Guid MeshId, WorldMeshSkin Skin)[] _overrideMeshes = [];
+            private SecondLifeJointOverrides? _jointOverrides;
+
+            /// <summary>LLVOAvatar::resetSkeleton on the control avatar: the joint overrides are rebuilt on the next update.</summary>
+            public void ResetJointOverrides()
+            {
+                _jointOverrides = null;
+                _overrideMeshes = [];
+            }
+
+            public SecondLifeJointOverrides JointOverridesFor(List<WorldSceneObject> rigged)
+            {
+                var same = _jointOverrides is not null && _overrideMeshes.Length == rigged.Count;
+                for (var index = 0; same && index < rigged.Count; index++)
+                {
+                    same = _overrideMeshes[index].MeshId == rigged[index].GeometryAssetId
+                        && ReferenceEquals(_overrideMeshes[index].Skin, rigged[index].Geometry!.Skin);
+                }
+
+                if (same == false)
+                {
+                    var meshes = new (Guid MeshId, WorldMeshSkin Skin)[rigged.Count];
+                    for (var index = 0; index < rigged.Count; index++)
+                    {
+                        meshes[index] = (rigged[index].GeometryAssetId, rigged[index].Geometry!.Skin!);
+                    }
+
+                    _jointOverrides = SecondLifeJointOverrides.Build(SecondLifeAvatarGeometryBuilder.Definition, meshes);
+                    _overrideMeshes = meshes;
+                }
+
+                return _jointOverrides!;
+            }
         }
 
         private static readonly IReadOnlyDictionary<Guid, Matrix4x4[]> s_emptyAnimeshPalettes =
@@ -542,6 +593,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         private readonly Dictionary<int, float> _animationPhysicsWeightsScratch = [];
         private readonly List<(SecondLifeAnimationSample Sample, int[] Priorities, float Weight)> _animeshSamples = new(4);
         private SecondLifeAnimationSample? _animeshBlendedScratch;
+        private readonly List<WorldSceneObject> _animeshRigged = new(8);
+        private List<Guid>? _animeshDeparted;
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, byte> _animatedMeshRoots = new();
         private SecondLifeSkeletonPose? _animeshPoseScratch;
         private readonly List<Guid> _animationPruneScratch = [];
         private readonly List<Guid> _avatarPruneScratch = [];
@@ -550,6 +604,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         // full 30 Hz pose+palette allocation cost.
         private const double AnimeshPaletteUpdateSeconds = 1.0 / 15.0;
         private long _lastAnimeshPaletteUpdateTimestamp;
+        private long _animeshPaletteUpdates;
         private long _lastAnimeshPaletteUpdateRevision = -1;
         private readonly Dictionary<Guid, long> _textureRetryTimestamps = [];
         private int _missingTextureScanCursor;
@@ -6799,6 +6854,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 var animeshAllocStart = GC.GetAllocatedBytesForCurrentThread();
                 UpdateAnimeshPalettes(_session.Client, skeleton, now);
+                _animeshPaletteUpdates++;
                 _lastAnimeshPaletteUpdateTimestamp = now;
                 _lastAnimeshPaletteUpdateRevision = Interlocked.Read(ref _animeshPaletteRevision);
                 Interlocked.Exchange(ref _animationAnimeshAllocatedBytes, GC.GetAllocatedBytesForCurrentThread() - animeshAllocStart);
@@ -6885,11 +6941,24 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             if (state.Animations.Count == 0)
             {
-                if (_animeshPlaybacks.Remove(state.ObjectId) == true)
+                if (_animeshPlaybacks.TryGetValue(state.ObjectId, out var stopped) == false)
                 {
-                    Interlocked.Increment(ref _animeshPaletteRevision);
+                    return;
                 }
 
+                if (RenderScene.TryGetObject(state.ObjectId, out var stillAnimated) && stillAnimated?.IsAnimatedMesh == true)
+                {
+                    // The control avatar outlives its motions: it stands in the default pose.
+                    stopped.Sequences.Clear();
+                    stopped.Started.Clear();
+                    stopped.Animations.Clear();
+                }
+                else
+                {
+                    _animeshPlaybacks.Remove(state.ObjectId);
+                }
+
+                Interlocked.Increment(ref _animeshPaletteRevision);
                 return;
             }
 
@@ -6911,6 +6980,39 @@ namespace LibFopSLop.Avalonia.ViewModels
                 Stopwatch.GetTimestamp()) == true)
             {
                 Interlocked.Increment(ref _animeshPaletteRevision);
+            }
+        }
+
+        /// <summary>
+        /// An animated-object root gets its control avatar as soon as the flag is set (LLVOVolume::updateControlAvatar),
+        /// before any ObjectAnimation arrives, and stands in the default pose until a motion loads. Clearing the flag
+        /// drops a playback that has nothing signalled.
+        /// </summary>
+        private void TrackAnimatedMeshRoot(WorldSceneObject renderObject)
+        {
+            // The lock-free set keeps ordinary object updates off _avatarStateLock (held for a whole animation tick);
+            // the lock is taken only when an object's flag actually changes.
+            var animated = renderObject.IsAnimatedMesh && (renderObject.ParentLocalId == 0 || renderObject.AttachmentPoint != 0);
+            if (animated ? _animatedMeshRoots.TryAdd(renderObject.Id, 0) == false : _animatedMeshRoots.TryRemove(renderObject.Id, out _) == false)
+            {
+                return;
+            }
+
+            lock (_avatarStateLock)
+            {
+                if (animated)
+                {
+                    if (_animeshPlaybacks.ContainsKey(renderObject.Id) == false)
+                    {
+                        _animeshPlaybacks[renderObject.Id] = new AnimeshObjectPlayback();
+                        Interlocked.Increment(ref _animeshPaletteRevision);
+                    }
+                }
+                else if (_animeshPlaybacks.TryGetValue(renderObject.Id, out var playback) && playback.Sequences.Count == 0)
+                {
+                    _animeshPlaybacks.Remove(renderObject.Id);
+                    Interlocked.Increment(ref _animeshPaletteRevision);
+                }
             }
         }
 
@@ -6940,7 +7042,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             lock (_avatarStateLock)
             {
                 return _animeshPlaybacks.TryGetValue(objectId, out var playback)
-                    ? new AnimeshPlaybackDebug(playback.Sequences.Count, playback.Animations.Count, playback.Loading.Count)
+                    ? new AnimeshPlaybackDebug(playback.Sequences.Count, playback.Animations.Count, playback.Loading.Count, playback.Missing.Count, _animeshPaletteUpdates, playback.RiggedMembers, playback.ConstraintTranslation, playback.ConstraintScale)
                     : null;
             }
         }
@@ -6984,10 +7086,31 @@ namespace LibFopSLop.Avalonia.ViewModels
                     }
                 }
 
-                if (RenderScene.TryGetObject(objectId, out var worldObject) == false
-                    || worldObject is null
-                    || worldObject.Geometry?.Skin is not { } skin
-                    || worldObject.Geometry.SkinWeights is null)
+                // The control avatar skins every rigged prim of the linkset, not only the root.
+                var rigged = _animeshRigged;
+                rigged.Clear();
+                RenderScene.CollectLinksetMembers(objectId, rigged);
+                if (rigged.Count == 0)
+                {
+                    if (playback.Sequences.Count == 0)
+                    {
+                        // Gone from the scene with nothing signalled: drop it after the loop.
+                        (_animeshDeparted ??= []).Add(objectId);
+                    }
+
+                    continue;
+                }
+
+                var linksetRoot = rigged[0];
+                for (var index = rigged.Count - 1; index >= 0; index--)
+                {
+                    if (rigged[index].Geometry is not { Skin: not null, SkinWeights: not null })
+                    {
+                        rigged.RemoveAt(index);
+                    }
+                }
+
+                if (rigged.Count == 0)
                 {
                     continue;
                 }
@@ -7017,27 +7140,61 @@ namespace LibFopSLop.Avalonia.ViewModels
                         weight));
                 }
 
-                if (samples.Count == 0)
+                SecondLifeAnimationSample? sample = null;
+                if (samples.Count > 0)
                 {
-                    continue;
+                    sample = BlendAnimeshSamples(skeleton, samples);
                 }
 
-                var sample = _animeshBlendedScratch;
-                if (sample is null
-                    || sample.Rotations.Length != skeleton.Bones.Count
-                    || sample.Positions.Length != skeleton.Bones.Count)
+                // No loaded motion: the control avatar's default pose (an unanimated animesh is still skinned).
+                SecondLifeAvatarGeometryBuilder.BuildPoseDefaultInto(
+                    poseScratch,
+                    ReadOnlySpan<byte>.Empty,
+                    sample,
+                    jointOverrides: playback.JointOverridesFor(rigged));
+                foreach (var member in rigged)
                 {
-                    sample = new SecondLifeAnimationSample(
-                        new Quaternion?[skeleton.Bones.Count],
-                        new Vector3?[skeleton.Bones.Count]);
-                    _animeshBlendedScratch = sample;
+                    palettes[member.Id] = WorldMeshSkinPalette.Build(skeleton, member.Geometry!.Skin!, poseScratch);
                 }
 
-                SecondLifeAnimation.BlendInto(samples, sample);
-                SecondLifeAvatarGeometryBuilder.BuildPoseDefaultInto(poseScratch, ReadOnlySpan<byte>.Empty, sample);
-                palettes[objectId] = WorldMeshSkinPalette.Build(skeleton, skin, poseScratch);
+                ApplyAnimeshConstraints(skeleton, poseScratch, linksetRoot, rigged, palettes, playback);
             }
 
+            if (_animeshDeparted is { Count: > 0 } departed)
+            {
+                foreach (var objectId in departed)
+                {
+                    _animeshPlaybacks.Remove(objectId);
+                    _animatedMeshRoots.TryRemove(objectId, out _);
+                }
+
+                departed.Clear();
+            }
+
+            PublishAnimeshPalettes(palettes);
+        }
+
+        private SecondLifeAnimationSample BlendAnimeshSamples(
+            SecondLifeSkeleton skeleton,
+            List<(SecondLifeAnimationSample Sample, int[] Priorities, float Weight)> samples)
+        {
+            var sample = _animeshBlendedScratch;
+            if (sample is null
+                || sample.Rotations.Length != skeleton.Bones.Count
+                || sample.Positions.Length != skeleton.Bones.Count)
+            {
+                sample = new SecondLifeAnimationSample(
+                    new Quaternion?[skeleton.Bones.Count],
+                    new Vector3?[skeleton.Bones.Count]);
+                _animeshBlendedScratch = sample;
+            }
+
+            SecondLifeAnimation.BlendInto(samples, sample);
+            return sample;
+        }
+
+        private void PublishAnimeshPalettes(Dictionary<Guid, Matrix4x4[]> palettes)
+        {
             var keysChanged = palettes.Count != _animeshPalettes.Count;
             if (keysChanged == false)
             {
@@ -7055,6 +7212,63 @@ namespace LibFopSLop.Avalonia.ViewModels
             if (keysChanged == true)
             {
                 Interlocked.Increment(ref _animeshPaletteRevision);
+            }
+        }
+
+        /// <summary>
+        /// LLControlAvatar::matchVolumeTransform's constraint fixups (llcontrolavatar.cpp:100-155, 158-240), baked into
+        /// the palettes so the renderer pays nothing: extents in the root's rotated frame relative to its position, then
+        /// the scale about the control avatar's root and the pull-back translation in skeleton space.
+        /// </summary>
+        private static void ApplyAnimeshConstraints(
+            SecondLifeSkeleton skeleton,
+            SecondLifeSkeletonPose pose,
+            WorldSceneObject root,
+            List<WorldSceneObject> rigged,
+            Dictionary<Guid, Matrix4x4[]> palettes,
+            AnimeshObjectPlayback playback)
+        {
+            var worn = root.ParentLocalId != 0 || root.AttachmentPoint != 0;
+            // A region root's frame: bind-shape rotation then object rotation (as ResolveAnimeshRootTransform).
+            var frameRotation = Quaternion.Identity;
+            if (worn == false)
+            {
+                frameRotation = root.Rotation;
+                if (root.Geometry?.Skin is { } rootSkin
+                    && Matrix4x4.Decompose(rootSkin.BindShapeMatrix, out _, out var bindRotation, out _)
+                    && float.IsFinite(bindRotation.LengthSquared()))
+                {
+                    frameRotation = Quaternion.Normalize(bindRotation) * frameRotation;
+                }
+            }
+
+            var toFrame = Matrix4x4.CreateFromQuaternion(frameRotation);
+            var pelvisIndex = skeleton.IndexOf("mPelvis");
+            var pelvis = pelvisIndex >= 0 && pelvisIndex < pose.WorldMatrices.Length ? pose.WorldMatrices[pelvisIndex].Translation : Vector3.Zero;
+            AnimeshConstraints.Begin(pelvis, toFrame, out var min, out var max);
+            foreach (var member in rigged)
+            {
+                AnimeshConstraints.Accumulate(member.Geometry!, palettes[member.Id], toFrame, ref min, ref max);
+            }
+
+            var (translation, scale) = AnimeshConstraints.Compute(min, max, positionLimited: worn == false);
+            playback.RiggedMembers = rigged.Count;
+            playback.ConstraintTranslation = translation;
+            playback.ConstraintScale = scale;
+            if (scale == 1f && translation == Vector3.Zero)
+            {
+                return;
+            }
+
+            // The translation is in the frame's axes; the palettes output skeleton space.
+            var fix = AnimeshConstraints.ToPaletteMatrix(Vector3.Transform(translation, Quaternion.Conjugate(frameRotation)), scale);
+            foreach (var member in rigged)
+            {
+                var palette = palettes[member.Id];
+                for (var index = 0; index < palette.Length; index++)
+                {
+                    palette[index] *= fix;
+                }
             }
         }
 
@@ -8546,7 +8760,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             foreach (var worldObject in wornObjects)
             {
                 if (worldObject.Geometry?.Skin is not { } skin
-                    || worldObject.GeometryAssetId == Guid.Empty)
+                    || worldObject.GeometryAssetId == Guid.Empty
+                    || IsInWornAnimatedLinkset(worldObject, wornObjects))
                 {
                     continue;
                 }
@@ -8567,7 +8782,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             foreach (var worldObject in wornObjects)
             {
                 if (worldObject.Geometry?.Skin is not { } skin
-                    || worldObject.GeometryAssetId == Guid.Empty)
+                    || worldObject.GeometryAssetId == Guid.Empty
+                    || IsInWornAnimatedLinkset(worldObject, wornObjects))
                 {
                     continue;
                 }
@@ -8577,6 +8793,25 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             return hash;
+        }
+
+        /// <summary>
+        /// An attached animated object's meshes affect only its own control avatar, never the wearer's joints
+        /// (LLVOAvatar::rebuildAttachmentOverrides, llvoavatar.cpp:6723-6727). The flag lives on the linkset root
+        /// (LLVOVolume::isAnimatedObject reads the root). Worn linksets are one level deep: a child's parent is the root,
+        /// which is in the worn list; the root's parent is the avatar, which is not. Only rigged objects reach this.
+        /// </summary>
+        internal static bool IsInWornAnimatedLinkset(WorldSceneObject worldObject, IReadOnlyList<WorldSceneObject> wornObjects)
+        {
+            foreach (var candidate in wornObjects)
+            {
+                if (candidate.LocalId == worldObject.ParentLocalId)
+                {
+                    return candidate.IsAnimatedMesh;
+                }
+            }
+
+            return worldObject.IsAnimatedMesh;
         }
 
         private static void CollectAttachmentSkinPalettes(
@@ -8678,6 +8913,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             foreach (var worldObject in renderObjects)
             {
                 QueueRenderAssets(client, worldObject);
+                if (worldObject.IsAnimatedMesh)
+                {
+                    TrackAnimatedMeshRoot(worldObject);
+                }
             }
 
             RefreshTerrainMaterial(client);
@@ -8730,6 +8969,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             // not change with a transform, so skip the asset queues entirely for those updates.
             var motionOnly = RenderScene.IsMotionOnlyUpdate(renderObject.Id, renderObject);
             RenderScene.AddOrUpdate(renderObject, preserveGeometry: true);
+            if (motionOnly == false && (renderObject.IsAnimatedMesh || _animatedMeshRoots.IsEmpty == false))
+            {
+                TrackAnimatedMeshRoot(renderObject);
+            }
             var applyMicroseconds = (long)Stopwatch.GetElapsedTime(applyStarted).TotalMicroseconds;
             var applyBytes = GC.GetAllocatedBytesForCurrentThread() - applyAllocated;
 
@@ -11415,6 +11658,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 ReflectionProbe = worldObject.ExtraParams?.ReflectionProbe is { } probe
                     ? new WorldReflectionProbeParameters(probe.Ambiance, probe.ClipDistance, probe.Flags)
                     : null,
+                IsAnimatedMesh = worldObject.ExtraParams?.ExtendedMesh is { } extendedMesh
+                    && (extendedMesh.Flags & LibFopSLop.Protocol.Wire.SimExtendedMeshParams.AnimatedMeshEnabled) != 0,
                 LightImage = worldObject.ExtraParams?.LightImage is { } lightImage
                     ? new WorldLightImageParameters(lightImage.TextureId, lightImage.Direction)
                     : null,

@@ -155,6 +155,30 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>
+        /// Avatar.EnableFreezeEject (llviewermenu.cpp:4078-4109) from cached data only, for menu enablement: the
+        /// target's overlay cell is the agent's, or the target stands in the agent's current parcel (packed
+        /// bitmap) and that parcel is owned by the agent or grants GP_LAND_ADMIN. A target on another parcel
+        /// reports false; Freeze/Eject still re-check against a fresh parcel request.
+        /// </summary>
+        internal bool CanModerateAvatar(Guid avatarId)
+        {
+            if (_login is not { } login || avatarId == login.Agent
+                || _scene.TryGetAvatar(avatarId, out var target) == false
+                || target.Position is not { } position)
+            {
+                return false;
+            }
+
+            if (OverlayGrantsModeration(target.RegionHandle, position))
+            {
+                return true;
+            }
+
+            return IsInAgentParcel(target.RegionHandle, position)
+                && IsParcelOwnedByAgent(CurrentParcel!, GroupPowerLandAdmin);
+        }
+
+        /// <summary>
         /// FreezeUser (llviewermenu.cpp:3889-3926,4078-4109): the overlay self-cell or GP_LAND_ADMIN on the
         /// parcel under the target grants control; sends the viewer's reliable body to the target's region circuit.
         /// </summary>

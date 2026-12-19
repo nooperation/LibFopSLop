@@ -244,6 +244,12 @@ namespace LibFopSLop.Avalonia.World
         /// <summary>Scripted reflection-probe parameters; null when the object is not a probe.</summary>
         public WorldReflectionProbeParameters? ReflectionProbe { get; init; }
 
+        /// <summary>
+        /// ExtendedMesh ANIMATED_MESH_ENABLED_FLAG. On a linkset root it makes the linkset an animated object
+        /// (LLVOVolume::isAnimatedObject), skinned by its own control avatar instead of its wearer.
+        /// </summary>
+        public bool IsAnimatedMesh { get; init; }
+
         /// <summary>Scripted projector parameters; null for ordinary local lights.</summary>
         public WorldLightImageParameters? LightImage { get; init; }
 
@@ -5145,6 +5151,56 @@ namespace LibFopSLop.Avalonia.World
         /// (~250 KB per flexible rebuild at 6 Hz). Missing entries fall back to the object transform
         /// through <see cref="WorldAttachmentHierarchy.ResolveAvatarLocalTransform"/>.
         /// </summary>
+        private bool HasAnimeshChildLocked(WorldSceneObject root, IReadOnlyDictionary<Guid, Matrix4x4[]> animeshPalettes)
+        {
+            if (root.LocalId == 0 || _childIdsByParentLocalId.TryGetValue(root.LocalId, out var childIds) == false)
+            {
+                return false;
+            }
+
+            foreach (var childId in childIds)
+            {
+                if (animeshPalettes.ContainsKey(childId) == true)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Appends the linkset whose root is <paramref name="rootId"/>: the root, then its children in the same region.
+        /// Second Life linksets are flat, so the children are the root's direct children. No allocation.
+        /// </summary>
+        public void CollectLinksetMembers(Guid rootId, List<WorldSceneObject> into)
+        {
+            ArgumentNullException.ThrowIfNull(into);
+            lock (_gate)
+            {
+                if (_objects.TryGetValue(rootId, out var root) == false || root.Shape == WorldPrimitiveShape.Avatar)
+                {
+                    return;
+                }
+
+                into.Add(root);
+                if (root.LocalId == 0 || _childIdsByParentLocalId.TryGetValue(root.LocalId, out var childIds) == false)
+                {
+                    return;
+                }
+
+                foreach (var childId in childIds)
+                {
+                    if (_objects.TryGetValue(childId, out var child)
+                        && child.RegionHandle == root.RegionHandle
+                        && child.Shape != WorldPrimitiveShape.Avatar)
+                    {
+                        into.Add(child);
+                    }
+                }
+            }
+        }
+
         public WorldSceneSnapshot CaptureDynamicBuild(IReadOnlyDictionary<Guid, Matrix4x4[]>? animeshPalettes = null)
         {
             lock (_gate)
@@ -5186,8 +5242,10 @@ namespace LibFopSLop.Avalonia.World
                         }
 
                         if (WorldAttachmentHierarchy.IsDynamicAttachment(worldObject) == true
-                            || (animeshPalettes is not null && animeshPalettes.ContainsKey(pair.Key) == true))
+                            || (animeshPalettes is { Count: > 0 }
+                                && (animeshPalettes.ContainsKey(pair.Key) == true || HasAnimeshChildLocked(worldObject, animeshPalettes) == true)))
                         {
+                            // An unrigged worn animesh root still places its rigged children.
                             localTransforms[pair.Key] = pair.Value;
                         }
                     }

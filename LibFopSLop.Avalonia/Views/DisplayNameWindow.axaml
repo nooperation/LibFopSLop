@@ -1,0 +1,31 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="LibFopSLop.Avalonia.Views.DisplayNameWindow"
+        Title="Change display name"
+        Width="360"
+        SizeToContent="Height"
+        CanResize="False"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Change display name">
+  <StackPanel Margin="12" Spacing="8">
+    <TextBlock x:Name="InfoText" TextWrapping="Wrap" />
+    <TextBlock x:Name="CurrentText" Classes="muted" TextWrapping="Wrap" />
+    <TextBlock x:Name="LockoutText" TextWrapping="Wrap" FontWeight="SemiBold" IsVisible="False"
+               AutomationProperties.LiveSetting="Polite" />
+    <TextBlock Text="New display name:" />
+    <TextBox x:Name="NameBox" MaxLength="62" AutomationProperties.Name="New display name" />
+    <TextBlock Text="Type your new name again to confirm:" />
+    <TextBox x:Name="ConfirmBox" MaxLength="62" AutomationProperties.Name="Confirm new display name" />
+    <TextBlock x:Name="StatusText" Classes="muted" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+    <Grid ColumnDefinitions="Auto,*,Auto">
+      <Button x:Name="ResetButton" Content="Reset" Click="OnResetClick" MinWidth="70"
+              AutomationProperties.HelpText="Use your username as your display name" />
+      <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
+        <Button x:Name="SaveButton" Content="Save" IsDefault="True" Click="OnSaveClick" MinWidth="70"
+                AutomationProperties.HelpText="Save your new display name" />
+        <Button Content="Cancel" IsCancel="True" Click="OnCancelClick" MinWidth="70" />
+      </StackPanel>
+    </Grid>
+  </StackPanel>
+</Window>

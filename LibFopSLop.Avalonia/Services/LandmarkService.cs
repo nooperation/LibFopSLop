@@ -79,7 +79,10 @@ namespace LibFopSLop.Avalonia.Services
                 // A stale landmark may still have usable coordinates even when the map lookup fails.
             }
 
-            return new LandmarkTarget(name, regionName, handle, gridX, gridY, localX, localY, localZ);
+            return new LandmarkTarget(name, regionName, handle, gridX, gridY, localX, localY, localZ)
+            {
+                RegionId = landmark.LocalPosition is null ? Guid.Empty : landmark.RegionId,
+            };
         }
 
         public static async Task<string> TeleportAsync(

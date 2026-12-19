@@ -299,11 +299,19 @@ namespace LibFopSLop.Client
             return GetConnectedSession().CreatePersonalGestureAsync(folderId, name, description, cancellationToken, nextOwnerMask);
         }
         /// <summary>Uploads raw gesture asset bytes to an owned personal gesture item (exact restore or external encoder).</summary>
-        public Task<Guid> SaveGestureAssetAsync(Guid itemId, byte[] asset, CancellationToken cancellationToken = default)
+        public async Task<Guid> SaveGestureAssetAsync(Guid itemId, byte[] asset, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
             ArgumentNullException.ThrowIfNull(asset);
-            return GetConnectedSession().SavePersonalGestureAssetAsync(itemId, asset, cancellationToken);
+            try
+            {
+                return await GetConnectedSession().SavePersonalGestureAssetAsync(itemId, asset, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                // After the save, so a refresh racing it cannot re-cache the old steps.
+                _client.Gestures.Forget(itemId);
+            }
         }
         /// <summary>Reads an owned personal gesture item's raw asset bytes, for format inspection or exact comparison.</summary>
         public async Task<(Guid AssetId, byte[] Asset)> GetGestureAssetAsync(Guid itemId, CancellationToken cancellationToken = default)
@@ -414,11 +422,18 @@ namespace LibFopSLop.Client
         /// Replaces an owned personal gesture item's entries through UpdateGestureAgentInventory and confirms the new asset
         /// id by reading the item back. Save the previous entries first if the change should be reversible.
         /// </summary>
-        public Task<Guid> SaveGestureAsync(Guid itemId, Protocol.GestureFile gesture, CancellationToken cancellationToken = default)
+        public async Task<Guid> SaveGestureAsync(Guid itemId, Protocol.GestureFile gesture, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
             ArgumentNullException.ThrowIfNull(gesture);
-            return GetConnectedSession().SavePersonalGestureAsync(itemId, gesture, cancellationToken);
+            try
+            {
+                return await GetConnectedSession().SavePersonalGestureAsync(itemId, gesture, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                _client.Gestures.Forget(itemId);
+            }
         }
         /// <summary>Updates owned copyable modifiable personal LSL source. Reports the uploader's compile answer; read the source back to confirm storage.</summary>
         public Task<PersonalScriptCompilationResult> UploadScriptAsync(Guid itemId, string source, CancellationToken cancellationToken = default)
@@ -580,6 +595,12 @@ namespace LibFopSLop.Client
                 throw new ArgumentException("Use a description of up to 127 printable ASCII characters, without pipes.", nameof(description));
             }
 
+            if (name is not null)
+            {
+                // A renamed gesture's parsed copy carries the old name.
+                _client.Gestures.Forget(itemId);
+            }
+
             return GetConnectedSession().UpdateInventoryItemMetadataAsync(itemId, name, description, cancellationToken);
         }
 
@@ -611,6 +632,11 @@ namespace LibFopSLop.Client
             if (description is not null && (description.Length > 127 || description.Any(character => character is < ' ' or > '~' or '|')))
             {
                 throw new ArgumentException("Use a description of up to 127 printable ASCII characters, without pipes.", nameof(description));
+            }
+
+            if (name is not null)
+            {
+                _client.Gestures.Forget(itemId);
             }
 
             return GetConnectedSession().UpdateInventoryItemPropertiesAsync(itemId, name, description, ownerMask, nextOwnerMask, cancellationToken, groupMask, everyoneMask);

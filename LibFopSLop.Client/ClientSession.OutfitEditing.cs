@@ -15,6 +15,13 @@ namespace LibFopSLop.Client
         private readonly SemaphoreSlim _outfitEditGate = new(1);
         private readonly ConcurrentDictionary<Guid, byte> _deactivatedLoginGestures = new();
 
+        /// <summary>
+        /// Parsed gestures the client already holds, by item id (<see cref="GestureClient"/>). The similar-gesture
+        /// check compares against these, as <c>LLGestureMgr::deactivateSimilarGestures</c> walks its loaded set,
+        /// instead of reading each active gesture's item and asset again (~1 s apiece).
+        /// </summary>
+        internal Func<Guid, GestureFile?>? KnownGesture { get; set; }
+
         public async Task<InventoryItem> FetchInventoryItemAsync(Guid id, CancellationToken token)
         {
             var map = await FetchOutfitItemMapAsync(id, token).ConfigureAwait(false);
@@ -98,6 +105,17 @@ namespace LibFopSLop.Client
                     throw new InvalidOperationException("The item is not a gesture.");
                 }
                 var isActive = current.Any(entry => entry.TargetId == itemId && entry.IsFolder == false);
+                if (active == false && GetLoginActiveGestures().Any(gesture => gesture.ItemId == itemId))
+                {
+                    // Active from the login list: drop it from that list too, or the next gesture load restores it.
+                    // Without a COF link nothing else tells the simulator, so send DeactivateGestures.
+                    similarIds.Add(itemId);
+                    if (isActive == false)
+                    {
+                        loginDeactivations.Add(itemId);
+                    }
+                }
+
                 if (isActive == active)
                 {
                     return current;
@@ -106,6 +124,8 @@ namespace LibFopSLop.Client
                 {
                     return OutfitComposition.Normalize(current.Where(entry => entry.TargetId != itemId || entry.IsFolder));
                 }
+
+                _deactivatedLoginGestures.TryRemove(itemId, out var _reactivated);
 
                 if (details.AssetId is { } assetId && assetId != Guid.Empty)
                 {
@@ -156,7 +176,8 @@ namespace LibFopSLop.Client
                 {
                     continue;
                 }
-                var other = await TryLoadGestureAsync(loginGesture.ItemId, loginGesture.AssetId, token).ConfigureAwait(false);
+                var other = KnownGesture?.Invoke(loginGesture.ItemId)
+                    ?? await TryLoadGestureAsync(loginGesture.ItemId, loginGesture.AssetId, token).ConfigureAwait(false);
                 if (other is not null && GesturesShareTrigger(other, newGesture) == true)
                 {
                     similarIds.Add(loginGesture.ItemId);
@@ -241,6 +262,11 @@ namespace LibFopSLop.Client
 
         private async Task<bool> IsSimilarActiveGestureAsync(Guid itemId, GestureFile newGesture, CancellationToken token)
         {
+            if (KnownGesture?.Invoke(itemId) is { } known)
+            {
+                return GesturesShareTrigger(known, newGesture);
+            }
+
             InventoryItemDetails? details;
             try
             {
