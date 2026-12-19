@@ -1927,6 +1927,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             wornGeometryRetries = Interlocked.Read(ref _wornGeometryRetriesIssued),
             pendingObjectUpdates = _session.PendingObjectChanges,
             coalescedObjectUpdates = _session.CoalescedObjectUpdates,
+            objectAdds = _session.ObjectAdds,
             objectFlushBudgetHits = _session.ObjectFlushBudgetHits,
             deferredObjectUpdates = _session.DeferredObjectUpdates,
             materialDecodes = Interlocked.Read(ref _materialDecodes),
@@ -2131,7 +2132,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// Which selection layer supplies the active environment: <c>parcel</c> when the agent's parcel
         /// defines its own day cycle, otherwise <c>region</c>. Null before either document loads.
         /// </summary>
-        internal string? ActiveEnvironmentSource => _personalSky is not null
+        internal string? ActiveEnvironmentSource => LocalEnvironmentActive
             ? "personal"
             : _pushedEnvironment is not null
             ? "experience"
@@ -2614,6 +2615,46 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// follow the terrain. The overlay data arrives with ParcelOverlay chunks; toggling this only
         /// controls whether the viewport draws them.
         /// </summary>
+        /// <summary>World > Show > Ban Lines: Hide / On Collision / On Proximity (persisted ShowBanLines).</summary>
+        public WorldBanLinesMode WorldBanLinesMode
+        {
+            get => _settings.WorldBanLinesMode is >= 0 and <= 2
+                ? (WorldBanLinesMode)_settings.WorldBanLinesMode
+                : WorldBanLinesMode.OnCollision;
+            set
+            {
+                if (WorldBanLinesMode == value)
+                {
+                    return;
+                }
+
+                _settings.WorldBanLinesMode = (int)value;
+                _settings.Save();
+                if (value == WorldBanLinesMode.Hide)
+                {
+                    // renderParcelCollision skips the draw in Hide; dropping the state also frees the geometry.
+                    RenderBanLines = null;
+                }
+
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(WorldBanLinesHidden));
+                OnPropertyChanged(nameof(WorldBanLinesOnCollision));
+                OnPropertyChanged(nameof(WorldBanLinesOnProximity));
+                DiagnosticsHub.Record("parcel", "Ban line mode changed.", new { mode = value.ToString() });
+            }
+        }
+
+        public bool WorldBanLinesHidden => WorldBanLinesMode == WorldBanLinesMode.Hide;
+
+        public bool WorldBanLinesOnCollision => WorldBanLinesMode == WorldBanLinesMode.OnCollision;
+
+        public bool WorldBanLinesOnProximity => WorldBanLinesMode == WorldBanLinesMode.OnProximity;
+
+        public void SetWorldBanLinesMode(int mode)
+        {
+            WorldBanLinesMode = mode is >= 0 and <= 2 ? (WorldBanLinesMode)mode : WorldBanLinesMode.OnCollision;
+        }
+
         public bool WorldShowPropertyLines
         {
             get => _settings.WorldShowPropertyLines;
@@ -2761,6 +2802,23 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// View.HighlightTransparent (Ctrl+Alt+T): red alpha faces and green invisiprims. The official
         /// sShowDebugAlpha flag is session-only, so this is not persisted.
         /// </summary>
+        private bool _worldShowHudAttachments = true;
+        private bool _worldPauseClouds;
+
+        /// <summary>World > Environment > Pause Clouds (session-only, as LLEnvironment keeps it).</summary>
+        public bool WorldPauseClouds
+        {
+            get => _worldPauseClouds;
+            set => SetProperty(ref _worldPauseClouds, value);
+        }
+
+        /// <summary>Me > Show HUD Attachments (session-only, like the official menu check).</summary>
+        public bool WorldShowHudAttachments
+        {
+            get => _worldShowHudAttachments;
+            set => SetProperty(ref _worldShowHudAttachments, value);
+        }
+
         public bool WorldHighlightTransparent
         {
             get => _worldHighlightTransparent;
@@ -3455,16 +3513,23 @@ namespace LibFopSLop.Avalonia.ViewModels
                     return;
                 }
 
-                var presented = PresentSelfAvatar(client, location);
+                // The library location is in its region's frame; the scene may still be in the previous region's
+                // frame for the moment between a crossing's promotion and RegionEntered.
+                if (TryGetRenderOffset(location.RegionHandle, location.RegionHandle, out var selfOffset) == false)
+                {
+                    return;
+                }
+
+                var presented = PresentSelfAvatar(client, location) is { } presentedLocal ? presentedLocal + selfOffset : (Vector3?)null;
                 _selfPresentedBasePosition = presented;
                 // HoverHeightAffectsCamera defaults to true (settings.xml:16388-16398): the camera
                 // follows the hover-raised self root, so the same offset feeds the camera position.
                 var cameraPosition = presented is { } cameraBase
-                    ? cameraBase + new Vector3(0f, 0f, IsSeated ? 0f : _selfHoverHeight)
-                    : location.Position;
+                    ? cameraBase + new Vector3(0f, 0f, IsSeated || SelfParented ? 0f : _selfHoverHeight)
+                    : location.Position + selfOffset;
                 // Sitting suppresses constraints (llagentcamera.cpp:1941); otherwise the simulator's
                 // half-plane pulls the eye in so the camera does not clip through walls.
-                RenderCamera.ConstraintPlane = IsSeated || IsMouselook ? null : client.Camera.ConstraintPlane;
+                RenderCamera.ConstraintPlane = IsSeated || SelfParented || IsMouselook ? null : client.Camera.ConstraintPlane;
                 // Mouselook looks along the local yaw/pitch (updated by pointer motion); third person
                 // follows the avatar's heading, or the local steering heading while a drag turns the body.
                 var heading = IsMouselook
@@ -3472,7 +3537,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     : _cameraSteeringActive
                         ? CameraSteeringHeading
                         : client.Avatar.Heading;
-                RenderCamera.Update(cameraPosition, heading);
+                var (subjectRotation, sitCamera) = ResolveCameraSubject(heading);
+                RenderCamera.Update(cameraPosition, heading, subjectRotation, selfOffset, sitCamera);
                 var pose = RenderCamera.CapturePose();
                 if (float.IsFinite(pose.Eye.X) && float.IsFinite(pose.Eye.Y) && float.IsFinite(pose.Eye.Z))
                 {
@@ -3482,8 +3548,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
 
                 var distance = EffectiveWorldDrawDistance;
-                _session.UpdateObjectView(location.RegionHandle, pose.Eye, distance);
-                SyncSelfAvatarRenderTransform(client, location, presented);
+                _session.UpdateObjectView(RenderFrameRegion(location.RegionHandle), pose.Eye, distance);
+                SyncSelfAvatarRenderTransform(client, location, presented, selfOffset);
                 if (presented is null)
                 {
                     RenderScene.SetSelfAvatarPresentation(_selfId, null);
@@ -3537,7 +3603,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// renderer the dead-reckoned pose to present it at. The avatar scene entity can arrive later than the
         /// position event, which made a jump move the camera first and the body a moment afterwards.
         /// </summary>
-        private void SyncSelfAvatarRenderTransform(SecondLifeClient client, AvatarLocation location, Vector3? presented = null)
+        private void SyncSelfAvatarRenderTransform(SecondLifeClient client, AvatarLocation location, Vector3? presented = null, Vector3 frameOffset = default)
         {
             if (_selfId == Guid.Empty)
             {
@@ -3555,8 +3621,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            var rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.Atan2(heading.Y, heading.X));
-            RenderScene.SetAvatarTransform(_selfId, location.Position, rotation);
+            // Seated, the body takes the seat's rotation composed with its sit rotation (LLVOAvatar render rotation).
+            var rotation = _selfSeatedRotation
+                ?? Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.Atan2(heading.Y, heading.X));
+            RenderScene.SetAvatarTransform(_selfId, location.Position + frameOffset, rotation);
             if (IsMouselook)
             {
                 // First person hides the own avatar and its attachments (sVisibleInFirstPerson defaults off).
@@ -3566,7 +3634,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             // Official skips the hover offset while seated (llvoavatar.cpp:4827-4829): the seat
             // places the body, so a hovered resident must not float above it. Reapply the hover
             // each tick because the self scene entity can arrive after the appearance event.
-            var renderHover = IsSeated ? 0f : _selfHoverHeight;
+            var renderHover = IsSeated || SelfParented ? 0f : _selfHoverHeight;
             RenderScene.SetAvatarHoverHeight(_selfId, renderHover);
             if (presented is { } presentedBase)
             {
@@ -3592,6 +3660,23 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        /// <summary>
+        /// The scene id for an object's simulator id. An object that moved to another region (an attachment carried
+        /// across a border, a prim pushed over one) keeps the scene id it already has: its linkset children name that
+        /// id until the new region resends them, and drawing them unparented meanwhile flashed them off.
+        /// </summary>
+        private uint MapObjectSceneLocalId(WorldObjectSnapshot worldObject, ulong currentRegionHandle)
+        {
+            if (_sceneLocalIds.TryGet(worldObject.RegionHandle, worldObject.LocalId, out var mapped) == true)
+            {
+                return mapped;
+            }
+
+            // First sight of this simulator id: rare after loading, so the scene lookup stays off the update path.
+            var preferred = RenderScene.TryGetObject(worldObject.Id, out var prior) == true ? prior!.LocalId : 0u;
+            return _sceneLocalIds.MapPreferring(worldObject.RegionHandle, worldObject.LocalId, currentRegionHandle, preferred);
+        }
+
         private void UpsertRenderAvatarCore(SceneEntity entity, bool isSelf)
         {
             if (entity.Id == Guid.Empty || entity.LocalId == 0)
@@ -3609,18 +3694,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             // Residents in the eight adjacent regions are visible across a border. Their region-local
             // positions need the same 256 m frame shift as neighbouring prims; farther regions are not
             // streamed through child agents.
-            var regionOffset = Vector3.Zero;
-            if (isSelf == false && entity.RegionHandle != location.RegionHandle)
+            // The self position is the library location's, in its region's frame.
+            if (TryGetRenderOffset(isSelf ? location.RegionHandle : entity.RegionHandle, location.RegionHandle, out var regionOffset) == false)
             {
-                if (WorldTerrainCoordinates.TryGetSceneOffset(
-                        location.RegionHandle,
-                        entity.RegionHandle,
-                        out var neighbourOffset) == false)
-                {
-                    return;
-                }
-
-                regionOffset = neighbourOffset;
+                return;
             }
 
             var position = isSelf == true ? location.Position : entity.Position;
@@ -3665,13 +3742,17 @@ namespace LibFopSLop.Avalonia.ViewModels
             // parent through that same region (ToRenderObject). Mapping the self avatar with the agent's
             // current region instead split the two during a crossing and orphaned the attachments (A11).
             var avatarRegionHandle = entity.RegionHandle != 0 ? entity.RegionHandle : location.RegionHandle;
+
             // The cloud state is owned by the appearance path; a movement update must not flash a
             // clouded avatar's default body by resetting it to loaded (A4).
             var appearanceLoaded = existing?.AppearanceLoaded
                 ?? (isSelf == true || IsAvatarAppearanceCloudedCore(entity.Id) == false);
+            // An avatar keeps its scene id when it changes region (a crossing gives it a new simulator local id):
+            // its worn attachments still name the old id until the new region resends them, ~140 ms later for the
+            // self avatar, and drawing them unparented meanwhile flashed the outfit off at every crossing.
             var avatar = new WorldSceneObject(
                 entity.Id,
-                _sceneLocalIds.Map(avatarRegionHandle, entity.LocalId, location.RegionHandle),
+                _sceneLocalIds.MapPreferring(avatarRegionHandle, entity.LocalId, RenderFrameRegion(location.RegionHandle), existing?.LocalId ?? 0),
                 0,
                 avatarPosition,
                 rotation,
@@ -5384,6 +5465,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
             }
 
+            AppendLocalSelfAnimationsLocked(avatarId, animationIds);
             var sequence = _avatarAnimationRequestSequences.TryGetValue(avatarId, out var previous) == true
                 ? previous + 1
                 : 1;
@@ -5600,9 +5682,10 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 lock (_avatarStateLock)
                 {
-                    if (_session.Client is { } selfClient && selfClient.Avatar.Location is { } selfLocation)
+                    if (_session.Client is { } selfClient && selfClient.Avatar.Location is { } selfLocation
+                        && TryGetRenderOffset(selfLocation.RegionHandle, selfLocation.RegionHandle, out var selfFrameOffset))
                     {
-                        SyncSelfAvatarRenderTransform(selfClient, selfLocation);
+                        SyncSelfAvatarRenderTransform(selfClient, selfLocation, frameOffset: selfFrameOffset);
                         TrackSelfLocomotion(selfClient);
                     }
                 }
@@ -5639,6 +5722,38 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 Interlocked.Exchange(ref _animationPumpAllocatedBytes, GC.GetAllocatedBytesForCurrentThread() - allocatedStart);
                 Interlocked.Exchange(ref _animationPumpMilliseconds, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+            }
+        }
+
+        /// <summary>
+        /// One avatar animation tick on the calling thread; the caller holds <see cref="_avatarStateLock"/>, so the
+        /// worker cannot be inside a tick or reading the capture buffer meanwhile.
+        /// </summary>
+        private void RunAvatarAnimationTickInlineLocked()
+        {
+            if (_disposed == true || PauseAvatarAnimation == true || IsWorldViewVisible == false)
+            {
+                return;
+            }
+
+            var objects = _animationObjectBuffer;
+            _avatarTickRequestEpoch = _avatarSessionEpoch;
+            _avatarTickRequestGeneration = RenderScene.CaptureAvatarForest(objects);
+            _avatarTickRequestSelfId = _selfId;
+            _avatarTickRequestCameraPose = RenderCamera.CapturePose();
+            _avatarTickRequestPixelsPerRadian = RenderCamera.PixelsPerRadian;
+            _avatarTickRequestMouselook = RenderCamera.Mouselook;
+            try
+            {
+                AdvanceAvatarAnimations();
+            }
+            catch (Exception exception)
+            {
+                DiagnosticsHub.Record("avatar-animation", "Inline avatar animation tick failed.", new
+                {
+                    type = exception.GetType().Name,
+                    message = exception.Message,
+                });
             }
         }
 
@@ -8589,18 +8704,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             // scene too: shift them from their own region frame into the current region's frame so the
             // border view shows the neighbouring region's contents. Updates from unknown/farther regions
             // are still ignored.
-            var regionOffset = Vector3.Zero;
-            if (changed.Object.RegionHandle != location.RegionHandle)
+            if (TryGetRenderOffset(changed.Object.RegionHandle, location.RegionHandle, out var regionOffset) == false)
             {
-                if (WorldTerrainCoordinates.TryGetSceneOffset(
-                        location.RegionHandle,
-                        changed.Object.RegionHandle,
-                        out var neighbourOffset) == false)
-                {
-                    return;
-                }
-
-                regionOffset = neighbourOffset;
+                return;
             }
 
             // Cost attribution for the login/streaming object flood: material decode, scene apply and
@@ -8666,18 +8772,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            var regionOffset = Vector3.Zero;
-            if (materialOverride.RegionHandle != location.RegionHandle)
+            if (TryGetRenderOffset(materialOverride.RegionHandle, location.RegionHandle, out var regionOffset) == false)
             {
-                if (WorldTerrainCoordinates.TryGetSceneOffset(
-                        location.RegionHandle,
-                        materialOverride.RegionHandle,
-                        out var neighbourOffset) == false)
-                {
-                    return;
-                }
-
-                regionOffset = neighbourOffset;
+                return;
             }
 
             var observed = client.Objects
@@ -10971,7 +11068,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             foreach (var (handle, height) in _neighborWaterHeights)
             {
-                if (WorldTerrainCoordinates.TryGetSceneOffset(location.RegionHandle, handle, out var offset) == true)
+                if (WorldTerrainCoordinates.TryGetSceneOffset(RenderFrameRegion(location.RegionHandle), handle, out var offset) == true)
                 {
                     bodies.Add(new WorldWaterBody(height, offset.X, offset.Y, offset.X + 256f, offset.Y + 256f));
                 }
@@ -11132,15 +11229,35 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        // Land patches by region, most recently used last. The official viewer keeps a departed region (and its surface)
+        // until DisableSimulator (llworld.cpp:1206-1216) and reuses it when a teleport returns to the same host
+        // (:150-176), so the simulator, which tracks what it already sent, does not resend terrain. A non-adjacent entry
+        // clears our scene, so the patches come back from here. The same cache holds a teleport destination's patches
+        // that stream before RegionEntered moves the frame. Bounded: 8 regions of up to 4096 patches (about 2 MB).
+        private const int TerrainCacheRegionLimit = 8;
+        private const int TerrainCachePatchLimit = 4096;
+        private readonly Dictionary<ulong, Dictionary<int, TerrainPatchReceivedEvent>> _terrainPatchCache = [];
+        private readonly List<ulong> _terrainCacheOrder = [];
+
         private void HandleTerrainPatch(TerrainPatchReceivedEvent patch)
         {
             const byte LandLayer = 0x4C;
             const byte LandExtendedLayer = 0x4D;
+            if (patch.LayerType is not (LandLayer or LandExtendedLayer))
+            {
+                return;
+            }
+
+            CacheTerrainPatch(patch);
+            PlaceTerrainPatch(patch);
+        }
+
+        private void PlaceTerrainPatch(TerrainPatchReceivedEvent patch)
+        {
             var location = _session.Client?.Avatar.Location;
             if (location is null
-                || patch.LayerType is not (LandLayer or LandExtendedLayer)
                 || WorldTerrainCoordinates.TryGetPatchOffset(
-                    location.RegionHandle,
+                    RenderFrameRegion(location.RegionHandle),
                     patch.RegionHandle,
                     patch.Size,
                     out var offsetX,
@@ -11159,6 +11276,58 @@ namespace LibFopSLop.Avalonia.ViewModels
                 // height bands for its own patches.
                 RegionHandle = patch.RegionHandle,
             });
+        }
+
+        private void CacheTerrainPatch(TerrainPatchReceivedEvent patch)
+        {
+            var region = patch.RegionHandle;
+            if (_terrainPatchCache.TryGetValue(region, out var patches) == false)
+            {
+                if (_terrainCacheOrder.Count >= TerrainCacheRegionLimit)
+                {
+                    _terrainPatchCache.Remove(_terrainCacheOrder[0]);
+                    _terrainCacheOrder.RemoveAt(0);
+                }
+
+                patches = new Dictionary<int, TerrainPatchReceivedEvent>(256);
+                _terrainPatchCache[region] = patches;
+                _terrainCacheOrder.Add(region);
+            }
+            else if (_terrainCacheOrder[^1] != region)
+            {
+                // Patches stream in region-sized bursts, so this move is rare.
+                _terrainCacheOrder.Remove(region);
+                _terrainCacheOrder.Add(region);
+            }
+
+            var key = (patch.PatchX << 16) | (patch.PatchY & 0xFFFF);
+            if (patches.Count < TerrainCachePatchLimit || patches.ContainsKey(key))
+            {
+                patches[key] = patch;
+            }
+        }
+
+        /// <summary>
+        /// Called after RegionEntered has set the new frame and cleared a non-adjacent scene: places every cached
+        /// region that maps into the new frame (the entered region and its cached neighbours). Fresh LayerData replaces
+        /// these patches as it arrives.
+        /// </summary>
+        private void RestoreCachedTerrain()
+        {
+            var restored = 0;
+            foreach (var patches in _terrainPatchCache.Values)
+            {
+                foreach (var patch in patches.Values)
+                {
+                    PlaceTerrainPatch(patch);
+                    restored++;
+                }
+            }
+
+            if (restored > 0)
+            {
+                DiagnosticsHub.Record("terrain", "Cached terrain patches restored.", new { restored, regions = _terrainPatchCache.Count });
+            }
         }
 
         private WorldSceneObject? ToRenderObject(
@@ -11208,10 +11377,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             var sculpt = worldObject.ExtraParams?.Sculpt;
             // llvograss.cpp updateSpecies reads the State byte; trees read mData[0].
             var variant = WorldFoliageSpecies.SpeciesByte(shape, worldObject.AttachmentState ?? 0, worldObject.GenericData.Span);
-            var currentRegionHandle = _session.Client?.Avatar.Location?.RegionHandle ?? worldObject.RegionHandle;
+            var currentRegionHandle = RenderFrameRegion(_session.Client?.Avatar.Location?.RegionHandle ?? worldObject.RegionHandle);
             return new WorldSceneObject(
                 worldObject.Id,
-                _sceneLocalIds.Map(worldObject.RegionHandle, worldObject.LocalId, currentRegionHandle),
+                MapObjectSceneLocalId(worldObject, currentRegionHandle),
                 _sceneLocalIds.Map(worldObject.RegionHandle, worldObject.ParentLocalId, currentRegionHandle),
                 position,
                 rotation,

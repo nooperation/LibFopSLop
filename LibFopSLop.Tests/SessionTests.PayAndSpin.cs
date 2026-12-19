@@ -172,6 +172,13 @@ namespace LibFopSLop.Tests
                 Assert.Equal(CameraPropertyType.PositionZ, merged.Properties[4].Type);
                 Assert.Equal(0f, merged.Properties[4].Value);
 
+                // The viewer rebuilds the whole vector per message: a later X-only row zeroes the earlier Y.
+                grid.Simulator.Send(MessageId.SetFollowCamProperties, 110, FollowCamBody(s_objectId, (14, 5f)), PacketFlags.Reliable);
+                var rebuilt = await ExpectEventAsync<CameraFollowPropertiesEvent>(propertiesReader, item => item.SourceId == s_objectId);
+                Assert.Equal(5f, rebuilt.Properties.Single(row => row.Type == CameraPropertyType.PositionX).Value);
+                Assert.Equal(0f, rebuilt.Properties.Single(row => row.Type == CameraPropertyType.PositionY).Value);
+                Assert.Equal(0f, rebuilt.Properties.Single(row => row.Type == CameraPropertyType.PositionZ).Value);
+
                 grid.Simulator.Send(MessageId.CameraConstraint, 107, ConstraintBody(new Vector4(0, 1, 0, 2.5f)), PacketFlags.None);
                 var plane = await ExpectEventAsync<CameraConstraintEvent>(constraintReader, item => item.Plane.W == 2.5f);
                 Assert.Equal(new Vector4(0, 1, 0, 2.5f), plane.Plane);

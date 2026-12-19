@@ -27,6 +27,9 @@ namespace LibFopSLop.Avalonia.Models
         /// <summary>Draws the target with the friend colour instead of the landmark colour.</summary>
         public bool IsFriend { get; init; }
 
+        /// <summary>The friend a resident focus is for (the map tracks them); empty for landmarks and for yourself.</summary>
+        public Guid AvatarId { get; init; }
+
         public string MapMarkerLabel => MarkerLabel ?? $"Landmark: {Name}";
     }
 }

@@ -50,6 +50,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// </summary>
         public AsyncRelayCommand SetHomeCommand { get; private set; } = null!;
 
+        /// <summary>Official Tools.ReleaseKeys (menu_viewer.xml:2481-2490): asks every script to release this avatar's controls.</summary>
+        public AsyncRelayCommand ReleaseKeysCommand { get; private set; } = null!;
+
         public string MovementStatus
         {
             get => _movementStatus;
@@ -164,6 +167,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             RegionTeleportCommand = new AsyncRelayCommand(RegionTeleportAsync, () => IsConnected, ReportError);
             HomeCommand = new AsyncRelayCommand(GoHomeAsync, () => IsConnected, ReportError);
             SetHomeCommand = new AsyncRelayCommand(SetHomeToHereAsync, () => IsConnected, ReportError);
+            ReleaseKeysCommand = new AsyncRelayCommand(ReleaseKeysAsync, () => IsConnected && AnyScriptControlGrabbed, ReportError);
             StopFollowingCommand = new RelayCommand(StopFollowing);
         }
 
@@ -181,6 +185,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             StandCommand.RaiseCanExecuteChanged();
             SitGroundCommand.RaiseCanExecuteChanged();
             SitStandCommand.RaiseCanExecuteChanged();
+            ReleaseKeysCommand.RaiseCanExecuteChanged();
             LocalTeleportCommand.RaiseCanExecuteChanged();
             RegionTeleportCommand.RaiseCanExecuteChanged();
             HomeCommand.RaiseCanExecuteChanged();
@@ -989,28 +994,19 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            // Official sends the self avatar plus the camera at-axis (llagentcamera.cpp:1210-1230); LimitLookAtTarget
-            // is off by default and never applies to the self avatar. A point 2 m along the heading from the eye
-            // gives peers the same head direction.
-            var target = RenderCamera.CapturePose().Eye + (MouselookHeading * 2f);
+            // Official sends the self avatar plus the camera at-axis as an absolute offset from the head
+            // (llagentcamera.cpp:1210-1230, llhudeffectlookat.cpp:651-655); LimitLookAtTarget skips the self avatar.
             var selfId = _selfId;
             if (selfId != Guid.Empty)
             {
-                InjectLookAt(selfId, Guid.Empty, target, SimMessages.LookAtTargetMouselook);
+                SetAgentLookAt(client, selfId, ViewerEffectLookAtTarget.Mouselook, selfId, MouselookHeading);
             }
-
-            _ = SendLookAtAsync(client, ViewerEffectLookAtTarget.Mouselook, Guid.Empty, target);
         }
 
         /// <summary>Removes the self look-at pose and clears the broadcast effect.</summary>
         private void ClearLookAt(SecondLifeClient client)
         {
-            var selfId = _selfId;
-            if (selfId != Guid.Empty)
-            {
-                RemoveAvatarLookAt(selfId);
-            }
-
+            ClearLocalAgentLookAt();
             _ = SendLookAtClearAsync(client);
         }
 
@@ -1205,6 +1201,38 @@ namespace LibFopSLop.Avalonia.ViewModels
                 // The session is between connects; no script can own the button.
                 return false;
             }
+        }
+
+        /// <summary>
+        /// LLAgent::anyControlGrabbed (Tools.EnableReleaseKeys, llviewermenu.cpp:6186-6192): any control taken,
+        /// passed on or not.
+        /// </summary>
+        public bool AnyScriptControlGrabbed
+        {
+            get
+            {
+                try
+                {
+                    return _session.Client is { } client && client.Scripts.AnyControlGrabbed;
+                }
+                catch (InvalidOperationException)
+                {
+                    return false;
+                }
+            }
+        }
+
+        /// <summary>LLAgent::forceReleaseControls (llagent.cpp:3960-3967): ForceScriptControlRelease to the agent's region.</summary>
+        public async Task ReleaseKeysAsync()
+        {
+            if (_session.Client is not { } client)
+            {
+                return;
+            }
+
+            await client.Scripts.RequestControlReleaseAsync(_sessionLifetime.Token).ConfigureAwait(true);
+            DiagnosticsHub.Record("script-controls", "Release keys sent.", new { grabbed = AnyScriptControlGrabbed });
+            StatusDetail = "Asked scripts to release your controls.";
         }
 
         /// <summary>

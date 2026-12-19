@@ -320,6 +320,66 @@ namespace LibFopSLop.Client
             return Objects.RunInventoryMutationAsync(objectId, "CreateScript", ct => CreateObjectScriptCoreAsync(objectId, name, description, enabled, language, templateItemId, ct), token);
         }
 
+        /// <summary>
+        /// Reads a CreateTaskInventoryItem reply the way createInventoryItemCoro does (llviewerobject.cpp:2928-2933):
+        /// success is <c>result["success"].asBoolean()</c>, so a missing, empty or unparsable reply is a rejection.
+        /// The rejection carries the server message, or the status and start of the raw body when there is none.
+        /// </summary>
+        internal static Guid? ReadTaskInventoryCreation(CapabilityResponse reply, Guid objectId, string rejectedCode)
+        {
+            LlsdXml.Map? response = null;
+            try
+            {
+                response = reply.ReadLlsdXml() as LlsdXml.Map;
+            }
+            catch (GridException)
+            {
+            }
+
+            if (LlsdAsBoolean(response is null ? null : InventoryAis.Field(response, "success")) == false)
+            {
+                var message = response is null ? null : InventoryAis.Field(response, "message") as LlsdXml.Scalar<string>;
+                var text = reply.ReadText();
+                throw new ObjectException(rejectedCode, objectId)
+                {
+                    Detail = string.IsNullOrEmpty(message?.Data)
+                        ? $"HTTP {reply.Status}: {(text.Length > 300 ? text[..300] : text)}"
+                        : message.Data,
+                };
+            }
+
+            // createInventoryItemCoro never reads item_id; it re-requests the task inventory. Simulators answer with
+            // a null item_id, so an empty or missing id leaves the caller to find the new row by diffing.
+            return InventoryAis.TryId(InventoryAis.Field(response!, "item_id"), out var itemId) && itemId != Guid.Empty
+                ? itemId
+                : null;
+        }
+
+        /// <summary>
+        /// Whether a new task-inventory row is the item a create call asked for. The simulator makes names unique within
+        /// the task by appending " N" ("New Script 1") and may store an empty description, so neither is matched exactly;
+        /// the official viewer never matches at all and simply re-reads the inventory (llviewerobject.cpp:2935-2944).
+        /// </summary>
+        internal static bool IsCreatedTaskItem(InventoryItem item, string name, string description)
+        {
+            var named = item.Name == name
+                || (item.Name.Length > name.Length + 1
+                    && item.Name.StartsWith(name, StringComparison.Ordinal)
+                    && item.Name[name.Length] == ' '
+                    && item.Name.AsSpan(name.Length + 1).IndexOfAnyExceptInRange('0', '9') < 0);
+            return named && (item.Description == description || item.Description.Length == 0);
+        }
+
+        /// <summary>LLSD asBoolean (llsd.cpp:249-315): integers and reals are true when non-zero, strings when non-empty.</summary>
+        internal static bool LlsdAsBoolean(LlsdXml.Value? value) => value switch
+        {
+            LlsdXml.Scalar<bool> boolean => boolean.Data,
+            LlsdXml.Scalar<int> integer => integer.Data != 0,
+            LlsdXml.Scalar<double> real => double.IsNaN(real.Data) == false && real.Data != 0,
+            LlsdXml.Scalar<string> text => text.Data.Length > 0,
+            _ => false,
+        };
+
         private async Task<ObjectInventoryItem> CreateObjectScriptCoreAsync(
             Guid objectId,
             string name,
@@ -378,20 +438,7 @@ namespace LibFopSLop.Client
                     LlsdXml.MediaType,
                     null,
                     regionUnavailable: () => new ObjectException("ObjectScriptCreationRegionCapabilitiesUnavailable", objectId)).ConfigureAwait(false);
-                var response = InventoryAis.Map(reply.ReadLlsdXml());
-                if (InventoryAis.Field(response, "success") is not LlsdXml.Scalar<bool> success)
-                {
-                    throw InventoryAis.Invalid();
-                }
-                if (success.Data == false)
-                {
-                    throw new ObjectException("ObjectScriptCreationRejected", objectId)
-                    {
-                        Detail = InventoryAis.Field(response, "message") is LlsdXml.Scalar<string> message ? message.Data : null,
-                    };
-                }
-
-                expectedId = InventoryAis.Field(response, "item_id") is null ? null : InventoryAis.Id(response, "item_id");
+                expectedId = ReadTaskInventoryCreation(reply, objectId, "ObjectScriptCreationRejected");
             }
             else
             {
@@ -426,8 +473,7 @@ namespace LibFopSLop.Client
                     var matches = inventory.Items.Where(item =>
                         existingIds.Contains(item.Details.Item.Id) == false
                         && (expectedId is null || item.Details.Item.Id == expectedId)
-                        && item.Details.Item.Name == name
-                        && item.Details.Item.Description == description
+                        && IsCreatedTaskItem(item.Details.Item, name, description)
                         && item.Details.Item.AssetType == LslTextAssetType
                         && item.Details.Item.InventoryType == ScriptInventoryType
                         && (item.Details.OwnerId == _login!.Agent

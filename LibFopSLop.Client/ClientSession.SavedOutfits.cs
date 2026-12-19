@@ -54,6 +54,22 @@ namespace LibFopSLop.Client
                 return target.Folder;
             }
 
+            var parent = await GetMyOutfitsFolderAsync(token).ConfigureAwait(false);
+            return await CreateInventoryCategoryAsync(parent.Id, newName, InventoryAis.SavedOutfit, token).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// An empty outfit folder in My Outfits: the inventory menu's New Outfit (menu_inventory.xml "New Outfit",
+        /// menu_create_inventory_item "outfit", llviewerinventory.cpp:1894-1935).
+        /// </summary>
+        public async Task<InventoryFolder> CreateOutfitFolderAsync(string name, CancellationToken token)
+        {
+            var parent = await GetMyOutfitsFolderAsync(token).ConfigureAwait(false);
+            return await CreateInventoryCategoryAsync(parent.Id, name, InventoryAis.SavedOutfit, token).ConfigureAwait(false);
+        }
+
+        private async Task<InventoryFolder> GetMyOutfitsFolderAsync(CancellationToken token)
+        {
             var containers = _login?.Inventory?.Folders.Where(folder => folder.PreferredType == MyOutfitsFolder).Take(2).ToArray();
             if (containers is not { Length: 1 })
             {
@@ -61,12 +77,9 @@ namespace LibFopSLop.Client
             }
 
             var parent = await FetchInventoryFolderAsync(containers[0].Id, InventorySource.Personal, token).ConfigureAwait(false);
-            if (parent.Folder.PreferredType != MyOutfitsFolder)
-            {
-                throw new InvalidOperationException("My Outfits could not be verified.");
-            }
-
-            return await CreateInventoryCategoryAsync(parent.Folder.Id, newName, InventoryAis.SavedOutfit, token).ConfigureAwait(false);
+            return parent.Folder.PreferredType == MyOutfitsFolder
+                ? parent.Folder
+                : throw new InvalidOperationException("My Outfits could not be verified.");
         }
     }
 }

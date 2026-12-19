@@ -366,7 +366,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                         Username: null,
                         LegacyName: selfLegacyName,
                         Away: IsAway,
-                        Busy: false,
+                        Busy: IsDoNotDisturb,
                         Title: selfValues.TryGetValue("Title", out var selfTitle) ? selfTitle : null);
                     return true;
                 }
@@ -1011,6 +1011,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                         _avatarAppearanceProportions.Remove(changed.Entity.Id);
                     }
                     _selfNameValues = null;
+                    _selfSceneEntity = null;
                     ForgetAvatarAnimationState(changed.Entity.Id);
                     RenderScene.Remove(changed.Entity.Id);
                     RefreshNameTagDirectory(changed.Entity.Id);
@@ -1024,6 +1025,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     RefreshNameTagDirectory(changed.Entity.Id);
                 }
 
+                // The library's object table skips avatars; the camera reads the self seat from here.
+                _selfSceneEntity = changed.Entity;
                 UpsertRenderAvatar(changed.Entity, isSelf: true);
                 return;
             }
@@ -1788,6 +1791,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 MarkerLabel = $"Resident: {name}",
                 IsFriend = true,
+                AvatarId = agentId,
             });
         }
 
@@ -2149,8 +2153,10 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             try
             {
+                // SitOnAsync returns once the simulator has parented the avatar to the seat.
                 await client.Movement.SitOnAsync(objectId, offset, _sessionLifetime.Token).ConfigureAwait(true);
-                AddSystemMessage($"Requested to sit on {displayName}.", ChatMessageKind.System);
+                IsSeated = true;
+                AddSystemMessage($"Requested to sit on {(string.IsNullOrWhiteSpace(displayName) ? "the object" : displayName)}.", ChatMessageKind.System);
             }
             catch (Exception exception)
             {
@@ -2159,10 +2165,11 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         /// <summary>
-        /// Converts a region-space hit point into the clicked prim's local frame for AgentRequestSit.
-        /// Returns zero when the scene no longer holds the object or its transform is not invertible.
+        /// The AgentRequestSit offset for a click: LLAgentCamera::calcFocusOffset, a region-axis vector from the prim's
+        /// position (<see cref="WorldFocusOffset"/>). Without a camera it falls back to hit minus prim position. Returns
+        /// zero when the scene no longer holds the object.
         /// </summary>
-        public Vector3 ResolveObjectSitOffset(Guid objectId, Vector3 regionPosition)
+        public Vector3 ResolveObjectSitOffset(Guid objectId, Vector3 regionPosition, Vector3? cameraPosition = null, Vector3? cameraAt = null)
         {
             if (objectId == Guid.Empty)
             {
@@ -2178,9 +2185,14 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             var objectsByLocalId = WorldSnapshotIndex.ObjectsByLocalId(snapshot);
             var transform = SecondLifeCoordinates.ResolveObjectTransform(target, objectsByLocalId);
-            return Matrix4x4.Invert(transform, out var inverse)
-                ? Vector3.Transform(regionPosition, inverse)
-                : Vector3.Zero;
+            if (Matrix4x4.Decompose(transform, out var scale, out var rotation, out var position) == false)
+            {
+                return regionPosition - transform.Translation;
+            }
+
+            return cameraPosition is { } camera && cameraAt is { } at
+                ? WorldFocusOffset.Calculate(position, rotation, scale, camera, at, regionPosition)
+                : regionPosition - position;
         }
 
         /// <summary>
@@ -2306,10 +2318,36 @@ namespace LibFopSLop.Avalonia.ViewModels
             return ApplyObjectScriptActionAsync([objectId], displayName, action);
         }
 
+        /// <summary>Raised when a script queue starts; the window shows its progress (SQ1, LLFloaterScriptQueue).</summary>
+        public event EventHandler<ScriptQueueViewModel>? ScriptQueueStarted;
+
+        /// <summary>The last script queue run (diagnostics).</summary>
+        public ScriptQueueViewModel? LastScriptQueue { get; private set; }
+
+        /// <summary>The agent region allows Lua scripts (SimulatorFeatures LuaScriptsEnabled, is_lua_scripts_enabled).</summary>
+        public bool LuaScriptsEnabled
+        {
+            get
+            {
+                try
+                {
+                    var client = _session.Client;
+                    return client?.Avatar.Location?.RegionHandle is { } handle
+                        && client.Regions.GetSimulatorFeatures(handle)?.LuaScriptsEnabled == true;
+                }
+                catch (InvalidOperationException)
+                {
+                    return false;
+                }
+            }
+        }
+
         /// <summary>
         /// Applies one Tools > Scripts bulk action to every selected linkset. The official queue walks
         /// the whole object selection (llviewermenu.cpp QueueObjects), so a multi-object selection
-        /// reaches every scripted, modifiable part across all selected roots.
+        /// reaches every scripted, modifiable part across all selected roots. Each run opens the queue
+        /// floater's progress log (LLFloaterScriptQueue::start, llcompilequeue.cpp:216-226) and processes
+        /// parts and scripts one at a time, as objectScriptProcessingQueueCoro does.
         /// </summary>
         public async Task<ObjectScriptActionOutcome> ApplyObjectScriptActionAsync(
             IReadOnlyList<Guid> objectIds,
@@ -2325,7 +2363,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             try
             {
                 var observed = client.Objects.GetObserved();
-                var parts = new HashSet<Guid>();
+                var parts = new List<(Guid Id, string Name)>();
+                var seen = new HashSet<Guid>();
                 foreach (var objectId in objectIds.Where(id => id != Guid.Empty).Distinct())
                 {
                     var entity = observed.FirstOrDefault(candidate => candidate.Id == objectId);
@@ -2337,9 +2376,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                     var root = ResolveObservedRoot(entity, observed);
                     foreach (var part in ResolveObservedLinkset(entity, observed))
                     {
-                        if (part.Flags.HasFlag(ObjectFlags.Scripted) && IsModifiable(part, root))
+                        if (part.Flags.HasFlag(ObjectFlags.Scripted) && IsModifiable(part, root) && seen.Add(part.Id))
                         {
-                            parts.Add(part.Id);
+                            // Parts the radar has not named fall back to the clicked name, then the default prim name.
+                            var partName = ResolveObjectDisplayName(part.Id);
+                            parts.Add((part.Id, partName.Length > 0 ? partName : string.IsNullOrWhiteSpace(displayName) ? "Object" : displayName));
                         }
                     }
                 }
@@ -2350,29 +2391,54 @@ namespace LibFopSLop.Avalonia.ViewModels
                     return new ObjectScriptActionOutcome(0, 0, 0, 0);
                 }
 
-                var partIds = parts.ToList();
+                var (title, start) = action switch
+                {
+                    ObjectScriptAction.Reset => ("Reset Progress", "reset"),
+                    ObjectScriptAction.Start => ("Set Running Progress", "set running"),
+                    ObjectScriptAction.Stop => ("Set Not Running Progress", "set not running"),
+                    _ => ("Recompilation Progress", "recompile"),
+                };
+                var queue = new ScriptQueueViewModel(title);
+                LastScriptQueue = queue;
+                ScriptQueueStarted?.Invoke(this, queue);
+                queue.Add($"Starting {start} of {parts.Count} items.");
                 var token = _sessionLifetime.Token;
-                var results = await Task.WhenAll(partIds.Select(part => ApplyScriptActionToPartAsync(
-                    client,
-                    part,
-                    action,
-                    token))).ConfigureAwait(true);
-                var scripts = results.Sum(result => result.Scripts);
-                var applied = results.Sum(result => result.Applied);
+                IReadOnlyCollection<Guid>? contributorExperiences = null;
+                if (IsCompileAction(action))
+                {
+                    // startQueue: a script bound to an experience recompiles only for its contributors (GetCreatorExperiences).
+                    try
+                    {
+                        contributorExperiences = (await client.Experiences.GetCreatorAsync(token).ConfigureAwait(true)).ToHashSet();
+                    }
+                    catch (Exception error) when (error is HttpRequestException or InvalidOperationException or FormatException)
+                    {
+                        contributorExperiences = [];
+                    }
+                }
+
+                var scripts = 0;
+                var applied = 0;
+                Exception? firstError = null;
+                foreach (var (partId, partName) in parts)
+                {
+                    queue.Add($"Loading inventory for: {partName}");
+                    var result = await ApplyScriptActionToPartAsync(client, partId, action, queue, contributorExperiences, token).ConfigureAwait(true);
+                    scripts += result.Scripts;
+                    applied += result.Applied;
+                    firstError ??= result.Error;
+                }
+
+                queue.Finish();
                 var failed = scripts - applied;
-                var error = results.Select(result => result.Error).FirstOrDefault(candidate => candidate is not null);
-                var outcome = new ObjectScriptActionOutcome(
-                    partIds.Count,
-                    scripts,
-                    applied,
-                    failed,
-                    error?.Message);
+                var outcome = new ObjectScriptActionOutcome(parts.Count, scripts, applied, failed, firstError?.Message);
+                DiagnosticsHub.Record("script-queue", "Script queue finished.", new { action = action.ToString(), parts = parts.Count, scripts, applied, failed, messages = queue.Messages.ToArray() });
                 if (applied == 0)
                 {
                     AddSystemMessage(
-                        error is null
+                        firstError is null
                             ? $"No editable scripts on {displayName}."
-                            : $"Could not apply script action: {error.Message}",
+                            : $"Could not apply script action: {firstError.Message}",
                         ChatMessageKind.System);
                     return outcome;
                 }
@@ -2381,9 +2447,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                 {
                     ObjectScriptAction.Reset => "Reset",
                     ObjectScriptAction.Start => "Set running",
-                    _ => "Set not running",
+                    ObjectScriptAction.Stop => "Set not running",
+                    _ => "Recompiled",
                 };
-                var failure = failed > 0 ? $" ({failed} not editable)" : string.Empty;
+                var failure = failed > 0 ? $" ({failed} skipped or failed)" : string.Empty;
                 AddSystemMessage(
                     $"{verb} {applied} script(s) on {displayName}{failure}.",
                     ChatMessageKind.System);
@@ -2396,41 +2463,63 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        private static async Task<(int Scripts, int Applied, Exception? Error)> ApplyScriptActionToPartAsync(
+        internal static bool IsCompileAction(ObjectScriptAction action) =>
+            action is ObjectScriptAction.CompileMono or ObjectScriptAction.CompileLsl or ObjectScriptAction.CompileLslLuau or ObjectScriptAction.CompileLua;
+
+        /// <summary>The compile_target the menu passes for each Recompile entry (LLToolsSelectedScriptAction, llviewermenu.cpp:8142-8176).</summary>
+        internal static string CompileTarget(ObjectScriptAction action) => action switch
+        {
+            ObjectScriptAction.CompileMono => "mono",
+            ObjectScriptAction.CompileLslLuau => "lsl-luau",
+            ObjectScriptAction.CompileLua => "luau",
+            _ => "lsl2",
+        };
+
+        private async Task<(int Scripts, int Applied, Exception? Error)> ApplyScriptActionToPartAsync(
             SecondLifeClient client,
             Guid objectId,
             ObjectScriptAction action,
+            ScriptQueueViewModel queue,
+            IReadOnlyCollection<Guid>? contributorExperiences,
             CancellationToken token)
         {
             try
             {
-                var inventory = await client.Objects.GetInventoryAsync(objectId, token).ConfigureAwait(false);
+                var inventory = await client.Objects.GetInventoryAsync(objectId, token).ConfigureAwait(true);
                 // Asset type 10 is LSL source and 11 LSL bytecode (llcommon/llassettype.h);
                 // newer Lua scripts use the same source item with a compiler target.
                 var scripts = inventory.Items
                     .Where(item => item.Details.Item.AssetType is 10 or 11)
-                    .Select(item => item.Details.Item.Id)
-                    .Distinct()
+                    .DistinctBy(item => item.Details.Item.Id)
                     .ToList();
                 var applied = 0;
                 Exception? firstError = null;
-                foreach (var itemId in scripts)
+                foreach (var script in scripts)
                 {
+                    var itemId = script.Details.Item.Id;
+                    var name = script.Details.Item.Name;
                     try
                     {
                         switch (action)
                         {
                             case ObjectScriptAction.Reset:
-                                await client.Objects.RequestScriptResetAsync(objectId, itemId, token)
-                                    .ConfigureAwait(false);
+                                queue.Add("Resetting: " + name);
+                                await client.Objects.RequestScriptResetAsync(objectId, itemId, token).ConfigureAwait(true);
                                 break;
                             case ObjectScriptAction.Start:
-                                await client.Objects.SetScriptRunningAsync(objectId, itemId, true, token)
-                                    .ConfigureAwait(false);
+                                queue.Add("Running: " + name);
+                                await client.Objects.SetScriptRunningAsync(objectId, itemId, true, token).ConfigureAwait(true);
                                 break;
                             case ObjectScriptAction.Stop:
-                                await client.Objects.SetScriptRunningAsync(objectId, itemId, false, token)
-                                    .ConfigureAwait(false);
+                                queue.Add("Not running: " + name);
+                                await client.Objects.SetScriptRunningAsync(objectId, itemId, false, token).ConfigureAwait(true);
+                                break;
+                            default:
+                                if (await RecompileScriptAsync(client, objectId, script, action, queue, contributorExperiences, token).ConfigureAwait(true) == false)
+                                {
+                                    continue;
+                                }
+
                                 break;
                         }
 
@@ -2440,6 +2529,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     {
                         // The simulator enforces the same item-permission gate; one unwritable
                         // script must not stop the queue for the rest of the linkset.
+                        queue.Add($"{name}: {exception.Message}");
                         firstError ??= exception;
                     }
                 }
@@ -2448,8 +2538,115 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
             catch (Exception exception) when (token.IsCancellationRequested == false)
             {
+                queue.Add("Timeout: " + ResolveObjectDisplayName(objectId));
                 return (0, 0, exception);
             }
+        }
+
+        /// <summary>
+        /// LLFloaterCompileQueue::processScript (llcompilequeue.cpp:345-552): skip scripts the agent cannot modify and
+        /// copy, scripts bound to an experience the agent does not contribute to, and sources of the other language;
+        /// fetch the source, upload it with the chosen target and the script's experience (running), report the result.
+        /// </summary>
+        private async Task<bool> RecompileScriptAsync(
+            SecondLifeClient client,
+            Guid objectId,
+            ObjectInventoryItem script,
+            ObjectScriptAction action,
+            ScriptQueueViewModel queue,
+            IReadOnlyCollection<Guid>? contributorExperiences,
+            CancellationToken token)
+        {
+            var details = script.Details;
+            var name = details.Item.Name;
+            var target = CompileTarget(action);
+            if (action == ObjectScriptAction.CompileLua)
+            {
+                // "auto-luau" style: a Lua source recompiles as luau, an LSL source as lsl-luau.
+                target = IsLuaSource(details) ? "luau" : "lsl-luau";
+            }
+
+            if (CanModifyAndCopy(details) == false)
+            {
+                queue.Add($"Skipping: {name}(Permissions)");
+                return false;
+            }
+
+            var experience = await client.Objects.GetScriptExperienceAsync(objectId, details.Item.Id, token).ConfigureAwait(true) ?? Guid.Empty;
+            if (experience != Guid.Empty && contributorExperiences?.Contains(experience) != true)
+            {
+                var experienceName = _experienceRows.TryGetValue(experience, out var row) ? row.Name : experience.ToString("D");
+                queue.Add($"Skipping script {name} with Experience {experienceName}.");
+                return false;
+            }
+
+            if (IsLuaSource(details) != (target == "luau"))
+            {
+                queue.Add($"Skipping script \"{name}\" (cannot recompile to {target})");
+                return false;
+            }
+
+            var source = await client.Objects.GetScriptSourceAsync(objectId, details.Item.Id, token).ConfigureAwait(true);
+            var result = await client.Objects.UploadScriptAsync(objectId, details.Item.Id, source.Source, true, target, experience, token).ConfigureAwait(true);
+            if (result.Compiled)
+            {
+                queue.Add($"Compilation of \"{name}\" succeeded");
+                return true;
+            }
+
+            queue.Add($"Compilation of \"{name}\" failed:");
+            foreach (var line in result.Errors)
+            {
+                queue.Add(line.Replace("\n", string.Empty, StringComparison.Ordinal));
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// LLObjectSelection::getSelectedLinksetCost (llselectmgr.cpp:8069-8096) truncated to an integer: the summed
+        /// GetObjectCost linkset resource cost of the selected world roots (attachments have no land impact). Null when
+        /// the session is gone.
+        /// </summary>
+        public async Task<int?> GetSelectionLandImpactAsync(IReadOnlyList<Guid> rootIds)
+        {
+            if (_session.Client is not { } client)
+            {
+                return null;
+            }
+
+            var observed = client.Objects.GetObserved().ToDictionary(snapshot => snapshot.Id);
+            var roots = rootIds.Where(id => observed.TryGetValue(id, out var root) && root.ParentLocalId == 0).Distinct().ToList();
+            var total = 0f;
+            for (var start = 0; start < roots.Count; start += 16)
+            {
+                var chunk = roots.GetRange(start, Math.Min(16, roots.Count - start));
+                foreach (var cost in await client.Objects.GetServerCostsAsync(chunk).ConfigureAwait(true))
+                {
+                    if (chunk.Contains(cost.ObjectId))
+                    {
+                        total += cost.LinkedSetResourceCost;
+                    }
+                }
+            }
+
+            return (int)total;
+        }
+
+        /// <summary>The script subtype is the low byte of the item flags; SST_LUA is 1 (llinventorytype.h:155-160).</summary>
+        internal static bool IsLuaSource(InventoryItemDetails details) => ((details.Item.Flags ?? 0) & 0xFF) == 1;
+
+        /// <summary>allowModifyBy and allowCopyBy for the agent: owner bits when the agent owns it, else group, else everyone.</summary>
+        private bool CanModifyAndCopy(InventoryItemDetails details)
+        {
+            const uint modify = 0x4000;
+            const uint copy = 0x8000;
+            var mask = details.OwnerId == _selfId
+                ? details.OwnerMask
+                : details.IsGroupOwned == true || (details.GroupId is { } group && group != Guid.Empty && Groups.Any(member => member.GroupId == group))
+                    ? details.GroupMask
+                    : details.EveryoneMask;
+            return mask is { } bits && (bits & (modify | copy)) == (modify | copy);
         }
 
         /// <summary>Mutes one object by UUID (Object Mute, llviewermenu.cpp:3743+).</summary>
@@ -2622,6 +2819,47 @@ namespace LibFopSLop.Avalonia.ViewModels
                     ObjectDeRezDestination.SaveIntoAgentInventory,
                     cancellationToken: _sessionLifetime.Token).ConfigureAwait(true);
                 AddSystemMessage($"Requested a copy of {displayName}. Check your inventory.", ChatMessageKind.System);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        /// <summary>
+        /// ObjectProperties FromTaskID: the prim whose contents this object was rezzed from, or empty. The root's
+        /// properties carry it (LLSelectNode::mFromTaskID).
+        /// </summary>
+        public Guid ResolveFromTaskId(Guid rootId)
+        {
+            return _session.Client?.Objects.TryGetObservedById(rootId, out var snapshot) == true
+                ? snapshot.Properties?.FromTaskId ?? Guid.Empty
+                : Guid.Empty;
+        }
+
+        /// <summary>
+        /// Build > Object > Save Back to Object Contents (save_object_back_to_contents, llviewermenu.cpp:5195-5218):
+        /// DeRezObject DRD_SAVE_INTO_TASK_INVENTORY with the source prim as destination; the simulator replaces the
+        /// contents item and keeps the rezzed object. No confirmation, as in the official viewer.
+        /// </summary>
+        public async Task SaveObjectBackToContentsAsync(Guid rootId, string displayName)
+        {
+            var client = _session.Client;
+            var sourceTaskId = ResolveFromTaskId(rootId);
+            if (client is null || sourceTaskId == Guid.Empty)
+            {
+                return;
+            }
+
+            try
+            {
+                var transaction = await client.Objects.DeRezAsync(
+                    [rootId],
+                    ObjectDeRezDestination.SaveIntoTaskInventory,
+                    sourceTaskId,
+                    _sessionLifetime.Token).ConfigureAwait(true);
+                DiagnosticsHub.Record("save-back-to-contents", "Save back to object contents requested.", new { rootId, sourceTaskId, transaction });
+                AddSystemMessage($"Saving {displayName} back into the contents of the object it came from.", ChatMessageKind.System);
             }
             catch (Exception exception)
             {
@@ -3723,6 +3961,10 @@ namespace LibFopSLop.Avalonia.ViewModels
         Reset,
         Start,
         Stop,
+        CompileMono,
+        CompileLsl,
+        CompileLslLuau,
+        CompileLua,
     }
 
     /// <summary>Result of one bulk script action: parts read, script items found, applied and skipped, plus the first failure.</summary>

@@ -439,12 +439,11 @@ namespace LibFopSLop.Client
                     ? mute.Id == entry.Id && mute.Type != ObjectMuteType.ByName
                     : mute.Id == Guid.Empty && string.Equals(mute.Name, entry.Name, StringComparison.Ordinal);
 
-            if (_serverMutes.Any(Matches) == false)
-            {
-                return;
-            }
-
-            _serverMutes = _serverMutes.Select(mute => Matches(mute) ? entry : mute).ToArray();
+            // LLMuteList::add inserts a new entry into mMutes / mLegacyMutes (llmutelist.cpp:384-428), so the list a
+            // Blocked panel shows gains it at once rather than after the next MuteListUpdate download.
+            _serverMutes = _serverMutes.Any(Matches) == false
+                ? [.. _serverMutes, entry]
+                : _serverMutes.Select(mute => Matches(mute) ? entry : mute).ToArray();
         }
 
         private void ObserveMuteListNotifications(Packet packet, ulong regionHandle = 0)

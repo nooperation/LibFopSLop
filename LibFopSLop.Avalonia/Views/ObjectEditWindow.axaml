@@ -15,8 +15,14 @@
       <TextBlock Text="Edit object" FontSize="22" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
       <TextBlock x:Name="TargetText" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" />
       <TextBlock x:Name="InfoText" Classes="muted" TextWrapping="Wrap" />
-      <TextBlock x:Name="LandImpactText" TextWrapping="Wrap"
-                 AutomationProperties.Name="Selection land impact" />
+      <DockPanel>
+        <!-- llfloatertools.cpp: the land impact line links to the Object Weights floater ("More info"). -->
+        <Button DockPanel.Dock="Right" Classes="compact" Content="Weights…" Click="OnObjectWeightsClick" Margin="8,0,0,0"
+                ToolTip.Tip="Download, physics, server and display weights, land impact and LOD triangles"
+                AutomationProperties.Name="Open object weights" />
+        <TextBlock x:Name="LandImpactText" TextWrapping="Wrap" VerticalAlignment="Center"
+                   AutomationProperties.Name="Selection land impact" />
+      </DockPanel>
     </StackPanel>
 
     <StackPanel DockPanel.Dock="Bottom" Spacing="8" Margin="0,10,0,0">
@@ -249,12 +255,12 @@
                 </Grid>
                 <Grid ColumnDefinitions="90,90,90,90,110,110,110" ColumnSpacing="6">
                   <StackPanel><TextBlock Text="R" Classes="muted" /><TextBox x:Name="ColorRedBox" AutomationProperties.Name="Texture color red" /></StackPanel>
-                  <StackPanel><TextBlock Text="G" Classes="muted" /><TextBox x:Name="ColorGreenBox" AutomationProperties.Name="Texture color green" /></StackPanel>
-                  <StackPanel><TextBlock Text="B" Classes="muted" /><TextBox x:Name="ColorBlueBox" AutomationProperties.Name="Texture color blue" /></StackPanel>
-                  <StackPanel><TextBlock Text="A" Classes="muted" /><TextBox x:Name="ColorAlphaBox" AutomationProperties.Name="Texture alpha" /></StackPanel>
-                  <StackPanel><TextBlock Text="Glow" Classes="muted" /><TextBox x:Name="GlowBox" AutomationProperties.Name="Texture glow" /></StackPanel>
-                  <StackPanel><TextBlock Text="Shiny" Classes="muted" /><ComboBox x:Name="ShinyBox" AutomationProperties.Name="Texture shiny" /></StackPanel>
-                  <StackPanel><TextBlock Text="Bump" Classes="muted" /><ComboBox x:Name="BumpBox" AutomationProperties.Name="Texture bump" /></StackPanel>
+                  <StackPanel Grid.Column="1"><TextBlock Text="G" Classes="muted" /><TextBox x:Name="ColorGreenBox" AutomationProperties.Name="Texture color green" /></StackPanel>
+                  <StackPanel Grid.Column="2"><TextBlock Text="B" Classes="muted" /><TextBox x:Name="ColorBlueBox" AutomationProperties.Name="Texture color blue" /></StackPanel>
+                  <StackPanel Grid.Column="3"><TextBlock Text="A" Classes="muted" /><TextBox x:Name="ColorAlphaBox" AutomationProperties.Name="Texture alpha" /></StackPanel>
+                  <StackPanel Grid.Column="4"><TextBlock Text="Glow" Classes="muted" /><TextBox x:Name="GlowBox" AutomationProperties.Name="Texture glow" /></StackPanel>
+                  <StackPanel Grid.Column="5"><TextBlock Text="Shiny" Classes="muted" /><ComboBox x:Name="ShinyBox" AutomationProperties.Name="Texture shiny" /></StackPanel>
+                  <StackPanel Grid.Column="6"><TextBlock Text="Bump" Classes="muted" /><ComboBox x:Name="BumpBox" AutomationProperties.Name="Texture bump" /></StackPanel>
                 </Grid>
                 <WrapPanel Orientation="Horizontal">
                   <CheckBox x:Name="FullbrightCheck" Content="Fullbright" Margin="0,0,18,8"
@@ -276,6 +282,33 @@
                   <Button Content="Refresh face" Click="OnLoadFaceClick" AutomationProperties.Name="Refresh texture face" />
                 </StackPanel>
                 <TextBlock x:Name="TextureStatusText" Classes="muted" TextWrapping="Wrap" />
+              </StackPanel>
+            </Border>
+            <!-- MP1: the Texture panel's media row (LLPanelFace media controls + LLFloaterMediaSettings General tab). -->
+            <Border Classes="panel" Padding="12">
+              <StackPanel Spacing="8">
+                <TextBlock Text="Media on this face" FontWeight="SemiBold" />
+                <TextBlock x:Name="MediaInfoText" Classes="muted" TextWrapping="Wrap" />
+                <Grid ColumnDefinitions="120,*" RowDefinitions="Auto,Auto" RowSpacing="6" ColumnSpacing="6">
+                  <TextBlock Text="Home URL" VerticalAlignment="Center" Classes="muted" />
+                  <TextBox x:Name="MediaHomeUrlBox" Grid.Column="1" AutomationProperties.Name="Media home URL" />
+                  <TextBlock Grid.Row="1" Text="Current URL" VerticalAlignment="Center" Classes="muted" />
+                  <TextBox x:Name="MediaCurrentUrlBox" Grid.Row="1" Grid.Column="1" AutomationProperties.Name="Media current URL" />
+                </Grid>
+                <WrapPanel Orientation="Horizontal">
+                  <CheckBox x:Name="MediaAutoPlayCheck" Content="Auto play" Margin="0,0,18,4" AutomationProperties.Name="Media auto play" />
+                  <CheckBox x:Name="MediaAutoLoopCheck" Content="Auto loop" Margin="0,0,18,4" AutomationProperties.Name="Media auto loop" />
+                  <CheckBox x:Name="MediaAutoScaleCheck" Content="Auto scale" Margin="0,0,18,4" AutomationProperties.Name="Media auto scale" />
+                  <CheckBox x:Name="MediaAutoZoomCheck" Content="Auto zoom" Margin="0,0,18,4" AutomationProperties.Name="Media auto zoom" />
+                  <CheckBox x:Name="MediaFirstClickCheck" Content="First click interacts" Margin="0,0,18,4" AutomationProperties.Name="Media first click interacts" />
+                </WrapPanel>
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <Button x:Name="ApplyMediaButton" Content="Apply media" Click="OnApplyMediaClick" AutomationProperties.Name="Apply face media" />
+                  <Button x:Name="RemoveMediaButton" Content="Remove media" Click="OnRemoveMediaClick" AutomationProperties.Name="Remove face media" />
+                  <Button Content="Load media" Click="OnLoadMediaClick" AutomationProperties.Name="Load face media" />
+                </StackPanel>
+                <TextBlock x:Name="MediaStatusText" Classes="muted" TextWrapping="Wrap"
+                           AutomationProperties.LiveSetting="Polite" />
               </StackPanel>
             </Border>
           </StackPanel>

@@ -207,6 +207,24 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
+        /// <summary>A snapshot of the cached items of one source that match <paramref name="predicate"/> (runs under the lock).</summary>
+        public IReadOnlyList<InventoryItem> FindItems(InventorySource source, Func<InventoryItem, bool> predicate)
+        {
+            lock (_gate)
+            {
+                var results = new List<InventoryItem>();
+                foreach (var item in ItemsFor(source).Values)
+                {
+                    if (predicate(item))
+                    {
+                        results.Add(item);
+                    }
+                }
+
+                return results;
+            }
+        }
+
         /// <summary>Finds an inventory item that owns an asset UUID, which enables the UDP sound fallback.</summary>
         public bool TryGetItemByAssetId(Guid assetId, out InventoryItem item, out InventorySource source)
         {

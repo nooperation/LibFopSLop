@@ -25,9 +25,11 @@ namespace LibFopSLop.Tests
                 var request = await grid.Simulator.ExpectAsync(MessageId.UpdateMuteListEntry, token);
                 Assert.Equal(mutedAgent, new Guid(request.Body.AsSpan(32, 16), bigEndian: true));
                 var name = "Muted Resident";
-                Assert.Equal((byte)name.Length, request.Body[48]);
+                // addString sends the NUL terminator inside the variable field (llmutelist.cpp:480).
+                Assert.Equal((byte)(name.Length + 1), request.Body[48]);
                 Assert.Equal(name, Encoding.UTF8.GetString(request.Body.AsSpan(49, name.Length)));
-                var typeOffset = 49 + name.Length;
+                Assert.Equal(0, request.Body[49 + name.Length]);
+                var typeOffset = 49 + name.Length + 1;
                 Assert.Equal((int)ObjectMuteType.Agent, BinaryPrimitives.ReadInt32LittleEndian(request.Body.AsSpan(typeOffset)));
                 // Flag bits mean "allowed"; adding a new mute clears the requested channel bits: 0xF & ~0x8 = 0x7.
                 Assert.Equal(ObjectMuteFlags.All & ~ObjectMuteFlags.MuteObjectSounds, BinaryPrimitives.ReadUInt32LittleEndian(request.Body.AsSpan(typeOffset + 4)));
@@ -75,13 +77,16 @@ namespace LibFopSLop.Tests
                 var byName = await client.Chat.AddServerMuteAsync(Guid.Empty, "Blocked Name", ObjectMuteType.ByName, ObjectMuteFlags.DontMuteVoiceChat, token);
                 var byNamePacket = await grid.Simulator.ExpectAsync(MessageId.UpdateMuteListEntry, token);
                 Assert.Equal(Guid.Empty, new Guid(byNamePacket.Body.AsSpan(32, 16), bigEndian: true));
-                Assert.Equal("Blocked Name", Encoding.UTF8.GetString(byNamePacket.Body, 49, byNamePacket.Body[48]));
+                Assert.Equal("Blocked Name\0", Encoding.UTF8.GetString(byNamePacket.Body, 49, byNamePacket.Body[48]));
                 var byNameType = 49 + byNamePacket.Body[48];
                 Assert.Equal((int)ObjectMuteType.ByName, BinaryPrimitives.ReadInt32LittleEndian(byNamePacket.Body.AsSpan(byNameType)));
                 Assert.Equal(ObjectMuteFlags.DontMuteVoiceChat, BinaryPrimitives.ReadUInt32LittleEndian(byNamePacket.Body.AsSpan(byNameType + 4)));
                 Assert.Equal(byName, Assert.Single(client.Chat.AppliedServerMutes, item => item.Type == ObjectMuteType.ByName));
+                // A new entry joins the shown list at once (LLMuteList::add inserts into mLegacyMutes).
+                Assert.Equal(byName, Assert.Single(client.Chat.ServerMutes, item => item.Name == "Blocked Name"));
                 await client.Chat.RemoveServerMuteByNameAsync("Blocked Name", token);
                 var byNameRemove = await grid.Simulator.ExpectAsync(MessageId.RemoveMuteListEntry, token);
+                Assert.DoesNotContain(client.Chat.ServerMutes, item => item.Name == "Blocked Name");
                 Assert.Equal(Guid.Empty, new Guid(byNameRemove.Body.AsSpan(32, 16), bigEndian: true));
                 Assert.Equal("MuteListSelfUnsupported", (await Assert.ThrowsAsync<MuteListException>(() =>
                     client.Chat.AddServerMuteAsync(GridFixture.Agent, "Fixture Resident", ObjectMuteType.Agent, 0, token))).Code);
@@ -263,7 +268,7 @@ namespace LibFopSLop.Tests
                 await client.Chat.RemoveServerMuteByNameAsync("Legacy Name", token);
                 var legacyRemove = await grid.Simulator.ExpectAsync(MessageId.RemoveMuteListEntry, token);
                 Assert.Equal(Guid.Empty, new Guid(legacyRemove.Body.AsSpan(32, 16), bigEndian: true));
-                Assert.Equal((byte)11, legacyRemove.Body[48]);
+                Assert.Equal((byte)12, legacyRemove.Body[48]);
                 grid.Simulator.Send(MessageId.ChatFromSimulator, 209, NearbyObjectChat(legacyOwner, Guid.NewGuid(), "legacy after removal", senderName: "Legacy Name"), PacketFlags.None);
                 Assert.Equal("legacy after removal", (await ExpectEventAsync<NearbyChatEvent>(reader, _ => true)).Text);
             }

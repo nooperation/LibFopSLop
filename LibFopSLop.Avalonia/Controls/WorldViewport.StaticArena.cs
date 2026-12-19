@@ -426,6 +426,7 @@ namespace LibFopSLop.Avalonia.Controls
         private static bool IsMultiDrawable(WorldDrawBatch batch)
         {
             return batch.ModelObjectId == Guid.Empty
+                && batch.RenderShift == Vector3.Zero
                 && batch.IsTerrain == false
                 && batch.Material.IsWater == false;
         }

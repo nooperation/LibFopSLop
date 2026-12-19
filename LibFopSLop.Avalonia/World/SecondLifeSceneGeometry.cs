@@ -1913,21 +1913,29 @@ namespace LibFopSLop.Avalonia.World
                 {
                     var terrainByCoordinate = WorldSnapshotIndex.TerrainByCoordinate(scene);
                     var terrainComposition = new WorldTerrainCompositionResolver(scene);
+                    // Per-patch detail like LLPatchVertexArray's render-level table: near ground keeps 1 m vertices
+                    // while far patches coarsen, instead of flattening the ground under the camera whenever the draw
+                    // distance is large. Strides are resolved first so each patch can stitch to coarser neighbours.
+                    var terrainSteps = new Dictionary<(int X, int Y), int>(scene.Terrain.Count);
+                    foreach (var patch in scene.Terrain)
+                    {
+                        var patchCenter = new Vector3(
+                            patch.PatchX * patch.Size + patch.Size / 2f,
+                            patch.PatchY * patch.Size + patch.Size / 2f,
+                            0);
+                        var patchDistanceSquared = HorizontalDistanceSquared(cameraPosition, patchCenter);
+                        if (patchDistanceSquared <= maximumDistanceSquared)
+                        {
+                            terrainSteps[(patch.PatchX, patch.PatchY)] = TerrainDetailStepForDistance(MathF.Sqrt(patchDistanceSquared));
+                        }
+                    }
+
                     if (terrainCache is null)
                     {
                         foreach (var patch in scene.Terrain)
                         {
-                            var patchCenter = new Vector3(
-                                patch.PatchX * patch.Size + patch.Size / 2f,
-                                patch.PatchY * patch.Size + patch.Size / 2f,
-                                0);
-                            var patchDistanceSquared = HorizontalDistanceSquared(cameraPosition, patchCenter);
-                            if (patchDistanceSquared <= maximumDistanceSquared)
+                            if (terrainSteps.TryGetValue((patch.PatchX, patch.PatchY), out var patchStep))
                             {
-                                // Per-patch detail like LLPatchVertexArray's render-level table: near ground
-                                // keeps 1 m vertices while far patches coarsen, instead of flattening the
-                                // ground under the camera whenever the draw distance is large.
-                                var patchStep = TerrainDetailStepForDistance(MathF.Sqrt(patchDistanceSquared));
                                 var patchFirstVertex = vertices.Count;
                                 var patchFirstIndex = indices.Count;
                                 AddTerrain(
@@ -1937,30 +1945,26 @@ namespace LibFopSLop.Avalonia.World
                                     terrainByCoordinate,
                                     patchStep,
                                     terrainSlots[patch.RegionHandle],
-                                    terrainComposition.For(patch));
+                                    terrainComposition.For(patch),
+                                    ResolveTerrainEdgeSteps(patch, patchStep, terrainSteps));
                                 AddTerrainPickObject(vertices, indices, patchFirstVertex, patchFirstIndex, basePickObjects);
                             }
                         }
                     }
                     else
                     {
-                        var requests = new List<WorldTerrainPatchRequest>(scene.Terrain.Count);
+                        var requests = new List<WorldTerrainPatchRequest>(terrainSteps.Count);
                         foreach (var patch in scene.Terrain)
                         {
-                            var patchCenter = new Vector3(
-                                patch.PatchX * patch.Size + patch.Size / 2f,
-                                patch.PatchY * patch.Size + patch.Size / 2f,
-                                0);
-                            var patchDistanceSquared = HorizontalDistanceSquared(cameraPosition, patchCenter);
-                            if (patchDistanceSquared <= maximumDistanceSquared)
+                            if (terrainSteps.TryGetValue((patch.PatchX, patch.PatchY), out var patchStep))
                             {
-                                var patchStep = TerrainDetailStepForDistance(MathF.Sqrt(patchDistanceSquared));
                                 requests.Add(new WorldTerrainPatchRequest(
                                     patch,
                                     terrainByCoordinate,
                                     patchStep,
                                     terrainSlots[patch.RegionHandle],
-                                    terrainComposition.For(patch)));
+                                    terrainComposition.For(patch),
+                                    ResolveTerrainEdgeSteps(patch, patchStep, terrainSteps)));
                             }
                         }
 
@@ -3978,9 +3982,33 @@ namespace LibFopSLop.Avalonia.World
             IReadOnlyDictionary<(int X, int Y), WorldTerrainPatch> terrain,
             int detailStep,
             int materialSlot,
-            WorldTerrainComposition composition)
+            WorldTerrainComposition composition,
+            TerrainEdgeSteps edges = default)
         {
-            AppendTerrainGeometry(vertices, indices, BuildTerrainPatch(patch, terrain, detailStep, materialSlot, composition));
+            AppendTerrainGeometry(vertices, indices, BuildTerrainPatch(patch, terrain, detailStep, materialSlot, composition, edges));
+        }
+
+        /// <summary>
+        /// The render stride of each in-range neighbour that is coarser than <paramref name="patch"/>'s own; 0 where the
+        /// neighbour uses the same or a finer stride, is out of range or missing. See <see cref="TerrainEdgeSteps"/>.
+        /// </summary>
+        internal static TerrainEdgeSteps ResolveTerrainEdgeSteps(
+            WorldTerrainPatch patch,
+            int detailStep,
+            IReadOnlyDictionary<(int X, int Y), int> steps)
+        {
+            if (TerrainStitchEnabled == false)
+            {
+                return default;
+            }
+
+            return new TerrainEdgeSteps(
+                Coarser(patch.PatchX - 1, patch.PatchY),
+                Coarser(patch.PatchX + 1, patch.PatchY),
+                Coarser(patch.PatchX, patch.PatchY - 1),
+                Coarser(patch.PatchX, patch.PatchY + 1));
+
+            int Coarser(int x, int y) => steps.TryGetValue((x, y), out var step) && step > detailStep ? step : 0;
         }
 
         private static void AddTerrainPickObject(
@@ -4026,7 +4054,8 @@ namespace LibFopSLop.Avalonia.World
             IReadOnlyDictionary<(int X, int Y), WorldTerrainPatch> terrain,
             int detailStep,
             int materialSlot,
-            WorldTerrainComposition composition)
+            WorldTerrainComposition composition,
+            TerrainEdgeSteps edges = default)
         {
             var size = patch.Size;
             var hasEast = HasCompatibleTerrainPatch(terrain, patch.PatchX + 1, patch.PatchY, size);
@@ -4208,6 +4237,11 @@ namespace LibFopSLop.Avalonia.World
                 }
             }
 
+            if (edges.Any == true)
+            {
+                StitchTerrainEdges(patchVertices, localXCoordinates, localYCoordinates, patch, terrain, edges, hasEast, hasNorth, ref sampler);
+            }
+
             var indexIndex = 0;
             for (var y = 0; y < rowCount - 1; y++)
             {
@@ -4227,6 +4261,104 @@ namespace LibFopSLop.Avalonia.World
             }
 
             return new TerrainPatchGeometry(patchVertices, patchIndices);
+        }
+
+        /// <summary>A/B switch for terrain LOD stitching: LIBFOPSLOP_TERRAIN_STITCH=0 turns it off.</summary>
+        internal static readonly bool TerrainStitchEnabled = Environment.GetEnvironmentVariable("LIBFOPSLOP_TERRAIN_STITCH") != "0";
+
+        /// <summary>
+        /// Closes the cracks where this patch meets a coarser neighbour. Each patch picks its own stride from its distance
+        /// (<see cref="TerrainDetailStepForDistance"/>), so along a shared edge the finer patch has vertices the coarser one
+        /// skips; their sampled heights left T-junction gaps that showed the sky until the camera came close enough for
+        /// both patches to use the same stride. The official viewer draws a stitch strip that fans the finer row into the
+        /// coarser neighbour's vertices (llvosurfacepatch.cpp:387-575, 808-858); placing the in-between edge vertices on
+        /// the coarser edge's segments gives the same watertight edge without extra vertices, indices or draws.
+        /// </summary>
+        private static void StitchTerrainEdges(
+            WorldVertex[] vertices,
+            int[] localX,
+            int[] localY,
+            WorldTerrainPatch patch,
+            IReadOnlyDictionary<(int X, int Y), WorldTerrainPatch> terrain,
+            TerrainEdgeSteps edges,
+            bool hasEast,
+            bool hasNorth,
+            ref TerrainPatchSampler sampler)
+        {
+            var size = patch.Size;
+            var rowWidth = localX.Length;
+            var rowCount = localY.Length;
+            var originX = patch.PatchX * size;
+            var originY = patch.PatchY * size;
+            // A neighbour's coordinates along the shared edge run to its own last vertex: size when it has a patch
+            // beyond it on that axis, size - 1 otherwise (BuildTerrainPatch's maximumLocalX/Y).
+            if (edges.West > 0)
+            {
+                var maximum = HasCompatibleTerrainPatch(terrain, patch.PatchX - 1, patch.PatchY + 1, size) ? size : size - 1;
+                for (var row = 0; row < rowCount; row++)
+                {
+                    StitchVertex(vertices, row * rowWidth, localY[row], edges.West, maximum, originX, originY, alongX: false, ref sampler);
+                }
+            }
+
+            if (edges.East > 0 && hasEast == true)
+            {
+                var maximum = HasCompatibleTerrainPatch(terrain, patch.PatchX + 1, patch.PatchY + 1, size) ? size : size - 1;
+                for (var row = 0; row < rowCount; row++)
+                {
+                    StitchVertex(vertices, row * rowWidth + rowWidth - 1, localY[row], edges.East, maximum, originX + size, originY, alongX: false, ref sampler);
+                }
+            }
+
+            if (edges.South > 0)
+            {
+                var maximum = HasCompatibleTerrainPatch(terrain, patch.PatchX + 1, patch.PatchY - 1, size) ? size : size - 1;
+                for (var column = 0; column < rowWidth; column++)
+                {
+                    StitchVertex(vertices, column, localX[column], edges.South, maximum, originX, originY, alongX: true, ref sampler);
+                }
+            }
+
+            if (edges.North > 0 && hasNorth == true)
+            {
+                var maximum = HasCompatibleTerrainPatch(terrain, patch.PatchX + 1, patch.PatchY + 1, size) ? size : size - 1;
+                var rowStart = (rowCount - 1) * rowWidth;
+                for (var column = 0; column < rowWidth; column++)
+                {
+                    StitchVertex(vertices, rowStart + column, localX[column], edges.North, maximum, originX, originY + size, alongX: true, ref sampler);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Moves one edge vertex at <paramref name="along"/> (patch-local, along the edge) onto the coarser neighbour's
+        /// segment between its vertices at multiples of <paramref name="step"/> (and its last vertex at
+        /// <paramref name="maximum"/>). Vertices the neighbour shares keep their sampled height, which both patches agree on.
+        /// </summary>
+        private static void StitchVertex(
+            WorldVertex[] vertices,
+            int vertexIndex,
+            int along,
+            int step,
+            int maximum,
+            int edgeX,
+            int edgeY,
+            bool alongX,
+            ref TerrainPatchSampler sampler)
+        {
+            if (along % step == 0 || along >= maximum)
+            {
+                return;
+            }
+
+            var low = along / step * step;
+            var high = Math.Min(low + step, maximum);
+            var lowHeight = alongX ? sampler.Sample(edgeX + low, edgeY) : sampler.Sample(edgeX, edgeY + low);
+            var highHeight = alongX ? sampler.Sample(edgeX + high, edgeY) : sampler.Sample(edgeX, edgeY + high);
+            var height = lowHeight + ((highHeight - lowHeight) * (along - low) / (high - low));
+            ref var vertex = ref vertices[vertexIndex];
+            // Render space puts the Second Life height on Y (SecondLifeCoordinates.ToRenderPosition).
+            vertex = vertex with { Position = new Vector3(vertex.Position.X, height, vertex.Position.Z) };
         }
 
         /// <summary>

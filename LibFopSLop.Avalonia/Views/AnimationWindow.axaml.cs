@@ -17,15 +17,26 @@ namespace LibFopSLop.Avalonia.Views
             InitializeComponent();
         }
 
-        public AnimationWindow(MainViewModel owner, Guid itemId, string name, InventorySource source)
+        public AnimationWindow(MainViewModel owner, Guid itemId, string name, InventorySource source, bool? autoPlayLocally = null)
             : this()
         {
             _owner = owner;
             _viewModel = new AnimationWindowViewModel(owner, itemId, name, source);
             DataContext = _viewModel;
             Title = $"Animation — {name}";
-            Opened += async (_, _) => await _viewModel.LoadAsync();
+            Opened += async (_, _) =>
+            {
+                await _viewModel.LoadAsync();
+                if (autoPlayLocally is { } locally)
+                {
+                    await _viewModel.AutoPlayAsync(locally);
+                }
+            };
+            Closed += (_, _) => _viewModel.Dispose();
         }
+
+        /// <summary>The window's view model, for the diagnostics endpoint.</summary>
+        public AnimationWindowViewModel? ViewModel => _viewModel;
 
         private async void OnCopyItemIdClick(object? sender, RoutedEventArgs e)
         {

@@ -309,16 +309,7 @@ namespace LibFopSLop.Client
                     LlsdXml.MediaType,
                     null,
                     regionUnavailable: () => new ObjectException(operation + "RegionCapabilitiesUnavailable", objectId)).ConfigureAwait(false);
-                var response = InventoryAis.Map(reply.ReadLlsdXml());
-                if (InventoryAis.Field(response, "success") is not LlsdXml.Scalar<bool> success || success.Data == false)
-                {
-                    throw new ObjectException(operation + "Rejected", objectId)
-                    {
-                        Detail = InventoryAis.Field(response, "message") is LlsdXml.Scalar<string> message ? message.Data : null,
-                    };
-                }
-
-                Guid? expected = InventoryAis.Field(response, "item_id") is null ? null : InventoryAis.Id(response, "item_id");
+                var expected = ReadTaskInventoryCreation(reply, objectId, operation + "Rejected");
                 if (expected is { } returned && existing.Contains(returned) == true)
                 {
                     throw new ObjectException(operation + "ReturnedExistingItem", objectId);
@@ -333,8 +324,7 @@ namespace LibFopSLop.Client
                         var inventory = await ReadObjectInventoryAsync(objectId, stop.Token).ConfigureAwait(false);
                         var matches = inventory.Items.Where(item => existing.Contains(item.Details.Item.Id) == false
                             && (expected is null || item.Details.Item.Id == expected)
-                            && item.Details.Item.Name == name
-                            && item.Details.Item.Description == description
+                            && IsCreatedTaskItem(item.Details.Item, name, description)
                             && item.Details.Item.AssetType == assetType
                             && item.Details.Item.InventoryType == inventoryType
                             && item.Details.OwnerId == AgentId).ToArray();

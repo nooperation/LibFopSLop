@@ -12,13 +12,19 @@ namespace LibFopSLop.Client
             private ChangeMotion? _approach;
             private bool _slowApproach;
 
-            public Task QueueApproachAsync(Vector3 target, Quaternion rotation, IReadOnlyCollection<uint> seatLocalIds, CancellationToken token)
+            /// <summary>
+            /// Walks to a sit spot. The target is in the frame of <paramref name="targetRegionHandle"/> (the seat's
+            /// region; 0 = the agent's region) and is re-based every tick, so a seat across a border stays put when the
+            /// walk crosses it.
+            /// </summary>
+            public Task QueueApproachAsync(Vector3 target, Quaternion rotation, IReadOnlyCollection<uint> seatLocalIds, CancellationToken token, ulong targetRegionHandle = 0)
             {
                 var request = new ChangeMotion(MotionCommand.Approach, MovementControls.None, null, false, token, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously))
                 {
                     Target = target,
                     TargetRotation = rotation,
                     SeatLocalIds = seatLocalIds.ToHashSet(),
+                    TargetRegionHandle = targetRegionHandle,
                 };
                 return QueueMotionRequest(request);
             }
@@ -142,6 +148,15 @@ namespace LibFopSLop.Client
                 return QueueMotionRequest(request);
             }
 
+            /// <summary>The offset from <paramref name="to"/>'s origin to <paramref name="from"/>'s (region handles are global metres).</summary>
+            internal static Vector3 RegionOffset(ulong from, ulong to)
+            {
+                return new Vector3(
+                    (float)((double)((from >> 32) & 0xFFFF_FFFF) - (double)((to >> 32) & 0xFFFF_FFFF)),
+                    (float)((double)(from & 0xFFFF_FFFF) - (double)(to & 0xFFFF_FFFF)),
+                    0f);
+            }
+
             public Task ReleaseApproachAsync(CancellationToken owner, CancellationToken token)
             {
                 var request = new ChangeMotion(MotionCommand.ReleaseApproach, MovementControls.None, null, false, token, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously))
@@ -238,6 +253,12 @@ namespace LibFopSLop.Client
                         (float)(request.Target.X - originX),
                         (float)(request.Target.Y - originY),
                         request.Target.Z);
+                }
+                else if (request.TargetRegionHandle != 0
+                    && session._login?.RegionHandle is { } agentRegion and not 0
+                    && agentRegion != request.TargetRegionHandle)
+                {
+                    target += RegionOffset(request.TargetRegionHandle, agentRegion);
                 }
 
                 var direction = target - position;

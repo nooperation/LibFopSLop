@@ -42,8 +42,8 @@ namespace LibFopSLop.Protocol.Http
             var faces = new List<ObjectMediaEntry>(entries.Items.Count);
             foreach (var entry in entries.Items)
             {
-                // A face with no media entry at all comes back as LLSD undefined, which is the viewer's default entry.
-                faces.Add(entry is LlsdXml.Undefined ? new ObjectMediaEntry() : ObjectMediaEntry.Read(entry));
+                // A face with no media entry at all comes back as LLSD undefined (no media on that face).
+                faces.Add(entry is LlsdXml.Undefined ? ObjectMediaEntry.None : ObjectMediaEntry.Read(entry));
             }
 
             var version = ReadMediaVersion(map);
@@ -204,9 +204,37 @@ namespace LibFopSLop.Protocol.Http
             return map.Entries.GetValueOrDefault(ObjectMediaVersionKey) switch
             {
                 LlsdXml.Scalar<int> integer => integer.Data,
-                LlsdXml.Scalar<string> text when int.TryParse(text.Data, out var parsed) == true => parsed,
+                LlsdXml.Scalar<string> text => ParseMediaVersion(text.Data),
                 _ => 0,
             };
+        }
+
+        /// <summary>
+        /// The counter in a media version string "x-mv:NNNNNNNNNN/agent-uuid" (also the object's MediaUrl), as
+        /// LLTextureEntry::getVersionFromMediaVersionString reads it (lltextureentry.cpp:760-774); a bare number is
+        /// accepted too. Anything else is version 0.
+        /// </summary>
+        public static int ParseMediaVersion(string? version)
+        {
+            if (string.IsNullOrEmpty(version))
+            {
+                return 0;
+            }
+
+            var text = version.AsSpan();
+            const string prefix = "x-mv:";
+            var start = text.IndexOf(prefix, StringComparison.Ordinal);
+            if (start >= 0)
+            {
+                text = text[(start + prefix.Length)..];
+                var slash = text.IndexOf('/');
+                if (slash >= 0)
+                {
+                    text = text[..slash];
+                }
+            }
+
+            return int.TryParse(text, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var parsed) ? parsed : 0;
         }
     }
 }

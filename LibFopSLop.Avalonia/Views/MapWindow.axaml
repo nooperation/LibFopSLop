@@ -90,6 +90,8 @@
                  AutomationProperties.Name="Destination Z" />
         <Button Content="Teleport" Command="{Binding TeleportCommand}" MinWidth="100"
                 AutomationProperties.Name="Teleport to selected region" />
+        <Button Content="Stop tracking" Command="{Binding StopTrackingCommand}" Margin="8,0,0,0"
+                ToolTip.Tip="{Binding TrackingText}" AutomationProperties.Name="Stop tracking" />
         <Button Content="Close" IsCancel="True" Click="OnCloseClick" Margin="8,0,0,0" MinWidth="90" />
       </WrapPanel>
     </StackPanel>

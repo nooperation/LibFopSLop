@@ -1,0 +1,61 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        x:Class="LibFopSLop.Avalonia.Views.DebugSettingsWindow"
+        x:DataType="vm:DebugSettingsViewModel"
+        Title="Debug settings"
+        Width="760"
+        Height="560"
+        MinWidth="560"
+        MinHeight="380"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Debug settings">
+  <DockPanel Margin="12">
+    <StackPanel DockPanel.Dock="Top" Spacing="6" Margin="0,0,0,8">
+      <TextBox Text="{Binding Filter}" Watermark="Search settings" AutomationProperties.Name="Search settings" />
+      <CheckBox Content="Show changed settings only" IsChecked="{Binding ChangedOnly}" />
+    </StackPanel>
+    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
+      <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="80" />
+    </StackPanel>
+    <Grid ColumnDefinitions="280,12,*">
+      <ListBox x:Name="SettingsList" ItemsSource="{Binding Rows}" SelectedItem="{Binding Selected}"
+               AutomationProperties.Name="Settings">
+        <ListBox.ItemTemplate>
+          <DataTemplate x:DataType="vm:DebugSettingRow">
+            <DockPanel AutomationProperties.Name="{Binding Name}">
+              <TextBlock DockPanel.Dock="Left" Text="{Binding Marker}" Width="12" FontWeight="Bold" />
+              <TextBlock Text="{Binding Name}" Padding="0,1" />
+            </DockPanel>
+          </DataTemplate>
+        </ListBox.ItemTemplate>
+      </ListBox>
+      <ScrollViewer Grid.Column="2" AllowAutoHide="False" IsVisible="{Binding HasSelection}">
+        <StackPanel Spacing="8" Margin="0,0,8,0" DataContext="{Binding Selected}" x:DataType="vm:DebugSettingRow">
+          <SelectableTextBlock Text="{Binding Name}" FontSize="16" FontWeight="SemiBold" />
+          <TextBlock Classes="muted">
+            <Run Text="Type: " /><Run Text="{Binding TypeName}" />
+            <Run Text="   Default: " /><Run Text="{Binding DefaultText}" />
+          </TextBlock>
+          <TextBlock Text="{Binding Comment}" TextWrapping="Wrap" AutomationProperties.Name="Setting comment" />
+          <CheckBox x:Name="BoolEditor" Content="{Binding Name}" IsVisible="{Binding IsBoolean}"
+                    IsChecked="{Binding BoolValue, Mode=OneWay}" IsCheckedChanged="OnBoolChanged" />
+          <ComboBox x:Name="ChoiceEditor" ItemsSource="{Binding Choices}" SelectedItem="{Binding ValueText, Mode=OneWay}"
+                    IsVisible="{Binding IsChoice}" SelectionChanged="OnChoiceChanged" MinWidth="200"
+                    AutomationProperties.Name="Setting value" />
+          <DockPanel IsVisible="{Binding IsTextual}">
+            <Button DockPanel.Dock="Right" Content="Set" Click="OnSetClick" Margin="8,0,0,0" />
+            <TextBox x:Name="TextEditor" Text="{Binding $parent[Window].((vm:DebugSettingsViewModel)DataContext).EditText}"
+                     KeyDown="OnTextKeyDown" AutomationProperties.Name="Setting value" />
+          </DockPanel>
+          <Button Content="Reset to default" Click="OnResetClick" HorizontalAlignment="Left" />
+          <TextBlock Text="{Binding $parent[Window].((vm:DebugSettingsViewModel)DataContext).Status}" Classes="muted"
+                     TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+          <TextBlock Classes="muted" TextWrapping="Wrap"
+                     Text="Changes save at once. Settings read only at startup take effect after a restart." />
+        </StackPanel>
+      </ScrollViewer>
+    </Grid>
+  </DockPanel>
+</Window>

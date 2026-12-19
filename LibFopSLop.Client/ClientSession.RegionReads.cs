@@ -20,6 +20,20 @@ namespace LibFopSLop.Client
             return parcelId;
         }
 
+        /// <summary>
+        /// Resolves the parcel id at a position in any region (a landmark's place) through this region's
+        /// RemoteParcelRequest: LLRemoteParcelInfoProcessor posts the target region id and handle, not ours.
+        /// </summary>
+        public async Task<Guid> GetRemoteParcelIdAsync(Guid regionId, ulong regionHandle, Vector3 position, CancellationToken token)
+        {
+            var context = GetRegionContext();
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
+            var parcelId = await _services.CapabilitiesHttp!.GetParcelIdAsync(context.Grants, regionId, position, regionHandle, stop.Token)
+                .ConfigureAwait(false);
+            stop.Token.ThrowIfCancellationRequested();
+            return parcelId;
+        }
+
         /// <summary>Reads the LandResources answer for a parcel.</summary>
         public async Task<LandResourceDocuments> GetLandResourcesAsync(Guid parcelId, CancellationToken token)
         {

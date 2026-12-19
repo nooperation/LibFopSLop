@@ -1,0 +1,95 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        x:Class="LibFopSLop.Avalonia.Views.ObjectWeightsWindow"
+        x:DataType="vm:ObjectWeightsViewModel"
+        Title="Object Weights"
+        Width="300"
+        SizeToContent="Height"
+        CanResize="False"
+        WindowStartupLocation="CenterOwner"
+        ShowActivated="False"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Object Weights">
+  <StackPanel Margin="12" Spacing="2">
+      <TextBlock Text="SELECTED" FontWeight="SemiBold" Margin="0,8,0,2" AutomationProperties.HeadingLevel="2" />
+      <DockPanel AutomationProperties.Name="Objects">
+        <TextBlock DockPanel.Dock="Right" Text="{Binding Objects}" FontWeight="SemiBold" AutomationProperties.Name="Objects value" />
+        <TextBlock Text="Objects" />
+      </DockPanel>
+      <DockPanel AutomationProperties.Name="Prims">
+        <TextBlock DockPanel.Dock="Right" Text="{Binding Prims}" FontWeight="SemiBold" AutomationProperties.Name="Prims value" />
+        <TextBlock Text="Prims" />
+      </DockPanel>
+      <TextBlock Text="WEIGHTS OF SELECTED" FontWeight="SemiBold" Margin="0,8,0,2" AutomationProperties.HeadingLevel="2" />
+      <DockPanel AutomationProperties.Name="Download">
+        <TextBlock DockPanel.Dock="Right" Text="{Binding Download}" FontWeight="SemiBold" AutomationProperties.Name="Download value" />
+        <TextBlock Text="Download" />
+      </DockPanel>
+      <DockPanel AutomationProperties.Name="Physics">
+        <TextBlock DockPanel.Dock="Right" Text="{Binding Physics}" FontWeight="SemiBold" AutomationProperties.Name="Physics value" />
+        <TextBlock Text="Physics" />
+      </DockPanel>
+      <DockPanel AutomationProperties.Name="Server">
+        <TextBlock DockPanel.Dock="Right" Text="{Binding Server}" FontWeight="SemiBold" AutomationProperties.Name="Server value" />
+        <TextBlock Text="Server" />
+      </DockPanel>
+      <DockPanel AutomationProperties.Name="Display">
+        <TextBlock DockPanel.Dock="Right" Text="{Binding Display}" FontWeight="SemiBold" AutomationProperties.Name="Display value" />
+        <TextBlock Text="Display" />
+      </DockPanel>
+      <TextBlock Text="LAND IMPACTS" FontWeight="SemiBold" Margin="0,8,0,2" AutomationProperties.HeadingLevel="2" />
+      <DockPanel AutomationProperties.Name="Selected">
+        <TextBlock DockPanel.Dock="Right" Text="{Binding SelectedImpact}" FontWeight="SemiBold" AutomationProperties.Name="Selected value" />
+        <TextBlock Text="Selected" />
+      </DockPanel>
+      <DockPanel AutomationProperties.Name="Rezzed on land">
+        <TextBlock DockPanel.Dock="Right" Text="{Binding RezzedOnLand}" FontWeight="SemiBold" AutomationProperties.Name="Rezzed on land value" />
+        <TextBlock Text="Rezzed on land" />
+      </DockPanel>
+      <DockPanel AutomationProperties.Name="Remaining capacity">
+        <TextBlock DockPanel.Dock="Right" Text="{Binding RemainingCapacity}" FontWeight="SemiBold" AutomationProperties.Name="Remaining capacity value" />
+        <TextBlock Text="Remaining capacity" />
+      </DockPanel>
+      <DockPanel AutomationProperties.Name="Total capacity">
+        <TextBlock DockPanel.Dock="Right" Text="{Binding TotalCapacity}" FontWeight="SemiBold" AutomationProperties.Name="Total capacity value" />
+        <TextBlock Text="Total capacity" />
+      </DockPanel>
+      <TextBlock Text="RENDERING INFO" FontWeight="SemiBold" Margin="0,8,0,2" AutomationProperties.HeadingLevel="2" />
+      <DockPanel AutomationProperties.Name="LOD (Level of detail)">
+        <TextBlock DockPanel.Dock="Right" Text="{Binding LodLevel}" FontWeight="SemiBold" AutomationProperties.Name="LOD (Level of detail) value" />
+        <TextBlock Text="LOD (Level of detail)" />
+      </DockPanel>
+      <DockPanel AutomationProperties.Name="Triangles Shown">
+        <TextBlock DockPanel.Dock="Right" Text="{Binding TrianglesShown}" FontWeight="SemiBold" AutomationProperties.Name="Triangles Shown value" />
+        <TextBlock Text="Triangles Shown" />
+      </DockPanel>
+      <DockPanel AutomationProperties.Name="Pixel Area">
+        <TextBlock DockPanel.Dock="Right" Text="{Binding PixelArea}" FontWeight="SemiBold" AutomationProperties.Name="Pixel Area value" />
+        <TextBlock Text="Pixel Area" />
+      </DockPanel>
+      <TextBlock Text="LOD INFO" FontWeight="SemiBold" Margin="0,8,0,2" AutomationProperties.HeadingLevel="2" />
+      <DockPanel AutomationProperties.Name="High triangles">
+        <TextBlock DockPanel.Dock="Right" Text="{Binding HighTriangles}" FontWeight="SemiBold" AutomationProperties.Name="High triangles value" />
+        <TextBlock Text="High triangles" />
+      </DockPanel>
+      <DockPanel AutomationProperties.Name="Medium triangles">
+        <TextBlock DockPanel.Dock="Right" Text="{Binding MediumTriangles}" FontWeight="SemiBold" AutomationProperties.Name="Medium triangles value" />
+        <TextBlock Text="Medium triangles" />
+      </DockPanel>
+      <DockPanel AutomationProperties.Name="Low triangles">
+        <TextBlock DockPanel.Dock="Right" Text="{Binding LowTriangles}" FontWeight="SemiBold" AutomationProperties.Name="Low triangles value" />
+        <TextBlock Text="Low triangles" />
+      </DockPanel>
+      <DockPanel AutomationProperties.Name="Lowest triangles">
+        <TextBlock DockPanel.Dock="Right" Text="{Binding LowestTriangles}" FontWeight="SemiBold" AutomationProperties.Name="Lowest triangles value" />
+        <TextBlock Text="Lowest triangles" />
+      </DockPanel>
+    <TextBlock Text="{Binding Status}" Classes="muted" TextWrapping="Wrap" Margin="0,8,0,0"
+               AutomationProperties.LiveSetting="Polite" />
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,8,0,0">
+      <Button Content="Refresh" Click="OnRefreshClick" AutomationProperties.Name="Refresh object weights" />
+      <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="70" />
+    </StackPanel>
+  </StackPanel>
+</Window>

@@ -47,6 +47,12 @@ namespace LibFopSLop.Client
             return _client.GetConnectedSession().GetAgentExperiencesAsync(cancellationToken);
         }
 
+        /// <summary>Reads the owned experiences (AgentExperiences) and whether the service offers acquiring one.</summary>
+        public Task<Protocol.Http.GridHttp.AgentExperienceAcquireResult> GetAgentStateAsync(CancellationToken cancellationToken = default)
+        {
+            return _client.GetConnectedSession().GetAgentExperienceStateAsync(cancellationToken);
+        }
+
         /// <summary>Reads the experiences this resident administers (GetAdminExperiences).</summary>
         public Task<IReadOnlyList<Guid>> GetAdminAsync(CancellationToken cancellationToken = default)
         {

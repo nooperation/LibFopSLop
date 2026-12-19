@@ -81,5 +81,46 @@ namespace LibFopSLop.Avalonia.Tests
             Assert.Equal(9u, kept);
             Assert.False(ids.TryGet(Neighbour, 9, out _));
         }
+
+        [Fact]
+        public void AnAvatarThatChangedRegionKeepsItsSceneIdForItsNewSimulatorId()
+        {
+            var ids = new WorldSceneLocalIds();
+            var avatar = ids.Map(Current, 40, Current);
+
+            var crossed = ids.MapPreferring(Neighbour, 900, Current, avatar);
+
+            Assert.Equal(avatar, crossed);
+            // Attachments from the new region name the new simulator id as their parent.
+            Assert.Equal(avatar, ids.Map(Neighbour, 900, Current));
+            Assert.Equal(avatar, ids.Map(Current, 40, Current));
+        }
+
+        [Fact]
+        public void MapPreferringKeepsAnExistingMappingAndIgnoresUnknownPreferences()
+        {
+            var ids = new WorldSceneLocalIds();
+            var mapped = ids.Map(Neighbour, 900, Current);
+            var other = ids.Map(Current, 40, Current);
+
+            Assert.Equal(mapped, ids.MapPreferring(Neighbour, 900, Current, other));
+            Assert.Equal(41u, ids.MapPreferring(Current, 41, Current, 12345));
+        }
+
+        [Fact]
+        public void RetainRegionsKeepsAnIdSharedWithAKeptRegion()
+        {
+            var ids = new WorldSceneLocalIds();
+            var avatar = ids.Map(Neighbour, 40, Current);
+            ids.MapPreferring(Current, 900, Current, avatar);
+
+            ids.RetainRegions(handle => handle == Current);
+
+            // The shared id is still in use, so a new object cannot be given it.
+            var next = ids.Map(Neighbour, 41, Current);
+            Assert.NotEqual(avatar, next);
+            Assert.True(ids.TryGet(Current, 900, out var kept));
+            Assert.Equal(avatar, kept);
+        }
     }
 }

@@ -111,6 +111,26 @@ namespace LibFopSLop.Avalonia.Controls
         /// left click is touch-only — Disabled consumes the click, everything else falls through to the
         /// grab/touch path. Typed Sit/Pay/Buy/Open/Zoom actions are offered from the right-click menu.
         /// </summary>
+        /// <summary>The media click (handleMediaClick runs before click actions); mouselook presses never reach it.</summary>
+        private bool TryPerformMediaClick(Point position)
+        {
+            if (_mouselookMode || MediaFaceClicked is not { } handler)
+            {
+                return false;
+            }
+
+            // The pick is memoized per pointer position, so the click-action and grab picks that follow reuse it.
+            if (TryPickForLeftClick(position, out var objectId, out _, out _, out var surface) == false
+                || objectId == Guid.Empty
+                || surface is not { FaceIndex: >= 0 } face)
+            {
+                handler(Guid.Empty, -1);
+                return false;
+            }
+
+            return handler(objectId, face.FaceIndex);
+        }
+
         private bool TryPerformClickAction(Point position)
         {
             LastClickAction = null;
@@ -517,6 +537,7 @@ namespace LibFopSLop.Avalonia.Controls
         protected override void OnPointerExited(PointerEventArgs e)
         {
             base.OnPointerExited(e);
+            _lookAtPointerInside = false;
             _grabFailureCursorShown = false;
             if (_hoverCursor != StandardCursorType.Arrow)
             {

@@ -209,10 +209,11 @@ namespace LibFopSLop.Client
                 }
             }
 
-            // The viewer assembles each vector from the components present and leaves the rest zero.
-            AddMissingVectorComponents(rows, touchedPosition, CameraPropertyType.PositionX);
-            AddMissingVectorComponents(rows, touchedFocus, CameraPropertyType.FocusX);
-            AddMissingVectorComponents(rows, touchedFocusOffset, CameraPropertyType.FocusOffsetX);
+            // The viewer builds each vector fresh per message from the components present and leaves the rest zero
+            // (process_set_follow_cam_properties, llviewermessage.cpp:4282-4389), replacing the whole vector.
+            ZeroMissingVectorComponents(rows, known, touchedPosition, CameraPropertyType.PositionX);
+            ZeroMissingVectorComponents(rows, known, touchedFocus, CameraPropertyType.FocusX);
+            ZeroMissingVectorComponents(rows, known, touchedFocusOffset, CameraPropertyType.FocusOffsetX);
 
             if (changed == false)
             {
@@ -224,7 +225,7 @@ namespace LibFopSLop.Client
             _events.TryWrite(new CameraFollowPropertiesEvent(sourceId, merged));
         }
 
-        private static void AddMissingVectorComponents(List<CameraProperty> rows, bool touched, int firstType)
+        private static void ZeroMissingVectorComponents(List<CameraProperty> rows, SimCameraProperty[] packet, bool touched, int firstType)
         {
             if (touched == false)
             {
@@ -233,7 +234,17 @@ namespace LibFopSLop.Client
 
             for (var type = firstType; type < firstType + 3; type++)
             {
-                if (rows.Any(item => item.Type == type) == false)
+                if (packet.Any(item => item.Type == type))
+                {
+                    continue;
+                }
+
+                var index = rows.FindIndex(item => item.Type == type);
+                if (index >= 0)
+                {
+                    rows[index] = new CameraProperty(type, 0);
+                }
+                else
                 {
                     rows.Add(new CameraProperty(type, 0));
                 }

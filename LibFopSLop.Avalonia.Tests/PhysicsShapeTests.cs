@@ -122,6 +122,17 @@ public sealed class PhysicsShapeTests
     private static PhysicsShapeSpec Determine(WorldVolumeMeshBuilder.VolumeParams volume, Vector3 scale) =>
         SecondLifePhysicsShapes.Determine(volume, scale, isMesh: false, isSculpt: false, hasDecomposition: false, forceConvex: false);
 
+    [Fact]
+    public void VolumeFaceCountMatchesThePrimTextureEntryCount()
+    {
+        // LLVolume face counts for the default prims (one TE per volume face).
+        Assert.Equal(6, WorldVolumeMeshBuilder.VolumeFaceCount(Object(new WorldPrimitiveParameters(), Vector3.One)));
+        Assert.Equal(7, WorldVolumeMeshBuilder.VolumeFaceCount(Object(new WorldPrimitiveParameters { ProfileHollow = 25000 }, Vector3.One)));
+        Assert.Equal(3, WorldVolumeMeshBuilder.VolumeFaceCount(Object(new WorldPrimitiveParameters(), Vector3.One) with { Shape = WorldPrimitiveShape.Cylinder }));
+        Assert.Equal(1, WorldVolumeMeshBuilder.VolumeFaceCount(Object(new WorldPrimitiveParameters(), Vector3.One) with { Shape = WorldPrimitiveShape.Sphere }));
+        Assert.Equal(0, WorldVolumeMeshBuilder.VolumeFaceCount(Object(new WorldPrimitiveParameters(), Vector3.One) with { Shape = WorldPrimitiveShape.Avatar }));
+    }
+
     private static WorldSceneObject Object(WorldPrimitiveParameters parameters, Vector3 scale) =>
         new(Guid.NewGuid(), 1, 0, Vector3.Zero, Quaternion.Identity, scale, WorldPrimitiveShape.Box, Vector4.One)
         {

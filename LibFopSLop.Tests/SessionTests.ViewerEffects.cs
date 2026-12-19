@@ -292,6 +292,53 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task LookAtTimeoutsFreeTheSlotAndIdleOutranksConversation()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                await grid.Simulator.ExpectAsync(MessageId.ViewerEffect, token);
+
+                // Hover (priority 4, 1 s timeout) blocks Idle (priority 1) while it lasts.
+                var selfOffset = new Vector3(2f, 0f, 0f);
+                Assert.True(client.Effects.TryLookAt(ViewerEffectLookAtTarget.Hover, GridFixture.Agent, selfOffset, out var hover, token));
+                await hover;
+                var hoverPacket = await grid.Simulator.ExpectAsync(MessageId.ViewerEffect, token);
+                Assert.True(SimMessages.TryReadViewerEffects(hoverPacket.Body, 8, out var hoverRows));
+                Assert.Equal(1f, Assert.Single(hoverRows).Duration);
+                Assert.False(client.Effects.TryLookAt(ViewerEffectLookAtTarget.Idle, GridFixture.Agent, selfOffset, out _, token));
+                Assert.False(client.Effects.ExpireLookAt(out _, token));
+
+                // After the timeout the effect clears with the NONE row (LLHUDEffectLookAt::update).
+                await Task.Delay(1150, token);
+                Assert.True(client.Effects.ExpireLookAt(out var expired, token));
+                await expired;
+                var clearPacket = await grid.Simulator.ExpectAsync(MessageId.ViewerEffect, token);
+                Assert.True(SimMessages.TryReadViewerEffects(clearPacket.Body, 8, out var clearRows));
+                Assert.True(SimMessages.TryReadLookAtEffectData(Assert.Single(clearRows).TypeData, out _, out _, out _, out _, out _, out var clearType));
+                Assert.Equal(SimMessages.LookAtTargetNone, clearType);
+                Assert.Equal(ViewerEffectLookAtTarget.None, client.Effects.LookAtTarget);
+
+                // Idle is accepted now, with its 3 s timeout, and outranks Conversation (priority 0).
+                Assert.True(client.Effects.TryLookAt(ViewerEffectLookAtTarget.Idle, GridFixture.Agent, selfOffset, out var idle, token));
+                await idle;
+                var idlePacket = await grid.Simulator.ExpectAsync(MessageId.ViewerEffect, token);
+                Assert.True(SimMessages.TryReadViewerEffects(idlePacket.Body, 8, out var idleRows));
+                Assert.Equal(3f, Assert.Single(idleRows).Duration);
+                Assert.False(client.Effects.TryLookAt(ViewerEffectLookAtTarget.Conversation, Guid.NewGuid(), Vector3.Zero, out _, token));
+                Assert.Equal(ViewerEffectLookAtTarget.Idle, client.Effects.LookAtTarget);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task LookAtSendsGlobalTargetsKeepsTheIdAndHonorsPriority()
         {
             using var deadline = Watchdog();

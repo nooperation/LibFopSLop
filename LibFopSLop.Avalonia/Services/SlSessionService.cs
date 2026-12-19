@@ -24,6 +24,7 @@ namespace LibFopSLop.Avalonia.Services
         private readonly DispatcherTimer _avatarDispatchTimer;
         private readonly DispatcherTimer _objectDispatchTimer;
         private long _coalescedObjectUpdates;
+        private long _objectAdds;
         private long _objectFlushBudgetHits;
         private long _deferredObjectUpdates;
         private long _subscriptionFaults;
@@ -52,6 +53,9 @@ namespace LibFopSLop.Avalonia.Services
 
         /// <summary>Update events superseded in the pending object queue by a newer event for the same object.</summary>
         public long CoalescedObjectUpdates => Interlocked.Read(ref _coalescedObjectUpdates);
+
+        /// <summary>Object rows the library reported as new since login; a resent region shows up as a burst.</summary>
+        public long ObjectAdds => Interlocked.Read(ref _objectAdds);
 
         /// <summary>Flushes that stopped at the time budget with updates still queued for the next tick.</summary>
         public long ObjectFlushBudgetHits => Interlocked.Read(ref _objectFlushBudgetHits);
@@ -534,6 +538,7 @@ namespace LibFopSLop.Avalonia.Services
             Subscribe<ParcelPropertiesReceivedEvent>(client, token);
             Subscribe<ParcelInfoReceivedEvent>(client, token);
             Subscribe<SimStatsReceivedEvent>(client, token);
+            Subscribe<ExperienceLogReceivedEvent>(client, token);
             Subscribe<WorldTimeReceivedEvent>(client, token);
             Subscribe<RegionEconomyEvent>(client, token);
 
@@ -554,6 +559,9 @@ namespace LibFopSLop.Avalonia.Services
             Subscribe<SoundPreloadRequestedEvent>(client, token, capacity: 256);
             Subscribe<AvatarSeatedEvent>(client, token);
             Subscribe<AvatarSitResponseEvent>(client, token);
+            Subscribe<CameraFollowPropertiesEvent>(client, token);
+            Subscribe<CameraFollowActiveEvent>(client, token);
+            Subscribe<CameraFollowClearedEvent>(client, token);
             Subscribe<AvatarSeatingUnconfirmedEvent>(client, token);
             Subscribe<HomeLocationUpdatedEvent>(client, token);
         }
@@ -586,6 +594,11 @@ namespace LibFopSLop.Avalonia.Services
 
                     if (clientEvent is ObjectChangedEvent objectChanged)
                     {
+                        if (objectChanged.Change == SceneChange.Added)
+                        {
+                            Interlocked.Increment(ref _objectAdds);
+                        }
+
                         // Last-wins per object: intermediate terse states are not needed for rendering.
                         if (_pendingObjectChanges.Enqueue(objectChanged, GetObjectPriority(client, objectChanged.Object)))
                         {
@@ -595,11 +608,9 @@ namespace LibFopSLop.Avalonia.Services
                         continue;
                     }
 
-                    if (clientEvent is SceneClearedEvent or RegionEnteredEvent)
-                    {
-                        _pendingAvatarChanges.Clear();
-                        _pendingObjectChanges.Clear();
-                    }
+                    // Pending changes are not dropped on a region change: the render handlers convert each against the
+                    // scene's frame when applied and ignore regions that are no longer streamed, and after a walking
+                    // crossing the destination does not resend what its child agent already received.
 
                     Dispatcher.UIThread.Post(
                         () => ClientEventReceived?.Invoke(this, clientEvent),

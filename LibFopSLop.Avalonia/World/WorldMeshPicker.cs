@@ -638,7 +638,9 @@ namespace LibFopSLop.Avalonia.World
         /// (CLICK_ACTION_IGNORE, llvovolume.cpp:4758-4761). Fully transparent faces and texels are
         /// skipped unless <paramref name="pickTransparent"/> is set: left clicks take both a
         /// transparent and a visible pick, while right clicks refuse transparents
-        /// (lltoolpie.cpp:118-193, llvovolume.cpp:4847-4885).
+        /// (lltoolpie.cpp:118-193, llvovolume.cpp:4847-4885). <paramref name="alwaysPickTransparent"/> names
+        /// objects whose transparent faces are picked anyway: a selectable reflection probe is always picked
+        /// transparent (llspatialpartition.cpp:3766). It is asked only for a transparent face.
         /// </summary>
         public static bool TryPickSurface(
             WorldMesh mesh,
@@ -647,7 +649,8 @@ namespace LibFopSLop.Avalonia.World
             bool includeTerrain = false,
             Func<Guid, Matrix4x4>? modelTransform = null,
             Func<Guid, bool>? ignoreObject = null,
-            bool pickTransparent = false)
+            bool pickTransparent = false,
+            Func<Guid, bool>? alwaysPickTransparent = null)
         {
             ArgumentNullException.ThrowIfNull(mesh);
             pick = default;
@@ -673,6 +676,11 @@ namespace LibFopSLop.Avalonia.World
             // asking the scene (a dictionary lookup) once per triangle.
             var lastFilteredObjectId = Guid.Empty;
             var lastFilteredObjectIgnored = false;
+
+            bool PicksTransparent(Guid objectId)
+            {
+                return pickTransparent || (alwaysPickTransparent is not null && objectId != Guid.Empty && alwaysPickTransparent(objectId));
+            }
 
             bool IsIgnoredForPick(Guid objectId)
             {
@@ -890,7 +898,7 @@ namespace LibFopSLop.Avalonia.World
                 // A fully transparent face is not pickable unless the tool asks for transparent
                 // hits (llvovolume.cpp:4847-4851); the left-click transparent pick does.
                 var transparentFace = material is not null && material.Color.W <= 0f;
-                if (pickTransparent == false && transparentFace)
+                if (PicksTransparent(first.ObjectId) == false && transparentFace)
                 {
                     return;
                 }
@@ -920,7 +928,7 @@ namespace LibFopSLop.Avalonia.World
                     && transparentFace == false
                     && IsPickMaskOpaque(material, uv, mesh.Textures) == false)
                 {
-                    if (pickTransparent == false)
+                    if (PicksTransparent(first.ObjectId) == false)
                     {
                         return;
                     }
@@ -993,7 +1001,7 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 var transparentFace = material is not null && material.Color.W <= 0f;
-                if (pickTransparent == false && transparentFace)
+                if (PicksTransparent(firstObjectId) == false && transparentFace)
                 {
                     return;
                 }
@@ -1016,7 +1024,7 @@ namespace LibFopSLop.Avalonia.World
                     && transparentFace == false
                     && IsPickMaskOpaque(material, uv, mesh.Textures) == false)
                 {
-                    if (pickTransparent == false)
+                    if (PicksTransparent(firstObjectId) == false)
                     {
                         return;
                     }

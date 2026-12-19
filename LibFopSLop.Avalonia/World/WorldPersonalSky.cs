@@ -148,6 +148,11 @@ namespace LibFopSLop.Avalonia.World
         /// <summary>The control value for <paramref name="id"/> (refresh(), :160-212), using the renderer's defaults for absent keys.</summary>
         public static float Get(LlsdXml.Map frame, string id)
         {
+            if (TrySplitDensityId(id, out var profileKey, out var term))
+            {
+                return ReadDensityTerm(frame, profileKey, term);
+            }
+
             switch (id)
             {
                 case "glow_size":
@@ -169,6 +174,11 @@ namespace LibFopSLop.Avalonia.World
         /// <summary>Applies one control change the way the matching on*Changed handler does (:258-470).</summary>
         public static LlsdXml.Map Set(LlsdXml.Map frame, string id, float value)
         {
+            if (TrySplitDensityId(id, out var profileKey, out var changedTerm))
+            {
+                return WriteDensityProfile(frame, profileKey, changedTerm, value);
+            }
+
             switch (id)
             {
                 case "glow_size":
@@ -192,9 +202,119 @@ namespace LibFopSLop.Avalonia.World
                 return With(frame, key, legacy, value * scale);
             }
 
-            var current = ReadValues(frame, key, legacy) is { Length: >= 3 } existing ? (float[])existing.Clone() : (float[])defaults.Clone();
+            var current = ReadValues(frame, key, legacy) is { } existing && existing.Length >= defaults.Length
+                ? (float[])existing.Clone()
+                : (float[])defaults.Clone();
             current[component] = value * scale;
             return With(frame, key, legacy, current);
+        }
+
+        /// <summary>The density-profile layer terms (llsettingssky.cpp:128-132,124).</summary>
+        public static readonly string[] DensityTerms = ["exp_term", "exp_scale", "linear_term", "constant_term", "width", "anisotropy"];
+
+        /// <summary>Density ids are <c>rayleigh_config/exp_term</c> style: the profile key and a layer term.</summary>
+        private static bool TrySplitDensityId(string id, out string profileKey, out string term)
+        {
+            var slash = id.IndexOf('/');
+            if (slash > 0)
+            {
+                profileKey = id[..slash];
+                term = id[(slash + 1)..];
+                return true;
+            }
+
+            profileKey = term = string.Empty;
+            return false;
+        }
+
+        /// <summary>
+        /// The official defaults' first layer (rayleighConfigDefault / mieConfigDefault / absorptionConfigDefault,
+        /// llsettingssky.cpp:860-880): width, exp_term, exp_scale, linear_term, constant_term, anisotropy.
+        /// </summary>
+        private static float DefaultDensityTerm(string profileKey, string term)
+        {
+            var layer = profileKey switch
+            {
+                "mie_config" => (Width: 0f, Exp: 1f, Scale: -1f / 1200f, Linear: 0f, Constant: 0f, Aniso: 0.8f),
+                "absorption_config" => (Width: 25000f, Exp: 0f, Scale: 0f, Linear: -1f / 25000f, Constant: -2f / 3f, Aniso: 0f),
+                _ => (Width: 0f, Exp: 1f, Scale: -1f / 8000f, Linear: 0f, Constant: 0f, Aniso: 0f),
+            };
+            return term switch
+            {
+                "width" => layer.Width,
+                "exp_term" => layer.Exp,
+                "exp_scale" => layer.Scale,
+                "linear_term" => layer.Linear,
+                "constant_term" => layer.Constant,
+                "anisotropy" => layer.Aniso,
+                _ => 0f,
+            };
+        }
+
+        /// <summary>
+        /// The first layer's term, as LLPanelSettingsSkyDensityTab::refresh reads it (llpaneleditsky.cpp:851-871). Upstream
+        /// shows absorption's exp_term in the absorption constant slider (:869); this reads the real constant_term.
+        /// </summary>
+        public static float ReadDensityTerm(LlsdXml.Map frame, string profileKey, string term)
+        {
+            if (frame.Entries.GetValueOrDefault(profileKey) is LlsdXml.Array { Items.Count: > 0 } layers
+                && layers.Items[0] is LlsdXml.Map layer
+                && layer.Entries.GetValueOrDefault(term) is { } value)
+            {
+                return value switch
+                {
+                    LlsdXml.Scalar<double> real => (float)real.Data,
+                    LlsdXml.Scalar<int> integer => integer.Data,
+                    _ => DefaultDensityTerm(profileKey, term),
+                };
+            }
+
+            // A layer without the anisotropy key is 0 (createDensityProfileLayer omits a zero factor).
+            return term == "anisotropy" && frame.Entries.ContainsKey(profileKey) ? 0f : DefaultDensityTerm(profileKey, term);
+        }
+
+        /// <summary>
+        /// updateProfile (llpaneleditsky.cpp:892-918): any density slider rewrites the whole profile as one layer from the
+        /// shown values (createSingleLayerDensityProfile), so the default two-layer absorption becomes one layer once edited.
+        /// Anisotropy is written only when non-zero, as createDensityProfileLayer does.
+        /// </summary>
+        private static LlsdXml.Map WriteDensityProfile(LlsdXml.Map frame, string profileKey, string changedTerm, float value)
+        {
+            // Upstream reads every term back from its slider, so unchanged terms are clamped to the slider ranges (a default
+            // Rayleigh width of 0 saves as 1000 once any density slider is touched).
+            float Term(string term)
+            {
+                var current = term == changedTerm ? value : ReadDensityTerm(frame, profileKey, term);
+                var id = profileKey + "/" + term;
+                foreach (var field in WorldSettingsEditorFields.Sky)
+                {
+                    if (field.Id == id)
+                    {
+                        return Math.Clamp(current, field.Minimum, field.Maximum);
+                    }
+                }
+
+                return current;
+            }
+
+            var layer = new Dictionary<string, LlsdXml.Value>(StringComparer.Ordinal)
+            {
+                ["width"] = new LlsdXml.Scalar<double>(Term("width")),
+                ["exp_term"] = new LlsdXml.Scalar<double>(Term("exp_term")),
+                ["exp_scale"] = new LlsdXml.Scalar<double>(Term("exp_scale")),
+                ["linear_term"] = new LlsdXml.Scalar<double>(Term("linear_term")),
+                ["constant_term"] = new LlsdXml.Scalar<double>(Term("constant_term")),
+            };
+            if (profileKey == "mie_config" && Term("anisotropy") is var aniso && aniso != 0f)
+            {
+                layer["anisotropy"] = new LlsdXml.Scalar<double>(aniso);
+            }
+
+            var entries = new Dictionary<string, LlsdXml.Value>(frame.Entries, StringComparer.Ordinal)
+            {
+                [profileKey] = new LlsdXml.Array([new LlsdXml.Map(layer)]),
+            };
+            return new LlsdXml.Map(entries);
         }
 
         private static (string Key, int Component) SplitId(string id)
@@ -218,6 +338,20 @@ namespace LibFopSLop.Avalonia.World
             "sun_scale" => (false, 1f, [1f]),
             "star_brightness" => (false, 1f, [0f]),
             "reflection_probe_ambiance" => (false, 1f, [0f]),
+            // The fixed sky editor's further controls (EV2, panel_settings_sky_*.xml through llpaneleditsky.cpp); defaults
+            // are the renderer's for absent keys. density_multiplier shows /0.001 (SLIDER_SCALE_DENSITY_MULTIPLIER).
+            "density_multiplier" => (true, 0.001f, [0.0001f]),
+            "distance_multiplier" => (true, 1f, [0.8f]),
+            "max_y" => (false, 1f, [1605f]),
+            "moisture_level" => (false, 1f, [0f]),
+            "droplet_radius" => (false, 1f, [800f]),
+            "ice_level" => (false, 1f, [0f]),
+            "cloud_variance" => (false, 1f, [0f]),
+            "cloud_scroll_rate" => (false, 1f, [0.2f, 0.01f]),
+            "cloud_pos_density1" => (false, 1f, [1f, 0.526f, 1f]),
+            "cloud_pos_density2" => (false, 1f, [1f, 0.526f, 1f]),
+            "moon_scale" => (false, 1f, [1f]),
+            "moon_brightness" => (false, 1f, [0.5f]),
             _ => throw new ArgumentOutOfRangeException(nameof(key), key, "Unknown personal lighting field."),
         };
 

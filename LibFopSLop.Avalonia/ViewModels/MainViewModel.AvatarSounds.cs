@@ -278,12 +278,12 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         /// <summary>Scene (agent-region-relative) position to the region that contains it and the region-local position.</summary>
-        private static bool TrySceneToRegion(SecondLifeClient client, Vector3 scene, out ulong handle, out Vector3 local)
+        private bool TrySceneToRegion(SecondLifeClient client, Vector3 scene, out ulong handle, out Vector3 local)
         {
             handle = 0;
             local = scene;
             return client.Avatar.Location is { } location
-                && WorldTerrainCoordinates.TrySceneToRegion(location.RegionHandle, scene, out handle, out local);
+                && WorldTerrainCoordinates.TrySceneToRegion(RenderFrameRegion(location.RegionHandle), scene, out handle, out local);
         }
     }
 }

@@ -4,6 +4,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
+using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using LibFopSLop.Avalonia.Services;
@@ -416,6 +417,10 @@ namespace LibFopSLop.Avalonia.Views
         public InventoryFolderPanel MainFolderView => MainFolderPanel;
 
         private readonly List<InventoryFolderWindow> _folderWindows = [];
+        private bool _menuFromFolderWindow;
+
+        /// <summary>Diagnostics (inventoryMenu savePath): a file or folder used instead of the save pickers.</summary>
+        internal string? DiagnosticSavePath { get; set; }
 
         private void OnViewModeClick(object? sender, RoutedEventArgs e) => ToggleViewMode();
 
@@ -465,10 +470,19 @@ namespace LibFopSLop.Avalonia.Views
                 row = parent;
             }
 
-            var menu = _viewModel.SelectedSet.Count > 1 && _viewModel.SelectedSet.Contains(row)
-                ? BuildMultipleSelectionMenu()
-                : BuildInventoryMenu(row);
-            menu.Open(target);
+            // Rows in a separate folder window also get Show in Main Panel (llinventorybridge.cpp:1007-1010).
+            _menuFromFolderWindow = TopLevel.GetTopLevel(target) is { } top && ReferenceEquals(top, this) == false;
+            try
+            {
+                var menu = _viewModel.SelectedSet.Count > 1 && _viewModel.SelectedSet.Contains(row)
+                    ? BuildMultipleSelectionMenu()
+                    : BuildInventoryMenu(row);
+                menu.Open(target);
+            }
+            finally
+            {
+                _menuFromFolderWindow = false;
+            }
         }
 
         /// <summary>
@@ -560,9 +574,24 @@ namespace LibFopSLop.Avalonia.Views
             AddSection(menu, wearItems);
 
             var maintenance = new List<MenuItem>();
+            if (_viewModel.CanCreateFolderFromSelection())
+            {
+                var viewModel = _viewModel;
+                maintenance.Add(CreateActionItem("Create folder from selected…", () => _ = viewModel.CreateFolderFromSelectionAsync()));
+            }
+
             AddIfCanExecute(maintenance, "Move to Trash", _viewModel.TrashSelectedCommand);
-            AddIfCanExecute(maintenance, "Purge", _viewModel.PurgeSelectedCommand);
+            AddIfCanExecute(maintenance, "Restore Item", _viewModel.RestoreSelectedCommand);
+            AddIfCanExecute(maintenance, "Purge Item", _viewModel.PurgeSelectedCommand);
             AddSection(menu, maintenance);
+
+            // LLTextureBridge "Save Selected As" (llinventorybridge.cpp:6269-6272) when every selected row is a texture.
+            var textures = _viewModel.SelectedSet.ToArray();
+            if (textures.Length > 1 && textures.All(row => row.IsItem && row.IsTexture))
+            {
+                AddSection(menu, [CreateActionItem("Save selected as…", () => _ = SaveSelectedTexturesAsync(textures))]);
+            }
+
             return menu;
         }
 
@@ -580,15 +609,60 @@ namespace LibFopSLop.Avalonia.Views
                 return menu;
             }
 
+            if (node.IsInTrash && node.IsTrash == false && node.Source == InventorySource.Personal)
+            {
+                // Rows inside Trash get only the trash options (LLInvFVBridge::addTrashContextMenuOptions,
+                // llinventorybridge.cpp:1018-1021, 4587-4592): Find Original for links, Purge Item, Restore Item.
+                var trashItems = new List<MenuItem>();
+                if (node.IsFolder)
+                {
+                    trashItems.Add(CreateActionItem(
+                        node.IsExpanded ? "Collapse folder" : "Expand folder",
+                        () => node.IsExpanded = !node.IsExpanded));
+                }
+
+                if (node.IsLink)
+                {
+                    AddIfCanExecute(trashItems, "Find original", _viewModel.FindOriginalCommand);
+                }
+
+                AddIfCanExecute(trashItems, "Purge Item", _viewModel.PurgeSelectedCommand);
+                AddIfCanExecute(trashItems, "Restore Item", _viewModel.RestoreSelectedCommand);
+                AddSection(menu, trashItems);
+                return menu;
+            }
+
             if (node.IsFolder)
             {
                 menu.Items.Add(CreateActionItem(
                     node.IsExpanded ? "Collapse folder" : "Expand folder",
                     () => node.IsExpanded = !node.IsExpanded));
+                if (node.IsFolderLink == false)
+                {
+                    // addOpenFolderMenuOptions (llinventorybridge.cpp:4927-4933): open_in_new_window.
+                    menu.Items.Add(CreateActionItem("Open in new window", () => _viewModel.RequestFolderWindow(node, Guid.Empty)));
+                }
 
+                // Folder wearables entries (llinventorybridge.cpp:4862-4895) and the outfit folders' own entries.
                 var outfitItems = new List<MenuItem>();
-                AddIfCanExecute(outfitItems, "Wear outfit", _viewModel.WearFolderReplaceCommand);
-                AddIfCanExecute(outfitItems, "Add outfit", _viewModel.WearFolderAddCommand);
+                AddIfCanExecute(outfitItems, "Replace current outfit", _viewModel.WearFolderReplaceCommand);
+                AddIfCanExecute(outfitItems, "Add folder items", _viewModel.WearFolderAddCommand);
+                AddIfCanExecute(outfitItems, "Take off folder items", _viewModel.TakeOffFolderCommand);
+                if (node.Source == InventorySource.Personal && node.ParentFolder?.IsRoot == true)
+                {
+                    if (node.PreferredType == 48)
+                    {
+                        // My Outfits: New Outfit (llinventorybridge.cpp:4499-4503) and the Outfits panel's Save As.
+                        AddIfCanExecute(outfitItems, "New Outfit", _viewModel.NewOutfitFolderCommand);
+                        AddIfCanExecute(outfitItems, "Save current outfit as…", _viewModel.SaveOutfitAsCommand);
+                    }
+                    else if (node.PreferredType == 46)
+                    {
+                        outfitItems.Add(CreateActionItem("Copy outfit list to clipboard", () => _ = CopyOutfitListAsync()));
+                        AddIfCanExecute(outfitItems, "Save current outfit as…", _viewModel.SaveOutfitAsCommand);
+                    }
+                }
+
                 AddSection(menu, outfitItems);
 
                 var createItems = new List<MenuItem>();
@@ -597,6 +671,20 @@ namespace LibFopSLop.Avalonia.Views
                     AddIfCanExecute(createItems, "New folder…", _viewModel.NewFolderCommand);
                     AddIfCanExecute(createItems, "New notecard…", _viewModel.NewNotecardCommand);
                     AddIfCanExecute(createItems, "New script…", _viewModel.NewScriptCommand);
+                    if (InventoryViewModel.IsCreateDestination(node))
+                    {
+                        // The rest of menu_inventory.xml's create entries (llinventorybridge.cpp:4648-4660).
+                        var viewModel = _viewModel;
+                        createItems.Add(CreateActionItem("New gesture…", () => _ = viewModel.CreateInSelectedFolderAsync(InventoryCreateKind.Gesture)));
+                        createItems.Add(CreateActionItem("New material…", () => _ = viewModel.CreateInSelectedFolderAsync(InventoryCreateKind.Material)));
+                        createItems.Add(BuildWearableCreateMenu("New clothes", InventoryViewModel.NewClothingTypes, viewModel));
+                        createItems.Add(BuildWearableCreateMenu("New body parts", InventoryViewModel.NewBodyPartTypes, viewModel));
+                        var settings = new MenuItem { Header = "New settings" };
+                        settings.Items.Add(CreateActionItem("New sky…", () => _ = viewModel.CreateInSelectedFolderAsync(InventoryCreateKind.Sky)));
+                        settings.Items.Add(CreateActionItem("New water…", () => _ = viewModel.CreateInSelectedFolderAsync(InventoryCreateKind.Water)));
+                        settings.Items.Add(CreateActionItem("New day cycle…", () => _ = viewModel.CreateInSelectedFolderAsync(InventoryCreateKind.DayCycle)));
+                        createItems.Add(settings);
+                    }
                 }
 
                 AddSection(menu, createItems);
@@ -628,14 +716,31 @@ namespace LibFopSLop.Avalonia.Views
                     AddIfCanExecute(folderMaintenance, "Empty Trash…", _viewModel.PurgeTrashCommand);
                 }
 
+                if (node.IsLostAndFound && node.ParentFolder?.IsRoot == true)
+                {
+                    AddIfCanExecute(folderMaintenance, "Empty Lost And Found…", _viewModel.PurgeLostAndFoundCommand);
+                }
+
                 AddIfCanExecute(folderMaintenance, "Move to Trash", _viewModel.TrashSelectedCommand);
-                AddIfCanExecute(folderMaintenance, "Purge", _viewModel.PurgeSelectedCommand);
+                if (InventoryViewModel.CanUngroupFolder(node)
+                    && (node.IsLoaded == false || node.Subfolders.Count > 0 || node.AllItems.Count > 0 || node.AllLinks.Count > 0))
+                {
+                    var viewModel = _viewModel;
+                    folderMaintenance.Add(CreateActionItem("Ungroup folder items", () => _ = viewModel.UngroupSelectedFolderAsync()));
+                }
+
+                if (_viewModel.CanCreateFolderFromSelection())
+                {
+                    var viewModel = _viewModel;
+                    folderMaintenance.Add(CreateActionItem("Create folder from selected…", () => _ = viewModel.CreateFolderFromSelectionAsync()));
+                }
 
                 AddSection(menu, folderMaintenance);
 
                 var libraryItems = new List<MenuItem>();
                 AddIfCanExecute(libraryItems, "Copy to My Inventory…", _viewModel.CopyToInventoryCommand);
                 AddSection(menu, libraryItems);
+                AddShowInMainPanel(menu, node);
                 return menu;
             }
 
@@ -643,13 +748,24 @@ namespace LibFopSLop.Avalonia.Views
             if (node.IsNotecard || node.IsScript || node.IsTexture || node.IsSound || node.IsGesture
                 || node.IsAnimation || node.IsLandmark)
             {
-                AddIfCanExecute(primaryItems, "Open", _viewModel.OpenSelectedCommand);
+                // addOpenRightClickMenuOption (llinventorybridge.cpp:1104-1112): links say Open Original.
+                AddIfCanExecute(primaryItems, node.IsLink ? "Open Original" : "Open", _viewModel.OpenSelectedCommand);
             }
 
+            AddItemTypeActions(primaryItems, node, _viewModel);
             if (node.IsLandmark)
             {
                 primaryItems.Add(CreateActionItem("Show on map", () => _ = OpenLandmarkForNodeAsync(node)));
                 primaryItems.Add(CreateActionItem("Teleport to landmark", () => _ = TeleportToLandmarkAsync(node)));
+                primaryItems.Add(CreateActionItem("About landmark", () => _ = ShowLandmarkAboutAsync(node)));
+                primaryItems.Add(CreateActionItem("Copy SLurl", () => _ = CopyLandmarkSlurlAsync(node)));
+            }
+
+            if (node.Item is { } settingsItem && MyEnvironmentsViewModel.IsSettingsItem(settingsItem) && _owner is { } environmentOwner)
+            {
+                // LLSettingsBridge "Settings Apply Local" (llinventorybridge.cpp:7909-7917, 7995-7996).
+                var source = node.Source;
+                primaryItems.Add(CreateActionItem("Apply Only To Myself", () => _ = environmentOwner.ApplyLocalEnvironmentAsync(settingsItem, source)));
             }
 
             if (node.IsGesture == true)
@@ -732,8 +848,299 @@ namespace LibFopSLop.Avalonia.Views
             AddIfCanExecute(maintenanceItems, "Copy to folder…", _viewModel.CopySelectedCommand);
             AddIfCanExecute(maintenanceItems, "Offer…", _viewModel.OfferSelectedCommand);
             AddIfCanExecute(maintenanceItems, "Move to Trash", _viewModel.TrashSelectedCommand);
-            AddIfCanExecute(maintenanceItems, "Purge", _viewModel.PurgeSelectedCommand);
+            if (_viewModel.CanCreateFolderFromSelection())
+            {
+                var viewModel = _viewModel;
+                maintenanceItems.Add(CreateActionItem("Create folder from selected…", () => _ = viewModel.CreateFolderFromSelectionAsync()));
+            }
+
             AddSection(menu, maintenanceItems);
+            AddShowInMainPanel(menu, node);
+            return menu;
+        }
+
+        private void AddShowInMainPanel(ContextMenu menu, InventoryTreeNodeViewModel node)
+        {
+            if (_menuFromFolderWindow && _viewModel is { } viewModel)
+            {
+                AddSection(menu, [CreateActionItem("Show in Main Panel", () =>
+                {
+                    // LLInventoryPanel::openInventoryPanelAndSetSelection (llinventorybridge.cpp:1824-1828).
+                    Activate();
+                    _ = viewModel.ShowInMainPanelAsync(node);
+                })]);
+            }
+        }
+
+        /// <summary>
+        /// The per-type entries of menu_inventory.xml: Sound Play, Animation Play Inworld/Locally, Gesture Play,
+        /// Texture Save As, Wearable Edit and, on worn objects, Attachment Touch/Edit.
+        /// </summary>
+        private void AddItemTypeActions(List<MenuItem> items, InventoryTreeNodeViewModel node, InventoryViewModel viewModel)
+        {
+            if (_owner is not { } owner || node.IsFolderLink)
+            {
+                return;
+            }
+
+            if (node.IsSound)
+            {
+                items.Add(CreateActionItem("Play", () => _ = viewModel.PlaySoundAsync(node)));
+            }
+
+            if (node.IsAnimation)
+            {
+                // LLAnimationBridge playworld/playlocal (llinventorybridge.cpp:7110-7130) open the preview and play.
+                items.Add(CreateActionItem("Play Inworld", () => new AnimationWindow(owner, node.TargetId, node.Name, node.Source, autoPlayLocally: false).Show(this)));
+                items.Add(CreateActionItem("Play Locally", () => new AnimationWindow(owner, node.TargetId, node.Name, node.Source, autoPlayLocally: true).Show(this)));
+            }
+
+            if (node.IsGesture)
+            {
+                items.Add(CreateActionItem("Play", () => _ = viewModel.PlayGestureAsync(node)));
+            }
+
+            if (node.IsTexture)
+            {
+                var save = CreateActionItem("Save as…", () => _ = SaveSelectedTexturesAsync([node]));
+                save.IsEnabled = InventoryViewModel.CanSaveTexture(node);
+                items.Add(save);
+            }
+
+            if (node.IsWearable && node.IsGesture == false)
+            {
+                // Wearable Edit (llinventorybridge.cpp:7655-7666): needs modify rights; editOnAvatar edits the worn copy.
+                var editWearable = CreateActionItem("Edit", () => EditWornWearable(node));
+                editWearable.IsEnabled = node.IsWorn && InventoryViewModel.CanModifyItem(node);
+                items.Add(editWearable);
+            }
+
+            if (node.IsObject && node.IsWorn)
+            {
+                // Attachment Touch / Wearable Edit on worn objects (llinventorybridge.cpp:7395-7410).
+                var attachment = viewModel.FindWornAttachment(node);
+                var touch = CreateActionItem("Touch", () =>
+                {
+                    if (attachment is not null)
+                    {
+                        _ = owner.TouchObjectAsync(attachment.Id, node.Name);
+                    }
+                });
+                touch.IsEnabled = attachment is not null && (attachment.Flags & ObjectFlags.HandlesTouch) != 0;
+                items.Add(touch);
+                var edit = CreateActionItem("Edit", () =>
+                {
+                    if (attachment is not null)
+                    {
+                        owner.RequestObjectEdit(attachment.Id, node.Name);
+                    }
+                });
+                edit.IsEnabled = attachment is not null && InventoryViewModel.CanModifyItem(node);
+                items.Add(edit);
+            }
+        }
+
+        /// <summary>LLAgentWearables::editWearable: opens the appearance editor on the worn wearable.</summary>
+        private void EditWornWearable(InventoryTreeNodeViewModel node)
+        {
+            if ((global::Avalonia.Application.Current?.ApplicationLifetime as global::Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime)?.MainWindow is not MainWindow main)
+            {
+                return;
+            }
+
+            var type = (int)((node.Item?.Flags ?? 0) & 0xFF);
+            var editor = main.OpenAppearanceEditor(type);
+            editor?.ViewModel?.SelectItem(node.TargetId);
+        }
+
+        /// <summary>Copy SLurl (llinventorybridge.cpp:1870-1885): the landmark's maps URL on the clipboard.</summary>
+        private async Task CopyLandmarkSlurlAsync(InventoryTreeNodeViewModel node)
+        {
+            if (_owner?.Client is not { } client)
+            {
+                return;
+            }
+
+            try
+            {
+                var target = await LandmarkService.ResolveAsync(client, node.TargetId, node.Source, node.Name, _owner.SessionToken);
+                var slurl = InventoryViewModel.LandmarkSlurl(target);
+                CopyToClipboard(slurl, "SLurl copied to the clipboard.");
+                DiagnosticsHub.Record("inventory-item-action", "Landmark SLurl copied.", new { action = "copy_slurl", itemId = node.TargetId, slurl });
+            }
+            catch (Exception exception)
+            {
+                _owner.Announcer.Announce($"The SLurl could not be made: {ErrorText.Describe(exception)}", AnnouncementPriority.Assertive);
+            }
+        }
+
+        /// <summary>
+        /// About Landmark (llinventorybridge.cpp:6491-6500 opens the place profile): the landmark's parcel through
+        /// RemoteParcelRequest and ParcelInfoRequest, shown with its snapshot.
+        /// </summary>
+        private async Task ShowLandmarkAboutAsync(InventoryTreeNodeViewModel node)
+        {
+            if (_owner?.Client is not { } client)
+            {
+                return;
+            }
+
+            var owner = _owner;
+            var viewer = new ImageViewerWindow($"Place — {node.Name}", string.Empty, $"Landmark: {node.Name}", itemId: node.TargetId)
+            {
+                OpenResidentProfile = owner.RequestResidentProfile,
+                BuildResidentMenu = (id, name) => ResidentMenu.Build(owner, this, id, name),
+            };
+            viewer.Show(this);
+            await viewer.LoadAsync(async () =>
+            {
+                var target = await LandmarkService.ResolveAsync(client, node.TargetId, node.Source, node.Name, owner.SessionToken).ConfigureAwait(true);
+                var parcelId = await client.Parcels
+                    .GetRemoteParcelIdAsync(Guid.Empty, target.RegionHandle, new System.Numerics.Vector3(target.LocalX, target.LocalY, target.LocalZ), owner.SessionToken)
+                    .ConfigureAwait(true);
+                var info = await client.Parcels.RequestParcelInfoAsync(parcelId, owner.SessionToken).ConfigureAwait(true);
+                var ownerName = info.OwnerId == Guid.Empty
+                    ? "Unknown"
+                    : (await owner.ResolveResidentNamesAsync([info.OwnerId], owner.SessionToken).ConfigureAwait(true)).GetValueOrDefault(info.OwnerId) ?? info.OwnerId.ToString("D");
+                var metadata = string.Join(Environment.NewLine,
+                    $"Parcel: {info.Name}",
+                    $"Region: {info.SimName} ({target.CoordinatesText})",
+                    $"Owner: {ownerName}",
+                    $"Area: {info.ActualArea:N0} square meters",
+                    $"Traffic: {info.Dwell:N0}",
+                    info.SalePrice > 0 ? $"For sale: L${info.SalePrice:N0}" : "Not for sale",
+                    $"SLurl: {InventoryViewModel.LandmarkSlurl(target)}");
+                DiagnosticsHub.Record("inventory-item-action", "Landmark place shown.", new { action = "about", itemId = node.TargetId, parcelId, info.Name, info.SimName, info.SnapshotId });
+                var snapshot = info.SnapshotId == Guid.Empty
+                    ? null
+                    : await owner.Textures.GetTextureAsync(client, info.SnapshotId, owner.SessionToken, maximumDimension: 0).ConfigureAwait(true);
+                return new ImageViewerLoadResult(snapshot, info.SnapshotId, Metadata: info.Description.Length > 0 ? info.Description + Environment.NewLine + Environment.NewLine + metadata : metadata);
+            });
+        }
+
+        /// <summary>
+        /// Texture Save As (llinventorybridge.cpp:6290-6305, LLPreviewTexture::saveAs) to a PNG, and Save Selected As,
+        /// which writes every selected texture into one picked folder (saveMultipleTextures, llinventoryfunctions.cpp:3790-3823).
+        /// Textures without full permissions are skipped, matching the single-item gate.
+        /// </summary>
+        private async Task SaveSelectedTexturesAsync(IReadOnlyList<InventoryTreeNodeViewModel> nodes)
+        {
+            if (_owner?.Client is not { } client || nodes.Count == 0)
+            {
+                return;
+            }
+
+            var savable = nodes.Where(InventoryViewModel.CanSaveTexture).ToArray();
+            if (savable.Length == 0)
+            {
+                _owner.Announcer.Announce("Only full-permission textures can be saved.", AnnouncementPriority.Assertive);
+                return;
+            }
+
+            var names = InventoryViewModel.TextureSaveNames(savable.Select(node => node.Name).ToArray());
+            var targets = new List<(InventoryTreeNodeViewModel Node, Func<Task<Stream>> Open, string Name)>();
+            if (DiagnosticSavePath is { } diagnosticPath)
+            {
+                for (var index = 0; index < savable.Length; index++)
+                {
+                    var path = nodes.Count == 1 ? diagnosticPath : Path.Combine(diagnosticPath, names[index]);
+                    targets.Add((savable[index], () => Task.FromResult<Stream>(File.Create(path)), Path.GetFileName(path)));
+                }
+            }
+            else if (savable.Length == 1 && nodes.Count == 1)
+            {
+                var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+                {
+                    Title = "Save texture",
+                    SuggestedFileName = names[0],
+                    DefaultExtension = "png",
+                    FileTypeChoices = [new FilePickerFileType("PNG image") { Patterns = ["*.png"] }],
+                });
+                if (file is null)
+                {
+                    return;
+                }
+
+                targets.Add((savable[0], file.OpenWriteAsync, file.Name));
+            }
+            else
+            {
+                var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = "Save textures to folder" });
+                if (folders.Count == 0 || folders[0].TryGetLocalPath() is not { } folderPath)
+                {
+                    return;
+                }
+
+                for (var index = 0; index < savable.Length; index++)
+                {
+                    var path = Path.Combine(folderPath, names[index]);
+                    targets.Add((savable[index], () => Task.FromResult<Stream>(File.Create(path)), names[index]));
+                }
+            }
+
+            await SaveTexturesAsync(client, targets, nodes.Count - savable.Length);
+        }
+
+        private async Task SaveTexturesAsync(SecondLifeClient client, IReadOnlyList<(InventoryTreeNodeViewModel Node, Func<Task<Stream>> Open, string Name)> targets, int skipped)
+        {
+            if (_owner is not { } owner)
+            {
+                return;
+            }
+
+            var saved = 0;
+            var failed = 0;
+            foreach (var (node, open, name) in targets)
+            {
+                try
+                {
+                    var assetId = node.Item?.AssetId is { } known && known != Guid.Empty
+                        ? known
+                        : (await client.Inventory.FetchItemDetailsAsync(node.TargetId, node.Source, owner.SessionToken)).AssetId ?? Guid.Empty;
+                    var bitmap = assetId == Guid.Empty
+                        ? null
+                        : await owner.Textures.GetTextureAsync(client, assetId, owner.SessionToken, maximumDimension: 0);
+                    if (bitmap is null)
+                    {
+                        failed++;
+                        continue;
+                    }
+
+                    await using var stream = await open();
+                    stream.SetLength(0);
+                    bitmap.Save(stream);
+                    saved++;
+                    DiagnosticsHub.Record("inventory-item-action", "Texture saved.", new { action = "save_as", itemId = node.TargetId, assetId, file = name, bitmap.PixelSize.Width, bitmap.PixelSize.Height });
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
+                {
+                    failed++;
+                    DiagnosticsHub.Record("inventory-item-action", "Texture save failed.", new { action = "save_as", itemId = node.TargetId, error = exception.GetType().Name });
+                }
+            }
+
+            var message = $"Saved {saved} texture{(saved == 1 ? string.Empty : "s")}.";
+            if (failed > 0)
+            {
+                message += $" {failed} could not be loaded or written.";
+            }
+
+            if (skipped > 0)
+            {
+                message += $" {skipped} skipped without full permissions.";
+            }
+
+            owner.Announcer.Announce(message, failed > 0 ? AnnouncementPriority.Assertive : AnnouncementPriority.Polite);
+        }
+
+        private static MenuItem BuildWearableCreateMenu(string header, IReadOnlyList<(string Label, int Type)> types, InventoryViewModel viewModel)
+        {
+            var menu = new MenuItem { Header = header };
+            foreach (var (label, type) in types)
+            {
+                menu.Items.Add(CreateActionItem($"New {label.ToLowerInvariant()}…", () => _ = viewModel.CreateInSelectedFolderAsync(InventoryCreateKind.Wearable, type)));
+            }
+
             return menu;
         }
 
@@ -766,6 +1173,60 @@ namespace LibFopSLop.Avalonia.Views
             };
         }
 
+        /// <summary>Diagnostics (inventoryMenu): the menu a right-click on the current selection would open.</summary>
+        internal ContextMenu BuildMenuForDiagnostics()
+        {
+            if (_viewModel is null)
+            {
+                return new ContextMenu();
+            }
+
+            return _viewModel.SelectedSet.Count > 1
+                ? BuildMultipleSelectionMenu()
+                : _viewModel.SelectedNode is { } node ? BuildInventoryMenu(node) : new ContextMenu();
+        }
+
+        /// <summary>Every header in the menu, submenu entries as "Parent/Child".</summary>
+        internal static List<string> MenuHeaders(ItemsControl menu, string prefix = "")
+        {
+            var headers = new List<string>();
+            foreach (var entry in menu.Items.OfType<MenuItem>())
+            {
+                var header = prefix + entry.Header;
+                headers.Add(entry.IsEnabled ? header : header + " (disabled)");
+                if (entry.Items.Count > 0)
+                {
+                    headers.AddRange(MenuHeaders(entry, header + "/"));
+                }
+            }
+
+            return headers;
+        }
+
+        internal static MenuItem? FindMenuItem(ItemsControl menu, string path)
+        {
+            var slash = path.IndexOf('/');
+            var head = slash < 0 ? path : path[..slash];
+            var match = menu.Items.OfType<MenuItem>().FirstOrDefault(entry => string.Equals(entry.Header as string, head, StringComparison.Ordinal));
+            return match is null || slash < 0 ? match : FindMenuItem(match, path[(slash + 1)..]);
+        }
+
+        /// <summary>Runs a menu entry the way a click would: its command, else its Click handlers.</summary>
+        internal static void InvokeMenuItem(MenuItem item)
+        {
+            if (item.Command is { } command)
+            {
+                if (command.CanExecute(item.CommandParameter))
+                {
+                    command.Execute(item.CommandParameter);
+                }
+
+                return;
+            }
+
+            item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        }
+
         private static MenuItem CreateActionItem(string header, Action action)
         {
             var item = new MenuItem { Header = header };
@@ -778,6 +1239,14 @@ namespace LibFopSLop.Avalonia.Views
             if (command.CanExecute(null))
             {
                 items.Add(CommandItem(header, command));
+            }
+        }
+
+        private async Task CopyOutfitListAsync()
+        {
+            if (_viewModel is not null && await _viewModel.BuildOutfitListTextAsync().ConfigureAwait(true) is { } text)
+            {
+                CopyToClipboard(text, "Outfit list copied to the clipboard.");
             }
         }
 

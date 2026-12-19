@@ -91,8 +91,24 @@ General rules the library follows:
   `llviewermenu.cpp:4633-4648`. `AvatarSitResponse` (High 21, 66 bytes: object, AutoPilot, position, 3-float
   quaternion, camera offsets, ForceMouselook; `llviewermessage.cpp:4218-4261`). Already seated on the root →
   no approach even with AutoPilot. Approach case: walk to position + rotated offset (0.5 m stop), then reliable
-  `AgentSit` (High 7) only after arriving. Completion needs approval and self-parenting. Live sits completed
-  server-side without approach.
+  `AgentSit` (High 7) only after arriving. Completion needs approval and self-parenting. An approach sit (Sandbox
+  Cordova cube, no sit target) walked and sat live 2026-12-19.
+- **Autopilot cancel:** only movement takeovers stop it: `resetView` from moveAt/moveYaw
+  (`llagentcamera.cpp:296-299`), the stop key (`llviewerinput.cpp:703`) and the tracker. State, draw-distance,
+  away, editing and mouse-button updates keep going during an approach; cancelling on them never seated.
+- **Seated position:** a parented agent's ObjectUpdate position is the offset in the seat's frame. The agent's
+  region position is seat world position + offset × seat rotation; nothing else updates it while seated.
+- **Sit camera:** `CameraEyeOffset`/`CameraAtOffset` stay relative to the sat-on prim (`object + offset * rot`,
+  `llagentcamera.cpp:1752-1759,1905-1916`) until standing. `ForceMouselook` enters mouselook on sitting; standing
+  does not leave it (`llvoavatar.cpp:8135-8138,8271`). Prim sit target and camera offsets persist after the setting
+  script ran (verified in a no-script parcel).
+- **Sit offset** is `LLAgentCamera::calcFocusOffset` (`llagentcamera.cpp:412-579` via `llviewerwindow.cpp:6560`): a
+  region-axis vector from the prim's position (click ray clipped into the box, biased toward the centre by distance),
+  not rotated or scaled into the prim. Sending the hit in prim-local scaled space got "There is no suitable surface to
+  sit on, try another spot." on a prim without a sit target; the official offset sat (Ahern ledge, live 2026-12-19).
+- A neighbour (child) simulator refuses `AgentRequestSit`: alert "Try moving closer. Can't sit on object because it
+  is not in the same region as you." Its `AvatarSitResponse` and alerts arrive on the neighbour circuit. After
+  walking into that region the same request sits (Dore bench from Ahern, live).
 - **AgentAnimation** (High 5, reliable): rows of UUID + StartAnim; the viewer adds one empty
   PhysicalAvatarEventList row (52-byte stop packet). **AvatarAnimation** (High 20) replaces the sender's full
   signaled map (UUID + signed sequence; source rows by index). Self requests complete on matching self state
@@ -142,9 +158,18 @@ General rules the library follows:
   nonstandard ASCII and `|` replaced, names trimmed; LF kept), so reject noncanonical text instead of sending
   something whose readback can never match. `RequestTaskInventory` reports zero asset ids.
   Live (Sandbox Cordova, 2026-12-18), a task copy made by `UpdateTaskInventory` differs from its personal item:
-  the simulator renames it "Name N" when the contents already hold that name ("Object 1" … "Object 5"), and drops
-  the item's group (an item taken under the active group lands groupless). Match readbacks on the uniquified name
-  and an empty or equal group.
+  the simulator renames it "Name N" when the contents already hold that name ("Object 1" … "Object 5"), and the
+  copy takes the container's group, not the item's: an item taken under the active group lands groupless in a
+  groupless prim, and a groupless item lands with the group of a prim rezzed under the active group (2026-12-19).
+  Match readbacks on the uniquified name and ignore the group.
+- **Save back to object contents** (`save_object_back_to_contents`, `llviewermenu.cpp:5195-5218`;
+  `enable_save_into_task_inventory`, `:8682-8695`): an object rezzed from a prim's contents carries that prim as
+  ObjectProperties `FromTaskID`. `DeRezObject` destination 2 (`DRD_SAVE_INTO_TASK_INVENTORY`) with the prim as
+  `DestinationID` writes the object back, and it stays in the world; there is no client-side permission gate.
+  Live (Sandbox Cordova, 2026-12-19, `task-save-back`):
+  - the contents serial went 1→3 and the item kept its id (`RequestTaskInventory` asset ids are zero, so watch the
+    serial);
+  - rezzing the item again gave the edited scale.
 - **Rez from inventory:** `RezObject` (Low 293; `lltooldraganddrop.cpp:1842-2006`): empty task/target ids, ray end
   doubled when simulator raycasting is on, `RayEndIsIntersection=false`, permission slam fields forwarded. The
   inventory block carries no asset id; checksum per `llinventory.cpp:494-518`, `llpermissions.cpp:127-134`,
@@ -208,6 +233,11 @@ General rules the library follows:
   ease-out; pre-jump waits for release then pulses `FINISH_ANIM` (`llagent.cpp` `requestStopMotion`).
 - **Typing:** CHAT_TYPE_START/STOP rows plus AgentUpdate state `AGENT_STATE_TYPING` (0x04); any other value leaves
   the grid unaware.
+- **AgentUpdate State/Flags are bit sets:** State `AGENT_STATE_TYPING` 0x04 and `AGENT_STATE_EDITING` 0x10 (set while
+  a selection is shown or the edit tool is active; `llagent.cpp:107-108,2228-2247`). Flags `AU_FLAGS_HIDETITLE` 0x01
+  (RenderHideGroupTitle) and `AU_FLAGS_CLIENT_AUTOPILOT` 0x02 while a client autopilot steers
+  (`llviewermessage.cpp:159-161,3270-3278`). Observed live (Ahern, 2026-12-19): with HIDETITLE set, a peer's copy of
+  the avatar's `Title` name-value becomes empty on the next full update and returns when the flag clears.
 - **Nearby chat:** `ChatFromViewer` (channel, type 1 normal, reliable). `ChatFromSimulator` carries sender name,
   signed audibility in an unsigned byte, and the speaker's region-local `Position` before the message. Incoming
   chat is buffered (32) until `RegionEntered`. Muting checks source and owner ids (`llviewermessage.cpp:2410-2419`);
@@ -342,7 +372,10 @@ General rules the library follows:
   no reply.
 - **UpdateScriptTask** (`llviewerassetupload.cpp:831-957`): LLSD metadata (task/item, running, target mono,
   experience) then raw source to the uploader. Compile errors may keep old bytecode running. Live:
-  `RequestTaskInventory` keeps reporting the old asset id after a successful compile.
+  `RequestTaskInventory` keeps reporting the old asset id after a successful compile. Live 2026-12-19 (sandbox
+  parcel with `PF_ALLOW_OTHER_SCRIPTS` clear): uploads compile, `SetScriptRunning` true reads back Running true and the
+  `lsl2` target reads back Mono false, but the script never executes (no chat, no hover text). After a failed compile,
+  `ScriptRunningReply` reported Running false.
 - **Region flags:** RegionInfo4 U64 flags override legacy U32 (`llviewerregion.cpp:3045-3048`); skip-scripts = bit 13
   (`llregionflags.h:61`). Some sandboxes (Cordova, Goguen) compiled scripts that never visibly ran.
 - **RemoveTaskInventory** (Low 287, reliable zero-coded; single local id + item UUID; `llviewerobject.cpp:3664-3682`).
@@ -397,6 +430,14 @@ General rules the library follows:
   reply seeds `agent_info`), `ChatterBoxInvitation` (immediate form uses `session_name`; the IM form carries offline
   flag, timestamp and a NUL-terminated session name in the bucket; suppressed under DND; not for group sessions).
   Only process events for known sessions. Voice-only invitations are out of scope.
+- **Do Not Disturb** (`LLAgent::setDoNotDisturb`, `llagent.cpp:1623-1634`): the state on the wire is only the
+  `ANIM_AGENT_DO_NOT_DISTURB` (`efcf670c-2d18-8128-973a-034ebc806b67`) AgentAnimation start/stop. The simulator echoes
+  it into our own AvatarAnimation set (live, Dore), and other viewers derive the Busy tag line from it. The viewer
+  sends the animation again after every AgentMovementComplete (`llviewermessage.cpp:3127-3136`). The rest is client-side:
+  - an `IM_DO_NOT_DISTURB_AUTO_RESPONSE` (20) reply carrying the DoNotDisturbModeResponse text, once per direct IM
+    session for online, non-system IMs (`llimprocessing.cpp:534-567`), and for every inventory offer (`:316-319`);
+  - calling cards are declined automatically (`llviewermessage.cpp:2291-2296`);
+  - every set clears the once-per-session marks (`llimview.cpp:4057-4071`).
 
 ## Inventory and appearance
 
@@ -442,7 +483,25 @@ General rules the library follows:
   truncates; the library throws instead (deliberate). COF slam: `PUT category/<id>/links?tid=` with link descriptors.
   Simulator messages `RezMultipleAttachmentsFromInv`, `DetachAttachmentIntoInv`, `ActivateGestures`,
   `DeactivateGestures` are separate from AIS. COF object links are worn attachments: rez them at login with point 0
-  (`llappearancemgr.cpp:1569-1578`). Outfit writes are offline-tested only (no automatic restore).
+  (`llappearancemgr.cpp:1569-1578`). A COF rewrite only rezzes objects that are not already attached and detaches
+  objects whose links left (`LLAgentWearables::findAttachmentsAddRemoveInfo`, `llagentwearables.cpp:1299-1360`), so
+  re-linking a worn object never re-rezzes it. Live (Dore, 2026-12-19): removing 10 object links sent 10 `ObjectDetach`
+  and the simulator killed every attachment; re-adding them one link at a time re-attached the 6 that were not worn and
+  only re-linked the 4 that were.
+- **Saved outfits and the base link:**
+  - Save As (`makeNewOutfitLinks`) makes an `FT_OUTFIT` (47) folder under My Outfits (48), links the COF items
+    into it and adds a COF folder link to it, the base outfit. Live (Dore, 2026-12-19): 17 COF items gave 17 saved
+    links and COF went from 17 to 18 links.
+  - Purging that folder leaves the COF folder link in place, broken: AIS does not remove links to a purged category.
+    The viewer keeps it too, because `purgeBaseOutfitLink` only removes links whose category resolves to
+    `FT_OUTFIT` (`llappearancemgr.cpp:2066-2083`). Relogin with the broken link wears the outfit normally.
+  - The next Save As or Replace current outfit rewrites the folder link away.
+  - "Take off folder items" (`takeOffOutfit`) removes only worn clothing, objects and gestures found in the folder
+    tree; body parts stay. Live: the folder's one worn attachment detached (scene attachments 7 → 6, COF 17 → 16), and
+    Add folder items re-attached it.
+- **Worn attachment list:** the AvatarAppearance attachment rows (`SelfAppearance.Attachments`) can list fewer objects
+  than are worn (3 rows against 16 attached prims live). The reliable list is the scene: objects parented to the agent's
+  avatar local id with a non-zero attachment state, matched to items by their `AttachItemID` name-value.
 - **Detach:** `ObjectDetach` with the attachment's local id when observed, else the inventory-id path. On detach,
   stop only animations attributed to the removed object/item/children.
 - **Wearable composition:** `lltexlayer.cpp`, `lltexlayerparams.cpp`, `lltexglobalcolor.cpp`: layers in XML order;
@@ -479,6 +538,13 @@ General rules the library follows:
   inner face, end cap, two cuts; cap UVs from profile points; cut UVs s = 0/1, v from path T.
 
 ## Region handoff and neighbours
+
+- After a walking crossing the destination does not resend objects its child agent already received; the client
+  must keep them (live Ahern/Dore 2026-12-19). The departing region, reopened as a child on a new circuit with the
+  same circuit code, does not resend either (1 new row out of ~17,800). Keep the other in-range child circuits open
+  across the promotion (`llworld.cpp:144-176`); a restarted circuit resends its whole region. The agent's own avatar entity arrives from the destination (new local
+  id) about 140 ms before its worn attachments are moved there (`ObjectUpdate` for the same UUIDs with the new
+  parent local id), and an attachment root can move before its child prims.
 
 - `EnableSimulator` (Low 151: handle, network-order IP and port) / `DisableSimulator`; `ConfirmEnableSimulator`
   (Medium 8) echo. One circuit code covers every simulator. Use one unconnected UDP socket and demultiplex by
@@ -596,7 +662,12 @@ settings.
   a file to fetch by xfer, `UseCachedMuteList` means the cache is current (zero CRC forces the file). File lines:
   `type uuid name|flags` (`:676-724`). Writes: `UpdateMuteListEntry` / `RemoveMuteListEntry` (`:474-530`). Types
   BY_NAME, AGENT, OBJECT, GROUP, EXTERNAL; flag bits are inverted (set = do *not* mute that channel)
-  (`llmutelist.h:40-64`).
+  (`llmutelist.h:40-64`). `MuteName` is sent with `addString` (`llmutelist.cpp:480`, `:585`), so the Variable 1 field
+  counts and carries the NUL. The simulator drops the field's last byte. A bare name is stored one character short
+  (live: "LibFopSLop BN1 probe" came back from the server file as "LibFopSLop BN1 prob").
+- By-name (legacy) mutes are type 0 with a null id; the cache/server line is `0 <null> Name|` with no flags field.
+  Upstream refuses an empty name, a duplicate name (`MuteByNameFailed`, "You already have blocked this name.") and
+  any add once the list holds `MuteListLimit` (1000) entries (`llmutelist.cpp:340-397`).
 
 ## Region diagnostics
 
@@ -604,6 +675,14 @@ settings.
   `RegionInfo2` (product), `RegionInfo3` (extended flags), `RegionInfo5` (chat ranges: whisper 10, say 20, shout
   100 live) and `CombatSettings` — probe each trailing block; the chat block is not last. `SimStats` (Low 140;
   `process_sim_stats`, `llviewermessage.cpp:3940-3995`) and `SimulatorViewerTimeMessage` (Low 150: clock, sun).
+- The simulator version is `AgentMovementComplete` `SimData.ChannelVersion` (Variable 2 at body offset 68, after
+  AgentData and Data). The official viewer keeps it as `gLastVersionChannel` (`llviewermessage.cpp:2993`) and shows it
+  as Region details > Version, e.g. "Second Life RC Ferrari 2026-11-24.45447161591" (Ahern, live).
+  `RegionsClient.ChannelVersion` exposes it.
+- The handshake's eight terrain ids are TerrainBase0-3, then TerrainDetail0-3. Region details and the renderer use
+  the detail ids. The eight heights are four corner starts, then four ranges (corner 0 SW, 1 NW, 2 SE, 3 NE).
+- A null `EstateCovenantReply` estate owner means mainland. With no covenant, the text is `RegionNoCovenant`, or
+  `RegionNoCovenantOtherOwner` when an owner is set (`llviewermessage.cpp:6886-6894`).
 
 ## Object messages (more)
 
@@ -679,6 +758,14 @@ settings.
 
 ## Capability reads (assorted)
 
+- **AvatarRenderInfo** (`llavatarrenderinfoaccountant.cpp:77-316`): GET answers `agents` {uuid-string: {`weight`}}
+  (complexity other viewers reported) plus `reportinglimit` (viewers reporting on *you*, including yourself) and
+  `overlimit` (how many of them render you over their limit); the notifier subtracts self from `reportinglimit` only
+  when it exceeds `overlimit` (`llavatarrendernotifier.cpp:173`). POST sends `agents` {uuid: {`weight` S32, `tooComplex`
+  bool}} for mostly rezzed avatars of that region only; failures come back as an `error` {`identifier`, `message`} map.
+  Every region is queried with its own grants (GET 15 s, POST 60 s + 2 s per avatar). Live: one POST marking a peer
+  too complex shows up in the peer's own GET (1/1) within about 2 s, and the reporter's next GET returns the posted
+  weight.
 - **AbuseCategories** (`?lc=`; `categories` with `category`, `description_localized`), **ProductInfoRequest** (array
   of `sku`/`name`/`description`), **ServerReleaseNotes** (do not follow the redirect; read `Location`; live 301),
   **UserInfo** (POST `dir_visibility` — not `directory_visibility`; check `success`) (`llfloaterreporter.cpp:215-260`,
@@ -751,11 +838,19 @@ settings.
   `X-SecondLife-UDP-Listen-Port` on every capability request.
 - **Task assets:** only scripts/notecards are created in-task by capability; other types are copied in
   (`UpdateTaskInventory`) then saved via `Update{Gesture,Material,Settings}TaskInventory` `{task_id, item_id}`.
-  Sandboxes grant those but not `CreateTaskInventoryItem`.
+  Sandbox Cordova grants `CreateTaskInventoryItem` (live 2026-12-19).
+- **`CreateTaskInventoryItem` reply:** `{success, item_id}` with a null `item_id`. The official reads only
+  `result["success"].asBoolean()` and re-requests the inventory (`llviewerobject.cpp:2928-2944`). The simulator
+  makes the name unique in the task by appending ` N` ("New Script 1") and stores an empty description, so a
+  readback must not match the requested name exactly. Task inventory listings hide script asset ids (null), but
+  the simulator transfer still serves the source.
 - **Settings** (`llsettingsvo.cpp:186-260`): types 56/25; asset is LLSD **notation** (`<? llsd/notation ?>` header,
   single-quoted strings, `u<uuid>`, trailing NULs); `type` = `sky`/`water`/`daycycle`. Needs both settings
   capabilities; clear transfer bits for `FLAG_NOTRANS`; names corrected per `correctInventoryName` (non-ASCII and `|` →
-  space, trim, 63 bytes). The grid issues a new asset id for every upload.
+  space, trim, 63 bytes). The grid issues a new asset id for every upload. Creating the item sends the
+  LLSettingsType (0 sky, 1 water, 2 day cycle) as `CreateInventoryItem` `InventoryBlock.WearableType`
+  (`create_inventory_settings`, `llviewerinventory.cpp:1283-1294`); the grid echoes it as the item flags' low byte
+  (live: a water created with subtype 1 came back with flags 1, where omitting it made every new item a sky).
 - **Material** (`llmaterialeditor.cpp:1356-1726`): types 57/26; binary LLSD `{version: "1.1", type: "GLTF 2.0", data:
   <json>}`. The verifier rejects JSON that spells out default values ("Internal error from verifier."): emit only
   non-defaults like tinygltf (`tiny_gltf.h:7606-7680`), no `generator`. Needs both material capabilities; no legacy
@@ -763,6 +858,16 @@ settings.
 
 ## Small UDP features
 
+- **Look-at attention** (`LL_HUD_EFFECT_LOOKAT`, `llhudeffectlookat.cpp`): one effect id per agent. Priorities: Idle 1,
+  FreeLook 2, AutoListen/Respond 3, Hover 4, Select/Focus 6, Mouselook 7, Conversation 0 (`:112-135`). A lower priority
+  is refused while a higher one is live, and every accepted call pushes the kill time to now + the type's timeout
+  (Idle 3 s, FreeLook 2 s, Hover 1 s, AutoListen/Respond 4 s, the rest never). Once that passes, the sender clears to
+  NONE and sends the row (`update`, `:585-598`); only then can a lower type take over. Self targets: Idle sends the
+  agent id with an offset in the avatar's root frame (2 m ahead, or the velocity above 2 m/s); Mouselook and
+  FreeLook send the agent id with an absolute world axis, which receivers add to the head
+  (`llagentcamera.cpp:1169-1230`, `llhudeffectlookat.cpp:651-655`). Object targets are pulled to a point at most 2 m
+  from the head and sent without an object (`LimitLookAtTarget`, `:428-450`). Peer-observed 2026-12-19 (Idle row
+  (2,0,0) for 3 s, NONE after a Hover timeout).
 - **Group membership settings:** `SetGroupContribution` (S32), `SetGroupAcceptNotices` (+ `NewData.ListInProfile`);
   unencoded, no reply (`llagent.cpp:3215-3260`).
 - **Calling cards:** `OfferCallingCard` relays as 64 bytes (AgentData + destination/transaction);
@@ -813,12 +918,24 @@ settings.
 - **Follow camera:** `SetFollowCamProperties` rows use `EFollowCamAttributes` (`llfollowcamparams.h:32-57`: ACTIVE 12,
   DISTANCE 7, BEHINDNESS_ANGLE 8, POSITION 13–16, FOCUS 17–20) — not LSL `CAMERA_*` ids.
   `ClearFollowCamProperties`, `CameraConstraint` (plane vector4). `PERMISSION_CONTROL_CAMERA` is only granted to
-  attached or sat-on objects (auto-granted, mask 3072); a world-root object never gets a prompt.
+  attached or sat-on objects (auto-granted, mask 3072); a world-root object never gets a prompt. Each message
+  rebuilds the position, focus and focus-offset vectors from the components it carries; missing ones are 0
+  (`llviewermessage.cpp:4282-4389`). Live, `llSetCameraParams` sent every row each call. `llClearCameraParams` sends
+  `ClearFollowCamProperties`, and the manager falls back to the next source on its stack, such as a second worn
+  object's parameters.
+- **Where test scripts run:** new scripts, worn ones included, do not start on parcels that clear
+  PF_ALLOW_OTHER_SCRIPTS: Ahern Welcome Area and Sandbox Cordova (live 2026-12-19; a worn cube's script stayed
+  silent after a save, a reset and a re-wear from inventory). Scripts that took controls before arriving keep
+  running. Dore 128,128 allows other scripts, so a worn test object's script runs there after a reset.
 - **Object media** (`llmediadataclient.cpp`): `ObjectMedia` GET `{verb:"GET", object_id}`; UPDATE
   `{verb:"UPDATE", object_id, object_media_data:[full face array]}`; `ObjectMediaNavigate`
   `{object_id, current_url, texture_index}`. Replies must echo `object_id` (LLSD uuid live); unset faces are
-  `<undef/>`; `object_media_version` may be an empty string; errors come as `error.code/message` in a 200. Entry keys
-  per `llmediaentry.cpp:35-48`; limits `llmediaentry.h:176-188`. The grid did not bump the version on update.
+  `<undef/>` in both directions: UPDATE sends one element per TE and leaves faces without media undefined
+  (`LLVOVolume::getMediaDataLLSD`, `llvovolume.cpp:126-144`), so writing a default map would give that face media.
+  `object_media_version` (and the object's MediaURL) is `x-mv:NNNNNNNNNN/<agent uuid>`, parsed by
+  `getVersionFromMediaVersionString` (`lltextureentry.cpp:760-774`), or an empty string; live, each UPDATE bumped it
+  by one (1 → 2 → 3). Errors come as `error.code/message` in a 200. Entry keys per `llmediaentry.cpp:35-48`;
+  defaults `llmediaentry.cpp:80-98` (STANDARD controls, nothing automatic, perms 7); limits `llmediaentry.h:176-188`.
 
 ## Group accounting and dead group messages
 
@@ -1009,6 +1126,10 @@ Viewer-admin, godlike, obsolete and internal dialogs are not resident actions.
 - **IDCT** (`patch_idct.cpp`): column pass unscaled; the line pass applies `2/patchSize` once.
 - **Neighbour terrain:** child circuits stream LayerData too; offset patches by `(source − current) / patchSize` using
   handle metres (X high, Y low 32 bits).
+- **Returning to a region:** the simulator does not resend land LayerData to an agent that comes back (Cordova to Dore
+  to Cordova, 2026-12-19: only wind/cloud layers arrived). The official viewer keeps the departed region's surface
+  until `DisableSimulator` (`llworld.cpp:1206-1216`) and reuses it (`:150-176`), so the client must cache patches per
+  region. Destination land can also stream before region entry completes.
 - **Terrain textures:** `TerrainDetail0..3` from the handshake; texture scale `1/RenderTerrainScale` (12 m); layer
   blend `(height + twiddle − start) × 4 / range` with noise frequencies 0.0452/m and 0.2032/m, amplitudes 6.5/2.25
   doubled (`llvlcomposition.cpp:494-555`).

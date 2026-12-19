@@ -131,6 +131,31 @@ namespace LibFopSLop.Client
             }
         }
 
+        /// <summary>
+        /// An adjacent crossing: objects, local ids, CRCs and texture entries stay valid (all keyed by region), but the
+        /// new circuits restart packet sequences and pending cache requests went to the closed circuits.
+        /// </summary>
+        internal void ResetCircuitScopedState()
+        {
+            lock (_gate)
+            {
+                _terseSequences.Clear();
+                _propertySequences.Clear();
+                _cachedRequests.Clear();
+                _selection.Clear();
+            }
+
+            // Requests in flight went out on the closed circuits.
+            foreach (var state in _states.Values)
+            {
+                state.TrySetException(new ObjectException("RegionChanged"));
+            }
+
+            _states.Clear();
+            _reads.Clear();
+            _deletes.Clear();
+        }
+
         internal void Reset()
         {
             lock (_gate)

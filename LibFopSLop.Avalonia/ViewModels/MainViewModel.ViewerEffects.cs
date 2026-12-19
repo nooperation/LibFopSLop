@@ -64,7 +64,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             Guid TargetId,
             byte TargetType,
             bool UsesObjectTarget,
-            bool HasHeadMotion);
+            bool HasHeadMotion,
+            Vector3 Offset);
 
         /// <summary>
         /// Head-joint height above the avatar root for a POINTAT avatar target. LLHUDEffectPointAt uses
@@ -221,15 +222,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             // Child-agent circuits deliver effects for neighbouring regions; shift them into the
             // agent region's scene frame like streamed objects and avatars.
             var position = received.RegionPosition;
-            if (received.RegionHandle != location.RegionHandle)
+            if (TryGetRenderOffset(received.RegionHandle, location.RegionHandle, out var offset) == false)
             {
-                if (WorldTerrainCoordinates.TryGetSceneOffset(location.RegionHandle, received.RegionHandle, out var offset) == false)
-                {
-                    return;
-                }
-
-                position += offset;
+                return;
             }
+
+            position += offset;
 
             ViewerEffects.Add(new WorldViewerEffect
             {
@@ -341,9 +339,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 var position = received.RegionPosition;
                 var location = Client?.Avatar.Location;
-                if (location is not null && received.RegionHandle != location.RegionHandle)
+                if (location is not null)
                 {
-                    if (WorldTerrainCoordinates.TryGetSceneOffset(location.RegionHandle, received.RegionHandle, out var offset) == false)
+                    if (TryGetRenderOffset(received.RegionHandle, location.RegionHandle, out var offset) == false)
                     {
                         return;
                     }
@@ -420,7 +418,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                         pair.Value.TargetId,
                         pair.Value.TargetType,
                         pair.Value.TargetId != Guid.Empty,
-                        _avatarHeadMotions.ContainsKey(pair.Key)));
+                        _avatarHeadMotions.ContainsKey(pair.Key),
+                        pair.Value.Offset));
                 }
 
                 return rows;
@@ -650,7 +649,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             var client = Client;
             if (targetObjectId == Guid.Empty)
             {
-                RemoveAvatarLookAt(selfId);
+                ClearLocalAgentLookAt();
                 if (client is not null)
                 {
                     _ = SendLookAtClearAsync(client);
@@ -659,10 +658,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            InjectLookAt(selfId, targetObjectId, localOffset, SimMessages.LookAtTargetSelect);
-            if (client is not null)
+            // LimitLookAtTarget (default on): the object and offset become a region point at most 2 m from the head.
+            if (client is not null && LimitLookAtObject(targetObjectId, localOffset) is { } point)
             {
-                _ = SendLookAtAsync(client, ViewerEffectLookAtTarget.Select, targetObjectId, localOffset);
+                SetAgentLookAt(client, selfId, ViewerEffectLookAtTarget.Select, Guid.Empty, point);
             }
         }
 

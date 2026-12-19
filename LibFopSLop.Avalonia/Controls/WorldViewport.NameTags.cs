@@ -460,7 +460,7 @@ namespace LibFopSLop.Avalonia.Controls
         {
             var iconsLive = HasLiveScriptErrorIcons(Stopwatch.GetTimestamp());
             var drawInfoLive = HasAvatarDrawInfo;
-            if (((ShowNameTags == false && ShowHoverText == false) && _debugBeacons.Count == 0 && _snapGuideLabels.Count == 0 && iconsLive == false && drawInfoLive == false)
+            if (((ShowNameTags == false && ShowHoverText == false) && _debugBeacons.Count == 0 && _snapGuideLabels.Count == 0 && iconsLive == false && drawInfoLive == false && TrackerBeacon is null)
                 || pixelWidth <= 0
                 || pixelHeight <= 0)
             {
@@ -705,6 +705,11 @@ namespace LibFopSLop.Avalonia.Controls
             if (_debugBeacons.Count > 0)
             {
                 CollectDebugBeaconLabels(api, cameraRender, viewProjection, pixelWidth, pixelHeight, pixelScale, now, items);
+            }
+
+            if (TrackerBeacon is not null)
+            {
+                CollectTrackerBeaconLabel(api, cameraRender, viewProjection, pixelWidth, pixelHeight, pixelScale, now, items);
             }
 
             if (_snapGuideLabels.Count > 0)

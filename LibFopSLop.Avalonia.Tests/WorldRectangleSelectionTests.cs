@@ -35,7 +35,7 @@ public sealed class WorldRectangleSelectionTests
     [Fact]
     public void ARectangleInsideTheProjectedBoxStillIntersectsIt()
     {
-        // sRectSelectInclusive: an object that surrounds the rectangle is selected too.
+        // Select By Surrounding off (any-vertex mode): an object that surrounds the rectangle is selected too.
         Assert.True(WorldRectangleSelection.IntersectsBox(
             Matrix4x4.Identity,
             ViewProjection,
@@ -81,6 +81,27 @@ public sealed class WorldRectangleSelectionTests
             800,
             new Vector2(300, 300),
             new Vector2(500, 500)));
+    }
+
+    [Fact]
+    public void SurroundModeNeedsEveryCornerInsideTheRectangle()
+    {
+        // RectangleSelectInclusive on is areVertsVisible(all_verts): a rectangle inside the box, or one that cuts it,
+        // no longer takes it; one around the whole projected box does.
+        Assert.False(WorldRectangleSelection.IntersectsBox(
+            Matrix4x4.Identity, ViewProjection, 800, 800, new Vector2(398, 398), new Vector2(402, 402), requireAllCorners: true));
+        Assert.False(WorldRectangleSelection.IntersectsBox(
+            Matrix4x4.Identity, ViewProjection, 800, 800, new Vector2(300, 300), new Vector2(400, 500), requireAllCorners: true));
+        Assert.True(WorldRectangleSelection.IntersectsBox(
+            Matrix4x4.Identity, ViewProjection, 800, 800, new Vector2(300, 300), new Vector2(500, 500), requireAllCorners: true));
+    }
+
+    [Fact]
+    public void SurroundModeRefusesABoxThatReachesBehindTheCamera()
+    {
+        // A box straddling the eye has corners with no screen position, so it can never be wholly surrounded.
+        Assert.False(WorldRectangleSelection.IntersectsBox(
+            Matrix4x4.CreateScale(4f, 4f, 50f), ViewProjection, 800, 800, new Vector2(0, 0), new Vector2(800, 800), requireAllCorners: true));
     }
 
     private static Matrix4x4 BuildViewProjection()

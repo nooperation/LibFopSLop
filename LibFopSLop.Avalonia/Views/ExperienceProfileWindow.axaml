@@ -1,0 +1,57 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        x:Class="LibFopSLop.Avalonia.Views.ExperienceProfileWindow"
+        x:DataType="vm:ExperienceProfileViewModel"
+        Title="{Binding Name, StringFormat='Experience: {0}'}"
+        Width="440"
+        SizeToContent="Height"
+        MinWidth="340"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Experience profile">
+  <StackPanel Margin="14" Spacing="8">
+    <Grid ColumnDefinitions="Auto,*">
+      <Image x:Name="Logo" Width="64" Height="64" Margin="0,0,12,0" VerticalAlignment="Top" IsVisible="False"
+             AutomationProperties.Name="Experience logo" />
+      <StackPanel Grid.Column="1" Spacing="2">
+        <SelectableTextBlock Text="{Binding Name}" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap"
+                             AutomationProperties.Name="Experience name" />
+        <TextBlock Text="{Binding Maturity}" Classes="muted" />
+        <TextBlock Text="{Binding Scope}" Classes="muted" />
+        <TextBlock Text="{Binding Flags}" Classes="muted" TextWrapping="Wrap" />
+      </StackPanel>
+    </Grid>
+    <SelectableTextBlock Text="{Binding Description}" TextWrapping="Wrap" AutomationProperties.Name="Description" />
+    <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="4" ColumnSpacing="10">
+      <TextBlock Text="Owner:" FontWeight="SemiBold" VerticalAlignment="Center" />
+      <Button Grid.Column="1" Content="{Binding OwnerName}" Command="{Binding OpenOwnerCommand}"
+              HorizontalAlignment="Left" AutomationProperties.Name="Open the owner's profile" />
+      <TextBlock Grid.Row="1" Text="Group:" FontWeight="SemiBold" VerticalAlignment="Center" IsVisible="{Binding HasGroup}" />
+      <Button Grid.Row="1" Grid.Column="1" Content="{Binding GroupName}" Command="{Binding OpenGroupCommand}"
+              HorizontalAlignment="Left" IsVisible="{Binding HasGroup}" AutomationProperties.Name="Open the group" />
+      <TextBlock Grid.Row="2" Text="Location:" FontWeight="SemiBold" VerticalAlignment="Center" IsVisible="{Binding HasLocation}" />
+      <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" Spacing="8" IsVisible="{Binding HasLocation}">
+        <SelectableTextBlock Text="{Binding Location}" VerticalAlignment="Center" TextWrapping="Wrap" MaxWidth="240"
+                             AutomationProperties.Name="Location" />
+        <Button Content="Teleport" Command="{Binding TeleportCommand}" AutomationProperties.Name="Teleport to the experience's location" />
+      </StackPanel>
+      <TextBlock Grid.Row="3" Text="Marketplace:" FontWeight="SemiBold" VerticalAlignment="Center" IsVisible="{Binding HasMarketplace}" />
+      <SelectableTextBlock Grid.Row="3" Grid.Column="1" Text="{Binding Marketplace}" TextWrapping="Wrap" AutomationProperties.Name="Marketplace"
+                           IsVisible="{Binding HasMarketplace}" />
+      <TextBlock Grid.Row="4" Text="SLurl:" FontWeight="SemiBold" VerticalAlignment="Center" />
+      <SelectableTextBlock Grid.Row="4" Grid.Column="1" Text="{Binding Slurl}" TextWrapping="Wrap" FontSize="11" AutomationProperties.Name="Experience SLurl" />
+    </Grid>
+    <TextBlock Text="{Binding PreferenceText}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+    <StackPanel Orientation="Horizontal" Spacing="8">
+      <Button Content="Allow" Command="{Binding AllowCommand}" AutomationProperties.Name="Allow this experience" />
+      <Button Content="Block" Command="{Binding BlockCommand}" AutomationProperties.Name="Block this experience" />
+      <Button Content="Forget" Command="{Binding ForgetCommand}" AutomationProperties.Name="Forget your preference for this experience" />
+    </StackPanel>
+    <DockPanel>
+      <Button DockPanel.Dock="Right" Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="80" />
+      <TextBlock Text="{Binding Status}" Classes="muted" TextWrapping="Wrap" VerticalAlignment="Center"
+                 AutomationProperties.LiveSetting="Polite" />
+    </DockPanel>
+  </StackPanel>
+</Window>

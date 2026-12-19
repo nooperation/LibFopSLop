@@ -322,6 +322,9 @@ namespace LibFopSLop.Avalonia.Controls
             var start = new Vector2((float)_rectSelectStart.X, (float)_rectSelectStart.Y);
             var current = new Vector2((float)_rectSelectCurrent.X, (float)_rectSelectCurrent.Y);
             var sceneObjects = scene.Capture(includeAttachmentState: false).Objects;
+            // RectangleSelectInclusive is passed as areVertsVisible's all_verts (llglsandbox.cpp:163,221): on (the
+            // default, "Select By Surrounding") a partly covered object needs every vertex inside the rectangle.
+            var surround = RectangleSelectInclusive;
             foreach (var worldObject in sceneObjects)
             {
                 if (worldObject.Id == Guid.Empty
@@ -346,13 +349,16 @@ namespace LibFopSLop.Avalonia.Controls
                 }
 
                 var renderTransform = SecondLifeCoordinates.ToRenderSpaceTransform(sceneTransform);
-                if (WorldRectangleSelection.IntersectsBox(renderTransform, viewProjection, width, height, start, current) == false)
+                if (WorldRectangleSelection.IntersectsBox(renderTransform, viewProjection, width, height, start, current, requireAllCorners: surround) == false)
                 {
                     continue;
                 }
 
                 var root = EditLinkedParts ? worldObject : ResolveSelectionRoot(worldObject);
-                if (root is null || root.Shape == WorldPrimitiveShape.Avatar)
+                if (root is null
+                    || root.Shape == WorldPrimitiveShape.Avatar
+                    // highlightObjectOnly drops objects the owned/movable filters refuse (llselectmgr.cpp:1173-1178).
+                    || PassesSelectionFilters(root) == false)
                 {
                     continue;
                 }

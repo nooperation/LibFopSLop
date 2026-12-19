@@ -2,6 +2,204 @@
 
 > Archived 2026-12-16 from `docs/viewer-todos.md`: completed GUI and live verification records.
 
+## Menu parity round 17: take off, DND, hide controls, select next part, save back, selection filters, bulk upload, HUD toggle, environment, ban lines (TO1, DD1, UI1, SN1, SB1, SO1, UP2, HU1, EN1, BL1, done 2026-12-19)
+
+- [x] **TO1. Take off clothes by type and Detach All.** A new Avatar menu holds Take off > Clothes, Detach all
+  and Show HUD attachments (`MainViewModel.TakeOff.cs`):
+  - The Clothes entries are rebuilt each time the menu opens, in official order. Each is enabled only while a layer
+    of that type is worn (`Edit.EnableTakeOff`).
+  - A type takes off its top layer (`LLEditTakeOff`, `llviewermenu.cpp:9574-9597`). All clothes removes every
+    clothing link in one rewrite (`removeAllClothesFromAvatar`, `llappearancemgr.cpp:3161-3181`).
+  - Detach all removes every COF object link in one rewrite and detaches unlinked attached roots with one
+    `ObjectDetach` (`removeAllAttachmentsFromAvatar`, `:3183-3210`).
+  - Library fix: a COF rewrite no longer re-rezzes objects that are already attached
+    (`findAttachmentsAddRemoveInfo`, `llagentwearables.cpp:1299-1360`). The rez batch keeps its items and filters at
+    send time on the session loop. Test: `OutfitAddRezzesAnObjectOnlyWhenItIsNotAlreadyAttached`.
+  - Diagnostics: `takeOff`, `detachAll`, `inventoryLink` (`cof` restores outfit links).
+  - Live in Dore:
+    - A temporary New Socks was created, then `takeOff socks` removed only that item; the other 7 wearables stayed.
+    - UIA read the menu states: Socks and Shirt disabled; Alpha, All clothes and Detach all enabled.
+    - Detach all through the menu sent 10 `ObjectDetach` (packet trace) and KillObjects arrived;
+      `attachmentTransforms` went from 16 to 0.
+    - The outfit was restored (17 links, 16 transforms, 9 skinned).
+  - The first attempt left the objects attached and could not be reproduced on later logins. The trace switch now
+    also logs `[outfit]` sends.
+- [x] **DD1. Do Not Disturb for our own avatar.** The library already had `Agent.SetDoNotDisturbAsync` (busy animation,
+  one auto-reply per IM session, inventory-offer replies, calling-card declines). The viewer now drives it
+  (`MainViewModel.DoNotDisturb.cs`):
+  - an Avatar > Do Not Disturb check (TwoWay through `DoNotDisturbChecked`, so a refused request snaps back);
+  - the DoNotDisturbModeSet notice (`llviewermenu.cpp:6707-6722`, `notifications.xml:4790`);
+  - our own name tag's Busy line;
+  - a Preferences > Chat response box (DoNotDisturbModeResponse, an empty setting means the official default);
+  - a re-send after every arrival (`llviewermessage.cpp:3127-3136`).
+  - Library: every set now resets the once-per-session reply table (`LLIMMgr::updateDNDMessageStatus`,
+    `llimview.cpp:4057-4071`), not only switching off.
+  - Offer toasts raised while it is on wait in the notification well and come back as toasts when it ends
+    (`LLDoNotDisturbNotificationStorage::updateNotifications`). Group invitations keep only their Invitations row.
+  - Diagnostics `doNotDisturb` (`enabled`, `offer`).
+  - Live in Dore (2026-12-19):
+    - the sample offer was held (`heldToasts` 1, no open toast);
+    - the simulator echoed `efcf670c` into our own signalled set;
+    - the self tag read "Do Not Disturb" (capture);
+    - a real UIA toggle of the menu check turned it off, the signal stopped, and the held toast reopened with its
+      well row removed;
+    - after a local teleport the signal was still set.
+  - The IM auto-reply path is the library's and was already live-tested in `ParityAuditChecks`; no peer IM was sent
+    to the viewer this time.
+- [x] **UI1. Hide all controls.** Avatar > Hide all controls, Ctrl+Shift+U (`menu_viewer.xml:151-156`; the todo's
+  Ctrl+Alt+F1 was wrong). It follows `LLViewToggleUI` (`llviewermenu.cpp:4848-4887`):
+  - hiding asks first with the ConfirmHideUI text and is ignored in mouselook; showing needs no answer.
+  - `UiControlsVisible` hides the menu, toolbar, status bar, side panels and splitters, the world overlay
+    controls and the renderer readout.
+  - Code-behind collapses the side columns (their widths come back) and hides the tab strip with the World tab
+    selected. Open floaters hide and come back (`setUIVisibility`, `llviewerwindow.cpp:6383-6405`); they are
+    re-shown with `Show(this)`, because `Hide()` detaches an owned window from its owner.
+  - Diagnostics `uiControls {visible}`.
+  - Fixture (2026-12-19):
+    - `uiControls false` left only the world view (capture) and hid the open Preferences;
+    - `true` restored the layout, the World tab and Preferences, and `preferences close` then found it owned again;
+    - a real Ctrl+Shift+U opened the "Hide all controls" confirmation, UIA "Yes, continue" hid everything, and a
+      second real Ctrl+Shift+U restored it.
+- [x] **SN1. Select next or previous part or face.** World > Select elements: next and previous (Ctrl+. / Ctrl+,),
+  and include next and previous (with Shift). It is enabled only with a selection while editing linked parts or
+  faces (`LLToolsEnableSelectNextPart`).
+  - `WorldViewport.SelectNextPart` ports `LLToolsSelectNextPartFace` (`llviewermenu.cpp:6012-6170`):
+    - faces step from the last operated face, then move to the next part's first face, or backward to the previous
+      part's last face;
+    - a plain step from a multiple selection collapses to its first or last selected part;
+    - include skips parts that are already selected.
+  - The linkset order is the root, then its children by simulator local id (`WorldScene.CollectLinksetInOrder`;
+    upstream walks the viewer's child list).
+  - The face count comes from, in order:
+    - the simulator's TE count (ObjectProperties TextureIDs);
+    - the volume's face count (`WorldVolumeMeshBuilder.VolumeFaceCount`: path and profile passes only; sculpts 1;
+      a mesh, its materials);
+    - the decoded face list.
+    Live prims decode 45 face materials until properties arrive, so the decoded list alone overstated it.
+  - Diagnostics `selectNextPart {mode}`.
+  - Tests:
+    - `SelectNextPartStepsThroughTheLinksetInRootFirstOrder`;
+    - `SelectNextPartWalksFacesBeforeMovingToTheNextPart`;
+    - `VolumeFaceCountMatchesThePrimTextureEntryCount` (box 6, hollow box 7, cylinder 3, sphere 1).
+  - Fixture: real Ctrl+. and Ctrl+Shift+, keypresses (virtual keys 0xBE/0xBC) reached it in face mode.
+  - Live in Dore (2026-12-19), on a 235-prim linkset:
+    - Next visited all 234 children in ascending local-id order, each parented to the root, then wrapped to the root;
+    - Previous from the root gave the last child;
+    - include next made a two-part selection;
+    - face stepping on three box children visited 6 faces each before moving on (45 before the volume count).
+- [x] **SB1. Save Back to Object Contents.** The object context menu shows "Save back to object contents" after Take
+  copy for one selected, non-attachment root whose ObjectProperties carry a `FromTaskID`
+  (`enable_save_into_task_inventory`, `llviewermenu.cpp:8682-8695`).
+  - It sends `DeRezObject` `SaveIntoTaskInventory` to that prim, with no confirmation, as `save_object_back_to_contents`
+    (`:5195-5218`) does. We have no Build menu, so this is the only entry point.
+  - Test: `SaveBackToContentsFollowsTakeCopyOnlyForObjectsRezzedFromContents`.
+  - New live feature `task-save-back`. In Sandbox Cordova (2026-12-19) it:
+    - inserted a copy into a fresh prim and rezzed it from the contents (`FromTaskID` was the prim);
+    - rescaled it and saved it back: the contents serial went 1→3, the item kept its id, the world copy stayed;
+    - rezzed the saved item again, which carried the edited scale (0.37, 0.41, 0.43);
+    - removed every copy.
+  - The run found the library's task-insert readback failing (`task-inventory-insert` failed too): the copy took
+    the group of a prim rezzed under the active group. `TaskInventoryCopyMetadataMatches` now ignores the group,
+    and LiveTests prints `ObjectException.Detail` as a `failure-detail` row.
+- [x] **SO1. Selection filters** (Build > Options, `llviewermenu.cpp:8786-8842`, `menu_viewer.xml:1514-1556`). The
+  View panel's build section has five checkboxes. Four are persisted with the official defaults:
+  - Select only my objects, `SelectOwnedOnly`, off;
+  - Select only movable objects, `SelectMovableOnly`, off;
+  - Select invisible objects, `SelectInvisibleObjects`, on;
+  - Select by surrounding, `RectangleSelectInclusive`, on.
+
+  Select reflection probes (`SelectReflectionProbes`) is session-only, as its settings.xml Persist 0 says.
+  - **Owned/movable** follow `LLSelectMgr::canSelectObject` (`llselectmgr.cpp:7846-7869`). The movable check
+    includes `isPermanentEnforced`: a navmesh-permanent object outside the agent's region (`llviewerobject.cpp:7174`).
+    - A refused plain build click clears the selection.
+    - A refused Shift-click changes nothing, but a selected object can still be clicked out.
+    - The rectangle drops refused prims, as `highlightObjectOnly` does (`:1160-1180`).
+    - Right-click (pie) selection is a temporary select and ignores the filters (`lltoolselect.cpp:87-93`).
+  - **Invisible objects** is the build click's `pick_transparent` (`lltoolselect.cpp:65-68`). Before this, build
+    clicks never picked fully transparent faces.
+  - **Reflection probes** are left out of every pick (hover, touch, grab, pie, build) unless the setting is on, and are
+    then picked even when transparent (`llviewerwindow.cpp:4774`, `llspatialpartition.cpp:3735,3766`). That includes
+    visible probe prims such as the fixture's main box.
+    - `WorldMeshPicker.TryPickSurface` gained `alwaysPickTransparent`, asked only on a transparent face.
+    - The pick memo key carries the probe flag.
+  - **Select By Surrounding:** `RectangleSelectInclusive` is passed to `areVertsVisible` as `all_verts`
+    (`llglsandbox.cpp:163,221`, `llviewercamera.cpp:723-780`). On, the default, a partly covered prim is taken only
+    when it is wholly inside the rectangle. The settings.xml comment says the opposite.
+    - Our old any-overlap rectangle matched the off state, so the default drag now needs to surround its targets.
+    - We test the 8 bounding-box corners, which is slightly stricter than per vertex for rounded prims.
+  - Tests:
+    - `SelectionFiltersFollowCanSelectObject`;
+    - `SurroundModeNeedsEveryCornerInsideTheRectangle`, `SurroundModeRefusesABoxThatReachesBehindTheCamera`;
+    - the probe case in `PickTransparentIncludesTexelsTheVisiblePickSkips`.
+  - New `selectionFilters` diagnostics action and `/status.renderer.selectionFilters`.
+  - Fixture (`-Grab`, build mode, injected `press`/`release` and `rectSelect`):
+    - Clicking the probe box selected nothing with probes off and selected it with probes on.
+    - Owned-only: the owned 6a6a prim was selected; a plain click on the unowned 6c6c cleared the selection, and a
+      Shift-click on it left 6a6a selected.
+    - Movable-only refused 6b6b (no move permission) and allowed 6a6a.
+    - A rectangle around the grab row:
+      - surround took 6b6b only, and 6a6a too once the rectangle reached past it;
+      - touch took 7 roots, including occluded ones and the probe box;
+      - surround plus owned-only took only 6a6a.
+    - The View panel checkbox toggled through UIA reached the viewport and saved to the settings file.
+- [x] **UP2. Upload multiple files and folders.** File > Upload multiple files… and Upload folder… (LLFileUploadBulk,
+  LLFileUploadBulkFolder, `llviewermenufile.cpp:538-1630`).
+  - Picked files are filtered by extension; a folder is collected recursively off the UI thread
+    (`collect_files_recursive`).
+  - `BulkUploadPlanner` ports `get_bulk_upload_expected_cost` and the sizing in `do_bulk_upload`:
+    - an image over the limit (2048, or 1024 with the checkbox) is scaled to fit and contracted to a power of two;
+      otherwise `biasedScaleToPowerOfTwo(2048)` picks the size;
+    - the cost is `getTextureUploadCost(w, h)`, the first 2K price at or above `MIN_2K_TEXTURE_AREA`, and the
+      sound/animation benefits;
+    - asset names are sanitized as in `do_bulk_upload`;
+    - the three official notices are used: BVH not supported, some incompatible, none compatible.
+  - The confirmation window follows LLFloaterBulkUpload:
+    - item count;
+    - 2K warning and "Scale textures to a maximum of 1024px", which inverts the persisted `BulkUpload2KTextures`
+      (default on) and recalculates;
+    - total cost, then Upload.
+  - Uploading runs files one by one and skips failures, as `do_bulk_upload` does. Textures are decoded, scaled and
+    losslessly encoded on a worker thread.
+  - A folder upload creates an inventory folder named after it under the inventory root, plus a subfolder for each
+    directory that holds an uploaded file (upstream creates every subdirectory).
+  - Divergences:
+    - lossless encoding (upstream is lossy unless LosslessJ2CUpload);
+    - sounds go up as `.ogg` because there is no WAV encoder;
+    - glTF materials are not bulk-uploaded.
+  - Tests: `BulkUploadPlannerTests` (sizes, costs, large count, notices, names, encode round trip).
+  - Live in Dore (2026-12-19), opened with `bulkUpload` and nothing uploaded, so no L$ was spent. A folder with a
+    1900 px PNG, a 300×40 RGBA PNG in a subfolder, a `.bvh` and a `.txt`:
+    - showed 2 items and the incompatible notice;
+    - the grid's benefits priced it at L$60 (L$50 for the 2048² texture, L$10 for 256×32);
+    - "Scale to 1024" changed it to L$20 with 1024×1024;
+    - both encodes decoded back at the planned size: 2048² 92 KB in 751 ms, strip 1.4 KB in 9 ms;
+    - a lone `.bvh` gave the BVH notice and 0 items.
+  - A real bulk upload is left to the user, because it spends L$.
+- [x] **HU1. Show HUD Attachments.** `WorldViewport.HudVisible` is now a styled property, bound to
+  `WorldShowHudAttachments`:
+  - It is reached through Alt+Shift+H, the Avatar menu check, a View-panel checkbox, and the `hud` action.
+  - The cached bool keeps the HUD render and pick checks free.
+  - Fixture: a real Alt+Shift+H hid the checker HUD (before/after captures) and recorded "HUD attachments visibility
+    changed" with visible false.
+- [x] **EN1. Pause Clouds and Switch to Shared after teleport.** The cloud offset now accumulates on the CPU,
+  `rate * dt / 100` per sky draw (`LLEnvironment::updateCloudScroll`, `llenvironment.cpp:1668-1690`):
+  - The shader gets `uCloudScrollOffset`. Pause stops the accumulation, and rate changes no longer jump the clouds.
+  - `SwitchToSharedEnvironmentAfterTeleport` (default true, a Preferences checkbox) resets personal lighting after
+    region and local teleports (`llagent.cpp:4215-4219`; local through `llviewerparcelmgr.cpp:2739-2749`).
+  - Fixture: the offset advanced 0.0043/0.0090; with the View-panel checkbox on (UIA) it held 0.03927 for 3 s, then
+    resumed without a jump.
+  - Live: personal lighting made the source `personal`; after a Dore→Ahern teleport it was `region`, with "Personal
+    lighting reset." A local teleport inside Dore (`teleportLocal`) reset it the same way.
+- [x] **BL1. Ban line display modes.** The persisted `WorldBanLinesMode` setting (ShowBanLines 0/1/2, default 1)
+  appears as three radio buttons in the View panel's parcel overlays:
+  - On collision: a collision reply only stores the walls. An entry-refused alert shows them for 10 s: "Cannot
+    enter parcel" or RegionEntry/LandClaim/LandBuy AccessBlocked (`llviewermessage.cpp:5100-5136,5306-5313`).
+  - On proximity: each reply shows the walls for 1 s (`llviewerparcelmgr.cpp:76-77,917-930,1885-1900`).
+  - Hide: drops the walls.
+  - The pure helpers `OnCollisionReply`/`OnEntryRefused`/`IsEntryRefusedAlert` have 7 tests.
+  - `banLines displayMode` sets the mode.
+  - Not live-observed: no refused parcel near Ahern or Dore.
+
 ## Audio: engine, trigger and attached sounds (official-source scan round 10, done 2026-12-18)
 
 - [x] **AU1. In-world audio engine.** `LibFopSLop.Avalonia/Audio`:
@@ -829,6 +1027,867 @@
 - **Tests:** `InventoryGalleryLayoutTests` (6): the combination split (folders too), the official tile order, list
   mode, a thumbnail change moving a row, tile screen-reference counting with one load per id and cancellation, and
   no request without a thumbnail.
+
+## Sky editor Density tab (EV4, official-source scan round 15, done 2026-12-19)
+
+- [x] **EV4. Day/sky editor Density tab.** `LLPanelSettingsSkyDensityTab` (`llpaneleditsky.cpp:820-918`,
+  `panel_settings_sky_density.xml`).
+  - **Fields:** 16 sliders in a "Density" tab, used by the fixed sky editor and the day-cycle sky frames: Rayleigh,
+    Mie and absorption exponential term, exponential scale, linear term, constant term and max altitude, plus Mie
+    anisotropy. Ids are `profile/term` (`rayleigh_config/exp_term`, …), with the official slider ranges.
+  - **Reading:** `WorldPersonalSky` reads the first layer, falling back to the official defaults
+    (`llsettingssky.cpp:860-880`).
+  - **Writing:** a change rewrites the whole profile as one layer from every term clamped to its slider range, as
+    `updateProfile` → `createSingleLayerDensityProfile` does. The two-layer default absorption becomes one layer once
+    edited, and a default Rayleigh width of 0 saves as 1000. Anisotropy is written only when non-zero.
+  - **Display:** rows with a range below 0.1 show up to 9 decimals (`0.0########`).
+  - **Difference:** upstream shows absorption's exp_term in the absorption constant slider (`:869`, reads
+    `SETTING_DENSITY_PROFILE_EXP_TERM`); we read the real constant_term.
+  - **Rendering:** none, as upstream (the density profiles are never rendered; see the round-15 notes).
+  - **Tests:** `SkyDensityEditorTests` (3).
+  - **Live (Ahern, 2026-12-19):** `environmentEditor` opened a copy of the current sky. Setting Mie anisotropy 1.1 and
+    Rayleigh linear 0.000003 showed both in the Density tab (capture `agent-temp/gp1/ev4-density.png`: -0.000125
+    Rayleigh scale, 1000 width after the edit). Closed without saving.
+
+## HUD complexity warnings (HR1, official-source scan round 15, done 2026-12-19)
+
+- [x] **HR1. HUD complexity warnings.** `LLHUDRenderNotifier` (`llavatarrendernotifier.cpp:279-505`), with figures from
+  `LLVOAvatar::accumulateAttachmentComplexity` (`llvoavatar.cpp:11864-11931`).
+  - **Figures:** `WorldAvatarComplexityEstimator.EstimateHud` works per HUD attachment tree:
+    - object cost without textures, and the part count;
+    - unique texture cost and count, counted once per tree;
+    - textures of at least 1024x1024 (HUD_OVERSIZED_TEXTURE_DATA_SIZE);
+    - texture memory, sized from dimensions × 4 or compressed bytes, since the RGBA is released after upload.
+  - **Cost:** computed in the same at-most-2 s self update as AR1, from `CaptureAttachmentTrees`. There is no work
+    per frame and no region-wide scan.
+  - **Rules:** `World/HudComplexityNotifier.cs`.
+    - getWarningType priority: memory > cost (only with a non-zero RenderAvatarMaxComplexity) > heavy > cramped >
+      too many.
+    - The worst single HUD is reported once per object and level; otherwise the total ("Your HUD") is checked against
+      the last report.
+    - ComplexityChangesPopUpDelay 300 s unless a warning is still up.
+    - The official sentences keep upstream's crossed mapping: the object-count warning reads "too many textures" and
+      the texture-count warning reads "too many objects" (`e_hud_messages`).
+  - **Naming:** the HUD is named by its inventory item (via AttachItemID, else the object name) and its joint name.
+  - **Settings:** `RenderHUDObjectsWarning` 1000, `RenderHUDTexturesWarning` 200,
+    `RenderHUDOversizedTexturesWarning` 6 and `RenderHUDTexturesMemoryWarning` 32000000 are in Debug Settings.
+  - **RiggedMeshAttachedToHUD:** shown once per attached object (chat error line + caution history row) when a HUD part
+    has a skin.
+  - **Diagnostics:** `renderInfo` `hud` and the `hud-complexity` events.
+  - **Tests:** `HudComplexityNotifierTests` (3).
+  - **Live (Ahern, 2026-12-19):**
+    - badcoder's 3 HUDs measured 5 prims and 8 textures.
+    - With `RenderHUDTexturesWarning` set to 5 through `debugSettings`, the warning read "VampireBeast_HUD (worn on
+      HUD Bottom Right (38)) contains too many objects, it is likely to negatively affect your performance." The
+      joint now shows its plain name, without the "HUD … (38)" decoration.
+    - The setting was reset afterwards.
+
+## Avatar render info and complexity notices (AR1, official-source scan round 15, done 2026-12-19)
+
+- [x] **AR1. AvatarRenderInfo accountant and the AgentComplexity notices.** `LLAvatarRenderInfoAccountant`
+  (`llavatarrenderinfoaccountant.cpp`) and `LLAvatarRenderNotifier` (`llavatarrendernotifier.cpp:51-277`).
+  - **Library:** `GridHttp.AvatarRenderInfo.cs` and `ClientSession.AvatarRenderInfo.cs`. `AvatarClient.GetRenderInfoAsync`
+    and `ReportRenderInfoAsync`, each taking a region handle and routed through that region's grants. The coverage
+    entry moved from out of scope to Full; facts are in `protocol-notes.md`, "Capability reads".
+  - **Viewer:** `MainViewModel.AvatarRenderInfo.cs`.
+    - The world tick runs the 5 s scan over the agent region and its neighbours. A new region GETs at once and
+      reports on the next scan; after that, GET every 15 s and POST every 60 s + 2 s per avatar.
+    - The scan only reads timers. One scene capture and worn-object walk serves every region whose POST is due.
+    - The POST carries every appearance-loaded remote avatar with our `WorldAvatarComplexityEstimator` total, and
+      `tooComplex` from the jelly rules without the Do Not Render override (isTooComplex, `llvoavatar.cpp:8817-8845`).
+    - GET weights fill `ReportedAvatarComplexity`, and the counts feed the notifier.
+    - Our own complexity is re-estimated at most every 2 s, only when the scene, textures or the COF version change.
+      `WorldScene.CaptureAttachmentTrees` walks just our attachment subtrees through the child index, and HUD
+      attachments are left out (`llvoavatar.cpp:11798`).
+  - **Notifier:** `World/AvatarComplexityNotifier.cs` holds the official rules on an explicit clock:
+    - the first formed outfit is not announced; a COF change, a rez-status drop or a non-zero over-limit count
+      starts the notices;
+    - the 70 s over-limit delay after a complexity notice; the 10% relative change rule; ComplexityChangesPopUpDelay
+      300 s unless the visibility notice is still up;
+    - the av_render_* sentences.
+    Notices replace the previous one (cancel_old) in the notification history (System tab), set the status line and
+    are announced. Not shown in mouselook or with `ShowMyComplexityChanges` 0 (20 s expiry). Both settings are in
+    Debug Settings.
+  - **Differences:** the notice is a status line plus a history row, not a corner toast. The complexity is our
+    estimate, not the exact ARC (see `WorldAvatarComplexityEstimator`).
+  - **Diagnostics:** `renderInfo`, recording `render-info-state`, `avatar-render-info` and `agent-complexity`.
+  - **Tests:** `AvatarComplexityNotifierTests` (9) and the session tests `AvatarRenderInfoReadsWeightsAndOverLimitCounts`
+    and `AvatarRenderInfoPostsPositiveWeightsWithTheJellyFlag`.
+  - **Live, 2026-12-19:**
+    - `avatar-render-info`, a two-bot check: Verified, as described in the coverage entry.
+    - Viewer in Ahern:
+      - GETs answered from Ahern and all three neighbours (18 reported avatars).
+      - POSTs went to all four regions (1, 2, 2 and 8 avatars, no errors).
+      - The real counts were reporting 6 and over-limit 0, so no notice appeared.
+      - An injected 7/4 showed "Your avatar complexity is 400,676. You may not be rendered by over half of those
+        around you." (capture `agent-temp/gp1/ar1-notice.png`). The next real GET (0 over the limit) replaced it with
+        "… Everyone can see you now."
+
+## Preferences Privacy tab (PR1, official-source scan round 16, done 2026-12-19)
+
+- [x] **PR1. Preferences Privacy tab** (`panel_preferences_privacy.xml`; Discord skipped).
+  - **Show my profile info in Search results:** the profile's `allow_publish`, read with the profile and saved with
+    `SetAllowPublishAsync`.
+  - **Only friends and groups know I'm online:** the UserInfo directory visibility. It is read when the page opens;
+    "default" or "hidden" enables the box and any other value leaves it read-only (`setPersonalInfo`,
+    `llfloaterpreference.cpp:1608-1631`). Save POSTs `{dir_visibility}` (`llagent.cpp:4805-4853`). The library
+    already had `SetDirectoryVisibilityAsync`, live-checked in `CapabilityExtrasChecks`.
+  - Both go to the grid only when changed on Save (`MainViewModel.Privacy.cs`, `privacy` events).
+  - **Enable LookAt, Limit LookAt Distance, Enable Selection Hints:** `WorldLookAtHints`, the new
+    `WorldLimitLookAtTarget` (LA1's 2 m point limit; off sends the exact point) and `WorldSelectionHints`.
+  - **Clear History:** confirms, then clears the teleport history (the official button also purges web caches and
+    search history, which we do not keep).
+  - **Block list:** opens the mute list.
+  - The `preferences` diagnostics action reports the page's privacy values and accepts `hideOnline`/`showInSearch`.
+  - **Live (Dore, 2026-12-19):**
+    - The page read visibility "default" and allowPublish false.
+    - Saving hidden returned success and the reopened page read "hidden"; restoring "default" read back "default".
+    - Block list opened the Mute list window; Clear History opened its confirmation (not confirmed).
+
+## Parcel property icons (PI1, official-source scan round 16, done 2026-12-19)
+
+- [x] **PI1. Parcel property icons and health.** Chips beside the location button, in the official order: No voice, No
+  fly, No push, No build, No scripts, Damage N% and Avatars hidden. They use the `LLViewerParcelMgr::allowAgent*`
+  tests (`llviewerparcelmgr.cpp:703-759`) on the agent parcel's flags and the region flags (`llpaneltopinfobar.cpp:309-353`).
+  - Build is "anyone can build" (`PF_CREATE_OBJECTS`), as the official icon is.
+  - The script chip's explanation follows the region: estate stopped, region not running, or outside scripts off
+    (`onParcelIconClick`, `:402-440`).
+  - Damage shows the `HealthMessage` percentage.
+  - Clicking a chip writes the official notification text as a nearby-chat notice; the same text is the tooltip and
+    the automation name.
+  - `MainViewModel.ParcelIcons.cs` rebuilds the list only when the parcel, the region flags (handshake and
+    `SimStats`) or the health change. Unchanged lists raise no property change. `ParcelIconTests` covers the flag
+    logic.
+  - **Live (2026-12-19):**
+    - Sandbox Cordova (flags 908099657) showed No push and No scripts. Clicking No scripts through UI Automation
+      posted "This land has outside scripts disabled. No scripts will work here except those belonging to the land
+      owner."
+    - After a teleport, Dore (1981808651) showed No push and No build.
+
+## Look-at attention (LA1, official-source scan round 16, done 2026-12-19)
+
+- [x] **LA1. Look-at attention beyond mouselook and selection.** `MainViewModel.LookAt.cs` ports the
+  `LLAgentCamera::updateLookAt` choice and the other `setLookAt` call sites. It runs once per frame after the camera
+  update (`FrameUpdating`) and costs a few vector operations, one library lock and no allocation unless a row is
+  sent or our head target changes.
+  - **Idle** (`llagentcamera.cpp:1174-1196`): the cursor is still (no pointer move for 0.1 s; the official reads
+    the frame's mouse velocity stat) and the body is not turning (root at-axis dot > 0.95). The target is self with
+    an offset in the root frame: the velocity above 2 m/s, else 2 m ahead in the agent frame (the seat while sitting).
+  - **FreeLook** (`:1205-1226`): third person with the cursor over the world view. The camera frame is yawed and
+    pitched toward the cursor by `YawFromMousePosition`/`PitchFromMousePosition` (90 degrees, so 45 at the edges),
+    and sent as an absolute axis from the head. `FreeLookAxis` is unit-tested (`AgentLookAtTests`).
+  - **Focus**: an alt-camera focus point (`llagentcamera.cpp:2698-2725`), or the camera eye while customizing
+    appearance (`:1553-1557`). Leaving either sends CLEAR.
+  - **AutoListen** (`llagent.cpp:2540-2552`): heard audible chat, half the time, toward the previous chatter (the
+    official reads `mLastChatterID` before updating it).
+  - **Respond** (`llagent.cpp:2175-2185`): starting to type in nearby chat within 2 s of an avatar's chat.
+  - **Mouselook** now sends self + the view axis, as the official does; it used to send a region point.
+  - **Select** and AutoListen/Respond/Focus points go through `LimitLookAtTarget`: an object target becomes a region
+    point at most 2 m from the head (`llhudeffectlookat.cpp:428-450`).
+  - **Library:** Idle had priority 0 (official 1), and there was no timeout, so an expired target blocked lower ones
+    forever. `ViewerEffectsClient.TryLookAt` reports acceptance and extends the kill time on every accepted call.
+    `ExpireLookAt` sends the NONE row when the timeout passes (`LLHUDEffectLookAt::update`). `LookAtTarget` exposes
+    the current type. Tested in `SessionTests.ViewerEffects`.
+  - **Not sent:** Conversation (`lltoolpie.cpp:840`) has priority 0, below the Idle row that is live whenever the
+    cursor rests, so the official almost never shows it either. Grab already sends Select through the selection
+    path.
+  - **Diagnostics:** `/lookat` gained `sent` (the type our effect carries now) and per-row `offset`.
+  - **Live (Dore, 2026-12-19):**
+    - At rest `/lookat` showed `sent` Idle with self offset (2,0,0).
+    - Cursor at the left edge: FreeLook axis (-0.65, 0.75, 0.09) with the camera facing +Y. Back to Idle after the
+      2 s timeout.
+    - Our head joint yawed +14.5 degrees for a left cursor, -15.2 for a right one and 0.1 at rest.
+    - The `viewer-effects` live check (nopbot observing) saw the Idle row (self, (2,0,0), 3 s), then the NONE row
+      after a Hover row's 1 s timeout; Passed.
+
+## Sit camera, sit approach and returning terrain (SC1, SA1, TR1, done 2026-12-19)
+
+- [x] **SC1. Sit camera and forced mouselook.** `AvatarSitResponse` `CameraEyeOffset`/`CameraAtOffset`
+  (`llSetCameraEyeOffset`/`llSetCameraAtOffset`) and `ForceMouselook` (`llForceMouselook`) now drive the camera.
+  - `MainViewModel.ScriptedCamera.cs` keeps the spec when eye and at differ (`llviewermessage.cpp:4235-4240`). Each
+    frame it resolves the spec against the sat-on prim's render transform: eye `object + eye * rot`, focus
+    `object + at * rot` (`llagentcamera.cpp:1752-1759,1905-1916`). Standing clears it (`llvoavatar.cpp:8271`). A forced
+    sit enters mouselook (`llvoavatar.cpp:8135-8138`). The official stand does not leave mouselook, and neither do we.
+  - `WorldCamera.CaptureTargetPose` uses it after the scripted follow camera and before the third-person view.
+  - Seat detection uses the self `SceneEntity` parent from `HandleAvatarChanged`: avatars are not in the library
+    object table, so `TryGetObservedById(selfId)` is always null.
+  - **Live (Sandbox Cordova, 2026-12-19):**
+    - The cube's script ran in Dore: `llSitTarget(<0,0,0.6>)`, eye `<-4,0,3>`, at `<0,0,1>`. The cube was dropped in
+      Cordova at (128.066, 129.931, 26.76).
+    - The real response carried eye [-4,0,3] and at [0,0,1]. `scripted-camera` reported eye
+      (124.066, 129.931, 29.76) and focus (128.066, 129.931, 27.76), exact. The capture showed the camera behind the
+      seated avatar.
+    - With `llForceMouselook(TRUE)` added, the sit went straight into mouselook. After standing, mouselook stayed on
+      and the spec cleared.
+- [x] **SA1. Sit approach never seated.** Cause: every background motion command cancelled the autopilot
+  approach. The viewer sends state, draw distance, away, editing and mouse-button commands all the time, so a sit
+  needing an approach (no sit target, AutoPilot response) stopped after the first step and timed out.
+  - `ClientSession.CancelsApproach` now cancels only on commands that take over movement: Move, Stop, Fly, Sit,
+    Stand, Approach, TurnTo and Yaw. Upstream does the same: only `resetView` from moveAt/moveYaw, the stop key and
+    the tracker (`llagentcamera.cpp:296-299`, `llviewerinput.cpp:703`) call `stopAutoPilot`.
+  - Seated, `Avatar.Location` was the stale standing position, so the self avatar was drawn at the old spot.
+    `ClientSession.Avatar` keeps the parented ObjectUpdate offset and composes the location through the seat's
+    world transform. Our seated body rotation is the seat rotation times the sit rotation.
+  - Tests: the `SessionTests.Seating` approach test (mid-approach SetEditing, SetDrawDistance and SetMouseButton
+    don't cancel it; the seated location is the composed one).
+  - **Live:** the viewer sit on the Cordova cube walked, sat and drew the avatar on the cube. The LiveTests
+    `object-seat-approach` feature passed; its outcomes subscription now uses `BufferOnOverflow`, because it fell
+    behind during the login burst.
+- [x] **TR1. No terrain after teleporting back to a region.** Cordova to Dore to Cordova left
+  `terrainPatches` 0: Cordova's 256 land patches never came again.
+  - Cause: the simulator does not resend terrain to a returning agent. The trace showed only small wind/cloud
+    LayerData, and the old circuit's packets still arrived unrouted. The official viewer keeps the departed region
+    and its surface until `DisableSimulator` (`llworld.cpp:1206-1216`), and reuses it on return (`:150-176`).
+  - Fix: `MainViewModel.RenderWorld.cs` caches land patches per region (8 regions, most recently used, up to 4096
+    patches each, about 2 MB). A non-adjacent entry clears the scene and then calls `RestoreCachedTerrain`. That
+    places every cached region that maps into the new frame. The same path places destination patches that stream
+    before `RegionEntered` moves the frame. Fresh LayerData replaces the cached patches.
+  - **Live:** after the round trip, `terrainPatches` was 256, and the `terrain` event recorded 512 restored patches
+    over 2 regions. The forced-mouselook capture shows Cordova's land.
+
+## Scripted follow camera (FC1, official-source scan round 16, done 2026-12-19)
+
+- [x] **FC1. `llSetCameraParams` drives the camera.** Port of `LLFollowCam`/`LLFollowCamParams`
+  (`llfollowcam.cpp`) in `World/WorldFollowCam.cs`, wired into `WorldCamera`.
+  - **Parameters:** `WorldFollowCamParams.FromProperties` builds the active source's parameters from
+    `client.Camera.FollowedObjects`. It clamps like the official setters: lags 0-3, thresholds 0-4, distance
+    0.5-1000 (then the 50 m `MAX_CAMERA_DISTANCE_FROM_AGENT`), pitch -45..80, focus offset ±10 per component,
+    behindness 0-180. `MainViewModel.ScriptedCamera.cs` rebuilds them only on the follow events, never per frame.
+  - **Update:** `WorldFollowCam.Update` is `LLFollowCam::update`, allocation-free:
+    - focus and position each move one threshold short of their target, by `getInterpolant(lag)`;
+    - the 50 m limit is scaled by zoom and rebuilt from the subject offset;
+    - behindness turns the camera back about Z;
+    - relative position and focus follow with a 0.05 s interpolant, so the pose tracks the avatar exactly between steps.
+  - **Copy semantics:** `copyParams` keeps the official on-change behaviour for distance, position and focus, so a
+    wheel zoom lasts until the script sends a different distance. Locked position or focus stays fixed in the world.
+  - **Mode switching:** `WorldCamera` enters follow mode from third person with focus on the avatar, starting from
+    the current view (the official bang-in). It leaves follow mode for mouselook or the free camera, and glides back
+    when the parameters clear. The subject rotation is the heading standing and the seat composition seated
+    (`llagentcamera.cpp:1368`). The wheel calls `LLFollowCam::zoom` (tenths of the distance) unless the position is
+    locked, and zooming in past the minimum enters mouselook (`:2212-2224`). The follow pose skips the third-person
+    offset smoothing because it has its own lag. Crossings shift the simulated points with the render frame.
+  - **Library fix:** each `SetFollowCamProperties` vector (position, focus, focus offset) is rebuilt from that
+    packet's components, and the missing ones become 0 (`llviewermessage.cpp:4282-4389`). Before, it merged with
+    older rows.
+  - **Diagnostics:** `scriptedCamera` (`inject`, `clear`, `sitCamera`, `waitSeconds`; `scripted-camera` events)
+    and `follow-camera` events on every parameter change.
+  - **Live (Dore, 2026-12-19):** a worn cube's script called `llSetCameraParams` (distance 8, pitch 30, focus offset
+    (0,0,1), zero lags and thresholds; CONTROL_CAMERA is granted automatically to attachments). Results:
+    - `SetFollowCamProperties` arrived and the camera switched to follow mode.
+    - The eye was exactly 8 m behind and 30 degrees above the focus-offset point: avatar (128, 128.004, 42.476)
+      facing +Y gave eye (128, 121.075, 47.476) and focus (128, 128.004, 43.476).
+    - Three wheel notches out gave 10.648 m (8 x 1.1^3).
+    - Turning the avatar to -127 degrees put the camera at 53 degrees, directly behind.
+    - `llClearCameraParams` from the first cube popped the stack to a second worn cube's parameters, the same as
+      `LLFollowCamMgr`. Clearing that one returned the normal third-person view.
+    - Scripts did not start in Ahern's Welcome Area or in Sandbox Cordova (both clear
+      PF_ALLOW_OTHER_SCRIPTS, even for new worn scripts). Dore 128,128 allows them.
+    - The cubes were dropped and deleted in Sandbox Cordova.
+  - Tests: `FollowCameraTests` (clamps, settle, behindness, locked position, zoom, mode switching, sit camera),
+    `CameraFollowPropertiesAndConstraintAreTracked` (vector rebuild).
+
+## Release keys (RK1, official-source scan round 16, done 2026-12-19)
+
+- [x] **RK1. Release Keys.** Official `Tools.ReleaseKeys` (`menu_viewer.xml:2481-2490`) sends
+  `ForceScriptControlRelease` (`LLAgent::forceReleaseControls`, `llagent.cpp:3960-3967`) and is enabled by
+  `LLAgent::anyControlGrabbed` (`llviewermenu.cpp:6176-6192`).
+  - World > Release keys binds `ReleaseKeysCommand`. It is enabled while the library's per-control counts hold any
+    control, passed on or not, and refreshes on every ScriptControlChange and connection change.
+  - The script-controls status line used to count the changes in the latest packet. It now says whether anything
+    is still held.
+  - Live (Sandbox Cordova): a worn cube's script took CONTROL_FWD|BACK through the automatic attachment grant.
+    Worn scripts run there even though the parcel blocks other scripts. The item became enabled; `releaseKeys`
+    `send:true` was answered by the simulator's release change (held true → false) and the item disabled again.
+    The cube was dropped and deleted.
+
+## Media on a prim without a browser (MP1, official-source scan round 15, done 2026-12-19)
+
+- [x] **MP1 (no-browser part). Media faces click, show their URL and are editable.** The browser engine half stays
+  open in `docs/viewer-todos.md`.
+  - **Click:** `WorldViewport.TryPerformMediaClick` runs on a plain left press before click actions and the grab
+    tool, as `LLToolPie::handleMediaClick` does (`lltoolpie.cpp:1641-1700`). A face whose TextureEntry carries the
+    media flag consumes the press, so no touch or grab is sent. A miss clears the focus. `MediaOnAPrimUI`
+    (default on) gates it.
+  - **Focus and strip:** `MainViewModel.PrimMedia.cs`. `HandleMediaFaceClick` focuses the face and fetches the
+    entry through the ObjectMedia capability, cached per object and keyed by the object's MediaURL version. The
+    bottom-centre "Media controls" strip shows "<object>, face N: <current or home URL>" with Open in browser
+    (http/https through the system launcher), Copy and Close. It stands in for `LLPanelPrimMediaControls`.
+  - **Editing:** the Object Edit window's Texture tab has a "Media on this face" section for the loaded face: home
+    and current URL, auto play/loop/scale/zoom and first click interacts, with Apply, Remove and Load. It is gated by
+    modify rights, as `LLFloaterMediaSettings` is. Apply keeps the loaded entry's controls, size, whitelist and
+    permissions, and new media starts from `LLMediaEntry`'s defaults (`llmediaentry.cpp:80-98`).
+    `ApplyObjectMediaFaceAsync` sends the whole face array, with faces that have no media left as LLSD undefined
+    (`llmediadataclient.cpp:895-915`), and confirms the readback.
+  - **Library fixes:** `ObjectMediaEntry.None`/`HasMedia` round-trip `<undef/>` faces. Before this, a GET-then-UPDATE
+    turned every empty face into default media. `GridHttp.ParseMediaVersion` reads `x-mv:NNNNNNNNNN/<agent>`
+    (`lltextureentry.cpp:760-774`); the version used to read 0 on every live answer.
+  - **Build-tool exit:** closing the Object Edit window now returns to the pie tool, as `LLFloaterTools::onClose`
+    does (`llfloatertools.cpp:920-924`). Before this the manipulator stayed armed and world clicks kept driving it.
+  - **Layout fix:** the Texture tab's R/G/B/A/Glow/Shiny/Bump fields all sat in grid column 0, overlapping one another.
+  - **Tests:** `SessionTests.ObjectMedia` (undefined faces both ways, version strings) and `PrimMediaTests`
+    (entry defaults, strip text).
+  - **Live (Sandbox Cordova, 2026-12-19):**
+    - Setup: a rezzed cube got media on all six faces through `primMedia` `set`.
+    - Click: a real `press`/`release` on face 4 focused it and loaded `https://example.com/mp1`, with no touch or
+      grab event (capture `agent-temp/mp1/strip.png`).
+    - Remove: in the editor (UIA), face 2's Load media showed the URL, and Remove media left face 2 undefined with
+      the other five intact (version 1 → 2).
+    - Apply: `https://example.com/face2` on face 2 read back at version 3 (capture `agent-temp/mp1/editor.png`).
+    - After the editor closed, a click focused media again.
+    - The cube was deleted afterwards.
+
+## Tracking beacon (TB1, official-source scan round 15, done 2026-12-19)
+
+- [x] **TB1. Tracking beacon.** `LLTracker` (`lltracker.cpp`), `RenderTrackerBeacon` (default on).
+  - **Model:** `MainViewModel.Tracking.cs`. Location, landmark and avatar targets in global metres. A map click
+    (`SelectMapPoint`, as `LLWorldMapView::handleMouseUp`) tracks the point at the Z field's height; focusing a
+    landmark tracks it; Find on map for a friend tracks the friend (`LandmarkTarget.AvatarId`). The 1 s world tick
+    stops tracking within 3 m using the official z attenuation (location 0.5, landmark 1, avatar 0). A landmark that
+    starts within 12 m waits until the agent leaves 12 m and returns. A friend stops when offline or no longer
+    sharing their map; their x/y follow FindAgent/TrackAgent, and the avatar's own position wins when in view.
+    Locations are lifted to at least 1.5 m above known land (:158). The beacon goes to the viewport in render-frame
+    coordinates (`RenderFrameRegion`). The map has a Stop tracking button; the setting is in Debug Settings.
+  - **Rendering:** `WorldViewport.TrackerBeacon.cs`. Two 2 m camera-facing strips, red from the target up to 5020 m
+    and blue from 0 m up to the target, solid at the centre and transparent at the edges, fogged toward the horizon
+    colour by distance over the far clip (min 0.4), alpha `clamp((d-3)/3, 0.2, 0.5)`. Depth-tested, no depth
+    writes, unculled, drawn with the ban-line program and a 1x1 white texture. 24 vertices, uploaded only when the
+    target, the quantized side axis or the colours change. The CheesyBeacon pulse/shockwave (off by default) is
+    not drawn. The label "name / N m" joins the name-tag batch (white, z-compare off, alpha `clamp((d-3)/3, 0.2,
+    1)`). The UI arrow is a 9-vertex shape on the rectangle-overlay program, placed by the `drawMarker` ellipse and
+    clamp maths with HUD_ARROW_SIZE scaled from UI points to device pixels.
+  - **Differences:** the fog colour is our horizon colour (upstream `LLVOSky::mFogColor`). Landmark items are not
+    flagged visited (`setLandmarkVisited` pokes the item's II_FLAGS_LANDMARK_VISITED). The friend path was not run
+    live (it needs a second account online sharing its map); it reuses the verified Find on map flow.
+  - **Diagnostics:** `tracker`, recording `tracker-state` and `tracker` events.
+  - **Tests:** `TrackingDistanceUsesTheOfficialZAttenuation`.
+  - **Live (Ahern, 2026-12-19):**
+    - A point 40 m ahead showed the red beacon, "TB1 probe / 40 m" and the arrow below it pointing up (capture
+      `agent-temp/gp1/tb1-beacon.png`); a target 197 m behind put the arrow at the lower-left edge.
+    - `beacon:false` cleared the state, and `true` restored it. A target 1.4 m away stopped at once ("reached").
+    - A map click tracked "997, 1002 (128, 154, 25)" at 185 m. Stop cleared the beacon and the arrow.
+
+## AgentUpdate render state and flags (AS1, official-source scan round 15, done 2026-12-19)
+
+- [x] **AS1. AgentUpdate render state and flags.** `MovementClient.SetAgentStateAsync` documented `state` as "0 walking,
+  1 mouselook, 2 typing" and rejected values above 2, but State is a bit set (`AGENT_STATE_TYPING` 0x04,
+  `AGENT_STATE_EDITING` 0x10, `llagent.cpp:107-108`) and so is Flags (`AU_FLAGS_HIDETITLE` 0x01,
+  `AU_FLAGS_CLIENT_AUTOPILOT` 0x02, `llviewermessage.cpp:159-161`).
+  - **Library:** `ValidateAgentState` accepts only the official bits; `SetEditingAsync` and `SetHideGroupTitleAsync`
+    write their own bit through a masked `UpdateState` command (typing and the other bits keep their latched
+    values) and send one AgentUpdate only on change, as `send_agent_update` does. The client-autopilot flag is
+    added at send time while `_approach` (walk-to or sit approach) steers.
+  - **Viewer:** `MainViewModel.AgentState.cs`. Editing follows `WorldViewport.HasSelectedObject` or the open Object
+    Edit window (`LLAgent::getRenderState`, :2228-2247), reset at each connect. `HideGroupTitle` (official
+    RenderHideGroupTitle, a debug setting with no XUI control upstream) is in Debug Settings, sent at connect and on
+    change. Results record `agent-state` events.
+  - **Tests:** `EditingAndHideTitleAreIndependentAgentUpdateBits` (bytes 56 and 113 across editing on, hide on,
+    editing off), `AgentStateRejectsUndefinedBits` (4 cases), `AgentStateAcceptsTheOfficialBits`.
+  - **Live:** `--feature agent-hide-title --location Ahern/128/128/30` (badcoder titled in Bad Coders, nopbot
+    observing): the title "❤SL ON LINUX❤" was seen, became empty with the flag set, and returned once cleared. The
+    previous active group is restored afterwards. Without `--location` the bots log in at their last locations,
+    which can be different regions.
+
+## Day cycle editor (EV3, official-source scan round 14, done 2026-12-19)
+
+- [x] **EV3. Day cycle editor.** `LLFloaterEditExtDayCycle` (`llfloatereditextdaycycle.cpp`).
+  - **Model:** `World/WorldDayCycleDocument.cs`: five tracks (0 water, 1 ground, 2-4 altitude skies) of
+    position-sorted keyframes holding shared immutable frame maps. Rules from the floater: 0.005 snap (the
+    multislider increment), 0.026 spacing (`overlap_threshold`), 20 per track (`max_sliders`), selection within
+    `DEFAULT_FRAME_SLOP_FACTOR` 0.02501 with wrapping distance, water and ground keep one keyframe
+    (`isRemovingFrameAllowed`), Clear keeps their first keyframe and empties altitude skies (`onClearTrack`), clone
+    refuses water and sky mixing (`cloneTrack`). `Blend` is the looping manual blend (`BoundingKeyframes` +
+    `WorldPersonalSky.Blend`); an empty altitude sky falls back to the next lower populated one. `ToDocument` writes
+    `{type daycycle, name, tracks [[{key_keyframe, key_name}]], frames}` (`llsettingsdaycycle.cpp:146-196`), one
+    frame entry per shared map, so a Shift-copied keyframe stores once.
+  - **Editor:** `DayCycleEditorViewModel` + `DayCycleEditorWindow`. Track list (Sky 4 … Water), the custom-drawn
+    `Controls/DayCycleTimeline` (one `Render` pass, cached ruler labels; click sets the time, double-click adds,
+    drag moves, Shift-drag copies), the time slider with `[%] (H:MM)` from the day length, play (a day in 60 s,
+    `DAY_CYCLE_PLAY_TIME_SECONDS`) and previous/next keyframe, Add/Delete [Sky|Water], Clear Track, Clone Track From,
+    and the EV2 `EnvironmentFieldTabs` for sky and water (shared `EnvironmentFieldSet`), editable only with the time
+    slider on a keyframe (`updateTabs`). Preview is upstream's ENV_EDIT: the blend at the time slider of the selected
+    sky track (ground while water is selected) plus water, installed through `SetEditedEnvironmentFrames` (one
+    lighting refresh for both) and restored on close. Apply Only To Myself replaces the local layer with the day
+    after the preview ends. Save / Save As go through `SaveSettingsDocumentAsync` with settings type 2.
+  - **Entry points:** My Environments' Edit now opens day cycles too, plus "New day…" (a copy of the shared day;
+    upstream starts from the default day asset). Only one environment editor is open at a time (they share the edit
+    snapshot).
+  - **Not done:** parcel/region apply (land rights), Load track/frame from inventory, legacy day import, and the
+    day editor's Density tab (rayleigh/mie/absorption profiles).
+  - **Diagnostics:** `dayCycleEditor`, recording `day-cycle-editor-state`.
+  - **Tests:** `DayCycleDocumentTests` (5): slop/spacing/limit on add, remove/clear/clone rules, move and Shift-copy
+    with shared frames, looping blend with altitude fallback, and a document round trip through
+    `EnvironmentSettings.ReadDayCycle`.
+  - **Live (Ahern, 2026-12-19):**
+    - New day: the region's ground track of 8 keyframes and 1 water keyframe.
+    - A noon edit of coverage 0.9 / variance 0.4 reached the renderer (3.8 ms for both). Time 0.56 showed the blend
+      (0.598), read-only. Add put a keyframe at 0.56. A move to 0.6 was refused (spacing against 0.625); a move to
+      0.58 and a Shift-copy to 0.68 worked; delete removed the copy.
+    - Clone into Sky 3 copied all 9; water fog 24 reached the renderer; play ran 0.20→0.25 in 3 s.
+    - Save As created a type-2 item (createdFlags 2). Apply + close left the day running as the local environment.
+      Reopening the item read the same tracks and the noon values.
+    - The probe was trashed and purged. Capture: `agent-temp/gp1/ev3-day.png`.
+
+## Fixed sky/water editors (EV2, official-source scan round 14, done 2026-12-19)
+
+- [x] **EV2. Fixed sky/water editors.** `LLFloaterFixedEnvironment` (`llfloaterfixedenvironment.cpp`), panels from
+  `llpaneleditsky.cpp` / `llpaneleditwater.cpp`, ranges from `panel_settings_sky_atmos/clouds/sunmoon.xml` and
+  `panel_settings_water.xml`.
+  - Opening: My Environments' Edit… (selected sky/water) and New sky… / New water…. New edits a copy of what is
+    showing; Save as… creates the item.
+  - Field tables: `WorldSettingsEditorFields`.
+    - Sky tabs: Atmosphere & Lighting, Clouds, Sun & Moon (49 sliders, cloud/sun/moon texture ids).
+    - Water tabs: Water, Waves & Reflection (17 sliders, normal map id).
+  - Scales and placement:
+    - Sky values go through `WorldPersonalSky` (now extended with density/distance multiplier, max altitude,
+      moisture/droplet/ice, cloud variance/scroll/density/detail, moon scale/brightness).
+    - `density_multiplier` shows /0.001 in `legacy_haze`.
+    - Wave pads show the direction negated ("north and east are +").
+    - Two-component values keep the untouched component (fixed `Set`, which assumed 3).
+  - Preview: the edited frame is the local layer's fixed sky or water. Sliders re-resolve only the lighting sample
+    (uniforms; the diagnostics batch of five edits took 1.7 ms); a texture change takes the full selection so the
+    new texture is queued; probes refresh 250 ms after edits pause.
+  - Edit snapshot: the local layer is snapshotted at open and restored on close unless Apply Only To Myself was used
+    (upstream drops ENV_EDIT on close, `:133-146`). One editor at a time.
+  - Saving:
+    - Save needs a personal item with modify permission; Save As needs copy permission (`refresh()`, `:160-175`).
+    - Save uploads through UpdateSettingsAgentInventory. Save As creates the item in the Settings folder first
+      (`doApplyUpdateInventory`, `llfloatereditenvironmentbase.cpp:314-327`).
+  - Not offered: Apply to parcel/region (this viewer never changes land); the local-texture block (no local
+    textures in environment fields).
+  - Library fix: `CreateSettingsAsync` now sends the settings subtype as the inventory subtype
+    (`llviewerinventory.cpp:1283-1294`). Before, every new item was a sky.
+  - Live (Ahern, badcoder):
+    - Sky copy: cloud coverage 0.9, variance 0.5, scroll X 4, moon brightness 0.9 / scale 3 all showed in the
+      resolved lighting.
+    - Saved as a new item. Closing without Apply restored the region sky (coverage 0.27).
+    - Reopening the item read the saved values back from the server.
+    - Save over it produced a new asset id.
+    - Water copy: fog 24, wave X 3 (stored -3), fresnel 0.8, fog red 0.5 reached the renderer. Save As created flags
+      1 (server echo). Applied; the water stayed local after close and was renamed to the saved item.
+    - My Environments listed the sky and both waters with the right kinds.
+    - All three probes purged from the server Settings folder.
+    - Captures: `agent-temp/gp1/ev2-sky-clouds.png`, `ev2-water.png`, `ev2-myenv.png`.
+  - Tests: `SettingsEditorFieldsTests` (5): every field's default/round trip in range, legacy_haze scale, 2-component
+    scroll, flipped waves, texture/document type+name, water capture blend.
+
+## Graphics presets (GP1, official-source scan round 14, done 2026-12-19)
+
+- [x] **GP1. Graphics presets.** `LLPresetsManager` save/load/delete (`llpresetsmanager.cpp:265-520`), plus the quick
+  pulldown (`llpanelpresetspulldown.cpp:75-110`).
+  - Storage: `GraphicsPresetStore` writes `%LOCALAPPDATA%\LibFopSLop\viewer\presets\graphic\<escaped name>.json`
+    atomically (temp file + move). A preset holds 18 graphics settings: quality, auto quality, LOD bias, draw
+    distance, frame cap, render scale, dynamic resolution, tone map, AA, DoF, SSR, CAS, impostors, max complexity,
+    attachment area, attached lights/particles, neighbour regions.
+  - Default: built in (a fresh `ViewerSettings`, standing in for the hardware-recommended file). It cannot be
+    overwritten or deleted, and it is listed first (`DEFAULT_TOP`).
+  - Loading: unknown keys are ignored (`loadFromFile` skips unknown controls). Values go through the same-named
+    `MainViewModel` properties, so texture budget, simulator draw distance and the viewport bindings update at once.
+  - Active preset: `GraphicsPresetActive` (PresetGraphicActive). The menu checks it only while the settings still
+    match. That comparison runs only when the menu opens, so no setter tracks dirtiness (upstream clears the name on
+    a graphics change, `llfloaterpreference.cpp:2581-2588`).
+  - UI: View > Graphics presets submenu, rebuilt on open (presets with radio check, Save preset…, Delete preset >).
+    Save overwrites a same-named preset like upstream; a Default save is refused with an announcement.
+  - Fixes found on the way:
+    - Assigning `ItemsSource` while the XAML placeholder sat in `Items` silently broke the submenu; the handler now
+      edits `Items`.
+    - Debug settings (DS1) writes now raise PropertyChanged for a same-named view-model property, so a draw-distance
+      or quality edit reaches the viewport without a restart.
+  - Live (Ahern):
+    - Saved "GP1 probe".
+    - DS1 writes moved the viewport to 192 m / Ultra, and the active name cleared.
+    - Loading the probe restored the viewport to 96 m / Balanced, with the active name back.
+    - The submenu (opened through UI Automation) listed Default / GP1 probe (checked) / Save / Delete.
+    - Invoking Default made it active.
+    - Deleting the probe left the folder empty.
+    - Capture: `agent-temp/gp1/gp1-menu.png`.
+  - Tests: `GraphicsPresetStoreTests` (3): round trip and ordering, the Default protections, unknown keys and corrupt
+    files.
+
+## Debug settings editor (DS1, official-source scan round 14, done 2026-12-19)
+
+- [x] **DS1. Debug settings editor.** `LLFloaterSettingsDebug` (`llfloatersettingsdebug.cpp`). It opens from View >
+  Debug settings…, listing every simple `ViewerSettings` property (bool, numbers, string, enum, nullable forms; 119
+  live). The DPAPI password blob and complex values (palettes, lists) are left out.
+  - Layout: search filter; "Show changed settings only"; a `*` marker for non-default values (`:506`).
+  - The selection shows its type (upstream labels: Boolean, S32, F32, F64…), its default and its comment.
+  - Comments are the property's `<summary>`, read once with a streaming `XmlReader` from the build's XML documentation
+    file. `GenerateDocumentationFile` is now on for the viewer project; CS1591 and doc-format warnings are
+    suppressed, so the build stays warning-free.
+  - Editors by type: check box, enum combo, or text box (Enter/Set, invariant parse, non-finite rejected). Reset to
+    default restores a fresh `ViewerSettings` value.
+  - Writes go through `MainViewModel.ApplyPreferences` (save + live refresh). Values read only at startup need a
+    restart, noted in the window.
+  - Trap: refiltering cleared `Rows` and the bound ListBox pushed a null selection back; the row is now restored.
+  - Live (Ahern):
+    - Filter "timestamp" left one row.
+    - ShowTimestamps → false showed `*`, appeared under changed-only, and was written to the isolated settings file.
+    - "abc" for UiScale was refused ("not a valid F64 value").
+    - Reset restored true in the file.
+    - Capture: `agent-temp/us2/ds1-window.png`.
+  - Tests: `DebugSettingsTests` (3): listing rules, typed parse/changed marker/reset, and comments from the doc file.
+
+## Set window size (WS1, official-source scan round 14, done 2026-12-19)
+
+- [x] **WS1. Window size.** `LLFloaterWindowSize` (`llfloaterwindowsize.cpp:40-120`, `floater_window_size.xml`) and
+  `LLViewerWindow::movieSize` (`llviewerwindow.cpp:5191-5200`). It opens from View > Set window size…, a dialog
+  with the eleven upstream presets plus a "W x H" box parsed by the upstream whole-string pattern
+  (`([0-9]+)[^0-9]+([0-9]+)`; 1-16384 per side). The current size is listed first when it is not a preset.
+  - `MainWindow.SetClientPixelSize` sets the client area in device pixels (upstream `getSize` is the client rect), so
+    sizes divide by `RenderScaling`.
+  - A maximized window is restored first. The window minimum wins (as `LLWindow::setMinSize`); the clamp is reported.
+  - Trap: assigning `ClientSize` from the Window subclass compiled but did not resize the platform window.
+    `Width`/`Height` (client DIPs) do.
+  - Divergence: our 3D viewport is the client area minus the side panels, not the whole window.
+  - Live (Ahern, 150% scaling):
+    - 1920×1080, 1280×800 and 1770×1140 each read back exactly (viewport 1080×773, 440×413, 930×849).
+    - 1000×700 clamped to 1140×720 (760×480 DIP minimum).
+    - Capture: `agent-temp/us2/ws1-dialog.png`.
+  - Tests: `WindowSizePresetsTests` (9).
+
+## Block object by name (BN1, official-source scan round 14, done 2026-12-19)
+
+- [x] **BN1. Block object by name.** `LLFloaterGetBlockedObjectName` / `callbackBlockByName`
+  (`llpanelblockedlist.cpp:251-330`). The Mute list window gained "Block object by name…". It prompts for an object
+  name and adds a null-id by-name mute (`MutesViewModel.BlockObjectByNameAsync`) with the `LLMuteList::add` rules
+  (`llmutelist.cpp:340-397`):
+  - empty text does nothing;
+  - at 1000 entries the add is refused with the MuteLimitReached text;
+  - an exact duplicate by-name entry is refused with "You already have blocked this name.";
+  - an object mute with the same name is not a duplicate.
+  - Library fixes:
+    - `UpdateMuteListEntry`/`RemoveMuteListEntry` now send `MuteName` NUL-terminated (`addString`). Before this,
+      the simulator stored every mute name one character short.
+    - New mutes are appended to `ServerMutes` at once (`ReplaceServerMute` only replaced existing rows), so the
+      Mute list shows them without a re-download.
+  - The new button had pushed Close off the window. The window is now 720 wide (one button row; capture
+    `agent-temp/us2/bn1-mutes-buttons.png`), and the buttons wrap beside a right-docked Close when narrower.
+  - Live (Ahern, badcoder, Release):
+    - Before the fix, the relogin cache came back as `LibFopSLop BN1 prob|`. That stale entry was removed.
+    - After the fix: added "LibFopSLop BN1 probe"; the duplicate was refused.
+    - With the `.cached_mute` moved aside (CRC 0), the relogin downloaded the simulator's file holding the full name.
+    - Removed it; the next relogin with no cache read an empty server list.
+    - Captures: `agent-temp/us2/bn1-mutes.png`, `bn1-mutes-empty.png`.
+  - Tests:
+    - `BlockByNameTests` (2).
+    - The mute wire tests (`SessionTests.MuteList`, `ScriptAnswerOptionsMuteTheObjectAfterTheReply`) now expect
+      the terminator.
+    - The by-name session test checks the list gains and loses the entry.
+
+## Region details, read-only (RI1, official-source scan round 14, done 2026-12-19)
+
+- [x] **RI1. Region details, read-only.** `LLFloaterRegionInfo` (`llfloaterregioninfo.cpp:420-580` processRegionInfo,
+  `:1769` terrain, `:2636` covenant). It opens from World > Region details… (World also gained About land…), or the
+  `regionDetails` diagnostics action. `RegionDetailsWindow` has four tabs, each a disabled read-out; it never sends an
+  estate change.
+  - **Region:** name, type (RegionInfo2 product name), version (new `RegionsClient.ChannelVersion` from
+    AgentMovementComplete `SimData.ChannelVersion`), estate id, and grid position from the handle. Flags follow
+    `llregionflags.h`: Block Terraform 6, Block Fly 19, Block Fly Over 27, Allow Damage 0, Restrict Pushing 22,
+    Allow Land Resell (not 7), Allow Land Join/Divide 26, Block Search 29. Also agent limit (with the RegionInfo2
+    hard maximum), object bonus and maturity.
+  - **Debug:** disable scripts 13, collisions 12, physics 14.
+  - **Terrain:** water height and raise/lower limits; the four detail textures (handshake ids 4-7, 80 px swatches
+    through the texture thumbnail cache, labelled 1 (Low)…4 (High)); per-corner elevation ranges (SW/NW/SE/NE) with
+    the official LOW/HIGH explanation.
+  - **Covenant:** estate name, owner, Last Modified (`covenant_last_modified` format, "never" for 0), the covenant
+    text (owner-aware no-covenant strings), region/type/rating, and the resale and join/subdivide clauses.
+  - Refreshes coalesce: the library answers one RegionInfo request at a time
+    (`RegionInfoRequestInProgress`). A second refresh used to fail and blank the read-outs.
+  - Overlay scrollbars hid right-aligned values; `AllowAutoHide=False` makes them take layout space.
+  - Live (Ahern, read-only, Release):
+    - Region: Mainland / Full Region; version "Second Life RC Ferrari 2026-11-24.45447161591"; estate 1; grid
+      997, 1002; agent limit 55 (max 110); General.
+    - Flags: Block Terraform, Restrict Pushing and Allow Join/Divide set; resale blocked.
+    - Terrain: water 20, limits ±40, four detail textures with swatches; every corner 20-60.
+    - Covenant: the mainland covenant (4588 chars, modified Wed Jun 5 2024); null estate owner.
+    - Captures: `agent-temp/us2/ri1-region.png`, `ri1-debug.png`, `ri1-terrain.png`, `ri1-covenant.png`.
+  - Tests:
+    - `RegionDetailsTests` (4): flag read-outs and clauses, negative clauses, detail-id/corner mapping, covenant
+      timestamp and no-covenant text.
+    - `MovementChannelVersionTests` (2).
+
+## Object weights floater (OW1, official-source scan round 14, done 2026-12-19)
+
+- [x] **OW1. Object weights floater.** `LLFloaterObjectWeights` (`llfloaterobjectweights.cpp`,
+  `floater_object_weights.xml`). The Edit window's land impact line has a "Weights…" button that opens
+  `ObjectWeightsWindow`. It is owned by the main window, one at a time, and retargets when the Edit selection changes.
+  - Sections and labels follow the XML.
+    - Selected: roots and linkset parts; seated avatars are excluded.
+    - Weights of selected: download/physics/server from `GetSelectionCostAsync` (ResourceCostSelected, roots);
+      display from `WorldAvatarComplexityEstimator.EstimateObjects` (`getSelectedObjectRenderCost`,
+      `llselectmgr.cpp:8200`, textures shared across parts counted once).
+    - Land impacts: Selected is the summed `GetObjectCost` linkset cost truncated (`MainViewModel.GetSelectionLandImpactAsync`,
+      chunks of 16, attachments skipped). Rezzed on land is the parcel's `SimWideTotalPrims`. Total is
+      `min(SimWideMaxPrims, region max tasks)` (`:282-308`). Remaining is total minus rezzed.
+    - Rendering info: each root's volume LOD (`Multiple` when they differ); triangles shown counts each part at its
+      own LOD, measured from its world position (child = root position + child offset rotated by the root); pixel
+      area is `setPixelAreaAndAngle` (`llviewerobject.cpp:3916-3958`) from the viewport's field of view and size.
+    - LOD info: prims build the shared shape template at each detail (`getLODTriangleCount`, `llvovolume.cpp:4458`);
+      default sculpts count 31×2×31; mesh parts count only their loaded LOD (marked `*` with a status note, since the
+      official loads every mesh LOD to count it).
+  - The render numbers come from one scene capture on a worker thread, once per refresh, never per frame. Past 512
+    parts only each part's shown level is built.
+  - Divergence: upstream `recursiveGetLODTriangleCount` assigns rather than adds per root (`llviewerobject.cpp:4212`),
+    so a multi-root selection shows only the last root's LOD rows; ours sums every root, consistent with triangles
+    shown.
+  - Live (Ahern, read-only, Release):
+    - One 4-prim root: download 0.9, physics 66.1, server 2.0, display 9088, selected impact 4. Rezzed 1284 of
+      22500. LOD Medium; triangles shown 780 equals the Medium row (High 1712, Low 270, Lowest 168).
+    - Five roots: 24 prims, impact 24, LOD Multiple, rows summed.
+    - The first build used the 384-per-prim pre-size estimate for triangles shown (1536); fixed to count built
+      geometry at each part's LOD.
+    - Capture: `agent-temp/us2/ow1-window.png`.
+  - Tests: `ObjectWeightsTests` (6): linkset/sitter counting, LOD row ordering and shown = High near the camera,
+    multiple LODs, children at their own world position, the pixel-area formula and screen cap, and the capacity
+    cap.
+
+## Apply environment items and My Environments (EV1, official-source scan round 14, done 2026-12-19)
+
+- **Official:** `LLSettingsBridge::performAction("apply_settings_local")` (`llinventorybridge.cpp:7909-7917`) and My
+  Environments' DoApply local (`llfloatermyenvironment.cpp:283-327`) call `setEnvironment(ENV_LOCAL, asset)` then
+  select ENV_LOCAL instantly. `setEnvironment(env, settings)` (`llenvironment.cpp:1249-1286`): a day cycle replaces the
+  instance (the existing local instance's day length/offset, else 14400/57600); a sky or water is a fixed half, and the
+  other half is copied from the current environment if the local instance has none (`:1142-1240`). The floater lists
+  every settings item (`asset_filtered_inv_panel`, My Inventory and Library) with Days/Skies/Water checkboxes and a
+  name filter; its gear menu holds Edit, the three apply targets, Copy/Paste and Copy UUID.
+- **Ours:** the personal-lighting sky became one ENV_LOCAL layer of `_localDay`, `_personalSky` and `_localWater`.
+  `LayerLocalSettings` applies the rules above and `ComposeLocalEnvironment` builds the document (a day as is, or the
+  fixed halves merged over the local day, else the shared document). `ApplyLocalEnvironmentAsync` fetches the settings
+  asset (by asset id, or the item id for personal rows without one) and drops downloads superseded by a newer apply or
+  reset. Personal lighting captures from the local day when one is applied, and its Reset clears the whole layer.
+  Inventory settings rows gain "Apply Only To Myself"; World > My environments opens `MyEnvironmentsWindow` (rows from
+  `InventoryCacheService.FindItems` over both sources, refreshed once per cache burst; Apply, Use Shared, Copy UUID,
+  double-click applies). Parcel/region apply, Edit and New stay out (EV2 and land rights).
+- **Live (Ahern):** 415 Library settings items listed. "[EUPHORIA] sunset" (sky) turned sunlight 0.73/0.78/0.90 into
+  3/2.16/0.27 (captures `agent-temp/us2/ev1-shared.png`, `ev1-sky.png`). "[NB] Hidden Depths" (water) after a fresh
+  start changed the fog from 0.016/0.149/0.251 at density 10 to 0.131/0.172/0.197 at density 1 with the shared sky kept,
+  and the sunset sky applied afterwards kept that water. "[NB] MistyDay" replaced both halves (day position 0.614 on
+  the 4 h default). Use Shared restored the region values exactly. Window capture `agent-temp/us2/ev1-window.png`.
+- **Tests:** `LocalEnvironmentTests` (accumulation, day replacement and timing, rejection, composition, item kinds).
+
+## Script queues (SQ1, official-source scan round 14, done 2026-12-19)
+
+- **Official:** `LLToolsSelectedScriptAction` (`llviewermenu.cpp:8142-8204`) maps the Tools > Scripts entries to
+  `compile_queue` with targets `mono`/`lsl2`/`lsl-luau`/`luau`, `reset_queue`, `start_queue`, `stop_queue`; the Lua
+  entries need `LuaScriptsEnabled` (`EditableSelectedLua`, `:8612`). `LLFloaterScriptQueue::start` logs "Starting
+  [START] of [COUNT] items." (`llcompilequeue.cpp:216-226`), each object "Loading inventory for:", each script
+  "Resetting:"/"Running:"/"Not running:" (`:596-662`) and "Done.". `processScript` (`:345-552`) skips scripts the
+  agent cannot modify and copy, scripts bound to an experience it does not contribute to (`GetCreatorExperiences`),
+  and sources of the other language (subtype `flags & 0xFF`, SST_LUA 1), then uploads the source with the target and
+  the script's experience, running, and logs "Compilation of "X" succeeded" or "failed:" plus each error line.
+- **Ours:** the object menu's Scripts submenu gains the four Recompile entries above Reset/Set running/Set not
+  running. Every action now runs as a queue: `MainViewModel.ApplyObjectScriptActionAsync` walks the selected
+  linksets' scripted modifiable parts one at a time, logs the official lines into a `ScriptQueueViewModel`, and each
+  run opens its own `ScriptQueueWindow` (compact list that follows the newest line). `RecompileScriptAsync` applies
+  the skips above, reads the source, and calls `UploadScriptAsync(..., running: true, target, experience)`.
+- **Library fixes found live:** `CreateTaskInventoryItem` now answers `success` with a null `item_id`, which
+  `InventoryAis.Id` rejected as `InvalidCapabilityResponse`. `ReadTaskInventoryCreation` (shared by scripts and the
+  special task assets) reads it like `createInventoryItemCoro` (asBoolean success, null id means "find by diff") and
+  puts the status and raw body in the rejection when there is no message. The readback also matched names exactly,
+  but the simulator renames duplicates "Name 1", "Name 2"; `IsCreatedTaskItem` accepts that suffix and an empty
+  stored description. Diagnostics errors now carry `code`, `httpStatus`, `detail` and `stack`, which is how both
+  were found.
+- **Live (Sandbox Cordova, own cube, five scripts, one with a syntax error):** `scripts` `lsl` and `mono` each
+  logged four "succeeded" and one "failed:" with "(0, 51) : ERROR : Syntax error"; `reset` and `stop` reached all five;
+  `start` read back running on four, and the uncompiled script timed out (the simulator will not run it). Capture
+  `agent-temp/us2/sq1-queue.png`. Cube and an orphan from the first failed attempt deleted afterwards.
+- **Tests:** `ScriptQueueTests` (targets, compile/run split, Lua subtype, Done line) and
+  `TaskInventoryCreationReplyTests` (null/returned id, missing success, message, asBoolean, uniquified names).
+
+## Experiences floater and profile (XP1, official-source scan round 14, done 2026-12-19)
+
+- **Official:** `LLFloaterExperiences` (`llfloaterexperiences.cpp:60-158`: Search, Allowed, Blocked, Admin, Contributor,
+  Owned with Acquire gated by the AgentExperiences `purchase` key `:239-241`, the event log; the Recent tab is compiled
+  out, `SHOW_RECENT_TAB (0)`), `LLFloaterExperienceProfile::refreshExperience` (`llfloaterexperienceprofile.cpp:304-460`),
+  `LLExperienceLog::handleExperienceMessage` (`llexperiencelog.cpp:81-118`, repeats bump the newest row's count).
+- **Ours:** `Views/ExperiencesWindow` (World > Experiences), `Views/ExperienceProfileWindow` (one per experience),
+  `ViewModels/ExperiencesViewModel.cs`, `MainViewModel.Experiences.cs` (session row cache, 81-id batches, the event log
+  from the library's `ExperienceLogReceivedEvent`, now subscribed). Library: `ExperiencesClient.GetAgentStateAsync`
+  (AgentExperiences with the purchase flag). A preference change re-reads open lists, as the official
+  `experience_permission` pump does. Acquire asks first (default Cancel) because the grid may charge.
+- **Live (Ahern, badcoder):** 4 allowed experiences listed by name; search "hunt" returned 18 rows with maturity; the
+  London City profile showed owner, group, maturity, Land-scope, Privileged and its maps location; on "Nonsense Side
+  Hunt" Block → applied Block and the Blocked list showed it, Forget → no preference and the Blocked list emptied
+  (preference restored). Capture `agent-temp/us2/xp-profile.png`. Not live-checked: the event log (needs an experience
+  script to ask for a permission) and Acquire (may charge; never clicked).
+- **Tests:** `ExperienceProfileTests` (location parsing, metadata, maturity, tolerant field readers, permission text).
+
+## Statistics floater (SS1, official-source scan round 14, done 2026-12-19)
+
+- **Official:** `stats` (`llviewerfloaterreg.cpp:504`, `floater_stats.xml`): Basic, Advanced (Render, Texture, Network)
+  and Simulator (Physics details, Pathfinding, Time, Time details) stat bars; frame statistics from
+  `LLViewerStats::updateFrameStats` (`llviewerstats.cpp:331-421`), simulator rows from every `ESimStatID`
+  (`llviewerstats.h:35-77`, `process_sim_stats` `llviewermessage.cpp:3940`).
+- **Ours:** `Views/StatisticsWindow` (World > Statistics button, `statistics` diagnostics action), rows defined in
+  `Services/ViewerStatistics.cs`, bars in `Controls/StatBar.cs`. `FrameTimeStatistics` ports the 5 s period
+  (median, 95th/99th percentiles, standard deviations, NFTV, period jitter), frame events (a frame over 110% of the
+  previous) and session jitter. Network rows use new monotonic all-circuit totals in `CircuitHealth`
+  (`TotalPacketsIn/Out`, `TotalBytesIn/Out`: `ReliableCircuit` counts per datagram; closed neighbour links and
+  replaced agent circuits retire into a running sum), smoothed over the last ~2 s of refreshes.
+- **Cost:** nothing while closed (the viewport feeds `FrameStatistics` only while the window exists, one O(1) record
+  per frame plus two sorts of ≤4,096 floats per 5 s); a 0.5 s timer; rows in collapsed sections skip text updates; a
+  bar repaints only when its picture changes.
+- **Divergences:** session figures (cumulative jitter, normalized session jitter, frame events) start when the window
+  opens; no voice rows and no LLTrace memory view (memory lives in Performance/diagnostics); "Objects occluded"
+  counts static cells; KTris covers opaque, avatar and flexible draws.
+- **Live (Ahern, Release):** every simulator row filled (time dilation 1.00, sim/physics FPS 44.9, 6 main / 14
+  child agents, 1,295 objects, 360 active scripts, frame 22.2 ms with 21.1 ms spare); network 15–17 packets/s and
+  23–30 kbps in, 7.5–8.4 packets/s out; 17,809 objects, 806 textures / 517 MB, ~1,160 ktris per frame. Closing the
+  window cleared the viewport feed (`feeding` false). Capture: `agent-temp/us2/stats.png`.
+- **Tests:** `ViewerStatisticsTests` (percentile/stddev helpers, 5 s period with alternating frames, read window,
+  sampler rates and simulator ids, unique labels).
+
+## Region crossings without the flash (US2, user report, done 2026-12-19)
+
+- **Report:** walking across a border with neighbour regions drawn blanked the screen and redrew everything.
+- **Causes and fixes** (measured with the per-frame timeline, `/frames` `kindBatches`, walking Ahern to Dore):
+  - Render handlers converted region positions against the library's current region, which switches at promotion,
+    while the scene stays in the old frame until `RegionEntered`. Updates and the camera landed 256 m off for that
+    window and a camera-driven static build culled nearly everything: static vertices went 359k to 5k. Every
+    render-frame conversion now uses `MainViewModel.RenderFrameRegion` / `TryGetRenderOffset` (the scene's frame,
+    switched with `TranslateAll` under `_avatarStateLock`). The pending object/avatar queues are no longer dropped on
+    a region change; handlers ignore regions no longer streamed.
+  - `TranslateAll` invalidates every static cell (vertices are baked in render space), and the 150-250 ms rebuild
+    drew the old cells unshifted, 256 m away: static batches 152 to 2 for 3-4 frames. `WorldScene` now keeps a
+    cumulative `FrameOrigin`. Each prepared build records its snapshot's origin, and the viewport re-bases older GPU
+    cells (`RebaseStaticCell`: shifted bounds and batch centres, `WorldDrawBatch.RenderShift` fed to `uModel`). Shifted
+    batches leave multi-draw, layer merge, the depth prepass, the shadow arena runs, the face sort and occlusion.
+  - Re-based cells are detached from the cell-index map, because an index names a different 32 m area in the new
+    frame. They stay drawn beside the new frame's cells until the first build made in the new frame has uploaded
+    (`RetireRebasedStaticCells`), then go in one frame. This replaced a one-frame dip to 22 batches when old cells
+    were released before their replacements uploaded.
+  - `FrameUpdating` places the camera before rendering, and a posted `RegionEntered` could land in between. The handler
+    now refreshes the camera after `TranslateAll`, and runs one avatar animation tick inline, because the epoch bump
+    drops the queued tick and published poses were in the old frame (remote avatars 338 to 55 for 2 frames).
+  - Worn attachments flashed off for about 140 ms. The self avatar's entity moved to the destination (new local id,
+    new scene id) before its attachments did, and attachment roots moved before their child prims. Objects and
+    avatars now keep their scene id across a region change (`WorldSceneLocalIds.MapPreferring`, looked up only when a
+    simulator id is first seen), and `RetainRegions` keeps ids that a kept region still shares.
+- **Result:** static batches stay at 135-150 through the crossing (6 frames of old/new overlap up to 412, then 166).
+  The self avatar holds 15-16 of 16 batches; remote avatars no longer collapse. The Dore to Ahern direction showed no
+  dips. Diagnostics: `meshBuilds.staticCellRebases`, `meshBuilds.rebasedStaticCellsRetired`, and per-frame `eye` and
+  `frameOrigin` in `/frames`.
+- **Remaining (open as US2b):** the library still closes and reopens the other neighbour circuits on promotion.
+- **Tests:** `WorldSceneLocalIdsTests` (3 new).
+
+### Kept neighbour circuits across a crossing (US2b, done 2026-12-19)
+
+- **Was:** promotion ran `CloseAllNeighbors("RegionChanged")` and `SceneTracker.Reset`, so every child circuit
+  restarted and its simulator resent the region; the viewer kept its objects only because it stopped clearing them.
+- **Now:** a walking crossing (`previousStaysChild`) closes only the links that are no longer next to the destination
+  plus the destination's own child link (the agent circuit takes that simulator over), and
+  `SceneTracker.RetainRegions` drops only entities of regions out of range, as `LLWorld` keeps every in-range
+  `LLViewerRegion` (`llworld.cpp:144-176`). Teleports still close everything.
+- **Live (Ahern ↔ Dore, Release):** `loadTimeline.objectAdds` (new counter) grew by **1** across the Ahern → Dore
+  crossing out of 17,803 tracked rows; the Dore → Ahern crossing added none (45 adds before it were new objects in
+  range). Back in Ahern the three neighbours (Bonifacio, Dore, Morris) stayed connected, 17,840 objects, static
+  draws 141 with 237 remote-avatar draws, scene correct in the capture.
+- **Test:** `SceneTrackerRetainRegionsKeepsOnlyTheRegionsStillInRange`.
+
+## Terrain LOD seams (US3, user report, done 2026-12-19)
+
+- **Report:** cracks along terrain patch seams at a distance, snapping shut as the camera came near.
+- **Cause:** each 16 m patch picks its own stride (1/2/4 m at 26.7/53.3 m, `TerrainDetailStepForDistance`), and patches
+  were built independently. Along an edge shared with a coarser neighbour, the finer patch's extra vertices left
+  T-junction gaps that showed the sky.
+- **Fix:** strides are resolved for every in-range patch first. Each patch gets `TerrainEdgeSteps` (the stride of any
+  coarser neighbour, part of the terrain cache key), and `StitchTerrainEdges` places the in-between edge vertices on the
+  coarser edge's segments. The official viewer draws a stitch strip fanning into the coarser neighbour
+  (`llvosurfacepatch.cpp:387-575, 808-858`); placing the vertices gives the same watertight edge with no extra
+  vertices, indices or draws. `LIBFOPSLOP_TERRAIN_STITCH=0` turns it off for A/B.
+- **Verified live:** Ahern, camera pose eye (40, 60, 70), focus (-60, 120, 25). With stitching off, sky-blue cracks ran
+  along the patch edges of the Dore hillside; with stitching on, none appear in the same view.
+- **Tests:** `WorldTerrainStitchTests` (5): east/north/west edges on coarser neighbours for 1/2, 1/4 and 2/4, a control
+  showing the unstitched fixture cracks, unchanged interior and shared vertices, and edge-step resolution.
+
+## Sit on objects without a sit target (US1, user report, done 2026-12-19)
+
+- **Report:** right-click > Sit here on Ahern's ledges and benches did nothing.
+- **Fix:** the sit offset is a port of `LLAgentCamera::calcFocusOffset` (`llagentcamera.cpp:412-579`, used by
+  `handle_object_sit`, `llviewermenu.cpp:4633-4667`): the click ray meets the prim's facing axis plane, is clipped
+  back into the box and biased toward the centre by distance. The result is a region-axis vector, neither rotated nor
+  scaled into the prim (`WorldFocusOffset`). The old code inverted the full transform including scale, and the
+  simulator answered "There is no suitable surface to sit on".
+- **Neighbour seats:** neighbour circuits now dispatch `AvatarSitResponse` and alerts. A simulator refuses a sit from a
+  child agent, so `SitOnObjectAsync` first walks into the seat's region and waits for the region context and the seat
+  to be observed again. That is a divergence: the official viewer leaves this to the user. Adjacent crossings keep
+  the object table (`ObjectController.ResetCircuitScopedState`); the destination does not resend what its child
+  agent already received.
+- **Verified live:** planter ledge child prim via real right-click > Sit here: seated. Dore bench from Ahern via
+  `sitOn`: walked across the border and sat; the capture showed the avatar on the bench.
+- **Tests:** `WorldFocusOffsetTests` (4).
+
+## In-object script editing (SE2, official-source scan round 13, done 2026-12-19)
+
+- **Official** (`LLLiveLSLEditor`, `llpreviewscript.cpp`):
+  - The object inventory panel opens a script in its own floater. The script editor core is shared, plus Running and
+    Reset.
+  - Running sends `SetScriptRunning` at once and reverts with CouldNotStartStopScript when the object is gone
+    (2504-2524). Reset sends `ScriptReset` (2526-2543). The checkbox is disabled while saving (`draw`, 2545-2554).
+  - A save uploads with the running checkbox and the `compile_target` combo (2684-2700). A success sets the checkbox
+    from the reply (2269-2287).
+  - The combo (`panel_script_ed.xml`, `set_compile_target` 157-166) is picked from the item's runtime, falling back to
+    mono (2481-2498). Lua targets exist only in Lua regions.
+- **Ours:**
+  - `EditorViewModel` takes an `ObjectScriptTarget` (object id/name, row runtime and running). It loads through
+    `Objects.GetScriptSourceAsync` and `GetScriptStateAsync` (running, and Mono when the row has no runtime).
+  - Running calls `SetScriptRunningAsync` and reverts on failure. `ResetCommand` calls `RequestScriptResetAsync`.
+  - A save calls `Objects.UploadScriptAsync` with running and the target, and takes the state from the result.
+  - `CompileTarget` / `CompileTargets` (LSL on Mono, LSL Legacy, and a Lua entry only when the item already uses
+    one) apply to personal scripts too, through `Inventory.UploadScriptAsync(item, source, target)`.
+  - `ObjectContentsWindow` opens a script row on double-click or Enter (`OpenScript`). The editor is owned by the
+    contents window's owner, because Avalonia closes owned windows with their owner, and the official floater
+    outlives the inventory panel.
+  - Diagnostics: `scriptEditor` `object` / `createObjectScript` / `objectItem` / `target` / `running` / `reset`.
+- **Live checks** (Sandbox Cordova, badcoder, a rezzed cube with a created script; the cube was deleted afterwards):
+  - Opened from the contents row: the title was "Script — LibFopSLop live script (in Object)"; running, mono.
+  - A counter script saved with "Save complete." Reopening read back the new source.
+  - Running off: the reopen said "not running". Running on: the reopen said "running".
+  - An LSL Legacy save: the reopen picked LSL Legacy (the server reports Mono false).
+  - A save with an error listed `(4, 21) : ERROR : Name not defined within scope`; the row was selected and the caret
+    moved there. Reset reported "Script reset." The capture is `agent-temp/se1/live.png`.
+  - Not observable there: the parcel clears `PF_ALLOW_OTHER_SCRIPTS`, so scripts compile and read back as running but
+    never execute (no chat, no hover text). A behaviour check of Reset or Running needs a script-enabled sandbox.
+- **Tests:** `ScriptEditorTextTests.TheItemRuntimePicksTheCompileTarget` (5 cases).
+
+## Script editor core (SE1 part, official-source scan round 13, done 2026-12-19)
+
+- **Official** (`llpreviewscript.cpp`, `panel_script_ed.xml`, `lltexteditor.cpp`):
+  - Compile errors go to `mErrorList`, one row per message with non-printables stripped
+    (`callbackLSLCompileFailed`, 1884-1899). The first is selected (`selectFirstError`, 1310). Selecting a row reads
+    "(line, column)" and moves the cursor there (`onErrorList`, 1264-1285). A success shows "Save complete."
+  - The line/column readout "Line [LINE], Column [COLUMN]" is 0-based for LSL, as the compiler's messages are
+    (`draw`, 785-807; `CursorPos` in strings.xml).
+  - Search / Replace (`LLFloaterScriptSearch`, 212-386): Search, Replace and Replace All plus a "Case Insensitive"
+    box (`LSLFindCaseInsensitivity`, default off). `LLTextEditor::selectNext` searches from the caret (past a
+    selection that already matches) and wraps; `replaceText` replaces only a selected match and selects the next;
+    `replaceTextAll` runs from the top without wrapping (`lltexteditor.cpp:358-452`).
+  - Go to line (`llfloatergotoline.cpp:103-175`): a non-negative line moves the cursor to its start; Enter closes the
+    box when the cursor landed there.
+  - File menu: Save (Ctrl+S), Revert All Changes, Load from file, Save to file. Edit menu: Undo, Redo, Cut, Copy,
+    Paste, Select All, Deselect, Search / Replace, Go to line (`panel_script_ed.xml:43-133`). Ctrl+F opens Search
+    (`handleKeyHere`, 1340-1366). Loading keeps the file's text (1373-1401); saving to a file also saves the
+    script (1414-1425).
+- **Ours:**
+  - `ScriptEditorText` holds the text rules on plain strings: position parsing, offset and line/column conversion,
+    FindNext, ReplaceNext, ReplaceAll and file-text normalization.
+  - `EditorViewModel` adds `Errors`, `CompileStatus`, `CursorText`, the search and go-to state, and
+    `CaseInsensitive` (saved as `LslFindCaseInsensitive`).
+  - `EditorWindow` adds the menus, docked Search / Replace and Go to line bars, the error list under a splitter, and
+    the readout.
+  - Avalonia traps: `TextBox.ScrollToLine` moves the presenter's caret to the line start without changing
+    `CaretIndex`, and setting `CaretIndex` collapses the selection. So scroll first, then caret, then selection.
+  - Diagnostics: `scriptEditor`.
+- **Live checks** (Ahern, badcoder, probe script in the inventory root, purged afterwards):
+  - A save with a missing semicolon listed `(5, 8) : ERROR : Syntax error`; the row was selected and the caret
+    went to line 5, column 8.
+  - Search "llSay" twice selected the second call.
+  - Replace fixed the semicolon; the next save listed `(5, 30) : ERROR : Name not defined within scope`.
+  - Case-insensitive Replace All "UNDEFINEDNAME" replaced 1; the save compiled and showed "Save complete."
+  - A real click on an error row put the drawn caret after `nope` at (4, 21). Real Ctrl+F opened Search.
+  - Captures: `agent-temp/se1/`.
+- **Divergences:** Search / Replace and Go to line are bars docked in the editor, not dependent floaters. Notecards
+  keep the plain layout (the official notecard preview has no script menus).
+- **Tests:** `ScriptEditorTextTests` (8).
 
 ## Manipulator edits of HUD objects (BG5, done 2026-12-18)
 
@@ -1861,6 +2920,127 @@ User-reported items, live verified in Ahern on the Release build.
   and `RegionRestartTests`. Live Ahern via the `regionRestart` action (`agent-temp/standik/restart.ps1`): window
   opened with the main window still active, sound played (13,367 bytes), shake ran, countdown 125 → 121, cancel
   closed the window. A real simulator restart warning was not observed (needs estate rights).
+
+## Inventory context menu (official-source scan round 18, 2026-12-19)
+
+- [x] **IV1. Restore Item and Empty Lost And Found.**
+  - Rows inside Trash now get only the trash options: Find original for links, Purge Item, and Restore Item
+    (LLInvFVBridge::addTrashContextMenuOptions, `llinventorybridge.cpp:1018-1021, 4587-4592`). Before, they offered
+    Move, Offer and Rename.
+  - Restore Item works on one row or a set:
+    - an item goes to the root-level folder for its asset type, and a snapshot to the Photo Album, without a
+      restamp (`LLItemBridge::restoreItem`, `:1955-1969`; `assetTypeToFolderType` is the identity,
+      `llfoldertype.cpp:209-216`);
+    - a folder goes to the root (`LLFolderBridge::restoreItem`, `:3886-3897`; AT_CATEGORY maps to
+      FT_ROOT_INVENTORY);
+    - a missing system folder falls back to the root.
+  - Lost And Found gets Empty Lost And Found with the ConfirmEmptyLostAndFound question. It calls the new library
+    `InventoryClient.PurgeLostAndFoundAsync`, the same AIS `category/{id}/children` DELETE and empty readback as
+    `PurgeTrashAsync`, both now built on `PurgeSystemFolderContentsAsync`.
+  - Fix found while verifying: Find original/reveal used the inventory cache's parent, which stays stale after a move
+    (Trash, Restore, Move). It now asks the service for the item's current parent when the cached folder does not
+    hold the row.
+  - Tests: `InventoryRestoreTests` (destination per asset type, snapshot, folder, Lost And Found flag).
+  - Live in Dore (2026-12-19) through the new `inventoryMenu` diagnostics action, on a probe notecard:
+    - Move to Trash moved it to Trash `f88dc613…`;
+    - its menu there read exactly `Purge Item`, `Restore Item`;
+    - Restore Item reported "Restored … to Notecards" and moved it back to Notecards (`1709c6ff…`, read back from AIS);
+    - Purge Item deleted it, and the next details fetch returned an error.
+  - Empty Lost And Found appears on that folder, but it was not run live: the smoke account's Lost And Found holds
+    234 returned objects. The Trash purge it shares was already live-verified.
+- [x] **IV2. Outfit folder actions, including saving an outfit.**
+  - Any personal folder that is not a system folder and not in Trash now offers Replace current outfit and Add folder
+    items. Before, only outfit (47) folders did. Outfit folders get no Add, as upstream
+    (`llinventorybridge.cpp:4862-4884`).
+  - Take off folder items is on every personal folder except the root, Trash and the Current Outfit folder (`:4885-4895`).
+    It calls the new `AppearanceClient.TakeOffFolderAsync`, which ports `LLAppearanceMgr::takeOffOutfit`: one COF
+    rewrite removes the tree's worn clothing, objects and gestures and keeps body parts.
+  - My Outfits gets two entries:
+    - New Outfit: an empty folder of type 47 named "New Outfit", which is selected afterwards (`CreateOutfitFolderAsync`;
+      `llviewerinventory.cpp:1894-1935`).
+    - Save current outfit as…: the Outfits panel's Save As, through the existing library `SaveCurrentOutfitAsAsync`.
+  - Current Outfit gets Copy outfit list to clipboard (the direct entries' names, one per line, no trailing newline;
+    `copyOutfitToClipboard`, `:3801-3830`) and Save current outfit as….
+  - Fixes found while verifying:
+    - selecting a freshly added folder waits one background dispatcher pass, because the tree's two-way SelectedItem
+      reset a row it had not realized yet;
+    - `inventoryMenu` gained `promptText`. Send non-ASCII headers such as "…" from a UTF-8 body file; inline shell
+      quoting mangles them.
+  - Tests: `TakeOffFolderRemovesClothingAttachmentsAndGesturesButKeepsBodyParts`, and
+    `InventoryRestoreTests.OutfitFolderActionsFollowTheFolderType`.
+  - Live in Dore (2026-12-19), through `inventoryMenu`:
+    - a probe folder linking the worn earrings: Take off folder items dropped COF from 17 to 16 links and scene
+      attachments from 7 to 6; Add folder items restored 17 and 7;
+    - Copy outfit list put the 17 COF names on the Windows clipboard (read back with Get-Clipboard);
+    - New Outfit created a type-47 "New Outfit" folder and selected it;
+    - Save current outfit as "LibFopSLop probe outfit" made a type-47 folder with 17 links and added the base folder
+      link (COF 18).
+  - The probe folders were purged afterwards. The COF keeps a broken base link to the purged probe outfit (see
+    `protocol-notes.md`, "Saved outfits and the base link"); the next Save As or Replace current outfit clears it.
+  - Note: `/status` `session.attachments` counted 2 after a relogin while every attachment rendered and the
+    AttachmentResources capability listed the scripted ones, so read a capture or the scene, not that count.
+- [x] **IV3. Create menu parity on folders.**
+  - Creatable folders now offer all of `menu_create_inventory_item` (`llviewerinventory.cpp:1890-2016`):
+    - New gesture…, which opens the gesture editor after creating (create_gesture_cb);
+    - New material…;
+    - New clothes ▸ and New body parts ▸ for all 17 wearable types: `LLAgentWearables::createWearable(type,
+      wear=false, parent)`, a default wearable that is not worn (new `MainViewModel.CreateUnwornWearableAsync`);
+    - New settings ▸ sky, water and day cycle.
+  - Each create prompts for the name, prefilled with the official default ("New Gesture", "New Shirt", …), as New
+    notecard/script do. Upstream creates first and then opens an inline rename.
+  - The create entries follow upstream's folder rules (`llinventorybridge.cpp:4596-4660`): not on the Current Outfit
+    folder, outfit folders, the My Outfits tree or Trash. New folder stays available in My Outfits, as New Outfit
+    Folder. Our New folder/notecard/script buttons use the same gates, so they no longer offer creating inside the COF.
+  - Create folder from selected… is in single and multi-selection menus. Every row must share one parent; the action
+    prompts with "New Folder" as the default and moves the rows into the new folder without restamping:
+    `MoveInventoryItem` batches for items and links, one folder move per folder (`llinventoryfunctions.cpp:2175-2252,
+    3666-3714`).
+  - Ungroup folder items (`:2441-2470`; shown at `llinventorybridge.cpp:4829-4836`) moves the folder's children up a
+    level without restamping and sends the emptied folder to Trash. The trashed row moves under Trash in the tree.
+  - Tests: `InventoryCreateMenuTests` (create gates, ungroup gate, default names).
+  - Live in Dore (2026-12-19) through `inventoryMenu` with `promptText`, in a probe folder:
+    - New gesture, material, shirt, eyes and day cycle made items of asset types 21, 57, 5, 13 and 56, with subtype
+      flags 0, 0, 4, 3 and 2;
+    - Create folder from selected on the shirt and eyes made "LibFopSLop probe sub" holding both, and selected it;
+    - Ungroup folder items moved them back and put the empty subfolder in Trash (`f88dc613…`);
+    - fix found while verifying: the ungrouped folder's row was dropped instead of moved under Trash, so reveal
+      failed. After the fix, its row showed in Trash with the trash-only menu.
+  - All probe items and folders were purged.
+- [x] **IV4. Per-type item actions (code; partly live).** The live checks still open are listed in viewer-todos.md.
+  - Sound Play: `send_sound_trigger`, `llinventorybridge.cpp:6379-6386`.
+  - Animation Play Inworld / Play Locally (`:7110-7130`): each opens the animation preview and plays.
+    - Play Locally (`llpreviewanim.cpp:114`, `startMotion`) adds the id to the own avatar's resolved animation
+      set only (`MainViewModel.LocalAnimations.cs`). No AgentAnimation is sent. A one-shot motion is dropped after
+      its duration plus ease-out.
+    - The animation window gained a Play locally toggle. Closing it stops the local motion and the in-world
+      request, as `LLPreviewAnim::onClose` does (`:190-199`).
+  - Gesture Play (`:6947-6966`): an inactive gesture is activated first, then played.
+  - Landmark Copy SLurl (`:1870-1885`, maps URL with an escaped region name).
+  - Landmark About (`:6491-6500`):
+    - the landmark's parcel is found through RemoteParcelRequest with the target region handle (new
+      `Parcels.GetRemoteParcelIdAsync`), then ParcelInfoRequest;
+    - it is shown in the image viewer with the parcel snapshot, description, owner, area, traffic, sale price and
+      SLurl.
+  - Texture Save As (`:6262-6305`): PNG output, gated on full permissions (`canSaveTexture`, `:6223-6237`).
+  - Save Selected As (`saveMultipleTextures`, `llinventoryfunctions.cpp:3790-3823`) writes into one picked folder
+    and numbers repeated names `_001`, `_002`, …. Divergence: textures without full permissions are skipped.
+  - Wearable Edit (`:7655-7666`) opens the appearance editor on the worn item. It is enabled only when the item is
+    worn and modifiable; upstream enables it on modify rights alone, and its editWearable does nothing unless worn.
+  - Worn objects get Touch (`enable_attachment_touch`: the worn root has the touch flag) and Edit (modify rights)
+    (`:7395-7410`, `llviewermenu.cpp:3384-3420`). The worn root is found by its AttachItemID.
+  - Links say "Open Original" (`:1104-1112`).
+  - Folders get "Open in new window" (`:4927-4933`). Rows in a separate folder window get "Show in Main Panel"
+    (`:1007-1010`, `:1824-1828`).
+  - Tests: `InventoryItemActionTests` (SLurl, save names and scrubbing, save and modify gates).
+  - Live in Dore (2026-12-19) through `inventoryMenu`:
+    - Copy SLurl on the Ahern Welcome Area landmark put `https://maps.secondlife.com/secondlife/Ahern/8/10/41` on
+      the clipboard (Get-Clipboard);
+    - About landmark resolved parcel `e6318930…` ("Ahern Welcome Area - Protected Land") with its snapshot;
+    - Play Locally on Pony_Bow: the asset (2 s, priority 4) joined the self avatar's animation-ready set and ended
+      by itself;
+    - Save as wrote a 32×32 PNG;
+    - the worn earrings and AO were found as worn roots. Touch and Edit were disabled: no touch flag, no modify
+      rights.
 
 ## Conversation log (official-source scan round 7, done 2026-12-18)
 

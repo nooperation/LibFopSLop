@@ -147,6 +147,13 @@ namespace LibFopSLop.Client
             }
         }
 
+        /// <summary>
+        /// This circuit's datagram and byte totals for the Statistics window. Read without the circuit lock: each is an
+        /// aligned 64-bit counter written by one thread, so a reader sees a recent value, never a torn one.
+        /// </summary>
+        public (long PacketsIn, long PacketsOut, long BytesIn, long BytesOut) Traffic =>
+            (_circuit.TotalPacketsIn, _circuit.PacketsOut, _circuit.BytesIn, _circuit.BytesOut);
+
         /// <summary>Cancels when this link closes; child-region capability calls are scoped to it.</summary>
         public CancellationToken LifetimeToken => _stop.Token;
 

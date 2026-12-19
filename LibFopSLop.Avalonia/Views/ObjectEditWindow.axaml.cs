@@ -183,11 +183,14 @@ namespace LibFopSLop.Avalonia.Views
             _rootIds = NormalizeRoots(objectId, rootIds);
         }
 
+        private void OnObjectWeightsClick(object? sender, RoutedEventArgs e) => (Owner as MainWindow)?.ShowObjectWeights(_rootIds);
+
         public void UpdateTargets(Guid objectId, string name, IReadOnlyList<Guid>? rootIds)
         {
             _objectId = objectId;
             _name = name;
             _rootIds = NormalizeRoots(objectId, rootIds);
+            (Owner as MainWindow)?.OpenObjectWeightsWindow?.Weights?.SetRoots(_rootIds);
             _properties = null;
             _faceValue = null;
             _loadedFace = -1;
@@ -199,6 +202,7 @@ namespace LibFopSLop.Avalonia.Views
                 _ = LoadPropertiesAsync();
                 _ = LoadFaceAsync();
                 _ = LoadPbrFaceAsync();
+                _ = LoadMediaAsync();
             }
         }
 
@@ -221,6 +225,7 @@ namespace LibFopSLop.Avalonia.Views
             {
                 _ = LoadFaceAsync();
                 _ = LoadPbrFaceAsync();
+                _ = LoadMediaAsync();
             }
         }
 
@@ -692,6 +697,11 @@ namespace LibFopSLop.Avalonia.Views
             ScaleTBox.IsReadOnly = canModify == false;
             TextureRotationBox.IsReadOnly = canModify == false;
             ApplyFaceButton.IsEnabled = canModify;
+            // Media settings follow the object's modify rights (LLFloaterMediaSettings is read-only without them).
+            ApplyMediaButton.IsEnabled = canModify;
+            RemoveMediaButton.IsEnabled = canModify;
+            MediaHomeUrlBox.IsReadOnly = canModify == false;
+            MediaCurrentUrlBox.IsReadOnly = canModify == false;
         }
 
         private string PermissionSummary(string target)
@@ -1323,6 +1333,120 @@ namespace LibFopSLop.Avalonia.Views
             }
 
             await LoadFaceAsync();
+            await LoadMediaAsync();
+        }
+
+        private async void OnLoadMediaClick(object? sender, RoutedEventArgs e) => await LoadMediaAsync();
+
+        /// <summary>Reads the face's media entry into the Media section.</summary>
+        private async Task LoadMediaAsync()
+        {
+            string? error = null;
+            if (_owner is null || _objectId == Guid.Empty || TryReadFace(FaceBox.Text, out var face, out error) == false)
+            {
+                MediaStatusText.Text = error ?? "Select an object and a face first.";
+                return;
+            }
+
+            MediaStatusText.Text = "Loading media…";
+            var media = await _owner.LoadObjectMediaAsync(_objectId);
+            if (media is null)
+            {
+                MediaStatusText.Text = "The region did not return the object's media.";
+                return;
+            }
+
+            var entry = face < media.Faces.Count ? media.Faces[face] : ObjectMediaEntry.None;
+            ShowMediaEntry(face, entry, media.Faces.Count);
+            MediaStatusText.Text = string.Empty;
+        }
+
+        private void ShowMediaEntry(int face, ObjectMediaEntry entry, int faceCount)
+        {
+            MediaInfoText.Text = entry.HasMedia
+                ? $"Face {face} has media ({faceCount} faces reported)."
+                : $"Face {face} has no media. Enter a home URL and apply to add it.";
+            MediaHomeUrlBox.Text = entry.HomeUrl;
+            MediaCurrentUrlBox.Text = entry.CurrentUrl;
+            MediaAutoPlayCheck.IsChecked = entry.AutoPlay;
+            MediaAutoLoopCheck.IsChecked = entry.AutoLoop;
+            MediaAutoScaleCheck.IsChecked = entry.AutoScale;
+            MediaAutoZoomCheck.IsChecked = entry.AutoZoom;
+            MediaFirstClickCheck.IsChecked = entry.FirstClickInteract;
+            _loadedMedia = entry;
+        }
+
+        private ObjectMediaEntry _loadedMedia = ObjectMediaEntry.None;
+
+        private async void OnApplyMediaClick(object? sender, RoutedEventArgs e)
+        {
+            string? error = null;
+            if (_owner is null || _objectId == Guid.Empty || TryReadFace(FaceBox.Text, out var face, out error) == false)
+            {
+                MediaStatusText.Text = error ?? "Select an object and a face first.";
+                return;
+            }
+
+            var home = (MediaHomeUrlBox.Text ?? string.Empty).Trim();
+            var current = (MediaCurrentUrlBox.Text ?? string.Empty).Trim();
+            if (home.Length == 0 && current.Length == 0)
+            {
+                MediaStatusText.Text = "Enter a home URL, or use Remove media.";
+                return;
+            }
+
+            // Editing keeps the loaded entry's other settings (controls, size, whitelist, permissions); new media starts
+            // from LLMediaEntry's defaults.
+            var baseline = _loadedMedia.HasMedia ? _loadedMedia : MainViewModel.NewMediaEntry(home);
+            var entry = baseline with
+            {
+                HasMedia = true,
+                HomeUrl = home,
+                CurrentUrl = current.Length > 0 ? current : home,
+                AutoPlay = MediaAutoPlayCheck.IsChecked == true,
+                AutoLoop = MediaAutoLoopCheck.IsChecked == true,
+                AutoScale = MediaAutoScaleCheck.IsChecked == true,
+                AutoZoom = MediaAutoZoomCheck.IsChecked == true,
+                FirstClickInteract = MediaFirstClickCheck.IsChecked == true,
+            };
+            await SendMediaAsync(face, entry, "Applied media to face");
+        }
+
+        private async void OnRemoveMediaClick(object? sender, RoutedEventArgs e)
+        {
+            string? error = null;
+            if (_owner is null || _objectId == Guid.Empty || TryReadFace(FaceBox.Text, out var face, out error) == false)
+            {
+                MediaStatusText.Text = error ?? "Select an object and a face first.";
+                return;
+            }
+
+            await SendMediaAsync(face, ObjectMediaEntry.None, "Removed media from face");
+        }
+
+        private async Task SendMediaAsync(int face, ObjectMediaEntry entry, string done)
+        {
+            ApplyMediaButton.IsEnabled = false;
+            RemoveMediaButton.IsEnabled = false;
+            MediaStatusText.Text = "Sending media…";
+            try
+            {
+                var outcome = await _owner!.ApplyObjectMediaFaceAsync(_objectId, face, entry);
+                if (outcome.Success && outcome.Media is { } media)
+                {
+                    ShowMediaEntry(face, face < media.Faces.Count ? media.Faces[face] : ObjectMediaEntry.None, media.Faces.Count);
+                    MediaStatusText.Text = $"{done} {face}; the region confirmed it (media version {media.Version}).";
+                }
+                else
+                {
+                    MediaStatusText.Text = $"Could not update the media: {outcome.Error}";
+                }
+            }
+            finally
+            {
+                ApplyMediaButton.IsEnabled = _canModify;
+                RemoveMediaButton.IsEnabled = _canModify;
+            }
         }
 
         private void OnBlankTextureClick(object? sender, RoutedEventArgs e)

@@ -15,9 +15,9 @@ namespace LibFopSLop.Client
         // llsettingsvo.cpp creates the item with AT_SETTINGS/IT_SETTINGS and lets the simulator assign the default asset.
         private const byte SettingsInventoryType = 25;
 
-        public Task<InventoryItem> CreatePersonalSettingsAsync(Guid folderId, string name, string description, CancellationToken token)
+        public Task<InventoryItem> CreatePersonalSettingsAsync(Guid folderId, string name, string description, CancellationToken token, byte settingsType = 0)
         {
-            return CreatePersonalInventoryItemAsync(folderId, name, description, SettingsAssetType, SettingsInventoryType, token);
+            return CreatePersonalInventoryItemAsync(folderId, name, description, SettingsAssetType, SettingsInventoryType, token, inventorySubtype: settingsType);
         }
 
         /// <summary>Replaces an owned personal settings item's asset through UpdateSettingsAgentInventory.</summary>

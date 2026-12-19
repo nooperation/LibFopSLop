@@ -114,6 +114,19 @@ namespace LibFopSLop.Tests
                     return;
                 }
 
+                // Background state the viewer sends while the avatar walks keeps the approach running
+                // (only user movement resets the view and stops the official autopilot).
+                await client.Movement.SetEditingAsync(true, deadline.Token);
+                await client.Movement.SetDrawDistanceAsync(128, deadline.Token);
+                await client.Movement.SetMouseButtonAsync(false, deadline.Token);
+                Assert.False(sitting.IsCompleted);
+                grid.Clock.Advance(TimeSpan.FromMilliseconds(100));
+                Packet walking;
+                do
+                {
+                    walking = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, deadline.Token);
+                } while ((Controls(walking) & (uint)MovementControls.Forward) == 0);
+
                 grid.Simulator.Send(MessageId.ObjectUpdate, 108, SeatedAvatarBody(GridFixture.Agent, 0, new Vector3(120, 130, 25)));
                 await ExpectEventAsync<AvatarPositionEvent>(positionReader, update => update.Position.X == 120);
                 grid.Clock.Advance(TimeSpan.FromMilliseconds(100));
@@ -124,6 +137,8 @@ namespace LibFopSLop.Tests
                 Assert.False(sitting.IsCompleted);
                 grid.Simulator.Send(MessageId.ObjectUpdate, 109, SeatedAvatarBody(GridFixture.Agent, 43));
                 Assert.Equal(43u, (await sitting).ParentLocalId);
+                // Seated, the location is the seat composed with the seat-relative offset, not the approach end point.
+                Assert.Equal(new Vector3(120, 130, 25.5f), client.Avatar.Location!.Position);
             }
             finally
             {

@@ -1,0 +1,77 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        x:Class="LibFopSLop.Avalonia.Views.MyEnvironmentsWindow"
+        x:DataType="vm:MyEnvironmentsViewModel"
+        Title="My Environments"
+        Width="380"
+        Height="520"
+        MinWidth="300"
+        MinHeight="320"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="My Environments">
+  <DockPanel Margin="12">
+    <StackPanel DockPanel.Dock="Top" Spacing="6">
+      <StackPanel Orientation="Horizontal" Spacing="12">
+        <CheckBox Content="Days" IsChecked="{Binding ShowDays}" AutomationProperties.Name="Show day cycles" />
+        <CheckBox Content="Skies" IsChecked="{Binding ShowSkies}" AutomationProperties.Name="Show skies" />
+        <CheckBox Content="Water" IsChecked="{Binding ShowWater}" AutomationProperties.Name="Show water" />
+      </StackPanel>
+      <TextBox Text="{Binding FilterText}" Watermark="Filter Environments" AutomationProperties.Name="Filter environments" />
+    </StackPanel>
+    <StackPanel DockPanel.Dock="Bottom" Spacing="6" Margin="0,8,0,0">
+      <TextBlock Text="{Binding ActiveText}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+      <DockPanel>
+        <Button DockPanel.Dock="Right" Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="70" Margin="8,0,0,0" />
+        <StackPanel Orientation="Horizontal" Spacing="8">
+          <Button Content="Apply Only To Myself" Command="{Binding ApplyCommand}"
+                  AutomationProperties.Name="Apply the selected environment only to yourself" />
+          <Button Content="Use Shared" Command="{Binding UseSharedCommand}"
+                  ToolTip.Tip="Return to the parcel or region environment"
+                  AutomationProperties.Name="Use the shared environment" />
+        </StackPanel>
+      </DockPanel>
+      <DockPanel>
+        <StackPanel Orientation="Horizontal" Spacing="8">
+          <Button Content="Edit…" Command="{Binding EditCommand}"
+                  ToolTip.Tip="Edit the selected sky or water" AutomationProperties.Name="Edit the selected environment" />
+          <Button Content="New sky…" Command="{Binding NewSkyCommand}"
+                  ToolTip.Tip="Start a sky from the one showing now" />
+          <Button Content="New water…" Command="{Binding NewWaterCommand}"
+                  ToolTip.Tip="Start a water from the one showing now" />
+          <Button Content="New day…" Command="{Binding NewDayCycleCommand}"
+                  ToolTip.Tip="Start a day cycle from the shared one" AutomationProperties.Name="New day cycle" />
+        </StackPanel>
+      </DockPanel>
+      <TextBlock Text="{Binding Status}" Classes="muted" TextWrapping="Wrap" />
+    </StackPanel>
+    <ListBox ItemsSource="{Binding Items}" SelectedItem="{Binding Selected}" DoubleTapped="OnRowDoubleTapped"
+             AutomationProperties.Name="Environments">
+      <ListBox.Styles>
+        <Style Selector="ListBoxItem">
+          <Setter Property="Padding" Value="6,2" />
+          <Setter Property="MinHeight" Value="0" />
+          <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        </Style>
+      </ListBox.Styles>
+      <ListBox.ContextMenu>
+        <ContextMenu>
+          <MenuItem Header="Apply Only To Myself" Command="{Binding ApplyCommand}" />
+          <MenuItem Header="Edit…" Command="{Binding EditCommand}" />
+          <MenuItem Header="Copy UUID" Click="OnCopyUuidClick" />
+        </ContextMenu>
+      </ListBox.ContextMenu>
+      <ListBox.ItemTemplate>
+        <DataTemplate x:DataType="vm:EnvironmentItem">
+          <DockPanel AutomationProperties.Name="{Binding AccessibleName}">
+            <TextBlock DockPanel.Dock="Left" Text="{Binding Glyph}" Width="20" ToolTip.Tip="{Binding KindText}" />
+            <TextBlock DockPanel.Dock="Right" Text="{Binding SourceText}" Classes="muted" FontSize="11" Margin="8,0,0,0"
+                       VerticalAlignment="Center" />
+            <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+          </DockPanel>
+        </DataTemplate>
+      </ListBox.ItemTemplate>
+    </ListBox>
+  </DockPanel>
+</Window>

@@ -394,6 +394,9 @@ namespace LibFopSLop.Client
         /// <summary>The last health percentage the simulator published (HealthMessage), or null before the first one.</summary>
         public float? Health => _client.GetConnectedSession().Health;
 
+        /// <summary>The agent region's version channel (AgentMovementComplete SimData.ChannelVersion), or null before arrival.</summary>
+        public string? ChannelVersion => _client.GetConnectedSession().ChannelVersion;
+
         /// <summary>True while the simulator reports the agent as frozen (ViewerFrozenMessage).</summary>
         public bool IsFrozen => _client.GetConnectedSession().IsFrozen;
     }

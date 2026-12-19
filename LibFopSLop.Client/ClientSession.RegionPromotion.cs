@@ -94,9 +94,33 @@ namespace LibFopSLop.Client
                         : null;
                 CloseCapabilities();
                 BeginPromotedRegionCapabilities();
-                CloseAllNeighbors("RegionChanged");
-                _scene.Reset(simulator.RegionHandle);
-                Objects.Reset();
+                var destinationHandle = simulator.RegionHandle;
+                if (previousStaysChild)
+                {
+                    // LLWorld keeps every LLViewerRegion that is still in range when the agent region changes
+                    // (llworld.cpp:144-176): children next to the destination keep their circuits, capabilities and
+                    // queues. Closing and reopening them made each simulator start a new circuit and resend its whole
+                    // region. The destination's child link closes because the agent circuit takes over that simulator.
+                    CloseNeighborsExcept(handle => handle != destinationHandle && RegionGridDistance(handle, destinationHandle) == 1, "RegionChanged");
+                    _scene.RetainRegions(destinationHandle, handle => RegionGridDistance(handle, destinationHandle) <= 1);
+                }
+                else
+                {
+                    CloseAllNeighbors("RegionChanged");
+                    _scene.Reset(destinationHandle);
+                }
+
+                if (previousStaysChild)
+                {
+                    // A walking crossing keeps every region (LLViewerRegion and its objects survive the agent region
+                    // change). The destination simulator does not resend objects its child agent already received, so
+                    // clearing them lost the whole new region until each object changed. Only circuit-scoped tables reset.
+                    Objects.ResetCircuitScopedState();
+                }
+                else
+                {
+                    Objects.Reset();
+                }
                 ResetRegionScopedSessionState();
                 _activeEnvironment = destinationEnvironment;
 
@@ -131,6 +155,7 @@ namespace LibFopSLop.Client
 
                 var stale = _transport;
                 _login = next;
+                RetireCircuitTraffic(_circuit.TotalPacketsIn, _circuit.PacketsOut, _circuit.BytesIn, _circuit.BytesOut);
                 _circuit = new ReliableCircuit();
                 Volatile.Write(ref _transport, transport);
                 _useCircuit = null;

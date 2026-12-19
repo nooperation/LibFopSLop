@@ -100,6 +100,8 @@ namespace LibFopSLop.Protocol.Udp
                 return false;
             }
 
+            BytesIn += datagram.Length;
+            TotalPacketsIn++;
             _loss.Observe(packet.Sequence, (packet.Flags & PacketFlags.Resent) != 0, _lastNow);
 
             // Even a duplicate reliable packet can carry new piggybacked ACKs.
@@ -189,6 +191,18 @@ namespace LibFopSLop.Protocol.Udp
         public long PacketsIn => _loss.PacketsIn;
 
         public long PacketsLost => _loss.PacketsLost;
+
+        /// <summary>Every received datagram that decoded, duplicates and resends included (unlike <see cref="PacketsIn"/>).</summary>
+        public long TotalPacketsIn { get; private set; }
+
+        /// <summary>Datagrams handed to the transport (TryDequeue), resends and ACK-only packets included.</summary>
+        public long PacketsOut { get; private set; }
+
+        /// <summary>Bytes of every received datagram that decoded, duplicates included (the Statistics "Actual In").</summary>
+        public long BytesIn { get; private set; }
+
+        /// <summary>Bytes of every datagram handed to the transport (the Statistics "Actual Out").</summary>
+        public long BytesOut { get; private set; }
 
         /// <summary>Records a CompletePingCheck for a ping this circuit sent.</summary>
         public void CompletePing(byte pingId, TimeSpan now)
@@ -285,6 +299,8 @@ namespace LibFopSLop.Protocol.Udp
                 }
 
                 datagram = outgoing.Datagram;
+                PacketsOut++;
+                BytesOut += datagram.Length;
                 return true;
             }
 

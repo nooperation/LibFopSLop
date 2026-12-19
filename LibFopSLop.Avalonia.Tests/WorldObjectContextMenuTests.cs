@@ -526,17 +526,40 @@ public sealed class WorldObjectContextMenuTests
         var scripts = Assert.Single(items, item => item.Label == "Scripts");
         Assert.Equal(WorldContextMenuAction.Submenu, scripts.Action);
         Assert.Null(scripts.AttachPoint);
+        // menu_viewer.xml Tools > Scripts order: four recompile targets, then reset/run/stop.
         Assert.Equal(
-            new[] { "Reset Scripts", "Set Scripts to Running", "Set Scripts to Not Running" },
+            new[]
+            {
+                "Recompile LSL Scripts (Mono)",
+                "Recompile LSL Scripts (Legacy LSL)",
+                "Recompile LSL Scripts (LSL on Lua)",
+                "Recompile Lua Scripts",
+                "Reset Scripts",
+                "Set Scripts to Running",
+                "Set Scripts to Not Running",
+            },
             scripts.Children!.Select(child => child.Label));
         Assert.Equal(
             new[]
             {
+                WorldContextMenuAction.CompileScriptsMono,
+                WorldContextMenuAction.CompileScriptsLsl,
+                WorldContextMenuAction.CompileScriptsLslLuau,
+                WorldContextMenuAction.CompileScriptsLua,
                 WorldContextMenuAction.ResetScripts,
                 WorldContextMenuAction.StartScripts,
                 WorldContextMenuAction.StopScripts,
             },
             scripts.Children!.Select(child => child.Action));
+
+        // EditableSelectedLua: the two Lua targets need the region's LuaScriptsEnabled feature.
+        Assert.Equal(
+            new[] { true, true, false, false, true, true, true },
+            scripts.Children!.Select(child => child.IsEnabled));
+        var luaScripts = Assert.Single(
+            WorldObjectContextMenu.Build(Info(canScript: true) with { LuaScripts = true }),
+            item => item.Label == "Scripts");
+        Assert.All(luaScripts.Children!, child => Assert.True(child.IsEnabled));
 
         // Tools > Scripts only applies to world objects the agent can modify; attachments and
         // unscripted or foreign objects hide the submenu (QueueObjects' predicate).
@@ -760,6 +783,22 @@ public sealed class WorldObjectContextMenuTests
         Assert.False(items[0].IsEnabled);
         Assert.Equal("Detach item", items[1].Label);
         Assert.False(items[1].IsEnabled);
+    }
+
+    [Fact]
+    public void SaveBackToContentsFollowsTakeCopyOnlyForObjectsRezzedFromContents()
+    {
+        static List<string> Labels(IReadOnlyList<WorldContextMenuItem> items) => items.Select(item => item.Label).ToList();
+
+        Assert.DoesNotContain("Save back to object contents", Labels(WorldObjectContextMenu.Build(Info())));
+
+        var labels = Labels(WorldObjectContextMenu.Build(Info() with { CanSaveBackToContents = true }));
+        Assert.Equal(labels.IndexOf("Take copy") + 1, labels.IndexOf("Save back to object contents"));
+
+        // A multiple selection shows the combined/separate take entries and no save-back.
+        Assert.DoesNotContain(
+            "Save back to object contents",
+            Labels(WorldObjectContextMenu.Build(Info() with { CanSaveBackToContents = true, SelectionRootCount = 2 })));
     }
 
     private static WorldObjectContextMenuInfo Info(

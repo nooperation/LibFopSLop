@@ -70,6 +70,43 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
+        /// <summary>
+        /// <see cref="Map"/>, except that an unmapped simulator id adopts <paramref name="preferredSceneId"/> when that id
+        /// is in use: an avatar that changed region keeps its scene id, so children that still name it stay attached.
+        /// </summary>
+        public uint MapPreferring(ulong regionHandle, uint localId, ulong currentRegionHandle, uint preferredSceneId)
+        {
+            if (localId == 0)
+            {
+                return 0;
+            }
+
+            if (preferredSceneId != 0)
+            {
+                lock (_gate)
+                {
+                    if (_byRegion.TryGetValue(regionHandle, out var region) == false)
+                    {
+                        region = [];
+                        _byRegion[regionHandle] = region;
+                    }
+
+                    if (region.TryGetValue(localId, out var sceneId) == true)
+                    {
+                        return sceneId;
+                    }
+
+                    if (_used.Contains(preferredSceneId) == true)
+                    {
+                        region[localId] = preferredSceneId;
+                        return preferredSceneId;
+                    }
+                }
+            }
+
+            return Map(regionHandle, localId, currentRegionHandle);
+        }
+
         /// <summary>Returns the scene id only when the simulator id has already been mapped.</summary>
         public bool TryGet(ulong regionHandle, uint localId, out uint sceneId)
         {
@@ -117,6 +154,15 @@ namespace LibFopSLop.Avalonia.World
                     }
 
                     _byRegion.Remove(handle);
+                }
+
+                // A kept region may share an id with a dropped one (MapPreferring); it stays in use.
+                foreach (var region in _byRegion.Values)
+                {
+                    foreach (var sceneId in region.Values)
+                    {
+                        _used.Add(sceneId);
+                    }
                 }
             }
         }

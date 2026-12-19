@@ -158,6 +158,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             ShowAvatarRenderSettingsCommand = new RelayCommand(RequestAvatarRenderSettings);
             ShowPersonalLightingCommand = new RelayCommand(RequestPersonalLighting);
             ShowLagMeterCommand = new RelayCommand(RequestLagMeter);
+            ShowStatisticsCommand = new RelayCommand(RequestStatistics);
+            ShowExperiencesCommand = new RelayCommand(RequestExperiences);
+            ShowMyEnvironmentsCommand = new RelayCommand(RequestMyEnvironments);
             ShowPerformanceCommand = new RelayCommand(() => PerformanceRequested?.Invoke(this, EventArgs.Empty));
             ShowAutoReplaceCommand = new RelayCommand(RequestAutoReplace);
             ShowBeaconsCommand = new RelayCommand(() => BeaconsRequested?.Invoke(this, EventArgs.Empty), () => State == SessionState.Connected);
@@ -197,6 +200,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     // Develop avatar draw info: no-op while the toggle is off.
                     RefreshAvatarDrawInfo();
                     TickTeleportHistory();
+                    UpdateTracking();
+                    TickAvatarRenderInfo();
                     RefreshHoverHeightAvailability();
                     UpdateAudio();
                     if (_session.Client is { } worldClient)
@@ -399,6 +404,12 @@ namespace LibFopSLop.Avalonia.ViewModels
         public RelayCommand ShowPersonalLightingCommand { get; }
         public RelayCommand ShowLagMeterCommand { get; }
 
+        public RelayCommand ShowStatisticsCommand { get; }
+
+        public RelayCommand ShowExperiencesCommand { get; }
+
+        public RelayCommand ShowMyEnvironmentsCommand { get; }
+
         /// <summary>World > Performance: frame rate, auto-tune and avatar render times.</summary>
         public RelayCommand ShowPerformanceCommand { get; }
         public RelayCommand ShowAutoReplaceCommand { get; }
@@ -461,11 +472,13 @@ namespace LibFopSLop.Avalonia.ViewModels
                 if (SetProperty(ref _state, value))
                 {
                     OnPropertyChanged(nameof(IsConnected));
+                    RefreshParcelIcons();
                     OnPropertyChanged(nameof(IsDisconnected));
                     OnPropertyChanged(nameof(IsConnecting));
                     OnPropertyChanged(nameof(IsDisconnecting));
                     OnPropertyChanged(nameof(ShowLogin));
                     OnPropertyChanged(nameof(ShowMain));
+                    OnPropertyChanged(nameof(ShowMainToolbar));
                     OnPropertyChanged(nameof(ShowReconnectBar));
                     OnPropertyChanged(nameof(WindowTitle));
                     OnPropertyChanged(nameof(CanSend));
@@ -542,6 +555,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 {
                     OnPropertyChanged(nameof(ShowLogin));
                     OnPropertyChanged(nameof(ShowMain));
+                    OnPropertyChanged(nameof(ShowMainToolbar));
                     OnPropertyChanged(nameof(ShowReconnectBar));
                 }
             }
@@ -727,6 +741,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 {
                     OnPropertyChanged(nameof(ParcelMusicText));
                     OnPropertyChanged(nameof(HasParcelMusic));
+                    RefreshParcelIcons();
                 }
             }
         }
@@ -967,6 +982,21 @@ namespace LibFopSLop.Avalonia.ViewModels
                 State = SessionState.Connected;
                 BeginGesturePrefetch();
                 SendInitialDefaultPermissions();
+                _agentEditingSent = false;
+                ResetRenderInfoAccountant();
+                ResetScriptedCamera();
+                ResetDoNotDisturb();
+                _terrainPatchCache.Clear();
+                _lastChatterId = Guid.Empty;
+                _lastChatTimestamp = 0;
+                _lookAtFocusActive = false;
+                _localLookAtType = 0;
+                _terrainCacheOrder.Clear();
+                if (_settings.HideGroupTitle)
+                {
+                    _ = SendHideGroupTitleAsync();
+                }
+
                 if (initialDrawDistance != EffectiveWorldDrawDistance)
                 {
                     _ = UpdateSimulatorDrawDistanceAsync();
@@ -1122,7 +1152,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _environmentSettings = null;
             _regionEnvironmentSettings = null;
             _parcelEnvironmentSettings = null;
-            _personalSky = null;
+            ClearLocalEnvironmentState();
             _lastSimStats = null;
             _parcelEnvironmentId = null;
             _parcelEnvironmentRequestId = 0;
@@ -1686,6 +1716,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             OnPropertyChanged(nameof(WorldUseChatBubbles));
             OnPropertyChanged(nameof(AutoReplaceEnabled));
             RefreshChatBubbleDirectory();
+            ApplyDoNotDisturbResponse();
             if (IsConnected && _settings.LogChat != (_conversationLogPath is not null))
             {
                 // Logging was switched on or off: start or stop the conversation log with it.

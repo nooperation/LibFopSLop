@@ -94,6 +94,12 @@ namespace LibFopSLop.Avalonia.Services
         /// agents, which leaves neighbouring regions empty in the 3D view and Nearby.
         /// </summary>
         public int NeighborRegionLimit { get; set; } = 8;
+
+        /// <summary>
+        /// The official PresetGraphicActive: the graphics preset last saved or loaded (GP1); empty when none. The menu
+        /// only checks it while the graphics settings still match the preset.
+        /// </summary>
+        public string GraphicsPresetActive { get; set; } = string.Empty;
         public int WorldQualityLevel { get; set; } = 1;
 
         /// <summary>Pick the quality preset from the GL_RENDERER string when the 3D context initializes.</summary>
@@ -161,6 +167,45 @@ namespace LibFopSLop.Avalonia.Services
         public bool WorldShowNameTags { get; set; } = true;
 
         /// <summary>
+        /// Official RenderHideGroupTitle (default off): "Don't show my group title in my name label". Sent to the
+        /// simulator as AgentUpdate AU_FLAGS_HIDETITLE, so other viewers drop the title from this avatar's tag.
+        /// </summary>
+        public bool HideGroupTitle { get; set; }
+
+        /// <summary>
+        /// Official RenderTrackerBeacon (default on): the world map's tracked location, landmark or friend shows a red/blue
+        /// beacon with its name and distance, and an arrow points to it from the screen edge (LLTracker).
+        /// </summary>
+        public bool RenderTrackerBeacon { get; set; } = true;
+
+        /// <summary>
+        /// Official ShowMyComplexityChanges (default 20): seconds the AgentComplexity notices stay up; 0 turns the own
+        /// complexity notices off (llavatarrendernotifier.cpp:116,238).
+        /// </summary>
+        public uint ShowMyComplexityChanges { get; set; } = 20;
+
+        /// <summary>
+        /// Official MediaOnAPrimUI (default on): a click on a media face focuses the media instead of running click
+        /// actions or touching the object (LLToolPie::handleMediaClick).
+        /// </summary>
+        public bool MediaOnAPrimUI { get; set; } = true;
+
+        /// <summary>Official ComplexityChangesPopUpDelay (default 300): seconds between over-limit visibility notices.</summary>
+        public uint ComplexityChangesPopUpDelay { get; set; } = 300;
+
+        /// <summary>Official RenderHUDObjectsWarning (default 1000): prims in one HUD before a HUD complexity warning.</summary>
+        public uint RenderHUDObjectsWarning { get; set; } = 1000;
+
+        /// <summary>Official RenderHUDTexturesWarning (default 200): unique textures in one HUD before a warning.</summary>
+        public uint RenderHUDTexturesWarning { get; set; } = 200;
+
+        /// <summary>Official RenderHUDOversizedTexturesWarning (default 6): textures of 1024x1024 or more before a warning.</summary>
+        public uint RenderHUDOversizedTexturesWarning { get; set; } = 6;
+
+        /// <summary>Official RenderHUDTexturesMemoryWarning (default 32000000): HUD texture bytes before a warning.</summary>
+        public uint RenderHUDTexturesMemoryWarning { get; set; } = 32_000_000;
+
+        /// <summary>
         /// AvatarNameTagMode "Show briefly" (with <see cref="WorldShowNameTags"/> on): tags fade out 10 s after their
         /// avatar comes into view.
         /// </summary>
@@ -176,6 +221,12 @@ namespace LibFopSLop.Avalonia.Services
         public bool WorldShowPropertyLines { get; set; }
 
         /// <summary>
+        /// The official ShowBanLines preference (default 1, on collision): 0 hides ban walls, 2 draws them whenever
+        /// the simulator reports a nearby blocked parcel (World > Show > Ban Lines).
+        /// </summary>
+        public int WorldBanLinesMode { get; set; } = 1;
+
+        /// <summary>
         /// The official ShowParcelOwners view toggle (default off): tints the terrain with the parcel
         /// ownership overlay, green for the agent's land, cyan group, red other, orange for sale and
         /// purple auction (LLDrawPoolTerrain::hilightParcelOwners).
@@ -188,6 +239,24 @@ namespace LibFopSLop.Avalonia.Services
         /// visible (LLSelectMgr::renderOneSilhouette's hidden-selection branch).
         /// </summary>
         public bool WorldShowHiddenSelection { get; set; }
+
+        /// <summary>BulkUpload2KTextures (official default on): bulk uploads keep textures up to 2048 px instead of 1024.</summary>
+        public bool BulkUpload2KTextures { get; set; } = true;
+
+        /// <summary>Build > Options > Select Only My Objects (SelectOwnedOnly, official default off).</summary>
+        public bool SelectOwnedOnly { get; set; }
+
+        /// <summary>Build > Options > Select Only Movable Objects (SelectMovableOnly, official default off).</summary>
+        public bool SelectMovableOnly { get; set; }
+
+        /// <summary>Build > Options > Select Invisible Objects (SelectInvisibleObjects, official default on).</summary>
+        public bool SelectInvisibleObjects { get; set; } = true;
+
+        /// <summary>
+        /// Build > Options > Select By Surrounding (RectangleSelectInclusive, official default on): the rectangle takes
+        /// only objects it surrounds. The settings.xml comment says the opposite; the code passes it as all_verts.
+        /// </summary>
+        public bool RectangleSelectInclusive { get; set; } = true;
 
         /// <summary>TargetFPS for auto-tune (official default 15).</summary>
         public int WorldTargetFps { get; set; } = 15;
@@ -243,6 +312,9 @@ namespace LibFopSLop.Avalonia.Services
         /// <summary>The official ShowSelectionBeam preference (default on): grab beam dots.</summary>
         public bool WorldShowSelectionBeam { get; set; } = true;
 
+        /// <summary>LSLFindCaseInsensitivity (default off): the script editor's Search / Replace ignores case.</summary>
+        public bool LslFindCaseInsensitive { get; set; }
+
         /// <summary>InventoryFavoritesUseStar (default on): star on favourite items and folders.</summary>
         public bool InventoryFavoritesUseStar { get; set; } = true;
 
@@ -293,6 +365,21 @@ namespace LibFopSLop.Avalonia.Services
         /// broadcasts LL_HUD_EFFECT_LOOKAT so nearby viewers see where the avatar is looking.
         /// </summary>
         public bool WorldLookAtHints { get; set; } = true;
+
+        /// <summary>
+        /// The official LimitLookAtTarget preference (default true, llhudeffectlookat.cpp:428-450): object look-at
+        /// targets are sent as a point at most 2 m from the head, so others cannot tell exactly what we look at.
+        /// </summary>
+        public bool WorldLimitLookAtTarget { get; set; } = true;
+
+        /// <summary>DoNotDisturbModeResponse: the auto-reply sent while Do Not Disturb is on (empty uses the official default).</summary>
+        public string DoNotDisturbResponse { get; set; } = string.Empty;
+
+        /// <summary>
+        /// The official SwitchToSharedEnvAfterTeleport preference (default true, llagent.cpp:4215-4219): a teleport drops
+        /// the personal (local) environment and returns to the shared one.
+        /// </summary>
+        public bool SwitchToSharedEnvironmentAfterTeleport { get; set; } = true;
 
         /// <summary>
         /// The official RenderUnloadedAvatar preference (default false, settings.xml): with it off an

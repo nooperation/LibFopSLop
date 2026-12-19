@@ -114,6 +114,15 @@ namespace LibFopSLop.Client
             private bool _runSent;
             private byte _renderState;
             private byte _agentFlags;
+
+            /// <summary>
+            /// The AgentUpdate Flags: the caller's bits plus AU_FLAGS_CLIENT_AUTOPILOT (0x02) while a walk-to or sit
+            /// approach steers the agent (gAgent.getAutoPilot(), llviewermessage.cpp:3275-3278).
+            /// </summary>
+            private byte CurrentAgentFlags => _approach is null ? _agentFlags : (byte)(_agentFlags | AgentUpdateFlagClientAutopilot);
+
+            internal const byte AgentUpdateFlagHideTitle = 0x01;
+            internal const byte AgentUpdateFlagClientAutopilot = 0x02;
             private uint? _runSequence;
 
             public void InitializeAvatar(LoginData login, Movement movement)
@@ -146,7 +155,7 @@ namespace LibFopSLop.Client
                 _renderState = state;
             }
 
-            public Task SetRenderStateAsync(byte state, byte flags, CancellationToken token)
+            public Task SetRenderStateAsync(byte state, byte flags, CancellationToken token, byte stateMask = 0xFF, byte flagsMask = 0xFF)
             {
                 var request = new ChangeMotion(
                     MotionCommand.UpdateState,
@@ -157,7 +166,9 @@ namespace LibFopSLop.Client
                     new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously))
                 {
                     State = state,
-                    Flags = flags
+                    Flags = flags,
+                    StateMask = stateMask,
+                    FlagsMask = flagsMask,
                 };
                 return QueueMotionRequest(request);
             }
@@ -237,7 +248,7 @@ namespace LibFopSLop.Client
                     request.Completion.TrySetResult();
                     return;
                 }
-                if (request.Command != MotionCommand.Run && request.Command != MotionCommand.TypingState)
+                if (CancelsApproach(request.Command))
                 {
                     CancelApproach();
                 }
@@ -344,11 +355,21 @@ namespace LibFopSLop.Client
                         request.Completion.TrySetResult();
                         return;
                     case MotionCommand.UpdateState:
-                        _renderState = request.State;
-                        _agentFlags = request.Flags;
-                        SendAgentUpdate(login, movement, false);
+                    {
+                        // The official viewer sends at once when the render state or flags change
+                        // (send_agent_update, llviewermessage.cpp:3255-3300); an unchanged write sends nothing.
+                        var state = (byte)((_renderState & ~request.StateMask) | (request.State & request.StateMask));
+                        var flags = (byte)((_agentFlags & ~request.FlagsMask) | (request.Flags & request.FlagsMask));
+                        if (state != _renderState || flags != _agentFlags || (request.StateMask == 0xFF && request.FlagsMask == 0xFF))
+                        {
+                            _renderState = state;
+                            _agentFlags = flags;
+                            SendAgentUpdate(login, movement, false);
+                        }
+
                         request.Completion.TrySetResult();
                         return;
+                    }
                     case MotionCommand.UpdateDrawDistance:
                         _drawDistance = request.DrawDistance;
                         SendAgentUpdate(login, movement, false);
@@ -461,6 +482,22 @@ namespace LibFopSLop.Client
                 _repeatNeutral = true;
                 SendAgentUpdate(login, movement, false);
             }
+
+            /// <summary>
+            /// Only user movement ends an autopilot: movement and turn keys reset the view, which calls
+            /// stopAutoPilot(true) (llagent.cpp:676-701, llagentcamera.cpp:296-299), and so do the stop key
+            /// (llviewerinput.cpp:703) and a new sit or stand. Background state the viewer sends while the avatar walks
+            /// (render state, draw distance, away, crouch, typing, mouselook look and mouse buttons) leaves it running.
+            /// Cancelling on those stopped every viewer sit approach before it moved.
+            /// </summary>
+            internal static bool CancelsApproach(MotionCommand command) => command is MotionCommand.Move
+                or MotionCommand.Stop
+                or MotionCommand.Fly
+                or MotionCommand.Sit
+                or MotionCommand.Stand
+                or MotionCommand.Approach
+                or MotionCommand.TurnTo
+                or MotionCommand.Yaw;
 
             public void PrepareLocalTeleport(LoginData login, Movement movement)
             {
@@ -585,7 +622,7 @@ namespace LibFopSLop.Client
                 // AgentUpdate.CameraCenter is the viewer's camera, not the avatar: the Avalonia viewer and
                 // live checks set Camera.CenterOffset to report a real third-person camera.
                 var cameraCenter = position + session.CameraCenterOffset;
-                session._circuit.Send(MessageId.AgentUpdate, SimMessages.Update(login.Agent, login.Session, cameraCenter, forward, controls, _renderState, _agentFlags, _drawDistance, headRotation), reliable, true, now);
+                session._circuit.Send(MessageId.AgentUpdate, SimMessages.Update(login.Agent, login.Session, cameraCenter, forward, controls, _renderState, CurrentAgentFlags, _drawDistance, headRotation), reliable, true, now);
                 Interlocked.Increment(ref _agentUpdatesSent);
                 // A latched crouch is a live movement input like a held key: keep asserting it at the
                 // tick rate instead of dropping to the 1 s idle heartbeat (the official resends it every frame).

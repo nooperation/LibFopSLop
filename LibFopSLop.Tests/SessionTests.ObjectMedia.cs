@@ -95,6 +95,70 @@ namespace LibFopSLop.Tests
             }
         }
 
+        [Theory]
+        [InlineData("x-mv:0000000012/7d1c2c05-1111-2222-3333-444455556666", 12)]
+        [InlineData("x-mv:0000000000/00000000-0000-0000-0000-000000000000", 0)]
+        [InlineData("x-mv:42", 42)]
+        [InlineData("17", 17)]
+        [InlineData("", 0)]
+        [InlineData(null, 0)]
+        [InlineData("http://example.invalid/", 0)]
+        public void ObjectMediaVersionStringsParseLikeTheViewer(string? text, int expected)
+        {
+            Assert.Equal(expected, GridHttp.ParseMediaVersion(text));
+        }
+
+        [Fact]
+        public async Task ObjectMediaFacesWithoutMediaStayUndefinedInBothDirections()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            string? updateBody = null;
+            var document = $"""
+                <llsd><map>
+                <key>object_id</key><uuid>{s_objectId:D}</uuid>
+                <key>object_media_version</key><string>x-mv:0000000003/00000000-0000-0000-0000-000000000000</string>
+                <key>object_media_data</key><array>
+                <undef />
+                <map><key>home_url</key><string>https://example.invalid/face1</string><key>current_url</key><string>https://example.invalid/face1</string><key>whitelist</key><array /></map>
+                </array>
+                </map></llsd>
+                """;
+            grid.ObjectMediaHandler = async (request, ct) =>
+            {
+                var body = await request.Content!.ReadAsStringAsync(ct);
+                if (body.Contains("UPDATE", StringComparison.Ordinal))
+                {
+                    updateBody = body;
+                    return GridFixture.Ok("");
+                }
+
+                return GridFixture.Ok(document);
+            };
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var media = await client.Objects.GetMediaAsync(s_objectId, token);
+                Assert.Equal(3, media.Version);
+                Assert.False(media.Faces[0].HasMedia);
+                Assert.Same(ObjectMediaEntry.None, media.Faces[0]);
+                Assert.True(media.Faces[1].HasMedia);
+
+                await client.Objects.SetMediaAsync(s_objectId, media.Faces, token);
+                var update = XElement.Parse(updateBody!);
+                var faces = update.Descendants("array").First().Elements().ToArray();
+                Assert.Equal(2, faces.Length);
+                Assert.Equal("undef", faces[0].Name.LocalName);
+                Assert.Equal("map", faces[1].Name.LocalName);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
         [Fact]
         public async Task ObjectMediaUpdateFailsWhenTheReadbackDiffers()
         {

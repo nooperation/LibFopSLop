@@ -122,7 +122,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal(objectId, new Guid(answer.Body.AsSpan(32, 16), bigEndian: true));
                 var mute = await grid.Simulator.ExpectAsync(MessageId.UpdateMuteListEntry, token);
                 Assert.Equal(objectId, new Guid(mute.Body.AsSpan(32, 16), bigEndian: true));
-                Assert.Equal(2, BinaryPrimitives.ReadInt32LittleEndian(mute.Body.AsSpan(32 + 16 + 1 + "Fixture script object".Length)));
+                Assert.Equal(2, BinaryPrimitives.ReadInt32LittleEndian(mute.Body.AsSpan(32 + 16 + 1 + "Fixture script object".Length + 1)));
                 var entry = Assert.Single(client.Chat.AppliedServerMutes);
                 Assert.Equal(objectId, entry.Id);
                 Assert.Equal(ObjectMuteType.Object, entry.Type);

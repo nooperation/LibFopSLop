@@ -63,6 +63,7 @@ namespace LibFopSLop.Client
         private RegionTelehub? _telehub;
         private float? _health;
         private bool _frozen;
+        private string? _channelVersion;
 
         internal RegionEconomy? Economy => _economy;
 
@@ -71,6 +72,9 @@ namespace LibFopSLop.Client
         internal SimRegionHandshake? Handshake => _regionHandshake;
 
         internal float? Health => _health;
+
+        /// <summary>The simulator's version channel from the last AgentMovementComplete (SimData.ChannelVersion).</summary>
+        internal string? ChannelVersion => Volatile.Read(ref _channelVersion);
 
         internal bool IsFrozen => _frozen;
 

@@ -62,6 +62,16 @@ namespace LibFopSLop.Client
             return WithExperienceIdsAsync((http, grants, ct) => http.GetAgentExperiencesAsync(grants, ct), token);
         }
 
+        /// <summary>Reads the owned experiences and whether the service offers acquiring one.</summary>
+        public async Task<GridHttp.AgentExperienceAcquireResult> GetAgentExperienceStateAsync(CancellationToken token)
+        {
+            var context = GetRegionContext();
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
+            var state = await _services.CapabilitiesHttp!.GetAgentExperienceStateAsync(context.Grants, stop.Token).ConfigureAwait(false);
+            stop.Token.ThrowIfCancellationRequested();
+            return state;
+        }
+
         /// <summary>Reads the experiences this agent administers.</summary>
         public Task<IReadOnlyList<Guid>> GetAdminExperiencesAsync(CancellationToken token)
         {

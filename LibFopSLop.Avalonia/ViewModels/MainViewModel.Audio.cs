@@ -55,12 +55,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return false;
             }
 
-            if (regionHandle == location.RegionHandle)
-            {
-                return true;
-            }
-
-            if (WorldTerrainCoordinates.TryGetSceneOffset(location.RegionHandle, regionHandle, out var offset) == false)
+            if (TryGetRenderOffset(regionHandle, location.RegionHandle, out var offset) == false)
             {
                 return false;
             }

@@ -93,7 +93,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                 ShowPathfindingLinksets: pathfindingEnabled,
                 EnablePathfindingLinksets: pathfinding.Linksets,
                 ShowPathfindingCharacters: pathfindingEnabled && pathfinding.Characters,
-                EnablePathfindingCharacters: pathfinding.Characters);
+                EnablePathfindingCharacters: pathfinding.Characters,
+                CanSaveBackToContents: isAttachment == false
+                    && roots.Length <= 1
+                    && ResolveFromTaskId(roots.Length == 1 ? roots[0] : objectId) != Guid.Empty);
             return WorldObjectContextMenu.Build(info);
         }
     }

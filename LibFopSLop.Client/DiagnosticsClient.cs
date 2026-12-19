@@ -13,7 +13,13 @@ namespace LibFopSLop.Client
     /// running average, and inbound packets received and counted lost since the circuit opened (a region change
     /// starts a new circuit).
     /// </summary>
-    public sealed record CircuitHealth(double? PingMilliseconds, double AveragedPingMilliseconds, long PacketsIn, long PacketsLost)
+    /// <param name="PacketsIn">Packets received on the agent circuit (the packet-loss base); restarts with each region's circuit.</param>
+    /// <param name="TotalPacketsIn">Datagrams received on every circuit (agent and neighbours) since login; never decreases.</param>
+    /// <param name="TotalPacketsOut">Datagrams sent on every circuit since login.</param>
+    /// <param name="TotalBytesIn">Bytes received on every circuit since login (the Statistics "UDP data received").</param>
+    /// <param name="TotalBytesOut">Bytes sent on every circuit since login.</param>
+    public sealed record CircuitHealth(double? PingMilliseconds, double AveragedPingMilliseconds, long PacketsIn, long PacketsLost,
+        long TotalPacketsIn = 0, long TotalPacketsOut = 0, long TotalBytesIn = 0, long TotalBytesOut = 0)
     {
         /// <summary>Lost as a percentage of received, the lag meter's packet-loss figure (llworld.cpp:807-814).</summary>
         public double PacketLossPercent => PacketsIn == 0 ? 0 : 100.0 * PacketsLost / PacketsIn;

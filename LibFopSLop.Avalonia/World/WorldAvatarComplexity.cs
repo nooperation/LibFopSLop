@@ -11,6 +11,30 @@ namespace LibFopSLop.Avalonia.World
         float SurfaceArea,
         int TextureCount);
 
+    /// <summary>One attachment linkset: its root (attached to the avatar) and every part including the root.</summary>
+    public sealed record WorldAttachmentTree(WorldSceneObject Root, IReadOnlyList<WorldSceneObject> Parts);
+
+    /// <summary>An avatar's attachment trees and the decoded textures their faces reference.</summary>
+    public sealed record WorldAttachmentCapture(
+        WorldSceneObject Avatar,
+        IReadOnlyList<WorldAttachmentTree> Trees,
+        IReadOnlyDictionary<Guid, WorldTextureAsset> Textures);
+
+    /// <summary>
+    /// One HUD attachment's cost split as LLVOAvatar::accumulateAttachmentComplexity fills LLHUDComplexity
+    /// (llvoavatar.cpp:11864-11931): object cost without textures, part count, unique texture cost and count, textures of
+    /// at least 1024x1024 texels, and the textures' memory.
+    /// </summary>
+    public readonly record struct WorldHudComplexity(
+        Guid RootId,
+        byte AttachmentPoint,
+        long ObjectsCost,
+        int ObjectsCount,
+        long TexturesCost,
+        int TexturesCount,
+        int LargeTexturesCount,
+        long TexturesMemoryBytes);
+
     /// <summary>Estimated ARC-style render cost for one avatar, including its fixed body-part cost.</summary>
     public sealed record WorldAvatarComplexity(
         uint Total,
@@ -145,6 +169,44 @@ namespace LibFopSLop.Avalonia.World
             return result;
         }
 
+        /// <summary>HUD_OVERSIZED_TEXTURE_DATA_SIZE (llvoavatar.cpp:209).</summary>
+        public const long HudOversizedTextureTexels = 1024 * 1024;
+
+        /// <summary>The LLHUDComplexity figures for one HUD attachment tree (textures counted once per tree).</summary>
+        public static WorldHudComplexity EstimateHud(WorldAttachmentTree tree, IReadOnlyDictionary<Guid, WorldTextureAsset> textures)
+        {
+            ArgumentNullException.ThrowIfNull(tree);
+            var seenTextures = new HashSet<Guid>();
+            long objectsCost = 0;
+            long texturesCost = 0;
+            var texturesCount = 0;
+            foreach (var part in tree.Parts)
+            {
+                var cost = EstimateObject(part, textures, seenTextures, out _, out _, out var partTextures, out var partTextureCost);
+                objectsCost += cost - Math.Min(cost, (uint)partTextureCost);
+                texturesCost += partTextureCost;
+                texturesCount += partTextures;
+            }
+
+            var large = 0;
+            long memory = 0;
+            foreach (var textureId in seenTextures)
+            {
+                if (textures.TryGetValue(textureId, out var texture) && texture.Width > 0 && texture.Height > 0)
+                {
+                    // Decoded RGBA is released after upload, so size the GL texture from its dimensions (as
+                    // getTextureMemory reports the GL allocation) unless it is stored compressed.
+                    memory += texture.Compressed?.ByteCount ?? (long)texture.Width * texture.Height * 4;
+                    if ((long)texture.Width * texture.Height >= HudOversizedTextureTexels)
+                    {
+                        large++;
+                    }
+                }
+            }
+
+            return new WorldHudComplexity(tree.Root.Id, tree.Root.AttachmentPoint, objectsCost, tree.Parts.Count, texturesCost, texturesCount, large, memory);
+        }
+
         public static WorldAvatarComplexity Estimate(
             IReadOnlyList<WorldSceneObject> worn,
             IReadOnlyDictionary<Guid, WorldTextureAsset> textures)
@@ -156,7 +218,7 @@ namespace LibFopSLop.Avalonia.World
             var surfaceArea = 0f;
             foreach (var worldObject in worn)
             {
-                var cost = EstimateObject(worldObject, textures, seenTextures, out var objectTriangles, out var objectSurfaceArea, out var textureCount);
+                var cost = EstimateObject(worldObject, textures, seenTextures, out var objectTriangles, out var objectSurfaceArea, out var textureCount, out _);
                 total += cost;
                 triangles += objectTriangles;
                 surfaceArea += objectSurfaceArea;
@@ -264,13 +326,30 @@ namespace LibFopSLop.Avalonia.World
             return area;
         }
 
+        /// <summary>
+        /// LLObjectSelection::getSelectedObjectRenderCost (llselectmgr.cpp:8200-8260): the summed volume render cost of the
+        /// given parts, with textures shared across them counted once.
+        /// </summary>
+        public static uint EstimateObjects(IReadOnlyList<WorldSceneObject> parts, IReadOnlyDictionary<Guid, WorldTextureAsset> textures)
+        {
+            var seenTextures = new HashSet<Guid>();
+            uint total = 0;
+            foreach (var part in parts)
+            {
+                total += EstimateObject(part, textures, seenTextures, out _, out _, out _, out _);
+            }
+
+            return total;
+        }
+
         private static uint EstimateObject(
             WorldSceneObject worldObject,
             IReadOnlyDictionary<Guid, WorldTextureAsset> textures,
             HashSet<Guid> seenTextures,
             out int triangles,
             out float surfaceArea,
-            out int textureCount)
+            out int textureCount,
+            out int textureCostTotal)
         {
             triangles = TriangleCount(worldObject);
             surfaceArea = SurfaceArea(worldObject);
@@ -322,21 +401,11 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 // Bump/specular/emissive/occlusion maps are unique textures too (official texture set).
-                foreach (var extra in new[]
-                {
-                    material.NormalTextureId,
-                    material.SpecularTextureId,
-                    material.PbrMetallicRoughnessTextureId,
-                    material.PbrEmissiveTextureId,
-                    material.OcclusionTextureId,
-                })
-                {
-                    if (extra != Guid.Empty && seenTextures.Add(extra))
-                    {
-                        textureCost += TextureCost(extra, textures);
-                        textureCount++;
-                    }
-                }
+                AddExtraTexture(material.NormalTextureId, textures, seenTextures, ref textureCost, ref textureCount);
+                AddExtraTexture(material.SpecularTextureId, textures, seenTextures, ref textureCost, ref textureCount);
+                AddExtraTexture(material.PbrMetallicRoughnessTextureId, textures, seenTextures, ref textureCost, ref textureCount);
+                AddExtraTexture(material.PbrEmissiveTextureId, textures, seenTextures, ref textureCost, ref textureCount);
+                AddExtraTexture(material.OcclusionTextureId, textures, seenTextures, ref textureCost, ref textureCount);
             }
 
             // llvovolume.cpp:4108-4125 multipliers.
@@ -390,9 +459,24 @@ namespace LibFopSLop.Avalonia.World
                 cost += 500f; // ARC_LIGHT_COST
             }
 
+            textureCostTotal = textureCost;
             cost += textureCost;
             // llvoavatar.cpp:11852-11853 clamps each attachment before summing.
             return (uint)Math.Clamp(cost, 0f, MaximumAttachmentCost);
+        }
+
+        private static void AddExtraTexture(
+            Guid textureId,
+            IReadOnlyDictionary<Guid, WorldTextureAsset> textures,
+            HashSet<Guid> seenTextures,
+            ref int textureCost,
+            ref int textureCount)
+        {
+            if (textureId != Guid.Empty && seenTextures.Add(textureId))
+            {
+                textureCost += TextureCost(textureId, textures);
+                textureCount++;
+            }
         }
 
         private static int TextureCost(Guid textureId, IReadOnlyDictionary<Guid, WorldTextureAsset> textures)

@@ -120,6 +120,18 @@ namespace LibFopSLop.Client
             return Normalize(current.Where(entry => entry.IsFolder || removed.Contains(entry.TargetId) == false));
         }
 
+        /// <summary>
+        /// Take off folder items (LLAppearanceMgr::takeOffOutfit, llappearancemgr.cpp): the folder's worn clothing,
+        /// attachments and gestures leave the outfit; body parts stay, as removeItemsFromAvatar skips them.
+        /// </summary>
+        internal static IReadOnlyList<OutfitEntry> TakeOffFolder(IReadOnlyList<OutfitEntry> current, IReadOnlyList<OutfitEntry> source)
+        {
+            var removed = source.Where(entry => entry.IsFolder == false && entry.AssetType != InventoryAis.BodyPart)
+                .Select(entry => entry.TargetId)
+                .ToHashSet();
+            return RemoveItems(current, removed);
+        }
+
         internal static IReadOnlyList<OutfitEntry> MoveLayer(IReadOnlyList<OutfitEntry> current, Guid targetId, int index)
         {
             var normalized = Normalize(current);

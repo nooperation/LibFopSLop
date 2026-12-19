@@ -68,10 +68,11 @@ namespace LibFopSLop.Client
         {
             // New task copies can reset their creation time, record the personal owner as last owner, get a
             // uniquified name ("Object 1") and the simulator's "(No Description)" for an empty description, and
-            // drop the item's group (seen live: an item taken under an active group lands in contents groupless).
+            // take the container's group instead of the item's: seen live both ways, an item taken under an active
+            // group landing groupless, and a groupless item landing in a group-set prim with that prim's group.
             var normalized = actual with
             {
-                GroupId = actual.GroupId == Guid.Empty ? expected.GroupId : actual.GroupId,
+                GroupId = expected.GroupId,
                 ItemId = expected.ItemId,
                 AssetId = expected.AssetId,
                 LastOwnerId = expected.LastOwnerId,

@@ -82,6 +82,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             RefreshCommand = new AsyncRelayCommand(LoadAroundCurrentRegionAsync, () => !IsBusy, ReportError);
             FindCommand = new AsyncRelayCommand(FindRegionAsync, () => !IsBusy && SearchText.Trim().Length > 0, ReportError);
             TeleportCommand = new AsyncRelayCommand(TeleportAsync, () => IsBusy == false, ReportError);
+            StopTrackingCommand = new RelayCommand(StopTracking, () => _owner.IsTracking);
             // A lower tile level shows fewer regions at a larger scale, so zooming in decreases it.
             // At the most detailed tile level, further zoom steps magnify the drawing itself.
             ZoomInCommand = new RelayCommand(ZoomIn, () => ZoomLevel > MapTileMath.MinimumZoom || _detailZoomIndex < s_detailZoomLevels.Length - 1);
@@ -512,7 +513,20 @@ namespace LibFopSLop.Avalonia.ViewModels
                     OnPropertyChanged(nameof(MapDetailsText));
                 CenterOnMeCommand.RaiseCanExecuteChanged();
             }
+            else if (e.PropertyName == nameof(MainViewModel.TrackedTarget))
+            {
+                OnPropertyChanged(nameof(IsTracking));
+                OnPropertyChanged(nameof(TrackingText));
+                StopTrackingCommand.RaiseCanExecuteChanged();
+            }
         }
+
+        /// <summary>True while the tracker beacon has a target (the Stop tracking button).</summary>
+        public bool IsTracking => _owner.IsTracking;
+
+        public string TrackingText => _owner.TrackedTarget is { } target ? $"Tracking {target.Name}" : string.Empty;
+
+        public RelayCommand StopTrackingCommand { get; }
 
         private void RefreshMapDots()
         {
@@ -616,6 +630,16 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             Status = $"Landmark: {target.CoordinatesText}.";
+            // LLFloaterWorldMap::trackLandmark / trackAvatarID: focusing a landmark or a friend tracks it (TB1).
+            if (target.IsFriend == false)
+            {
+                _owner.TrackLandmark(target);
+            }
+            else if (target.AvatarId != Guid.Empty)
+            {
+                _owner.TrackAvatar(target.AvatarId, target.Name, target.GridX * 256.0 + target.LocalX, target.GridY * 256.0 + target.LocalY, target.LocalZ);
+            }
+
             OnPropertyChanged(nameof(MapSummary));
                     OnPropertyChanged(nameof(MapDetailsText));
         }
@@ -674,7 +698,17 @@ namespace LibFopSLop.Avalonia.ViewModels
             Status = row is null
                 ? $"Selected map point {gridX}, {gridY}."
                 : $"Selected {row.Name} at {TargetX}, {TargetY}.";
+
+            // LLWorldMapView::handleMouseUp tracks the clicked point (TB1); the height is the Z field, else the agent's.
+            var z = float.TryParse(TargetZ, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedZ) && float.IsFinite(parsedZ)
+                ? parsedZ
+                : (float)(_owner.Client?.Avatar.Location?.GlobalZ ?? 0);
+            var name = string.Create(CultureInfo.InvariantCulture, $"{row?.Name ?? $"{gridX}, {gridY}"} ({TargetX}, {TargetY}, {z:0})");
+            _owner.TrackLocation(regionX * 256.0, regionY * 256.0, z, name);
         }
+
+        /// <summary>The map's Stop tracking control (LLFloaterWorldMap::onClearBtn).</summary>
+        public void StopTracking() => _owner.StopTracking("map");
 
         public async Task LoadAroundCurrentRegionAsync()
         {

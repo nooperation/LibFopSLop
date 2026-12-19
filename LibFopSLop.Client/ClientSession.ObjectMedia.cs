@@ -84,7 +84,8 @@ namespace LibFopSLop.Client
 
             for (var index = 0; index < faces.Count; index++)
             {
-                if (readback.Faces[index].HomeUrl != faces[index].HomeUrl
+                if (readback.Faces[index].HasMedia != faces[index].HasMedia
+                    || readback.Faces[index].HomeUrl != faces[index].HomeUrl
                     || readback.Faces[index].AutoPlay != faces[index].AutoPlay
                     || readback.Faces[index].AutoLoop != faces[index].AutoLoop
                     || readback.Faces[index].WhitelistEnable != faces[index].WhitelistEnable

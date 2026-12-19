@@ -1,0 +1,22 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="LibFopSLop.Avalonia.Views.WindowSizeWindow"
+        Title="Window size"
+        Width="300"
+        SizeToContent="Height"
+        CanResize="False"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Set window size">
+  <StackPanel Margin="12" Spacing="8">
+    <TextBlock Text="Set window size:" />
+    <ComboBox x:Name="PresetBox" HorizontalAlignment="Stretch" SelectionChanged="OnPresetChanged"
+              AutomationProperties.Name="Window size presets" />
+    <TextBox x:Name="SizeBox" Watermark="width x height" AutomationProperties.Name="Window size, width x height" />
+    <TextBlock x:Name="StatusText" Classes="muted" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+      <Button Content="Set" IsDefault="True" Click="OnSetClick" MinWidth="70" />
+      <Button Content="Cancel" IsCancel="True" Click="OnCancelClick" MinWidth="70" />
+    </StackPanel>
+  </StackPanel>
+</Window>

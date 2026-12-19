@@ -178,6 +178,118 @@ public sealed class WorldViewportSelectionTests
         Assert.False(viewport.HasSelectedObject);
     }
 
+    [Fact]
+    public void SelectNextPartStepsThroughTheLinksetInRootFirstOrder()
+    {
+        var scene = new WorldScene();
+        var root = CreateObject(1, 0);
+        var child = CreateObject(2, 1);
+        var sibling = CreateObject(3, 1);
+        scene.AddOrUpdate(sibling);
+        scene.AddOrUpdate(root);
+        scene.AddOrUpdate(child);
+        var viewport = new WorldViewport { Scene = scene };
+
+        // Tools.EnableSelectNextPart: nothing to do outside linked-part or face editing.
+        Assert.True(viewport.SelectObject(child.Id));
+        Assert.False(viewport.CanSelectNextPart);
+        Assert.False(viewport.SelectNextPart(WorldSelectNextPartMode.Next));
+
+        viewport.EditLinkedParts = true;
+        Assert.True(viewport.SelectObject(child.Id));
+        Assert.True(viewport.CanSelectNextPart);
+        Assert.True(viewport.SelectNextPart(WorldSelectNextPartMode.Next));
+        Assert.Equal([sibling.Id], viewport.SelectedRootIds);
+        // Past the last child the walk wraps to the root.
+        Assert.True(viewport.SelectNextPart(WorldSelectNextPartMode.Next));
+        Assert.Equal([root.Id], viewport.SelectedRootIds);
+        Assert.True(viewport.SelectNextPart(WorldSelectNextPartMode.Previous));
+        Assert.Equal([sibling.Id], viewport.SelectedRootIds);
+
+        // Include adds the next unselected part instead of replacing the selection.
+        Assert.True(viewport.SelectNextPart(WorldSelectNextPartMode.IncludeNext));
+        Assert.Equal(new[] { root.Id, sibling.Id }.Order().ToArray(), viewport.SelectedRootIds);
+        Assert.True(viewport.SelectNextPart(WorldSelectNextPartMode.IncludeNext));
+        Assert.Equal(3, viewport.SelectedRootCount);
+
+        // A plain step from a multiple selection collapses to its first selected part in link order.
+        Assert.True(viewport.SelectNextPart(WorldSelectNextPartMode.Next));
+        Assert.Equal([root.Id], viewport.SelectedRootIds);
+    }
+
+    [Fact]
+    public void SelectionFiltersFollowCanSelectObject()
+    {
+        const ulong Here = 1;
+        const ulong Neighbour = 2;
+        var mineMovable = CreateObject(1, 0) with { Flags = ObjectFlags.OwnedByYou | ObjectFlags.CanMove, RegionHandle = Here };
+        var theirsMovable = CreateObject(2, 0) with { Flags = ObjectFlags.CanMove, RegionHandle = Here };
+        var mineLocked = CreateObject(3, 0) with { Flags = ObjectFlags.OwnedByYou, RegionHandle = Here };
+        var navmeshNeighbour = CreateObject(4, 0) with { Flags = ObjectFlags.OwnedByYou | ObjectFlags.CanMove | ObjectFlags.AffectsNavigation, RegionHandle = Neighbour };
+        var navmeshHere = navmeshNeighbour with { Id = Guid.NewGuid(), RegionHandle = Here };
+        var viewport = new WorldViewport { ActiveRegionHandle = Here };
+
+        // Defaults (both off) select everything.
+        Assert.True(viewport.SelectInvisibleObjects);
+        Assert.True(viewport.RectangleSelectInclusive);
+        Assert.False(viewport.SelectReflectionProbes);
+        Assert.All(new[] { mineMovable, theirsMovable, mineLocked, navmeshNeighbour }, o => Assert.True(viewport.PassesSelectionFilters(o)));
+
+        viewport.SelectOwnedOnly = true;
+        Assert.True(viewport.PassesSelectionFilters(mineMovable));
+        Assert.False(viewport.PassesSelectionFilters(theirsMovable));
+
+        viewport.SelectOwnedOnly = false;
+        viewport.SelectMovableOnly = true;
+        Assert.True(viewport.PassesSelectionFilters(theirsMovable));
+        Assert.False(viewport.PassesSelectionFilters(mineLocked));
+        // isPermanentEnforced: navmesh-permanent objects are immovable only outside the agent's region.
+        Assert.False(viewport.PassesSelectionFilters(navmeshNeighbour));
+        Assert.True(viewport.PassesSelectionFilters(navmeshHere));
+    }
+
+    [Fact]
+    public void SelectNextPartWalksFacesBeforeMovingToTheNextPart()
+    {
+        // Boxes: six faces each (the volume's face count wins over the decoded material list).
+        var scene = new WorldScene();
+        var root = CreateObject(1, 0) with { FaceMaterials = Faces(45) };
+        var child = CreateObject(2, 1);
+        scene.AddOrUpdate(root);
+        scene.AddOrUpdate(child);
+        var viewport = new WorldViewport { Scene = scene, EditLinkedParts = true, FaceSelectionEnabled = true };
+
+        Assert.True(viewport.SelectFace(child.Id, 4));
+        Assert.True(viewport.SelectNextPart(WorldSelectNextPartMode.Next));
+        Assert.Equal(new WorldFaceSelection(child.Id, 5), Assert.Single(viewport.SelectedFaces));
+        // The last face moves to the next part's first face (wrapping to the root).
+        Assert.True(viewport.SelectNextPart(WorldSelectNextPartMode.Next));
+        Assert.Equal(new WorldFaceSelection(root.Id, 0), Assert.Single(viewport.SelectedFaces));
+        // Backward from a first face lands on the previous part's last face.
+        Assert.True(viewport.SelectNextPart(WorldSelectNextPartMode.Previous));
+        Assert.Equal(new WorldFaceSelection(child.Id, 5), Assert.Single(viewport.SelectedFaces));
+        // Include keeps the faces already selected.
+        Assert.True(viewport.SelectNextPart(WorldSelectNextPartMode.IncludePrevious));
+        Assert.Equal(
+            new[] { new WorldFaceSelection(child.Id, 4), new WorldFaceSelection(child.Id, 5) },
+            viewport.SelectedFaces);
+
+        // Without linked parts the faces wrap on the same prim, at its real face count rather than the 45 decoded.
+        viewport.EditLinkedParts = false;
+        Assert.True(viewport.SelectFace(root.Id, 5));
+        Assert.True(viewport.SelectNextPart(WorldSelectNextPartMode.Next));
+        Assert.Equal(new WorldFaceSelection(root.Id, 0), Assert.Single(viewport.SelectedFaces));
+
+        // A known simulator TE count (ObjectProperties) wins over the volume.
+        viewport.FaceCountResolver = id => id == root.Id ? 2 : 0;
+        Assert.True(viewport.SelectFace(root.Id, 1));
+        Assert.True(viewport.SelectNextPart(WorldSelectNextPartMode.Next));
+        Assert.Equal(new WorldFaceSelection(root.Id, 0), Assert.Single(viewport.SelectedFaces));
+    }
+
+    private static WorldSurfaceMaterial[] Faces(int count) =>
+        Enumerable.Range(0, count).Select(_ => new WorldSurfaceMaterial()).ToArray();
+
     private static WorldSceneObject CreateObject(uint localId, uint parentLocalId)
     {
         return new WorldSceneObject(

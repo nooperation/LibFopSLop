@@ -68,15 +68,12 @@ namespace LibFopSLop.Client
             }
 
             // LLAttachmentsMgr::requestAttachments sends at most five attachments per idle request because larger
-            // batches fail server-side; each batch is its own compound message (llattachmentsmgr.cpp:143-235).
+            // batches fail server-side; each batch is its own compound message (llattachmentsmgr.cpp:143-235). The bodies
+            // are built at send time so items that are already attached are left alone.
             const int MaximumAttachmentsPerRequest = 5;
             foreach (var batch in addedAttachments.Chunk(MaximumAttachmentsPerRequest))
             {
-                var compound = Guid.NewGuid();
-                foreach (var body in SimMessages.AttachInventoryObjects(login.Agent, login.Session, compound, batch))
-                {
-                    changes.Add(new OutfitPacket(MessageId.RezMultipleAttachmentsFromInv, body));
-                }
+                changes.Add(new OutfitPacket(MessageId.RezMultipleAttachmentsFromInv, [], AttachBatch: batch));
             }
 
             return changes;
@@ -118,9 +115,44 @@ namespace LibFopSLop.Client
             }
 
             var packet = command.Packet;
+            if (packet.AttachBatch is { } batch && _login is { } attachLogin)
+            {
+                // LLAgentWearables::findAttachmentsAddRemoveInfo (llagentwearables.cpp:1299-1360): an item already worn
+                // and still requested is left alone, so a COF rewrite that re-links a worn object never re-rezzes it.
+                var pending = new List<InventoryAttachment>(batch.Count);
+                foreach (var attachment in batch)
+                {
+                    if (FindAttachedLocalId(attachment.ItemId) is null)
+                    {
+                        pending.Add(attachment);
+                    }
+                }
+
+                if (ClientTraceSwitches.Packets)
+                {
+                    Console.Error.WriteLine($"[outfit] attach batch {batch.Count}, sending {pending.Count}");
+                }
+
+                if (pending.Count != 0)
+                {
+                    foreach (var body in SimMessages.AttachInventoryObjects(attachLogin.Agent, attachLogin.Session, Guid.NewGuid(), pending))
+                    {
+                        _circuit.Send(MessageId.RezMultipleAttachmentsFromInv, body, true, true, Now);
+                    }
+                }
+
+                command.Queued.TrySetResult();
+                return;
+            }
+
             if (packet.DetachItem is { } item && FindAttachedLocalId(item) is { } localId && _login is { } login)
             {
                 packet = new OutfitPacket(MessageId.ObjectDetach, SimMessages.DetachObject(login.Agent, login.Session, localId));
+            }
+
+            if (ClientTraceSwitches.Packets)
+            {
+                Console.Error.WriteLine($"[outfit] send {packet.Kind} item={packet.DetachItem}");
             }
 
             var zeroCoded = packet.Kind is MessageId.RezMultipleAttachmentsFromInv or MessageId.CopyInventoryItem or MessageId.MoveInventoryItem;
@@ -128,7 +160,7 @@ namespace LibFopSLop.Client
             command.Queued.TrySetResult();
         }
 
-        private sealed record OutfitPacket(MessageId Kind, byte[] Body, Guid? DetachItem = null);
+        private sealed record OutfitPacket(MessageId Kind, byte[] Body, Guid? DetachItem = null, IReadOnlyList<InventoryAttachment>? AttachBatch = null);
         private sealed record OutfitRuntimeCommand(OutfitPacket Packet, CancellationToken Token, TaskCompletionSource Queued) : Input;
     }
 }

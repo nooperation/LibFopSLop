@@ -11,6 +11,7 @@ namespace LibFopSLop.Client
         private const int MaxOutfitFolders = 64;
         private const int MaxOutfitEntries = 256;
         private const int TrashFolder = 14;
+        private const int LostAndFoundFolder = 16;
         private readonly SemaphoreSlim _outfitEditGate = new(1);
         private readonly ConcurrentDictionary<Guid, byte> _deactivatedLoginGestures = new();
 
@@ -449,6 +450,16 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Removes the COF links of several target items in one rewrite (LLAppearanceMgr::removeItemsFromAvatar).</summary>
+        public Task<OutfitChangeResult> TakeOffOutfitFolderAsync(Guid id, CancellationToken token)
+        {
+            return EditOutfitAsync(async (snapshot, current, ct) =>
+            {
+                var root = await FetchInventoryFolderAsync(id, InventorySource.Personal, ct).ConfigureAwait(false);
+                var source = await ReadOutfitTreeAsync(root, snapshot.Folder.Id, ct).ConfigureAwait(false);
+                return OutfitComposition.TakeOffFolder(current, source);
+            }, token);
+        }
+
         public Task<OutfitChangeResult> RemoveOutfitItemsAsync(IReadOnlyCollection<Guid> itemIds, CancellationToken token)
         {
             return EditOutfitAsync((_, current, _) => Task.FromResult(OutfitComposition.RemoveItems(current, itemIds)), token);

@@ -377,6 +377,22 @@ namespace LibFopSLop.Protocol.Wire
             return IsFinitePosition(movement.Position) && IsFinitePosition(movement.LookAt);
         }
 
+        /// <summary>
+        /// AgentMovementComplete SimData.ChannelVersion (Variable 2 after the 68-byte AgentData and Data blocks), the
+        /// string the official viewer keeps as gLastVersionChannel (llviewermessage.cpp:2993) and shows as the region
+        /// version. Null when the body is malformed or the field is empty.
+        /// </summary>
+        public static string? ReadMovementChannelVersion(ReadOnlySpan<byte> body)
+        {
+            if (body.Length < 70 || BinaryPrimitives.ReadUInt16LittleEndian(body[68..]) != body.Length - 70 || body.Length == 70)
+            {
+                return null;
+            }
+
+            var version = ReadString(body[70..]);
+            return version.Length == 0 ? null : version;
+        }
+
         public static bool TryReadChat(ReadOnlySpan<byte> body, out SimChat chat)
         {
             chat = default;

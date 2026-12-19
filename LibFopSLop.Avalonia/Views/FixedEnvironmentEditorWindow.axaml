@@ -1,0 +1,35 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        xmlns:views="using:LibFopSLop.Avalonia.Views"
+        x:Class="LibFopSLop.Avalonia.Views.FixedEnvironmentEditorWindow"
+        x:DataType="vm:FixedEnvironmentEditorViewModel"
+        Title="{Binding Title}"
+        Width="560"
+        Height="700"
+        MinWidth="420"
+        MinHeight="420"
+        WindowStartupLocation="CenterOwner"
+        ShowActivated="True"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="{Binding Title}">
+  <DockPanel Margin="12">
+    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+      <TextBlock DockPanel.Dock="Left" Text="Name" VerticalAlignment="Center" Margin="0,0,8,0" />
+      <TextBox Text="{Binding Name}" AutomationProperties.Name="Settings name" />
+    </DockPanel>
+    <StackPanel DockPanel.Dock="Bottom" Spacing="8" Margin="0,8,0,0">
+      <TextBlock Text="{Binding Status}" Classes="muted" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+      <WrapPanel HorizontalAlignment="Right">
+        <Button Content="Apply Only To Myself" Command="{Binding ApplyLocalCommand}" Margin="0,0,8,0"
+                ToolTip.Tip="Keep this as your own environment after the editor closes" />
+        <Button Content="Save" Command="{Binding SaveCommand}" Margin="0,0,8,0"
+                ToolTip.Tip="Save over the inventory item being edited" />
+        <Button Content="Save as…" Command="{Binding SaveAsCommand}" Margin="0,0,8,0"
+                ToolTip.Tip="Save a new item in your Settings folder" />
+        <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="80" />
+      </WrapPanel>
+    </StackPanel>
+    <views:EnvironmentFieldTabs x:Name="FieldTabs" DataContext="{Binding Fields}" IsEnabled="{Binding $parent[Window].((vm:FixedEnvironmentEditorViewModel)DataContext).IsActive}" />
+  </DockPanel>
+</Window>

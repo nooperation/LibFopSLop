@@ -5,13 +5,23 @@ namespace LibFopSLop.Avalonia.World
     /// <summary>Terrain geometry for one patch in patch-local vertex indices, reused across static mesh rebuilds.</summary>
     internal sealed record TerrainPatchGeometry(WorldVertex[] Vertices, uint[] Indices);
 
+    /// <summary>
+    /// Per edge, the render stride of a coarser neighbouring patch that the edge is stitched to (0: no stitching). The
+    /// finer of two patches places its in-between edge vertices on the coarser one's edge, closing LOD cracks.
+    /// </summary>
+    internal readonly record struct TerrainEdgeSteps(int West, int East, int South, int North)
+    {
+        public bool Any => (West | East | South | North) != 0;
+    }
+
     /// <summary>One patch to resolve through <see cref="WorldTerrainGeometryCache.ResolveBatch"/>.</summary>
     internal readonly record struct WorldTerrainPatchRequest(
         WorldTerrainPatch Patch,
         IReadOnlyDictionary<(int X, int Y), WorldTerrainPatch> Terrain,
         int DetailStep,
         int MaterialSlot,
-        WorldTerrainComposition Composition);
+        WorldTerrainComposition Composition,
+        TerrainEdgeSteps Edges = default);
 
     /// <summary>
     /// Caches tessellated terrain per patch. Scene rebuilds triggered by camera movement, flexible prims or texture
@@ -142,7 +152,7 @@ namespace LibFopSLop.Avalonia.World
                 for (var index = 0; index < count; index++)
                 {
                     var request = requests[index];
-                    var key = CreateKey(request.Patch, request.Terrain, request.DetailStep, request.MaterialSlot, request.Composition);
+                    var key = CreateKey(request.Patch, request.Terrain, request.DetailStep, request.MaterialSlot, request.Composition, request.Edges);
                     keys[index] = key;
                     if (_patches.TryGetValue(key, out var cached) == true)
                     {
@@ -173,7 +183,8 @@ namespace LibFopSLop.Avalonia.World
                                 request.Terrain,
                                 request.DetailStep,
                                 request.MaterialSlot,
-                                request.Composition);
+                                request.Composition,
+                                request.Edges);
                         },
                         maximumHelpers: 3);
                 }
@@ -187,7 +198,8 @@ namespace LibFopSLop.Avalonia.World
                             request.Terrain,
                             request.DetailStep,
                             request.MaterialSlot,
-                            request.Composition);
+                            request.Composition,
+                            request.Edges);
                     }
                 }
 
@@ -214,7 +226,8 @@ namespace LibFopSLop.Avalonia.World
             IReadOnlyDictionary<(int X, int Y), WorldTerrainPatch> terrain,
             int detailStep,
             int materialSlot,
-            WorldTerrainComposition composition)
+            WorldTerrainComposition composition,
+            TerrainEdgeSteps edges = default)
         {
             return new TerrainPatchKey(
                 patch,
@@ -224,7 +237,8 @@ namespace LibFopSLop.Avalonia.World
                 Compatible(terrain, patch.PatchX, patch.PatchY + 1, patch.Size),
                 detailStep,
                 materialSlot,
-                composition);
+                composition,
+                edges);
         }
 
         private static WorldTerrainPatch? Compatible(
@@ -246,6 +260,7 @@ namespace LibFopSLop.Avalonia.World
             WorldTerrainPatch? North,
             int DetailStep,
             int MaterialSlot,
-            WorldTerrainComposition Composition);
+            WorldTerrainComposition Composition,
+            TerrainEdgeSteps Edges);
     }
 }

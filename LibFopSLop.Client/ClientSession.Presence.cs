@@ -23,10 +23,9 @@ namespace LibFopSLop.Client
 
             var login = _login ?? throw new InvalidOperationException("Do Not Disturb requires a connected session.");
             _doNotDisturb = enabled;
-            if (enabled == false)
-            {
-                _doNotDisturbReplies.Clear();
-            }
+            // LLIMMgr::updateDNDMessageStatus (llimview.cpp:4057-4071): every set, including the re-send after an
+            // arrival, lets each conversation get one more auto-reply.
+            _doNotDisturbReplies.Clear();
 
             var body = SimMessages.SetAnimations(login.Agent, login.Session, [(s_busyPresenceAnimation, enabled)]);
             await QueueObjectPacketAsync(MessageId.AgentAnimation, body, token).ConfigureAwait(false);

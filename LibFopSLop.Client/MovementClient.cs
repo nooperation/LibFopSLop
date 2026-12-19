@@ -186,15 +186,52 @@ namespace LibFopSLop.Client
             return GetConnectedSession().SetThrottleAsync(ratesKbps, cancellationToken);
         }
 
+        /// <summary>AgentUpdate State bit: the agent is typing (AGENT_STATE_TYPING, llagent.cpp:107).</summary>
+        public const byte AgentStateTyping = 0x04;
+
+        /// <summary>AgentUpdate State bit: the agent has a selection or the edit tool (AGENT_STATE_EDITING, llagent.cpp:108).</summary>
+        public const byte AgentStateEditing = 0x10;
+
+        /// <summary>AgentUpdate Flags bit: hide the active group title from others (AU_FLAGS_HIDETITLE, llviewermessage.cpp:160).</summary>
+        public const byte AgentFlagHideTitle = 0x01;
+
         /// <summary>
-        /// Sets the AgentUpdate State byte (0 walking, 1 mouselook, 2 typing) and Flags (1 hide title,
-        /// 2 client autopilot), then sends one update immediately.
+        /// Replaces the AgentUpdate State bits (<see cref="AgentStateTyping"/>, <see cref="AgentStateEditing"/>) and the
+        /// caller-owned Flags (<see cref="AgentFlagHideTitle"/>; the library adds AU_FLAGS_CLIENT_AUTOPILOT itself while a
+        /// walk-to or sit approach steers), then sends one update immediately.
         /// </summary>
         public Task SetAgentStateAsync(byte state, byte flags = 0, CancellationToken cancellationToken = default)
         {
-            ArgumentOutOfRangeException.ThrowIfGreaterThan(state, (byte)2);
-            ArgumentOutOfRangeException.ThrowIfGreaterThan(flags, (byte)3);
+            ValidateAgentState(state, flags);
             return GetConnectedSession().SetAgentStateAsync(state, flags, cancellationToken);
+        }
+
+        /// <summary>
+        /// Sets or clears AGENT_STATE_EDITING, kept while the agent has a visible selection or the edit tool is active
+        /// (LLAgent::getRenderState, llagent.cpp:2228-2247). Other state bits keep their values; an unchanged value
+        /// sends nothing.
+        /// </summary>
+        public Task SetEditingAsync(bool editing, CancellationToken cancellationToken = default) =>
+            GetConnectedSession().SetAgentStateAsync(editing ? AgentStateEditing : (byte)0, 0, cancellationToken, stateMask: AgentStateEditing, flagsMask: 0);
+
+        /// <summary>
+        /// Sets or clears AU_FLAGS_HIDETITLE (the RenderHideGroupTitle preference, llviewermessage.cpp:3270-3274): nearby
+        /// viewers drop the active group title from the agent's name tag. An unchanged value sends nothing.
+        /// </summary>
+        public Task SetHideGroupTitleAsync(bool hide, CancellationToken cancellationToken = default) =>
+            GetConnectedSession().SetAgentStateAsync(0, hide ? AgentFlagHideTitle : (byte)0, cancellationToken, stateMask: 0, flagsMask: AgentFlagHideTitle);
+
+        internal static void ValidateAgentState(byte state, byte flags)
+        {
+            if ((state & ~(AgentStateTyping | AgentStateEditing)) != 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(state), state, "Only AgentStateTyping (0x04) and AgentStateEditing (0x10) are defined.");
+            }
+
+            if ((flags & ~AgentFlagHideTitle) != 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(flags), flags, "Only AgentFlagHideTitle (0x01) is caller-owned; the library sets the autopilot flag.");
+            }
         }
 
         /// <summary>

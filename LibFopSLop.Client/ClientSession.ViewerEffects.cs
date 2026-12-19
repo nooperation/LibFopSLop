@@ -67,6 +67,8 @@ namespace LibFopSLop.Client
         private ViewerEffectLookAtTarget _lookAtTarget = ViewerEffectLookAtTarget.None;
         private Vector3 _lookAtPosition;
         private long _lookAtLastSendTimestamp;
+        // LLHUDEffectLookAt::mKillTime: each accepted call pushes it to now + the type's timeout; 0 never expires.
+        private long _lookAtKillTimestamp;
 
         internal ViewerEffectsClient(SecondLifeClient client)
         {
@@ -277,20 +279,62 @@ namespace LibFopSLop.Client
             Vector3 positionOrOffset,
             CancellationToken cancellationToken = default)
         {
+            TryLookAt(target, targetObjectId, positionOrOffset, out var send, cancellationToken);
+            return send;
+        }
+
+        /// <summary>The current look-at type (NONE when cleared or timed out and not yet replaced).</summary>
+        public ViewerEffectLookAtTarget LookAtTarget
+        {
+            get
+            {
+                lock (_lookAtLock)
+                {
+                    return _lookAtTarget;
+                }
+            }
+        }
+
+        /// <summary>
+        /// <see cref="LookAtAsync"/> that reports whether the target was accepted: false when a higher-priority target
+        /// is still active (LLHUDEffectLookAt::setLookAt returns false). An accepted call extends the target's timeout even
+        /// when the send gate holds the packet back; <paramref name="send"/> is a completed task then. Allocation-free
+        /// when nothing is sent, so callers may run it every frame.
+        /// </summary>
+        public bool TryLookAt(
+            ViewerEffectLookAtTarget target,
+            Guid targetObjectId,
+            Vector3 positionOrOffset,
+            out Task send,
+            CancellationToken cancellationToken = default)
+        {
             if (target == ViewerEffectLookAtTarget.None)
             {
                 throw new ArgumentOutOfRangeException(nameof(target), "Use ClearLookAtAsync to clear.");
             }
 
+            send = Task.CompletedTask;
             Guid effectId;
             lock (_lookAtLock)
             {
-                if (LookAtPriority(target) < LookAtPriority(_lookAtTarget))
+                var now = Stopwatch.GetTimestamp();
+                if (_lookAtKillTimestamp != 0 && now > _lookAtKillTimestamp)
                 {
-                    return Task.CompletedTask;
+                    // Timed out: the slot is free for any priority. The replacement row reuses the effect id, so
+                    // receivers swap the target without a separate clear.
+                    _lookAtTarget = ViewerEffectLookAtTarget.None;
+                    _lookAtKillTimestamp = 0;
                 }
 
-                var now = Stopwatch.GetTimestamp();
+                if (LookAtPriority(target) < LookAtPriority(_lookAtTarget))
+                {
+                    return false;
+                }
+
+                var duration = LookAtDuration(target);
+                _lookAtKillTimestamp = duration >= LookAtMaxTimeout
+                    ? 0
+                    : now + (long)(duration * Stopwatch.Frequency);
                 var targetChanged = target != _lookAtTarget || targetObjectId != _lookAtObjectId;
                 var moved = Vector3.DistanceSquared(positionOrOffset, _lookAtPosition) > LookAtMoveThresholdSquared;
                 var elapsed = _lookAtLastSendTimestamp == 0
@@ -298,7 +342,7 @@ namespace LibFopSLop.Client
                     : Stopwatch.GetElapsedTime(_lookAtLastSendTimestamp, now).TotalSeconds;
                 if (targetChanged == false && (moved == false || elapsed < LookAtResendIntervalSeconds))
                 {
-                    return Task.CompletedTask;
+                    return true;
                 }
 
                 if (_lookAtEffectId == Guid.Empty)
@@ -313,13 +357,36 @@ namespace LibFopSLop.Client
                 _lookAtLastSendTimestamp = now;
             }
 
-            return _client.GetConnectedSession().SendLookAtEffectAsync(
+            send = _client.GetConnectedSession().SendLookAtEffectAsync(
                 effectId,
                 (byte)target,
                 targetObjectId,
                 positionOrOffset,
                 LookAtDuration(target),
                 cancellationToken);
+            return true;
+        }
+
+        /// <summary>
+        /// LLHUDEffectLookAt::update's timeout: once an accepted target's timeout passes without a renewing call, the
+        /// effect clears and the NONE row is sent ("look at timed out, so tell everyone"). Returns true when it expired
+        /// now. Cheap enough to call every frame.
+        /// </summary>
+        public bool ExpireLookAt(out Task send, CancellationToken cancellationToken = default)
+        {
+            send = Task.CompletedTask;
+            lock (_lookAtLock)
+            {
+                if (_lookAtKillTimestamp == 0
+                    || _lookAtTarget == ViewerEffectLookAtTarget.None
+                    || Stopwatch.GetTimestamp() <= _lookAtKillTimestamp)
+                {
+                    return false;
+                }
+            }
+
+            send = ClearLookAtAsync(cancellationToken);
+            return true;
         }
 
         /// <summary>
@@ -340,6 +407,7 @@ namespace LibFopSLop.Client
                 _lookAtTarget = ViewerEffectLookAtTarget.None;
                 _lookAtObjectId = Guid.Empty;
                 _lookAtPosition = Vector3.Zero;
+                _lookAtKillTimestamp = 0;
                 _lookAtLastSendTimestamp = Stopwatch.GetTimestamp();
             }
 
@@ -357,6 +425,7 @@ namespace LibFopSLop.Client
         {
             return target switch
             {
+                ViewerEffectLookAtTarget.Idle => 1f,
                 ViewerEffectLookAtTarget.FreeLook => 2f,
                 ViewerEffectLookAtTarget.AutoListen or ViewerEffectLookAtTarget.Respond => 3f,
                 ViewerEffectLookAtTarget.Hover => 4f,

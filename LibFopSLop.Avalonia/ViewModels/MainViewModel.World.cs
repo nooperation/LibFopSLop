@@ -54,6 +54,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void HandleSimStats(SimStatsReceivedEvent stats)
         {
             RegionObjectCapacity = stats.Stats.ObjectCapacity;
+            SetAgentRegionFlags(stats.Stats.RegionFlagsExtended ?? stats.Stats.RegionFlags);
             _lastSimStats = stats.Stats.Stats;
             var extra = stats.Stats.RegionFlags != 0 ? $" Region flags {stats.Stats.RegionFlags:X}." : string.Empty;
             SimStatsText = $"{stats.Stats.Stats.Count} statistics received. Object capacity {stats.Stats.ObjectCapacity:N0}.{extra}";
@@ -89,11 +90,36 @@ namespace LibFopSLop.Avalonia.ViewModels
             StatusDetail = $"Teleport accepted to {accepted.Position.X:0}, {accepted.Position.Y:0}, {accepted.Position.Z:0}.";
         }
 
+        /// <summary>
+        /// The object's texture-entry count from its ObjectProperties (one texture id per TE, the simulator's
+        /// getNumTEs), or 0 before properties arrive. Feeds Select Next/Previous Face.
+        /// </summary>
+        public int ResolveObjectFaceCount(Guid objectId)
+        {
+            return _session.Client?.Objects.TryGetObservedById(objectId, out var snapshot) == true
+                ? snapshot.Properties?.TextureIds.Count ?? 0
+                : 0;
+        }
+
+        /// <summary>
+        /// LLAgent::handleTeleportFinished (llagent.cpp:4215-4219), signalled for region and local teleports alike
+        /// (LLViewerParcelMgr::onTeleportFinished, llviewerparcelmgr.cpp:2739-2749): with SwitchToSharedEnvAfterTeleport the
+        /// personal environment is cleared (LLEnvironment::setSharedEnvironment).
+        /// </summary>
+        private void SwitchToSharedEnvironmentAfterTeleport()
+        {
+            if (_settings.SwitchToSharedEnvironmentAfterTeleport)
+            {
+                ResetPersonalLighting();
+            }
+        }
+
         private void HandleLocalTeleportCompleted(LocalTeleportCompletedEvent local)
         {
             StatusDetail = $"Local teleport completed to {local.Teleport.Position.X:0}, {local.Teleport.Position.Y:0}, {local.Teleport.Position.Z:0}.";
             BeginTeleportHistoryArrival(local.Teleport.RegionHandle, RegionName);
             ForceParcelRefresh();
+            SwitchToSharedEnvironmentAfterTeleport();
             Announcer.Announce(
                 $"Teleported within the region to {local.Teleport.Position.X:0}, {local.Teleport.Position.Y:0}, {local.Teleport.Position.Z:0}.",
                 AnnouncementPriority.Polite);

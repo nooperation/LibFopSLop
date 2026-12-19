@@ -10,6 +10,7 @@ using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Media.TextFormatting;
+using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using LibFopSLop.Avalonia.Character;
@@ -43,6 +44,7 @@ public partial class MainWindow : Window
     private AttachmentsWindow? _attachmentsWindow;
     private SearchWindow? _searchWindow;
     private UploadWindow? _uploadWindow;
+    private BulkUploadWindow? _bulkUploadWindow;
     private MutesWindow? _mutesWindow;
     private ConversationLogWindow? _conversationLogWindow;
     private RegionRestartWindow? _regionRestartWindow;
@@ -53,6 +55,15 @@ public partial class MainWindow : Window
     private AvatarRenderSettingsWindow? _avatarRenderSettingsWindow;
     private PersonalLightingWindow? _personalLightingWindow;
     private LagMeterWindow? _lagMeterWindow;
+    private StatisticsWindow? _statisticsWindow;
+    private ExperiencesWindow? _experiencesWindow;
+    private MyEnvironmentsWindow? _myEnvironmentsWindow;
+    private ObjectWeightsWindow? _objectWeightsWindow;
+    private RegionDetailsWindow? _regionDetailsWindow;
+    private DebugSettingsWindow? _debugSettingsWindow;
+    private FixedEnvironmentEditorWindow? _environmentEditorWindow;
+    private DayCycleEditorWindow? _dayCycleEditorWindow;
+    private readonly Dictionary<Guid, ExperienceProfileWindow> _experienceProfileWindows = [];
     private PerformanceWindow? _performanceWindow;
     private EmojiPickerWindow? _emojiPickerWindow;
     private AutoReplaceWindow? _autoReplaceWindow;
@@ -62,6 +73,15 @@ public partial class MainWindow : Window
 
     /// <summary>The open lag meter, if any (diagnostics).</summary>
     public LagMeterWindow? OpenLagMeterWindow => _lagMeterWindow;
+    public StatisticsWindow? OpenStatisticsWindow => _statisticsWindow;
+    public ExperiencesWindow? OpenExperiencesWindow => _experiencesWindow;
+    public MyEnvironmentsWindow? OpenMyEnvironmentsWindow => _myEnvironmentsWindow;
+    public ObjectWeightsWindow? OpenObjectWeightsWindow => _objectWeightsWindow;
+    public RegionDetailsWindow? OpenRegionDetailsWindow => _regionDetailsWindow;
+    public DebugSettingsWindow? OpenDebugSettingsWindow => _debugSettingsWindow;
+    public FixedEnvironmentEditorWindow? OpenEnvironmentEditorWindow => _environmentEditorWindow;
+    public DayCycleEditorWindow? OpenDayCycleEditorWindow => _dayCycleEditorWindow;
+    public IReadOnlyDictionary<Guid, ExperienceProfileWindow> OpenExperienceProfileWindows => _experienceProfileWindows;
 
     /// <summary>The open bumps window, if any (diagnostics).</summary>
     public BumpsWindow? OpenBumpsWindow => _bumpsWindow;
@@ -212,9 +232,10 @@ public partial class MainWindow : Window
         WorldViewport.FrameUpdating += (_, _) =>
         {
             _viewModel?.RefreshRenderCamera();
+            _viewModel?.UpdateAgentLookAt(WorldViewport.LookAtPointer);
             // The grab tool sends region-local positions; the scene frame is the agent region, and
             // neighbour objects render at an offset, so only same-region objects may be grabbed.
-            WorldViewport.ActiveRegionHandle = _viewModel?.Client?.Avatar.Location?.RegionHandle ?? 0;
+            WorldViewport.ActiveRegionHandle = _viewModel?.RenderFrameRegion(_viewModel.Client?.Avatar.Location?.RegionHandle ?? 0) ?? 0;
             if (_viewModel is { } frameViewModel)
             {
                 WorldViewport.AnimeshPalettes = frameViewModel.AnimeshPalettes;
@@ -246,6 +267,13 @@ public partial class MainWindow : Window
         // Hover tooltip (LLToolPie::handleToolTip): the viewport reports the throttled hover target,
         // the view model resolves name/description/owner/sale, and the shell shows it at the pointer.
         WorldViewport.HoverChanged += (_, hover) => OnWorldHoverChanged(hover);
+        WorldViewport.PropertyChanged += (_, change) =>
+        {
+            if (change.Property == WorldViewport.HasSelectedObjectProperty)
+            {
+                UpdateAgentEditing();
+            }
+        };
         // A plain left click is touch-only by user request; typed Sit/Pay/Buy/Open/Zoom actions come
         // from the right-click context menu instead of LLToolPie's left-click action routing.
         WorldViewport.IsSelfSeated = () => _viewModel?.IsSeated == true;
@@ -259,6 +287,7 @@ public partial class MainWindow : Window
         // A script that took the left mouse button receives clicks as AgentUpdate control flags instead of
         // the world selection (LLAgent::leftButtonGrabbed, script_trigger_lbutton).
         WorldViewport.ScriptLeftButtonGrabbed = mouselook => _viewModel?.IsLeftButtonGrabbed(mouselook) == true;
+        WorldViewport.MediaFaceClicked = (objectId, face) => _viewModel?.HandleMediaFaceClick(objectId, face) == true;
         WorldViewport.ScriptMouseButtonRequested += (_, request) =>
         {
             _ = _viewModel?.SendScriptMouseButtonAsync(request.Down);
@@ -343,9 +372,11 @@ public partial class MainWindow : Window
         // The texture-demand scan prefers the projected size of geometry the viewport actually
         // submitted last second over the object-level radius estimate.
         viewModel.DrawnTextureRadiiProvider = () => WorldViewport.CaptureDrawnTextureProjectedRadii();
+        WorldViewport.FaceCountResolver = viewModel.ResolveObjectFaceCount;
         viewModel.IsWorldViewVisible = ReferenceEquals(CenterTabs.SelectedItem, WorldTab);
         viewModel.IsViewerWindowActive = IsActive;
         viewModel.FocusComposerRequested += OnFocusComposerRequested;
+        viewModel.DoNotDisturbEnded += OnDoNotDisturbEnded;
         viewModel.TranscriptFindRequested += OnTranscriptFindRequested;
         viewModel.CopyTranscriptRequested += OnCopyTranscriptRequested;
         viewModel.TranscriptCopied += OnTranscriptCopied;
@@ -392,6 +423,13 @@ public partial class MainWindow : Window
         viewModel.AvatarRenderSettingsRequested += OnAvatarRenderSettingsRequested;
         viewModel.PersonalLightingRequested += OnPersonalLightingRequested;
         viewModel.LagMeterRequested += OnLagMeterRequested;
+        viewModel.StatisticsRequested += OnStatisticsRequested;
+        viewModel.ExperiencesRequested += OnExperiencesRequested;
+        viewModel.MyEnvironmentsRequested += OnMyEnvironmentsRequested;
+        viewModel.EnvironmentEditorRequested += (_, request) => ShowEnvironmentEditor(request.Kind, request.Item, request.Source);
+        viewModel.DayCycleEditorRequested += (_, request) => ShowDayCycleEditor(request.Item, request.Source);
+        viewModel.ScriptQueueStarted += OnScriptQueueStarted;
+        viewModel.ExperienceProfileRequested += OnExperienceProfileRequested;
         viewModel.PerformanceRequested += OnPerformanceRequested;
         viewModel.EmojiPickerRequested += OnEmojiPickerRequested;
         viewModel.AutoReplaceRequested += OnAutoReplaceRequested;
@@ -402,6 +440,7 @@ public partial class MainWindow : Window
         viewModel.BeaconsRequested += OnBeaconsRequested;
         viewModel.SnapshotRequested += OnSnapshotRequested;
         viewModel.UploadRequested += OnUploadRequested;
+        viewModel.BulkUploadRequested += OnBulkUploadRequested;
         viewModel.AddFriendRequested += OnAddFriendRequested;
         viewModel.GroupInfoRequested += OnGroupInfoRequested;
         viewModel.GroupNoticesRequested += OnGroupNoticesRequested;
@@ -548,6 +587,11 @@ public partial class MainWindow : Window
 
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName == nameof(MainViewModel.UiControlsVisible) && _viewModel is { } uiModel)
+        {
+            ApplyUiControlsVisibility(uiModel.UiControlsVisible);
+        }
+
         if (e.PropertyName == nameof(MainViewModel.SelectedConversation)
             && _viewModel?.SelectedConversation is { } conversation)
         {
@@ -1410,6 +1454,135 @@ public partial class MainWindow : Window
         }, DispatcherPriority.Background);
     }
 
+    private GridLength _savedLeftColumn;
+    private GridLength _savedRightColumn;
+    private object? _savedCenterTab;
+    private readonly List<Window> _uiHiddenWindows = [];
+
+    /// <summary>
+    /// LLViewToggleUI (llviewermenu.cpp:4848-4887): hiding asks first (ConfirmHideUI) and is ignored in mouselook;
+    /// showing needs no answer.
+    /// </summary>
+    public async Task ToggleUiControlsAsync(bool confirm)
+    {
+        if (_viewModel is not { } model)
+        {
+            return;
+        }
+
+        if (model.UiControlsVisible)
+        {
+            if (WorldViewport.MouselookMode)
+            {
+                return;
+            }
+
+            if (confirm
+                && await ShowConfirmAsync(
+                    "Hide all controls",
+                    "This action will hide all menu items and buttons. To get them back, click Ctrl+Shift+U again.") == false)
+            {
+                return;
+            }
+        }
+
+        model.UiControlsVisible = !model.UiControlsVisible;
+    }
+
+    private void OnHideAllControlsClick(object? sender, RoutedEventArgs e) => _ = ToggleUiControlsAsync(confirm: true);
+
+    /// <summary>Tools.EnableSelectNextPart: the four entries need a selection while editing linked parts or faces.</summary>
+    private void OnSelectElementsMenuOpened(object? sender, RoutedEventArgs e)
+    {
+        var enabled = WorldViewport.CanSelectNextPart;
+        SelectNextPartMenuItem.IsEnabled = enabled;
+        SelectPreviousPartMenuItem.IsEnabled = enabled;
+        IncludeNextPartMenuItem.IsEnabled = enabled;
+        IncludePreviousPartMenuItem.IsEnabled = enabled;
+    }
+
+    private void OnSelectNextPartClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is MenuItem { Tag: string tag } && Enum.TryParse<WorldSelectNextPartMode>(tag, out var mode))
+        {
+            WorldViewport.SelectNextPart(mode);
+        }
+    }
+
+    /// <summary>
+    /// LLViewerWindow::setUIVisibility (llviewerwindow.cpp:6383-6405): the bound chrome hides through
+    /// UiControlsVisible; here the side columns collapse, the tab strip hides with the World tab selected, and
+    /// open floaters (owned windows) hide and come back with the controls.
+    /// </summary>
+    private void ApplyUiControlsVisibility(bool visible)
+    {
+        var columns = MainColumns.ColumnDefinitions;
+        var tabStrip = CenterTabs.GetVisualDescendants()
+            .OfType<global::Avalonia.Controls.Presenters.ItemsPresenter>()
+            .FirstOrDefault(presenter => presenter.Name == "PART_ItemsPresenter" && ReferenceEquals(presenter.TemplatedParent, CenterTabs));
+        if (visible == false)
+        {
+            _savedLeftColumn = columns[0].Width;
+            _savedRightColumn = columns[4].Width;
+            columns[0].Width = new GridLength(0);
+            columns[1].Width = new GridLength(0);
+            columns[3].Width = new GridLength(0);
+            columns[4].Width = new GridLength(0);
+            _savedCenterTab = CenterTabs.SelectedItem;
+            CenterTabs.SelectedItem = WorldTab;
+            WorldViewMenuButton.IsChecked = false;
+            if (tabStrip is not null)
+            {
+                tabStrip.IsVisible = false;
+            }
+
+            _uiHiddenWindows.Clear();
+            foreach (var owned in OwnedWindows)
+            {
+                if (owned.IsVisible)
+                {
+                    _uiHiddenWindows.Add(owned);
+                    owned.Hide();
+                }
+            }
+
+            WorldViewport.Focus();
+        }
+        else
+        {
+            columns[0].Width = _savedLeftColumn.Value > 0 ? _savedLeftColumn : new GridLength(270);
+            columns[1].Width = new GridLength(5);
+            columns[3].Width = new GridLength(5);
+            columns[4].Width = _savedRightColumn.Value > 0 ? _savedRightColumn : new GridLength(280);
+            if (tabStrip is not null)
+            {
+                tabStrip.IsVisible = true;
+            }
+
+            if (_savedCenterTab is not null)
+            {
+                CenterTabs.SelectedItem = _savedCenterTab;
+                _savedCenterTab = null;
+            }
+
+            foreach (var hidden in _uiHiddenWindows)
+            {
+                // Hide() detaches an owned window from its owner; show it owned again so it stays above the
+                // viewer and is found through OwnedWindows.
+                hidden.Show(this);
+            }
+
+            _uiHiddenWindows.Clear();
+        }
+
+        DiagnosticsHub.Record("ui-controls", visible ? "Controls shown." : "All controls hidden.", new
+        {
+            visible,
+            tabStripFound = tabStrip is not null,
+            hiddenWindows = _uiHiddenWindows.Count,
+        });
+    }
+
     private async Task<bool> ShowConfirmAsync(string title, string message)
     {
         var window = new ConfirmWindow(title, message);
@@ -2246,6 +2419,39 @@ public partial class MainWindow : Window
                 return;
             }
 
+            if ((e.Key == Key.OemPeriod || e.Key == Key.OemComma)
+                && (e.KeyModifiers & ~KeyModifiers.Shift) == KeyModifiers.Control
+                && WorldViewport.CanSelectNextPart)
+            {
+                // menu_viewer.xml Build > Select Elements: Ctrl+. / Ctrl+, step, with Shift they include.
+                var include = (e.KeyModifiers & KeyModifiers.Shift) != 0;
+                WorldViewport.SelectNextPart(e.Key == Key.OemPeriod
+                    ? include ? WorldSelectNextPartMode.IncludeNext : WorldSelectNextPartMode.Next
+                    : include ? WorldSelectNextPartMode.IncludePrevious : WorldSelectNextPartMode.Previous);
+                e.Handled = true;
+                return;
+            }
+
+            if (e.Key == Key.U
+                && e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Shift)
+                && _viewModel is { ShowMain: true })
+            {
+                // menu_viewer.xml Me > Hide all controls: Ctrl+Shift+U, which also brings them back.
+                _ = ToggleUiControlsAsync(confirm: true);
+                e.Handled = true;
+                return;
+            }
+
+            if (e.Key == Key.H
+                && e.KeyModifiers == (KeyModifiers.Alt | KeyModifiers.Shift)
+                && _viewModel is not null)
+            {
+                // menu_viewer.xml Me > Show HUD Attachments: Alt+Shift+H, session-only.
+                _viewModel.WorldShowHudAttachments = !_viewModel.WorldShowHudAttachments;
+                e.Handled = true;
+                return;
+            }
+
             if (e.Key == Key.T
                 && e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Alt)
                 && _viewModel is not null)
@@ -2887,6 +3093,70 @@ public partial class MainWindow : Window
         Close();
     }
 
+    private void OnParcelIconClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: ParcelIconItem icon })
+        {
+            _viewModel?.ExplainParcelIcon(icon);
+        }
+    }
+
+    /// <summary>
+    /// Avatar > Take off: rebuilt on open so each clothing entry is enabled only while a layer of that type is worn
+    /// (Edit.EnableTakeOff) and Detach all only while something is attached (Self.EnableRemoveAllAttachments).
+    /// </summary>
+    private void OnTakeOffMenuOpened(object? sender, RoutedEventArgs e)
+    {
+        if (_viewModel is null || ReferenceEquals(e.Source, sender) == false)
+        {
+            return;
+        }
+
+        var items = TakeOffClothesMenu.Items;
+        items.Clear();
+        foreach (var type in MainViewModel.TakeOffClothingTypes)
+        {
+            var name = SecondLifeWearableTypes.Name(type);
+            var item = new MenuItem
+            {
+                Header = char.ToUpperInvariant(name[0]) + name[1..],
+                Tag = name,
+                IsEnabled = _viewModel.CountWornWearables(type) > 0,
+            };
+            item.Click += OnTakeOffClothingClick;
+            items.Add(item);
+        }
+
+        var all = new MenuItem { Header = "All clothes", Tag = "all", IsEnabled = _viewModel.HasWornClothing() };
+        all.Click += OnTakeOffClothingClick;
+        items.Add(all);
+        DetachAllMenuItem.IsEnabled = _viewModel.HasWornAttachments;
+    }
+
+    private async void OnTakeOffClothingClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is MenuItem { Tag: string clothing } && _viewModel is not null)
+        {
+            await _viewModel.TakeOffClothingAsync(clothing);
+        }
+    }
+
+    private async void OnDetachAllClick(object? sender, RoutedEventArgs e)
+    {
+        if (_viewModel is not null)
+        {
+            await _viewModel.DetachAllAttachmentsAsync();
+        }
+    }
+
+    private void OnBanLinesModeClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is RadioButton { Tag: string tag } && int.TryParse(tag, out var mode))
+        {
+            _viewModel?.SetWorldBanLinesMode(mode);
+        }
+    }
+
     private void OnRegionClick(object? sender, RoutedEventArgs e)
     {
         OpenAboutLand();
@@ -3185,10 +3455,23 @@ public partial class MainWindow : Window
             if (ReferenceEquals(_objectEditWindow, window))
             {
                 _objectEditWindow = null;
+
+                // Closing the build floater returns to the basic toolset's first tool (the pie tool), so world
+                // clicks touch, grab and focus media again instead of driving the manipulator
+                // (LLFloaterTools::onClose, llfloatertools.cpp:920-924). The selection itself stays.
+                WorldViewport.ManipulatorEnabled = false;
+                WorldViewport.FaceSelectionEnabled = false;
             }
+
+            UpdateAgentEditing();
         };
         window.Show(this);
+        UpdateAgentEditing();
     }
+
+    /// <summary>AS1: AGENT_STATE_EDITING follows a visible world selection or the open edit window.</summary>
+    private void UpdateAgentEditing() =>
+        _viewModel?.SetAgentEditing(WorldViewport.HasSelectedObject || _objectEditWindow is not null);
 
     /// <summary>
     /// Opens (or focuses) the appearance editor, optionally on the first worn wearable of a type. One editor at a time, like
@@ -3350,6 +3633,7 @@ public partial class MainWindow : Window
                 && interaction.OwnedBySelf && interaction.IsSeatedOnSelection == false,
             CanScript: hasObject && isAvatar == false && request.IsAttachment == false
                 && interaction.CanScript,
+            LuaScripts: _viewModel.LuaScriptsEnabled,
             CanReportObject: hasObject && isAvatar == false && request.IsAttachment == false,
             CanBuild: request.FocusPosition is not null
                 && request.IsAttachment == false
@@ -3366,7 +3650,9 @@ public partial class MainWindow : Window
             ShowPathfindingLinksets: pathfindingEnabled,
             EnablePathfindingLinksets: pathfindingSelection.Linksets,
             ShowPathfindingCharacters: pathfindingEnabled && pathfindingSelection.Characters,
-            EnablePathfindingCharacters: pathfindingSelection.Characters));
+            EnablePathfindingCharacters: pathfindingSelection.Characters,
+            CanSaveBackToContents: hasObject && isAvatar == false && request.IsAttachment == false && multipleRoots == false
+                && _viewModel.ResolveFromTaskId(selectedRootIds.Length > 0 ? selectedRootIds[0] : request.ObjectId) != Guid.Empty));
 
         // AI-first observability: the built menu is otherwise only reachable through UI Automation.
         // Agents use this to verify object/ground/sky right-click behaviour from /events.
@@ -3599,6 +3885,11 @@ public partial class MainWindow : Window
             case WorldContextMenuAction.TakeCopy:
                 RunInBackground(() => _viewModel.TakeObjectCopyAsync(request.ObjectId, objectName));
                 break;
+            case WorldContextMenuAction.SaveBackToContents:
+                RunInBackground(() => _viewModel.SaveObjectBackToContentsAsync(
+                    ResolveSelectedRootIds(request) is { Count: > 0 } saveRoots ? saveRoots[0] : request.ObjectId,
+                    objectName));
+                break;
             case WorldContextMenuAction.TakeCombined:
                 RunInBackground(() => _viewModel.TakeObjectsAsync(
                     ResolveSelectedRootIds(request),
@@ -3676,6 +3967,22 @@ public partial class MainWindow : Window
                     ResolveSelectedRootIds(request),
                     objectName,
                     ObjectScriptAction.Stop));
+                break;
+            case WorldContextMenuAction.CompileScriptsMono
+                or WorldContextMenuAction.CompileScriptsLsl
+                or WorldContextMenuAction.CompileScriptsLslLuau
+                or WorldContextMenuAction.CompileScriptsLua:
+                var compileAction = entry.Action switch
+                {
+                    WorldContextMenuAction.CompileScriptsMono => ObjectScriptAction.CompileMono,
+                    WorldContextMenuAction.CompileScriptsLslLuau => ObjectScriptAction.CompileLslLuau,
+                    WorldContextMenuAction.CompileScriptsLua => ObjectScriptAction.CompileLua,
+                    _ => ObjectScriptAction.CompileLsl,
+                };
+                RunInBackground(() => _viewModel.ApplyObjectScriptActionAsync(
+                    ResolveSelectedRootIds(request),
+                    objectName,
+                    compileAction));
                 break;
             case WorldContextMenuAction.ReportObject:
                 _ = ShowAbuseReportAsync(
@@ -3838,7 +4145,7 @@ public partial class MainWindow : Window
         }
 
         var offset = request.FocusPosition is { } focus
-            ? _viewModel.ResolveObjectSitOffset(request.ObjectId, focus)
+            ? _viewModel.ResolveObjectSitOffset(request.ObjectId, focus, request.CameraPosition, request.CameraAt)
             : Vector3.Zero;
         RunInBackground(() => _viewModel.SitOnObjectAsync(request.ObjectId, objectName, offset));
     }
@@ -4570,6 +4877,316 @@ public partial class MainWindow : Window
         _lagMeterWindow.Show(this);
     }
 
+    /// <summary>Each queue run opens its own progress floater, as LLFloaterReg gives each run a fresh key.</summary>
+    private void OnScriptQueueStarted(object? sender, ScriptQueueViewModel queue)
+    {
+        new ScriptQueueWindow(queue).Show(this);
+    }
+
+    private void OnRegionDetailsMenuClick(object? sender, RoutedEventArgs e) => ShowRegionDetails();
+
+    private void OnWindowSizeMenuClick(object? sender, RoutedEventArgs e) => new WindowSizeWindow(this).ShowDialog(this);
+
+    private void OnDebugSettingsMenuClick(object? sender, RoutedEventArgs e) => ShowDebugSettings();
+
+    /// <summary>
+    /// Opens the fixed sky/water editor (EV2). One editor at a time, like the single-instance upstream floater: the
+    /// edit snapshot of the local environment belongs to it, so a second request closes the first (restoring) first.
+    /// </summary>
+    public FixedEnvironmentEditorWindow? ShowEnvironmentEditor(SettingsEditorKind kind, InventoryItem? item, InventorySource source)
+    {
+        if (_viewModel is null)
+        {
+            return null;
+        }
+
+        if (_environmentEditorWindow is { } open)
+        {
+            if (open.Editor is { } current && current.Kind == kind && current.Item?.Id == item?.Id)
+            {
+                open.Activate();
+                return open;
+            }
+
+            open.Close();
+        }
+
+        _dayCycleEditorWindow?.Close();
+        var window = new FixedEnvironmentEditorWindow(new FixedEnvironmentEditorViewModel(_viewModel, kind, item, source));
+        window.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(_environmentEditorWindow, window))
+            {
+                _environmentEditorWindow = null;
+            }
+        };
+        _environmentEditorWindow = window;
+        window.Show(this);
+        return window;
+    }
+
+    /// <summary>Opens the day cycle editor (EV3); it shares the edit snapshot, so any other environment editor closes.</summary>
+    public DayCycleEditorWindow? ShowDayCycleEditor(InventoryItem? item, InventorySource source)
+    {
+        if (_viewModel is null)
+        {
+            return null;
+        }
+
+        if (_dayCycleEditorWindow is { } open)
+        {
+            if (open.Editor?.Item?.Id == item?.Id)
+            {
+                open.Activate();
+                return open;
+            }
+
+            open.Close();
+        }
+
+        _environmentEditorWindow?.Close();
+        var window = new DayCycleEditorWindow(new DayCycleEditorViewModel(_viewModel, item, source));
+        window.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(_dayCycleEditorWindow, window))
+            {
+                _dayCycleEditorWindow = null;
+            }
+        };
+        _dayCycleEditorWindow = window;
+        window.Show(this);
+        return window;
+    }
+
+    /// <summary>
+    /// The quick graphics pulldown (llpanelpresetspulldown.cpp:75-110): every preset, the active one checked, then
+    /// Save and Delete. Rebuilt when the submenu opens, so the directory is read only then.
+    /// </summary>
+    private void OnGraphicsPresetsMenuOpened(object? sender, RoutedEventArgs e)
+    {
+        if (_viewModel is not { } model || sender is not MenuItem menu || e.Source != menu)
+        {
+            return;
+        }
+
+        var active = model.ActiveGraphicsPreset;
+        var names = model.GraphicsPresets.Names();
+        var items = new List<Control>();
+        foreach (var name in names)
+        {
+            var item = new MenuItem { Header = name, ToggleType = MenuItemToggleType.Radio, IsChecked = name == active };
+            item.Click += (_, _) => model.LoadGraphicsPreset(name);
+            items.Add(item);
+        }
+
+        items.Add(new Separator());
+        var save = new MenuItem { Header = "_Save preset…" };
+        save.Click += async (_, _) =>
+        {
+            var name = await new TextPromptWindow("Save graphics preset", "Preset name", active.Length > 0 && active != GraphicsPresetStore.DefaultName ? active : string.Empty)
+                .ShowDialog<string?>(this);
+            if (string.IsNullOrWhiteSpace(name) == false && model.SaveGraphicsPreset(name) == false)
+            {
+                // DefaultPresetNotSaved / PresetNotSaved notifications.
+                model.Announcer.Announce(
+                    GraphicsPresetStore.IsDefault(name) ? "The Default preset cannot be overwritten." : $"Preset \"{name.Trim()}\" was not saved.",
+                    AnnouncementPriority.Assertive);
+            }
+        };
+        items.Add(save);
+        var delete = new MenuItem { Header = "_Delete preset", IsEnabled = names.Count > 1 };
+        foreach (var name in names.Skip(1))
+        {
+            var item = new MenuItem { Header = name };
+            item.Click += (_, _) => model.DeleteGraphicsPreset(name);
+            delete.Items.Add(item);
+        }
+
+        items.Add(delete);
+        // The XAML placeholder lives in Items (it gives the item its submenu arrow), so ItemsSource would throw.
+        menu.Items.Clear();
+        foreach (var control in items)
+        {
+            menu.Items.Add(control);
+        }
+    }
+
+    /// <summary>Opens (or focuses) the Debug settings editor (DS1).</summary>
+    public DebugSettingsWindow? ShowDebugSettings()
+    {
+        if (_viewModel is null)
+        {
+            return null;
+        }
+
+        if (_debugSettingsWindow is { } open)
+        {
+            open.Activate();
+            return open;
+        }
+
+        _debugSettingsWindow = new DebugSettingsWindow(new DebugSettingsViewModel(_viewModel));
+        _debugSettingsWindow.Closed += (_, _) => _debugSettingsWindow = null;
+        _debugSettingsWindow.Show(this);
+        return _debugSettingsWindow;
+    }
+
+    /// <summary>The client area in device pixels (LLWindowWin32::getSize uses the client rect).</summary>
+    public (int Width, int Height) ClientPixelSize
+    {
+        get
+        {
+            var scale = RenderScaling;
+            return ((int)Math.Round(ClientSize.Width * scale), (int)Math.Round(ClientSize.Height * scale));
+        }
+    }
+
+    /// <summary>
+    /// LLViewerWindow::movieSize (llviewerwindow.cpp:5191-5200): sets the client area to this many device pixels. A
+    /// maximized or full-screen window is restored first so the size can apply. Like LLWindow::setMinSize, the window's
+    /// minimum size wins; returns the pixel size actually requested after that clamp. The OS applies it asynchronously.
+    /// </summary>
+    public (int Width, int Height) SetClientPixelSize(int width, int height)
+    {
+        var scale = RenderScaling;
+        var target = (
+            Width: Math.Max(width, (int)Math.Ceiling(MinWidth * scale)),
+            Height: Math.Max(height, (int)Math.Ceiling(MinHeight * scale)));
+        if (width <= 0 || height <= 0 || ClientPixelSize == target)
+        {
+            return target;
+        }
+
+        if (WindowState != WindowState.Normal)
+        {
+            WindowState = WindowState.Normal;
+        }
+
+        // Window.Width/Height are the client size in DIPs and drive the platform resize; assigning ClientSize from a
+        // subclass only updated the cached value.
+        Width = target.Width / scale;
+        Height = target.Height / scale;
+        return target;
+    }
+
+    /// <summary>Opens read-only Region details (RI1), or refreshes and focuses the open window.</summary>
+    public RegionDetailsWindow? ShowRegionDetails()
+    {
+        if (_viewModel is null)
+        {
+            return null;
+        }
+
+        if (_regionDetailsWindow is { } open)
+        {
+            _ = open.Details?.RefreshAsync();
+            open.Activate();
+            return open;
+        }
+
+        _regionDetailsWindow = new RegionDetailsWindow(new RegionDetailsViewModel(_viewModel));
+        _regionDetailsWindow.Closed += (_, _) => _regionDetailsWindow = null;
+        _regionDetailsWindow.Show(this);
+        return _regionDetailsWindow;
+    }
+
+    /// <summary>Opens Object Weights (OW1) for these roots, or points the open one at them.</summary>
+    public void ShowObjectWeights(IReadOnlyList<Guid> rootIds)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        if (_objectWeightsWindow?.Weights is { } open)
+        {
+            open.SetRoots(rootIds);
+            _objectWeightsWindow.Activate();
+            return;
+        }
+
+        var weights = new ObjectWeightsViewModel(
+            _viewModel,
+            rootIds,
+            () => WorldViewport?.ReadProjection() ?? (WorldCamera.DefaultFieldOfView, 1280, 720));
+        _objectWeightsWindow = new ObjectWeightsWindow(weights);
+        _objectWeightsWindow.Closed += (_, _) => _objectWeightsWindow = null;
+        _objectWeightsWindow.Show(this);
+    }
+
+    private void OnMyEnvironmentsRequested(object? sender, EventArgs e)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        if (_myEnvironmentsWindow is not null)
+        {
+            _myEnvironmentsWindow.Activate();
+            return;
+        }
+
+        _myEnvironmentsWindow = new MyEnvironmentsWindow(new MyEnvironmentsViewModel(_viewModel));
+        _myEnvironmentsWindow.Closed += (_, _) => _myEnvironmentsWindow = null;
+        _myEnvironmentsWindow.Show(this);
+    }
+
+    private void OnExperiencesRequested(object? sender, EventArgs e)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        if (_experiencesWindow is not null)
+        {
+            _experiencesWindow.Activate();
+            return;
+        }
+
+        _experiencesWindow = new ExperiencesWindow(_viewModel);
+        _experiencesWindow.Closed += (_, _) => _experiencesWindow = null;
+        _experiencesWindow.Show(this);
+    }
+
+    private void OnExperienceProfileRequested(object? sender, Guid experienceId)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        if (_experienceProfileWindows.TryGetValue(experienceId, out var existing))
+        {
+            existing.Activate();
+            return;
+        }
+
+        var window = new ExperienceProfileWindow(_viewModel, experienceId);
+        _experienceProfileWindows[experienceId] = window;
+        window.Closed += (_, _) => _experienceProfileWindows.Remove(experienceId);
+        window.Show(this);
+    }
+
+    private void OnStatisticsRequested(object? sender, EventArgs e)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        if (_statisticsWindow is not null)
+        {
+            _statisticsWindow.Activate();
+            return;
+        }
+
+        _statisticsWindow = new StatisticsWindow(_viewModel, () => Viewport);
+        _statisticsWindow.Closed += (_, _) => _statisticsWindow = null;
+        _statisticsWindow.Show(this);
+    }
+
     private void OnPersonalLightingRequested(object? sender, EventArgs e)
     {
         if (_viewModel is null)
@@ -4763,6 +5380,101 @@ public partial class MainWindow : Window
         _beaconsWindow.Show(this);
     }
 
+    private void OnBulkUploadFilesClick(object? sender, RoutedEventArgs e) => _viewModel?.RequestBulkUpload(folder: false);
+
+    private void OnBulkUploadFolderClick(object? sender, RoutedEventArgs e) => _viewModel?.RequestBulkUpload(folder: true);
+
+    /// <summary>
+    /// LLFileUploadBulk / LLFileUploadBulkFolder: pick files (all types, then filtered by extension) or a folder whose
+    /// files are collected recursively off the UI thread, then show the confirmation.
+    /// </summary>
+    private async void OnBulkUploadRequested(object? sender, MainViewModel.BulkUploadRequest request)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        try
+        {
+            IReadOnlyList<string> files;
+            string? directory = null;
+            if (request.Folder)
+            {
+                var folders = await StorageProvider.OpenFolderPickerAsync(new global::Avalonia.Platform.Storage.FolderPickerOpenOptions { Title = "Choose a folder to upload", AllowMultiple = false });
+                directory = folders.Count == 0 ? null : folders[0].TryGetLocalPath();
+                if (directory is null)
+                {
+                    return;
+                }
+
+                var root = directory;
+                files = await Task.Run(() => BulkUploadPlanner.CollectFilesRecursive(root));
+            }
+            else
+            {
+                var picked = await StorageProvider.OpenFilePickerAsync(new global::Avalonia.Platform.Storage.FilePickerOpenOptions
+                {
+                    Title = "Choose files to upload",
+                    AllowMultiple = true,
+                    FileTypeFilter =
+                    [
+                        new global::Avalonia.Platform.Storage.FilePickerFileType("Images, sounds and animations")
+                        {
+                            Patterns = ["*.png", "*.jpg", "*.jpeg", "*.bmp", "*.tga", "*.j2c", "*.j2k", "*.jp2", "*.ogg", "*.anim"],
+                        },
+                        FilePickerFileTypes.All,
+                    ],
+                });
+                files = picked.Select(file => file.TryGetLocalPath()).OfType<string>().ToArray();
+                if (files.Count == 0)
+                {
+                    return;
+                }
+            }
+
+            ShowBulkUploadWindow(files, directory);
+        }
+        catch (Exception exception)
+        {
+            DiagnosticsHub.Record("upload", "Bulk upload pick failed.", new { error = exception.Message });
+        }
+    }
+
+    internal BulkUploadWindow? ShowBulkUploadWindow(IReadOnlyList<string> files, string? directory)
+    {
+        if (_viewModel is null)
+        {
+            return null;
+        }
+
+        _bulkUploadWindow?.Close();
+        var viewModel = new BulkUploadViewModel(_viewModel, files, directory);
+        DiagnosticsHub.Record("upload", "Bulk upload planned.", new
+        {
+            files = files.Count,
+            items = viewModel.Plan.Entries.Count,
+            cost = viewModel.Plan.TotalCost,
+            bvh = viewModel.Plan.BvhCount,
+            large = viewModel.Plan.LargeTextureCount,
+            notice = viewModel.Notice,
+            folder = directory,
+        });
+        var window = new BulkUploadWindow(viewModel);
+        _bulkUploadWindow = window;
+        window.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(_bulkUploadWindow, window))
+            {
+                _bulkUploadWindow = null;
+            }
+        };
+        window.Show(this);
+        return window;
+    }
+
+    internal BulkUploadWindow? BulkUploadWindowInstance => _bulkUploadWindow;
+
     private void OnUploadRequested(object? sender, EventArgs e)
     {
         if (_viewModel is null)
@@ -4907,8 +5619,21 @@ public partial class MainWindow : Window
     /// Shows an offer as a non-modal toast (LLToastNotifyPanel). Closing it unanswered stores the offer in the
     /// notification well's System list (LLScreenChannel::storeToast) instead of declining it.
     /// </summary>
-    public OfferWindow ShowOfferToast(PendingOffer offer, bool storeWhenClosed = true)
+    public OfferWindow? ShowOfferToast(PendingOffer offer, bool storeWhenClosed = true)
     {
+        if (_viewModel is { IsDoNotDisturb: true } busyModel)
+        {
+            // LLAgent::setDoNotDisturb mutes the toast channels; LLDoNotDisturbNotificationStorage keeps the offer and
+            // shows it again when Do Not Disturb ends. Meanwhile it waits in the notification well. Offers that already
+            // have a well row of their own (group invitations) are not held: the row answers them.
+            if (storeWhenClosed)
+            {
+                _heldOfferToasts.Add((offer, busyModel.Notifications.AddPendingOffer(offer)));
+            }
+
+            return null;
+        }
+
         var window = new OfferWindow(offer);
         window.ClosedUnanswered += (_, pending) =>
         {
@@ -4922,6 +5647,38 @@ public partial class MainWindow : Window
         _offerToasts.Add(window);
         window.Show(this);
         return window;
+    }
+
+    private readonly List<(PendingOffer Offer, NotificationHistoryEntry? Stored)> _heldOfferToasts = [];
+
+    /// <summary>Offer toasts held back while Do Not Disturb is on.</summary>
+    public int HeldOfferToastCount => _heldOfferToasts.Count;
+
+    /// <summary>Held offer toasts still unanswered come back when Do Not Disturb ends (updateNotifications).</summary>
+    private void OnDoNotDisturbEnded(object? sender, EventArgs e)
+    {
+        if (_heldOfferToasts.Count == 0 || _viewModel is not { } model)
+        {
+            return;
+        }
+
+        var held = _heldOfferToasts.ToArray();
+        _heldOfferToasts.Clear();
+        foreach (var (offer, stored) in held)
+        {
+            if (offer.IsAnswered)
+            {
+                continue;
+            }
+
+            if (stored is not null)
+            {
+                // Remove the row without declining: the toast takes over until it is answered or closed again.
+                model.Notifications.System.Remove(stored);
+            }
+
+            ShowOfferToast(offer);
+        }
     }
 
     private void ReportOfferError(Exception exception)
@@ -4993,6 +5750,11 @@ public partial class MainWindow : Window
             // The invitation already waits in the Invitations list, so a closed toast stores nothing more; joining or
             // declining there closes the toast.
             var toast = ShowOfferToast(pending, storeWhenClosed: false);
+            if (toast is null)
+            {
+                return;
+            }
+
             void OnInvitationsChanged(object? s, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
             {
                 if (model.Notifications.IsInvitationPending(invitation) == false)
@@ -5208,6 +5970,30 @@ public partial class MainWindow : Window
                 await OpenWebPageAsync(request.Url);
             }
         });
+    }
+
+    private void OnMediaOpenClicked(object? sender, RoutedEventArgs e)
+    {
+        if (_viewModel?.FocusedMedia is { HasUrl: true } media)
+        {
+            DiagnosticsHub.Record("prim-media", "Media URL opened in the browser.", new { media.ObjectId, media.Face, media.Url });
+            RunInBackground(() => OpenWebPageAsync(media.Url));
+        }
+    }
+
+    private async void OnMediaCopyClicked(object? sender, RoutedEventArgs e)
+    {
+        if (_viewModel?.FocusedMedia is { HasUrl: true } media && TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard)
+        {
+            await clipboard.SetTextAsync(media.Url);
+            _viewModel.Announcer.Announce("Media address copied.", AnnouncementPriority.Polite);
+        }
+    }
+
+    private void OnMediaCloseClicked(object? sender, RoutedEventArgs e)
+    {
+        _viewModel?.ClearMediaFocus();
+        WorldViewport.Focus();
     }
 
     private async Task OpenWebPageAsync(string url)

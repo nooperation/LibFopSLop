@@ -417,6 +417,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                 case SimStatsReceivedEvent stats:
                     HandleSimStats(stats);
                     break;
+                case ExperienceLogReceivedEvent experienceLog:
+                    HandleExperienceLog(experienceLog);
+                    break;
                 case WorldTimeReceivedEvent worldTime:
                     HandleWorldTime(worldTime);
                     break;
@@ -491,7 +494,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                 case CollisionAlertEvent collisionAlert:
                     HandleCollisionAlert(collisionAlert);
                     break;
+                case CameraFollowPropertiesEvent or CameraFollowActiveEvent or CameraFollowClearedEvent:
+                    RefreshScriptedFollowCamera();
+                    break;
                 case AvatarSitResponseEvent sitResponse:
+                    HandleSitCameraResponse(sitResponse);
                     LastSitResponse = new
                     {
                         objectId = sitResponse.ObjectId,
@@ -499,6 +506,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                         position = new[] { sitResponse.Position.X, sitResponse.Position.Y, sitResponse.Position.Z },
                         rotation = new[] { sitResponse.Rotation.X, sitResponse.Rotation.Y, sitResponse.Rotation.Z, sitResponse.Rotation.W },
                         forceMouselook = sitResponse.ForceMouselook,
+                        cameraEye = new[] { sitResponse.CameraEye.X, sitResponse.CameraEye.Y, sitResponse.CameraEye.Z },
+                        cameraAt = new[] { sitResponse.CameraAt.X, sitResponse.CameraAt.Y, sitResponse.CameraAt.Z },
                     };
                     DiagnosticsHub.Record("seating", "Sit response.", LastSitResponse);
                     break;
@@ -564,12 +573,34 @@ namespace LibFopSLop.Avalonia.ViewModels
         // re-bases the scene by the 256 m delta instead of clearing it; see HandleRegionEntered.
         private ulong _renderRegionHandle;
 
+        /// <summary>
+        /// The region whose frame <see cref="RenderScene"/> uses. <see cref="HandleRegionEntered"/> switches it together
+        /// with TranslateAll, on the UI thread like every render handler and the camera refresh. The library's current
+        /// region changes as soon as a crossing starts, so converting against it placed the new region's updates (and
+        /// the camera) 256 m off until RegionEntered arrived; a camera-driven static build then culled almost everything.
+        /// </summary>
+        internal ulong RenderFrameRegion(ulong fallback) => _renderRegionHandle != 0 ? _renderRegionHandle : fallback;
+
+        /// <summary>The scene offset of a region-local position in <paramref name="regionHandle"/>; false when not streamed.</summary>
+        internal bool TryGetRenderOffset(ulong regionHandle, ulong fallback, out Vector3 offset)
+        {
+            var frame = RenderFrameRegion(fallback);
+            if (regionHandle == 0 || regionHandle == frame)
+            {
+                offset = Vector3.Zero;
+                return true;
+            }
+
+            return WorldTerrainCoordinates.TryGetSceneOffset(frame, regionHandle, out offset);
+        }
+
         private void HandleRegionEntered(RegionEnteredEvent entered)
         {
             var previous = RegionName;
             RegionName = entered.Name;
+            SetAgentRegionFlags(entered.Flags);
+            RefreshDoNotDisturbAfterArrival();
             var previousRegionHandle = _renderRegionHandle;
-            _renderRegionHandle = entered.RegionHandle;
             EndRegionRestartOnRegionChange(entered.RegionHandle);
             if (previousRegionHandle == 0 || _nextRegionEntryIsTeleport)
             {
@@ -580,6 +611,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 lock (_avatarStateLock)
                 {
+                    // The frame switches with the scene shift under the same lock the animation tick reads it in.
+                    _renderRegionHandle = entered.RegionHandle;
                     // Any pending animation tick captured the old scene frame; skip it and let the
                     // next pump re-capture from the shifted/replaced scene.
                     _avatarSessionEpoch++;
@@ -594,6 +627,12 @@ namespace LibFopSLop.Avalonia.ViewModels
                         // an empty-looking border until the simulator re-streamed terrain and objects, which it
                         // does not do for data a child agent already received.
                         RenderScene.TranslateAll(regionShift);
+                        // The camera was placed in the old frame by this frame's FrameUpdating; a render before
+                        // the next one would look at the shifted scene from 256 m away for a frame.
+                        RefreshRenderCamera();
+                        // Published avatar poses are in the old frame too, and the epoch bump discards the queued
+                        // tick: pose once now so avatars are not culled 256 m away until the next 30 Hz tick.
+                        RunAvatarAnimationTickInlineLocked();
                     }
                     else
                     {
@@ -608,6 +647,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                         // crossings keep both: the streamed patches stay and their regions' materials remain valid.
                         _terrainMaterialsByRegion.Clear();
                         RenderScene.SetTerrainMaterials(_terrainMaterialsByRegion);
+                        // The simulator does not resend terrain to a returning agent, and destination patches may
+                        // have streamed before this entry: place what the cache holds for the new frame.
+                        RestoreCachedTerrain();
                     }
                 }
             }
@@ -651,6 +693,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             BeginRenderLoadTimeline();
             if (_nextRegionEntryIsTeleport == true)
             {
+                SwitchToSharedEnvironmentAfterTeleport();
+
                 _nextRegionEntryIsTeleport = false;
                 BeginWorldSettling();
             }
@@ -852,7 +896,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void HandleParcelCollision(ParcelCollisionReceivedEvent collision)
         {
             var parcel = collision.Parcel;
-            var agentHandle = _session.Client?.Avatar.Location?.RegionHandle ?? 0;
+            var agentHandle = RenderFrameRegion(_session.Client?.Avatar.Location?.RegionHandle ?? 0);
             var origin = Vector3.Zero;
             if (collision.RegionHandle != 0 && agentHandle != 0)
             {
@@ -868,12 +912,14 @@ namespace LibFopSLop.Avalonia.ViewModels
             var banned = parcel.SequenceId == ParcelCollisionSequenceIds.Banned;
             var usePassList = parcel.SequenceId == ParcelCollisionSequenceIds.NotOnList
                 && parcel.UsesPassList;
-            RenderBanLines = new WorldParcelBanLines(
-                parcel.Bitmap,
-                origin,
-                banned,
-                usePassList,
-                System.Diagnostics.Stopwatch.GetTimestamp());
+            var now = System.Diagnostics.Stopwatch.GetTimestamp();
+            _latestCollisionBanLines = new WorldParcelBanLines(parcel.Bitmap, origin, banned, usePassList, now);
+            var shown = WorldParcelBanLines.OnCollisionReply(WorldBanLinesMode, RenderBanLines, _latestCollisionBanLines, now);
+            if (ReferenceEquals(shown, RenderBanLines) == false)
+            {
+                RenderBanLines = shown;
+            }
+
             DiagnosticsHub.Record("parcel", "Parcel collision walls received.", new
             {
                 regionHandle = collision.RegionHandle.ToString("X16"),
@@ -883,7 +929,28 @@ namespace LibFopSLop.Avalonia.ViewModels
                 usePassList,
                 origin = new[] { origin.X, origin.Y, origin.Z },
                 bitmapBytes = parcel.Bitmap.Length,
+                mode = WorldBanLinesMode.ToString(),
+                shown = shown is not null,
             });
+        }
+
+        // The last collision reply's walls; On collision shows them when the simulator refuses entry.
+        private WorldParcelBanLines? _latestCollisionBanLines;
+
+        private void ShowBanLinesForRefusedEntry()
+        {
+            var shown = WorldParcelBanLines.OnEntryRefused(
+                WorldBanLinesMode,
+                RenderBanLines,
+                _latestCollisionBanLines,
+                System.Diagnostics.Stopwatch.GetTimestamp());
+            if (ReferenceEquals(shown, RenderBanLines))
+            {
+                return;
+            }
+
+            RenderBanLines = shown;
+            DiagnosticsHub.Record("parcel", "Ban lines shown for refused entry.", new { mode = WorldBanLinesMode.ToString() });
         }
 
         /// <summary>

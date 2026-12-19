@@ -663,6 +663,13 @@ public sealed class WorldMeshPickerTests
         Assert.True(WorldMeshPicker.TryPickSurface(mesh, behind, out var behindVisible));
         Assert.False(behindTransparent.Transparent);
         Assert.Equal(behindVisible, behindTransparent);
+
+        // A selectable reflection probe is picked transparent even by a visible pick
+        // (llspatialpartition.cpp:3766); other objects keep the visible rule.
+        Assert.True(WorldMeshPicker.TryPickSurface(mesh, ray, out var probe, alwaysPickTransparent: id => id == nearId));
+        Assert.Equal(nearId, probe.ObjectId);
+        Assert.True(WorldMeshPicker.TryPickSurface(mesh, ray, out var notProbe, alwaysPickTransparent: id => id == farId));
+        Assert.Equal(farId, notProbe.ObjectId);
     }
 
     [Theory]

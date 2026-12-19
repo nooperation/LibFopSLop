@@ -377,7 +377,7 @@ namespace LibFopSLop.Avalonia.Controls
             if (state is null
                 || _banLineProgram == 0
                 || state.Bitmap.Length < (WorldParcelBanLines.GridEdge * WorldParcelBanLines.GridEdge) / 8
-                || Stopwatch.GetElapsedTime(state.ReceivedTimestamp).TotalSeconds > WorldParcelBanLines.VisibleSeconds)
+                || state.IsVisibleAt(Stopwatch.GetTimestamp()) == false)
             {
                 return;
             }

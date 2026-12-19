@@ -32,6 +32,11 @@ namespace LibFopSLop.Avalonia.World
         /// True when the screen-space projection of an object's unit bounding box transformed by
         /// <paramref name="renderTransform"/> overlaps the drag rectangle. Rectangle corners are in
         /// viewport pixels with Y growing downward, the same space as pointer positions.
+        /// With <paramref name="requireAllCorners"/> (Select By Surrounding on: RectangleSelectInclusive, the official
+        /// default, is passed as all_verts) every box corner must be in front of the eye and inside the rectangle, the
+        /// box-corner form of LLViewerCamera::areVertsVisible(all_verts) (llviewercamera.cpp:723-780,
+        /// llglsandbox.cpp:163,221). Box corners enclose the vertices, so this is slightly stricter than the official
+        /// per-vertex test for rounded prims.
         /// </summary>
         public static bool IntersectsBox(
             Matrix4x4 renderTransform,
@@ -39,7 +44,8 @@ namespace LibFopSLop.Avalonia.World
             float width,
             float height,
             Vector2 dragStart,
-            Vector2 dragEnd)
+            Vector2 dragEnd,
+            bool requireAllCorners = false)
         {
             if (width <= 0f || height <= 0f)
             {
@@ -86,6 +92,24 @@ namespace LibFopSLop.Avalonia.World
             var right = MathF.Max(dragStart.X, dragEnd.X);
             var top = MathF.Min(dragStart.Y, dragEnd.Y);
             var bottom = MathF.Max(dragStart.Y, dragEnd.Y);
+            if (requireAllCorners)
+            {
+                if (cornerCount != 8)
+                {
+                    return false;
+                }
+
+                for (var index = 0; index < 8; index++)
+                {
+                    var corner = corners[index];
+                    if (corner.X < left || corner.X > right || corner.Y < top || corner.Y > bottom)
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            }
 
             // Cheap reject before the exact separating-axis test.
             var minimumX = float.PositiveInfinity;

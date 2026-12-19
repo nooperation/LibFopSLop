@@ -11,6 +11,10 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             var details = item.Details;
             Name = string.IsNullOrWhiteSpace(details.Item.Name) ? "(unnamed)" : details.Item.Name;
+            ItemId = details.Item.Id;
+            IsScript = details.Item.InventoryType == 10;
+            Runtime = item.Runtime;
+            Running = item.Running;
             Kind = InventoryText.AssetKind(details.Item.AssetType, details.Item.InventoryType);
             ItemIdText = details.Item.Id.ToString("D");
             AssetIdText = details.AssetId is { } asset && asset != Guid.Empty ? asset.ToString("D") : "Not reported";
@@ -40,6 +44,13 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         public string Name { get; }
+        public Guid ItemId { get; }
+
+        /// <summary>An LSL script (inventory type 10): double-click opens it in the in-object script editor.</summary>
+        public bool IsScript { get; }
+
+        public string? Runtime { get; }
+        public bool? Running { get; }
         public string Kind { get; }
         public string ItemIdText { get; }
         public string AssetIdText { get; }
@@ -77,6 +88,8 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public string Title => $"Contents — {_objectName}";
         public string ObjectIdText => _objectId.ToString("D");
+        public Guid ObjectId => _objectId;
+        public string ObjectName => _objectName;
         public ObservableCollection<ObjectContentsItemViewModel> Items { get; } = [];
         public AsyncRelayCommand RefreshCommand { get; }
 

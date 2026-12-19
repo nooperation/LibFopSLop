@@ -205,7 +205,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _owner = owner;
             SelectedNodes.CollectionChanged += (_, _) => OnSelectedNodesChanged();
             RefreshCommand = new AsyncRelayCommand(InitializeAsync, () => !IsBusy, ReportError);
-            NewFolderCommand = new AsyncRelayCommand(NewFolderAsync, () => CanCreateInSelectedFolder, ReportError);
+            NewFolderCommand = new AsyncRelayCommand(NewFolderAsync, () => IsFolderCreateDestination(SelectedFolderForCreate), ReportError);
             NewNotecardCommand = new AsyncRelayCommand(NewNotecardAsync, () => CanCreateInSelectedFolder, ReportError);
             NewScriptCommand = new AsyncRelayCommand(NewScriptAsync, () => CanCreateInSelectedFolder, ReportError);
             PurgeTrashCommand = new AsyncRelayCommand(PurgeTrashAsync, () => _owner.IsConnected && !IsBusy, ReportError);
@@ -228,6 +228,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             RenameSelectedCommand = new AsyncRelayCommand(RenameSelectedAsync, CanRenameSelected, ReportError);
             TrashSelectedCommand = new AsyncRelayCommand(TrashSelectedAsync, () => TrashTargets().Count > 0, ReportError);
             PurgeSelectedCommand = new AsyncRelayCommand(PurgeSelectedAsync, () => PurgeTargets().Count > 0, ReportError);
+            RestoreSelectedCommand = new AsyncRelayCommand(RestoreSelectedAsync, () => RestoreTargets().Count > 0, ReportError);
+            PurgeLostAndFoundCommand = new AsyncRelayCommand(PurgeLostAndFoundAsync, () => _owner.IsConnected && !IsBusy, ReportError);
             TakeOffSelectedCommand = new AsyncRelayCommand(TakeOffSelectedAsync, () => TakeOffTargets().Count > 0, ReportError);
             MoveSelectedCommand = new AsyncRelayCommand(MoveSelectedAsync, CanMoveSelected, ReportError);
             CopySelectedCommand = new AsyncRelayCommand(CopySelectedAsync, CanMoveSelected, ReportError);
@@ -236,8 +238,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             PropertiesSelectedCommand = new AsyncRelayCommand(PropertiesSelectedAsync, () => SelectedNode is { IsItem: true }, ReportError);
             ExpandLoadedCommand = new RelayCommand(ExpandLoaded);
             CollapseAllCommand = new RelayCommand(CollapseAll);
-            WearFolderReplaceCommand = new AsyncRelayCommand(WearFolderReplaceAsync, () => IsSelectedSavedOutfit, ReportError);
-            WearFolderAddCommand = new AsyncRelayCommand(WearFolderAddAsync, () => IsSelectedSavedOutfit, ReportError);
+            WearFolderReplaceCommand = new AsyncRelayCommand(WearFolderReplaceAsync, () => IsOutfitSource(SelectedNode), ReportError);
+            WearFolderAddCommand = new AsyncRelayCommand(WearFolderAddAsync, () => IsOutfitSource(SelectedNode) && SelectedNode!.PreferredType != SavedOutfitFolderType, ReportError);
+            TakeOffFolderCommand = new AsyncRelayCommand(TakeOffFolderAsync, () => CanTakeOffFolder(SelectedNode), ReportError);
+            NewOutfitFolderCommand = new AsyncRelayCommand(NewOutfitFolderAsync, () => _owner.IsConnected, ReportError);
+            SaveOutfitAsCommand = new AsyncRelayCommand(SaveOutfitAsAsync, () => _owner.IsConnected, ReportError);
+
             RefreshOutfitCommand = new AsyncRelayCommand(RefreshOutfitAsync, () => _owner.IsConnected && !IsOutfitBusy, ReportError);
             TakeOffOutfitCommand = new AsyncRelayCommand(TakeOffOutfitAsync, () => SelectedOutfitEntry is not null && !IsOutfitBusy, ReportError);
             ReplaceOutfitCommand = new AsyncRelayCommand(ReplaceOutfitAsync, () => SelectedOutfitEntry is not null && CanReplaceWithSelectedItem && !IsOutfitBusy, ReportError);
@@ -304,7 +310,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 ? $"{SelectedOutfitEntry.Name}. {SelectedOutfitEntry.KindText}."
                 : $"{SelectedOutfitEntry.Name}. {SelectedOutfitEntry.KindText}, {SelectedOutfitEntry.WornDetail}.";
 
-        public bool CanCreateInSelectedFolder => SelectedFolderForCreate is { Source: InventorySource.Personal };
+        public bool CanCreateInSelectedFolder => IsCreateDestination(SelectedFolderForCreate);
 
         public bool IsSelectedSavedOutfit => SelectedNode is
         {
@@ -465,6 +471,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 {
                     RefreshCommand.RaiseCanExecuteChanged();
                     PurgeTrashCommand.RaiseCanExecuteChanged();
+                    PurgeLostAndFoundCommand.RaiseCanExecuteChanged();
                 }
             }
         }
@@ -586,6 +593,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             RemoveFavoriteCommand.RaiseCanExecuteChanged();
             TrashSelectedCommand.RaiseCanExecuteChanged();
             PurgeSelectedCommand.RaiseCanExecuteChanged();
+            RestoreSelectedCommand.RaiseCanExecuteChanged();
             CopyClipboardCommand.RaiseCanExecuteChanged();
             CutClipboardCommand.RaiseCanExecuteChanged();
             TakeOffSelectedCommand.RaiseCanExecuteChanged();
@@ -806,6 +814,168 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 Status = status;
                 _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+            }
+        }
+
+        /// <summary>Trashed items and folders Restore Item can move back (links excluded: Trash removes them outright).</summary>
+        public IReadOnlyList<InventoryTreeNodeViewModel> RestoreTargets() =>
+            SelectionTargets().Where(node => IsPurgeTarget(node) && node.IsLink == false && node.IsFolderLink == false).ToList();
+
+        public AsyncRelayCommand RestoreSelectedCommand { get; }
+
+        /// <summary>
+        /// The system folder Restore Item sends a row to. An item goes to the folder for its asset type, and a snapshot to the
+        /// Photo Album (LLItemBridge::restoreItem, llinventorybridge.cpp:1955-1969; assetTypeToFolderType is the identity,
+        /// llfoldertype.cpp:209-216). A folder's type is AT_CATEGORY, which maps to FT_ROOT_INVENTORY, so it goes to the root
+        /// (LLFolderBridge::restoreItem, :3886-3897). A missing system folder also falls back to the root.
+        /// </summary>
+        public static int RestoreFolderType(InventoryTreeNodeViewModel node)
+        {
+            if (node.IsFolder)
+            {
+                return RootFolderType;
+            }
+
+            if (node.Item?.InventoryType == SnapshotInventoryType)
+            {
+                return SnapshotFolderType;
+            }
+
+            return node.Item?.AssetType ?? RootFolderType;
+        }
+
+        private const int RootFolderType = 8;
+        private const int SnapshotInventoryType = 15;
+        private const int SnapshotFolderType = 15;
+        private const int LostAndFoundFolderType = 16;
+
+        private InventoryTreeNodeViewModel? FindRestoreDestination(InventoryTreeNodeViewModel node)
+        {
+            if (Roots.FirstOrDefault(root => root.Source == InventorySource.Personal) is not { } root)
+            {
+                return null;
+            }
+
+            var type = RestoreFolderType(node);
+            return type == RootFolderType || type == 14
+                ? root
+                : root.Subfolders.FirstOrDefault(folder => folder.PreferredType == type) ?? root;
+        }
+
+        private async Task RestoreSelectedAsync()
+        {
+            var targets = RestoreTargets();
+            if (_owner.Client is not { } client || targets.Count == 0)
+            {
+                return;
+            }
+
+            // Rows below a restored folder in the same set travel with it.
+            var folderIds = targets.Where(node => node.IsFolder).Select(node => node.Id).ToHashSet();
+            targets = targets.Where(node => HasAncestorIn(node, folderIds) == false).ToList();
+            var restored = 0;
+            var touched = new List<InventoryTreeNodeViewModel>();
+            string? lastDestination = null;
+            try
+            {
+                foreach (var node in targets)
+                {
+                    if (FindRestoreDestination(node) is not { } destination)
+                    {
+                        continue;
+                    }
+
+                    var parent = node.ParentFolder;
+                    if (node.IsFolder)
+                    {
+                        // Do not restamp children on restore.
+                        await client.Inventory.MoveFolderAsync(node.Id, destination.Id, stamp: false, _owner.SessionToken).ConfigureAwait(true);
+                        MoveFolderNode(node, destination);
+                    }
+                    else
+                    {
+                        // MoveInventoryItem restamps only when the destination is Trash.
+                        await client.Inventory.MoveItemAsync(node.Id, destination.Id, _owner.SessionToken).ConfigureAwait(true);
+                    }
+
+                    restored++;
+                    lastDestination = destination.Name;
+                    foreach (var folder in new[] { parent, destination })
+                    {
+                        if (folder is not null && touched.Contains(folder) == false)
+                        {
+                            touched.Add(folder);
+                        }
+                    }
+                }
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+
+            if (restored > 0)
+            {
+                var status = targets.Count == 1 ? $"Restored {targets[0].Name} to {lastDestination}." : $"Restored {restored} of {targets.Count} items.";
+                SelectedNodes.Clear();
+                SelectedNode = touched[0];
+                foreach (var folder in touched)
+                {
+                    if (folder.IsLoaded == true)
+                    {
+                        await ReloadFolderAsync(folder).ConfigureAwait(true);
+                    }
+                }
+
+                Status = status;
+                _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+            }
+        }
+
+        public AsyncRelayCommand PurgeLostAndFoundCommand { get; }
+
+        /// <summary>Inventory.EmptyLostAndFound with the ConfirmEmptyLostAndFound question (llinventorypanel.cpp:184).</summary>
+        private async Task PurgeLostAndFoundAsync()
+        {
+            if (_owner.Client is not { } client || _owner.ConfirmAsync is null)
+            {
+                return;
+            }
+
+            var folder = Roots.FirstOrDefault(root => root.Source == InventorySource.Personal)?
+                .Subfolders.FirstOrDefault(child => child.PreferredType == LostAndFoundFolderType);
+            if (folder is null)
+            {
+                Status = "The Lost And Found folder was not found.";
+                return;
+            }
+
+            var confirmed = await _owner.ConfirmAsync(
+                "Empty Lost And Found?",
+                "Are you sure you want to permanently delete the contents of your Lost And Found folder?").ConfigureAwait(true);
+            if (confirmed == false)
+            {
+                return;
+            }
+
+            try
+            {
+                await client.Inventory.PurgeLostAndFoundAsync(_owner.SessionToken).ConfigureAwait(true);
+                foreach (var child in folder.Subfolders.ToArray())
+                {
+                    RemoveFolderNode(child);
+                }
+
+                Status = "Lost And Found emptied.";
+                _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+                if (folder.IsLoaded == true)
+                {
+                    await ReloadFolderAsync(folder).ConfigureAwait(true);
+                }
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
             }
         }
 
@@ -1099,6 +1269,159 @@ namespace LibFopSLop.Avalonia.ViewModels
         public RelayCommand CollapseAllCommand { get; }
         public AsyncRelayCommand WearFolderReplaceCommand { get; }
         public AsyncRelayCommand WearFolderAddCommand { get; }
+        public AsyncRelayCommand TakeOffFolderCommand { get; }
+        public AsyncRelayCommand NewOutfitFolderCommand { get; }
+        public AsyncRelayCommand SaveOutfitAsCommand { get; }
+
+        private const int SavedOutfitFolderType = 47;
+        private const int MyOutfitsFolderType = 48;
+
+        /// <summary>
+        /// Replace current outfit / Add folder items: any personal, non-system folder outside Trash (LLFolderBridge::
+        /// buildContextMenu, llinventorybridge.cpp:4862-4884, "Only enable add/replace outfit for non-system folders").
+        /// Upstream also needs wearable contents; the library reads the tree and an empty folder changes nothing.
+        /// </summary>
+        public static bool IsOutfitSource(InventoryTreeNodeViewModel? node) =>
+            node is { IsFolder: true, IsFolderLink: false, Source: InventorySource.Personal, IsRoot: false, IsInTrash: false }
+            && IsProtectedFolderType(node.PreferredType) == false;
+
+        /// <summary>
+        /// Take off folder items: every personal folder outside Trash and the Current Outfit folder itself
+        /// (llinventorybridge.cpp:4885-4895). The root is left out: upstream warns it would strip everything.
+        /// </summary>
+        public static bool CanTakeOffFolder(InventoryTreeNodeViewModel? node) =>
+            node is { IsFolder: true, IsFolderLink: false, Source: InventorySource.Personal, IsRoot: false, IsInTrash: false, IsTrash: false }
+            && node.PreferredType != CurrentOutfitFolderType;
+
+        private async Task TakeOffFolderAsync()
+        {
+            if (_owner.Client is not { } client || SelectedNode is not { IsFolder: true } folder)
+            {
+                return;
+            }
+
+            try
+            {
+                var result = await client.Appearance.TakeOffFolderAsync(folder.Id, _owner.SessionToken).ConfigureAwait(true);
+                await ApplyOutfitWithResolutionAsync(result.CurrentOutfit).ConfigureAwait(true);
+                Status = result.LinksChanged ? $"Took off the items in {folder.Name}." : $"Nothing in {folder.Name} was worn.";
+                _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        /// <summary>New Outfit on My Outfits: an empty outfit folder with the official default name, selected afterwards.</summary>
+        private async Task NewOutfitFolderAsync()
+        {
+            if (_owner.Client is not { } client)
+            {
+                return;
+            }
+
+            try
+            {
+                var created = await client.Appearance.CreateOutfitFolderAsync(cancellationToken: _owner.SessionToken).ConfigureAwait(true);
+                await ShowCreatedOutfitFolderAsync(created).ConfigureAwait(true);
+                Status = $"Created outfit folder {created.Name}.";
+                _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        /// <summary>
+        /// Save outfit as (LLPanelOutfitsInventory::onSaveCommit, llpaneloutfitsinventory.cpp:201-215 →
+        /// LLAppearanceMgr::makeNewOutfitLinks): a new My Outfits folder holding links to the worn items, set as the base.
+        /// </summary>
+        private async Task SaveOutfitAsAsync()
+        {
+            if (_owner.Client is not { } client)
+            {
+                return;
+            }
+
+            var name = (await PromptAsync("Save outfit as", "Outfit name").ConfigureAwait(true))?.Trim();
+            if (string.IsNullOrEmpty(name))
+            {
+                return;
+            }
+
+            try
+            {
+                var result = await client.Appearance.SaveCurrentOutfitAsAsync(name, _owner.SessionToken).ConfigureAwait(true);
+                await ApplyOutfitWithResolutionAsync(result.CurrentOutfit.CurrentOutfit).ConfigureAwait(true);
+                await ShowCreatedOutfitFolderAsync(result.SavedOutfit.Folder).ConfigureAwait(true);
+                Status = $"Saved outfit {result.SavedOutfit.Folder.Name} with {result.SavedOutfit.Links.Count} items.";
+                _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        private async Task ShowCreatedOutfitFolderAsync(InventoryFolder created)
+        {
+            var parent = Roots.FirstOrDefault(root => root.Source == InventorySource.Personal)?
+                .Subfolders.FirstOrDefault(folder => folder.PreferredType == MyOutfitsFolderType);
+            if (parent is null)
+            {
+                return;
+            }
+
+            if (FindFolder(created.Id) is null)
+            {
+                AddSubfolderIndexed(parent, InventoryTreeNodeViewModel.Folder(
+                    this, created.Id, parent.Id, created.Name, InventorySource.Personal, created.PreferredType, parent, created.Version));
+            }
+
+            if (parent.IsLoaded == true)
+            {
+                await ReloadFolderAsync(parent).ConfigureAwait(true);
+            }
+
+            if (FindFolder(created.Id) is { } row)
+            {
+                ExpandAncestors(row);
+                // The tree's two-way SelectedItem resets a row it has not realized yet, so select after one layout pass.
+                await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+                SelectedNodes.Clear();
+                SelectedNode = row;
+            }
+        }
+
+        /// <summary>
+        /// Copy outfit list to clipboard on the Current Outfit folder: its direct entries' names, one per line, no trailing
+        /// newline (LLFolderBridge::copyOutfitToClipboard, llinventorybridge.cpp:3801-3830).
+        /// </summary>
+        public async Task<string?> BuildOutfitListTextAsync()
+        {
+            if (_owner.Client is not { } client)
+            {
+                return null;
+            }
+
+            try
+            {
+                var contents = await client.Appearance.FetchCurrentOutfitAsync(_owner.SessionToken).ConfigureAwait(true);
+                var names = contents.Items.Select(item => item.Name).Concat(contents.Links.Select(link => link.Name));
+                LastOutfitListText = string.Join("\n", names);
+                return LastOutfitListText;
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+                return null;
+            }
+        }
+
+        /// <summary>The text the last Copy outfit list produced (diagnostics).</summary>
+        public string? LastOutfitListText { get; private set; }
         public AsyncRelayCommand RefreshOutfitCommand { get; }
         public AsyncRelayCommand TakeOffOutfitCommand { get; }
 
@@ -3307,23 +3630,42 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return true;
             }
 
-            Guid parentId;
-            if (_owner.InventoryCache.TryGetItem(source, targetId, out var cached))
+            InventoryTreeNodeViewModel? item = null;
+            var hasCached = _owner.InventoryCache.TryGetItem(source, targetId, out var cached);
+            if (hasCached)
             {
-                parentId = cached.ParentId;
+                item = await RevealInFolderAsync(cached.ParentId, source, targetId).ConfigureAwait(true);
             }
-            else
+
+            if (item is null)
             {
+                // No cache row, or a stale one: an item moved since it was cached (Trash, Restore, a move elsewhere)
+                // still names its old folder, so ask the service for the current parent.
                 var details = await client.Inventory
                     .FetchItemDetailsAsync(targetId, source, _owner.SessionToken)
                     .ConfigureAwait(true);
-                parentId = details.Item.ParentId;
+                if (hasCached == false || details.Item.ParentId != cached.ParentId)
+                {
+                    item = await RevealInFolderAsync(details.Item.ParentId, source, targetId).ConfigureAwait(true);
+                }
             }
 
+            if (item is null)
+            {
+                return false;
+            }
+
+            ApplyFilter();
+            SelectedNode = item;
+            return true;
+        }
+
+        private async Task<InventoryTreeNodeViewModel?> RevealInFolderAsync(Guid parentId, InventorySource source, Guid targetId)
+        {
             var folder = FindFolderNode(parentId, source);
             if (folder is null)
             {
-                return false;
+                return null;
             }
 
             ExpandAncestors(folder);
@@ -3355,14 +3697,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
             }
 
-            if (item is null)
-            {
-                return false;
-            }
-
-            ApplyFilter();
-            SelectedNode = item;
-            return true;
+            return item;
         }
 
         private InventoryTreeNodeViewModel? FindFolderNode(Guid folderId, InventorySource source)
@@ -4123,6 +4458,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             PropertiesSelectedCommand.RaiseCanExecuteChanged();
             WearFolderReplaceCommand.RaiseCanExecuteChanged();
             WearFolderAddCommand.RaiseCanExecuteChanged();
+            TakeOffFolderCommand.RaiseCanExecuteChanged();
             ReplaceOutfitCommand.RaiseCanExecuteChanged();
         }
 

@@ -65,6 +65,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             var previous = _lastHealth;
             _lastHealth = health.Health;
+            SetParcelIconHealth(health.Health);
             if (previous - health.Health > HealthReductionSoundThreshold)
             {
                 PlayUiSoundEvent(IsAvatarFemaleForMotions(SelfId) ? SoundIds.UiHealthReductionFemale : SoundIds.UiHealthReductionMale, "health");

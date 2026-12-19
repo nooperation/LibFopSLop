@@ -14,6 +14,8 @@ namespace LibFopSLop.Client
         private uint _avatarParentId;
         private uint? _avatarSequence;
         private Vector3? _avatarPosition;
+        // The seat-relative ObjectUpdate position while parented (LLViewerObject's local position under a seat).
+        private Vector3? _avatarSeatOffset;
         private AvatarMotionSnapshot? _avatarMotion;
         private float _hoverHeight;
 
@@ -64,11 +66,13 @@ namespace LibFopSLop.Client
                 _avatarSequence = packet.Sequence;
                 if (avatar.ParentId == 0)
                 {
+                    _avatarSeatOffset = null;
                     UpdateAvatarPosition(login.RegionHandle, avatar.Position);
                     UpdateAvatarMotion(login.RegionHandle, avatar);
                 }
                 else
                 {
+                    _avatarSeatOffset = avatar.Position;
                     Volatile.Write(ref _avatarMotion, null);
                 }
             }
@@ -169,6 +173,17 @@ namespace LibFopSLop.Client
                 if (_avatarPosition is not { } position || _login is not { } login)
                 {
                     return null;
+                }
+
+                // Seated, the avatar is where the seat puts it, as LLViewerObject::getPositionAgent composes a
+                // child's local position through its parent. The last standing position stayed behind before,
+                // which drew a seated self (and its camera) at the spot the sit started from.
+                if (_avatarParentId is var parent and not 0
+                    && _avatarSeatOffset is { } offset
+                    && Objects.TryGetObjectByLocalId(login.RegionHandle, parent, out var seat)
+                    && Objects.TryGetWorldTransform(seat.Id, out var seatPosition, out var seatRotation))
+                {
+                    return new AvatarLocation(login.RegionHandle, seatPosition + Vector3.Transform(offset, seatRotation));
                 }
 
                 return new AvatarLocation(login.RegionHandle, position);

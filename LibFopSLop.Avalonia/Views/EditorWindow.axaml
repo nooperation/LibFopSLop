@@ -11,41 +11,138 @@
         WindowStartupLocation="CenterOwner"
         Background="{DynamicResource ViewerWindowBackground}"
         AutomationProperties.Name="Notecard or script editor">
-  <DockPanel Margin="18">
-    <StackPanel DockPanel.Dock="Top" Spacing="4" Margin="0,0,0,10">
-      <TextBlock Text="{Binding ItemName}" FontSize="22" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
-      <StackPanel Orientation="Horizontal" Spacing="14">
-        <TextBlock Text="{Binding Status}" Classes="muted"
-                   AutomationProperties.LiveSetting="Polite"
-                   AutomationProperties.Name="Editor status" />
-        <TextBlock Text="Script" Classes="muted" IsVisible="{Binding IsScript}" />
+  <Window.Styles>
+    <!-- A search match stays highlighted while the search box has focus (LLTextEditor draws its selection unfocused). -->
+    <Style Selector="TextBox#EditorText /template/ TextPresenter">
+      <Setter Property="SelectionBrush" Value="{DynamicResource ViewerSelectionBackground}" />
+      <Setter Property="SelectionForegroundBrush" Value="{DynamicResource ViewerForeground}" />
+    </Style>
+  </Window.Styles>
+  <DockPanel>
+    <!-- LLScriptEdCore's File and Edit menus (panel_script_ed.xml:43-133). -->
+    <Menu DockPanel.Dock="Top" IsVisible="{Binding IsScript}" AutomationProperties.Name="Script editor menu">
+      <MenuItem Header="_File">
+        <MenuItem Header="Save" InputGesture="Ctrl+S" Command="{Binding SaveCommand}" />
+        <MenuItem Header="Revert All Changes" Command="{Binding ReloadCommand}" />
+        <Separator />
+        <MenuItem Header="Load from file..." Click="OnLoadFromFileClick" />
+        <MenuItem Header="Save to file..." Click="OnSaveToFileClick" />
+      </MenuItem>
+      <MenuItem Header="_Edit">
+        <MenuItem Header="Undo" InputGesture="Ctrl+Z" Click="OnUndoClick" />
+        <MenuItem Header="Redo" InputGesture="Ctrl+Y" Click="OnRedoClick" />
+        <Separator />
+        <MenuItem Header="Cut" InputGesture="Ctrl+X" Click="OnCutClick" />
+        <MenuItem Header="Copy" InputGesture="Ctrl+C" Click="OnCopyClick" />
+        <MenuItem Header="Paste" InputGesture="Ctrl+V" Click="OnPasteClick" />
+        <Separator />
+        <MenuItem Header="Select All" InputGesture="Ctrl+A" Click="OnSelectAllClick" />
+        <MenuItem Header="Deselect" Click="OnDeselectClick" />
+        <Separator />
+        <MenuItem Header="Search / Replace..." InputGesture="Ctrl+F" Click="OnOpenSearchClick" />
+        <MenuItem Header="Go to line..." Click="OnOpenGotoClick" />
+      </MenuItem>
+    </Menu>
+
+    <DockPanel Margin="18,12,18,18">
+      <StackPanel DockPanel.Dock="Top" Spacing="4" Margin="0,0,0,10">
+        <TextBlock Text="{Binding ItemName}" FontSize="22" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
+        <StackPanel Orientation="Horizontal" Spacing="14">
+          <TextBlock Text="{Binding Status}" Classes="muted"
+                     AutomationProperties.LiveSetting="Polite"
+                     AutomationProperties.Name="Editor status" />
+          <TextBlock Text="Script" Classes="muted" IsVisible="{Binding IsScript}" />
+        </StackPanel>
+        <ProgressBar IsIndeterminate="True"
+                     IsVisible="{Binding IsBusy}"
+                     Height="6"
+                     Margin="0,2,0,2"
+                     AutomationProperties.Name="Loading notecard or script" />
+        <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" Classes="error"
+                   TextWrapping="Wrap"
+                   AutomationProperties.LiveSetting="Assertive"
+                   AutomationProperties.Name="Editor error" />
+
+        <!-- compile_target combo for every script; Running and Reset for a script inside an object (LLLiveLSLEditor). -->
+        <StackPanel Orientation="Horizontal" Spacing="12" IsVisible="{Binding IsScript}">
+          <ComboBox ItemsSource="{Binding CompileTargets}" SelectedItem="{Binding CompileTarget}" MinWidth="230"
+                    AutomationProperties.Name="Compile target" />
+          <CheckBox Content="Running" IsChecked="{Binding IsRunning}" IsVisible="{Binding IsLive}" IsEnabled="{Binding !IsBusy}"
+                    AutomationProperties.HelpText="Starts or stops the script in the object now; a save keeps this state." />
+          <Button Content="Reset" Command="{Binding ResetCommand}" IsVisible="{Binding IsLive}"
+                  AutomationProperties.Name="Reset the script" />
+        </StackPanel>
+
+        <!-- LLFloaterScriptSearch (floater_script_search.xml), docked in the editor instead of a dependent floater. -->
+        <Border Classes="panel" Padding="8" IsVisible="{Binding IsSearchOpen}">
+          <Grid ColumnDefinitions="Auto,*,Auto" RowDefinitions="Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="8">
+            <TextBlock Text="Search" VerticalAlignment="Center" />
+            <TextBox x:Name="SearchBox" Grid.Column="1" Text="{Binding SearchText}" KeyDown="OnSearchBoxKeyDown"
+                     AutomationProperties.Name="Search for" />
+            <TextBlock Grid.Row="1" Text="Replace" VerticalAlignment="Center" />
+            <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding ReplaceText}" AutomationProperties.Name="Replace with" />
+            <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" Spacing="8">
+              <CheckBox Content="Case Insensitive" IsChecked="{Binding CaseInsensitive}" />
+              <Button Content="Search" Click="OnSearchClick" />
+              <Button Content="Replace" Click="OnReplaceClick" />
+              <Button Content="Replace All" Click="OnReplaceAllClick" />
+            </StackPanel>
+            <Button Grid.Column="2" Content="Close" Click="OnCloseSearchClick" AutomationProperties.Name="Close search" />
+          </Grid>
+        </Border>
+
+        <!-- LLFloaterGotoLine (floater_goto_line.xml). -->
+        <Border Classes="panel" Padding="8" IsVisible="{Binding IsGotoOpen}">
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <TextBlock Text="Go to line" VerticalAlignment="Center" />
+            <TextBox x:Name="GotoBox" Width="120" Text="{Binding GotoLineText}" KeyDown="OnGotoBoxKeyDown"
+                     AutomationProperties.Name="Line number" />
+            <Button Content="OK" Click="OnGotoClick" />
+            <Button Content="Close" Click="OnCloseGotoClick" AutomationProperties.Name="Close go to line" />
+          </StackPanel>
+        </Border>
       </StackPanel>
-      <ProgressBar IsIndeterminate="True"
-                   IsVisible="{Binding IsBusy}"
-                   Height="6"
-                   Margin="0,2,0,2"
-                   AutomationProperties.Name="Loading notecard or script" />
-      <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" Classes="error"
-                 TextWrapping="Wrap"
-                 AutomationProperties.LiveSetting="Assertive"
-                 AutomationProperties.Name="Editor error" />
-    </StackPanel>
 
-    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,10,0,0">
-      <Button Content="Reload" Command="{Binding ReloadCommand}" />
-      <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="90" />
-      <Button Content="Save" Command="{Binding SaveCommand}" MinWidth="100"
-              IsVisible="{Binding CanSave}" />
-    </StackPanel>
+      <Grid DockPanel.Dock="Bottom" ColumnDefinitions="Auto,*,Auto" Margin="0,10,0,0">
+        <TextBlock Text="{Binding CursorText}" Classes="muted" VerticalAlignment="Center"
+                   AutomationProperties.Name="Cursor position" />
+        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
+          <Button Content="Reload" Command="{Binding ReloadCommand}" />
+          <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="90" />
+          <Button Content="Save" Command="{Binding SaveCommand}" MinWidth="100"
+                  IsVisible="{Binding CanSave}" />
+        </StackPanel>
+      </Grid>
 
-    <TextBox Text="{Binding Text, Mode=TwoWay}"
-             AcceptsReturn="True"
-             AcceptsTab="True"
-             TextWrapping="NoWrap"
-             FontFamily="Consolas, Cascadia Mono, monospace"
-             ScrollViewer.HorizontalScrollBarVisibility="Auto"
-             ScrollViewer.VerticalScrollBarVisibility="Auto"
-             AutomationProperties.Name="Notecard or script text"
-             AutomationProperties.HelpText="Edit the item text. Save writes it back to your inventory." />
+      <Grid x:Name="TextGrid" RowDefinitions="*,Auto,Auto">
+        <TextBox x:Name="EditorText"
+                 Text="{Binding Text, Mode=TwoWay}"
+                 AcceptsReturn="True"
+                 AcceptsTab="True"
+                 TextWrapping="NoWrap"
+                 FontFamily="Consolas, Cascadia Mono, monospace"
+                 ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                 ScrollViewer.VerticalScrollBarVisibility="Auto"
+                 AutomationProperties.Name="Notecard or script text"
+                 AutomationProperties.HelpText="Edit the item text. Save writes it back to your inventory." />
+        <GridSplitter Grid.Row="1" Height="6" ResizeDirection="Rows" IsVisible="{Binding IsScript}"
+                      Background="{DynamicResource ViewerPanelBorder}" Margin="0,4"
+                      AutomationProperties.Name="Resize the text and the error list" />
+        <!-- mErrorList: compiler messages; a row with a position jumps there (onErrorList). -->
+        <Panel Grid.Row="2" Height="120" IsVisible="{Binding IsScript}">
+          <ListBox x:Name="ErrorList" ItemsSource="{Binding Errors}" SelectionChanged="OnErrorSelected"
+                   AutomationProperties.Name="Compiler messages"
+                   AutomationProperties.HelpText="Select a message to move the cursor to its line and column.">
+            <ListBox.ItemTemplate>
+              <DataTemplate x:DataType="vm:ScriptErrorRow">
+                <TextBlock Text="{Binding Text}" FontFamily="Consolas, Cascadia Mono, monospace" TextWrapping="Wrap" />
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+          <TextBlock Text="{Binding CompileStatus}" Classes="muted" Margin="10,8" IsHitTestVisible="False"
+                     AutomationProperties.LiveSetting="Polite" AutomationProperties.Name="Compile result" />
+        </Panel>
+      </Grid>
+    </DockPanel>
   </DockPanel>
 </Window>

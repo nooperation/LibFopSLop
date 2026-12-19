@@ -276,6 +276,8 @@ namespace LibFopSLop.Avalonia.Services
                     ("GET", "/hover") => HoverResponse(),
                     ("GET", "/lookat") => JsonResponse(200, new
                     {
+                        // What our own effect currently sends (after timeouts), and every retained row.
+                        sent = _viewModel.Client?.Effects.LookAtTarget.ToString(),
                         rows = _viewModel.CaptureLookAtStates().Select(row => new
                         {
                             avatarId = row.AvatarId,
@@ -283,6 +285,7 @@ namespace LibFopSLop.Avalonia.Services
                             targetType = row.TargetType,
                             usesObjectTarget = row.UsesObjectTarget,
                             hasHeadMotion = row.HasHeadMotion,
+                            offset = new[] { row.Offset.X, row.Offset.Y, row.Offset.Z },
                         }).ToArray(),
                     }),
                     ("GET", "/inventory") => await InventoryResponseAsync(request.Query, token).ConfigureAwait(false),
@@ -340,6 +343,26 @@ namespace LibFopSLop.Avalonia.Services
                 {
                     error = exception.Message,
                     type = exception.GetType().Name,
+                    // Grid/object failures carry the reason in their own fields, not the message.
+                    code = exception switch
+                    {
+                        GridException grid => grid.Code.ToString(),
+                        ObjectException objectError => objectError.Code,
+                        _ => null,
+                    },
+                    httpStatus = (exception as GridException)?.HttpStatus,
+                    detail = exception switch
+                    {
+                        GridException grid => grid.ServerMessage,
+                        ObjectException objectError => objectError.Detail,
+                        _ => null,
+                    },
+                    // Top frames name the failing step when one action chains several grid calls.
+                    stack = exception.StackTrace?
+                        .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                        .Where(frame => frame.StartsWith("at LibFopSLop.", StringComparison.Ordinal))
+                        .Take(8)
+                        .ToArray(),
                 });
             }
         }
@@ -374,6 +397,14 @@ namespace LibFopSLop.Avalonia.Services
                     hoverPicks = viewport?.HoverPickDiagnostics,
                     editLinkedParts = viewport?.EditLinkedParts,
                     faceSelection = viewport?.FaceSelectionEnabled,
+                    selectionFilters = viewport is null ? null : new
+                    {
+                        ownedOnly = viewport.SelectOwnedOnly,
+                        movableOnly = viewport.SelectMovableOnly,
+                        invisible = viewport.SelectInvisibleObjects,
+                        reflectionProbes = viewport.SelectReflectionProbes,
+                        surround = viewport.RectangleSelectInclusive,
+                    },
                     selectedFaces = viewport?.SelectedFaces,
                     selectedFaceCount = viewport?.SelectedFaceCount,
                     faceHighlightIndices = viewport?.FaceHighlightIndexCount,
@@ -381,6 +412,8 @@ namespace LibFopSLop.Avalonia.Services
                     showHiddenSelection = viewport?.ShowHiddenSelection,
                     highlightTransparent = viewport?.HighlightTransparent,
                     transparentHighlightBatches = viewport?.TransparentHighlightBatchCount,
+                    cloudsPaused = viewport?.CloudsPaused,
+                    cloudScrollDelta = viewport is null ? null : new[] { viewport.CloudScrollDelta.X, viewport.CloudScrollDelta.Y },
                     wireframe = viewport?.Wireframe,
                     wireframeActive = viewport?.WireframeActive,
                     attachedEffects = viewport?.AttachedEffectsDiagnostics,
@@ -844,6 +877,8 @@ namespace LibFopSLop.Avalonia.Services
                         cloudTextureId = current.CloudTextureId == Guid.Empty ? null : current.CloudTextureId.ToString("D"),
                         moonTextureId = current.MoonTextureId == Guid.Empty ? null : current.MoonTextureId.ToString("D"),
                         waterNormalTextureId = current.WaterNormalTextureId == Guid.Empty ? null : current.WaterNormalTextureId.ToString("D"),
+                        waterFogColor = new[] { current.WaterColor.X, current.WaterColor.Y, current.WaterColor.Z },
+                        current.WaterFogDensity,
                         current.CloudScale,
                         cloudPosDensity1 = new[] { current.CloudPosDensity1.X, current.CloudPosDensity1.Y, current.CloudPosDensity1.Z, current.CloudPosDensity1.W },
                         cloudPosDensity2 = new[] { current.CloudPosDensity2.X, current.CloudPosDensity2.Y, current.CloudPosDensity2.Z, current.CloudPosDensity2.W },
@@ -5578,7 +5613,11 @@ namespace LibFopSLop.Avalonia.Services
                     "reset" => ObjectScriptAction.Reset,
                     "start" or "running" => ObjectScriptAction.Start,
                     "stop" or "notrunning" => ObjectScriptAction.Stop,
-                    _ => throw new HttpRequestException(400, "scripts op must be reset, start or stop."),
+                    "compilemono" or "mono" => ObjectScriptAction.CompileMono,
+                    "compilelsl" or "lsl" or "lsl2" => ObjectScriptAction.CompileLsl,
+                    "compilelslluau" or "lsl-luau" => ObjectScriptAction.CompileLslLuau,
+                    "compilelua" or "luau" => ObjectScriptAction.CompileLua,
+                    _ => throw new HttpRequestException(400, "scripts op must be reset, start, stop, mono, lsl, lsl-luau or luau."),
                 };
                 var scriptOutcome = await Dispatcher.UIThread.InvokeAsync(() =>
                 {
@@ -5596,6 +5635,9 @@ namespace LibFopSLop.Avalonia.Services
                     applied = scriptOutcome.Applied,
                     failed = scriptOutcome.Failed,
                     error = scriptOutcome.Error,
+                    queue = _viewModel.LastScriptQueue is { } lastQueue
+                        ? new { title = lastQueue.Title, done = lastQueue.Done, messages = lastQueue.Messages.ToArray() }
+                        : null,
                 });
             }
 
@@ -6629,8 +6671,9 @@ namespace LibFopSLop.Avalonia.Services
             {
                 // Agent utility for sandbox object checks: `op` attach (`point` AttachmentPoint name, default
                 // Chest; wears a rezzed owned object), drop (worn root back to the ground), delete (to Trash,
-                // without the menu's confirmation) or take (into Objects; reports itemId). Pair with createObject
-                // to rez and clean up test objects.
+                // without the menu's confirmation), take (into Objects; reports itemId) or wear (`id` is an inventory
+                // item: attaches it from inventory, which starts its scripts as a login attachment would; scripts in an
+                // object worn from no-script ground stay suspended). Pair with createObject to rez and clean up test objects.
                 var lifecycleClient = _viewModel.Client ?? throw new HttpRequestException(503, "The viewer is not connected.");
                 if (Guid.TryParse(ReadString(root, "id", string.Empty), out var lifecycleId) == false || lifecycleId == Guid.Empty)
                 {
@@ -6671,11 +6714,20 @@ namespace LibFopSLop.Avalonia.Services
                     case "drop":
                         lifecycleResult = await lifecycleClient.Objects.DropAttachmentAsync(lifecycleId, token).ConfigureAwait(false);
                         break;
+                    case "wear":
+                        if (Enum.TryParse<AttachmentPoint>(ReadString(root, "point", nameof(AttachmentPoint.Chest)), ignoreCase: true, out var wearPoint) == false)
+                        {
+                            throw new HttpRequestException(400, "Unknown attachment point.");
+                        }
+
+                        await lifecycleClient.Appearance.AttachItemAsync(lifecycleId, wearPoint, add: true, token).ConfigureAwait(false);
+                        lifecycleItemId = lifecycleId;
+                        break;
                     case "delete":
                         await lifecycleClient.Objects.DeleteAsync(lifecycleId, token).ConfigureAwait(false);
                         break;
                     default:
-                        throw new HttpRequestException(400, "objectLifecycle op must be attach, drop, delete or take.");
+                        throw new HttpRequestException(400, "objectLifecycle op must be attach, wear, drop, delete or take.");
                 }
 
                 DiagnosticsHub.Record("object-lifecycle", "Object lifecycle action.", new { id = lifecycleId, op = lifecycleOp, resultId = lifecycleResult?.Id, itemId = lifecycleItemId });
@@ -7530,7 +7582,8 @@ namespace LibFopSLop.Avalonia.Services
                     case "hud":
                         // Hide the worn HUD overlay for world captures (the fixture's checker HUD covers
                         // the screen centre, which blocks distant foliage/geometry checks).
-                        RequireViewport().HudVisible = root.TryGetProperty("enabled", out var hudProperty) == true
+                        // Through the view model so the menu check and the Alt+Shift+H toggle agree.
+                        _viewModel.WorldShowHudAttachments = root.TryGetProperty("enabled", out var hudProperty) == true
                             && hudProperty.ValueKind == JsonValueKind.True;
                         break;
                     case "hoverText":
@@ -7784,6 +7837,1068 @@ namespace LibFopSLop.Avalonia.Services
                             client = new { level = lagReading.Client.Level.ToString(), lagReading.Client.Text, lagReading.Client.Cause },
                             network = new { level = lagReading.Network.Level.ToString(), lagReading.Network.Text, lagReading.Network.Cause },
                             server = new { level = lagReading.Server.Level.ToString(), lagReading.Server.Text, lagReading.Server.Cause },
+                        });
+                        break;
+                    }
+                    case "experiences":
+                    {
+                        // XP1: `open` shows the window, `tab` selects a tab, `search` runs a name search (page `page`),
+                        // `profile` opens an experience profile and `preference` (Allow/Block/Forget) applies to it;
+                        // records the lists, search results, open profiles and the event log size.
+                        var xpMain = GetUiTopLevel() as MainWindow;
+                        if (ReadFlag(root, "open"))
+                        {
+                            _viewModel.ShowExperiencesCommand.Execute(null);
+                        }
+
+                        var xpWindow = xpMain?.OpenExperiencesWindow;
+                        if (root.TryGetProperty("tab", out var xpTab) && xpTab.GetString() is { } xpTabName)
+                        {
+                            xpWindow?.SelectTab(xpTabName);
+                        }
+
+                        if (ReadFlag(root, "refresh") && xpWindow?.ViewModel is { } xpRefresh)
+                        {
+                            await xpRefresh.RefreshAsync();
+                        }
+
+                        if (root.TryGetProperty("search", out var xpSearch) && xpSearch.GetString() is { Length: > 0 } xpQuery && xpWindow?.ViewModel is { } xpModel)
+                        {
+                            xpModel.SearchText = xpQuery;
+                            await xpModel.SearchAsync(root.TryGetProperty("page", out var xpPage) && xpPage.TryGetInt32(out var xpPageNumber) ? xpPageNumber : 0);
+                        }
+
+                        Guid xpProfileId = Guid.Empty;
+                        if (root.TryGetProperty("profile", out var xpProfile) && Guid.TryParse(xpProfile.GetString(), out xpProfileId))
+                        {
+                            _viewModel.RequestExperienceProfile(xpProfileId);
+                            if (xpMain?.OpenExperienceProfileWindows.TryGetValue(xpProfileId, out var xpProfileWindow) == true && xpProfileWindow.ViewModel is { } xpProfileModel)
+                            {
+                                await xpProfileModel.LoadAsync();
+                                if (root.TryGetProperty("preference", out var xpPreference) && xpPreference.GetString() is { } xpPreferenceName)
+                                {
+                                    var xpCommand = xpPreferenceName.ToLowerInvariant() switch
+                                    {
+                                        "allow" => xpProfileModel.AllowCommand,
+                                        "block" => xpProfileModel.BlockCommand,
+                                        "forget" => xpProfileModel.ForgetCommand,
+                                        _ => null,
+                                    };
+                                    if (xpCommand?.CanExecute(null) == true)
+                                    {
+                                        xpCommand.Execute(null);
+                                        for (var xpWait = 0; xpWait < 100 && xpCommand.IsRunning; xpWait++)
+                                        {
+                                            await Task.Delay(100);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        var xpLists = xpWindow?.ViewModel;
+                        DiagnosticsHub.Record("experiences", "Experiences state.", new
+                        {
+                            open = xpWindow is not null,
+                            status = xpLists?.Status,
+                            canPurchase = xpLists?.CanPurchase,
+                            allowed = xpLists?.Allowed.Select(item => new { item.Id, item.Name }).ToArray(),
+                            blocked = xpLists?.Blocked.Select(item => new { item.Id, item.Name }).ToArray(),
+                            admin = xpLists?.Admin.Count,
+                            contributor = xpLists?.Contributor.Count,
+                            owned = xpLists?.Owned.Count,
+                            searchPage = xpLists?.SearchPage,
+                            search = xpLists?.SearchResults.Select(item => new { item.Id, item.Name, item.Maturity }).ToArray(),
+                            events = _viewModel.ExperienceEvents.Select(entry => entry.Summary).Take(20).ToArray(),
+                            profiles = xpMain?.OpenExperienceProfileWindows.Values.Select(window => window.ViewModel).Where(model => model is not null).Select(model => new
+                            {
+                                model!.ExperienceId,
+                                model.Name,
+                                model.OwnerName,
+                                model.GroupName,
+                                model.Maturity,
+                                model.Scope,
+                                model.Flags,
+                                model.Location,
+                                model.Marketplace,
+                                model.Preference,
+                                model.Status,
+                                logo = model.LogoId,
+                            }).ToArray(),
+                        });
+                        break;
+                    }
+                    case "scriptedCamera":
+                    {
+                        // FC1/SC1: reports the follow and sit cameras (`scripted-camera`). `inject` [[type, value], ...]
+                        // replaces the scripted camera parameters as if a source sent those SetFollowCamProperties rows
+                        // (wire ids, CameraPropertyType); `clear:true` drops them; `sitCamera` {id, eye:[x,y,z], at:[x,y,z]}
+                        // sets the sit camera as an AvatarSitResponse would; `waitSeconds` waits before the report.
+                        if (root.TryGetProperty("inject", out var injectRows) && injectRows.ValueKind == JsonValueKind.Array)
+                        {
+                            var rows = new List<CameraProperty>();
+                            foreach (var row in injectRows.EnumerateArray())
+                            {
+                                if (row.ValueKind == JsonValueKind.Array && row.GetArrayLength() == 2)
+                                {
+                                    rows.Add(new CameraProperty(row[0].GetInt32(), (float)row[1].GetDouble()));
+                                }
+                            }
+
+                            _viewModel.InjectScriptedCamera(WorldFollowCamParams.FromProperties(rows));
+                        }
+
+                        if (ReadFlag(root, "clear"))
+                        {
+                            _viewModel.InjectScriptedCamera(null);
+                        }
+
+                        if (root.TryGetProperty("sitCamera", out var sitCameraSpec) && sitCameraSpec.ValueKind == JsonValueKind.Object
+                            && Guid.TryParse(ReadString(sitCameraSpec, "id", string.Empty), out var sitCameraObject))
+                        {
+                            static Vector3 ReadVector(JsonElement element, string name) =>
+                                element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Array && value.GetArrayLength() == 3
+                                    ? new Vector3((float)value[0].GetDouble(), (float)value[1].GetDouble(), (float)value[2].GetDouble())
+                                    : Vector3.Zero;
+                            _viewModel.InjectSitCamera(sitCameraObject, ReadVector(sitCameraSpec, "eye"), ReadVector(sitCameraSpec, "at"));
+                        }
+
+                        if (TryReadNumber(root, "waitSeconds", out var scriptedWait) && scriptedWait > 0)
+                        {
+                            await Task.Delay(TimeSpan.FromSeconds(Math.Min(scriptedWait, 30)));
+                        }
+
+                        DiagnosticsHub.Record("scripted-camera", "Scripted camera state.", _viewModel.ScriptedCameraDiagnostics());
+                        break;
+                    }
+                    case "releaseKeys":
+                    {
+                        // RK1: World > Release keys. `send:true` runs the menu command when it is enabled (a script holds a
+                        // control); without it only reports. Records `release-keys` with enabled/held before and after.
+                        var releaseBefore = _viewModel.AnyScriptControlGrabbed;
+                        var releaseEnabled = _viewModel.ReleaseKeysCommand.CanExecute(null);
+                        var releaseSent = false;
+                        if (ReadFlag(root, "send") && releaseEnabled)
+                        {
+                            await Dispatcher.UIThread.InvokeAsync(_viewModel.ReleaseKeysAsync);
+                            releaseSent = true;
+                            if (TryReadNumber(root, "waitSeconds", out var releaseWait) && releaseWait > 0)
+                            {
+                                await Task.Delay(TimeSpan.FromSeconds(Math.Min(releaseWait, 15)));
+                            }
+                        }
+
+                        DiagnosticsHub.Record("release-keys", "Release keys state.", new
+                        {
+                            enabled = releaseEnabled,
+                            heldBefore = releaseBefore,
+                            sent = releaseSent,
+                            heldAfter = _viewModel.AnyScriptControlGrabbed,
+                            enabledAfter = _viewModel.ReleaseKeysCommand.CanExecute(null),
+                            status = _viewModel.ScriptControlsStatus,
+                        });
+                        break;
+                    }
+                    case "primMedia":
+                    {
+                        // MP1: `read` {id} lists each face's home URL (null = no media); `set` {id, face (-1 = every face), url} gives faces media (LLMediaEntry defaults) and
+                        // `remove` {id, face} clears it, both through the whole-array UPDATE with readback; `find` {id}
+                        // scans a 16x10 grid of viewport points with the real click pick and returns the first point
+                        // (viewport px for `press`) and face on the object; `click` {id, face} focuses directly;
+                        // `clear:true` drops the focus. Records `prim-media-state` with the focused face and URL.
+                        object? mediaResult = null;
+                        if (root.TryGetProperty("set", out var mediaSet) && mediaSet.ValueKind == JsonValueKind.Object
+                            && Guid.TryParse(ReadString(mediaSet, "id", string.Empty), out var mediaSetId))
+                        {
+                            var setFace = TryReadNumber(mediaSet, "face", out var setFaceValue) ? (int)setFaceValue : 0;
+                            var outcome = await _viewModel.ApplyObjectMediaFaceAsync(mediaSetId, setFace, MainViewModel.NewMediaEntry(ReadString(mediaSet, "url", "https://secondlife.com/")));
+                            mediaResult = new { set = outcome.Success, outcome.Error, version = outcome.Media?.Version, faces = outcome.Media?.Faces.Count(face => face.HasMedia) };
+                        }
+
+                        if (root.TryGetProperty("remove", out var mediaRemove) && mediaRemove.ValueKind == JsonValueKind.Object
+                            && Guid.TryParse(ReadString(mediaRemove, "id", string.Empty), out var mediaRemoveId))
+                        {
+                            var removeFace = TryReadNumber(mediaRemove, "face", out var removeFaceValue) ? (int)removeFaceValue : 0;
+                            var outcome = await _viewModel.ApplyObjectMediaFaceAsync(mediaRemoveId, removeFace, ObjectMediaEntry.None);
+                            mediaResult = new { removed = outcome.Success, outcome.Error, faces = outcome.Media?.Faces.Count(face => face.HasMedia) };
+                        }
+
+                        if (root.TryGetProperty("read", out var mediaRead) && mediaRead.ValueKind == JsonValueKind.Object
+                            && Guid.TryParse(ReadString(mediaRead, "id", string.Empty), out var mediaReadId))
+                        {
+                            var media = await _viewModel.LoadObjectMediaAsync(mediaReadId);
+                            mediaResult = new
+                            {
+                                version = media?.Version,
+                                faces = media?.Faces.Select(face => face.HasMedia ? face.HomeUrl : null).ToArray(),
+                            };
+                        }
+
+                        if (root.TryGetProperty("find", out var mediaFind) && mediaFind.ValueKind == JsonValueKind.Object
+                            && Guid.TryParse(ReadString(mediaFind, "id", string.Empty), out var mediaFindId)
+                            && (GetUiTopLevel() as MainWindow)?.Viewport is { } mediaViewport)
+                        {
+                            var width = mediaViewport.Bounds.Width;
+                            var height = mediaViewport.Bounds.Height;
+                            object? found = null;
+                            for (var row = 1; row < 10 && found is null; row++)
+                            {
+                                for (var column = 1; column < 16 && found is null; column++)
+                                {
+                                    var x = width * column / 16.0;
+                                    var y = height * row / 10.0;
+                                    var pick = mediaViewport.DescribePickAt(x, y);
+                                    if (pick.Hit && pick.ObjectId == mediaFindId)
+                                    {
+                                        found = new { x = Math.Round(x), y = Math.Round(y), face = pick.FaceIndex };
+                                    }
+                                }
+                            }
+
+                            mediaResult = new { found };
+                        }
+
+                        if (root.TryGetProperty("click", out var mediaClick) && mediaClick.ValueKind == JsonValueKind.Object
+                            && Guid.TryParse(ReadString(mediaClick, "id", string.Empty), out var mediaClickId))
+                        {
+                            var clickFace = TryReadNumber(mediaClick, "face", out var clickFaceValue) ? (int)clickFaceValue : 0;
+                            mediaResult = new { consumed = _viewModel.HandleMediaFaceClick(mediaClickId, clickFace) };
+                        }
+
+                        if (ReadFlag(root, "clear"))
+                        {
+                            _viewModel.ClearMediaFocus();
+                        }
+
+                        if (TryReadNumber(root, "waitSeconds", out var mediaWait) && mediaWait > 0)
+                        {
+                            await Task.Delay(TimeSpan.FromSeconds(Math.Min(mediaWait, 30)));
+                        }
+
+                        var focused = _viewModel.FocusedMedia;
+                        DiagnosticsHub.Record("prim-media-state", "Media focus state.", new
+                        {
+                            result = mediaResult,
+                            focused = focused is null ? null : new { focused.ObjectId, focused.Face, focused.Url, focused.Text, hasEntry = focused.Entry is not null },
+                            mediaOnAPrimUI = _viewModel.MediaOnAPrimUI,
+                        });
+                        break;
+                    }
+                    case "renderInfo":
+                    {
+                        // AR1: `scan:true` forces the next accountant scan (GETs every region, reports due ones),
+                        // `notifyRegion` {reporting, overLimit} and `notifyAgent` {complexity, rezzed, cof} drive the
+                        // LLAvatarRenderNotifier rules directly; records `render-info-state` with the notifier state,
+                        // the per-region report sizes/errors and the reported-complexity count.
+                        if (ReadFlag(root, "scan"))
+                        {
+                            _viewModel.ForceRenderInfoScan();
+                        }
+
+                        if (root.TryGetProperty("notifyRegion", out var notifyRegion) && notifyRegion.ValueKind == JsonValueKind.Object
+                            && TryReadNumber(notifyRegion, "reporting", out var reportingCount) && TryReadNumber(notifyRegion, "overLimit", out var overLimitCount))
+                        {
+                            _viewModel.UpdateComplexityNotificationRegion((int)reportingCount, (int)overLimitCount);
+                        }
+
+                        if (root.TryGetProperty("notifyAgent", out var notifyAgent) && notifyAgent.ValueKind == JsonValueKind.Object
+                            && TryReadNumber(notifyAgent, "complexity", out var agentComplexity))
+                        {
+                            int? cof = TryReadNumber(notifyAgent, "cof", out var cofValue) ? (int)cofValue : null;
+                            var rezzed = !notifyAgent.TryGetProperty("rezzed", out var rezzedValue) || rezzedValue.ValueKind != JsonValueKind.False;
+                            _viewModel.UpdateComplexityNotificationAgent((uint)agentComplexity, rezzed, cof);
+                        }
+
+                        if (TryReadNumber(root, "waitSeconds", out var renderInfoWait) && renderInfoWait > 0)
+                        {
+                            await Task.Delay(TimeSpan.FromSeconds(Math.Min(renderInfoWait, 60)));
+                        }
+
+                        DiagnosticsHub.Record("render-info-state", "AvatarRenderInfo state.", _viewModel.RenderInfoDiagnosticsSnapshot());
+                        break;
+                    }
+                    case "tracker":
+                    {
+                        // TB1: `local` {x, y, z} tracks a point in the agent's region, `map` {regionX, regionY} clicks the
+                        // world map coordinates (region units), `friend` (name) tracks a friend sharing their map location,
+                        // `stop:true` stops; `beacon:false/true` sets RenderTrackerBeacon. Waits a frame, then records
+                        // `tracker-state` with the target, the beacon in render-frame coordinates, and the viewport's
+                        // drawn distance and arrow (centre in pixels with y up, angle in degrees).
+                        if (root.TryGetProperty("beacon", out var trackerBeacon) && trackerBeacon.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                        {
+                            _viewModel.RenderTrackerBeacon = trackerBeacon.GetBoolean();
+                        }
+
+                        if (root.TryGetProperty("local", out var trackerLocal) && trackerLocal.ValueKind == JsonValueKind.Object
+                            && _viewModel.Client?.Avatar.Location is { } trackerAgent
+                            && TryReadNumber(trackerLocal, "x", out var trackerX) && TryReadNumber(trackerLocal, "y", out var trackerY))
+                        {
+                            var trackerZ = TryReadNumber(trackerLocal, "z", out var parsedZ) ? parsedZ : trackerAgent.Position.Z;
+                            var originX = trackerAgent.GlobalX - trackerAgent.Position.X;
+                            var originY = trackerAgent.GlobalY - trackerAgent.Position.Y;
+                            _viewModel.TrackLocation(originX + trackerX, originY + trackerY, trackerZ, ReadString(root, "name", "Tracker probe"));
+                        }
+
+                        // `ahead` (metres): a point that far along the camera's horizontal view direction, at the eye height.
+                        if (TryReadNumber(root, "ahead", out var trackerAhead)
+                            && (GetUiTopLevel() as MainWindow)?.Viewport?.Camera?.CapturePose() is { } trackerPose
+                            && _viewModel.Client?.Avatar.Location is { } aheadAgent)
+                        {
+                            var look = trackerPose.Focus - trackerPose.Eye;
+                            look.Z = 0;
+                            look = look.LengthSquared() > 1e-6f ? System.Numerics.Vector3.Normalize(look) : System.Numerics.Vector3.UnitX;
+                            var point = trackerPose.Eye + (look * (float)trackerAhead);
+                            _viewModel.TrackLocation(
+                                aheadAgent.GlobalX - aheadAgent.Position.X + point.X,
+                                aheadAgent.GlobalY - aheadAgent.Position.Y + point.Y,
+                                point.Z,
+                                ReadString(root, "name", "Tracker probe"));
+                        }
+
+                        if (root.TryGetProperty("map", out var trackerMap) && trackerMap.ValueKind == JsonValueKind.Object
+                            && TryReadNumber(trackerMap, "regionX", out var mapX) && TryReadNumber(trackerMap, "regionY", out var mapY))
+                        {
+                            var mapModel = new MapViewModel(_viewModel);
+                            try
+                            {
+                                mapModel.SelectMapPoint(mapX, mapY);
+                            }
+                            finally
+                            {
+                                mapModel.Dispose();
+                            }
+                        }
+
+                        var trackerFriend = ReadString(root, "friend", string.Empty);
+                        if (trackerFriend.Length > 0
+                            && _viewModel.Friends.FirstOrDefault(friend => friend.Name.Contains(trackerFriend, StringComparison.OrdinalIgnoreCase)) is { } trackedFriend)
+                        {
+                            await _viewModel.FindResidentOnMapAsync(trackedFriend.AgentId, trackedFriend.Name);
+                        }
+
+                        if (ReadFlag(root, "stop"))
+                        {
+                            _viewModel.StopTracking("diagnostics");
+                        }
+
+                        await Task.Delay(250);
+                        var trackerViewport = (GetUiTopLevel() as MainWindow)?.Viewport;
+                        var trackerSnapshot = trackerViewport?.TrackerBeaconSnapshot;
+                        var trackerTarget = _viewModel.TrackedTarget;
+                        var trackerBeaconState = _viewModel.WorldTrackerBeacon;
+                        DiagnosticsHub.Record("tracker-state", "Tracker state.", new
+                        {
+                            tracking = trackerTarget is not null,
+                            kind = trackerTarget?.Kind.ToString(),
+                            name = trackerTarget?.Name,
+                            global = trackerTarget is null ? null : FormattableString.Invariant($"{trackerTarget.GlobalX:0.0}, {trackerTarget.GlobalY:0.0}, {trackerTarget.GlobalZ:0.0}"),
+                            renderBeacon = _viewModel.RenderTrackerBeacon,
+                            beacon = trackerBeaconState is null ? null : FormattableString.Invariant($"{trackerBeaconState.Position.X:0.0}, {trackerBeaconState.Position.Y:0.0}, {trackerBeaconState.Position.Z:0.0}"),
+                            drawn = trackerSnapshot?.Drawn,
+                            distance = trackerSnapshot is { } drawnSnapshot && float.IsFinite(drawnSnapshot.Distance) ? Math.Round(drawnSnapshot.Distance, 1) : (double?)null,
+                            arrowVisible = trackerSnapshot?.ArrowVisible,
+                            arrowCenter = trackerSnapshot is { } arrowSnapshot ? FormattableString.Invariant($"{arrowSnapshot.ArrowCenter.X:0}, {arrowSnapshot.ArrowCenter.Y:0}") : null,
+                            arrowAngle = trackerSnapshot is { } angleSnapshot ? Math.Round(angleSnapshot.ArrowAngleDegrees, 1) : (double?)null,
+                            agent = _viewModel.Client?.Avatar.Location is { } trackerSelf ? FormattableString.Invariant($"{trackerSelf.Position.X:0.0}, {trackerSelf.Position.Y:0.0}, {trackerSelf.Position.Z:0.0}") : null,
+                        });
+                        break;
+                    }
+                    case "graphicsPresets":
+                    {
+                        // GP1: `save`, `load` or `delete` (a preset name), applied in that order; records
+                        // `graphics-preset-state` with the names, the active preset and the covered settings' values.
+                        var presetModel = _viewModel;
+                        if (presetModel is not null)
+                        {
+                            var presetSave = ReadString(root, "save", string.Empty);
+                            if (presetSave.Length > 0)
+                            {
+                                presetModel.SaveGraphicsPreset(presetSave);
+                            }
+
+                            var presetLoad = ReadString(root, "load", string.Empty);
+                            if (presetLoad.Length > 0)
+                            {
+                                presetModel.LoadGraphicsPreset(presetLoad);
+                            }
+
+                            var presetDelete = ReadString(root, "delete", string.Empty);
+                            if (presetDelete.Length > 0)
+                            {
+                                presetModel.DeleteGraphicsPreset(presetDelete);
+                            }
+                        }
+
+                        DiagnosticsHub.Record("graphics-preset-state", "Graphics presets state.", presetModel is null ? null : new
+                        {
+                            names = presetModel.GraphicsPresets.Names(),
+                            active = presetModel.ActiveGraphicsPreset,
+                            stored = presetModel.Settings.GraphicsPresetActive,
+                            viewportDrawDistance = (GetUiTopLevel() as MainWindow)?.Viewport?.DrawDistance,
+                            viewportQuality = (GetUiTopLevel() as MainWindow)?.Viewport?.QualityLevel,
+                            values = GraphicsPresetStore.SettingNames.ToDictionary(
+                                name => name,
+                                name => typeof(ViewerSettings).GetProperty(name)!.GetValue(presetModel.Settings)),
+                        });
+                        break;
+                    }
+                    case "debugSettings":
+                    {
+                        // DS1: opens the Debug settings editor; `filter`, `changedOnly`, `select` (name), then `value`
+                        // (text, parsed for the type) or `reset:true` act on the selection; `close:true` closes.
+                        // Records `debug-settings-state` with totals, the changed names, the selection and status.
+                        var debugMain = GetUiTopLevel() as MainWindow;
+                        if (ReadFlag(root, "close"))
+                        {
+                            debugMain?.OpenDebugSettingsWindow?.Close();
+                            DiagnosticsHub.Record("debug-settings-state", "Debug settings closed.", new { open = false });
+                            break;
+                        }
+
+                        var debugModel = (debugMain?.OpenDebugSettingsWindow ?? debugMain?.ShowDebugSettings())?.Settings;
+                        if (debugModel is not null)
+                        {
+                            if (root.TryGetProperty("filter", out var debugFilter))
+                            {
+                                debugModel.Filter = debugFilter.GetString() ?? string.Empty;
+                            }
+
+                            if (root.TryGetProperty("changedOnly", out var debugChanged) && debugChanged.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                            {
+                                debugModel.ChangedOnly = debugChanged.GetBoolean();
+                            }
+
+                            var debugSelect = ReadString(root, "select", string.Empty);
+                            if (debugSelect.Length > 0)
+                            {
+                                debugModel.SelectByName(debugSelect);
+                            }
+
+                            if (root.TryGetProperty("value", out var debugValue))
+                            {
+                                debugModel.CommitEdit(debugValue.ValueKind == JsonValueKind.String ? debugValue.GetString() : debugValue.GetRawText());
+                            }
+
+                            if (ReadFlag(root, "reset"))
+                            {
+                                debugModel.ResetSelected();
+                            }
+                        }
+
+                        DiagnosticsHub.Record("debug-settings-state", "Debug settings state.", new
+                        {
+                            open = debugMain?.OpenDebugSettingsWindow is not null,
+                            values = debugModel?.Snapshot(),
+                        });
+                        break;
+                    }
+                    case "windowSize":
+                    {
+                        // WS1: `size` ("1280 x 720") or `width`/`height` sets the main window's client area in device
+                        // pixels (clamped to the window minimum); `open:true` shows the Set Window Size dialog; records
+                        // `window-size` with the target, the client and 3D viewport sizes after the resize settles.
+                        var sizeMain = GetUiTopLevel() as MainWindow;
+                        var sizeText = ReadString(root, "size", string.Empty);
+                        var sizeWidth = root.TryGetProperty("width", out var sizeWidthElement) && sizeWidthElement.TryGetInt32(out var parsedSizeWidth) ? parsedSizeWidth : 0;
+                        var sizeHeight = root.TryGetProperty("height", out var sizeHeightElement) && sizeHeightElement.TryGetInt32(out var parsedSizeHeight) ? parsedSizeHeight : 0;
+                        var sizeValid = sizeText.Length > 0
+                            ? WindowSizePresets.TryParse(sizeText, out sizeWidth, out sizeHeight)
+                            : sizeWidth > 0 && sizeHeight > 0;
+                        var sizeBefore = sizeMain?.ClientPixelSize;
+                        (int Width, int Height)? sizeTarget = null;
+                        if (sizeMain is not null && sizeValid)
+                        {
+                            sizeTarget = sizeMain.SetClientPixelSize(sizeWidth, sizeHeight);
+                            // The OS resizes asynchronously; wait for the client area (and a frame) to settle.
+                            var sizeDeadline = DateTime.UtcNow.AddSeconds(3);
+                            while (sizeMain.ClientPixelSize != sizeTarget.Value && DateTime.UtcNow < sizeDeadline)
+                            {
+                                await Task.Delay(50);
+                            }
+
+                            await Task.Delay(250);
+                        }
+
+                        if (sizeMain is not null && ReadFlag(root, "open"))
+                        {
+                            new Views.WindowSizeWindow(sizeMain).Show(sizeMain);
+                        }
+
+                        var sizeProjection = sizeMain?.Viewport?.ReadProjection();
+                        DiagnosticsHub.Record("window-size", "Window size.", new
+                        {
+                            requested = sizeValid ? new { width = sizeWidth, height = sizeHeight } : null,
+                            target = sizeTarget is { } targetSize ? new { targetSize.Width, targetSize.Height } : null,
+                            clamped = sizeTarget is { } clampedSize && (clampedSize.Width != sizeWidth || clampedSize.Height != sizeHeight),
+                            before = sizeBefore is { } before ? new { before.Width, before.Height } : null,
+                            client = sizeMain?.ClientPixelSize is { } client ? new { client.Width, client.Height } : null,
+                            scaling = sizeMain?.RenderScaling,
+                            state = sizeMain?.WindowState.ToString(),
+                            viewport = sizeProjection is { } projection ? new { projection.Width, projection.Height } : null,
+                        });
+                        break;
+                    }
+                    case "blockByName":
+                    {
+                        // BN1: `name` adds a by-name object mute through the Mutes view model's rules (`remove:true`
+                        // removes it, `check:true` only reports, `open:true` opens the Mutes window); `verify:true` asks for the server mute list when this
+                        // session has not yet (one request per session, as upstream) and waits for it. Records
+                        // `block-by-name` with the matching entries of the current list.
+                        var blockClient = _viewModel.Client;
+                        var blockName = ReadString(root, "name", string.Empty);
+                        bool? blockResult = null;
+                        string? blockError = null;
+                        if (blockClient is not null && blockName.Length > 0 && ReadFlag(root, "check") == false)
+                        {
+                            if (ReadFlag(root, "remove"))
+                            {
+                                await blockClient.Chat.RemoveServerMuteByNameAsync(blockName);
+                                blockResult = true;
+                            }
+                            else
+                            {
+                                var mutes = new MutesViewModel(_viewModel);
+                                blockResult = await mutes.BlockObjectByNameAsync(blockName);
+                                blockError = mutes.ErrorMessage.Length == 0 ? null : mutes.ErrorMessage;
+                            }
+                        }
+
+                        bool? serverRefreshed = null;
+                        if (blockClient is not null && ReadFlag(root, "verify"))
+                        {
+                            var before = blockClient.Chat.ServerMutes;
+                            await blockClient.Chat.RequestServerMuteListAsync(0u);
+                            var refreshDeadline = DateTime.UtcNow.AddSeconds(20);
+                            while (ReferenceEquals(before, blockClient.Chat.ServerMutes) && DateTime.UtcNow < refreshDeadline)
+                            {
+                                await Task.Delay(250);
+                            }
+
+                            serverRefreshed = ReferenceEquals(before, blockClient.Chat.ServerMutes) == false;
+                        }
+
+                        if (ReadFlag(root, "open") && _viewModel.ShowMutesCommand.CanExecute(null))
+                        {
+                            _viewModel.ShowMutesCommand.Execute(null);
+                        }
+
+                        var listed = blockClient?.Chat.ServerMutes
+                            .Where(mute => mute.Id == Guid.Empty && string.Equals(mute.Name, blockName, StringComparison.Ordinal))
+                            .Select(mute => new { mute.Name, type = mute.Type.ToString(), mute.Flags })
+                            .ToArray();
+                        DiagnosticsHub.Record("block-by-name", "Block by name.", new
+                        {
+                            name = blockName,
+                            result = blockResult,
+                            error = blockError,
+                            serverRefreshed,
+                            listed,
+                            total = blockClient?.Chat.ServerMutes.Count,
+                        });
+                        break;
+                    }
+                    case "regionDetails":
+                    {
+                        // RI1: opens (or refreshes) the read-only Region details window, `tab` selects Region/Debug/
+                        // Terrain/Covenant, `close:true` closes; records `region-details-state` with every read-out.
+                        var detailsMain = GetUiTopLevel() as MainWindow;
+                        if (ReadFlag(root, "close"))
+                        {
+                            detailsMain?.OpenRegionDetailsWindow?.Close();
+                        }
+                        else
+                        {
+                            var detailsWindow = detailsMain?.OpenRegionDetailsWindow ?? detailsMain?.ShowRegionDetails();
+                            if (detailsWindow?.Details is { } details)
+                            {
+                                await details.RefreshAsync();
+                            }
+
+                            var detailsTab = ReadString(root, "tab", string.Empty);
+                            if (detailsTab.Length > 0)
+                            {
+                                detailsWindow?.SelectTab(detailsTab);
+                            }
+                        }
+
+                        DiagnosticsHub.Record("region-details-state", "Region details state.", new
+                        {
+                            open = detailsMain?.OpenRegionDetailsWindow is not null,
+                            values = detailsMain?.OpenRegionDetailsWindow?.Details?.Snapshot(),
+                        });
+                        break;
+                    }
+                    case "objectWeights":
+                    {
+                        // OW1: `ids` (root ids) or `id` opens/points Object Weights at them, `refresh:true` re-reads,
+                        // `close:true` closes; records the displayed values plus the raw render info and selection cost.
+                        var weightsMain = GetUiTopLevel() as MainWindow;
+                        var weightIds = new List<Guid>();
+                        if (root.TryGetProperty("ids", out var weightIdArray) && weightIdArray.ValueKind == JsonValueKind.Array)
+                        {
+                            foreach (var entry in weightIdArray.EnumerateArray())
+                            {
+                                if (Guid.TryParse(entry.GetString(), out var weightId))
+                                {
+                                    weightIds.Add(weightId);
+                                }
+                            }
+                        }
+                        else if (Guid.TryParse(ReadString(root, "id", string.Empty), out var weightSingle))
+                        {
+                            weightIds.Add(weightSingle);
+                        }
+
+                        if (weightIds.Count > 0)
+                        {
+                            weightsMain?.ShowObjectWeights(weightIds);
+                        }
+
+                        var weightsModel = weightsMain?.OpenObjectWeightsWindow?.Weights;
+                        if (weightsModel is not null && (weightIds.Count > 0 || ReadFlag(root, "refresh")))
+                        {
+                            await weightsModel.RefreshAsync();
+                        }
+
+                        if (ReadFlag(root, "close"))
+                        {
+                            weightsMain?.OpenObjectWeightsWindow?.Close();
+                        }
+
+                        DiagnosticsHub.Record("object-weights-state", "Object weights state.", new
+                        {
+                            open = weightsMain?.OpenObjectWeightsWindow is not null,
+                            values = weightsModel?.Snapshot(),
+                            render = weightsModel?.RenderInfo,
+                            cost = weightsModel?.Cost,
+                        });
+                        break;
+                    }
+                    case "myEnvironments":
+                    {
+                        // EV1: `open`/`close` the My Environments window; `days`/`skies`/`water` booleans and `filter` text set
+                        // its filters; `select` (name) picks a row and `apply:true` applies it only to yourself; `item` (inventory
+                        // item id, personal or library) applies that item without the window; `useShared:true` clears the local
+                        // environment. Records the rows, the selection and the active local environment.
+                        var envMain = GetUiTopLevel() as MainWindow;
+                        if (ReadFlag(root, "open"))
+                        {
+                            _viewModel.ShowMyEnvironmentsCommand.Execute(null);
+                        }
+
+                        var envModel = envMain?.OpenMyEnvironmentsWindow?.Environments;
+                        if (envModel is not null)
+                        {
+                            if (root.TryGetProperty("days", out var envDays) && envDays.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                            {
+                                envModel.ShowDays = envDays.GetBoolean();
+                            }
+
+                            if (root.TryGetProperty("skies", out var envSkies) && envSkies.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                            {
+                                envModel.ShowSkies = envSkies.GetBoolean();
+                            }
+
+                            if (root.TryGetProperty("water", out var envWater) && envWater.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                            {
+                                envModel.ShowWater = envWater.GetBoolean();
+                            }
+
+                            if (root.TryGetProperty("filter", out var envFilter) && envFilter.GetString() is { } envFilterText)
+                            {
+                                envModel.FilterText = envFilterText;
+                            }
+
+                            if (root.TryGetProperty("select", out var envSelect) && envSelect.GetString() is { } envSelectName)
+                            {
+                                envModel.SelectByName(envSelectName);
+                            }
+
+                            if (ReadFlag(root, "apply"))
+                            {
+                                await envModel.ApplySelectedAsync();
+                            }
+                        }
+
+                        bool? envItemApplied = null;
+                        if (root.TryGetProperty("item", out var envItem) && Guid.TryParse(envItem.GetString(), out var envItemId))
+                        {
+                            envItemApplied = false;
+                            if (_viewModel.InventoryCache.TryGetItem(InventorySource.Personal, envItemId, out var envPersonal))
+                            {
+                                envItemApplied = await _viewModel.ApplyLocalEnvironmentAsync(envPersonal, InventorySource.Personal);
+                            }
+                            else if (_viewModel.InventoryCache.TryGetItem(InventorySource.Library, envItemId, out var envLibrary))
+                            {
+                                envItemApplied = await _viewModel.ApplyLocalEnvironmentAsync(envLibrary, InventorySource.Library);
+                            }
+                        }
+
+                        if (ReadFlag(root, "useShared"))
+                        {
+                            _viewModel.ResetPersonalLighting();
+                        }
+
+                        if (ReadFlag(root, "close"))
+                        {
+                            envMain?.OpenMyEnvironmentsWindow?.Close();
+                            envModel = null;
+                        }
+
+                        DiagnosticsHub.Record("my-environments", "My Environments state.", new
+                        {
+                            open = envModel is not null,
+                            total = envModel?.TotalCount,
+                            shown = envModel?.Items.Count,
+                            rows = envModel?.Items.Take(40).Select(row => new { row.Name, row.KindText, row.SourceText, id = row.Item.Id }).ToArray(),
+                            selected = envModel?.Selected?.Name,
+                            status = envModel?.Status,
+                            activeText = envModel?.ActiveText,
+                            itemApplied = envItemApplied,
+                            localActive = _viewModel.LocalEnvironmentActive,
+                            localName = _viewModel.LocalEnvironmentName,
+                            source = _viewModel.ActiveEnvironmentSource,
+                        });
+                        break;
+                    }
+                    case "statistics":
+                    {
+                        // SS1: `open` shows the Statistics window, `close` closes it; records the window's current values.
+                        var statsMain = GetUiTopLevel() as MainWindow;
+                        if (ReadFlag(root, "open"))
+                        {
+                            _viewModel.ShowStatisticsCommand.Execute(null);
+                        }
+
+                        if (ReadFlag(root, "close"))
+                        {
+                            statsMain?.OpenStatisticsWindow?.Close();
+                        }
+
+                        var statsWindow = statsMain?.OpenStatisticsWindow;
+                        DiagnosticsHub.Record("statistics", "Statistics window state.", new
+                        {
+                            open = statsWindow is not null,
+                            feeding = viewport?.FrameStatistics is not null,
+                            values = statsWindow?.CurrentValues.Select(row => new { section = row.Section, label = row.Label, text = row.Text }).ToArray(),
+                        });
+                        break;
+                    }
+                    case "dayCycleEditor":
+                    {
+                        // EV3: `open:true` opens the day cycle editor on the day item named `item` (personal first, then
+                        // library) or on a copy of the shared day, and waits for it to load. Then, in order: `name`,
+                        // `track` (0 water, 1 ground, 2-4 skies), `time` (0..1), `clone` (source track), `clear:true`,
+                        // `add:true`, `move` {from, to, copy}, `remove:true`, `tab`, `values` (field id -> value on the
+                        // keyframe under the time slider), `textures`, `skip` "back"/"forward", `play:true` / `stop:true`,
+                        // `apply:true`, `save:true`, `saveAs` (new name, no prompt), `close:true`. Records
+                        // `day-cycle-editor-state` with the editor snapshot and the renderer's resolved lighting.
+                        var dayMain = GetUiTopLevel() as MainWindow;
+                        if (ReadFlag(root, "open") && dayMain is not null)
+                        {
+                            var dayItemName = ReadString(root, "item", string.Empty);
+                            InventoryItem? dayItem = null;
+                            var daySource = InventorySource.Personal;
+                            if (dayItemName.Length > 0)
+                            {
+                                foreach (var candidateSource in new[] { InventorySource.Personal, InventorySource.Library })
+                                {
+                                    dayItem = _viewModel.InventoryCache.FindItems(candidateSource, item => MyEnvironmentsViewModel.IsSettingsItem(item)
+                                        && string.Equals(item.Name, dayItemName, StringComparison.OrdinalIgnoreCase)).FirstOrDefault();
+                                    if (dayItem is not null)
+                                    {
+                                        daySource = candidateSource;
+                                        break;
+                                    }
+                                }
+                            }
+
+                            dayMain.ShowDayCycleEditor(dayItem, daySource);
+                            var dayDeadline = DateTime.UtcNow.AddSeconds(20);
+                            while (DateTime.UtcNow < dayDeadline && dayMain.OpenDayCycleEditorWindow?.Editor is { IsActive: false } loading
+                                && loading.Status.StartsWith("Could not", StringComparison.Ordinal) == false && loading.Status.Contains("is not a", StringComparison.Ordinal) == false
+                                && loading.Status.StartsWith("No environment", StringComparison.Ordinal) == false)
+                            {
+                                await Task.Delay(100);
+                            }
+                        }
+
+                        var day = dayMain?.OpenDayCycleEditorWindow?.Editor;
+                        double dayEditMs = 0;
+                        if (day is not null)
+                        {
+                            if (root.TryGetProperty("name", out var dayName) && dayName.GetString() is { } dayNameText)
+                            {
+                                day.Name = dayNameText;
+                            }
+
+                            if (TryReadNumber(root, "track", out var dayTrack))
+                            {
+                                day.SelectTrack((int)dayTrack);
+                            }
+
+                            if (TryReadNumber(root, "time", out var dayTime))
+                            {
+                                day.StopPlay();
+                                day.SelectFrame((float)dayTime);
+                            }
+
+                            if (TryReadNumber(root, "clone", out var dayClone))
+                            {
+                                day.CloneTrackFrom((int)dayClone);
+                            }
+
+                            if (ReadFlag(root, "clear"))
+                            {
+                                day.ClearTrack();
+                            }
+
+                            if (ReadFlag(root, "add"))
+                            {
+                                day.AddFrame();
+                            }
+
+                            if (root.TryGetProperty("move", out var dayMove) && dayMove.ValueKind == JsonValueKind.Object
+                                && TryReadNumber(dayMove, "from", out var dayFrom) && TryReadNumber(dayMove, "to", out var dayTo))
+                            {
+                                day.MoveKeyframe((float)dayFrom, (float)dayTo, ReadFlag(dayMove, "copy"));
+                            }
+
+                            if (ReadFlag(root, "remove"))
+                            {
+                                day.DeleteFrame();
+                            }
+
+                            var dayTab = ReadString(root, "tab", string.Empty);
+                            if (dayTab.Length > 0)
+                            {
+                                dayMain!.OpenDayCycleEditorWindow!.SelectTab(dayTab);
+                            }
+
+                            if (root.TryGetProperty("values", out var dayValues) && dayValues.ValueKind == JsonValueKind.Object)
+                            {
+                                var dayWatch = System.Diagnostics.Stopwatch.StartNew();
+                                foreach (var property in dayValues.EnumerateObject())
+                                {
+                                    if (property.Value.TryGetDouble(out var fieldValue))
+                                    {
+                                        day.SetValue(property.Name, fieldValue);
+                                    }
+                                }
+
+                                dayEditMs = dayWatch.Elapsed.TotalMilliseconds;
+                            }
+
+                            if (root.TryGetProperty("textures", out var dayTextures) && dayTextures.ValueKind == JsonValueKind.Object)
+                            {
+                                foreach (var property in dayTextures.EnumerateObject())
+                                {
+                                    day.SetTexture(property.Name, property.Value.GetString() ?? string.Empty);
+                                }
+                            }
+
+                            var daySkip = ReadString(root, "skip", string.Empty);
+                            if (daySkip.Length > 0)
+                            {
+                                day.Skip(forward: string.Equals(daySkip, "forward", StringComparison.OrdinalIgnoreCase));
+                            }
+
+                            if (ReadFlag(root, "play") && day.IsPlaying == false)
+                            {
+                                day.TogglePlay();
+                            }
+
+                            if (ReadFlag(root, "stop"))
+                            {
+                                day.StopPlay();
+                            }
+
+                            if (ReadFlag(root, "apply"))
+                            {
+                                day.ApplyLocal();
+                            }
+
+                            if (ReadFlag(root, "save"))
+                            {
+                                await day.SaveAsync(saveAs: false);
+                            }
+
+                            var daySaveAs = ReadString(root, "saveAs", string.Empty);
+                            if (daySaveAs.Length > 0)
+                            {
+                                var dayPrompt = day.PromptNameAsync;
+                                day.PromptNameAsync = _ => Task.FromResult<string?>(daySaveAs);
+                                try
+                                {
+                                    await day.SaveAsync(saveAs: true);
+                                }
+                                finally
+                                {
+                                    day.PromptNameAsync = dayPrompt;
+                                }
+                            }
+                        }
+
+                        var daySnapshot = day?.Snapshot();
+                        if (ReadFlag(root, "close"))
+                        {
+                            dayMain?.OpenDayCycleEditorWindow?.Close();
+                        }
+
+                        var dayLighting = _viewModel.RenderEnvironmentLighting;
+                        DiagnosticsHub.Record("day-cycle-editor-state", "Day cycle editor state.", new
+                        {
+                            open = dayMain?.OpenDayCycleEditorWindow is not null,
+                            editMs = Math.Round(dayEditMs, 3),
+                            editor = daySnapshot,
+                            localActive = _viewModel.LocalEnvironmentActive,
+                            localName = _viewModel.LocalEnvironmentName,
+                            source = _viewModel.ActiveEnvironmentSource,
+                            lighting = dayLighting is null ? null : new
+                            {
+                                sunDirection = FormattableString.Invariant($"{dayLighting.SunDirection.X:0.###}, {dayLighting.SunDirection.Y:0.###}, {dayLighting.SunDirection.Z:0.###}"),
+                                cloudShadow = dayLighting.CloudShadow,
+                                cloudVariance = dayLighting.CloudVariance,
+                                moonBrightness = dayLighting.MoonBrightness,
+                                waterFogDensity = dayLighting.WaterFogDensity,
+                            },
+                        });
+                        break;
+                    }
+                    case "environmentEditor":
+                    {
+                        // EV2: `open` "sky"/"water" opens the fixed editor, on the settings item named `item` (personal
+                        // first, then library) or a copy of what is showing; waits for it to load. `name` renames,
+                        // `tab` selects a tab, `values` is a map of field id -> value, `textures` a map of key -> UUID,
+                        // then `save:true`, `saveAs` (new item name, no prompt), `apply:true` (Apply only to myself),
+                        // `close:true`. Records `environment-editor-state` with the editor snapshot and the renderer's
+                        // resolved lighting values for the edited fields.
+                        var editorMain = GetUiTopLevel() as MainWindow;
+                        var editorOpen = ReadString(root, "open", string.Empty);
+                        if (editorOpen.Length > 0 && editorMain is not null)
+                        {
+                            var editorKind = string.Equals(editorOpen, "water", StringComparison.OrdinalIgnoreCase) ? SettingsEditorKind.Water : SettingsEditorKind.Sky;
+                            var editorItemName = ReadString(root, "item", string.Empty);
+                            InventoryItem? editorItem = null;
+                            var editorSource = InventorySource.Personal;
+                            if (editorItemName.Length > 0)
+                            {
+                                foreach (var candidateSource in new[] { InventorySource.Personal, InventorySource.Library })
+                                {
+                                    editorItem = _viewModel.InventoryCache.FindItems(candidateSource, item => MyEnvironmentsViewModel.IsSettingsItem(item)
+                                        && string.Equals(item.Name, editorItemName, StringComparison.OrdinalIgnoreCase)).FirstOrDefault();
+                                    if (editorItem is not null)
+                                    {
+                                        editorSource = candidateSource;
+                                        break;
+                                    }
+                                }
+                            }
+
+                            editorMain.ShowEnvironmentEditor(editorKind, editorItem, editorSource);
+                            var editorDeadline = DateTime.UtcNow.AddSeconds(20);
+                            while (DateTime.UtcNow < editorDeadline && editorMain.OpenEnvironmentEditorWindow?.Editor is { IsActive: false } loading
+                                && loading.Status.StartsWith("Could not", StringComparison.Ordinal) == false && loading.Status.Contains("is not a", StringComparison.Ordinal) == false)
+                            {
+                                await Task.Delay(100);
+                            }
+                        }
+
+                        var editor = editorMain?.OpenEnvironmentEditorWindow?.Editor;
+                        double editorEditMs = 0;
+                        if (editor is not null)
+                        {
+                            if (root.TryGetProperty("name", out var editorName) && editorName.GetString() is { } editorNameText)
+                            {
+                                editor.Name = editorNameText;
+                            }
+
+                            var editorTab = ReadString(root, "tab", string.Empty);
+                            if (editorTab.Length > 0)
+                            {
+                                editorMain!.OpenEnvironmentEditorWindow!.SelectTab(editorTab);
+                            }
+
+                            if (root.TryGetProperty("values", out var editorValues) && editorValues.ValueKind == JsonValueKind.Object)
+                            {
+                                var editorWatch = System.Diagnostics.Stopwatch.StartNew();
+                                foreach (var property in editorValues.EnumerateObject())
+                                {
+                                    if (property.Value.TryGetDouble(out var fieldValue))
+                                    {
+                                        editor.SetValue(property.Name, fieldValue);
+                                    }
+                                }
+
+                                editorEditMs = editorWatch.Elapsed.TotalMilliseconds;
+                            }
+
+                            if (root.TryGetProperty("textures", out var editorTextures) && editorTextures.ValueKind == JsonValueKind.Object)
+                            {
+                                foreach (var property in editorTextures.EnumerateObject())
+                                {
+                                    editor.SetTexture(property.Name, property.Value.GetString() ?? string.Empty);
+                                }
+                            }
+
+                            if (ReadFlag(root, "apply"))
+                            {
+                                editor.ApplyLocal();
+                            }
+
+                            if (ReadFlag(root, "save"))
+                            {
+                                await editor.SaveAsync(saveAs: false);
+                            }
+
+                            var editorSaveAs = ReadString(root, "saveAs", string.Empty);
+                            if (editorSaveAs.Length > 0)
+                            {
+                                var editorPrompt = editor.PromptNameAsync;
+                                editor.PromptNameAsync = _ => Task.FromResult<string?>(editorSaveAs);
+                                try
+                                {
+                                    await editor.SaveAsync(saveAs: true);
+                                }
+                                finally
+                                {
+                                    editor.PromptNameAsync = editorPrompt;
+                                }
+                            }
+                        }
+
+                        var editorSnapshot = editor?.Snapshot();
+                        if (ReadFlag(root, "close"))
+                        {
+                            editorMain?.OpenEnvironmentEditorWindow?.Close();
+                        }
+
+                        var editorLighting = _viewModel.RenderEnvironmentLighting;
+                        static string V3(System.Numerics.Vector3 value) => FormattableString.Invariant($"{value.X:0.####}, {value.Y:0.####}, {value.Z:0.####}");
+                        static string V2(System.Numerics.Vector2 value) => FormattableString.Invariant($"{value.X:0.####}, {value.Y:0.####}");
+                        DiagnosticsHub.Record("environment-editor-state", "Environment editor state.", new
+                        {
+                            open = editorMain?.OpenEnvironmentEditorWindow is not null,
+                            editMs = Math.Round(editorEditMs, 3),
+                            editor = editorSnapshot,
+                            localActive = _viewModel.LocalEnvironmentActive,
+                            localName = _viewModel.LocalEnvironmentName,
+                            source = _viewModel.ActiveEnvironmentSource,
+                            lighting = editorLighting is null ? null : new
+                            {
+                                cloudShadow = editorLighting.CloudShadow,
+                                cloudVariance = editorLighting.CloudVariance,
+                                cloudScale = editorLighting.CloudScale,
+                                cloudScroll = V2(editorLighting.CloudScrollRate),
+                                cloudTexture = editorLighting.CloudTextureId,
+                                moonBrightness = editorLighting.MoonBrightness,
+                                moonScale = editorLighting.MoonScale,
+                                waterColor = V3(editorLighting.WaterColor),
+                                waterFogDensity = editorLighting.WaterFogDensity,
+                                waterFresnelScale = editorLighting.WaterFresnelScale,
+                                wave1 = V2(editorLighting.WaterWave1Direction),
+                                waterNormal = editorLighting.WaterNormalTextureId,
+                            },
                         });
                         break;
                     }
@@ -8643,7 +9758,14 @@ namespace LibFopSLop.Avalonia.Services
                         // Synthetic parcel-collision state for offline/live inspection. mode is
                         // blocked (yellow), banned (5000 m wall) or pass (green); cellX/cellY and
                         // cellWidth/cellHeight choose the blocked rectangle (4 m cells), defaulting
-                        // to a 16 m block around the avatar. clear=true removes it.
+                        // to a 16 m block around the avatar. clear=true removes it. displayMode
+                        // (0 hide, 1 on collision, 2 on proximity) sets ShowBanLines and returns.
+                        if (TryReadNumber(root, "displayMode", out var displayMode))
+                        {
+                            _viewModel.SetWorldBanLinesMode((int)displayMode);
+                            break;
+                        }
+
                         if (ReadFlag(root, "clear") == true)
                         {
                             _viewModel.InjectBanLines(null);
@@ -8668,6 +9790,126 @@ namespace LibFopSLop.Avalonia.Services
                             pass);
                         break;
                     }
+                    case "takeOff":
+                        // Avatar > Take off > Clothes: clothing is a wearable type name (shirt, pants, ...) or
+                        // "all"; the result lands in the take-off event category.
+                        {
+                            var clothing = ReadString(root, "clothing", "all");
+                            await Dispatcher.UIThread.InvokeAsync(() => _viewModel.TakeOffClothingAsync(clothing));
+                        }
+                        break;
+                    case "inventoryLink":
+                        // Creates item links in a folder. folder "cof" adds them to the Current Outfit Folder in one
+                        // rewrite instead (AddItemsAsync); objects that are already attached are only re-linked, so
+                        // this restores COF links for worn objects without re-rezzing them.
+                        {
+                            var linkClient = _viewModel.Client ?? throw new InvalidOperationException("Not connected.");
+                            var linkTargets = root.TryGetProperty("items", out var linkItems) && linkItems.ValueKind == JsonValueKind.Array
+                                ? linkItems.EnumerateArray().Select(value => Guid.Parse(value.GetString()!)).ToArray()
+                                : [];
+                            var linkFolderText = ReadString(root, "folder", "cof");
+                            if (linkFolderText == "cof")
+                            {
+                                // One rewrite per item: the batch add takes clothing and body parts only.
+                                OutfitChangeResult? added = null;
+                                foreach (var target in linkTargets)
+                                {
+                                    added = await linkClient.Appearance.AddItemAsync(target, replace: false, token).ConfigureAwait(true);
+                                }
+
+                                DiagnosticsHub.Record("inventory", "Outfit links added.", new
+                                {
+                                    count = linkTargets.Length,
+                                    outfitVersion = added?.CurrentOutfit.Folder.Version,
+                                    links = added?.CurrentOutfit.Links.Count,
+                                });
+                                break;
+                            }
+
+                            var linkFolder = Guid.Parse(linkFolderText);
+                            var linked = new List<Guid>();
+                            foreach (var target in linkTargets)
+                            {
+                                var link = await linkClient.Inventory.CreateItemLinkAsync(linkFolder, target, token).ConfigureAwait(true);
+                                linked.Add(link.Id);
+                            }
+
+                            DiagnosticsHub.Record("inventory", "Item links created.", new { folder = linkFolder, count = linked.Count, links = linked });
+                        }
+                        break;
+                    case "detachAll":
+                        // Avatar > Take off > Detach all: every worn object link leaves the outfit in one rewrite.
+                        await Dispatcher.UIThread.InvokeAsync(_viewModel.DetachAllAttachmentsAsync);
+                        break;
+                    case "selectNextPart":
+                    {
+                        // SN1: Build > Select Elements. `mode` next | previous | includeNext | includePrevious; needs a
+                        // selection with linkedParts or faceMode on. The reply carries the resulting selection.
+                        var stepViewport = RequireViewport();
+                        if (Enum.TryParse<WorldSelectNextPartMode>(ReadString(root, "mode", "next"), ignoreCase: true, out var stepMode) == false)
+                        {
+                            throw new ArgumentException("mode must be next, previous, includeNext or includePrevious.");
+                        }
+
+                        var stepped = stepViewport.SelectNextPart(stepMode);
+                        selectionResult = new
+                        {
+                            stepped,
+                            selectedObjectIds = stepViewport.SelectedRootIds,
+                            focusedObjectId = stepViewport.SelectedObjectId,
+                            selectedFaces = stepViewport.SelectedFaces,
+                        };
+                        break;
+                    }
+                    case "uiControls":
+                        // UI1: Avatar > Hide all controls. `visible` true|false sets it directly (no confirmation);
+                        // `ui-controls` events report the collapsed tab strip and the floaters hidden with it.
+                        _viewModel.UiControlsVisible = ReadFlag(root, "visible");
+                        break;
+                    case "doNotDisturb":
+                    {
+                        // DD1: Avatar > Do Not Disturb. `enabled` sets it (omitted toggles); `offer:true` raises a sample
+                        // offer toast, which is held while Do Not Disturb is on and shown again when it ends.
+                        await Dispatcher.UIThread.InvokeAsync(async () =>
+                        {
+                            if (root.TryGetProperty("enabled", out var dndEnabled))
+                            {
+                                await _viewModel.SetDoNotDisturbAsync(dndEnabled.ValueKind == JsonValueKind.True);
+                            }
+                            else if (root.TryGetProperty("offer", out _) == false)
+                            {
+                                await _viewModel.ToggleDoNotDisturbAsync();
+                            }
+
+                            var dndMain = GetUiTopLevel() as MainWindow;
+                            if (ReadFlag(root, "offer") && dndMain is not null)
+                            {
+                                var sample = new PendingOffer("UserGiveItem", "Inventory offer", "Diagnostics offers you an item",
+                                    "A sample offer for the Do Not Disturb check.", string.Empty, _ => Task.CompletedTask);
+                                dndMain.ShowOfferToast(sample);
+                            }
+
+                            bool? libraryState = null;
+                            try
+                            {
+                                libraryState = _viewModel.Client?.Agent.IsDoNotDisturb;
+                            }
+                            catch (InvalidOperationException)
+                            {
+                            }
+
+                            DiagnosticsHub.Record("do-not-disturb", "Do Not Disturb state.", new
+                            {
+                                enabled = _viewModel.IsDoNotDisturb,
+                                library = libraryState,
+                                response = _viewModel.DoNotDisturbResponse,
+                                heldToasts = dndMain?.HeldOfferToastCount ?? -1,
+                                openToasts = dndMain?.OfferToasts.Count ?? -1,
+                                systemRows = _viewModel.Notifications.System.Count,
+                            });
+                        });
+                        break;
+                    }
                     case "propertyLines":
                         // ShowPropertyLines: draw the ownership-coloured parcel boundary ribbons
                         // decoded from the simulator's ParcelOverlay chunks. Goes through the view
@@ -8677,6 +9919,111 @@ namespace LibFopSLop.Avalonia.Services
                     case "parcelOwners":
                         // ShowParcelOwners: tint terrain with the ParcelOverlay ownership texture.
                         _viewModel.WorldShowParcelOwners = ReadFlag(root, "enabled");
+                        break;
+                    case "bulkUpload":
+                        // File > Upload > Multiple files / Folder without the pickers: `files` (paths) or `folder`
+                        // opens the confirmation; `scale1024` toggles the 1024 px checkbox; `prepare:true` encodes every
+                        // texture without uploading and decodes it back; `close:true` closes. `upload:true` presses
+                        // Upload and spends the shown L$.
+                        {
+                            var bulkMain = GetUiTopLevel() as MainWindow
+                                ?? throw new InvalidOperationException("The main window is not available.");
+                            if (root.TryGetProperty("files", out var bulkFiles) && bulkFiles.ValueKind == JsonValueKind.Array)
+                            {
+                                bulkMain.ShowBulkUploadWindow(bulkFiles.EnumerateArray().Select(file => file.GetString() ?? string.Empty).ToArray(), null);
+                            }
+                            else if (root.TryGetProperty("folder", out var bulkFolder) && bulkFolder.GetString() is { Length: > 0 } folderPath)
+                            {
+                                var collected = await Task.Run(() => BulkUploadPlanner.CollectFilesRecursive(folderPath)).ConfigureAwait(true);
+                                bulkMain.ShowBulkUploadWindow(collected, folderPath);
+                            }
+
+                            var bulk = bulkMain.BulkUploadWindowInstance?.ViewModel;
+                            if (bulk is not null && ReadOptionalFlag(root, "scale1024") is { } scale1024)
+                            {
+                                bulk.ScaleTo1024 = scale1024;
+                            }
+
+                            object? prepared = null;
+                            if (bulk is not null && ReadOptionalFlag(root, "prepare") == true)
+                            {
+                                var plan = bulk.Plan;
+                                prepared = await Task.Run(() => plan.Entries.Where(entry => entry.Kind == AssetUploadKind.Texture).Select(entry =>
+                                {
+                                    var started = Stopwatch.GetTimestamp();
+                                    var codestream = BulkUploadPlanner.PrepareTexture(File.ReadAllBytes(entry.Path), entry.TargetWidth, entry.TargetHeight);
+                                    var encodeMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                                    var decoded = LocalImageDecoder.DecodeOriginal(codestream);
+                                    return new
+                                    {
+                                        entry.AssetName,
+                                        bytes = codestream.Length,
+                                        encodeMs = Math.Round(encodeMs, 1),
+                                        decodedWidth = decoded?.Width,
+                                        decodedHeight = decoded?.Height,
+                                    };
+                                }).ToArray()).ConfigureAwait(true);
+                            }
+
+                            if (bulk is not null && ReadOptionalFlag(root, "upload") == true)
+                            {
+                                // Runs in the background; read `status`/`uploaded` with later calls.
+                                bulk.UploadCommand.Execute(null);
+                            }
+
+                            if (ReadOptionalFlag(root, "close") == true)
+                            {
+                                bulkMain.BulkUploadWindowInstance?.Close();
+                            }
+
+                            DiagnosticsHub.Record("bulk-upload", "Bulk upload state.", new
+                            {
+                                open = bulkMain.BulkUploadWindowInstance is not null,
+                                count = bulk?.CountText,
+                                cost = bulk?.CostText,
+                                largeOptions = bulk?.ShowLargeTextureOptions,
+                                scale1024 = bulk?.ScaleTo1024,
+                                notice = bulk?.Notice,
+                                folder = bulk?.FolderText,
+                                status = bulk?.Status,
+                                uploaded = bulk?.Uploaded,
+                                failed = bulk?.Failed,
+                                charged = bulk?.Charged,
+                                entries = bulk?.Plan.Entries.Select(entry => new
+                                {
+                                    file = Path.GetFileName(entry.Path),
+                                    kind = entry.Kind.ToString(),
+                                    entry.AssetName,
+                                    source = new[] { entry.SourceWidth, entry.SourceHeight },
+                                    target = new[] { entry.TargetWidth, entry.TargetHeight },
+                                    entry.Cost,
+                                    entry.Large,
+                                }).ToArray(),
+                                prepared,
+                            });
+                        }
+
+                        break;
+                    case "selectionFilters":
+                        // Build > Options: SelectOwnedOnly, SelectMovableOnly, SelectInvisibleObjects,
+                        // SelectReflectionProbes, RectangleSelectInclusive. Omitted fields keep their value.
+                        {
+                            if (ReadOptionalFlag(root, "ownedOnly") is { } ownedOnly) _viewModel.WorldSelectOwnedOnly = ownedOnly;
+                            if (ReadOptionalFlag(root, "movableOnly") is { } movableOnly) _viewModel.WorldSelectMovableOnly = movableOnly;
+                            if (ReadOptionalFlag(root, "invisible") is { } invisible) _viewModel.WorldSelectInvisibleObjects = invisible;
+                            if (ReadOptionalFlag(root, "reflectionProbes") is { } probes) _viewModel.WorldSelectReflectionProbes = probes;
+                            if (ReadOptionalFlag(root, "surround") is { } surround) _viewModel.WorldRectangleSelectInclusive = surround;
+                            var filterViewport = _viewportAccessor();
+                            DiagnosticsHub.Record("selection-filters", "Selection filters.", new
+                            {
+                                ownedOnly = filterViewport?.SelectOwnedOnly,
+                                movableOnly = filterViewport?.SelectMovableOnly,
+                                invisible = filterViewport?.SelectInvisibleObjects,
+                                reflectionProbes = filterViewport?.SelectReflectionProbes,
+                                surround = filterViewport?.RectangleSelectInclusive,
+                            });
+                        }
+
                         break;
                     case "hiddenSelection":
                         // RenderHiddenSelections: additive GEQUAL silhouette pass behind occluders.
@@ -9073,6 +10420,105 @@ namespace LibFopSLop.Avalonia.Services
                         // handled earlier because it predates this switch.
                         _viewModel.SitGroundCommand.Execute(null);
                         break;
+                    case "inventoryMenu":
+                    {
+                        // Inventory context menu (round 18): id selects that personal item (folder:true for a folder) and
+                        // items:[ids] selects a set; the inventory-menu event lists every header ("Parent/Child" for submenus,
+                        // " (disabled)" when greyed). invoke:"Header" runs that entry as a click would, autoConfirm answers its
+                        // confirmation with yes, promptText answers its text prompt, and the action waits up to 90 s for an
+                        // async command to finish. savePath replaces the file picker (a file for Save as…, a folder for
+                        // Save selected as…).
+                        var menuMain = GetUiTopLevel() as MainWindow ?? throw new InvalidOperationException("The main window is not available.");
+                        if (menuMain.InventoryWindowInstance is null)
+                        {
+                            menuMain.OpenInventoryWindow();
+                        }
+
+                        var menuWindow = menuMain.InventoryWindowInstance ?? throw new InvalidOperationException("The inventory window did not open.");
+                        var menuInventory = menuWindow.ViewModel ?? throw new InvalidOperationException("The inventory is not loaded.");
+                        if (Guid.TryParse(ReadString(root, "id", string.Empty), out var menuTargetId))
+                        {
+                            if (await menuInventory.RevealForDiagnosticsAsync(menuTargetId, ReadFlag(root, "folder")).ConfigureAwait(true) == false)
+                            {
+                                throw new InvalidOperationException($"Inventory row {menuTargetId:D} was not found.");
+                            }
+
+                            var revealed = menuInventory.SelectedNode;
+                            menuInventory.SelectedNodes.Clear();
+                            if (revealed is not null)
+                            {
+                                menuInventory.SelectedNodes.Add(revealed);
+                                menuInventory.SelectedNode = revealed;
+                            }
+                        }
+                        else if (root.TryGetProperty("items", out var menuItems) && menuItems.ValueKind == JsonValueKind.Array)
+                        {
+                            menuInventory.SelectForDiagnostics(menuItems.EnumerateArray().Select(value => Guid.Parse(value.GetString()!)).ToArray());
+                        }
+
+                        string? menuInvoked = null;
+                        if (ReadString(root, "invoke", string.Empty) is { Length: > 0 } menuPath)
+                        {
+                            var menuEntry = Views.InventoryWindow.FindMenuItem(menuWindow.BuildMenuForDiagnostics(), menuPath)
+                                ?? throw new InvalidOperationException($"The inventory menu has no '{menuPath}' entry for this selection.");
+                            if (menuEntry.IsEnabled == false)
+                            {
+                                throw new InvalidOperationException($"The inventory menu entry '{menuPath}' is disabled.");
+                            }
+
+                            var savedMenuConfirm = _viewModel.ConfirmAsync;
+                            if (ReadFlag(root, "autoConfirm"))
+                            {
+                                _viewModel.ConfirmAsync = (_, _) => Task.FromResult(true);
+                            }
+
+                            var savedMenuPrompt = menuInventory.PromptTextAsync;
+                            if (root.TryGetProperty("promptText", out var menuPromptText) && menuPromptText.ValueKind == JsonValueKind.String)
+                            {
+                                var answer = menuPromptText.GetString();
+                                menuInventory.PromptTextAsync = (_, _, _) => Task.FromResult(answer);
+                            }
+
+                            menuWindow.DiagnosticSavePath = ReadString(root, "savePath", string.Empty) is { Length: > 0 } menuSavePath ? menuSavePath : null;
+                            try
+                            {
+                                Views.InventoryWindow.InvokeMenuItem(menuEntry);
+                                await Task.Delay(50).ConfigureAwait(true);
+                                var menuDeadline = DateTime.UtcNow.AddSeconds(90);
+                                while (menuEntry.Command is AsyncRelayCommand { IsRunning: true } && DateTime.UtcNow < menuDeadline)
+                                {
+                                    await Task.Delay(100).ConfigureAwait(true);
+                                }
+                            }
+                            finally
+                            {
+                                _viewModel.ConfirmAsync = savedMenuConfirm;
+                                menuInventory.PromptTextAsync = savedMenuPrompt;
+                                menuWindow.DiagnosticSavePath = null;
+                            }
+
+                            menuInvoked = menuPath;
+                        }
+
+                        var menuSelected = menuInventory.SelectedNode;
+                        DiagnosticsHub.Record("inventory-menu", "Inventory context menu.", new
+                        {
+                            invoked = menuInvoked,
+                            status = menuInventory.Status,
+                            selected = menuSelected?.Name,
+                            selectedId = menuSelected?.TargetId,
+                            selectedParentId = menuSelected?.ParentId,
+                            selectedCount = menuInventory.SelectedSet.Count,
+                            outfitList = menuInventory.LastOutfitListText,
+                            worn = menuInventory.CurrentOutfit.Select(entry => entry.Name).ToArray(),
+                            wornAttachment = menuSelected is null ? null : menuInventory.FindWornAttachment(menuSelected) is { } menuAttachment
+                                ? new { id = menuAttachment.Id, flags = menuAttachment.Flags.ToString() }
+                                : null,
+                            headers = Views.InventoryWindow.MenuHeaders(menuWindow.BuildMenuForDiagnostics()),
+                        });
+                        break;
+                    }
+
                     case "inventoryOffer":
                         // Offer one inventory item by UUID (GET /inventory finds item ids).
                         if (Guid.TryParse(ReadString(root, "agent", string.Empty), out var inventoryOfferAgent) == false)
@@ -9537,8 +10983,39 @@ namespace LibFopSLop.Avalonia.Services
                             existing.ShowDataOutput();
                         }
 
+                        // PR1: {hideOnline, showInSearch} edit the Privacy page before a later save:true.
+                        var privacyModel = existing.ViewModel;
+                        if (privacyModel is not null)
+                        {
+                            if (root.TryGetProperty("hideOnline", out var hideOnlineElement) && hideOnlineElement.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                            {
+                                privacyModel.HideOnlineStatus = hideOnlineElement.GetBoolean();
+                            }
+
+                            if (root.TryGetProperty("showInSearch", out var showInSearchElement) && showInSearchElement.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                            {
+                                privacyModel.ShowInSearch = showInSearchElement.GetBoolean();
+                            }
+                        }
+
                         existing.Activate();
-                        DiagnosticsHub.Record("preferences", "Preferences open.", new { open = true, tab = tabName, tabSelected });
+                        DiagnosticsHub.Record("preferences", "Preferences open.", new
+                        {
+                            open = true,
+                            tab = tabName,
+                            tabSelected,
+                            privacy = privacyModel is null ? null : new
+                            {
+                                hideOnline = privacyModel.HideOnlineStatus,
+                                canEditOnline = privacyModel.CanEditOnlineStatus,
+                                showInSearch = privacyModel.ShowInSearch,
+                                canEditSearch = privacyModel.CanEditShowInSearch,
+                                status = privacyModel.PrivacyStatus,
+                                lookAt = privacyModel.LookAtHints,
+                                limitLookAt = privacyModel.LimitLookAtTarget,
+                                selectionHints = privacyModel.SelectionHints,
+                            },
+                        });
                         break;
                     }
 
@@ -10592,6 +12069,190 @@ namespace LibFopSLop.Avalonia.Services
                         break;
                     }
 
+                    case "scriptEditor":
+                    {
+                        // Script editor (SE1). See docs/viewer.md for the fields.
+                        var scriptClient = _viewModel.Client ?? throw new InvalidOperationException("Not connected.");
+                        var scriptMain = GetUiTopLevel() as MainWindow ?? throw new InvalidOperationException("The main window is not available.");
+                        if (ReadFlag(root, "createProbe"))
+                        {
+                            var skeleton = scriptClient.Inventory.GetSkeleton() ?? throw new InvalidOperationException("No inventory skeleton.");
+                            var stamp = DateTimeOffset.UtcNow.ToString("HHmmss", System.Globalization.CultureInfo.InvariantCulture);
+                            var scriptProbe = await scriptClient.Inventory.CreateScriptAsync(skeleton.RootId, $"LibFopSLop script probe {stamp}").ConfigureAwait(true);
+                            _scriptProbeId = scriptProbe.Id;
+                            _scriptEditorWindow?.Close();
+                            _scriptEditorWindow = new LibFopSLop.Avalonia.Views.EditorWindow(_viewModel, scriptProbe.Id, scriptProbe.Name, EditorKind.Script, InventorySource.Personal);
+                            _scriptEditorWindow.Show(scriptMain);
+                            await Task.Delay(2500).ConfigureAwait(true);
+                        }
+
+                        if (root.TryGetProperty("item", out _))
+                        {
+                            _scriptEditorWindow?.Close();
+                            var scriptItem = Guid.Parse(ReadString(root, "item"));
+                            _scriptEditorWindow = new LibFopSLop.Avalonia.Views.EditorWindow(_viewModel, scriptItem, ReadString(root, "name", scriptItem.ToString()), EditorKind.Script, InventorySource.Personal);
+                            _scriptEditorWindow.Show(scriptMain);
+                            await Task.Delay(2500).ConfigureAwait(true);
+                        }
+
+                        // object (id): in-object editing (SE2). createObjectScript:true adds a running script to it first; the
+                        // script row is then opened through the real contents window (objectItem picks a row by item id).
+                        if (root.TryGetProperty("object", out _))
+                        {
+                            var liveObjectId = Guid.Parse(ReadString(root, "object"));
+                            if (ReadFlag(root, "createObjectScript"))
+                            {
+                                await scriptClient.Objects.CreateScriptAsync(liveObjectId, "LibFopSLop live script", enabled: true).ConfigureAwait(true);
+                                await Task.Delay(1000).ConfigureAwait(true);
+                            }
+
+                            var contents = new LibFopSLop.Avalonia.Views.ObjectContentsWindow(_viewModel, liveObjectId, ReadString(root, "objectName", "Object"));
+                            contents.Show(scriptMain);
+                            var contentsModel = (ObjectContentsViewModel)contents.DataContext!;
+                            await contentsModel.LoadAsync().ConfigureAwait(true);
+                            var wantItem = root.TryGetProperty("objectItem", out _) ? Guid.Parse(ReadString(root, "objectItem")) : Guid.Empty;
+                            var row = contentsModel.Items.FirstOrDefault(entry => entry.IsScript && (wantItem == Guid.Empty || entry.ItemId == wantItem))
+                                ?? throw new InvalidOperationException("The object has no script row.");
+                            contentsModel.SelectedItem = row;
+                            _scriptEditorWindow?.Close();
+                            _scriptEditorWindow = contents.OpenScript(row);
+                            contents.Close();
+                            await Task.Delay(3000).ConfigureAwait(true);
+                        }
+
+                        var editorWindow = _scriptEditorWindow ?? throw new InvalidOperationException("Open a script first (item or createProbe).");
+                        var editorView = editorWindow.ViewModel ?? throw new InvalidOperationException("The editor has no model.");
+                        if (root.TryGetProperty("text", out var scriptText) && scriptText.ValueKind == JsonValueKind.String)
+                        {
+                            editorView.Text = scriptText.GetString() ?? string.Empty;
+                        }
+
+                        if (root.TryGetProperty("target", out var targetValue) && targetValue.ValueKind == JsonValueKind.String
+                            && editorView.CompileTargets.FirstOrDefault(entry => entry.Value == targetValue.GetString()) is { } compileTarget)
+                        {
+                            editorView.CompileTarget = compileTarget;
+                        }
+
+                        if (root.TryGetProperty("running", out var runningValue) && runningValue.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                        {
+                            editorView.IsRunning = runningValue.ValueKind == JsonValueKind.True;
+                            await Task.Delay(2000).ConfigureAwait(true);
+                        }
+
+                        if (ReadFlag(root, "reset") && editorView.ResetCommand.CanExecute(null))
+                        {
+                            editorView.ResetCommand.Execute(null);
+                            await Task.Delay(1000).ConfigureAwait(true);
+                        }
+
+                        if (root.TryGetProperty("caseInsensitive", out var caseValue) && caseValue.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                        {
+                            editorView.CaseInsensitive = caseValue.ValueKind == JsonValueKind.True;
+                        }
+
+                        if (root.TryGetProperty("search", out var searchValue) && searchValue.ValueKind == JsonValueKind.String)
+                        {
+                            editorWindow.OpenSearch();
+                            editorView.SearchText = searchValue.GetString() ?? string.Empty;
+                        }
+
+                        if (root.TryGetProperty("replace", out var replaceValue) && replaceValue.ValueKind == JsonValueKind.String)
+                        {
+                            editorView.ReplaceText = replaceValue.GetString() ?? string.Empty;
+                        }
+
+                        bool? searchFound = null;
+                        bool? replacedOne = null;
+                        int? replacedCount = null;
+                        var findCount = root.TryGetProperty("find", out var findValue) && findValue.ValueKind == JsonValueKind.Number ? findValue.GetInt32() : 0;
+                        for (var findIndex = 0; findIndex < findCount; findIndex++)
+                        {
+                            searchFound = editorWindow.SearchNext();
+                        }
+
+                        if (ReadFlag(root, "replaceNext"))
+                        {
+                            replacedOne = editorWindow.ReplaceNext();
+                        }
+
+                        if (ReadFlag(root, "replaceAll"))
+                        {
+                            replacedCount = editorWindow.ReplaceAll();
+                        }
+
+                        if (root.TryGetProperty("gotoLine", out var gotoValue) && gotoValue.ValueKind == JsonValueKind.Number)
+                        {
+                            editorView.GotoLineText = gotoValue.GetInt32().ToString(System.Globalization.CultureInfo.InvariantCulture);
+                            editorWindow.GoToLine(closeWhenMoved: true);
+                        }
+
+                        if (root.TryGetProperty("selectError", out var errorIndex) && errorIndex.ValueKind == JsonValueKind.Number)
+                        {
+                            editorWindow.SelectErrorForDiagnostics(errorIndex.GetInt32());
+                        }
+
+                        if (ReadFlag(root, "save") && editorView.SaveCommand.CanExecute(null))
+                        {
+                            editorView.SaveCommand.Execute(null);
+                            var saveDeadline = DateTime.UtcNow.AddSeconds(30);
+                            await Task.Delay(50).ConfigureAwait(true);
+                            while (editorView.SaveCommand.IsRunning && DateTime.UtcNow < saveDeadline)
+                            {
+                                await Task.Delay(100).ConfigureAwait(true);
+                            }
+
+                            await Task.Delay(300).ConfigureAwait(true);
+                        }
+
+                        await Task.Delay(150).ConfigureAwait(true);
+                        var editorBox = editorWindow.TextEditor;
+                        var caretLine = ScriptEditorText.LineColumnOf(editorBox.Text ?? string.Empty, editorBox.CaretIndex);
+                        var probeToDelete = ReadFlag(root, "purge") ? _scriptProbeId : null;
+                        DiagnosticsHub.Record("script-editor", "Script editor state.", new
+                        {
+                            itemId = editorView.ItemId,
+                            objectId = editorView.Live?.ObjectId,
+                            title = editorView.WindowTitle,
+                            live = editorView.IsLive,
+                            running = editorView.IsRunning,
+                            compileTarget = editorView.CompileTarget.Value,
+                            compileTargets = editorView.CompileTargets.Select(entry => entry.Value).ToArray(),
+                            status = editorView.Status,
+                            error = editorView.ErrorMessage,
+                            compileStatus = editorView.CompileStatus,
+                            errors = editorView.Errors.Select(row => new { row.Text, row.Line, row.Column }).ToArray(),
+                            selectedError = editorWindow.SelectedErrorIndex,
+                            cursorText = editorView.CursorText,
+                            caret = editorBox.CaretIndex,
+                            caretLine = caretLine.Line,
+                            caretColumn = caretLine.Column,
+                            selectionStart = Math.Min(editorBox.SelectionStart, editorBox.SelectionEnd),
+                            selectionLength = Math.Abs(editorBox.SelectionEnd - editorBox.SelectionStart),
+                            searchFound,
+                            replacedOne,
+                            replacedCount,
+                            searchOpen = editorView.IsSearchOpen,
+                            gotoOpen = editorView.IsGotoOpen,
+                            caseInsensitive = editorView.CaseInsensitive,
+                            textLength = editorView.Text.Length,
+                            text = editorView.Text.Length <= 2000 ? editorView.Text : null,
+                            purged = probeToDelete,
+                        });
+                        if (ReadFlag(root, "close") || probeToDelete is not null)
+                        {
+                            editorWindow.Close();
+                            _scriptEditorWindow = null;
+                        }
+
+                        if (probeToDelete is { } scriptPurgeId)
+                        {
+                            _scriptProbeId = null;
+                            await TrashInventoryItemAsync(scriptClient, scriptPurgeId, purge: true).ConfigureAwait(true);
+                        }
+
+                        break;
+                    }
+
                     case "itemThumbnail":
                     {
                         // Change item thumbnail (TH1b): createProbe:true makes a root-folder notecard to work on; item (id,
@@ -11253,6 +12914,8 @@ namespace LibFopSLop.Avalonia.Services
                     showHiddenSelection = viewport?.ShowHiddenSelection,
                     highlightTransparent = viewport?.HighlightTransparent,
                     transparentHighlightBatches = viewport?.TransparentHighlightBatchCount,
+                    cloudsPaused = viewport?.CloudsPaused,
+                    cloudScrollDelta = viewport is null ? null : new[] { viewport.CloudScrollDelta.X, viewport.CloudScrollDelta.Y },
                     showLightRadius = viewport?.ShowLightRadius,
                     lightRadiusSpheres = viewport?.LightRadiusSphereCount,
                     showReflectionProbeVolumes = viewport?.ShowReflectionProbeVolumes,
@@ -12437,6 +14100,8 @@ namespace LibFopSLop.Avalonia.Services
         private readonly List<Guid> _multiProbeIds = [];
         private Guid? _multiProbeFolderId;
         private Guid? _thumbnailProbeId;
+        private Guid? _scriptProbeId;
+        private LibFopSLop.Avalonia.Views.EditorWindow? _scriptEditorWindow;
         private ItemThumbnailViewModel? _thumbnailModel;
 
         /// <summary>DP1 live probe: a notecard created as New Notecard creates it, its masks read back, then purged.</summary>

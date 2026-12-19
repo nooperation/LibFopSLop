@@ -544,6 +544,8 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public bool IsTrash => IsFolder == true && PreferredType == 14;
 
+        public bool IsLostAndFound => IsFolder == true && PreferredType == 16;
+
         /// <summary>AIS folder types below zero are ordinary folders; the rest are system folders.</summary>
         public bool IsSystemFolder => IsFolder == true && PreferredType >= 0;
 

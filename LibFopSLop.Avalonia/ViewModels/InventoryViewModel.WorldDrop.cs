@@ -193,7 +193,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private async Task RezDroppedObjectAsync(SecondLifeClient client, InventoryTreeNodeViewModel row, Guid rayTargetId, Vector3 sceneHit, Vector3 sceneCamera)
         {
             if (client.Avatar.Location is not { } location
-                || WorldTerrainCoordinates.TrySceneToRegion(location.RegionHandle, sceneHit, out var regionHandle, out var localHit) == false)
+                || WorldTerrainCoordinates.TrySceneToRegion(_owner.RenderFrameRegion(location.RegionHandle), sceneHit, out var regionHandle, out var localHit) == false)
             {
                 Status = "The drop point is not in a known region.";
                 return;

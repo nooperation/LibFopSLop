@@ -33,6 +33,7 @@ namespace LibFopSLop.Client
             Func<EventSubscription<AvatarChangedEvent>> subscribeAvatars,
             CancellationToken token)
         {
+            await EnterSeatRegionAsync(objectId, token).ConfigureAwait(false);
             var context = GetRegionContext();
             using var regionStop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
             await _seatRequests.WaitAsync(regionStop.Token).ConfigureAwait(false);
@@ -84,9 +85,11 @@ namespace LibFopSLop.Client
                             throw new AvatarSeatingException("InvalidSitApproachTarget");
                         }
 
+                        // The seat's position is in its own region's frame; a seat across a border is re-based per tick.
+                        var seatRegion = Objects.TryGetRegionHandle(objectId, out var seatRegionHandle) ? seatRegionHandle : 0UL;
                         try
                         {
-                            await _motion.QueueApproachAsync(target, response.Rotation, seatParents, stop.Token).ConfigureAwait(false);
+                            await _motion.QueueApproachAsync(target, response.Rotation, seatParents, stop.Token, seatRegion).ConfigureAwait(false);
                             // The actor may have observed server-side seating while the asynchronous event reader was still resuming.
                             if (IsSeatedOnRoot(seatRoot) == false)
                             {
@@ -135,6 +138,80 @@ namespace LibFopSLop.Client
             {
                 Volatile.Write(ref _sitRequestInFlight, 0);
                 _seatRequests.Release();
+            }
+        }
+
+        /// <summary>
+        /// A simulator refuses a sit from a child agent ("Can't sit on object because it is not in the same region as
+        /// you"), so for a seat across a border this walks toward the seat until the agent's region is the seat's and
+        /// that region is ready, then returns. The official viewer stops at the alert; walking first is our
+        /// divergence so a visible neighbour seat still works. Without an observed seat it returns at once and the
+        /// simulator's answer stands.
+        /// </summary>
+        private async Task EnterSeatRegionAsync(Guid objectId, CancellationToken token)
+        {
+            if (Objects.TryGetRegionHandle(objectId, out var seatRegion) == false
+                || _login is not { } login
+                || seatRegion == 0
+                || seatRegion == login.RegionHandle
+                || Objects.TryGetWorldTransform(objectId, out var seatPosition, out _) == false)
+            {
+                return;
+            }
+
+            var global = new Vector3(
+                (float)((double)((seatRegion >> 32) & 0xFFFF_FFFF) + seatPosition.X),
+                (float)((double)(seatRegion & 0xFFFF_FFFF) + seatPosition.Y),
+                seatPosition.Z);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30), _services.Time);
+            using var walkStop = CancellationTokenSource.CreateLinkedTokenSource(token, deadline.Token);
+            var walk = _motion.QueueWalkToAsync(global, walkStop.Token);
+            try
+            {
+                while (walk.IsCompleted == false && _login?.RegionHandle != seatRegion)
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(100), _services.Time, walkStop.Token).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested == true && token.IsCancellationRequested == false)
+            {
+                throw new AvatarSeatingException("SitRegionCrossingTimeout");
+            }
+            finally
+            {
+                // Crossed (or arrived): stop walking; the sit request walks the rest when the simulator asks.
+                walkStop.Cancel();
+                try
+                {
+                    await walk.ConfigureAwait(false);
+                }
+                catch (Exception exception) when (exception is OperationCanceledException or AvatarSeatingException)
+                {
+                }
+            }
+
+            // The new region's capabilities and movement arrive a moment after the crossing.
+            while (_regionContext is not { } context
+                || context.Token.IsCancellationRequested
+                || context.Movement.RegionHandle != _login?.RegionHandle)
+            {
+                if (deadline.IsCancellationRequested)
+                {
+                    throw new AvatarSeatingException("SitRegionNotReady");
+                }
+
+                await Task.Delay(TimeSpan.FromMilliseconds(100), _services.Time, token).ConfigureAwait(false);
+            }
+
+            // A crossing resets the object table; the seat comes back with the new circuit's first updates.
+            while (Objects.TryGetRegionHandle(objectId, out _) == false)
+            {
+                if (deadline.IsCancellationRequested)
+                {
+                    throw new AvatarSeatingException("SitSeatNotObservedAfterCrossing");
+                }
+
+                await Task.Delay(TimeSpan.FromMilliseconds(100), _services.Time, token).ConfigureAwait(false);
             }
         }
 
@@ -213,7 +290,8 @@ namespace LibFopSLop.Client
                     seatParents.Add(seat.LocalId);
                 }
 
-                await _motion.QueueApproachAsync(target, sit.Rotation, seatParents, stop.Token).ConfigureAwait(false);
+                var seatRegion = Objects.TryGetRegionHandle(sit.ObjectId, out var seatRegionHandle) ? seatRegionHandle : 0UL;
+                await _motion.QueueApproachAsync(target, sit.Rotation, seatParents, stop.Token, seatRegion).ConfigureAwait(false);
                 if (IsSeatedOnRoot(seatRoot) == false)
                 {
                     _events.TryWrite(new AvatarSitApproachReachedEvent(sit.ObjectId, target));

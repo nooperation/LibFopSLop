@@ -1,6 +1,7 @@
 using LibFopSLop.Avalonia.Audio;
 using LibFopSLop.Avalonia.Models;
 using LibFopSLop.Avalonia.Services;
+using LibFopSLop.Avalonia.World;
 using LibFopSLop.Client;
 using LibFopSLop.Protocol.Wire;
 
@@ -746,10 +747,14 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             var grabbed = controls.Changes.Count(change => change.TakeControls);
             var released = controls.Changes.Count - grabbed;
-            ScriptControlsStatus = grabbed > 0
-                ? $"A script holds {grabbed} control{(grabbed == 1 ? string.Empty : "s")}."
-                : "No script holds controls.";
+            // The status reflects what is held after this packet (the library's per-control counts), not the
+            // packet's own change count.
+            var held = AnyScriptControlGrabbed;
+            ScriptControlsStatus = held ? "A script holds some of your controls (World > Release keys)." : "No script holds controls.";
             OnPropertyChanged(nameof(ScriptControlsStatus));
+            OnPropertyChanged(nameof(AnyScriptControlGrabbed));
+            ReleaseKeysCommand.RaiseCanExecuteChanged();
+            DiagnosticsHub.Record("script-controls", "Script controls changed.", new { grabbed, released, held });
             if (grabbed > 0 && _settings.AnnounceNotifications)
             {
                 Announcer.Announce("A script has taken control of your avatar.", AnnouncementPriority.Polite);
@@ -812,6 +817,11 @@ namespace LibFopSLop.Avalonia.ViewModels
             if (HandleRegionRestartAlert(alert))
             {
                 return;
+            }
+
+            if (WorldParcelBanLines.IsEntryRefusedAlert(alert.Message, alert.Information.Select(static info => info.Name)))
+            {
+                ShowBanLinesForRefusedEntry();
             }
 
             AddSystemMessage(alert.Message, alert.Modal ? ChatMessageKind.Error : ChatMessageKind.Notice);

@@ -232,6 +232,31 @@ namespace LibFopSLop.Avalonia.World
             return indices.Count > 0;
         }
 
+        /// <summary>
+        /// LLViewerObject::getNumTEs for a prim: the volume's face count (LLVolume::generate makes one face per profile
+        /// face, caps included). Sculpts have one face; a mesh has its material count. Runs only the path and profile
+        /// passes on the thread's generator, so it is cheap enough for a key press. Returns 0 when it cannot tell.
+        /// </summary>
+        internal static int VolumeFaceCount(WorldSceneObject worldObject)
+        {
+            const byte SculptTypeMask = 0x07;
+            const byte SculptTypeMesh = 0x05;
+            if (worldObject.Shape == WorldPrimitiveShape.Avatar)
+            {
+                return 0;
+            }
+
+            if (worldObject.GeometryAssetId != Guid.Empty && (worldObject.SculptType & SculptTypeMask) != 0)
+            {
+                return (worldObject.SculptType & SculptTypeMask) == SculptTypeMesh
+                    ? worldObject.Geometry?.Materials.Count ?? 0
+                    : 1;
+            }
+
+            var generator = t_generator ??= new VolumeGenerator();
+            return generator.CountFaces(VolumeParams.FromParameters(EffectiveParameters(worldObject)));
+        }
+
         /// <summary>The canonical unit sphere / cylinder renderPhysicsShape draws for implicit shapes (detail 3).</summary>
         internal static VolumeParams CanonicalVolume(bool sphere)
         {
@@ -826,6 +851,13 @@ namespace LibFopSLop.Avalonia.World
 
                 BuildMesh();
                 return true;
+            }
+
+            /// <summary>The profile's face count (caps included) without building the mesh.</summary>
+            public int CountFaces(in VolumeParams volume)
+            {
+                GeneratePath(volume, 1f, 0, isSculpted: false, sculptSize: 0);
+                return GenerateProfile(volume, _pathOpen, 1f, 0, isSculpted: false, sculptSize: 0) ? _faceCount : 0;
             }
 
             /// <summary>LLVolume::sculpt: sculpt-resolution path/profile, map vertices, area test.</summary>

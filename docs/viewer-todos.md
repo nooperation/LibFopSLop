@@ -6,6 +6,82 @@ in the generated `coverage-todos.md`.
 
 ## Current UI work
 
+User reports (2026-12-19):
+
+US1 (sit without a sit target), US2/US2b (crossing flash, kept neighbour circuits), US3 (terrain seams) and TR1 (no
+terrain after returning to a region) are done; see the archive.
+
+Official-source scan round 14 (2026-12-19): floaters registered in `llviewerfloaterreg.cpp` with no counterpart
+here. Paths are under `D:\libs\viewer\indra\newview`. Land, estate and money floaters are left out on purpose
+(never touched by checks); voice items need voice.
+
+All round-14 items (EV2, EV3, GP1, DS1, OW1, RI1, BN1, WS1) are done; see the archive.
+
+Official-source scan round 15 (2026-12-19): the official `Render*` settings that `newview/*.cpp` reads (133 of 249
+never named here), the draw pools, VO types and HUD objects, compared by feature. Paths are under
+`D:\libs\viewer\indra\newview`. Checked and **not** gaps, so do not re-scan them: hero probes/mirrors, SSR, PBR
+terrain, occlusion culling, sky auto-adjust, the glow extract weights (`generateGlow` pins `GLOW_MIN_LUMINANCE` to
+9999, so `lumWeights`/`warmth` never apply, `pipeline.cpp:7375-7385`), `sun_wash`/`shadow_noise` (declared, unread
+in `class3/deferred/*LightF.glsl`), the sky density profiles (`rayleigh/mie/absorption_config` are only edited,
+`llpaneleditsky.cpp:849-851`, never rendered), and fog ratio.
+
+- [ ] **MP1. Media faces show their own texture, not the page.** Done 2026-12-19 without a browser: media clicks
+  focus the face, a strip shows the URL with Open in browser/Copy, and the Object Edit window edits entries (see
+  `docs/archive/todo/viewer-ui-verification.md`). Still open: rendering the page into the face texture
+  (`LLViewerMediaImpl`, `LLVOVolume` media faces) and the in-world hover controls (`llpanelprimmediacontrols.cpp`).
+  Both need an embedded browser engine; **waiting on the user's choice** (WebView2 is Microsoft-published but has no
+  supported offscreen-to-texture path).
+
+Official-source scan round 16 (2026-12-19): the 115 region capabilities in `buildCapabilityNames` (every name is
+already requested here, so not a gap) and the 108 messages `register_viewer_callbacks` handles (`llstartup.cpp`),
+each traced from our library event or request to a viewer consumer. Paths are under `D:\libs\viewer\indra\newview`.
+Checked and **not** gaps: script dialogs/questions, LoadURL, script teleport requests, kick and alert messages,
+SimStats, ObjectAnimation, EconomyData upload prices, the covenant, script control grabs (arrow keys route to the
+script), group/profile/picks/classifieds replies (served by request methods, not events), and the god-mode,
+reputation, land-directory and `LargeGenericMessage` handlers (no grid or UI use).
+
+All round-16 items (FC1, SC1, SA1, LA1, PI1, PR1) are done; see the archive.
+
+Official-source scan round 17 (2026-12-19): every non-debug item in `menu_viewer.xml` (Me, Avatar, Communicate, World,
+Build, Help), checked by feature against our menus, panels and windows rather than by menu placement. Paths are under
+`D:\libs\viewer\indra\newview`. Checked and **not** gaps: profile, inventory, places/teleport history, picks,
+experiences, notifications, Away, preferences, outfits, hover height, appearance editing, sit/stand, fly, stop
+animations, always run, gestures, reset skeleton, attachment scripts, conversations and log, friends, groups, nearby
+people, block list, landmark, world map, mini-map, search, home, snapshot/360, place profile, About Land, region
+details, beacons, property lines, auto-tune, environment presets, personal lighting, link/unlink, edit linked parts,
+object take/buy/return/duplicate, script queues, pathfinding views, the selection render options, grid options,
+default permissions, uploads of single files, report abuse and bumps. Left out on purpose: web links, Buy L$,
+marketplace, land holdings and purchase, Region/Estate edits, pathfinding rebake (estate rights), voice and Admin.
+
+All round-17 items (TO1, DD1, UI1, SN1, SB1, SO1, UP2, HU1, EN1, BL1) are done; see the archive.
+
+Official-source scan round 18 (2026-12-19): the inventory context menu (`skins/default/xui/en/menu_inventory.xml`,
+126 items) and the bridge actions behind it (`llinventorybridge.cpp`, `llinventoryfunctions.cpp`,
+`llviewerinventory.cpp`), compared with `InventoryWindow.BuildInventoryMenu`/`BuildMultipleSelectionMenu`. Paths are
+under `D:\libs\viewer\indra\newview`. Checked and **not** gaps: open/properties/rename/cut/copy/paste/paste as
+link/replace links/delete/purge, find original, copy UUID/asset UUID, wear/add/take off/detach, attach to, thumbnails,
+favourites, Empty Trash, apply environment locally, show on map/teleport, Share (our Offer…), single-folder windows,
+and the object-contents Task items. Left out on purpose: marketplace items, Apply To Parcel (land), Delete System
+Folder (debug), and Restore to Last Position (commented out upstream, `llinventorybridge.cpp:7421`; `RezRestoreToWorld`
+is deprecated).
+
+- [ ] **IV4. Per-type item actions: live checks left.** The code is in (see the archive entry). These are not yet
+  observed live:
+  - Sound Play: the test account has no sounds;
+  - Gesture Play, including the activate-first path;
+  - Wearable Edit;
+  - Attachment Touch/Edit on a touch-handling, modifiable attachment (the worn ones are no-modify and have no touch
+    handler, so both entries are correctly disabled);
+  - Play Inworld;
+  - Save selected as;
+  - Open in new window / Show in Main Panel.
+- [ ] **IV5. Calling cards.**
+  - A calling card offers Send Instant Message, Offer Teleport, Request Teleport and Start Conference Chat
+    (`LLCallingCardBridge`, `llinventorybridge.cpp:6638-6680`).
+  - The Calling Cards folder and multi-selections offer Start Conference Chat with everyone in it
+    (`Inventory.BeginIMSession`, `LLInventoryPanel::beginIMSession`, `llinventorypanel.cpp:1753`).
+  - Today calling cards only open properties.
+
 Official-source scan round 7 (2026-12-18): chat transcripts. Official paths are under
 `D:\libs\viewer\indra\newview`.
 
@@ -26,21 +102,13 @@ are under `D:\libs\viewer\indra\newview`. Not yet reviewed in depth: the Statist
 control floaters, group invite (`InviteToGroupAsync` exists), Window size, the debug settings editor and read-only
 Region/Estate info.
 
-- [ ] **SE1. Script editor parity.** Ours (`EditorWindow`, `EditorViewModel`) is a plain text box with Save/Reload;
-  compile errors show as one text block. Official `LLScriptEdCore` (`llpreviewscript.cpp`):
-  - an error list whose rows jump to the line (`onErrorList`, line 1264) and a line/column readout;
-  - find/replace (`LLFloaterScriptSearch`, line 212) and go to line (`LLFloaterGotoLine`,
-    `llfloatergotoline.cpp:38,139`);
+- [ ] **SE1. Script editor parity, remaining.** The error list, line/column readout, Search / Replace, Go to line,
+  file load/save, menus and Ctrl+S/Ctrl+F are done (archive "Script editor core"). Still missing from
+  `LLScriptEdCore` (`llpreviewscript.cpp`):
   - insert function and keyword help from the region's syntax (`onBtnInsertFunction` 1132, `updateDynamicHelp` 814,
     `processKeywords` 580); our library already reads ScriptDefinitions/LSLSyntax (`ScriptsClient.cs:70`);
-  - load from and save to a file (`onBtnLoadFromFile` 1368, `onBtnSaveToFile` 1403).
-  Syntax highlighting needs a text control with coloured runs: Avalonia's TextBox has none. Either write one or use
-  a third-party editor package (**ask the user before adding a package**).
-- [ ] **SE2. Edit scripts inside objects.** `LLLiveLSLEditor` edits a script in an object's contents with Running
-  and Mono checkboxes and Reset (`onRunningCheckboxClicked` 2504, `onReset` 2526). The library has everything:
-  `GetObjectScriptSourceAsync`, `UploadObjectScriptAsync` (running, target, experience), `SetScriptRunningAsync`,
-  `RequestScriptResetAsync`. The viewer exposes only the bulk reset/run menu (`MainViewModel.Roster.cs:2299`).
-  Live check on a sandbox sim with a rezzed test object; clean up afterwards.
+  - syntax highlighting, which needs a text control with coloured runs: Avalonia's TextBox has none. Either write
+    one or use a third-party editor package (**ask the user before adding a package**).
 
 Official-source scan round 12 (2026-12-18): official floaters whose library support exists but which the viewer
 does not expose, plus build-grid parity. Gesture autocomplete, default permissions (DP1), the item thumbnail
@@ -104,14 +172,9 @@ items from the same scan (PF1, SN1, AL1, NT1) are in `parity-todo.md`.
       reports `regionHandle`.
   - Not reproduced: Ahern has no observed Sit-click objects, and sit targets are invisible to the viewer. The test
     stools turned out to be in the southern neighbour, where the sit failed with RegionUnavailable.
-  - Next steps:
-    - Get the object the user used.
-    - Find why the southern-neighbour sit failed with RegionUnavailable. AgentRequestSit goes to the object's
-      region, as `handle_object_sit` does (`llviewermenu.cpp:4648`), and the error comes from
-      `QueuePacketToRegionAsync` when `_neighbors` has no link for the handle. Suspect object-cache rows restored
-      for a region without a live neighbour circuit: they are listed and pickable but cannot be addressed.
-    - The `seating` event did not fire for one live response; check whether responses arriving on neighbour
-      circuits reach the view model.
+  - Next step: get the object the user used. The two other leads were fixed by US1 (2026-12-19, archive): a child
+    simulator refuses the sit, so a neighbour-region sit now walks into that region first, and AvatarSitResponse and
+    alerts arriving on neighbour circuits now reach the view model.
 
 - [ ] **SP1. Spell check.** `llspellcheck.cpp` uses Hunspell with downloadable dictionaries. A port needs a
   Hunspell implementation (a NuGet package such as a managed Hunspell port) and dictionary files. **Ask the user

@@ -1,6 +1,8 @@
 using Avalonia.Threading;
+using LibFopSLop.Avalonia.Models;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.World;
+using LibFopSLop.Client;
 using LibFopSLop.Protocol;
 using LibFopSLop.Protocol.Http;
 
@@ -20,7 +22,22 @@ namespace LibFopSLop.Avalonia.ViewModels
         private LlsdXml.Map? _personalSky;
         private DispatcherTimer? _personalProbeTimer;
 
+        // The rest of ENV_LOCAL (EV1): a day cycle applied from inventory, a fixed water, and the generation that
+        // drops a settings asset still downloading when a newer apply or a reset supersedes it.
+        private EnvironmentSettings? _localDay;
+        private LlsdXml.Map? _localWater;
+        private string? _localEnvironmentName;
+        private int _localEnvironmentGeneration;
+
         public event EventHandler? PersonalLightingRequested;
+
+        /// <summary>World > Environment > My Environments (EV1).</summary>
+        public event EventHandler? MyEnvironmentsRequested;
+
+        public void RequestMyEnvironments()
+        {
+            MyEnvironmentsRequested?.Invoke(this, EventArgs.Empty);
+        }
 
         public void RequestPersonalLighting()
         {
@@ -30,6 +47,137 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary>True while a personal sky overrides the shared environment.</summary>
         public bool PersonalLightingActive => _personalSky is not null;
 
+        /// <summary>True while any local environment (day, sky or water) overrides the shared environment.</summary>
+        public bool LocalEnvironmentActive => _personalSky is not null || _localWater is not null || _localDay is not null;
+
+        /// <summary>The applied item's name, or "Personal lighting" for a captured sky; null when shared.</summary>
+        public string? LocalEnvironmentName => LocalEnvironmentActive ? _localEnvironmentName ?? "Personal lighting" : null;
+
+        /// <summary>
+        /// Settings item "Apply Only To Myself" (<c>apply_settings_local</c>, llinventorybridge.cpp:7909-7917, and My
+        /// Environments' DoApply local, llfloatermyenvironment.cpp:322-327): loads the settings asset and makes it the
+        /// local environment instantly. As in <c>LLEnvironment::setEnvironment(ENV_LOCAL, settings)</c>
+        /// (llenvironment.cpp:1249-1286) a day cycle replaces the layer (the local day's length, else the 4 h default),
+        /// while a sky or water becomes the fixed sky or water and keeps the other half the layer already had.
+        /// </summary>
+        public async Task<bool> ApplyLocalEnvironmentAsync(InventoryItem item, InventorySource source)
+        {
+            ArgumentNullException.ThrowIfNull(item);
+            var name = item.Name;
+            var assetId = item.AssetId ?? Guid.Empty;
+            if (_session.Client is not { } client || (assetId == Guid.Empty && source != InventorySource.Personal))
+            {
+                return false;
+            }
+
+            var generation = ++_localEnvironmentGeneration;
+            try
+            {
+                // A cached row can lack its asset id; a personal item is then read through its item id.
+                var bytes = assetId != Guid.Empty
+                    ? await client.Inventory.GetAssetAsync(assetId, ViewerAssetType.Settings, _sessionLifetime.Token).ConfigureAwait(true)
+                    : (await client.Inventory.GetSettingsAssetAsync(item.Id, _sessionLifetime.Token).ConfigureAwait(true)).Asset;
+                if (generation != _localEnvironmentGeneration)
+                {
+                    return false;
+                }
+
+                if (SettingsCodec.Decode(bytes) is not LlsdXml.Map root || ApplyLocalSettings(root, name) == false)
+                {
+                    throw new FormatException("The settings asset is not a sky, water or day cycle.");
+                }
+
+                return true;
+            }
+            catch (Exception exception) when (exception is GridException or FormatException or InvalidOperationException or ArgumentException)
+            {
+                // FailedToFindSettings (onSetEnvAssetLoaded, llenvironment.cpp:1305-1316).
+                AddSystemMessage($"Unable to load the settings for {name}.", ChatMessageKind.System);
+                DiagnosticsHub.Record("local-environment", "Local environment asset unavailable.", new { assetId, name, error = exception.Message });
+                return false;
+            }
+        }
+
+        /// <summary>Installs one decoded settings document into the local layer (no download).</summary>
+        internal bool ApplyLocalSettings(LlsdXml.Map root, string name)
+        {
+            if (LayerLocalSettings(root, name, _localDay, _personalSky, _localWater) is not { } layer)
+            {
+                return false;
+            }
+
+            (_localDay, _personalSky, _localWater) = layer;
+            _localEnvironmentName = name;
+            _localEnvironmentGeneration++;
+            ApplyEnvironmentSelection(0);
+            RenderScene.MarkProbesStale();
+            NotifyLocalEnvironmentChanged();
+            DiagnosticsHub.Record("local-environment", "Local environment applied.", new { name, type = SettingsCodec.ReadType(root), source = ActiveEnvironmentSource });
+            return true;
+        }
+
+        /// <summary>
+        /// The local layer after applying one settings document (llenvironment.cpp:1249-1286): a day cycle replaces the
+        /// layer and keeps the previous local day's length/offset (else the 4 h / 16 h defaults); a sky or water replaces
+        /// only that half. Null when the document is none of the three.
+        /// </summary>
+        internal static (EnvironmentSettings? Day, LlsdXml.Map? Sky, LlsdXml.Map? Water)? LayerLocalSettings(
+            LlsdXml.Map root,
+            string name,
+            EnvironmentSettings? day,
+            LlsdXml.Map? sky,
+            LlsdXml.Map? water)
+        {
+            var type = SettingsCodec.ReadType(root);
+            if (string.Equals(type, "daycycle", StringComparison.OrdinalIgnoreCase))
+            {
+                return EnvironmentSettings.ReadDayCycle(
+                        root,
+                        day?.DayLength ?? EnvironmentSettings.DefaultDayLength,
+                        day?.DayOffset ?? EnvironmentSettings.DefaultDayOffset) is { } newDay
+                    ? (newDay with { Name = name }, null, null)
+                    : null;
+            }
+
+            if (string.Equals(type, "sky", StringComparison.OrdinalIgnoreCase))
+            {
+                return (day, root, water);
+            }
+
+            return string.Equals(type, "water", StringComparison.OrdinalIgnoreCase) ? (day, sky, root) : null;
+        }
+
+        /// <summary>
+        /// The local environment document: an applied day cycle as is, or the fixed sky and/or water over the local day
+        /// (else the shared parcel/region document). The half that is not fixed stays live rather than frozen.
+        /// </summary>
+        internal static EnvironmentSettings? ComposeLocalEnvironment(
+            EnvironmentSettings? day,
+            LlsdXml.Map? sky,
+            LlsdXml.Map? water,
+            EnvironmentSettings? shared,
+            string? name)
+        {
+            if (sky is null && water is null)
+            {
+                return day;
+            }
+
+            var baseSettings = day ?? shared;
+            return MergePushedEnvironment(baseSettings, sky, water, baseSettings?.DayLength ?? 14400, baseSettings?.DayOffset ?? 0) with
+            {
+                Name = name ?? "Personal lighting",
+                TrackAltitudes = [],
+            };
+        }
+
+        private void NotifyLocalEnvironmentChanged()
+        {
+            OnPropertyChanged(nameof(PersonalLightingActive));
+            OnPropertyChanged(nameof(LocalEnvironmentActive));
+            OnPropertyChanged(nameof(LocalEnvironmentName));
+        }
+
         /// <summary>Freezes the current parcel/region sky as the personal sky (no-op when one is active).</summary>
         public bool BeginPersonalLighting()
         {
@@ -38,7 +186,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return true;
             }
 
-            var baseSettings = _parcelEnvironmentSettings ?? _regionEnvironmentSettings ?? _environmentSettings;
+            // captureCurrentEnvironment (llfloaterenvironmentadjust.cpp:214-246) freezes the local day's sky when one
+            // is applied, otherwise the shared one.
+            var baseSettings = _localDay ?? _parcelEnvironmentSettings ?? _regionEnvironmentSettings ?? _environmentSettings;
             if (baseSettings is null
                 || WorldPersonalSky.Capture(baseSettings, DateTimeOffset.UtcNow, EffectiveForcedEnvironmentPosition, CurrentEnvironmentAltitude) is not { } sky)
             {
@@ -47,24 +197,42 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             _personalSky = sky;
             ApplyEnvironmentSelection(0);
-            OnPropertyChanged(nameof(PersonalLightingActive));
+            NotifyLocalEnvironmentChanged();
             DiagnosticsHub.Record("personal-lighting", "Personal lighting captured.", new { source = baseSettings.Name });
             return true;
         }
 
-        /// <summary>Drops the personal sky; the shared environment returns instantly.</summary>
+        /// <summary>
+        /// Clears the whole local environment (<c>clearEnvironment(ENV_LOCAL)</c>, llfloaterenvironmentadjust.cpp:248-262
+        /// and World > Environment > Use Shared Environment); the shared environment returns instantly.
+        /// </summary>
         public void ResetPersonalLighting()
         {
-            if (_personalSky is null)
+            _localEnvironmentGeneration++;
+            if (LocalEnvironmentActive == false)
             {
                 return;
             }
 
             _personalSky = null;
+            _localWater = null;
+            _localDay = null;
+            _localEnvironmentName = null;
             _personalProbeTimer?.Stop();
             ApplyEnvironmentSelection(0);
-            OnPropertyChanged(nameof(PersonalLightingActive));
+            RenderScene.MarkProbesStale();
+            NotifyLocalEnvironmentChanged();
             DiagnosticsHub.Record("personal-lighting", "Personal lighting reset.", new { source = ActiveEnvironmentSource });
+        }
+
+        /// <summary>Forgets the local layer at session end without touching the renderer.</summary>
+        private void ClearLocalEnvironmentState()
+        {
+            _personalSky = null;
+            _localWater = null;
+            _localDay = null;
+            _localEnvironmentName = null;
+            _localEnvironmentGeneration++;
         }
 
         public float? GetPersonalSkyValue(string id)
@@ -81,47 +249,15 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             _personalSky = WorldPersonalSky.Set(sky, id, value);
-            if (BuildPersonalEnvironmentSettings() is not { } settings)
-            {
-                return;
-            }
-
-            // Install directly: an edit is not a document change, so no transition, texture queue or immediate
-            // probe recapture.
-            _environmentSettings = settings;
-            _environmentTransitionFrom = null;
-            _environmentTransitionTimer.Stop();
-            _lastEnvironmentPosition = double.NaN;
-            _lastEnvironmentTrack = -1;
-            RefreshEnvironmentLighting();
-            if (_personalProbeTimer is null)
-            {
-                _personalProbeTimer = new DispatcherTimer { Interval = PersonalProbeRefreshDelay };
-                _personalProbeTimer.Tick += (_, _) =>
-                {
-                    _personalProbeTimer!.Stop();
-                    RenderScene.MarkProbesStale();
-                };
-            }
-
-            _personalProbeTimer.Stop();
-            _personalProbeTimer.Start();
+            // An edit is not a document change: no transition, texture queue or immediate probe recapture.
+            RefreshLocalEnvironmentLive();
         }
 
-        /// <summary>The personal fixed sky over the current parcel/region document (its water and day length stay live).</summary>
-        private EnvironmentSettings? BuildPersonalEnvironmentSettings()
-        {
-            if (_personalSky is not { } sky)
-            {
-                return null;
-            }
-
-            var baseSettings = _parcelEnvironmentSettings ?? _regionEnvironmentSettings;
-            return MergePushedEnvironment(baseSettings, sky, null, baseSettings?.DayLength ?? 14400, baseSettings?.DayOffset ?? 0) with
-            {
-                Name = "Personal lighting",
-                TrackAltitudes = [],
-            };
-        }
+        /// <summary>
+        /// The local environment document: an applied day cycle as is, or the fixed sky and/or water over the local day
+        /// (else the parcel/region document). The half that is not fixed stays live rather than frozen (see docs/viewer.md).
+        /// </summary>
+        private EnvironmentSettings? BuildPersonalEnvironmentSettings() =>
+            ComposeLocalEnvironment(_localDay, _personalSky, _localWater, _parcelEnvironmentSettings ?? _regionEnvironmentSettings, _localEnvironmentName);
     }
 }

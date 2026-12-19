@@ -1065,6 +1065,13 @@ namespace LibFopSLop.Avalonia.World
 
         /// <summary>The index offset to draw with: <see cref="GpuStartIndex"/> when set, else <see cref="StartIndex"/>.</summary>
         public int DrawStartIndex => GpuStartIndex >= 0 ? GpuStartIndex : StartIndex;
+
+        /// <summary>
+        /// Static cells built before a region crossing re-based the scene: the translation the renderer applies to the
+        /// baked vertices until the cell's rebuild in the new frame arrives. <see cref="SortCenter"/> already includes it.
+        /// Shifted batches leave the multi-draw, layer-merge and depth-prepass paths, which assume an identity model.
+        /// </summary>
+        public Vector3 RenderShift { get; init; }
     }
 
     /// <summary>Per-swatch GLTF factors for PBR terrain, matching the uniforms LLDrawPoolTerrain::renderFullShaderPBR sets.</summary>

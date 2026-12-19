@@ -141,6 +141,21 @@ namespace LibFopSLop.Avalonia.ViewModels
             return item.Id;
         }
 
+        /// <summary>
+        /// The inventory New Clothes / New Body Parts entries: LLAgentWearables::createWearable(type, wear=false, parent)
+        /// makes a default wearable in the folder without wearing it.
+        /// </summary>
+        public async Task<LibFopSLop.Client.InventoryItem> CreateUnwornWearableAsync(int type, Guid folderId, string name)
+        {
+            var client = _session.Client ?? throw new InvalidOperationException("Not connected.");
+            var wearable = SecondLifeWearable.CreateNew(type, client.Avatar.Id);
+            var asset = wearable.Write(SecondLifeAvatarGeometryBuilder.Definition);
+            var defaults = GetPermissionDefaults(LibFopSLop.Client.PermissionDefaultsCategory.Wearables);
+            var item = await client.Inventory.CreateWearableAsync(folderId, name, wearable.Description, type, asset, defaults.NextOwnerMask);
+            await ApplyCreatedItemDefaultsAsync(client, item, LibFopSLop.Client.PermissionDefaultsCategory.Wearables);
+            return item;
+        }
+
         public async Task TakeOffWearableAsync(SecondLifeWornWearable worn)
         {
             ArgumentNullException.ThrowIfNull(worn);
@@ -162,6 +177,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public void BeginAppearanceEditing()
         {
+            _customizingAppearance = true;
             // changeCameraToCustomizeAvatar (llagentcamera.cpp:2512-2580): force stand up, then ANIM_AGENT_CUSTOMIZE turns
             // the avatar toward the camera behind it.
             if (_session.Client is { } client)
@@ -285,6 +301,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public void EndAppearanceEditing(bool saved)
         {
+            _customizingAppearance = false;
             RenderScene.AppearanceHints.Clear();
             CustomizeCameraRequested?.Invoke(this, null);
             if (_session.Client is { } animationClient)

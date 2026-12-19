@@ -39,6 +39,17 @@ namespace LibFopSLop.Avalonia.ViewModels
         private bool _autoReplace;
         private bool _autocompleteGestures;
         private bool _logChat;
+        private bool _lookAtHints;
+        private bool _limitLookAtTarget;
+        private bool _selectionHints;
+        // Account privacy (panel_preferences_privacy.xml), read from the grid when the page opens.
+        private bool _hideOnlineStatus;
+        private bool _originalHideOnlineStatus;
+        private bool _canEditOnlineStatus;
+        private bool _showInSearch;
+        private bool _originalShowInSearch;
+        private bool _canEditShowInSearch;
+        private string _privacyStatus = "Log in to change these settings.";
         private double _masterVolume;
         private double _uiVolume;
         private double _ambientVolume;
@@ -57,6 +68,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private bool _playSoundNewConversation;
         private int _earLocationIndex;
         private string _chatLogDirectory;
+        private string _doNotDisturbResponse;
         private bool _speakSentMessages;
         private int _neighborRegionIndex;
         private int _networkBandwidthIndex;
@@ -74,6 +86,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private int _antiAliasingIndex;
         private bool _depthOfField;
         private bool _screenSpaceReflections;
+        private bool _switchToSharedEnvironment;
 
         private static readonly double[] ScaleValues = [1.0, 1.25, 1.5, 1.75, 2.0];
         private static readonly int[] NeighborRegionValues = [0, 1, 2, 3, 4, 5, 6, 7, 8];
@@ -109,6 +122,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             _autoReplace = settings.AutoReplace;
             _autocompleteGestures = settings.ChatAutocompleteGestures;
             _logChat = settings.LogChat;
+            _doNotDisturbResponse = string.IsNullOrWhiteSpace(settings.DoNotDisturbResponse)
+                ? MainViewModel.DefaultDoNotDisturbResponse
+                : settings.DoNotDisturbResponse;
+            _lookAtHints = settings.WorldLookAtHints;
+            _limitLookAtTarget = settings.WorldLimitLookAtTarget;
+            _selectionHints = settings.WorldSelectionHints;
             _masterVolume = Percent(settings.AudioLevelMaster);
             _uiVolume = Percent(settings.AudioLevelUi);
             _ambientVolume = Percent(settings.AudioLevelAmbient);
@@ -145,6 +164,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _antiAliasingIndex = Math.Clamp(settings.WorldAntiAliasing, 0, 2);
             _depthOfField = settings.WorldDepthOfField;
             _screenSpaceReflections = settings.WorldScreenSpaceReflections;
+            _switchToSharedEnvironment = settings.SwitchToSharedEnvironmentAfterTeleport;
 
             var voices = new List<string> { "(System default voice)" };
             voices.AddRange(AnnouncementService.GetInstalledVoices());
@@ -377,6 +397,13 @@ namespace LibFopSLop.Avalonia.ViewModels
             set => SetProperty(ref _screenSpaceReflections, value);
         }
 
+        /// <summary>SwitchToSharedEnvAfterTeleport: a teleport drops the personal environment.</summary>
+        public bool SwitchToSharedEnvironment
+        {
+            get => _switchToSharedEnvironment;
+            set => SetProperty(ref _switchToSharedEnvironment, value);
+        }
+
         public bool AnnounceChat
         {
             get => _announceChat;
@@ -527,6 +554,91 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private static double Level(double percent) => Math.Clamp(percent, 0d, 100d) / 100d;
 
+        /// <summary>EnableLookAtTarget: broadcast where the avatar looks.</summary>
+        public bool LookAtHints
+        {
+            get => _lookAtHints;
+            set => SetProperty(ref _lookAtHints, value);
+        }
+
+        /// <summary>LimitLookAtTarget: object look-at targets are sent as a point within 2 m of the head.</summary>
+        public bool LimitLookAtTarget
+        {
+            get => _limitLookAtTarget;
+            set => SetProperty(ref _limitLookAtTarget, value);
+        }
+
+        /// <summary>EnableSelectionHints: broadcast the point-at arm when selecting or grabbing.</summary>
+        public bool SelectionHints
+        {
+            get => _selectionHints;
+            set => SetProperty(ref _selectionHints, value);
+        }
+
+        /// <summary>"Only friends and groups know I'm online": UserInfo directory visibility "hidden".</summary>
+        public bool HideOnlineStatus
+        {
+            get => _hideOnlineStatus;
+            set => SetProperty(ref _hideOnlineStatus, value);
+        }
+
+        public bool CanEditOnlineStatus
+        {
+            get => _canEditOnlineStatus;
+            private set => SetProperty(ref _canEditOnlineStatus, value);
+        }
+
+        /// <summary>"Show my profile info in Search results": the profile's allow_publish.</summary>
+        public bool ShowInSearch
+        {
+            get => _showInSearch;
+            set => SetProperty(ref _showInSearch, value);
+        }
+
+        public bool CanEditShowInSearch
+        {
+            get => _canEditShowInSearch;
+            private set => SetProperty(ref _canEditShowInSearch, value);
+        }
+
+        public string PrivacyStatus
+        {
+            get => _privacyStatus;
+            private set => SetProperty(ref _privacyStatus, value);
+        }
+
+        /// <summary>
+        /// Reads the account settings the page edits (LLFloaterPreference::setPersonalInfo): directory visibility
+        /// "default" or "hidden" enables the online checkbox; any other value shows it checked and read-only.
+        /// </summary>
+        public async Task LoadPrivacyAsync()
+        {
+            var privacy = await _owner.ReadAccountPrivacyAsync();
+            if (privacy is null)
+            {
+                PrivacyStatus = "Log in to change these settings.";
+                return;
+            }
+
+            if (privacy.Value.DirectoryVisibility is { } visibility)
+            {
+                _originalHideOnlineStatus = visibility != "default";
+                HideOnlineStatus = _originalHideOnlineStatus;
+                CanEditOnlineStatus = visibility is "default" or "hidden";
+            }
+
+            if (privacy.Value.AllowPublish is { } allowPublish)
+            {
+                _originalShowInSearch = allowPublish;
+                ShowInSearch = allowPublish;
+                CanEditShowInSearch = true;
+            }
+
+            PrivacyStatus = CanEditOnlineStatus || CanEditShowInSearch
+                ? string.Empty
+                : "The grid did not return your account settings.";
+        }
+
         public bool LogChat
         {
             get => _logChat;
@@ -537,6 +649,13 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             get => _chatLogDirectory;
             set => SetProperty(ref _chatLogDirectory, value);
+        }
+
+        /// <summary>DoNotDisturbModeResponse (panel_preferences_general.xml:435): the Do Not Disturb auto-reply.</summary>
+        public string DoNotDisturbResponse
+        {
+            get => _doNotDisturbResponse;
+            set => SetProperty(ref _doNotDisturbResponse, value);
         }
 
         public bool SpeakSentMessages
@@ -577,6 +696,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             settings.WorldAntiAliasing = AntiAliasingIndex;
             settings.WorldDepthOfField = DepthOfField;
             settings.WorldScreenSpaceReflections = ScreenSpaceReflections;
+            settings.SwitchToSharedEnvironmentAfterTeleport = SwitchToSharedEnvironment;
             settings.AnnounceChat = AnnounceChat;
             settings.AnnounceInstantMessages = AnnounceInstantMessages;
             settings.AnnounceSystemMessages = AnnounceSystemMessages;
@@ -599,6 +719,19 @@ namespace LibFopSLop.Avalonia.ViewModels
             settings.AutoReplace = AutoReplace;
             settings.ChatAutocompleteGestures = AutocompleteGestures;
             settings.LogChat = LogChat;
+            settings.DoNotDisturbResponse = string.Equals(DoNotDisturbResponse?.Trim(), MainViewModel.DefaultDoNotDisturbResponse, StringComparison.Ordinal)
+                ? string.Empty
+                : DoNotDisturbResponse?.Trim() ?? string.Empty;
+            settings.WorldLookAtHints = LookAtHints;
+            settings.WorldLimitLookAtTarget = LimitLookAtTarget;
+            settings.WorldSelectionHints = SelectionHints;
+            // Account settings go to the grid only when they changed (LLFloaterPreference::saveSettings / apply).
+            bool? hideOnline = CanEditOnlineStatus && HideOnlineStatus != _originalHideOnlineStatus ? HideOnlineStatus : null;
+            bool? allowPublish = CanEditShowInSearch && ShowInSearch != _originalShowInSearch ? ShowInSearch : null;
+            if (hideOnline is not null || allowPublish is not null)
+            {
+                _ = _owner.ApplyAccountPrivacyAsync(hideOnline, allowPublish);
+            }
             settings.AudioLevelMaster = Level(MasterVolume);
             settings.AudioLevelUi = Level(UiVolume);
             settings.AudioLevelAmbient = Level(AmbientVolume);

@@ -367,6 +367,12 @@ namespace LibFopSLop.Avalonia.World
         /// <summary>Increments whenever every cell must be treated as changed (clear or bulk replace).</summary>
         public long StaticCellEpoch { get; init; }
 
+        /// <summary>
+        /// Sum of every <see cref="WorldScene.TranslateAll"/> offset when the snapshot was taken. Geometry built from
+        /// it is drawn shifted by the scene's current origin minus this one until its rebuild in the new frame lands.
+        /// </summary>
+        public Vector3 FrameOrigin { get; init; }
+
         /// <summary>Advances when terrain patches, the terrain material or the water height change.</summary>
         public long TerrainRevision { get; init; }
 
@@ -477,6 +483,7 @@ namespace LibFopSLop.Avalonia.World
         private readonly long[] _staticCellSerials = new long[StaticCellCount];
         private long _staticCellSerial;
         private long _staticCellEpoch;
+        private Vector3 _frameOrigin;
         private long _terrainRevision;
         private readonly Dictionary<Guid, WorldSceneObject> _objects = [];
         private long _objectsVersion;
@@ -1578,6 +1585,65 @@ namespace LibFopSLop.Avalonia.World
             }
 
             return family.ToArray();
+        }
+
+        /// <summary>
+        /// The linkset holding <paramref name="memberId"/> for Select Next/Previous Part: the root first, then its
+        /// child prims by simulator local id (LLToolsSelectNextPartFace walks getRootEdit()'s child list with the root
+        /// pushed in front; sitting avatars are skipped there, so they are left out here). Empty for avatars and
+        /// unknown ids.
+        /// </summary>
+        public Guid[] CollectLinksetInOrder(Guid memberId)
+        {
+            lock (_gate)
+            {
+                if (_objects.TryGetValue(memberId, out var member) == false || member.Shape == WorldPrimitiveShape.Avatar)
+                {
+                    return [];
+                }
+
+                var regionHandle = member.RegionHandle;
+                var root = member;
+                var visited = new HashSet<uint> { root.LocalId };
+                for (var depth = 0; depth < 64; depth++)
+                {
+                    if (root.ParentLocalId == 0
+                        || visited.Add(root.ParentLocalId) == false
+                        || TryGetObjectInRegionLocked(regionHandle, root.ParentLocalId, out var parent) == false
+                        || parent.Shape == WorldPrimitiveShape.Avatar)
+                    {
+                        break;
+                    }
+
+                    root = parent;
+                }
+
+                if (root.LocalId == 0 || _childIdsByParentLocalId.TryGetValue(root.LocalId, out var childIds) == false)
+                {
+                    return [root.Id];
+                }
+
+                var children = new List<WorldSceneObject>(childIds.Count);
+                foreach (var childId in childIds)
+                {
+                    if (_objects.TryGetValue(childId, out var child)
+                        && child.RegionHandle == regionHandle
+                        && child.Shape != WorldPrimitiveShape.Avatar)
+                    {
+                        children.Add(child);
+                    }
+                }
+
+                children.Sort(static (left, right) => left.SimulatorLocalId.CompareTo(right.SimulatorLocalId));
+                var ordered = new Guid[children.Count + 1];
+                ordered[0] = root.Id;
+                for (var index = 0; index < children.Count; index++)
+                {
+                    ordered[index + 1] = children[index].Id;
+                }
+
+                return ordered;
+            }
         }
 
         /// <summary>
@@ -4284,6 +4350,18 @@ namespace LibFopSLop.Avalonia.World
         /// </summary>
         public long CurrentTextureAlphaRevision => Volatile.Read(ref _textureAlphaRevision);
 
+        /// <summary>The live <see cref="WorldSceneSnapshot.FrameOrigin"/>: the sum of every TranslateAll offset.</summary>
+        public Vector3 CurrentFrameOrigin
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _frameOrigin;
+                }
+            }
+        }
+
         // Ids of textures that arrived with alpha (or changed mask verdict), in arrival order, for the renderer's
         // in-place batch alpha refresh. _alphaArrivalBase is the cursor value of the first logged entry.
         // Every applied texture, for the renderer's upload refill (CollectTextureArrivals): it checks only what arrived
@@ -4728,6 +4806,7 @@ namespace LibFopSLop.Avalonia.World
             lock (_gate)
             {
                 MarkAllStaticCellsLocked();
+                _frameOrigin += offset;
                 var roots = new List<Guid>(_objects.Count);
                 foreach (var pair in _objects)
                 {
@@ -5135,6 +5214,7 @@ namespace LibFopSLop.Avalonia.World
                     AvatarPoseLock = AvatarSkinFrameLock,
                     StaticCellSerials = basis.StaticCellSerials,
                     StaticCellEpoch = basis.StaticCellEpoch,
+                    FrameOrigin = basis.FrameOrigin,
                     TerrainRevision = basis.TerrainRevision,
                 };
             }
@@ -5196,6 +5276,7 @@ namespace LibFopSLop.Avalonia.World
                     AvatarPoseLock = AvatarSkinFrameLock,
                     StaticCellSerials = basis.StaticCellSerials,
                     StaticCellEpoch = basis.StaticCellEpoch,
+                    FrameOrigin = basis.FrameOrigin,
                     TerrainRevision = basis.TerrainRevision,
                 };
             }
@@ -5209,6 +5290,85 @@ namespace LibFopSLop.Avalonia.World
         // Diagnostics: time waiting for the scene lock and holding it in CaptureHud (meshBuilds.hud).
         internal static long HudCaptureWaitTicks;
         internal static long HudCaptureHoldTicks;
+
+        /// <summary>
+        /// The avatar's attachment linksets, one tree per attachment root, walked down the child index (no region-wide
+        /// scan), plus the decoded textures their faces reference. The complexity notifiers use it at most every few
+        /// seconds; null when the avatar is not in the scene.
+        /// </summary>
+        public WorldAttachmentCapture? CaptureAttachmentTrees(Guid avatarId)
+        {
+            lock (_gate)
+            {
+                if (_objects.TryGetValue(avatarId, out var avatar) == false
+                    || avatar.Shape != WorldPrimitiveShape.Avatar)
+                {
+                    return null;
+                }
+
+                var trees = new List<WorldAttachmentTree>();
+                var textures = new Dictionary<Guid, WorldTextureAsset>();
+                if (avatar.LocalId == 0 || _childIdsByParentLocalId.TryGetValue(avatar.LocalId, out var attachmentIds) == false)
+                {
+                    return new WorldAttachmentCapture(avatar, trees, textures);
+                }
+
+                var pending = new Stack<(WorldSceneObject Object, int Depth)>();
+                foreach (var attachmentId in attachmentIds)
+                {
+                    if (_objects.TryGetValue(attachmentId, out var root) == false || root.Shape == WorldPrimitiveShape.Avatar)
+                    {
+                        continue;
+                    }
+
+                    var parts = new List<WorldSceneObject>();
+                    pending.Push((root, 1));
+                    while (pending.Count > 0)
+                    {
+                        var (part, depth) = pending.Pop();
+                        parts.Add(part);
+                        foreach (var material in part.FaceMaterials)
+                        {
+                            AddCapturedTextureLocked(textures, material.TextureId);
+                            AddCapturedTextureLocked(textures, material.NormalTextureId);
+                            AddCapturedTextureLocked(textures, material.SpecularTextureId);
+                            AddCapturedTextureLocked(textures, material.PbrMetallicRoughnessTextureId);
+                            AddCapturedTextureLocked(textures, material.PbrEmissiveTextureId);
+                            AddCapturedTextureLocked(textures, material.OcclusionTextureId);
+                        }
+
+                        if (depth >= 16
+                            || part.LocalId == 0
+                            || _childIdsByParentLocalId.TryGetValue(part.LocalId, out var childIds) == false)
+                        {
+                            continue;
+                        }
+
+                        foreach (var childId in childIds)
+                        {
+                            if (_objects.TryGetValue(childId, out var child) == true && child.Shape != WorldPrimitiveShape.Avatar)
+                            {
+                                pending.Push((child, depth + 1));
+                            }
+                        }
+                    }
+
+                    trees.Add(new WorldAttachmentTree(root, parts));
+                }
+
+                return new WorldAttachmentCapture(avatar, trees, textures);
+            }
+        }
+
+        private void AddCapturedTextureLocked(Dictionary<Guid, WorldTextureAsset> textures, Guid textureId)
+        {
+            if (textureId != Guid.Empty
+                && textures.ContainsKey(textureId) == false
+                && _textures.TryGetValue(textureId, out var texture) == true)
+            {
+                textures[textureId] = texture;
+            }
+        }
 
         public WorldSceneSnapshot? CaptureHud(Guid selfAvatarId)
         {
@@ -5467,6 +5627,7 @@ namespace LibFopSLop.Avalonia.World
                 AvatarPoseLock = AvatarSkinFrameLock,
                 StaticCellSerials = (long[])_staticCellSerials.Clone(),
                 StaticCellEpoch = _staticCellEpoch,
+                FrameOrigin = _frameOrigin,
                 TerrainRevision = _terrainRevision,
             };
         }
@@ -5494,6 +5655,7 @@ namespace LibFopSLop.Avalonia.World
                 AvatarPoseLock = basis.AvatarPoseLock,
                 StaticCellSerials = basis.StaticCellSerials,
                 StaticCellEpoch = basis.StaticCellEpoch,
+                FrameOrigin = basis.FrameOrigin,
                 TerrainRevision = basis.TerrainRevision,
             };
         }
@@ -5895,6 +6057,14 @@ namespace LibFopSLop.Avalonia.World
         private float _transitionElapsed = -1f;
         private WorldCameraPose _transitionStart;
         private Vector4? _constraintPlane;
+
+        // FC1 scripted follow camera (CAMERA_MODE_FOLLOW) and SC1 sit camera.
+        private readonly WorldFollowCam _followCam = new();
+        private WorldFollowCamParams? _followParams;
+        private bool _following;
+        private Quaternion _subjectRotation = Quaternion.Identity;
+        private Vector3 _frameOffset;
+        private WorldCameraPose? _sitCamera;
         private float _roll;
         private bool _mouselook;
         private bool _flycam;
@@ -6462,7 +6632,16 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
-        public void Update(Vector3 position, Vector3 heading)
+        public void Update(Vector3 position, Vector3 heading) =>
+            Update(position, heading, Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.Atan2(heading.Y, heading.X)), Vector3.Zero, null);
+
+        /// <summary>
+        /// Per-frame subject update. <paramref name="subjectRotation"/> is what the follow camera trails (the agent frame
+        /// standing, the avatar's render rotation seated; llagentcamera.cpp:1368), <paramref name="frameOffset"/> moves
+        /// region coordinates into the render frame, and <paramref name="sitCamera"/> is the resolved sit-target camera
+        /// (SC1) or null.
+        /// </summary>
+        public void Update(Vector3 position, Vector3 heading, Quaternion subjectRotation, Vector3 frameOffset, WorldCameraPose? sitCamera)
         {
             if (IsFinite(position) == false || IsFinite(heading) == false || heading.LengthSquared() < 0.0001f)
             {
@@ -6476,9 +6655,69 @@ namespace LibFopSLop.Avalonia.World
                     _focus = null;
                     _hasSmoothedOffset = false;
                     _transitionElapsed = -1f;
+                    // A crossing re-bases the render frame and a teleport moves the subject: keep the follow camera's
+                    // geometry relative to the subject instead of dragging it across.
+                    _followCam.Shift(position - _position);
                 }
                 _position = position;
                 _heading = Vector3.Normalize(heading);
+                if (float.IsFinite(subjectRotation.X) && float.IsFinite(subjectRotation.W) && subjectRotation.LengthSquared() > 0.5f)
+                {
+                    _subjectRotation = Quaternion.Normalize(subjectRotation);
+                }
+
+                _frameOffset = frameOffset;
+                _sitCamera = sitCamera;
+            }
+        }
+
+        /// <summary>
+        /// The active scripted camera's parameters (LLFollowCamMgr::getActiveFollowCamParams), or null when no source is
+        /// active. The camera enters follow mode from third person with focus on the avatar and leaves it, gliding back,
+        /// when the parameters go away (llagentcamera.cpp:1265-1270,1394-1397).
+        /// </summary>
+        public WorldFollowCamParams? ScriptedFollow
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _followParams;
+                }
+            }
+            set
+            {
+                lock (_gate)
+                {
+                    _followParams = value;
+                    if (value is null && _following)
+                    {
+                        var current = CapturePoseCore();
+                        _following = false;
+                        StartTransition(current);
+                    }
+                }
+            }
+        }
+
+        /// <summary>Diagnostics: follow mode, the follow distance after user zoom, and whether a sit camera applies.</summary>
+        public (bool Following, float Distance, bool SitCamera) CaptureFollowState()
+        {
+            lock (_gate)
+            {
+                return (_following, _followCam.SimulatedDistance, _sitCamera is not null && _focus is null && _following == false);
+            }
+        }
+
+        /// <summary>True when a wheel zoom-in hit the follow camera's minimum distance (the viewer then enters mouselook).</summary>
+        public bool FollowZoomedToMinimum
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _following && _followCam.ZoomedToMinimumDistance;
+                }
             }
         }
 
@@ -6599,6 +6838,7 @@ namespace LibFopSLop.Avalonia.World
                     }
                 }
 
+                StepFollowCamera(deltaSeconds);
                 var target = CaptureTargetPose();
                 var offset = target.Eye - target.Focus;
                 var amount = 1 - MathF.Pow(0.5f, deltaSeconds / SmoothingHalfLife);
@@ -6620,6 +6860,18 @@ namespace LibFopSLop.Avalonia.World
                     _smoothedOffset = offset;
                 }
                 _hasSmoothedOffset = true;
+            }
+        }
+
+        /// <summary>The alt-camera focus point (region metres), or null while the camera is focused on the avatar.</summary>
+        public Vector3? FocusPoint
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _focus;
+                }
             }
         }
 
@@ -6810,6 +7062,20 @@ namespace LibFopSLop.Avalonia.World
 
             lock (_gate)
             {
+                if (_following && _focus is null)
+                {
+                    // LLAgentCamera::handleScrollWheel in follow mode (llagentcamera.cpp:2212-2224): the follow camera
+                    // zooms by tenths of its distance unless its position is locked, and zooming in past its minimum
+                    // switches to mouselook. Clicks there are positive away from the subject.
+                    if (_followCam.PositionLocked)
+                    {
+                        return false;
+                    }
+
+                    _followCam.Zoom(-notches);
+                    return notches > 0 && _followCam.ZoomedToMinimumDistance;
+                }
+
                 var zoomIn = notches > 0;
                 var atMinimum = _focus is null && _distance <= s_rearViewMinimumDistance + 0.0001f;
                 ApplyZoomFactor(MathF.Pow(2f, -0.25f * notches));
@@ -6849,6 +7115,17 @@ namespace LibFopSLop.Avalonia.World
                 var heading = _heading.LengthSquared() < 0.0001f ? Vector3.UnitX : Vector3.Normalize(_heading);
                 var eye = _position + new Vector3(0f, 0f, _mouselookEyeHeight);
                 target = new WorldCameraPose(eye, eye + heading);
+            }
+            else if (_following && _focus is null)
+            {
+                // CAMERA_MODE_FOLLOW with focus on the avatar: the scripted camera's simulated eye and focus
+                // (llagentcamera.cpp:1705-1707,1858-1860); no collide plane or wheel height tweaks apply.
+                target = _followCam.Pose(_position, _subjectRotation);
+            }
+            else if (_focus is null && _sitCamera is { } sitCamera)
+            {
+                // Sit target camera (llSetCameraEyeOffset/AtOffset) relative to the sat-on prim (llagentcamera.cpp:1752-1759,1905-1916).
+                target = sitCamera;
             }
             else
             {
@@ -7034,7 +7311,10 @@ namespace LibFopSLop.Avalonia.World
         private WorldCameraPose CapturePoseCore()
         {
             var target = CaptureTargetPose();
-            var pose = _hasSmoothedOffset ? new WorldCameraPose(target.Focus + _smoothedOffset, target.Focus) : target;
+            // The follow camera carries its own lag, so it skips the third-person offset smoothing.
+            var pose = _hasSmoothedOffset && (_following == false || _focus is not null)
+                ? new WorldCameraPose(target.Focus + _smoothedOffset, target.Focus)
+                : target;
             if (_transitionElapsed >= 0f)
             {
                 // llsmoothstep(0, 1, time / duration) on a linear lerp of both points.
@@ -7187,6 +7467,18 @@ namespace LibFopSLop.Avalonia.World
                     return;
                 }
 
+                if (_following)
+                {
+                    // The wheel zooms the follow camera unless its position is locked (llagentcamera.cpp:2212-2224);
+                    // a positive amount here zooms in, the opposite of LLFollowCam::zoom's clicks.
+                    if (_followCam.PositionLocked == false)
+                    {
+                        _followCam.Zoom(-amount);
+                    }
+
+                    return;
+                }
+
                 _distance = Math.Clamp(_distance * MathF.Pow(0.88f, amount), s_rearViewMinimumDistance, s_rearViewMaximumDistance);
             }
         }
@@ -7228,6 +7520,37 @@ namespace LibFopSLop.Avalonia.World
                     return _transitionElapsed >= 0f;
                 }
             }
+        }
+
+        /// <summary>
+        /// Called under _gate once per frame. Enters follow mode from third person with focus on the avatar while
+        /// parameters are active (changeCameraToFollow bangs the follow camera in at the current view), leaves it for
+        /// mouselook or the free camera, and steps it with the subject (llagentcamera.cpp:1265-1270,1360-1392). The step
+        /// continues while the camera is focused elsewhere, so returning to the avatar resumes where it left off.
+        /// </summary>
+        private void StepFollowCamera(float deltaSeconds)
+        {
+            if (_followParams is not { } parameters || _mouselook || _flycam)
+            {
+                _following = false;
+                return;
+            }
+
+            if (_following == false)
+            {
+                if (_focus is not null)
+                {
+                    return;
+                }
+
+                var current = CapturePoseCore();
+                _followCam.Reset(current.Eye, current.Focus, _position, _subjectRotation);
+                _following = true;
+            }
+
+            _followCam.CopyParams(parameters, _frameOffset);
+            _followCam.SetSubject(_position, _subjectRotation);
+            _followCam.Update(deltaSeconds);
         }
 
         // Called under _gate with the pose currently on screen, before the target changes.

@@ -89,6 +89,16 @@ namespace LibFopSLop.Protocol.Http
             return ReadExperienceIdsAsync(grants, "AgentExperiences", token);
         }
 
+        /// <summary>
+        /// Reads AgentExperiences with its <c>purchase</c> key: the Owned tab enables Acquire only when the service
+        /// offers one (LLFloaterExperiences::checkPurchaseInfo, llfloaterexperiences.cpp:239-241).
+        /// </summary>
+        public async Task<AgentExperienceAcquireResult> GetAgentExperienceStateAsync(RegionCapabilities grants, CancellationToken token)
+        {
+            var map = await ReadExperienceListMapAsync(grants, "AgentExperiences", null, token).ConfigureAwait(false);
+            return new AgentExperienceAcquireResult(Ids(map, "experience_ids"), map.Entries.ContainsKey("purchase"));
+        }
+
         /// <summary>Reads the experiences this agent administers (GetAdminExperiences).</summary>
         public Task<IReadOnlyList<Guid>> GetAdminExperiencesAsync(RegionCapabilities grants, CancellationToken token)
         {

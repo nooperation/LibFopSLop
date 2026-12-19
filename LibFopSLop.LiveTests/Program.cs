@@ -65,6 +65,7 @@ namespace LibFopSLop.LiveTests
                 ["--feature", "inventory-attach"] or ["--bots", "2", "--feature", "inventory-attach"] => (2, "inventory-attach"),
                 ["--feature", "inventory-detach-inv"] or ["--bots", "2", "--feature", "inventory-detach-inv"] => (2, "inventory-detach-inv"),
                 ["--feature", "task-inventory-insert"] or ["--bots", "2", "--feature", "task-inventory-insert"] => (2, "task-inventory-insert"),
+                ["--feature", "task-save-back"] or ["--bots", "2", "--feature", "task-save-back"] => (2, "task-save-back"),
                 ["--feature", "object-inventory-metadata"] or ["--bots", "2", "--feature", "object-inventory-metadata"] => (2, "object-inventory-metadata"),
                 ["--feature", "object-sale-info"] or ["--bots", "2", "--feature", "object-sale-info"] => (2, "object-sale-info"),
                 ["--feature", "object-drag"] or ["--bots", "2", "--feature", "object-drag"] => (2, "object-drag"),
@@ -133,6 +134,8 @@ namespace LibFopSLop.LiveTests
                 ["--feature", "friend-tracking"] or ["--bots", "2", "--feature", "friend-tracking"] => (2, "friend-tracking"),
                 ["--feature", "friend-offline"] or ["--bots", "2", "--feature", "friend-offline"] => (2, "friend-offline"),
                 ["--feature", "set-always-run"] or ["--bots", "2", "--feature", "set-always-run"] => (2, "set-always-run"),
+                ["--feature", "agent-hide-title"] or ["--bots", "2", "--feature", "agent-hide-title"] => (2, "agent-hide-title"),
+                ["--feature", "avatar-render-info"] or ["--bots", "2", "--feature", "avatar-render-info"] => (2, "avatar-render-info"),
                 ["--feature", "teleport-failed"] => (1, "teleport-failed"),
                 ["--feature", "teleport-cancel"] or ["--bots", "2", "--feature", "teleport-cancel"] => (2, "teleport-cancel"),
                 ["--feature", "viewer-effects"] or ["--bots", "2", "--feature", "viewer-effects"] => (2, "viewer-effects"),
@@ -355,7 +358,7 @@ namespace LibFopSLop.LiveTests
                 activeBot = 1;
                 if (feature is "objects" or "object-editing" or "object-linking" or "object-inventory" or "object-scripts"
                     or "object-script-upload" or "object-script-source" or "object-script-control" or "object-inventory-removal" or "object-touch" or "object-seating" or "object-seat-approach"
-                    or "script-permissions" or "script-dialogs" or "script-permission-revoke" or "script-controls" or "object-take-copy" or "object-rez-inventory" or "inventory-attach" or "inventory-detach-inv" or "task-inventory-insert" or "object-inventory-metadata"
+                    or "script-permissions" or "script-dialogs" or "script-permission-revoke" or "script-controls" or "object-take-copy" or "object-rez-inventory" or "inventory-attach" or "inventory-detach-inv" or "task-inventory-insert" or "task-save-back" or "object-inventory-metadata"
                     or "object-physics" or "object-click-action" or "task-inventory-copy" or "personal-script-upload" or "personal-task-script" or "personal-task-notecard" or "object-sale-info" or "object-buy"
                     or "object-drag" or "object-surface" or "object-shape-parameters" or "object-extra-params" or "object-sculpt-base" or "object-duplicate" or "object-derez-reject" or "render-materials" or "script-metadata" or "attachment-resources" or "interest-list" or "object-detach" or "object-group" or "object-duplicate-ray" or "agent-pause" or "object-ownership" or "object-properties-family" or "sound-observation" or "object-attach-drop" or "object-media" or "pbr-material" or "object-pay-price" or "object-camera" or "object-undo" or "object-create-ray" or "camera-constraint")
                 {
@@ -386,6 +389,7 @@ namespace LibFopSLop.LiveTests
                         "inventory-attach" => (id, cancellationToken) => InventoryAttachChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
                         "inventory-detach-inv" => (id, cancellationToken) => DetachInventoryAttachmentChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
                         "task-inventory-insert" => (id, cancellationToken) => TaskInventoryInsertionChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
+                        "task-save-back" => (id, cancellationToken) => TaskInventorySaveBackChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
                         "object-inventory-metadata" => (id, cancellationToken) => ObjectInventoryMetadataChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
                         "object-sale-info" => (id, cancellationToken) => ObjectSaleInfoChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
                         "object-buy" => (id, cancellationToken) => ObjectPurchaseChecks.RunAsync(clients[0], clients[1], id, cancellationToken),
@@ -597,6 +601,14 @@ namespace LibFopSLop.LiveTests
                 else if (feature == "set-always-run")
                 {
                     await SetAlwaysRunChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "agent-hide-title")
+                {
+                    await AgentHideTitleChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "avatar-render-info")
+                {
+                    await AvatarRenderInfoChecks.RunAsync(clients[0], clients[1], token);
                 }
                 else if (feature == "teleport-failed")
                 {
@@ -1622,6 +1634,10 @@ namespace LibFopSLop.LiveTests
             catch (ObjectException error)
             {
                 WriteStatus("failure", error.Code, activeBot);
+                if (string.IsNullOrEmpty(error.Detail) == false)
+                {
+                    Console.WriteLine(JsonSerializer.Serialize(new { kind = "failure-detail", code = error.Code, detail = error.Detail }));
+                }
             }
             catch (ResidentProfileException error)
             {

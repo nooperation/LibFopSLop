@@ -60,6 +60,30 @@ namespace LibFopSLop.Client
         public uint LocalId => GetConnectedSession().SelfAvatarLocalId;
 
         /// <summary>
+        /// AvatarRenderInfo GET for a connected region (0 = the agent's region; llavatarrenderinfoaccountant.cpp:77-191):
+        /// the complexity other viewers report for each avatar there, and for the agent's region how many reporting
+        /// viewers render this agent over their complexity limit. The viewer polls every 15 s per region.
+        /// </summary>
+        public Task<LibFopSLop.Protocol.Http.AvatarRenderInfoReport> GetRenderInfoAsync(ulong regionHandle = 0, CancellationToken cancellationToken = default)
+        {
+            return GetConnectedSession().GetAvatarRenderInfoAsync(regionHandle, cancellationToken);
+        }
+
+        /// <summary>
+        /// AvatarRenderInfo POST for a connected region (:194-316): this viewer's computed complexity for each avatar in
+        /// that region and whether it renders them as jelly dolls. The viewer reports every 60 s + 2 s per avatar.
+        /// Returns the region's error text, or null.
+        /// </summary>
+        public Task<string?> ReportRenderInfoAsync(
+            IReadOnlyDictionary<Guid, LibFopSLop.Protocol.Http.AvatarRenderInfoEntry> agents,
+            ulong regionHandle = 0,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(agents);
+            return GetConnectedSession().PostAvatarRenderInfoAsync(regionHandle, agents, cancellationToken);
+        }
+
+        /// <summary>
         /// Name-value pairs delivered for an avatar: FirstName, LastName and Title from a full object
         /// update or a NameValuePair message (other viewers draw the group-title name-tag line from
         /// Title), plus any script-set pairs. False when the avatar is untracked or carries none.

@@ -4,7 +4,7 @@ using LibFopSLop.Client;
 namespace LibFopSLop.Avalonia.ViewModels
 {
     /// <summary>Play and stop one inventory animation on your avatar.</summary>
-    public sealed class AnimationWindowViewModel : ObservableObject
+    public sealed class AnimationWindowViewModel : ObservableObject, IDisposable
     {
         private readonly MainViewModel _owner;
         private readonly Guid _itemId;
@@ -14,6 +14,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private string _errorMessage = string.Empty;
         private bool _isBusy;
         private bool _isPlaying;
+        private bool _isPlayingLocally;
         private string _creatorName = string.Empty;
         private string _ownerName = string.Empty;
 
@@ -26,6 +27,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             PlayCommand = new AsyncRelayCommand(PlayAsync, () => CanControl && IsPlaying == false, ReportError);
             StopCommand = new AsyncRelayCommand(StopAsync, () => CanControl && IsPlaying, ReportError);
             StopAllCommand = new AsyncRelayCommand(StopAllAsync, () => CanControl && IsBusy == false, ReportError);
+            PlayLocallyCommand = new AsyncRelayCommand(TogglePlayLocallyAsync, () => CanControl && IsBusy == false, ReportError);
+            _owner.LocalAnimationChanged += OnLocalAnimationChanged;
             ViewCreatorCommand = new RelayCommand(ViewCreator, () => CanViewCreator);
             ViewOwnerCommand = new RelayCommand(ViewOwner, () => CanViewOwner);
         }
@@ -89,6 +92,22 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        /// <summary>Play Locally (llpreviewanim.cpp:86-127): a toggle that runs the motion on your avatar for this viewer only.</summary>
+        public bool IsPlayingLocally
+        {
+            get => _isPlayingLocally;
+            private set
+            {
+                if (SetProperty(ref _isPlayingLocally, value))
+                {
+                    OnPropertyChanged(nameof(PlayLocallyText));
+                }
+            }
+        }
+
+        public string PlayLocallyText => IsPlayingLocally ? "Stop local preview" : "Play locally";
+
+        public AsyncRelayCommand PlayLocallyCommand { get; }
         public AsyncRelayCommand PlayCommand { get; }
         public AsyncRelayCommand StopCommand { get; }
         public AsyncRelayCommand StopAllCommand { get; }
@@ -119,6 +138,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 var observed = client.Animations.GetObserved();
                 IsPlaying = observed?.Animations.Any(signal => signal.Id == assetId) == true;
+                IsPlayingLocally = _owner.IsLocalAnimationPlaying(assetId);
                 Status = IsPlaying ? "This animation is currently signaled as playing." : "Animation loaded.";
                 NotifyDetailsChanged();
             }
@@ -188,6 +208,98 @@ namespace LibFopSLop.Avalonia.ViewModels
             finally
             {
                 IsBusy = false;
+            }
+        }
+
+        private async Task TogglePlayLocallyAsync()
+        {
+            if (_details?.AssetId is not { } assetId || assetId == Guid.Empty)
+            {
+                return;
+            }
+
+            ErrorMessage = string.Empty;
+            if (IsPlayingLocally)
+            {
+                _owner.StopLocalAnimation(assetId);
+                IsPlayingLocally = false;
+                Status = "Local preview stopped.";
+                return;
+            }
+
+            try
+            {
+                var playTime = await _owner.PlayLocalAnimationAsync(assetId).ConfigureAwait(true);
+                IsPlayingLocally = true;
+                Status = playTime is { } seconds
+                    ? $"Playing locally for {seconds:0.#} seconds. Only you can see it."
+                    : "Playing locally until stopped. Only you can see it.";
+                _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+            }
+            catch (Exception exception)
+            {
+                ErrorMessage = ErrorText.Describe(exception);
+                Status = "Could not play the animation locally.";
+            }
+        }
+
+        private void OnLocalAnimationChanged(object? sender, Guid assetId)
+        {
+            if (_details?.AssetId == assetId)
+            {
+                IsPlayingLocally = _owner.IsLocalAnimationPlaying(assetId);
+            }
+        }
+
+        /// <summary>Runs Play Inworld or Play Locally once the item has loaded, for the inventory menu entries.</summary>
+        public async Task AutoPlayAsync(bool locally)
+        {
+            if (CanControl == false)
+            {
+                return;
+            }
+
+            if (locally)
+            {
+                if (IsPlayingLocally == false)
+                {
+                    await TogglePlayLocallyAsync().ConfigureAwait(true);
+                }
+            }
+            else if (IsPlaying == false)
+            {
+                await PlayAsync().ConfigureAwait(true);
+            }
+        }
+
+        /// <summary>
+        /// LLPreviewAnim::onClose (llpreviewanim.cpp:190-199): closing the preview stops the motion locally and sends
+        /// ANIM_REQUEST_STOP for it.
+        /// </summary>
+        public void Dispose()
+        {
+            _owner.LocalAnimationChanged -= OnLocalAnimationChanged;
+            if (_details?.AssetId is not { } assetId || assetId == Guid.Empty)
+            {
+                return;
+            }
+
+            _owner.StopLocalAnimation(assetId);
+            if (IsPlaying && _owner.Client is { } client)
+            {
+                _ = StopOnCloseAsync(client, assetId);
+            }
+        }
+
+        private async Task StopOnCloseAsync(SecondLifeClient client, Guid assetId)
+        {
+            try
+            {
+                await client.Animations.StopAsync(assetId, _owner.SessionToken).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                // The window is gone; a failed stop leaves the animation for Stop all or the next login.
             }
         }
 
@@ -289,6 +401,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             PlayCommand.RaiseCanExecuteChanged();
             StopCommand.RaiseCanExecuteChanged();
             StopAllCommand.RaiseCanExecuteChanged();
+            PlayLocallyCommand.RaiseCanExecuteChanged();
         }
 
         private static string FormatId(Guid? id)

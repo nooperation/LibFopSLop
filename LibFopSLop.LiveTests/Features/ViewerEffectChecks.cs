@@ -52,6 +52,44 @@ namespace LibFopSLop.LiveTests.Features
                 && effect.Effect.SourceId == sender.Avatar.Id
                 && effect.Effect.TargetId == observer.Avatar.Id);
 
+            // Look-at attention (LLAgentCamera::updateLookAt): an Idle row aimed 2 m ahead of the sender's own head,
+            // then a Hover row whose 1 s timeout clears the effect with a NONE row (LLHUDEffectLookAt::update).
+            var idleOffset = new Vector3(2f, 0f, 0f);
+            if (sender.Effects.TryLookAt(ViewerEffectLookAtTarget.Idle, sender.Avatar.Id, idleOffset, out var idleSend, deadline.Token) == false)
+            {
+                throw new LiveCheckException("ViewerEffectLookAtIdleRejected");
+            }
+
+            await idleSend;
+            var idle = await WaitForAsync(reader, effect => IsLookAt(effect, sender.Avatar.Id, SimMessages.LookAtTargetIdle));
+            SimMessages.TryReadLookAtEffectData(idle.Effect.TypeData, out _, out var idleTarget, out var idleX, out var idleY, out var idleZ, out _);
+            if (idleTarget != sender.Avatar.Id || Math.Abs(idleX - 2.0) > 0.001 || Math.Abs(idleY) > 0.001 || Math.Abs(idleZ) > 0.001
+                || Math.Abs(idle.Effect.Duration - 3f) > 0.001f)
+            {
+                throw new LiveCheckException("ViewerEffectLookAtIdleRow");
+            }
+
+            sender.Effects.TryLookAt(ViewerEffectLookAtTarget.Hover, sender.Avatar.Id, idleOffset, out var hoverSend, deadline.Token);
+            await hoverSend;
+            await WaitForAsync(reader, effect => IsLookAt(effect, sender.Avatar.Id, SimMessages.LookAtTargetHover));
+            await Task.Delay(TimeSpan.FromSeconds(1.2), deadline.Token);
+            if (sender.Effects.ExpireLookAt(out var expiredSend, deadline.Token) == false)
+            {
+                throw new LiveCheckException("ViewerEffectLookAtHoverDidNotExpire");
+            }
+
+            await expiredSend;
+            await WaitForAsync(reader, effect => IsLookAt(effect, sender.Avatar.Id, SimMessages.LookAtTargetNone));
+
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                kind = "viewer-effect",
+                code = "LookAtIdleAndTimeoutObserved",
+                idleTarget,
+                idleOffset = new[] { idleX, idleY, idleZ },
+                idleDuration = idle.Effect.Duration,
+            }));
+
             Console.WriteLine(JsonSerializer.Serialize(new
             {
                 kind = "viewer-effect",
@@ -64,6 +102,14 @@ namespace LibFopSLop.LiveTests.Features
                 beamTarget = beam.Effect.TargetId,
                 beamDuration = beam.Effect.Duration,
             }));
+        }
+
+        private static bool IsLookAt(ViewerEffectReceivedEvent effect, Guid sourceId, byte type)
+        {
+            return effect.Effect.Type == SimMessages.ViewerEffectLookAt
+                && SimMessages.TryReadLookAtEffectData(effect.Effect.TypeData, out var source, out _, out _, out _, out _, out var lookAtType)
+                && source == sourceId
+                && lookAtType == type;
         }
 
         private static async Task<ViewerEffectReceivedEvent> WaitForAsync(

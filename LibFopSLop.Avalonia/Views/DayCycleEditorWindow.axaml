@@ -1,0 +1,77 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        xmlns:views="using:LibFopSLop.Avalonia.Views"
+        xmlns:controls="using:LibFopSLop.Avalonia.Controls"
+        x:Class="LibFopSLop.Avalonia.Views.DayCycleEditorWindow"
+        x:DataType="vm:DayCycleEditorViewModel"
+        Title="{Binding Title}"
+        Width="640"
+        Height="820"
+        MinWidth="520"
+        MinHeight="560"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="{Binding Title}">
+  <DockPanel Margin="12">
+    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+      <TextBlock DockPanel.Dock="Left" Text="Name" VerticalAlignment="Center" Margin="0,0,8,0" />
+      <TextBox Text="{Binding Name}" AutomationProperties.Name="Day cycle name" />
+    </DockPanel>
+    <StackPanel DockPanel.Dock="Top" Spacing="6" IsEnabled="{Binding IsActive}">
+      <ListBox x:Name="TrackList" ItemsSource="{Binding Tracks}" SelectionMode="Single"
+               SelectionChanged="OnTrackSelectionChanged" AutomationProperties.Name="Tracks">
+        <ListBox.ItemsPanel>
+          <ItemsPanelTemplate>
+            <StackPanel Orientation="Horizontal" />
+          </ItemsPanelTemplate>
+        </ListBox.ItemsPanel>
+        <ListBox.ItemTemplate>
+          <DataTemplate x:DataType="vm:DayCycleTrackOption">
+            <TextBlock Text="{Binding Label}" Margin="6,2" />
+          </DataTemplate>
+        </ListBox.ItemTemplate>
+      </ListBox>
+      <controls:DayCycleTimeline x:Name="Timeline" AutomationProperties.Name="Keyframes" />
+      <DockPanel>
+        <TextBlock DockPanel.Dock="Right" Text="{Binding TimeLabel}" VerticalAlignment="Center" Margin="8,0,0,0" MinWidth="110" />
+        <Slider Minimum="0" Maximum="1" SmallChange="0.005" LargeChange="0.05" TickFrequency="0.005" IsSnapToTickEnabled="True"
+                Value="{Binding Time}" AutomationProperties.Name="Time of day" />
+      </DockPanel>
+      <WrapPanel>
+        <Button Content="◀◀" Command="{Binding SkipBackCommand}" Margin="0,0,6,6" ToolTip.Tip="Previous keyframe"
+                AutomationProperties.Name="Previous keyframe" />
+        <Button Content="{Binding PlayLabel}" Command="{Binding PlayCommand}" Margin="0,0,6,6" MinWidth="64" />
+        <Button Content="▶▶" Command="{Binding SkipForwardCommand}" Margin="0,0,12,6" ToolTip.Tip="Next keyframe"
+                AutomationProperties.Name="Next keyframe" />
+        <Button Content="{Binding AddFrameLabel}" Command="{Binding AddFrameCommand}" Margin="0,0,6,6" />
+        <Button Content="{Binding DeleteFrameLabel}" Command="{Binding DeleteFrameCommand}" Margin="0,0,12,6" />
+        <Button Content="Clear Track" Command="{Binding ClearTrackCommand}" Margin="0,0,6,6" />
+        <ComboBox ItemsSource="{Binding CloneSources}" IsEnabled="{Binding CanClone}" PlaceholderText="Clone Track From…" Margin="0,0,6,6" MinWidth="150"
+                  SelectionChanged="OnCloneSourceChanged" AutomationProperties.Name="Clone track from">
+          <ComboBox.ItemTemplate>
+            <DataTemplate x:DataType="vm:DayCycleTrackOption">
+              <TextBlock Text="{Binding Label}" />
+            </DataTemplate>
+          </ComboBox.ItemTemplate>
+        </ComboBox>
+      </WrapPanel>
+    </StackPanel>
+    <StackPanel DockPanel.Dock="Bottom" Spacing="8" Margin="0,8,0,0">
+      <TextBlock Text="{Binding Status}" Classes="muted" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+      <WrapPanel HorizontalAlignment="Right">
+        <Button Content="Apply Only To Myself" Command="{Binding ApplyLocalCommand}" Margin="0,0,8,0"
+                ToolTip.Tip="Run this day cycle as your own environment after the editor closes" />
+        <Button Content="Save" Command="{Binding SaveCommand}" Margin="0,0,8,0" />
+        <Button Content="Save as…" Command="{Binding SaveAsCommand}" Margin="0,0,8,0" />
+        <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="80" />
+      </WrapPanel>
+    </StackPanel>
+    <Panel IsEnabled="{Binding IsActive}">
+      <views:EnvironmentFieldTabs x:Name="SkyTabs" DataContext="{Binding SkyFields}"
+                                  IsVisible="{Binding $parent[Window].((vm:DayCycleEditorViewModel)DataContext).IsSkyTrack}" />
+      <views:EnvironmentFieldTabs x:Name="WaterTabs" DataContext="{Binding WaterFields}"
+                                  IsVisible="{Binding $parent[Window].((vm:DayCycleEditorViewModel)DataContext).IsWaterTrack}" />
+    </Panel>
+  </DockPanel>
+</Window>

@@ -96,6 +96,16 @@ namespace LibFopSLop.Client
             return GetConnectedSession().AddOutfitItemsAsync(itemIds, replace, cancellationToken);
         }
 
+        /// <summary>
+        /// Take off folder items: removes the folder tree's worn clothing, attachments and gestures from the COF in one
+        /// rewrite, keeping body parts (LLAppearanceMgr::takeOffOutfit).
+        /// </summary>
+        public Task<OutfitChangeResult> TakeOffFolderAsync(Guid folderId, CancellationToken cancellationToken = default)
+        {
+            ValidateOutfitId(folderId);
+            return GetConnectedSession().TakeOffOutfitFolderAsync(folderId, cancellationToken);
+        }
+
         /// <summary>Removes the COF links of several target items in one rewrite, never deleting the items.</summary>
         public Task<OutfitChangeResult> RemoveItemsAsync(IReadOnlyCollection<Guid> itemIds, CancellationToken cancellationToken = default)
         {
@@ -154,6 +164,13 @@ namespace LibFopSLop.Client
         public IReadOnlyList<LoginGesture> GetLoginActiveGestures()
         {
             return GetConnectedSession().GetLoginActiveGestures();
+        }
+
+        /// <summary>Creates an empty outfit folder in My Outfits (the inventory menu's New Outfit).</summary>
+        public Task<InventoryFolder> CreateOutfitFolderAsync(string name = "New Outfit", CancellationToken cancellationToken = default)
+        {
+            InventoryClient.ValidateInventoryName(name);
+            return GetConnectedSession().CreateOutfitFolderAsync(name, cancellationToken);
         }
 
         public Task<SavedOutfitResult> SaveCurrentOutfitAsync(CancellationToken cancellationToken = default)

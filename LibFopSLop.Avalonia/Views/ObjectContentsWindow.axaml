@@ -35,7 +35,9 @@
     </StackPanel>
 
     <ListBox ItemsSource="{Binding Items}" SelectedItem="{Binding SelectedItem}"
-             AutomationProperties.Name="Object inventory items">
+             DoubleTapped="OnItemDoubleTapped" KeyDown="OnItemsKeyDown"
+             AutomationProperties.Name="Object inventory items"
+             AutomationProperties.HelpText="Double-click a script, or press Enter on it, to edit it in the object.">
       <ListBox.ItemTemplate>
         <DataTemplate x:DataType="vm:ObjectContentsItemViewModel">
           <StackPanel Spacing="2" Margin="0,4">

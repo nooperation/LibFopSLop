@@ -1,0 +1,175 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        x:Class="LibFopSLop.Avalonia.Views.RegionDetailsWindow"
+        x:DataType="vm:RegionDetailsViewModel"
+        Title="Region details"
+        Width="520"
+        Height="600"
+        MinWidth="420"
+        MinHeight="400"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Region details">
+  <DockPanel Margin="12">
+    <StackPanel DockPanel.Dock="Bottom" Spacing="6" Margin="0,8,0,0">
+      <TextBlock Text="Read only: changing these settings needs estate rights." Classes="muted" TextWrapping="Wrap" />
+      <TextBlock Text="{Binding Status}" Classes="muted" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+        <Button Content="Refresh" Click="OnRefreshClick" AutomationProperties.Name="Refresh region details" />
+        <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="70" />
+      </StackPanel>
+    </StackPanel>
+    <TabControl x:Name="Tabs">
+      <TabItem Header="Region">
+        <ScrollViewer AllowAutoHide="False">
+        <StackPanel Spacing="4" Margin="0,8,8,0">
+          <DockPanel AutomationProperties.Name="Region">
+            <TextBlock DockPanel.Dock="Right" Text="{Binding RegionName}" FontWeight="SemiBold" TextWrapping="Wrap" MaxWidth="300" TextAlignment="Right" />
+            <TextBlock Text="Region" />
+          </DockPanel>
+          <DockPanel AutomationProperties.Name="Type">
+            <TextBlock DockPanel.Dock="Right" Text="{Binding RegionType}" FontWeight="SemiBold" TextWrapping="Wrap" MaxWidth="300" TextAlignment="Right" />
+            <TextBlock Text="Type" />
+          </DockPanel>
+          <DockPanel AutomationProperties.Name="Version">
+            <TextBlock DockPanel.Dock="Right" Text="{Binding Version}" FontWeight="SemiBold" TextWrapping="Wrap" MaxWidth="300" TextAlignment="Right" />
+            <TextBlock Text="Version" />
+          </DockPanel>
+          <DockPanel AutomationProperties.Name="Estate ID">
+            <TextBlock DockPanel.Dock="Right" Text="{Binding EstateId}" FontWeight="SemiBold" TextWrapping="Wrap" MaxWidth="300" TextAlignment="Right" />
+            <TextBlock Text="Estate ID" />
+          </DockPanel>
+          <DockPanel AutomationProperties.Name="Grid position">
+            <TextBlock DockPanel.Dock="Right" Text="{Binding GridPosition}" FontWeight="SemiBold" TextWrapping="Wrap" MaxWidth="300" TextAlignment="Right" />
+            <TextBlock Text="Grid position" />
+          </DockPanel>
+          <CheckBox Content="Block Terraform" IsChecked="{Binding BlockTerraform, Mode=OneWay}" IsHitTestVisible="False" Focusable="True" />
+          <CheckBox Content="Block Fly" IsChecked="{Binding BlockFly, Mode=OneWay}" IsHitTestVisible="False" Focusable="True" />
+          <CheckBox Content="Block Parcel Fly Over" IsChecked="{Binding BlockFlyOver, Mode=OneWay}" IsHitTestVisible="False" Focusable="True" />
+          <CheckBox Content="Allow Damage" IsChecked="{Binding AllowDamageSet, Mode=OneWay}" IsHitTestVisible="False" Focusable="True" />
+          <CheckBox Content="Restrict Pushing" IsChecked="{Binding RestrictPushing, Mode=OneWay}" IsHitTestVisible="False" Focusable="True" />
+          <CheckBox Content="Allow Land Resell" IsChecked="{Binding AllowLandResell, Mode=OneWay}" IsHitTestVisible="False" Focusable="True" />
+          <CheckBox Content="Allow Land Join/Divide" IsChecked="{Binding AllowJoinDivide, Mode=OneWay}" IsHitTestVisible="False" Focusable="True" />
+          <CheckBox Content="Block Land Show in Search" IsChecked="{Binding BlockSearch, Mode=OneWay}" IsHitTestVisible="False" Focusable="True" />
+          <DockPanel AutomationProperties.Name="Agent Limit">
+            <TextBlock DockPanel.Dock="Right" Text="{Binding AgentLimit}" FontWeight="SemiBold" TextWrapping="Wrap" MaxWidth="300" TextAlignment="Right" />
+            <TextBlock Text="Agent Limit" />
+          </DockPanel>
+          <DockPanel AutomationProperties.Name="Object Bonus">
+            <TextBlock DockPanel.Dock="Right" Text="{Binding ObjectBonus}" FontWeight="SemiBold" TextWrapping="Wrap" MaxWidth="300" TextAlignment="Right" />
+            <TextBlock Text="Object Bonus" />
+          </DockPanel>
+          <DockPanel AutomationProperties.Name="Maturity">
+            <TextBlock DockPanel.Dock="Right" Text="{Binding Maturity}" FontWeight="SemiBold" TextWrapping="Wrap" MaxWidth="300" TextAlignment="Right" />
+            <TextBlock Text="Maturity" />
+          </DockPanel>
+        </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+      <TabItem Header="Debug">
+        <StackPanel Spacing="4" Margin="0,8,8,0">
+          <DockPanel AutomationProperties.Name="Region">
+            <TextBlock DockPanel.Dock="Right" Text="{Binding RegionName}" FontWeight="SemiBold" TextWrapping="Wrap" MaxWidth="300" TextAlignment="Right" />
+            <TextBlock Text="Region" />
+          </DockPanel>
+          <CheckBox Content="Disable Scripts" IsChecked="{Binding DisableScripts, Mode=OneWay}" IsHitTestVisible="False" Focusable="True" />
+          <CheckBox Content="Disable Collisions" IsChecked="{Binding DisableCollisions, Mode=OneWay}" IsHitTestVisible="False" Focusable="True" />
+          <CheckBox Content="Disable Physics" IsChecked="{Binding DisablePhysics, Mode=OneWay}" IsHitTestVisible="False" Focusable="True" />
+        </StackPanel>
+      </TabItem>
+      <TabItem Header="Terrain">
+        <ScrollViewer AllowAutoHide="False">
+        <StackPanel Spacing="4" Margin="0,8,8,0">
+          <DockPanel AutomationProperties.Name="Region">
+            <TextBlock DockPanel.Dock="Right" Text="{Binding RegionName}" FontWeight="SemiBold" TextWrapping="Wrap" MaxWidth="300" TextAlignment="Right" />
+            <TextBlock Text="Region" />
+          </DockPanel>
+          <DockPanel AutomationProperties.Name="Water Height">
+            <TextBlock DockPanel.Dock="Right" Text="{Binding WaterHeight}" FontWeight="SemiBold" TextWrapping="Wrap" MaxWidth="300" TextAlignment="Right" />
+            <TextBlock Text="Water Height" />
+          </DockPanel>
+          <DockPanel AutomationProperties.Name="Terrain Raise Limit">
+            <TextBlock DockPanel.Dock="Right" Text="{Binding TerrainRaiseLimit}" FontWeight="SemiBold" TextWrapping="Wrap" MaxWidth="300" TextAlignment="Right" />
+            <TextBlock Text="Terrain Raise Limit" />
+          </DockPanel>
+          <DockPanel AutomationProperties.Name="Terrain Lower Limit">
+            <TextBlock DockPanel.Dock="Right" Text="{Binding TerrainLowerLimit}" FontWeight="SemiBold" TextWrapping="Wrap" MaxWidth="300" TextAlignment="Right" />
+            <TextBlock Text="Terrain Lower Limit" />
+          </DockPanel>
+          <TextBlock Text="Terrain textures" FontWeight="SemiBold" Margin="0,8,0,2" />
+          <ItemsControl ItemsSource="{Binding TerrainTextures}">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <UniformGrid Columns="4" />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:RegionTerrainTexture">
+                <StackPanel Spacing="2" Margin="0,0,6,0" AutomationProperties.Name="{Binding Label}"
+                            ToolTip.Tip="{Binding TextureText}">
+                  <Border Width="80" Height="80" HorizontalAlignment="Left" BorderThickness="1"
+                          BorderBrush="{DynamicResource ViewerPanelBorder}">
+                    <Image Source="{Binding Swatch}" Stretch="UniformToFill" />
+                  </Border>
+                  <TextBlock Text="{Binding Label}" FontWeight="SemiBold" />
+                </StackPanel>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+          <TextBlock Text="Texture Elevation Ranges" FontWeight="SemiBold" Margin="0,10,0,2" />
+          <TextBlock Classes="muted" TextWrapping="Wrap"
+                     Text="Measured in meters, the LOW value is the MAXIMUM height of Texture #1, and the HIGH value is the MINIMUM height of Texture #4." />
+          <ItemsControl ItemsSource="{Binding ElevationRanges}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:RegionElevationRange">
+                <DockPanel AutomationProperties.Name="{Binding Name}">
+                  <TextBlock DockPanel.Dock="Right">
+                    <Run Text="Low " /><Run Text="{Binding Low}" FontWeight="SemiBold" />
+                    <Run Text="   High " /><Run Text="{Binding High}" FontWeight="SemiBold" />
+                  </TextBlock>
+                  <TextBlock Text="{Binding Name}" />
+                </DockPanel>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+      <TabItem Header="Covenant">
+        <DockPanel Margin="0,8,0,0">
+          <StackPanel DockPanel.Dock="Top" Spacing="4">
+          <DockPanel AutomationProperties.Name="Estate">
+            <TextBlock DockPanel.Dock="Right" Text="{Binding EstateName}" FontWeight="SemiBold" TextWrapping="Wrap" MaxWidth="300" TextAlignment="Right" />
+            <TextBlock Text="Estate" />
+          </DockPanel>
+          <DockPanel AutomationProperties.Name="Owner">
+            <TextBlock DockPanel.Dock="Right" Text="{Binding EstateOwner}" FontWeight="SemiBold" TextWrapping="Wrap" MaxWidth="300" TextAlignment="Right" />
+            <TextBlock Text="Owner" />
+          </DockPanel>
+            <TextBlock Text="{Binding CovenantModified}" Classes="muted" />
+          </StackPanel>
+          <StackPanel DockPanel.Dock="Bottom" Spacing="4" Margin="0,8,0,0">
+          <DockPanel AutomationProperties.Name="Region">
+            <TextBlock DockPanel.Dock="Right" Text="{Binding RegionName}" FontWeight="SemiBold" TextWrapping="Wrap" MaxWidth="300" TextAlignment="Right" />
+            <TextBlock Text="Region" />
+          </DockPanel>
+          <DockPanel AutomationProperties.Name="Type">
+            <TextBlock DockPanel.Dock="Right" Text="{Binding RegionType}" FontWeight="SemiBold" TextWrapping="Wrap" MaxWidth="300" TextAlignment="Right" />
+            <TextBlock Text="Type" />
+          </DockPanel>
+          <DockPanel AutomationProperties.Name="Rating">
+            <TextBlock DockPanel.Dock="Right" Text="{Binding Maturity}" FontWeight="SemiBold" TextWrapping="Wrap" MaxWidth="300" TextAlignment="Right" />
+            <TextBlock Text="Rating" />
+          </DockPanel>
+            <TextBlock Text="{Binding ResellableClause}" TextWrapping="Wrap" />
+            <TextBlock Text="{Binding ChangeableClause}" TextWrapping="Wrap" />
+          </StackPanel>
+          <TextBox Text="{Binding CovenantText, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" AcceptsReturn="True"
+                   ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.AllowAutoHide="False"
+                   Margin="0,6,0,0" AutomationProperties.Name="Estate covenant" />
+        </DockPanel>
+      </TabItem>
+    </TabControl>
+  </DockPanel>
+</Window>

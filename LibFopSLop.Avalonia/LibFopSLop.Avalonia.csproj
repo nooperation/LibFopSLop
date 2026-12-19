@@ -5,6 +5,10 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- The Debug settings editor (DS1) shows each ViewerSettings property's <summary> as its comment, read from this
+         file. Only that use matters, so missing or imperfect doc comments elsewhere are not warnings. -->
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591;CS1570;CS1572;CS1573;CS1574;CS1584;CS1587;CS1658;CS1723;CS1734;CS1580;CS1581;CS0419</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>

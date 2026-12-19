@@ -3,6 +3,16 @@ namespace LibFopSLop.Protocol.Http
     /// <summary>One face's media settings from the viewer's LLMediaEntry LLSD schema.</summary>
     public sealed record ObjectMediaEntry
     {
+        /// <summary>
+        /// A face without media: the capability carries LLSD undefined for it, in both the GET answer and the UPDATE
+        /// array (LLVOVolume::getMediaDataLLSD, llvovolume.cpp:126-144, leaves the element undefined when the TE has
+        /// no media). Writing a default map instead would give that face media.
+        /// </summary>
+        public static ObjectMediaEntry None { get; } = new() { HasMedia = false };
+
+        /// <summary>False for <see cref="None"/>: the face has no media entry.</summary>
+        public bool HasMedia { get; init; } = true;
+
         public bool AltImageEnable { get; init; }
         public int Controls { get; init; }
         public string CurrentUrl { get; init; } = string.Empty;
@@ -56,6 +66,11 @@ namespace LibFopSLop.Protocol.Http
 
         internal LlsdXml.Value Write()
         {
+            if (HasMedia == false)
+            {
+                return new LlsdXml.Undefined();
+            }
+
             var entries = new Dictionary<string, LlsdXml.Value>(StringComparer.Ordinal)
             {
                 ["alt_image_enable"] = new LlsdXml.Scalar<bool>(AltImageEnable),

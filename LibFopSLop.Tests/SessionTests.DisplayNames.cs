@@ -438,6 +438,10 @@ namespace LibFopSLop.Tests
                             var attachmentResourcesHandler = AttachmentResourcesHandler
                                 ?? throw new InvalidOperationException("No attachment resources handler.");
                             return await attachmentResourcesHandler(request, token);
+                        case "/avatar-render-info":
+                            var avatarRenderInfoHandler = AvatarRenderInfoHandler
+                                ?? throw new InvalidOperationException("No avatar render info handler.");
+                            return await avatarRenderInfoHandler(request, token);
                         case "/character-properties":
                             var characterPropertiesHandler = CharacterPropertiesHandler
                                 ?? throw new InvalidOperationException("No character properties handler.");
@@ -664,6 +668,7 @@ namespace LibFopSLop.Tests
                             var copyInventoryFromNotecardCapability = CopyInventoryFromNotecardHandler is null ? "" : "<key>CopyInventoryFromNotecard</key><uri>https://example.invalid/copy-inventory-from-notecard</uri>";
                             var inventoryThumbnailCapability = InventoryThumbnailUploadHandler is null ? "" : "<key>InventoryThumbnailUpload</key><uri>https://example.invalid/inventory-thumbnail</uri>";
                             var attachmentResourcesCapability = AttachmentResourcesHandler is null ? "" : "<key>AttachmentResources</key><uri>https://example.invalid/attachment-resources</uri>";
+                            var avatarRenderInfoCapability = AvatarRenderInfoHandler is null ? "" : "<key>AvatarRenderInfo</key><uri>https://example.invalid/avatar-render-info</uri>";
                             var characterPropertiesCapability = CharacterPropertiesHandler is null ? "" : "<key>CharacterProperties</key><uri>https://example.invalid/character-properties</uri>";
                             var agentStateCapability = AgentStateHandler is null ? "" : "<key>AgentState</key><uri>https://example.invalid/agent-state</uri>";
                             var regionObjectsCapability = RegionObjectsHandler is null ? "" : "<key>RegionObjects</key><uri>https://example.invalid/region-objects</uri>";
@@ -723,6 +728,7 @@ namespace LibFopSLop.Tests
                                 {copyInventoryFromNotecardCapability}
                                 {inventoryThumbnailCapability}
                                 {attachmentResourcesCapability}
+                                {avatarRenderInfoCapability}
                                 {characterPropertiesCapability}
                                 {agentStateCapability}
                                 {regionObjectsCapability}
@@ -823,6 +829,8 @@ namespace LibFopSLop.Tests
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? InventoryThumbnailUploadHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ThumbnailUploaderHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? AttachmentResourcesHandler { get; set; }
+
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? AvatarRenderInfoHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? CharacterPropertiesHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? AgentStateHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? RegionObjectsHandler { get; set; }

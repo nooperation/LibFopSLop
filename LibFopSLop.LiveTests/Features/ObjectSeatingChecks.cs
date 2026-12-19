@@ -14,7 +14,8 @@ namespace LibFopSLop.LiveTests.Features
         public static async Task RunAsync(SecondLifeClient owner, SecondLifeClient sitter, Guid objectId, bool scripted, CancellationToken token)
         {
             using var messages = owner.Subscribe<ObjectInstantMessageEvent>();
-            using var outcomes = sitter.Subscribe<ClientEvent>();
+            // Every client event in a busy region overruns a bounded queue; keep the overflow so the seat outcome survives.
+            using var outcomes = sitter.Subscribe<ClientEvent>(4096).BufferOnOverflow();
             var nonce = $"LibFopSLop seat {Guid.NewGuid():N}";
             if (scripted == true)
             {

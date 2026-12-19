@@ -327,13 +327,16 @@ namespace LibFopSLop.Client
 
         /// <summary>
         /// Creates a personal environment settings item (asset type 56, inventory type 25). The simulator assigns the
-        /// default sky/water asset, so read it back before replacing it.
+        /// default sky/water asset, so read it back before replacing it. <paramref name="settingsType"/> is the
+        /// LLSettingsType (0 sky, 1 water, 2 day cycle) sent as the inventory subtype, as create_inventory_settings does
+        /// (llviewerinventory.cpp:1283-1294); it becomes the item flags' low byte.
         /// </summary>
-        public Task<InventoryItem> CreateSettingsAsync(Guid folderId, string name, string description = "", CancellationToken cancellationToken = default)
+        public Task<InventoryItem> CreateSettingsAsync(Guid folderId, string name, string description = "", CancellationToken cancellationToken = default, byte settingsType = 0)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(folderId, Guid.Empty);
             ArgumentException.ThrowIfNullOrWhiteSpace(name);
-            return GetConnectedSession().CreatePersonalSettingsAsync(folderId, name, description, cancellationToken);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(settingsType, (byte)2);
+            return GetConnectedSession().CreatePersonalSettingsAsync(folderId, name, description, cancellationToken, settingsType);
         }
 
         /// <summary>Uploads an environment settings map into an owned personal settings item through UpdateSettingsAgentInventory.</summary>
@@ -549,6 +552,12 @@ namespace LibFopSLop.Client
         public Task PurgeTrashAsync(CancellationToken cancellationToken = default)
         {
             return GetConnectedSession().PurgeInventoryTrashAsync(cancellationToken);
+        }
+
+        /// <summary>Permanently deletes all contents of personal Lost And Found, including subfolders.</summary>
+        public Task PurgeLostAndFoundAsync(CancellationToken cancellationToken = default)
+        {
+            return GetConnectedSession().PurgeInventoryLostAndFoundAsync(cancellationToken);
         }
 
         /// <summary>Updates a personal item's name and/or description and returns the item read back from AIS. Null leaves a field unchanged; an empty description clears it.</summary>

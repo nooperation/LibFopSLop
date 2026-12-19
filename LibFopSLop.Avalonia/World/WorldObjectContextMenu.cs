@@ -28,6 +28,8 @@ namespace LibFopSLop.Avalonia.World
         TakeSeparate,
         /// <summary>Take a copy of each selected root separately (multiple selection).</summary>
         TakeCopySeparate,
+        /// <summary>Build > Object > Save Back to Object Contents (LLToolsSaveToObjectInventory).</summary>
+        SaveBackToContents,
         Delete,
         Return,
         MuteObject,
@@ -78,6 +80,11 @@ namespace LibFopSLop.Avalonia.World
         StartScripts,
         /// <summary>Set every modifiable script in the clicked linkset not running (Tools.SelectedScriptAction "stop").</summary>
         StopScripts,
+        /// <summary>Recompile every modifiable script as Mono, LSL2, LSL-on-Lua or Lua (Tools.SelectedScriptAction "compile ...").</summary>
+        CompileScriptsMono,
+        CompileScriptsLsl,
+        CompileScriptsLslLuau,
+        CompileScriptsLua,
         /// <summary>Report the clicked object to governance (menu_object.xml Manage > Report Abuse).</summary>
         ReportObject,
         /// <summary>Rez one primitive kind at the clicked surface (menu_land.xml / menu_object.xml "Build").</summary>
@@ -141,6 +148,8 @@ namespace LibFopSLop.Avalonia.World
         bool IsMuted = false,
         bool CanWear = false,
         bool CanScript = false,
+        // EditableSelectedLua: the Lua recompile entries need the agent region's LuaScriptsEnabled feature.
+        bool LuaScripts = false,
         bool CanReportObject = false,
         bool CanBuild = false,
         bool CanCopy = false,
@@ -155,7 +164,10 @@ namespace LibFopSLop.Avalonia.World
         bool ShowPathfindingLinksets = false,
         bool EnablePathfindingLinksets = false,
         bool ShowPathfindingCharacters = false,
-        bool EnablePathfindingCharacters = false);
+        bool EnablePathfindingCharacters = false,
+        // enable_save_into_task_inventory (llviewermenu.cpp:8682-8695): one selected root that was rezzed from a
+        // prim's contents (ObjectProperties FromTaskID) and is not an attachment.
+        bool CanSaveBackToContents = false);
 
     /// <summary>
     /// Builds the flat equivalent of the official object/land pie menu. The official menu's core object
@@ -439,6 +451,20 @@ namespace LibFopSLop.Avalonia.World
                     Children:
                     [
                         new WorldContextMenuItem(
+                            WorldContextMenuAction.CompileScriptsMono,
+                            "Recompile LSL Scripts (Mono)"),
+                        new WorldContextMenuItem(
+                            WorldContextMenuAction.CompileScriptsLsl,
+                            "Recompile LSL Scripts (Legacy LSL)"),
+                        new WorldContextMenuItem(
+                            WorldContextMenuAction.CompileScriptsLslLuau,
+                            "Recompile LSL Scripts (LSL on Lua)",
+                            IsEnabled: info.LuaScripts),
+                        new WorldContextMenuItem(
+                            WorldContextMenuAction.CompileScriptsLua,
+                            "Recompile Lua Scripts",
+                            IsEnabled: info.LuaScripts),
+                        new WorldContextMenuItem(
                             WorldContextMenuAction.ResetScripts,
                             "Reset Scripts"),
                         new WorldContextMenuItem(
@@ -488,6 +514,10 @@ namespace LibFopSLop.Avalonia.World
                 {
                     items.Add(new WorldContextMenuItem(WorldContextMenuAction.Take, "Take", info.CanTake));
                     items.Add(new WorldContextMenuItem(WorldContextMenuAction.TakeCopy, "Take copy", info.CanCopy));
+                    if (info.CanSaveBackToContents)
+                    {
+                        items.Add(new WorldContextMenuItem(WorldContextMenuAction.SaveBackToContents, "Save back to object contents"));
+                    }
                 }
 
                 items.Add(new WorldContextMenuItem(WorldContextMenuAction.Delete, "Delete", info.CanDelete));

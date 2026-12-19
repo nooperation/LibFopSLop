@@ -122,6 +122,32 @@ namespace LibFopSLop.Client
 
         /// <summary>The latest circuit health snapshot (refreshed at 4 Hz by the session tick).</summary>
         internal CircuitHealth GetCircuitHealth() => Volatile.Read(ref _circuitHealth);
+
+        // Traffic of circuits that have closed (replaced agent circuits, closed neighbour links), so the totals in
+        // CircuitHealth never decrease. Neighbour links close on their own threads, hence Interlocked.
+        private long _retiredPacketsIn;
+        private long _retiredPacketsOut;
+        private long _retiredBytesIn;
+        private long _retiredBytesOut;
+
+        private void RetireCircuitTraffic(long packetsIn, long packetsOut, long bytesIn, long bytesOut)
+        {
+            Interlocked.Add(ref _retiredPacketsIn, packetsIn);
+            Interlocked.Add(ref _retiredPacketsOut, packetsOut);
+            Interlocked.Add(ref _retiredBytesIn, bytesIn);
+            Interlocked.Add(ref _retiredBytesOut, bytesOut);
+        }
+
+        private long SumNeighbors(Func<NeighborRegionLink, long> read)
+        {
+            long total = 0;
+            foreach (var link in _neighbors.Values)
+            {
+                total += read(link);
+            }
+
+            return total;
+        }
         private TimeSpan _lastPingReply;
         private byte _pingId;
 
@@ -343,9 +369,9 @@ namespace LibFopSLop.Client
             return _motion.QueueWalkToAsync(globalPosition, token);
         }
 
-        internal Task SetAgentStateAsync(byte state, byte flags, CancellationToken token)
+        internal Task SetAgentStateAsync(byte state, byte flags, CancellationToken token, byte stateMask = 0xFF, byte flagsMask = 0xFF)
         {
-            return _motion.SetRenderStateAsync(state, flags, token);
+            return _motion.SetRenderStateAsync(state, flags, token, stateMask, flagsMask);
         }
 
         /// <summary>The draw distance currently sent in AgentUpdate.Far (viewer RenderFarClip, default 256 m).</summary>
@@ -900,6 +926,7 @@ namespace LibFopSLop.Client
                     else
                     {
                         _movement = movement;
+                        _channelVersion = SimMessages.ReadMovementChannelVersion(packet.Body);
                         _avatarPosition = movement.Position;
                         Volatile.Write(ref _avatarMotion, null);
                         Publish(ConnectionStage.MovementConfirmed);
@@ -1510,7 +1537,11 @@ namespace LibFopSLop.Client
                     ping?.TotalMilliseconds,
                     _circuit.PingDelayAveraged(now).TotalMilliseconds,
                     _circuit.PacketsIn,
-                    _circuit.PacketsLost));
+                    _circuit.PacketsLost,
+                    _retiredPacketsIn + _circuit.TotalPacketsIn + SumNeighbors(static link => link.Traffic.PacketsIn),
+                    _retiredPacketsOut + _circuit.PacketsOut + SumNeighbors(static link => link.Traffic.PacketsOut),
+                    _retiredBytesIn + _circuit.BytesIn + SumNeighbors(static link => link.Traffic.BytesIn),
+                    _retiredBytesOut + _circuit.BytesOut + SumNeighbors(static link => link.Traffic.BytesOut)));
             }
 
             while (_circuit.TryGetExpired(out var sequence))
@@ -1864,10 +1895,15 @@ namespace LibFopSLop.Client
             public System.Numerics.Vector3 Target { get; init; }
             public System.Numerics.Quaternion TargetRotation { get; init; }
             public bool GlobalTarget { get; init; }
+            // A sit approach target in this region's frame (0 = the agent's region): a seat across a border.
+            public ulong TargetRegionHandle { get; init; }
             public IReadOnlySet<uint> SeatLocalIds { get; init; } = new HashSet<uint>();
             public CancellationToken ApproachOwner { get; init; }
             public byte State { get; init; }
             public byte Flags { get; init; }
+            // Which State / Flags bits an UpdateState writes; the rest keep their latched values.
+            public byte StateMask { get; init; } = 0xFF;
+            public byte FlagsMask { get; init; } = 0xFF;
             public float DrawDistance { get; init; }
             public float LookYaw { get; init; }
             public float LookPitch { get; init; }

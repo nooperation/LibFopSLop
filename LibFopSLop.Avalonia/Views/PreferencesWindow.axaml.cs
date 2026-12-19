@@ -25,6 +25,30 @@ namespace LibFopSLop.Avalonia.Views
             // Like the official updateDataOutput, the Data sent to scripts rows refresh only while they are on screen.
             _dataOutputTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(250), DispatcherPriority.Background, (_, _) => RefreshDataOutput());
             _dataOutputTimer.Start();
+            _ = _viewModel.LoadPrivacyAsync();
+        }
+
+        private async void OnClearHistoryClick(object? sender, RoutedEventArgs e)
+        {
+            if (_owner is null)
+            {
+                return;
+            }
+
+            // The official button asks first (ConfirmClearCache) and then purges the teleport history.
+            var confirmed = await new ConfirmWindow("Clear History", "Remove your teleport history?").ShowDialog<bool>(this);
+            if (confirmed)
+            {
+                _owner.ClearTeleportHistory();
+            }
+        }
+
+        private void OnBlockListClick(object? sender, RoutedEventArgs e)
+        {
+            if (_owner?.ShowMutesCommand.CanExecute(null) == true)
+            {
+                _owner.ShowMutesCommand.Execute(null);
+            }
         }
 
         private void RefreshDataOutput()

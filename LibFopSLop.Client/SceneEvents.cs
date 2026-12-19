@@ -43,7 +43,10 @@ namespace LibFopSLop.Client
 
     public sealed record SceneTrackingLimitEvent(ulong RegionHandle, int Capacity) : ClientEvent;
 
-    /// <summary>Every tracked entity was dropped because the agent changed region.</summary>
+    /// <summary>
+    /// The agent changed region (<see cref="RegionHandle"/> is the new one). A teleport drops every tracked entity; a
+    /// walking crossing drops only those of regions that are no longer the agent region or one of its neighbours.
+    /// </summary>
     public sealed record SceneClearedEvent(ulong RegionHandle) : ClientEvent;
 
     internal sealed class SceneTracker(Func<Guid> getSelfAgent, Action<ClientEvent> publish)
@@ -66,6 +69,56 @@ namespace LibFopSLop.Client
             _avatars.Clear();
             _reportedLimit = false;
             publish(new SceneClearedEvent(region));
+        }
+
+        /// <summary>
+        /// Drops the tracked entities of regions <paramref name="keep"/> rejects. A walking crossing keeps the destination
+        /// and the regions still next to it: their simulators do not resend entities a circuit already received.
+        /// </summary>
+        public void RetainRegions(ulong region, Func<ulong, bool> keep)
+        {
+            RemoveWhere(_entities, keep);
+            RemoveWhere(_killed, keep);
+            RemoveWhere(_children, keep);
+            List<Guid>? droppedAvatars = null;
+            foreach (var (id, key) in _avatars)
+            {
+                if (keep(key.Region) == false)
+                {
+                    (droppedAvatars ??= []).Add(id);
+                }
+            }
+
+            if (droppedAvatars is not null)
+            {
+                foreach (var id in droppedAvatars)
+                {
+                    _avatars.Remove(id);
+                }
+            }
+
+            _reportedLimit = false;
+            publish(new SceneClearedEvent(region));
+
+            static void RemoveWhere<TValue>(Dictionary<(ulong Region, uint LocalId), TValue> table, Func<ulong, bool> keep)
+            {
+                List<(ulong, uint)>? dropped = null;
+                foreach (var key in table.Keys)
+                {
+                    if (keep(key.Region) == false)
+                    {
+                        (dropped ??= []).Add(key);
+                    }
+                }
+
+                if (dropped is not null)
+                {
+                    foreach (var key in dropped)
+                    {
+                        table.Remove(key);
+                    }
+                }
+            }
         }
         public void Observe(Packet packet, ulong region, ObjectUpdateRows rows = default)
         {

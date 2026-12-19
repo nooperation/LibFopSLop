@@ -277,6 +277,10 @@
                       IsChecked="{Binding DepthOfField}"
                       AutomationProperties.Name="Depth of field"
                       AutomationProperties.HelpText="Applies the official post-process depth-of-field effect: a circle-of-confusion map from the scene depth, a circular bokeh blur and a combine pass focused on the camera's focus point (the alt-zoom target). Off by default; costs GPU fill rate while enabled." />
+            <CheckBox Content="Switch to shared environment after teleport"
+                      IsChecked="{Binding SwitchToSharedEnvironment}"
+                      AutomationProperties.Name="Switch to shared environment after teleport"
+                      AutomationProperties.HelpText="A teleport drops your personal sky, water or day cycle and shows the region's environment again, as the official viewer does by default." />
             <CheckBox Content="Use screen-space reflections"
                       IsChecked="{Binding ScreenSpaceReflections}"
                       AutomationProperties.Name="Screen-space reflections"
@@ -428,12 +432,50 @@
             <CheckBox Content="Auto-complete gestures in nearby chat" IsChecked="{Binding AutocompleteGestures}"
                       AutomationProperties.Name="Auto-complete gestures in nearby chat"
                       AutomationProperties.HelpText="Typing a slash lists the active gesture triggers that start with what you typed." />
+            <TextBlock Text="Do Not Disturb response" FontWeight="SemiBold" />
+            <TextBox Text="{Binding DoNotDisturbResponse}" TextWrapping="Wrap" AcceptsReturn="False" MaxLength="1023"
+                     AutomationProperties.Name="Do Not Disturb response"
+                     AutomationProperties.HelpText="Sent once per conversation, and to inventory offers, while Do Not Disturb is on." />
             <CheckBox Content="Log conversations to disk" IsChecked="{Binding LogChat}"
                       AutomationProperties.Name="Log conversations" />
             <TextBlock Text="Log folder" FontWeight="SemiBold" />
             <TextBox Text="{Binding ChatLogDirectory}"
                      AutomationProperties.Name="Chat log folder"
                      AutomationProperties.HelpText="Folder where local chat logs are written when logging is enabled." />
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+      <TabItem Header="Privacy" AutomationProperties.Name="Privacy preferences">
+        <ScrollViewer>
+          <StackPanel Margin="8" Spacing="10">
+            <TextBlock Text="{Binding PrivacyStatus}" Classes="muted" TextWrapping="Wrap"
+                       IsVisible="{Binding PrivacyStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+            <CheckBox Content="Show my profile info in Search results" IsChecked="{Binding ShowInSearch}"
+                      IsEnabled="{Binding CanEditShowInSearch}"
+                      AutomationProperties.Name="Show my profile info in Search results"
+                      AutomationProperties.HelpText="Lists your profile in Search. Saved to your account." />
+            <CheckBox Content="Only friends and groups know I'm online" IsChecked="{Binding HideOnlineStatus}"
+                      IsEnabled="{Binding CanEditOnlineStatus}"
+                      AutomationProperties.Name="Only friends and groups know I'm online"
+                      AutomationProperties.HelpText="Hides your online status from everyone else. Saved to your account." />
+            <CheckBox Content="Enable LookAt" IsChecked="{Binding LookAtHints}"
+                      AutomationProperties.Name="Enable LookAt"
+                      AutomationProperties.HelpText="Lets nearby residents see where your avatar is looking." />
+            <CheckBox Content="Limit LookAt Distance" IsChecked="{Binding LimitLookAtTarget}"
+                      IsEnabled="{Binding LookAtHints}"
+                      AutomationProperties.Name="Limit LookAt Distance"
+                      AutomationProperties.HelpText="Sends a point near your head instead of the exact object you look at." />
+            <CheckBox Content="Enable Selection Hints" IsChecked="{Binding SelectionHints}"
+                      AutomationProperties.Name="Enable Selection Hints"
+                      AutomationProperties.HelpText="Lets nearby residents see your avatar point at what you select or grab." />
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <Button Content="Clear History" Click="OnClearHistoryClick"
+                      AutomationProperties.Name="Clear History"
+                      AutomationProperties.HelpText="Removes your teleport history after a confirmation." />
+              <Button Content="Block list" Click="OnBlockListClick"
+                      AutomationProperties.Name="Block list"
+                      AutomationProperties.HelpText="Opens the list of residents and objects you have blocked." />
+            </StackPanel>
           </StackPanel>
         </ScrollViewer>
       </TabItem>

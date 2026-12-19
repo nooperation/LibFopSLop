@@ -917,6 +917,11 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 return;
             }
+
+            if (isSystem == false && chat.Audibility == ChatAudibility.Fully)
+            {
+                NoteHeardChat(chat.SourceId);
+            }
             var kind = isSystem
                 ? ChatMessageKind.Server
                 : chat.Kind switch
@@ -1217,6 +1222,11 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             _nextTypingSignal = now.AddSeconds(3);
+            if (_typingSent == false && nearby)
+            {
+                NoteStartTyping();
+            }
+
             _typingSent = true;
             _typingConversation = conversation;
             _ = SendTypingAsync(conversation, typing: true);

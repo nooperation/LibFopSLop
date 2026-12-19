@@ -694,6 +694,24 @@ namespace LibFopSLop.Client
                 case MessageId.PayPriceReply when _ready == true && _closing == false:
                     ObservePayPrice(packet);
                     break;
+                case MessageId.AvatarSitResponse when _ready == true && _closing == false:
+                    // A seat across a border answers on its own circuit (the official message system handles every
+                    // circuit alike; process_avatar_sit_response, llviewermessage.cpp:4218).
+                    if (SimMessages.TryReadSitResponse(packet.Body, out var neighbourSit) == true)
+                    {
+                        ObserveAvatarSitResponse(neighbourSit, login);
+                    }
+
+                    break;
+                case MessageId.AlertMessage or MessageId.AgentAlertMessage when _ready == true && _closing == false:
+                    // For example "There is no suitable surface to sit on" from a neighbour's seat.
+                    if (SimMessages.TryReadAlert(packet, login.Agent, out var neighbourAlert) == true)
+                    {
+                        _events.TryWrite(new SimulatorAlertEvent(neighbourAlert.Message, neighbourAlert.Modal, neighbourAlert.AgentOnly,
+                            Array.AsReadOnly(neighbourAlert.Information.Select(info => new SimulatorAlertInfo(info.Name, info.ExtraParameters) { Parameters = info.Parameters }).ToArray())));
+                    }
+
+                    break;
                 case MessageId.ParcelProperties or MessageId.ParcelDwellReply or MessageId.ParcelAccessListReply when _ready == true && _closing == false:
                     ObserveParcels(packet, regionHandle);
                     break;
@@ -841,8 +859,30 @@ namespace LibFopSLop.Client
                     Console.Error.WriteLine($"[neighbor close] {regionHandle:x} {code}");
                 }
 
+                var traffic = link.Traffic;
+                RetireCircuitTraffic(traffic.PacketsIn, traffic.PacketsOut, traffic.BytesIn, traffic.BytesOut);
                 _ = link.DisposeAsync();
                 _events.TryWrite(new NeighborRegionClosedEvent(regionHandle, code));
+            }
+        }
+
+        /// <summary>Closes every neighbour link (and pending announcement) whose region <paramref name="keep"/> rejects.</summary>
+        private void CloseNeighborsExcept(Func<ulong, bool> keep, string code)
+        {
+            foreach (var handle in _pendingNeighbors.Keys.ToArray())
+            {
+                if (keep(handle) == false)
+                {
+                    _pendingNeighbors.TryRemove(handle, out _);
+                }
+            }
+
+            foreach (var handle in _neighbors.Keys.ToArray())
+            {
+                if (keep(handle) == false)
+                {
+                    CloseNeighbor(handle, code);
+                }
             }
         }
 

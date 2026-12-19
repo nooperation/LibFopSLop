@@ -461,6 +461,12 @@ namespace LibFopSLop.Client
             return _client.GetConnectedSession().GetParcelIdAsync(regionLocalPosition, cancellationToken);
         }
 
+        /// <summary>Resolves the parcel id at a position in another region (by id and/or handle) through RemoteParcelRequest.</summary>
+        public Task<Guid> GetRemoteParcelIdAsync(Guid regionId, ulong regionHandle, System.Numerics.Vector3 regionLocalPosition, CancellationToken cancellationToken = default)
+        {
+            return _client.GetConnectedSession().GetRemoteParcelIdAsync(regionId, regionHandle, regionLocalPosition, cancellationToken);
+        }
+
         /// <summary>
         /// Reads a parcel's script memory/URL totals and per-object rows (LandResources, then its summary and details
         /// documents), the data behind the official Script info floater.

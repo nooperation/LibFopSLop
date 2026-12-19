@@ -74,6 +74,7 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             var face = new WorldFaceSelection(objectId, faceIndex);
+            _lastOperatedFace = face;
             if (extend)
             {
                 if (_selectedFaces.Remove(face) == false)

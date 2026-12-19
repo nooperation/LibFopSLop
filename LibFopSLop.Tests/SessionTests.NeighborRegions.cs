@@ -624,6 +624,30 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public void SceneTrackerRetainRegionsKeepsOnlyTheRegionsStillInRange()
+        {
+            var events = new List<ClientEvent>();
+            var tracker = new SceneTracker(() => GridFixture.Agent, events.Add);
+            var keptId = Guid.Parse("12345678-1234-5678-1234-123456789ad1");
+            var droppedId = Guid.Parse("12345678-1234-5678-1234-123456789ad2");
+            tracker.Observe(new Packet(MessageId.ObjectUpdate, 1, ObjectFull(9, keptId, new Vector3(10, 10, 10), ObjectFlags.None), PacketFlags.None, []), GridFixture.RegionHandle);
+            tracker.Observe(new Packet(MessageId.ObjectUpdate, 2, ObjectFull(9, droppedId, new Vector3(20, 20, 20), ObjectFlags.None, regionHandle: NeighborHandle), PacketFlags.None, []),
+                NeighborHandle);
+
+            // A walking crossing keeps the region still next to the destination; the simulator never resends it.
+            tracker.RetainRegions(GridFixture.RegionHandle, handle => handle == GridFixture.RegionHandle);
+            Assert.Contains(events, item => item is SceneClearedEvent { RegionHandle: GridFixture.RegionHandle });
+            events.Clear();
+
+            tracker.Observe(new Packet(MessageId.ImprovedTerseObjectUpdate, 3, ObjectTerse(9, new Vector3(11, 11, 11), Quaternion.Identity), PacketFlags.None, []),
+                GridFixture.RegionHandle);
+            tracker.Observe(new Packet(MessageId.ImprovedTerseObjectUpdate, 4,
+                ObjectTerse(9, new Vector3(21, 21, 21), Quaternion.Identity, regionHandle: NeighborHandle), PacketFlags.None, []), NeighborHandle);
+            Assert.Contains(events, item => item is WorldObjectChangedEvent { Change: SceneChange.Moved, Entity.Id: var id } && id == keptId);
+            Assert.DoesNotContain(events, item => item is WorldObjectChangedEvent { Entity.Id: var id } && id == droppedId);
+        }
+
+        [Fact]
         public async Task TaskScriptTransferForANeighbourObjectUsesTheNeighbourCircuit()
         {
             using var deadline = Watchdog();

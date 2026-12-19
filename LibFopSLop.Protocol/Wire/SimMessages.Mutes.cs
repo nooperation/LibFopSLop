@@ -11,16 +11,14 @@ namespace LibFopSLop.Protocol.Wire
             return body;
         }
 
+        // MuteName goes out through addStringFast (llmutelist.cpp updateAdd/updateRemove), which counts and sends the NUL
+        // terminator. The simulator drops the field's last byte, so a bare name was stored one character short.
         internal static byte[] UpdateMuteListEntry(Guid agent, Guid session, Guid muteId, string muteName, int muteType, uint muteFlags)
         {
-            var nameBytes = Encoding.UTF8.GetBytes(muteName);
-            var body = AgentBody(agent, session, GuidSize + sizeof(byte) + nameBytes.Length + sizeof(int) + sizeof(uint));
+            var body = AgentBody(agent, session, GuidSize + sizeof(byte) + StringPayloadSize(muteName) + sizeof(int) + sizeof(uint));
             var writer = new FieldWriter(body.AsSpan(AgentDataSize));
             writer.Guid(muteId);
-            writer.UInt8(checked((byte)nameBytes.Length));
-            nameBytes.CopyTo(body.AsSpan(AgentDataSize + GuidSize + sizeof(byte)));
-            var typeOffset = AgentDataSize + GuidSize + sizeof(byte) + nameBytes.Length;
-            writer = new FieldWriter(body.AsSpan(typeOffset));
+            writer.String8(muteName);
             writer.Int32(muteType);
             writer.UInt32(muteFlags);
             return body;
@@ -28,12 +26,10 @@ namespace LibFopSLop.Protocol.Wire
 
         internal static byte[] RemoveMuteListEntry(Guid agent, Guid session, Guid muteId, string muteName)
         {
-            var nameBytes = Encoding.UTF8.GetBytes(muteName);
-            var body = AgentBody(agent, session, GuidSize + sizeof(byte) + nameBytes.Length);
+            var body = AgentBody(agent, session, GuidSize + sizeof(byte) + StringPayloadSize(muteName));
             var writer = new FieldWriter(body.AsSpan(AgentDataSize));
             writer.Guid(muteId);
-            writer.UInt8(checked((byte)nameBytes.Length));
-            nameBytes.CopyTo(body.AsSpan(AgentDataSize + GuidSize + sizeof(byte)));
+            writer.String8(muteName);
             return body;
         }
 

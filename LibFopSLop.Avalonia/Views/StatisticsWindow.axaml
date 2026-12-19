@@ -1,0 +1,17 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="LibFopSLop.Avalonia.Views.StatisticsWindow"
+        Title="Statistics"
+        Width="340"
+        Height="620"
+        MinWidth="260"
+        MinHeight="240"
+        WindowStartupLocation="CenterOwner"
+        ShowActivated="False"
+        CanResize="True"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Statistics">
+  <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+    <StackPanel x:Name="Sections" Margin="10" Spacing="6" />
+  </ScrollViewer>
+</Window>

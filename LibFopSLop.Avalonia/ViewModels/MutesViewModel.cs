@@ -41,7 +41,11 @@ namespace LibFopSLop.Avalonia.ViewModels
             RefreshCommand = new AsyncRelayCommand(LoadAsync, () => !IsBusy, ReportError);
             RemoveCommand = new AsyncRelayCommand(RemoveAsync, () => SelectedEntry is not null && !IsBusy, ReportError);
             AddCommand = new AsyncRelayCommand(AddByNameAsync, () => !IsBusy, ReportError);
+            BlockObjectByNameCommand = new AsyncRelayCommand(PromptBlockObjectByNameAsync, () => !IsBusy, ReportError);
         }
+
+        /// <summary>MuteListLimit (settings.xml), the most entries LLMuteList::add accepts.</summary>
+        public const int MuteListLimit = 1000;
 
         public ObservableCollection<MuteEntryRow> Entries { get; } = [];
 
@@ -87,6 +91,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     RefreshCommand.RaiseCanExecuteChanged();
                     RemoveCommand.RaiseCanExecuteChanged();
                     AddCommand.RaiseCanExecuteChanged();
+                    BlockObjectByNameCommand.RaiseCanExecuteChanged();
                 }
             }
         }
@@ -94,6 +99,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         public AsyncRelayCommand RefreshCommand { get; }
         public AsyncRelayCommand RemoveCommand { get; }
         public AsyncRelayCommand AddCommand { get; }
+
+        /// <summary>The Blocked panel's "Block object by name" (LLFloaterGetBlockedObjectName, llpanelblockedlist.cpp:251-330).</summary>
+        public AsyncRelayCommand BlockObjectByNameCommand { get; }
 
         public Func<string, string, string, Task<string?>>? PromptTextAsync { get; set; }
 
@@ -184,6 +192,69 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 await LoadAsync().ConfigureAwait(true);
             }
+        }
+
+        private async Task PromptBlockObjectByNameAsync()
+        {
+            if (PromptTextAsync is null)
+            {
+                return;
+            }
+
+            var name = await PromptTextAsync("Block object by name", "Object name:", string.Empty).ConfigureAwait(true);
+            await BlockObjectByNameAsync(name).ConfigureAwait(true);
+        }
+
+        /// <summary>
+        /// callbackBlockByName + LLMuteList::add for BY_NAME (llmutelist.cpp:359-397): empty text does nothing, the list limit
+        /// and a duplicate name are refused, otherwise a null-id by-name mute is sent. The name is used as typed.
+        /// </summary>
+        public async Task<bool> BlockObjectByNameAsync(string? name)
+        {
+            var client = _owner.Client;
+            if (client is null || string.IsNullOrEmpty(name))
+            {
+                return false;
+            }
+
+            var refusal = ByNameRefusal(client.Chat.ServerMutes, name);
+            if (refusal is not null)
+            {
+                ErrorMessage = refusal;
+                _owner.Announcer.Announce(refusal, AnnouncementPriority.Assertive);
+                DiagnosticsHub.Record("mutes", "Block by name refused.", new { name, refusal });
+                return false;
+            }
+
+            IsBusy = true;
+            ErrorMessage = string.Empty;
+            try
+            {
+                await client.Chat.AddServerMuteAsync(Guid.Empty, name, ObjectMuteType.ByName, 0, _owner.SessionToken).ConfigureAwait(true);
+                _owner.Announcer.Announce($"Blocked objects named {name}.", AnnouncementPriority.Polite);
+                DiagnosticsHub.Record("mutes", "Blocked by name.", new { name });
+            }
+            finally
+            {
+                IsBusy = false;
+            }
+
+            await LoadAsync().ConfigureAwait(true);
+            SelectedEntry = Entries.FirstOrDefault(row => row.Entry.Type == ObjectMuteType.ByName && string.Equals(row.Entry.Name, name, StringComparison.Ordinal));
+            return true;
+        }
+
+        /// <summary>MuteLimitReached at the limit, MuteByNameFailed for a by-name entry already listed, else null.</summary>
+        internal static string? ByNameRefusal(IReadOnlyList<ObjectMuteEntry> mutes, string name)
+        {
+            if (mutes.Count >= MuteListLimit)
+            {
+                return $"Unable to add new entry to block list because you reached the limit of {MuteListLimit} entries.";
+            }
+
+            return mutes.Any(mute => mute.Id == Guid.Empty && string.Equals(mute.Name, name, StringComparison.Ordinal))
+                ? "You already have blocked this name."
+                : null;
         }
 
         private void ReportError(Exception exception)
